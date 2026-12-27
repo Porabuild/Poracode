@@ -72,10 +72,14 @@ pub fn FileTabs.bind(mut f: FileTabs, mut s: Connection, root: FileTabsRoot) {
             f.refresh=.None
             f.session+=1
             for buffer in mut f.buffers {
+                // In-flight opens contain no file yet. Treat clean cached
+                // buffers as unavailable until the new owner has replied.
+                buffer.awaiting_owner=!buffer.dirty && buffer.status=="ready"
                 buffer.save_id=0
                 buffer.load_id=0
                 buffer.loading=false
             }
+            f.revision+=1
             revalidate=true
         }
     }

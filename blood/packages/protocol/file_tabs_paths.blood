@@ -238,7 +238,8 @@ pub fn file_tabs_read_result(row: std.json.Cursor) -> FileTabsRead fails { std.j
     if status != "ready" && status != "unsupported" && status != "binary" &&
         status != "too_large" && status != "missing" { fail .Invalid }
     let time = modified(row)?
-    let content = row.opt_str("content")? ?? ""
+    // A missing payload cannot authorize editing an apparently empty file.
+    let content = if status=="ready" {row.field("content")?.as_str()?} else {""}
     let ending = row.opt_str("lineEnding")? ?? "lf"
     if ending != "lf" && ending != "crlf" { fail .Invalid }
     let bom = row.opt_bool("hasBom")? ?? false

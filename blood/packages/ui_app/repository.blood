@@ -12,6 +12,7 @@ pub struct FileSlot {
 
 pub enum GitMessage {
     Toggle
+    Hide
     Maximize
     Refresh
     Show { dialog: GitDialog }
@@ -22,7 +23,8 @@ pub enum GitMessage {
     GroupActions { staged: bool }
     FileActions { choice: FileSlot }
     ConfirmRevert
-    EditFile
+    EditFile {small:bool}
+    OpenChange {choice:FileSlot}
     ChangeTab { files: bool }
     Back
     StageAll { stage: bool }
@@ -182,6 +184,13 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
     let c = s.git.repo.snapshot
     s.git.invalid = false
     match event {
+        .Hide=>{
+            s.git.visible=false
+            s.git.maximized=false
+            s.git.dialog=.Closed
+            s.explorer.ui.tree_toggled=false
+            if !s.explorer.session.active() {s.connection.watch_editor("","")}
+        }
         .Toggle => {
             s.close_navigation()
             s.terminal_open = false
@@ -192,9 +201,8 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             if s.git.visible { s.refresh_repository() }
         }
         .Back => {
-            if s.git.files && s.explorer.data.file.is_some() { s.file_action(.Close); return }
+            if s.git.files && s.explorer.session.active() { s.file_action(.Close); return }
             if s.git.files && !s.explorer.data.directory.is_empty() { s.file_action(.Up); return }
-            if s.explorer.dirty() { s.explorer.dialog = .Leave; return }
             s.git.visible = false
             s.git.maximized = false
             s.git.dialog = .Closed
@@ -219,13 +227,19 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             }
             s.git.dialog = .Closed
         }
-        .EditFile => {
+        .OpenChange(slot)=>{
+            if s.git.file(slot) is .Some(entry) {
+                let path=entry.path.clone()
+                s.open_editor_tab(path,.Modal,false)
+            }
+        }
+        .EditFile(small) => {
             if s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) {
                 let path = file.path.clone()
                 s.git.dialog = .Closed
-                s.git.files = true
-                s.show_files()
-                s.open_file(path)
+                // Review commands target the center without changing the
+                // selected dock, diff, scroll position or commit draft.
+                s.open_editor_tab(path,if small {.Fullscreen} else {.Modal},false)
             }
         }
         .Maximize => s.git.maximized = !s.git.maximized

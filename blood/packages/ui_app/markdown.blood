@@ -1,5 +1,13 @@
 namespace ui_app
 
+/// File previews keep a separate document generation, unrelated to the
+/// snapshot revision or real message positions in the chat timeline.
+const EDITOR_MARKDOWN:u64=std.u64.MAX
+
+priv fn rich_revision(s:Model,item:u64) -> u64 {
+    if item==EDITOR_MARKDOWN {s.explorer.generation} else {s.connection.timeline.revision}
+}
+
 priv fn code_ink(t: hero.theme.Theme, tone: state.Highlight) -> hero.core.RgbaColor {
     let dark = t.is_dark()
     match tone {
@@ -131,7 +139,7 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
                         let clear = ui.Color.clear()
                         let link = ui.Style { color:.Some(hero.ink(s.theme.accent)),bg:.Some(clear),pad:ui.Insets.zero(),font:face }
                         v.button_box("copy-link",text[start..end],.Fill,.Fill,v.style(link),Msg.Transcript(.CopyLink {
-                            item:spec.item,revision:s.connection.timeline.revision,block:spec.block,line:spec.line,part:i
+                            item:spec.item,revision:rich_revision(s,spec.item),block:spec.block,line:spec.line,part:i
                         }))
                         v.describe(0u8,s.catalog.text("Copy link"))
                     }
@@ -164,10 +172,12 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
     // body centered under the same box as the two pinned actions.
     let corner = side + 2.0*inset + 2.0
     let body_width = std.f32.max(1.0,width - 2.0 - size)
-    let revision = s.connection.timeline.revision
+    let revision = rich_revision(s,item)
     let available = std.f32.max(1.0,body_width - 2.0 * side)
     let limit = block.longest.saturating_sub((available / (s.chat_size * 0.525)).to_u64())
-    let copied = s.selection.owner == s.connection.timeline.items[item].id && s.selection.block == .Some(index)
+    let copied = s.selection.block==.Some(index) && (if item==EDITOR_MARKDOWN {
+        s.selection.owner==s.explorer.ui.preview_owner
+    } else {item<s.connection.timeline.items.len() && s.selection.owner==s.connection.timeline.items[item].id})
     let bg = ui.Style {
         bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true
         border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.06))), border_w:1.0
@@ -212,7 +222,7 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
             }
             v.stack("wrap",ui.Box { w:.Fixed(side),h:.Fixed(side) }) { mut v =>
                 v.button_box("trigger",s.catalog.text("Wrap lines"),.Fill,.Fill,v.style(wrap),Msg.Transcript(.Wrap {
-                    item,revision:s.connection.timeline.revision,block:index
+                    item,revision,block:index
                 }))
                 v.describe(ui.SELECTABLE | if block.wrap { ui.SELECTED } else { 0u8 },"")
                 v.row("mark",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
@@ -224,7 +234,7 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
             action(mut v,"copy",s.catalog.text("Copy code"),"",t,ActionStyle {
                 icon:.Some(mark), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true, label:false
             },.Transcript(.CopyCode {
-                item,revision:s.connection.timeline.revision,block:index
+                item,revision,block:index
             }))
         }
     }

@@ -16,7 +16,7 @@ pub fn hold(handle: u64, x: f32, y: f32, activate: bool) -> u64 {
         if id == 0 { continue }
         let matched = false
         if s.model.git.files {
-            if s.model.explorer.data.file.is_some() { return 0 }
+            if s.model.explorer.session.active() { return 0 }
             let folder = root.child("files").child("directory").child("item")
             for i in 0..s.model.explorer.data.rows.len() {
                 if folder.index(i).child("target").bits == id { matched = true; break }

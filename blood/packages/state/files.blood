@@ -21,6 +21,7 @@ pub struct Files {
     pub need_listing: bool = false
     pub need_read: bool = false
     pub saved: u64 = 0
+    pub created_path:str = ""
     priv opening: str = ""
     priv created: str = ""
     priv requested: str = ""
@@ -139,10 +140,7 @@ priv fn publish_files(mut files: Files, response: Receipt) fails { std.json.Bad,
         }
         "createProjectEntry" => {
             files.need_listing = true
-            if !files.created.is_empty() && files.file.is_none() && files.opening.is_empty() {
-                files.opening = std.mem.replace(mut files.created, "")
-                files.need_read = true
-            }
+            files.created_path=std.mem.replace(mut files.created,"")
         }
         "deleteProjectEntry" | "renameProjectEntry" | "moveProjectEntry" => files.need_listing = true
         _ => fail .Invalid

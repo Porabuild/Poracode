@@ -1,0 +1,61 @@
+namespace ui_app
+
+priv fn editor_confirm_title(s:Model) -> str {
+    let ed=s.explorer.session
+    if ed.pending_exit || !ed.conflict.is_empty() {return s.catalog.text("Discard unsaved editor changes?").to_owned()}
+    let count=0u64
+    let path=""
+    for target in ed.pending_close {
+        if ed.tabs.buffer(target) is .Some(b) && b.dirty {
+            count+=1
+            path=target.clone()
+        }
+    }
+    if count==1 {return s.catalog.text("Discard unsaved changes in {path}?").to_owned().replace("{path}",path)}
+    s.catalog.text("Discard unsaved changes in {count} files?").to_owned().replace("{count}","$count")
+}
+
+pub fn editor_prompts(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let e=s.explorer
+    let ed=e.session
+    let cancel=Msg.Files(.Editor(.Cancel))
+    if ed.pending_exit || !ed.pending_close.is_empty() || !ed.conflict.is_empty() {
+        let title=editor_confirm_title(s)
+        modal(s,mut v,"editor-discard",title,t,hero.Panel {width:420.0,header_icon:.Some(.FileText)},cancel.clone()) {mut v=>
+            if !ed.conflict.is_empty() {
+                hero.text(mut v,"file",ed.conflict,t,hero.Text {muted:true,size:12.0,width:.Fill})
+            }
+            v.row("buttons",ui.Box {justify:.End,gap:8.0}) {mut v=>
+                hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost},cancel.clone())
+                hero.button(mut v,"discard",s.catalog.text("Discard"),t,hero.Button {variant:.Danger,disabled:ed.busy()},.Files(.Editor(.Confirm)))
+            }
+        }
+        return
+    }
+    if e.ui.list_open {
+        modal(s,mut v,"editor-files",s.catalog.text("Open files"),t,hero.Panel {width:330.0,close_button:true},cancel.clone()) {mut v=>
+            v.scroll("choices",ui.Box {max_h:std.f32.max(72.0,v.height()-160.0)}) {mut v=>
+                for row in ed.headers {
+                    v.row_ix(row.index,ui.Box {}) {mut v=>
+                        action(mut v,"select",row.path,e.ui.tabs[row.index].label,t,
+                            ActionStyle {icon:.Some(.FileText),height:36.0,active:row.active},
+                            .Files(.Editor(.Select {index:row.index,revision:ed.tabs.revision})))
+                    }
+                }
+            }
+        }
+        return
+    }
+    if !e.ui.menu_path.is_empty() {
+        let path=e.ui.menu_path
+        modal(s,mut v,"editor-menu",path,t,hero.Panel {width:294.0,close_button:true,padding:12.0,gap:4.0},move cancel) {mut v=>
+            for (name,label) in [("pin","Pin tab"),("copy","Copy Relative Path"),("close","Close tab"),("others","Close others"),("right","Close to the right")] {
+                if name=="pin" && ed.tabs.preview!=.Some(path.clone()) {continue}
+                let disabled=(name=="others" && ed.tabs.tabs.len()<2) ||
+                    (name=="right" && e.ui.selected+1==ed.tabs.tabs.len())
+                let text=s.catalog.text(label)
+                action(mut v,name,text,text,t,ActionStyle {height:34.0,size:13.0,disabled},.Files(.Editor(.Menu {action:name.clone()})))
+            }
+        }
+    }
+}

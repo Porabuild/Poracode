@@ -1,0 +1,292 @@
+namespace ui_app
+
+pub fn editor_tabs_id(inline:bool) -> ui.Id {
+    let source=if inline {ui.Id.root().child("surface").child("workspace").child("body")}
+        else {workspace_id().child("columns")}
+    source.child("source").child("toolbar").child("strip").child("tabs")
+}
+
+pub fn inline_editor_id(generation:u64) -> ui.Id {
+    ui.Id.root().child("surface").child("workspace").child("body").child("source")
+        .child("editor").index(generation).child("document")
+}
+
+pub fn Explorer.is_document(e:Explorer,id:ui.Id) -> bool {
+    if !e.session.active() || e.session.preview() {return false}
+    if id==inline_editor_id(e.generation) {return e.session.tabs.overlay==.Modal}
+    id==editor_id(e.generation)
+}
+
+pub fn editor_prompt_open(s:Model) -> bool {
+    let ed=s.explorer.session
+    ed.pending_exit || !ed.pending_close.is_empty() || !ed.conflict.is_empty() ||
+        s.explorer.ui.list_open || !s.explorer.ui.menu_path.is_empty()
+}
+
+priv fn file_save_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let ed=s.explorer.session
+    let small=compact(s.surface,v.width())
+    let writable=ed.ready() && ed.current(s.connection) && s.connection.can_call("writeProjectFile")
+    let enabled=writable && ed.tabs.active is .Some(path) && ed.tabs.buffer(path) is .Some(b) && b.dirty && b.save_id==0
+    action(mut v,"save",s.catalog.text("Save"),"",t,ActionStyle {
+        icon:.Some(.Save),width:44.0,height:if small {44.0} else {32.0},glyph:if small {16.0} else {14.0},center:true,label:false,disabled:!enabled
+    },.Files(.Save))
+}
+
+priv fn file_preview_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,size:f32) {
+    let ed=s.explorer.session
+    if !ed.ready() || !protocol.file_tabs_is_markdown(s.explorer.open_path) {return}
+    let preview=ed.preview()
+    let label=s.catalog.text(if preview {"Show source"} else {"Show preview"})
+    compact_action(mut v,"preview",label,if preview {.Code} else {.Eye},t,size,.Files(.Editor(.TogglePreview)))
+}
+
+priv fn editor_page_title(s:Model,show_file:bool) -> view str from {s} {
+    if show_file && !s.explorer.active.is_empty() {return s.explorer.active}
+    s.catalog.text("Editor")
+}
+
+priv fn editor_top(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,tree:bool) {
+    let ed=s.explorer.session
+    let .Some(root)=ed.tabs.root else {return}
+    v.row("top",ui.Box {h:.Fixed(if small {48.0} else {32.0}),gap:8.0,align:.Center,pad:ui.Insets {
+        left:if small {3.0} else if s.surface==.Desktop && s.platform=="darwin" {86.0} else {8.0},right:11.0
+    }}) {mut v=>
+        let title=editor_page_title(s,small && !tree)
+        if small {
+            let back=ed.started_in_tree && !tree && ed.tabs.show_project_tree()
+            let dirty=ed.tabs.active is .Some(path) && ed.tabs.buffer(path) is .Some(buffer) && buffer.dirty
+            let text=if !tree && dirty {"$title *"} else {title.to_owned()}
+            action(mut v,"back",s.catalog.text(if back {"Back"} else {"Return to app"}),text,t,
+                ActionStyle {icon:.Some(.ChevronLeft),glyph:20.0,height:44.0,inset:12.0,gap:8.0,
+                    size:14.0,face:ui.FACE_SEMIBOLD},.Files(.Editor(.Back {small:true})))
+            if !tree && ed.tabs.active.is_some() {file_save_control(s,mut v,t)}
+            return
+        }
+        if v.width()<660.0 {
+            compact_action(mut v,"exit",s.catalog.text("Return to app"),.ArrowLeft,t,28.0,.Files(.Close))
+            if ed.tabs.show_project_tree() {
+                compact_action(mut v,"files",s.catalog.text("Files"),.FolderOpen,t,28.0,.Files(.Editor(.Tree)))
+            }
+        }
+        let left=if v.width()>=660.0 {
+            350.0-(if s.surface==.Desktop && s.platform=="darwin" {86.0} else {8.0})
+        } else {76.0}
+        v.text_box("title",std.text.upper(title),.Fixed(left),.Fixed(18.0),v.style(ui.Style {
+            font:ui.Font {size_pt:12.0,face:ui.FACE_SEMIBOLD,explicit_face:true},
+            color:.Some(hero.ink(t.muted)),clip_children:true
+        }))
+        v.text_box("project",root.root_label,.Fill,.Fixed(18.0),v.style(ui.Style {
+            font:ui.Font {size_pt:13.0,face:ui.FACE_MONO,explicit_face:true},color:.Some(hero.ink(t.muted)),clip_children:true
+        }))
+    }
+}
+
+priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,small:bool) {
+    let ed=s.explorer.session
+    v.col("tree",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {left:8.0,right:9.0,top:if small {8.0} else {0.0},bottom:8.0},gap:4.0}) {mut v=>
+        if ed.tabs.show_project_tree() {
+            v.row("filters",ui.Box {align:.Center,gap:4.0}) {mut v=>
+                let query=ed.tree_query()
+                hero.input(mut v,"search",s.catalog.text("Search files"),query,t,
+                    hero.Input {icon:.Some(.Search),clearable:true,size:if small {.Lg} else {.Sm}}) {move value=>
+                    .Files(.Editor(.Query {text:move value}))
+                }
+                compact_action(mut v,"collapse",s.catalog.text("Collapse all folders"),.Minimize2,t,if small {40.0} else {22.0},
+                    .Files(.Editor(.Collapse)))
+                compact_action(mut v,"reload",s.catalog.text("Refresh"),.RefreshCw,t,if small {40.0} else {22.0},
+                    .Files(.Editor(.Refresh)))
+            }
+            v.scroll("rows",ui.Box {h:.Fill}) {mut v=>
+                let searching=!ed.tree_query().trim_view().is_empty()
+                if ed.rows.is_empty() && searching {
+                    hero.text(mut v,"none",s.catalog.text("No results"),t,hero.Text {size:12.0,muted:true,width:.Fill,align:.Center})
+                }
+                for i in 0..ed.rows.len() {
+                    let row=ed.rows[i]
+                    v.row_ix(i,ui.Box {align:.Center,h:.Fixed(if small {48.0} else {24.0}),pad:ui.Insets {
+                        left:std.f32.min(row.depth.to_f32()*14.0,width*0.55)
+                    }}) {mut v=>
+                        if row.kind!=.Entry {
+                            hero.text(mut v,"wait",s.catalog.text("Loading…"),t,hero.Text {size:12.0,muted:true})
+                            return
+                        }
+                        let active=ed.tabs.active is .Some(path) && path==row.path
+                        let open=ed.files.tree.expanded_at(row.path)
+                        let icon:hero.theme.IconName=if row.folder {if open {.FolderOpen} else {.Folder}}
+                            else if protocol.file_tabs_is_markdown(row.path) {.Info} else {hero.theme.IconName.FileText}
+                        let text=if searching {row.path} else {row.name}
+                        action(mut v,"select",row.name,text,t,ActionStyle {
+                            height:if small {44.0} else {24.0},size:if small {14.0} else {12.0},
+                            icon:.Some(icon),active,inset:6.0,glyph:14.0,muted:!active
+                        },.Files(.Editor(.Pick {index:i,generation:ed.row_generation})))
+                    }
+                }
+            }
+        } else {v.spacer("empty",.Fill,.Fill)}
+        if !small {
+            action(mut v,"return",s.catalog.text("Return to app"),s.catalog.text("Return to app"),t,
+                ActionStyle {icon:.Some(.ArrowLeft),height:32.0,muted:true,size:13.0},
+                .Files(.Editor(.Back {small:false})))
+        }
+    }
+}
+
+priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,folded:bool) {
+    let ed=s.explorer.session
+    let inline=ed.tabs.overlay==.Modal
+    let current=ed.tabs.revision
+    let active=s.explorer.ui.selected
+    let tabs=s.explorer.ui.tabs
+    if tabs.is_empty() && !inline {return}
+    v.row("toolbar",ui.Box {h:.Fixed(32.0),gap:2.0,align:.Center,pad:ui.Insets {left:6.0,right:11.0}}) {mut v=>
+        if folded {
+            compact_action(mut v,"panel",s.catalog.text("Show thread tools"),.PanelRight,t,24.0,.Files(.Editor(.Tree)))
+        }
+        if !tabs.is_empty() {
+            let room=std.f32.max(1.0,width-199.0)
+            let capacity=std.num.max(1u64,(room/146.0).to_u64())
+            let count=std.num.min(capacity,tabs.len())
+            let start=std.num.min(active.saturating_sub(count/2),tabs.len()-count)
+            let limit=start+count
+            let available=std.f32.max(1.0,(room-8.0)/count.to_f32())
+            let ideal=92.0f32
+            for i in start..limit {
+                ideal=std.f32.max(ideal,54.0+advance(s,mut v,tabs[i].label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}))
+            }
+            let item_width=std.f32.min(available,std.f32.min(192.0,ideal))
+            let colors=hero.theme.Theme {fill:t.background,segment:t.surface,field_radius:5.0,radius:5.0,..t}
+            v.stack("strip",ui.Box {h:.Fixed(36.0),w:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+                hero.tabs(mut v,"tabs",tabs[start..limit],active-start,colors,hero.Tabs {size:.Sm,item_width}) {target=>
+                    .Files(.Editor(.Select {index:start+target.index,revision:current}))
+                }
+                v.describe(0u8,s.catalog.text("Editor tabs"))
+                if item_width>=78.0 {
+                    v.row("close-buttons",ui.Box {h:.Fill,align:.Center,pad:ui.Insets {left:4.0}}) {mut v=>
+                        for i in start..limit {
+                            let row=ed.headers[i]
+                            v.row_ix(i,ui.Box {h:.Fill,w:.Fixed(item_width),align:.Center,pad:ui.Insets.xy(6.0,0.0)}) {mut v=>
+                                let icon=if protocol.file_tabs_is_markdown(row.path) {hero.theme.IconName.Info} else {hero.theme.IconName.FileText}
+                                hero.hero_icon(mut v,"icon",icon,12.0,t.accent,"")
+                                v.spacer("gap",.Fill,.Hug)
+                                let close=s.catalog.text("Close {basename}").to_owned().replace("{basename}",row.basename)
+                                action(mut v,"close",close,"",t,ActionStyle {
+                                    icon:.Some(.X),width:16.0,height:16.0,glyph:12.0,center:true,label:false,inset:0.0,muted:true
+                                },.Files(.Editor(.CloseTab {index:i,revision:current})))
+                            }
+                        }
+                    }
+                }
+            }
+            if count!=tabs.len() {
+                compact_action(mut v,"all",s.catalog.text("Open files"),.ChevronDown,t,28.0,.Files(.Editor(.Menu {action:"list"})))
+            }
+            if item_width<78.0 && active<ed.headers.len() {
+                let close=s.catalog.text("Close {basename}").to_owned().replace("{basename}",ed.headers[active].basename)
+                compact_action(mut v,"close-tab",close,.X,t,22.0,.Files(.Editor(.CloseTab {index:active,revision:current})))
+            }
+            compact_action(mut v,"more",s.catalog.text("More actions"),.Ellipsis,t,28.0,.Files(.Editor(.More {index:active,revision:current})))
+        }
+        if !tabs.is_empty() {
+            file_preview_control(s,mut v,t,24.0)
+            file_save_control(s,mut v,t)
+        } else {v.spacer("empty",.Fill,.Hug)}
+        if inline {compact_action(mut v,"close",s.catalog.text("Close editor"),.X,t,22.0,.Files(.Editor(.Back {small:false})))}
+    }
+}
+
+priv fn editor_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,height:f32,small:bool,folded:bool) {
+    let e=s.explorer
+    let ed=e.session
+    if !small {editor_controls(s,mut v,t,width,folded)}
+    if !ed.error.is_empty() {hero.field_error(mut v,"failed",s.catalog.text(ed.error),t)}
+    let .Some(path)=ed.tabs.active else {
+        v.col("select",ui.Box {h:.Fill,w:.Fill,align:.Center,justify:.Center}) {mut v=>
+            hero.text(mut v,"empty",s.catalog.text("Select a file to start editing."),t,hero.Text {size:14.0,muted:true,align:.Center,width:.Fill})
+        }
+        return
+    }
+    let .Some(buffer)=ed.tabs.buffer(path) else {return}
+    if buffer.awaiting_owner {
+        hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary},.Files(.Editor(.Retry)))
+        return
+    }
+    if buffer.loading {
+        hero.text(mut v,"loading",s.catalog.text("Loading editor…"),t,hero.Text {size:14.0,muted:true,align:.Center,width:.Fill})
+        return
+    }
+    if buffer.status!="ready" {
+        let label=match buffer.status {
+            "binary"=>"Binary file — preview unavailable."
+            "too_large"=>"This file is too large for the built-in editor."
+            _=>"This file uses an unsupported encoding."
+        }
+        hero.text(mut v,"unavailable",s.catalog.text(label),t,hero.Text {size:14.0,muted:true,align:.Center,width:.Fill})
+        return
+    }
+    let preview=protocol.file_tabs_is_markdown(path)
+    let available=height-(if small {if preview {56.0} else {0.0}} else {32.0})-(if ed.error.is_empty() {0.0} else {28.0})
+    let field_h=std.f32.max(48.0,available)
+    if ed.preview() && e.ui.preview is .Some(doc) {
+        v.scroll("rendered",ui.Box {h:.Fixed(field_h),pad:ui.Insets.all(16.0)}) {mut v=>
+            render_markdown(s,mut v,doc,EDITOR_MARKDOWN,width-32.0)
+        }
+    } else {
+        editor_input(s,mut v,t,field_h)
+    }
+    if small && preview {
+        v.row("actions",ui.Box {h:.Fixed(56.0),align:.Center,pad:ui.Insets {left:12.0,bottom:8.0}}) {mut v=>
+            file_preview_control(s,mut v,t,44.0)
+        }
+    }
+}
+
+/// The historical modal mode lives *inside* the main panel. It gets no
+/// overlay and no independent copy of the sidebar or the right panel.
+pub fn editor_inline(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
+    let h=v.height()
+    if !editor_prompt_open(s) && s.git.dialog==.Closed && s.explorer.dialog==.Closed {
+        v.key(.Escape,ui.Mods {},.Files(.Close))
+    }
+    v.col("source",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {
+        bg:.Some(hero.ink(t.background)),clip_children:true
+    })}) {mut v=>
+        editor_content(s,mut v,t,width,h,false,false)
+    }
+}
+
+/// Only explicit fullscreen and compact navigation occupy a separate page.
+priv fn editor_page(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,w:f32,h:f32,small:bool) {
+    let ed=s.explorer.session
+    let solo=if small {ed.showing_tree} else {w<660.0 && (ed.showing_tree || s.explorer.ui.tree_toggled)}
+    let can_browse=ed.tabs.show_project_tree()
+    let only_tree=solo && can_browse
+    let split=w>=660.0 && !small
+    let tree_width=if only_tree {w} else if split {350.0f32} else {0.0f32}
+    let content=std.f32.max(1.0,w-tree_width)
+    let header=if small {48.0f32} else {32.0f32}
+    let bg=ui.Style {bg:.Some(hero.ink(t.background)),clip_children:true}
+    v.col("workspace-page",ui.Box {w:.Fill,h:.Fixed(h),style:v.style(bg)}) {mut v=>
+        editor_top(s,mut v,t,small,only_tree)
+        v.row("columns",ui.Box {h:.Fill}) {mut v=>
+            if tree_width>0.0 {editor_sidebar(s,mut v,t,tree_width,small)}
+            if !only_tree {
+                v.col("source",ui.Box {h:.Fill,w:.Fill,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+                    editor_content(s,mut v,t,content,h-header,small,false)
+                }
+            }
+        }
+    }
+}
+
+pub fn editor_surface(s:Model,mut v:ui.View<Msg>) {
+    let small=compact(s.surface,v.width())
+    let t=if small {mobile_theme(s.theme)} else {s.theme}
+    let w=v.width()
+    let h=v.height()
+    if !editor_prompt_open(s) {
+        v.key(.Escape,ui.Mods {},.Files(.Editor(.Back {small})))
+    }
+    editor_page(s,mut v,t,w,h,small)
+    editor_prompts(s,mut v,t)
+}

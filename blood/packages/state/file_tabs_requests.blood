@@ -101,7 +101,7 @@ pub fn FileTabs.open(mut f: FileTabs, mut s: Connection, path: str, options: Fil
 
     let cached: Option<u64> = .None
     for i in 0..f.buffers.len() {
-        if f.buffers[i].path == open_path && !f.buffers[i].loading { cached = .Some(i); break }
+        if f.buffers[i].path == open_path && !f.buffers[i].loading && !f.buffers[i].awaiting_owner { cached = .Some(i); break }
     }
     if cached is .Some(index) {
         file_tabs_open_tabs(mut f, open_path, options.overlay, options.preview)
@@ -166,7 +166,7 @@ pub fn FileTabs.open(mut f: FileTabs, mut s: Connection, path: str, options: Fil
 pub fn FileTabs.save(mut f: FileTabs, mut s: Connection, path: str) -> Option<u64> {
     let root = if f.root is .Some(value) { value.clone() } else { return .None }
     let .Some(index) = file_tabs_buffer_index(f, path) else { return .None }
-    if f.buffers[index].status != "ready" || f.buffers[index].loading ||
+    if f.buffers[index].status != "ready" || f.buffers[index].loading || f.buffers[index].awaiting_owner ||
         f.buffers[index].save_id != 0 || !f.buffers[index].dirty { return .None }
     let op_id = file_tabs_next_id(mut f)
     let submitted = f.buffers[index].text.clone()

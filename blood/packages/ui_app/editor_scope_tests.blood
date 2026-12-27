@@ -1,0 +1,88 @@
+namespace ui_app
+
+test "Files command retains the focused editor, its unsaved text and the previous preview tab when opening a permanent file" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.connection.scopes=protocol.ALL_SCOPES
+    model.keys=ShortcutMap.compile("linux",protocol.shortcuts(r#"{"keybindings":[{"command":"files.open","key":"Ctrl+P","when":"hasProject"}]}"#)?)
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    assert h.model.project_index().is_some()
+    assert !h.model.git.visible
+    h.input(.Key {key:.Char(112),mods:ui.Mods {ctrl:true}})
+    h.redraw()
+    assert h.model.git.visible && h.model.git.files
+    let .Some(list)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(list.body)?=="listProjectTree"
+    let root=r#"{"result":{"directoryPath":"","entries":[{"name":"one.txt","path":"one.txt","type":"file"}]}}"#
+    assert h.model.connection.accept(list,200,root,"")
+    h.model.refresh_files()
+    h.model.open_editor("one.txt",.Modal)
+    editor_reply(mut h,"one.txt","One")?
+    h.model.open_editor_tab("linked.txt",.Modal,false)
+    editor_reply(mut h,"linked.txt","Two")?
+    assert h.model.explorer.session.tabs.tabs==["one.txt","linked.txt"]
+    assert h.model.explorer.session.tabs.preview==.Some("one.txt")
+    let id=inline_editor_id(h.model.explorer.generation)
+    let change=ui.FieldChange {operation:.Type,text:"Draft ",selection:ui.FieldSelection {anchor:0,caret:0}}
+    assert h.model.edit_document(id,change)
+    h.input(.Focus(id))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key {key:.Char(112),mods:ui.Mods {ctrl:true}})
+    h.redraw()
+    assert !h.model.git.visible && h.model.explorer.session.active()
+    assert h.model.explorer.editor.value()=="Draft Two"
+    assert h.find("surface/workspace/body/source").is_some()
+    assert h.find("surface/workspace/files-panel").is_none()
+    assert h.model.connection.demand.editor_project==h.model.git.repo.project
+}
+
+test "remote lists and file reads share the selected project location while compact and wide pages retain distinct navigation" {
+    for w in [390.0f32,1280.0] {
+        let model=provide {std.sys.Host} {ready_model(.Browser)?}
+        model.connection.scopes=protocol.ALL_SCOPES
+        model.git.repo.location=r#"{"kind":"posix","path":"/fixture/project","remoteServerId":"paired-host"}"#
+        model.editor_action(.Enter)
+        let .Some(list)=model.connection.take() else {assert false;return}
+        assert protocol.call_name(list.body)?=="listProjectTree"
+        let payload=std.json.Cursor.new(list.body).field("payload")?
+        assert payload.field("directoryPath")?.as_str()?==""
+        assert payload.field("projectLocation")?.field("path")?.as_str()?=="/fixture/project"
+        assert payload.field("projectLocation")?.field("remoteServerId")?.as_str()?=="paired-host"
+        let root=r#"{"result":{"directoryPath":"","entries":[{"name":"README.md","path":"README.md","type":"file"}]}}"#
+        assert model.connection.accept(list,200,root,"")
+        model.update_editor()
+        let h=hero.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        let page="surface/workspace-page"
+        let tree="$page/columns/tree"
+        let source="$page/columns/source"
+        h.redraw()
+        assert h.click("$tree/rows/#0/select/action")
+        h.redraw()
+        assert h.find("$source/loading").is_some() && !h.model.explorer.can_edit()
+        assert !h.model.explorer.session.set_text("README.md","stale editor callback")
+        assert h.model.explorer.session.tabs.buffers[0].text==""
+        assert h.scene.rect_of(editor_id(h.model.explorer.generation)).is_none()
+        let .Some(load)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(load.body)?=="readProjectFile"
+        let job=std.json.Cursor.new(load.body).field("payload")?
+        assert job.field("projectLocation")?.field("remoteServerId")?.as_str()?=="paired-host"
+        assert job.field("projectLocation")?.field("path")?.as_str()?=="/fixture/project"
+        assert job.field("path")?.as_str()?=="README.md"
+        let reply=r#"{"result":{"path":"README.md","content":"\u0023 Paired\n","modifiedAtMs":123.5,"status":"ready"}}"#
+        assert h.model.connection.accept(load,200,reply,"")
+        h.model.update_editor()
+        h.redraw()
+        let doc=editor_id(h.model.explorer.generation)
+        assert h.scene.rect_of(doc).is_some() && h.model.explorer.editor.value()=="# Paired\n"
+        let buffer=h.model.explorer.session.tabs.buffers[0]
+        assert !buffer.loading && buffer.saved=="# Paired\n" && buffer.text==buffer.saved && buffer.modified_at=="123.5"
+        if w<768.0 {
+            assert h.click("$page/top/back/action")
+            h.redraw()
+        }
+        assert h.scene.rect_of(doc).is_some()==(w>=768.0)
+        assert h.speak("$tree/rows/#0/select/action").contains("README.md")
+        assert h.find("$tree/filters/search/edit").is_some()
+    }
+}

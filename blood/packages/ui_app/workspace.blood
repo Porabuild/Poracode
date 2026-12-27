@@ -102,14 +102,14 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     if s.automations.open { automations_view(s, mut v); return }
     if s.page==.Settings { settings_view(s,mut v); return }
     let width = v.width()
+    let editing=s.explorer.session.active()
+    if editing && (small || s.explorer.session.tabs.overlay==.Fullscreen) {
+        editor_surface(s,mut v)
+        return
+    }
     if small && s.workflow.open { workflow_view(s,mut v,width) }
     else if small && s.git.visible { mobile_workspace(s, mut v) }
-    else if s.git.visible && s.git.files && s.explorer.data.file.is_some() {
-        v.col("workspace-page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
-            file_editor(s, mut v, t)
-        }
-    }
-    else if s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
+    else if !editing && s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
         (s.connection.workspace.projects.is_empty() ||
          (s.connection.workspace.projects.len() == 1 && s.connection.workspace.projects[0].id == "__lightcode_home__")) {
         welcome(s, mut v)
@@ -119,6 +119,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !desktop_web && !small))
         let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
         let usage=s.usage_rail.open
+        // An inline document is the main content. Preserve the selected
+        // right panel and its visibility independently of the editor.
         let panel=if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
             else if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) }
             else { panel_width(s, v.width(), sidebar) }
@@ -131,6 +133,10 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             if !small { rail(s, mut v) }
             if content > 1.0 {
                 v.col("body", ui.Box { h: .Fill }) { mut v =>
+                    if editing {
+                        editor_inline(s,mut v,t,content)
+                        return
+                    }
                     if mobile { mobile_home(s, mut v); return }
                     if browser_home { web_overview(s, mut v, content); return }
                     if !draft { chat_header(s, mut v, content) }
@@ -145,12 +151,15 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            if s.workflow.open && !usage { workflow_view(s,mut v,panel) }
+            if panel>0.0 && s.workflow.open && !usage { workflow_view(s,mut v,panel) }
             else if usage && panel>0.0 {usage_rail_panel(s,mut v,panel)}
             else if panel > 0.0 { git_panel(s, mut v, panel) }
         }
-        if panel == 0.0 && s.git.visible && !usage { git_overlay(s, mut v) }
-        if usage && panel==0.0 {usage_rail_overlay(s,mut v)}
+        if panel==0.0 {
+            if usage {usage_rail_overlay(s,mut v)}
+            else if s.workflow.open {workflow_view(s,mut v,width)}
+            else if s.git.visible {git_overlay(s,mut v)}
+        }
         if s.usage_rail.chooser {usage_rail_host(s,mut v)}
         if !small && s.usage_hint.visible {usage_hover(s,mut v)}
     }
@@ -168,7 +177,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             v.button_box("collapse", s.catalog.text("Collapse composer"), .Fill, .Fixed(blank), v.style(hit), Msg.CloseComposer)
         }
     }
-    if s.media.menu || s.media.preview!=0 {attachment_menu(s,mut v)}
+    if editing && editor_prompt_open(s) {editor_prompts(s,mut v,t)}
+    else if s.media.menu || s.media.preview!=0 {attachment_menu(s,mut v)}
     else if s.releases.open { whats_new(s,mut v) }
     else if s.meter.detail { usage_dialog(s,mut v) }
     else if s.fork.stage != .Closed { fork_dialog(s,mut v) }

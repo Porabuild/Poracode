@@ -3,7 +3,7 @@ namespace state
 /// Update a ready, loaded buffer's draft text; editing promotes preview.
 pub fn FileTabs.update_buffer(mut tabs: FileTabs, path: str, content: str) {
     let .Some(index) = file_tabs_buffer_index(tabs, path) else { return }
-    if tabs.buffers[index].status != "ready" || tabs.buffers[index].loading { return }
+    if tabs.buffers[index].status != "ready" || tabs.buffers[index].loading || tabs.buffers[index].awaiting_owner { return }
     let saved = tabs.buffers[index].saved.clone()
     let instance = file_tabs_next_instance(mut tabs)
     if tabs.preview is .Some(current) && current == path { tabs.preview = .None }

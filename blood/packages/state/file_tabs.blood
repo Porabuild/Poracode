@@ -35,6 +35,7 @@ pub struct FileTabsBuffer {
     pub bom: bool = false
     pub dirty: bool = false
     pub loading: bool = false
+    pub awaiting_owner:bool = false
     pub binary: Option<str> = .None
     pub size_bytes: Option<u64> = .None
     pub save_id: u64 = 0

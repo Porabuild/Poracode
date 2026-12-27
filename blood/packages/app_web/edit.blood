@@ -33,6 +33,36 @@ priv fn project_field_style(mut input:ui.engine.A11yNode, style:ui.Style, fallba
     }
 }
 
+/// A modal drawer removes the DOM edit layer. Project the retained code
+/// as clipped lines at the same origin and pitch as the visible document.
+/// Avoid the paragraph renderer's center alignment across the whole field.
+priv fn covered_document(mut runs:Vec<ui.engine.TextRun>,at:ui.Rect,start:u32,end:u32,source:str) {
+    if source.is_empty() || start>=end {return}
+    let count=runs.len()
+    for i in 0..count {
+        let run=runs[i]
+        if run.byte_off<start || run.byte_off>=end {continue}
+        let origin=std.simd.f32x4.to_array(run.rect)
+        let y=at.y+4.0
+        let off=0u64
+        let first=true
+        while off<source.len() && y<at.y+at.h {
+            let line=source.find_from("\n",off)??source.len()
+            let after=if line>off && source.byte(line-1)==13 {line-1} else {line}
+            let rect=std.simd.f32x4.from_array([origin[0],y,origin[2],20.0])
+            let row=ui.engine.TextRun {
+                rect,face:ui.FACE_MONO,size_milli:208u16,
+                byte_off:start+off.to_u32(),byte_len:(after-off).to_u32(),..run
+            }
+            if first {runs[i]=row;first=false}
+            else if after>off {runs.push(row)}
+            y+=20.0
+            off=line+1
+        }
+        break
+    }
+}
+
 priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
     let shown=s.surface.win.slab.shown
     let decl=s.surface.win.slab.v.decl
@@ -52,6 +82,15 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             }
             continue
         }
+        let start=decl.text_at[i]
+        let end=start+decl.text_len[i]
+        // A modal filters the background field out of both the accessible
+        // controls and the hit list before this adapter sees them.
+        if frame.has_modal && s.model.explorer.is_document(entry.id) &&
+            s.surface.win.rect_of(entry.id) is .Some(rect) {
+            covered_document(mut s.surface.runs,rect,start,end,s.model.explorer.editor.value())
+            continue
+        }
         let .Some(semantic) = s.surface.win.a11y.node(entry.id) else { continue }
         for target in s.surface.mirror.hits {
             if target.id != entry.id || !(target.kind is .Button) { continue }
@@ -59,9 +98,14 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             control.reserved = MULTILINE | (if entry.id == ui_app.compact_editor() {COLLAPSED}
                 else if s.model.is_prompt(entry.id) {COMPOSER}
                 else if ui_app.is_commit_field(entry.id.bits) {COMMIT}
-                else if entry.id == ui_app.editor_id(s.model.explorer.generation) {DOCUMENT}
+                else if s.model.explorer.is_document(entry.id) {DOCUMENT}
                 else {0u16})
-            project_field_style(mut control,style,decl.font[i].align)
+            // The source editor owns its monospace line height and padding
+            // in the browser stylesheet. Other multiline widgets use the
+            // same field insets as the native HeroUI text area.
+            if control.reserved & DOCUMENT == 0 {
+                project_field_style(mut control,style,decl.font[i].align)
+            }
             control.x = target.at.x
             control.y = target.at.y
             control.w = target.at.w
@@ -74,8 +118,6 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
                 frame.selection_anchor = entry.selection.anchor.to_u32()
             }
             // Paint text once, including while the browser is composing.
-            let start = decl.text_at[entry.node.to_u64()]
-            let end = start + decl.text_len[entry.node.to_u64()]
             s.surface.runs.retain { draw => draw.byte_off < start || draw.byte_off >= end }
             break
         }
@@ -87,6 +129,24 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     mount_field(mut s, mut frame)
     // hero.tabs projects the label as the value on its selectable row.
     // Reuse the text slice already committed by the accessibility tree.
+    if s.model.explorer.session.active() && !ui_app.editor_prompt_open(s.model) {
+        let id=ui_app.editor_tabs_id(s.model.explorer.session.tabs.overlay==.Modal)
+        if s.surface.win.a11y.node(id) is .Some(group) && group.value_len!=0 {
+            let parent=id.child("items")
+            for node in mut s.surface.controls {
+                if node.role!=7u8 || node.label_len!=0 || node.value_len==0 || (node.flags&ui.SELECTABLE)==0 {continue}
+                let belongs=for i in 0..s.model.explorer.ui.tabs.len() {
+                    if parent.index(i).bits==node.id {break true}
+                } else {false}
+                if !belongs {continue}
+                node.reserved=node.reserved|8u16
+                node.label_at=node.value_at
+                node.label_len=node.value_len
+                node.value_at=group.value_at
+                node.value_len=group.value_len
+            }
+        }
+    }
     if s.model.workflow.open || s.model.automations.open || s.model.gh_actions.open {
         for node in mut s.surface.controls {
             if node.role == 7u8 && node.label_len == 0 && node.value_len > 0 && (node.flags & ui.SELECTABLE)!=0 {

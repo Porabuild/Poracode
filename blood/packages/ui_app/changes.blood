@@ -3,7 +3,7 @@ namespace ui_app
 pub fn panel_width(s: Model, width: f32, sidebar: f32) -> f32 {
     if !s.git.visible { return 0.0 }
     let body = width - sidebar
-    if s.git.maximized || compact(s.surface, width) { return body }
+    if (s.git.maximized && !s.explorer.session.active()) || compact(s.surface, width) { return body }
     if body - 480.0 < 540.0 { return 0.0 }
     480.0
 }
@@ -13,7 +13,7 @@ pub fn git_overlay(s: Model, mut v: ui.View<Msg>) {
     let t = hero.theme.Theme { overlay: s.theme.background, radius: 0.0, ..s.theme }
     hero.drawer(mut v, "review-panel", "", .Right, t, hero.Panel {
         width, padding: 0.0, gap: 0.0, close_button: false
-    }, Msg.Git(.Toggle)) { mut v => git_panel(s, mut v, width) }
+    }, Msg.Git(.Hide)) { mut v => git_panel(s, mut v, width) }
 }
 
 priv fn paint_line(mut v: ui.View<Msg>, line: state.DiffLine, t: hero.theme.Theme) {
@@ -68,6 +68,10 @@ priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot:
         hero.text(mut v, "counts", file.counts, t, hero.Text {
             size: 11.0, color: .Some(if file.deletions > 0 { t.muted } else { t.success })
         })
+        action(mut v,"edit",s.catalog.text("Open in editor"),"",t,ActionStyle {
+            icon:.Some(.Pencil),height:24.0,width:24.0,glyph:14.0,center:true,label:false,inset:0.0,muted:true
+            disabled:blocked || !s.connection.can_call("readProjectFile")
+        },.Git(.OpenChange(slot)))
         let name = s.catalog.text(if file.staged { "Unstage" } else { "Stage" })
         let available = s.connection.can_call(if file.staged { "gitUnstage" } else { "gitStage" })
         action(mut v, "stage", name, "", t, ActionStyle {
@@ -120,7 +124,7 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
             compact_action(mut v, "trees", s.catalog.text("Worktrees"), .GitMerge, t, 28.0, .Git(.Show(.Worktrees)))
             compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Git(.Refresh))
             v.spacer("space", .Fill, .Hug)
-            compact_action(mut v, "close", s.catalog.text("Hide panel"), .PanelRight, t, 28.0, .Git(.Toggle))
+            compact_action(mut v, "close", s.catalog.text("Hide panel"), .PanelRight, t, 28.0, .Git(.Hide))
         }
         v.col("review", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(9.0), style: v.style(box) }) { mut v =>
             v.row("bar", ui.Box { h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>

@@ -31,6 +31,12 @@ pub fn TranscriptSelection.finish(mut selection: TranscriptSelection, serial: u6
 }
 
 pub fn Model.transcript_action(mut s: Model, action: TranscriptAction, mut cmds: ui.Cmds<Msg>) {
+    if s.explorer.session.active() && !(action is .Clear { .. }) {
+        if s.preview_action(action) {
+            cmds.after(std.time.Duration {ns:1800000000},.Transcript(.Clear(s.selection.serial)))
+        }
+        return
+    }
     let t = s.connection.timeline
     match action {
         .Pan { item, revision, block, limit, amount, mode } => {
@@ -68,4 +74,31 @@ pub fn Model.transcript_action(mut s: Model, action: TranscriptAction, mut cmds:
     if !s.selection.source.is_empty() {
         cmds.after(std.time.Duration { ns: 1800000000 }, .Transcript(.Clear(s.selection.serial)))
     }
+}
+
+priv fn Model.preview_action(mut s:Model,action:TranscriptAction) -> bool {
+    if !s.explorer.session.current(s.connection) || !s.explorer.session.preview() {return false}
+    let .Some(doc)=std.mem.replace(mut s.explorer.ui.preview,.None) else {return false}
+    defer {s.explorer.ui.preview=.Some(move doc)}
+    let generation=s.explorer.generation
+    match action {
+        .Pan {item,revision,block,limit,amount,mode} if item==EDITOR_MARKDOWN && revision==generation => {
+            doc.pan_code(block,limit,amount,mode)
+        }
+        .Wrap {item,revision,block} if item==EDITOR_MARKDOWN && revision==generation => doc.wrap_code(block)
+        .CopyCode {item,revision,block} if item==EDITOR_MARKDOWN && revision==generation => {
+            if block>=doc.blocks.len() || doc.blocks[block].kind!=.Code {return false}
+            s.selection.offer(s.explorer.ui.preview_owner,.Some(block),doc.blocks[block].source.clone())
+            return true
+        }
+        .CopyLink {item,revision,block,line,part} if item==EDITOR_MARKDOWN && revision==generation => {
+            if block>=doc.blocks.len() || line>=doc.blocks[block].lines.len() {return false}
+            let row=doc.blocks[block].lines[line]
+            if part>=row.parts.len() || row.parts[part].link.is_empty() {return false}
+            s.selection.offer(s.explorer.ui.preview_owner,.None,row.parts[part].link.clone())
+            return true
+        }
+        _=>()
+    }
+    false
 }

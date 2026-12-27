@@ -23,7 +23,7 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
         let entry = ActionStyle { height: 44.0, size: 14.0 }
         if !group {
             let edit = s.catalog.text("Open in editor")
-            action(mut v, "edit", edit, edit, t, ActionStyle { icon: .Some(.Pencil), ..entry }, .Git(.EditFile))
+            action(mut v, "edit", edit, edit, t, ActionStyle { icon: .Some(.Pencil), ..entry }, .Git(.EditFile(compact(s.surface,v.width()))))
         }
         let label = if group { if staged { "Unstage all" } else { "Stage all" } }
             else if staged { "Unstage" } else { "Stage" }

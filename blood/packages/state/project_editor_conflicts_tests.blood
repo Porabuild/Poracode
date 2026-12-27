@@ -1,0 +1,44 @@
+namespace state
+
+test "a rejected save offers only verified conflicts and never refreshes away a newer edit" {
+    for case_name in ["same","denied","cancel","accept","typed","renamed"] {
+        let c=provide {std.sys.Host} {file_tabs_host_connection()?}
+        let e=ProjectEditor.new()
+        assert e.start(mut c,editor_demo_root(),"note.txt",.Modal)
+        let .Some(opened)=c.take() else {assert false;return}
+        assert c.accept(opened,200,file_tabs_host_ready_response("note.txt","one","1"),"")
+        e.update(mut c)
+        assert e.set_text("note.txt","draft")
+        assert e.save(mut c)
+        let .Some(write)=c.take() else {assert false;return}
+        assert c.accept(write,if case_name=="denied" {403} else {502},file_tabs_host_error("denied","Save failed"),"")
+        e.update(mut c)
+        assert e.conflict.is_empty() && e.tabs.buffers[0].text=="draft" && !e.error.is_empty()
+        if case_name=="denied" {assert c.take().is_none();continue}
+        let .Some(read)=c.take() else {assert false;return}
+        assert protocol.call_name(read.body)?=="readProjectFile" && !e.save(mut c)
+        if case_name=="typed" {assert e.set_text("note.txt","newer draft")}
+        let path=if case_name=="renamed" {"other.txt"} else {"note.txt"}
+        let same=case_name=="same"
+        let data=file_tabs_host_ready_response(path,if same {"one"} else {"another"},if same {"1"} else {"2.25"})
+        assert c.accept(read,200,data,"")
+        e.update(mut c)
+        assert c.take().is_none() && e.tabs.buffers[0].dirty && e.saved==0
+        if case_name=="typed" {
+            assert e.conflict.is_empty() && e.tabs.buffers[0].text=="newer draft"
+        } else if case_name=="same" || case_name=="renamed" {
+            assert e.conflict.is_empty() && e.tabs.buffers[0].text=="draft"
+        } else {
+            assert e.conflict=="note.txt" && e.tabs.buffers[0].text=="draft"
+            if case_name=="cancel" {
+                e.cancel()
+                assert e.conflict.is_empty() && e.tabs.buffers[0].dirty && e.tabs.buffers[0].text=="draft"
+            } else {
+                assert !e.confirm(mut c)
+                assert e.conflict.is_empty() && !e.tabs.buffers[0].dirty
+                assert e.tabs.buffers[0].text=="another" && e.tabs.buffers[0].modified_at=="2.25"
+            }
+        }
+        assert c.take().is_none() && c.receipts_idle()
+    }
+}

@@ -58,3 +58,33 @@ test "reattaching the same file root refreshes clean tabs while retaining unsent
     assert tabs.buffers[1].text=="draft" && tabs.buffers[1].saved=="baseline" && tabs.buffers[1].dirty
     assert c.take().is_none()
 }
+
+test "an interrupted read never exposes an empty writable buffer during reattachment or a failed refresh" {
+    let a=provide {std.sys.Host} {file_tabs_host_connection()?}
+    let b=provide {std.sys.Host} {file_tabs_host_connection()?}
+    let root=file_tabs_host_root("stable",r#"{"kind":"posix","path":"/repo"}"#,true)
+    let tabs=FileTabs.new()
+    tabs.bind(mut a,root)
+    let _=tabs.open(mut a,"first.md",FileTabsOpenOptions {})
+    let .Some(old)=a.take() else {assert false;return}
+    assert protocol.call_name(old.body)?=="readProjectFile"
+    assert tabs.buffers[0].loading
+    b.epoch=a.epoch+1
+    tabs.bind(mut b,root)
+    assert tabs.buffers[0].awaiting_owner
+    tabs.update_buffer("first.md","stale edit")
+    assert tabs.buffers[0].text.is_empty() && tabs.save(mut b,"first.md").is_none()
+    let .Some(check)=b.take() else {assert false;return}
+    assert b.accept(check,200,file_tabs_host_ready_response("second.md","wrong path","4.25"),"")
+    tabs.update(mut b)
+    assert tabs.buffers[0].awaiting_owner && tabs.buffers[0].text.is_empty()
+    assert tabs.refresh(mut b,.None)
+    let .Some(retry)=b.take() else {assert false;return}
+    assert b.accept(retry,200,file_tabs_host_ready_response("first.md","original","4.25"),"")
+    tabs.update(mut b)
+    assert !tabs.buffers[0].awaiting_owner && tabs.buffers[0].text=="original"
+    tabs.update_buffer("first.md","valid edit")
+    assert tabs.save(mut b,"first.md").is_some()
+    let .Some(save)=b.take() else {assert false;return}
+    assert std.json.Cursor.new(save.body).field("payload")?.field("baseModifiedAtMs")?.as_f64()?==4.25
+}

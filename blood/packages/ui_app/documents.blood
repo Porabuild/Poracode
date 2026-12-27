@@ -7,8 +7,9 @@ pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
     if id==skill_editor_id() {return s.edit_skill_draft(change)}
     if id==memory_editor_id() {return s.edit_memory(change)}
     if is_commit_field(id.bits) {return s.git.edit_commit(change)}
-    if id==editor_id(s.explorer.generation) {
-        return s.git.files && s.git.visible && s.explorer.edit(change)
+    if s.explorer.is_document(id) {
+        return s.explorer.session.current(s.connection) &&
+            s.connection.can_call("writeProjectFile") && s.explorer.edit(change)
     }
     if !s.is_prompt(id) && id!=compact_editor() {return false}
     if !s.can_edit() || !s.composer.current.doc.apply(change) {return false}

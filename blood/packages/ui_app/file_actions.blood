@@ -1,12 +1,13 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum FileDialog { Closed, Add, NewFile, NewFolder, Discard, Leave, Conflict, Actions, Rename, Delete }
+pub enum FileDialog { Closed, Add, NewFile, NewFolder, Actions, Rename, Delete }
 
 pub enum FileMessage {
     Show { dialog: FileDialog }
     Dismiss
-    Open { index: u64, revision: u64 }
+    Open { index: u64, revision: u64, wide:bool }
+    Editor {action:EditorAction}
     Actions { index: u64, revision: u64 }
     Up
     Refresh
@@ -14,7 +15,7 @@ pub enum FileMessage {
     Query { value: str }
     Input { change: ui.FieldChange }
     Name { value: str }
-    Confirm
+    Confirm {small:bool}
     Save
     Close
 }
@@ -22,26 +23,26 @@ pub enum FileMessage {
 pub struct Explorer {
     pub data: state.Files = state.Files.new()
     pub editor: hero.TextAreaState = hero.TextAreaState.new("")
-    pub base: str = ""
+    pub session:state.ProjectEditor=state.ProjectEditor.new()
+    pub ui:EditorSurface=EditorSurface {}
     pub open_path: str = ""
     pub active: str = ""
     pub dialog: FileDialog = .Closed
     pub name: str = ""
     pub record: Option<protocol.FileEntry> = .None
+    pub created_compact:bool=false
     pub searching: bool = false
     pub generation: u64 = 0
     pub lines: str = ""
-    pub saved: u64 = 0
-    pub initial: bool = false
-    pub pending: str = ""
 }
 
 pub fn Explorer.dirty(explorer: Explorer) -> bool {
-    !explorer.open_path.is_empty() && explorer.editor.value() != explorer.base
+    explorer.session.tabs.has_dirty_buffers()
 }
 
 pub fn Explorer.can_edit(e: Explorer) -> bool {
-    e.data.file is .Some(item) && item.status == "ready" && e.dialog == .Closed && e.data.op != "writeProjectFile"
+    e.session.ready() && !e.session.preview() && e.dialog==.Closed && !e.session.pending_exit &&
+        e.session.pending_close.is_empty() && e.session.conflict.is_empty() && e.ui.menu_path.is_empty() && !e.ui.list_open
 }
 
 priv fn line_numbers(text: str) -> str {
@@ -60,86 +61,45 @@ priv fn line_numbers(text: str) -> str {
 
 pub fn Explorer.edit(mut e: Explorer, change: ui.FieldChange) -> bool {
     if !e.can_edit() || !e.editor.apply(change) { return false }
-    if !(change.operation is .Select) { e.lines = line_numbers(e.editor.value()) }
+    if !(change.operation is .Select) {
+        let value=e.editor.value().to_owned()
+        if !e.session.set_text(e.open_path,value) {return false}
+        e.lines=line_numbers(value)
+        e.project_edits()
+    }
     true
-}
-
-priv fn install_file(mut e: Explorer) {
-    let .Some(current) = e.data.file else { return }
-    e.open_path = current.path.clone()
-    let last = current.path.rfind("/") ?? current.path.len()
-    e.active = if last < current.path.len() { current.path[last + 1..current.path.len()].clone() } else { current.path.clone() }
-    e.base = current.text.replace("\r\n", "\n").replace("\r", "\n")
-    e.editor = hero.TextAreaState.new(e.base.clone())
-    e.lines = line_numbers(e.base)
-    e.generation += 1
-    e.initial = true
-    e.dialog = .Closed
-    e.data.invalid = ""
 }
 
 pub fn Model.show_files(mut s: Model) {
     if s.git.repo.host != s.connection.host_id || s.git.repo.project.is_empty() { return }
-    if s.explorer.data.location != s.git.repo.location && s.explorer.dirty() { s.explorer.dialog = .Leave; return }
+    if s.explorer.session.active() && s.explorer.session.tabs.overlay==.Fullscreen {return}
     s.explorer.data.bind(s.git.repo)
     s.connection.watch_editor(s.git.repo.project, s.git.repo.worktree)
     s.explorer.data.update(mut s.connection)
 }
 
-pub fn Model.open_file(mut s: Model, path: str) {
-    if s.explorer.dirty() && path != s.explorer.open_path {
-        s.explorer.pending = path.clone()
-        s.explorer.dialog = .Discard
-        return
+pub fn Model.open_file(mut s:Model,path:str) {
+    s.open_editor(path,.Fullscreen)
+}
+
+pub fn Model.refresh_files(mut s:Model) {
+    if s.explorer.session.active() {
+        s.update_editor()
+        if s.explorer.session.tabs.overlay==.Fullscreen || !s.git.files || !s.git.visible {return}
     }
-    if !s.explorer.data.open(mut s.connection, path) { s.explorer.data.invalid = "path" }
-}
-
-priv fn close_file(mut e: Explorer) {
-    e.open_path = ""
-    e.active = ""
-    e.base = ""
-    e.lines = ""
-    e.editor = hero.TextAreaState.new("")
-    e.data.close()
-    e.dialog = .Closed
-}
-
-pub fn Model.refresh_files(mut s: Model) {
-    if s.explorer.data.host.is_empty() { return }
-    let before = s.explorer.data.revision
+    if s.explorer.data.host.is_empty() {return}
     s.explorer.data.update(mut s.connection)
-    if s.explorer.data.saved != s.explorer.saved {
-        s.explorer.saved = s.explorer.data.saved
-        if s.explorer.data.file is .Some(file) { s.explorer.base = file.text.clone() }
-        s.git.repo.dirty = true
-        s.git.repo.update(mut s.connection)
+    if !s.explorer.data.created_path.is_empty() {
+        let path=std.mem.replace(mut s.explorer.data.created_path,"")
+        if s.git.files && s.git.visible && s.explorer.data.location==s.git.repo.location {
+            s.open_editor_tab(path,if s.explorer.created_compact {.Fullscreen} else {.Modal},false)
+        }
     }
-    if s.explorer.data.revision == before { return }
-    if s.explorer.data.pending_copy.is_some() {
-        if s.explorer.dirty() { s.explorer.dialog = .Conflict; return }
-        s.explorer.data.file = std.mem.replace(mut s.explorer.data.pending_copy, .None)
-        install_file(mut s.explorer)
-        return
-    }
-    if s.explorer.data.file is .Some(file) && file.path != s.explorer.open_path { install_file(mut s.explorer) }
 }
 
 priv fn confirm_file(mut s: Model) {
     let dialog = s.explorer.dialog
     match dialog {
-        .Discard | .Leave => {
-            close_file(mut s.explorer)
-            if dialog == .Leave { s.git.visible = false; s.connection.watch_editor("", "") }
-            let path = std.mem.replace(mut s.explorer.pending, "")
-            if !path.is_empty() { s.open_file(path) }
-        }
-        .Conflict => {
-            if s.explorer.data.pending_copy.is_some() {
-                s.explorer.data.file = std.mem.replace(mut s.explorer.data.pending_copy, .None)
-                install_file(mut s.explorer)
-            }
-        }
         .NewFile | .NewFolder | .Rename | .Delete => {
             let item = s.explorer.record
             let name = s.explorer.name.trim()
@@ -160,21 +120,25 @@ priv fn confirm_file(mut s: Model) {
 pub fn Model.file_action(mut s: Model, msg: FileMessage) {
     match msg {
         .Show(dialog) => { s.explorer.dialog = dialog; s.explorer.name = "" }
-        .Dismiss => { s.explorer.dialog = .Closed; s.explorer.pending = ""; s.explorer.name = "" }
-        .Input(edit) => { let _ = s.explorer.edit(edit) }
+        .Dismiss => { s.explorer.dialog = .Closed; s.explorer.name = "" }
+        .Input(edit) => {
+            if s.explorer.session.current(s.connection) && s.connection.can_call("writeProjectFile") {
+                let _=s.explorer.edit(edit)
+            }
+        }
         .Name(value) => s.explorer.name = value.clone()
-        .Confirm => confirm_file(mut s)
+        .Confirm(small) => {
+            if s.explorer.dialog==.NewFile {s.explorer.created_compact=small}
+            confirm_file(mut s)
+        }
         .Save => {
-            if s.explorer.data.pending_copy.is_some() { s.explorer.dialog = .Conflict; return }
-            if !s.explorer.dirty() || !s.explorer.can_edit() { return }
-            let value = s.explorer.editor.value().to_owned()
-            if !s.explorer.data.save(mut s.connection, value) { s.explorer.data.invalid = "write" }
+            if s.explorer.session.current(s.connection) && s.connection.can_call("writeProjectFile") {
+                let _=s.explorer.session.save(mut s.connection)
+                s.update_editor()
+            }
         }
-        .Close => {
-            if s.explorer.data.op == "writeProjectFile" { return }
-            if s.explorer.dirty() { s.explorer.dialog = .Discard }
-            else { close_file(mut s.explorer) }
-        }
+        .Close => s.editor_action(.Back {small:false})
+        .Editor(action) => s.editor_action(action)
         .Up => { s.explorer.data.up(); s.explorer.data.update(mut s.connection) }
         .Refresh => { s.explorer.data.need_listing = true; s.explorer.data.update(mut s.connection) }
         .Search => {
@@ -190,14 +154,14 @@ pub fn Model.file_action(mut s: Model, msg: FileMessage) {
             s.explorer.data.need_listing = true
             s.explorer.data.update(mut s.connection)
         }
-        .Open { index, revision } => {
+        .Open { index, revision, wide } => {
             let e = s.explorer.data
             if revision != e.revision || index >= e.rows.len() { return }
             let path = e.rows[index].path.clone()
             if e.rows[index].folder {
                 s.explorer.searching = false
                 if s.explorer.data.browse(path) { s.explorer.data.update(mut s.connection) }
-            } else { s.open_file(path) }
+            } else { s.open_editor(path,if wide {.Modal} else {.Fullscreen}) }
         }
         .Actions { index, revision } => {
             if revision != s.explorer.data.revision || index >= s.explorer.data.rows.len() { return }

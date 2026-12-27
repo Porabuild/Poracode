@@ -3240,8 +3240,8 @@
     {
       "id": "procedure:searchProjectTree",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["search-file-names"]
+      "status": "verified",
+      "proofs": ["editor-tree-search", "search-file-names"]
     },
     {
       "id": "procedure:setAcpRegistryAgentAuth",
@@ -5214,8 +5214,8 @@
     },
     {
       "id": "shortcut:editor.close",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["editor-commands"]
     },
     {
       "id": "shortcut:editor.open",
@@ -5229,13 +5229,13 @@
     },
     {
       "id": "shortcut:editor.toggle-markdown-preview",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["editor-commands"]
     },
     {
       "id": "shortcut:files.open",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["editor-files-command"]
     },
     {
       "id": "shortcut:files.toggle",
@@ -5304,13 +5304,13 @@
     },
     {
       "id": "shortcut:tab.next",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["editor-remaining"]
     },
     {
       "id": "shortcut:tab.previous",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["editor-remaining"]
     },
     {
       "id": "shortcut:terminal.command.run",
@@ -5408,7 +5408,7 @@
       "id": "view:FileEditorOverlay",
       "source": "src/renderer/views/FileEditorOverlay",
       "status": "partial",
-      "proofs": ["compact-workspace"]
+      "proofs": ["compact-workspace", "editor-remaining"]
     },
     {
       "id": "view:GitHubActionsView",

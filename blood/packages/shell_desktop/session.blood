@@ -17,7 +17,8 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                 continue
             }
             let selected = thread.is_empty()
-            let open_git = panel == "git" || panel == "diff"
+            let open_editor=panel=="editor" || panel=="editor-inline" || panel=="editor-git"
+            let open_git = panel == "git" || panel == "diff" || open_editor
             let open_diff = panel == "diff"
             let open_workflow = panel == "workflow"
             let open_pullreq=panel=="pull-requests"
@@ -99,6 +100,18 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         open_git = false
                         continue
                     }
+                    if selected && open_editor {
+                        open_editor=false
+                        if panel=="editor-git" {
+                            let repo=model.git.repo
+                            let .Some(index)=repo.snapshot.status.unstaged.find_index {entry=>entry.path=="hello.txt"} else {fail .Bootstrap}
+                            model.repository_action(.OpenChange(ui_app.FileSlot {index,revision:repo.revision,staged:false}))
+                        } else {
+                            model.repository_action(.ChangeTab(true))
+                            model.open_editor("hello.txt",if panel=="editor" {.Fullscreen} else {.Modal})
+                        }
+                        continue
+                    }
                     if selected && open_diff {
                         let repo = model.git.repo
                         if repo.snapshot.status.unstaged.is_empty() { std.sys.Stdio.eprintln("No unstaged changes to capture."); fail .Bootstrap }
@@ -110,6 +123,11 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         if (panel=="settings-mcp" || panel=="project-mcp") && !model.server_page.loaded {fail .Bootstrap}
                         if panel=="settings-profile" && model.profile.data.core.is_none() {
                             std.sys.Stdio.eprintln("No profile core response from the capture host.")
+                            fail .Bootstrap
+                        }
+                        if (panel=="editor" || panel=="editor-inline" || panel=="editor-git") && (!model.explorer.session.ready() ||
+                            model.explorer.open_path!="hello.txt" || !model.explorer.editor.value().contains("fixture data")) {
+                            std.sys.Stdio.eprintln("No ready project document for capture.")
                             fail .Bootstrap
                         }
                         if panel == "workflow" && model.workflow.run.is_none() { fail .Bootstrap }

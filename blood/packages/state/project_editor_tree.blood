@@ -1,0 +1,100 @@
+namespace state
+
+pub fn ProjectEditor.ensure_tree(mut e:ProjectEditor,mut c:Connection) {
+    if e.view_id!=0 || !e.tabs.show_project_tree() || !c.can_call("listProjectTree") {return}
+    let .Some(root)=e.tabs.root else {return}
+    let scope=TreeOpsRoot {
+        project_id:root.project.clone(),location:root.location.clone(),worktree_path:root.worktree.clone()
+        remote_server_id:if root.remote {root.host.clone()} else {""}
+    }
+    let now=c.clock()
+    e.view_id=e.files.mount(mut c,scope,true,now)
+    e.rebuild_rows()
+}
+
+pub fn ProjectEditor.tree_query(e:ProjectEditor) -> str {
+    let .Some(index)=e.files.view_index(e.view_id) else {return ""}
+    e.files.views[index].search_query.clone()
+}
+
+pub fn ProjectEditor.search(mut e:ProjectEditor,mut c:Connection,query:str) {
+    if !e.current(c) || e.view_id==0 {return}
+    let now=c.clock()
+    e.files.set_search_query(mut c,e.view_id,query,now)
+    e.rebuild_rows()
+}
+
+pub fn ProjectEditor.tree_action(mut e:ProjectEditor,mut c:Connection,action:str) {
+    if !e.current(c) || e.view_id==0 {return}
+    let now=c.clock()
+    let _=e.files.handle_root_action(mut c,e.view_id,action,now)
+    e.tree_tick(mut c,now)
+    e.rebuild_rows()
+}
+
+priv fn ProjectEditor.rebuild_rows(mut e:ProjectEditor) {
+    e.row_generation+=1
+    e.rows.clear()
+    let .Some(vi)=e.files.view_index(e.view_id) else {return}
+    let view=e.files.views[vi]
+    if view.search_query.trim_view().is_empty() {
+        e.rows=tree_ops_flatten_rows(e.files.tree,view.draft)
+    } else {
+        for entry in view.search_results {
+            e.rows.push(TreeOpsRow {
+                kind:.Entry,name:entry.name.clone(),path:entry.path.clone(),folder:entry.folder,children:entry.children
+            })
+        }
+    }
+}
+
+pub fn ProjectEditor.entry(e:ProjectEditor,index:u64,generation:u64) -> Option<protocol.FileEntry> {
+    if e.row_generation!=generation || index>=e.rows.len() || e.rows[index].kind!=.Entry {return .None}
+    let row=e.rows[index]
+    .Some(protocol.FileEntry {name:row.name.clone(),path:row.path.clone(),folder:row.folder,children:row.children})
+}
+
+pub fn ProjectEditor.activate(mut e:ProjectEditor,mut c:Connection,index:u64,generation:u64) {
+    if !e.current(c) || e.view_id==0 {return}
+    let .Some(item)=e.entry(index,generation) else {return}
+    if !protocol.relative_path(item.path) {return}
+    let now=c.clock()
+    if !e.tree_query().trim_view().is_empty() {
+        e.files.open_search_result(mut c,e.view_id,item,now)
+        e.tree_tick(mut c,now)
+        e.rebuild_rows()
+    } else if item.folder {
+        e.files.toggle_directory(mut c,e.view_id,item.path,now)
+        e.rebuild_rows()
+    } else {
+        e.open_path(mut c,item.path,true)
+    }
+}
+
+/// Keep timer work out of idle frames. Ownership and the watcher deadline
+/// are both checked before reading or applying the tree's outbound effects.
+fn ProjectEditor.tree_tick(mut e:ProjectEditor,mut c:Connection,now:u64) {
+    if e.view_id==0 {return}
+    if !c.can_call("listProjectTree") {
+        e.files.detach(mut c)
+        e.view_id=0
+        e.rows.clear()
+        e.row_generation+=1
+        return
+    }
+    let changed=(c.jobs.any {r=>r.completed}) || (e.files.next_deadline() is .Some(at) && at<=now)
+    e.files.update(mut c,now)
+    for effect in e.files.take_effects() {
+        changed=true
+        match effect.kind {
+            .SelectFile => e.open_path(mut c,effect.path,true)
+            .PinFile => e.tabs.pin(effect.path)
+            .RemovePath => e.tabs.remove_path(effect.path)
+            .RenamePath => e.tabs.rename_path(effect.path,effect.to)
+            .RefreshOpenBuffers => {let _=e.tabs.refresh(mut c,.None)}
+            .CopyText | .RevealPath => ()
+        }
+    }
+    for issue in e.files.take_notices() {e.error=issue.message.clone();changed=true}
+    if changed {e.rebuild_rows()}
+}

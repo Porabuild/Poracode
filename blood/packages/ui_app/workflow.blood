@@ -59,6 +59,7 @@ pub fn Model.workflow_action(mut s:Model, event:WorkflowAction) {
 pub fn Model.deadline(s:Model) -> u64 {
     if s.connection.phase != .Live { return 0 }
     let run=s.workflow.deadline()
+    if s.explorer.session.files.next_deadline() is .Some(tree) && (run==0 || tree<run) {run=tree}
     let copied=s.profile.copied_until
     if copied!=0 && (run==0 || copied<run) {run=copied}
     let actions=s.gh_actions_deadline()
@@ -81,6 +82,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.connection.advance(now)
     if s.profile.copied_until>0 && s.profile.copied_until<=now {s.profile.copied_until=0}
     s.workflow.tick(mut s.connection)
+    s.update_editor()
     s.reconcile_gh_actions()
     s.update_automations()
     s.pullreq.update_checks(s.connection)

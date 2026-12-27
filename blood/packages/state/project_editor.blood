@@ -1,0 +1,227 @@
+namespace state
+
+/// The expanded editor owns its own tree subscription. The Files panel can
+/// remain mounted behind it without taking over the current tab or save.
+pub struct ProjectEditor {
+    pub tabs:FileTabs=FileTabs.new()
+    pub files:TreeOps=TreeOps.new()
+    pub view_id:u64=0
+    pub rows:Vec<TreeOpsRow>=[]
+    pub row_generation:u64=0
+    pub headers:Vec<FileTabsTabInfo>=[]
+    pub error:str=""
+    pub conflict:str=""
+    priv checks:Vec<EditorCheck>=[]
+    priv conflicts:Vec<EditorCopy>=[]
+    pub started_in_tree:bool=false
+    pub showing_tree:bool=false
+    pub pending_exit:bool=false
+    pub pending_close:Vec<str>=[]
+    pub saved:u64=0
+    priv header_revision:u64=0
+    priv observed:u64=0
+    priv owner:FileTabsAuthority=FileTabsAuthority {}
+}
+
+pub fn ProjectEditor.new() -> ProjectEditor {ProjectEditor {}}
+
+pub fn ProjectEditor.active(e:ProjectEditor) -> bool {
+    e.tabs.overlay!=.None && e.tabs.root.is_some()
+}
+
+pub fn ProjectEditor.current(e:ProjectEditor,c:Connection) -> bool {
+    e.active() && c.phase==.Live && file_tabs_authority_matches(e.owner,c)
+}
+
+pub fn ProjectEditor.ready(e:ProjectEditor) -> bool {
+    let .Some(path)=e.tabs.active else {return false}
+    e.tabs.buffer(path) is .Some(b) && b.status=="ready" && !b.loading && !b.awaiting_owner
+}
+
+pub fn ProjectEditor.preview(e:ProjectEditor) -> bool {
+    e.ready() && e.tabs.markdown_preview is .Some(path) && e.tabs.active is .Some(active) && path==active
+}
+
+pub fn ProjectEditor.set_text(mut e:ProjectEditor,path:str,text:str) -> bool {
+    if !e.ready() || e.preview() || e.pending_exit || !e.pending_close.is_empty() {return false}
+    if e.tabs.active is .Some(tab) && tab==path {
+        e.tabs.update_buffer(path,text)
+        e.refresh_headers()
+        return true
+    }
+    false
+}
+
+priv fn ProjectEditor.refresh_headers(mut e:ProjectEditor) {
+    if e.header_revision==e.tabs.revision {return}
+    e.headers=e.tabs.tab_strip()
+    e.header_revision=e.tabs.revision
+}
+
+pub fn ProjectEditor.dispose(mut e:ProjectEditor,mut c:Connection) {
+    if file_tabs_authority_matches(e.owner,c) {
+        for check in e.checks {c.release_read(check.token)}
+    }
+    e.files.detach(mut c)
+    e.tabs.dispose(mut c)
+    e=ProjectEditor {row_generation:e.row_generation+1,saved:e.saved}
+}
+
+pub fn ProjectEditor.start(mut e:ProjectEditor,mut c:Connection,root:FileTabsRoot,path:str,overlay:FileTabsOverlay) -> bool {
+    if c.phase!=.Live || c.host_id!=root.host || root.location.is_empty() || overlay==.None {return false}
+    if path.is_empty() && (!protocol.file_tabs_show_project_tree(root.project) || !c.can_call("listProjectTree")) {return false}
+    if !path.is_empty() && (!protocol.relative_path(path) || !c.can_call("readProjectFile")) {return false}
+    if e.active() {
+        if !e.current(c) || e.tabs.has_dirty_buffers() {return false}
+        e.dispose(mut c)
+    }
+    e.owner=file_tabs_authority(c)
+    e.tabs.bind(mut c,root)
+    e.tabs.set_overlay(overlay)
+    e.started_in_tree=path.is_empty()
+    e.showing_tree=e.started_in_tree
+    e.observed=c.demand.tree_revision
+    if overlay==.Fullscreen {e.ensure_tree(mut c)}
+    if !path.is_empty() {e.open_path(mut c,path,true)}
+    e.refresh_headers()
+    true
+}
+
+pub fn ProjectEditor.expand(mut e:ProjectEditor,mut c:Connection) {
+    if !e.current(c) {return}
+    e.tabs.set_overlay(.Fullscreen)
+    e.ensure_tree(mut c)
+}
+
+pub fn ProjectEditor.open_path(mut e:ProjectEditor,mut c:Connection,path:str,preview:bool) {
+    if !e.current(c) || !protocol.relative_path(path) || !c.can_call("readProjectFile") {return}
+    e.showing_tree=false
+    e.error=""
+    let _=e.tabs.open(mut c,path,FileTabsOpenOptions {overlay:e.tabs.overlay,preview})
+    e.refresh_headers()
+}
+
+pub fn ProjectEditor.select(mut e:ProjectEditor,index:u64,revision:u64) {
+    if revision!=e.tabs.revision || index>=e.tabs.tabs.len() {return}
+    e.showing_tree=false
+    let path=e.tabs.tabs[index].clone()
+    e.tabs.select_path(path)
+    e.refresh_headers()
+}
+
+pub fn ProjectEditor.save(mut e:ProjectEditor,mut c:Connection) -> bool {
+    if !e.current(c) || !e.ready() || !e.conflict.is_empty() || !e.checks.is_empty() {return false}
+    let .Some(active)=e.tabs.active else {return false}
+    let path=active.clone()
+    if e.tabs.save(mut c,path).is_none() {return false}
+    e.error=""
+    true
+}
+
+pub fn ProjectEditor.request_close(mut e:ProjectEditor,paths:Vec<str>) {
+    if paths.is_empty() || e.busy() {return}
+    if !e.tabs.confirm_close(paths,false) {e.pending_close=paths.clone()}
+    e.after_close()
+}
+
+priv fn ProjectEditor.after_close(mut e:ProjectEditor) {
+    e.refresh_headers()
+    if e.tabs.tabs.is_empty() {
+        e.showing_tree=e.tabs.show_project_tree()
+        if !e.showing_tree {e.pending_exit=true}
+    }
+}
+
+pub fn ProjectEditor.busy(e:ProjectEditor) -> bool {
+    for b in e.tabs.buffers {if b.save_id!=0 {return true}}
+    !e.files.mutations.is_empty()
+}
+
+pub fn ProjectEditor.cancel(mut e:ProjectEditor) {
+    e.pending_exit=false
+    e.pending_close.clear()
+    if !e.conflict.is_empty() {let _=e.conflicts.try_remove(0)}
+    e.conflict=""
+}
+
+/// A compact page entered via the tree returns there first. A direct file
+/// launch and an explicit desktop close leave the entire editor.
+pub fn ProjectEditor.back(mut e:ProjectEditor,mut c:Connection,compact:bool) -> bool {
+    if !e.current(c) || e.busy() {return false}
+    if compact && !e.showing_tree && e.started_in_tree && e.tabs.show_project_tree() {
+        e.showing_tree=true
+        return false
+    }
+    if e.tabs.has_dirty_buffers() {e.pending_exit=true;return false}
+    e.dispose(mut c)
+    true
+}
+
+pub fn ProjectEditor.confirm(mut e:ProjectEditor,mut c:Connection) -> bool {
+    if !e.current(c) || e.busy() {return false}
+    if e.pending_exit {
+        e.dispose(mut c)
+        return true
+    }
+    if !e.conflict.is_empty() {
+        e.use_host_copy()
+    }
+    if !e.pending_close.is_empty() {
+        let paths=std.mem.replace(mut e.pending_close,[])
+        let _=e.tabs.confirm_close(paths,true)
+        e.after_close()
+    }
+    false
+}
+
+priv fn ProjectEditor.publish(mut e:ProjectEditor,mut c:Connection) {
+    let completed=std.mem.replace(mut e.tabs.outcomes,[])
+    for outcome in completed {
+        match outcome.kind {
+            .Opened => ()
+            .OpenFailed => e.error="Failed to load"
+            .Saved => {e.saved+=1;e.error=""}
+            .SaveFailed => {
+                e.error="Couldn't save this change on the host. Check your connection and permissions, then try again."
+                if outcome.http_status!=403 {e.check_failed_save(mut c,outcome.path)}
+            }
+        }
+    }
+}
+
+pub fn ProjectEditor.update(mut e:ProjectEditor,mut c:Connection) {
+    if !e.active() || c.phase!=.Live {return}
+    if e.owner.host!=c.host_id || e.owner.client!=c.nonce || e.owner.endpoint!=c.endpoint ||
+        !c.can_call("readProjectFile") {
+        e.dispose(mut c)
+        return
+    }
+    if e.owner.epoch!=c.epoch {
+        let .Some(root)=e.tabs.root else {return}
+        let current=root.clone()
+        e.owner=file_tabs_authority(c)
+        e.tabs.bind(mut c,current)
+        e.cancel()
+        e.checks.clear()
+        e.conflicts.clear()
+        e.files.detach(mut c)
+        e.view_id=0
+        e.rows.clear()
+        if e.tabs.overlay==.Fullscreen {e.ensure_tree(mut c)}
+    }
+    let now=c.clock()
+    if c.demand.tree_revision>e.observed {
+        e.observed=c.demand.tree_revision
+        if e.tabs.root is .Some(root) && c.demand.editor_project==root.project && c.demand.editor_path==root.worktree {
+            let project=root.project.clone()
+            let worktree=root.worktree.clone()
+            let _=e.tabs.watch(mut c,project,worktree)
+            if e.view_id!=0 {e.files.bump_refresh_token(mut c,now)}
+        }
+    }
+    e.tabs.update(mut c)
+    e.publish(mut c)
+    e.resolve_checks(mut c)
+    e.tree_tick(mut c,now)
+    e.refresh_headers()
+}

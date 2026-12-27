@@ -38,7 +38,9 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
         let dark = shot.theme == "dark"
         copy.theme = ui_app.palette(dark)
         let size = hero.capture.Size { width: shot.width, height: shot.height }
-        if shot.scene == "diff" || shot.scene == "git" {
+        if shot.scene == "editor" || shot.scene=="editor-inline" || shot.scene=="editor-git" {
+            if !copy.explorer.session.ready() || !copy.git.visible || copy.git.files==(shot.scene=="editor-git") {fail .Bootstrap}
+        } else if shot.scene == "diff" || shot.scene == "git" {
             if !copy.git.visible { fail .Bootstrap }
             if shot.scene == "git" { copy.git.repo.patch = state.Patch {} }
         } else {

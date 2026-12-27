@@ -75,14 +75,21 @@ const addMenu = (scene) => scene === "tools-add" || serverMenu(scene);
 const rich = (scene) => scene === "tools" || scene === "tools-add" || scene === "tools-servers";
 const threadName = (scene) =>
   scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
+const editorScene = (scene) =>
+  scene === "editor" || scene === "editor-inline" || scene === "editor-git";
 const onThread = (scene) =>
-  rich(scene) || ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
+  rich(scene) ||
+  editorScene(scene) ||
+  ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
 const projectScene = (scene) =>
   scene === "project-settings" ||
   scene === "project-mcp" ||
   scene === "project-memory" ||
   scene === "project-skills";
 const utilityScenes = [
+  "editor",
+  "editor-inline",
+  "editor-git",
   "gh-actions",
   "project-settings",
   "project-mcp",
@@ -91,7 +98,7 @@ const utilityScenes = [
   "automations",
   "pull-requests",
 ];
-const gitPane = (scene) => scene === "git" || scene === "diff";
+const gitPane = (scene) => scene === "git" || scene === "diff" || scene === "editor-git";
 let profile;
 const buttons = {
   "model-picker": ["Select model", "card/tools/model"],
@@ -132,7 +139,7 @@ async function nativeCapture(thread, selected) {
   const section = selected.find((scene) => hostSections[scene]);
   if (section) env.PORACODE_CAPTURE_PANE = section;
   if (selected.includes("workflow")) env.PORACODE_CAPTURE_PANE = "workflow";
-  if (selected.some(gitPane))
+  if (!pane && selected.some(gitPane))
     env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
   for (const theme of themes.split(",")) {
     for (const size of dimensions.split(",")) {
@@ -320,6 +327,131 @@ async function browserClient(browser, viewport, colorScheme, reference, settings
   }
 }
 
+async function openEditor(page, reference, compact, scene) {
+  // Enter through the actual project command, then use the same file row
+  // and maximize control as a user. No application file state is injected.
+  if (reference) {
+    const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+    await page.keyboard.press(mac ? "Meta+Shift+p" : "Control+Shift+p");
+    const query = page
+      .getByRole("combobox", { name: "Search" })
+      .or(page.getByRole("textbox", { name: "Search" }))
+      .filter({ visible: true })
+      .first();
+    await query.fill("Open Files", { timeout: 7000 });
+    await page
+      .getByRole("option", { name: /Open Files/u })
+      .first()
+      .click({ timeout: 7000 });
+    const row = page
+      .locator(".poracode-project-tree-row")
+      .filter({ hasText: "hello.txt", visible: true })
+      .first();
+    await row.waitFor({ timeout: 7000 });
+    if (!compact && scene === "editor") {
+      const expand = page.locator('button[title="Maximize"]').filter({ visible: true }).first();
+      await expand.click({ timeout: 7000 });
+      await button(page, "Return to app").waitFor({ timeout: 7000 });
+    }
+    await row.click({ timeout: 7000 });
+  } else {
+    if (compact) await press(page, button(page, "Thread actions"));
+    await press(page, button(page, "Git"));
+    const tab = compact
+      ? page.getByRole("tab", { name: "Files", exact: true })
+      : button(page, "Files");
+    await press(page, tab);
+    await press(page, button(page, "hello.txt"));
+  }
+  if (!reference && !compact && scene === "editor") {
+    const expand = button(page, "Open fullscreen");
+    await press(page, expand);
+    await expand.waitFor({ state: "hidden", timeout: 7000 });
+  }
+  await readyEditor(page, reference, scene === "editor-inline" && !compact ? "files" : null);
+}
+
+async function fromReview(page, reference, compact, row) {
+  const edit = button(page, "Open in editor");
+  if (compact) {
+    const box = await row.boundingBox();
+    assert.ok(box);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      await edit.waitFor({ timeout: 3000 });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } finally {
+      await cdp.detach();
+    }
+  } else if (reference) {
+    // Desktop keeps inactive utility tabs mounted. Only the visible Git row
+    // owns this menu, even if a Files row has the very same basename.
+    await page
+      .locator('.poracode-right-panel-tab-layer[aria-hidden="false"] [title="hello.txt"]')
+      .first()
+      .hover({ timeout: 7000 });
+  }
+  if (reference) await edit.click({ timeout: 7000 });
+  else await press(page, edit);
+  await readyEditor(page, reference, compact ? null : "git");
+}
+
+async function readyEditor(page, reference, panel = null) {
+  // At narrow desktop widths the modal drawer owns the accessible tree.
+  // Dock it briefly to verify the retained center document, then resize
+  // back and prove the same drawer still owns focus before the screenshot.
+  const viewport = page.viewportSize();
+  const overlay = !reference && panel && viewport.width < 1370;
+  if (overlay) {
+    await button(page, "Hide panel").waitFor({ timeout: 7000 });
+    await page.setViewportSize({ width: 1440, height: viewport.height });
+    await page.waitForFunction(
+      () => document.querySelector("#surface canvas").width === 1440 * devicePixelRatio,
+    );
+  }
+  if (reference) {
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll(".monaco-editor .view-lines")).some(
+          (node) =>
+            node.getBoundingClientRect().height > 0 &&
+            node.textContent.replaceAll("\u00a0", " ").includes("fixture data"),
+        ),
+      null,
+      { timeout: 10000 },
+    );
+  } else {
+    const editor = page.getByRole("textbox", { name: "Edit file", exact: true }).first();
+    await editor.waitFor({ timeout: 7000 });
+    assert.match(await editor.inputValue(), /fixture data/u);
+  }
+  await button(page, "Save").waitFor({ timeout: 7000 });
+  if (panel === "git") {
+    await button(page, "Close editor").waitFor({ timeout: 7000 });
+    assert.equal(await page.getByRole("textbox", { name: "Search files", exact: true }).count(), 0);
+  }
+  if (overlay) {
+    await page.setViewportSize(viewport);
+    await page.waitForFunction(
+      (width) => document.querySelector("#surface canvas").width === width * devicePixelRatio,
+      viewport.width,
+    );
+    await page
+      .getByRole("textbox", { name: "Edit file", exact: true })
+      .waitFor({ state: "hidden", timeout: 7000 });
+    await button(page, "Hide panel").waitFor({ timeout: 7000 });
+    if (panel === "files")
+      await page
+        .getByRole("textbox", { name: "Search files", exact: true })
+        .waitFor({ timeout: 7000 });
+    else await button(page, "Stage all").waitFor({ timeout: 7000 });
+  }
+}
+
 async function browserCapture(client, dir, scene, resized = false) {
   const { page, viewport, reference } = client;
   const compact = viewport.width < 768;
@@ -487,6 +619,7 @@ async function browserCapture(client, dir, scene, resized = false) {
       );
       await Promise.all([reference ? row.click() : press(page, row), loaded]);
     }
+    if (editorScene(scene) && !gitPane(scene)) await openEditor(page, reference, compact, scene);
     if (compact && scene === "thread-open") {
       await press(page, button(page, "Send a message..."));
       await button(page, "Collapse composer").waitFor({ timeout: 7000 });
@@ -505,7 +638,8 @@ async function browserCapture(client, dir, scene, resized = false) {
             .first()
             .click({ timeout: 7000 });
         else {
-          await select(compact ? "Review changes" : "Git");
+          if (compact && !reference) await select("Thread actions");
+          await select("Git");
         }
       }
       const change = reference
@@ -525,6 +659,7 @@ async function browserCapture(client, dir, scene, resized = false) {
         scene === "diff",
         { timeout: 7000 },
       );
+      if (scene === "editor-git") await fromReview(page, reference, compact, change);
     }
   } else {
     if (onThread(client.current) && compact) await select("Return to app");
@@ -796,6 +931,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
         await navigation.openThread(thread.id);
       }, threadName(scene));
       await launch.waitFor({ state: "detached", timeout: 7000 });
+      if (editorScene(scene) && !gitPane(scene)) await openEditor(electron, true, false, scene);
       if (scene === "workflow") await openWorkflow(electron, true);
       if (addMenu(scene)) {
         await button(electron, "Add attachment or capability").click({ timeout: 7000 });
@@ -814,7 +950,9 @@ async function referenceCapture(dir, viewport, mode, scene) {
           panel.setRightPanelTab("git");
           panel.setRightPanelRevealed({ focusKey: item.id, tabs: ["git"] });
         });
-        const item = electron.getByText("hello.txt", { exact: true }).first();
+        const item = electron
+          .locator('.poracode-right-panel-tab-layer[aria-hidden="false"] [title="hello.txt"]')
+          .first();
         await item.waitFor({ timeout: 7000 });
         const expanded = await electron.evaluate(() =>
           document.body.textContent.includes("Use the worktree selected in the draft."),
@@ -827,6 +965,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
           scene === "diff",
           { timeout: 7000 },
         );
+        if (scene === "editor-git") await fromReview(electron, true, false, item);
       }
     } else {
       if (!(await launch.isVisible()))
@@ -849,6 +988,12 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await captureControls(electron, file, true);
     return { file, label: "Electron" };
   } finally {
+    if (editorScene(scene)) {
+      await electron.evaluate(async () => {
+        const { files } = await window.__poracodeDev.loadEditorDiagnostics();
+        files.useFileEditorStore.getState().clearSession();
+      });
+    }
     if (scene === "pull-requests")
       await electron.evaluate(() =>
         window.__poracodeDev.stores.panel.getState().closePullRequestsOverlay(),
@@ -933,7 +1078,7 @@ async function main() {
       (x) => !rich(x) && x !== "workflow" && !hostSection(x) && !utilityScenes.includes(x),
     );
     for (const scene of selected.filter((item) => utilityScenes.includes(item)))
-      await nativeCapture(projectScene(scene) ? thread : "", [scene]);
+      await nativeCapture(projectScene(scene) || editorScene(scene) ? thread : "", [scene]);
     if (selected.includes("workflow")) await nativeCapture("sample-workflow", ["workflow"]);
     if (regular.length) await nativeCapture(thread, regular);
     if (selected.some(rich)) {
@@ -1014,7 +1159,10 @@ async function main() {
             captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
             captures.push(await browserCapture(wasm, dir, scene, !!previous));
             const title = [scene, mode, size].join(" · ");
-            const metrics = await sheet(dir, title, captures, mode, viewport);
+            const metrics = await sheet(dir, title, captures, mode, {
+              ...viewport,
+              rightDrawer: scene === "editor-inline" || scene === "editor-git",
+            });
             console.log(title, JSON.stringify(metrics));
           }
           if (

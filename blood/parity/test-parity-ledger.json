@@ -25899,9 +25899,15 @@
         "waits for file content before offering an editor (compact=%s)",
         "drives the markdown preview toggle through the store shared with the keybinding"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["editor-navigation"],
+        "4": ["editor-owner-reads"],
+        "5": ["editor-owner-reads"],
+        "6": ["editor-preview"],
+        "3": ["editor-unsaved"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/FileEditorScope.test.tsx",
@@ -26099,14 +26105,14 @@
         "suspends the covered tree until fullscreen closes (compact=%s)"
       ],
       "mapped": {
-        "1": ["tree-ops-projectfilespanel-partial"],
-        "2": ["tree-ops-projectfilespanel-partial"],
-        "3": ["tree-ops-projectfilespanel-partial"],
-        "4": ["tree-ops-projectfilespanel-partial"],
+        "1": ["tree-ops-projectfilespanel-partial", "editor-layout"],
+        "2": ["tree-ops-projectfilespanel-partial", "editor-layout"],
+        "3": ["tree-ops-projectfilespanel-partial", "editor-remaining"],
+        "4": ["tree-ops-projectfilespanel-partial", "editor-layout"],
         "5": ["tree-ops-projectfilespanel-partial"],
-        "6": ["tree-ops-projectfilespanel-partial"]
+        "6": ["tree-ops-projectfilespanel-partial", "editor-remaining"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 3,
       "status": "partial"
     },
     {

@@ -100,10 +100,6 @@ priv fn workspace_tabs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 pub fn mobile_workspace(s: Model, mut v: ui.View<Msg>) {
     let t = mobile_theme(s.theme)
     v.col("workspace-page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
-        if s.git.files && s.explorer.data.file.is_some() {
-            file_editor(s, mut v, t)
-            return
-        }
         workspace_header(s, mut v, t)
         if s.git.files { file_browser(s, mut v, t) }
         else { mobile_changes(s, mut v, t) }

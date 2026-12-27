@@ -1,0 +1,29 @@
+namespace ui_app
+
+pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,field_h:f32) {
+    let e=s.explorer
+    let busy=!s.explorer.session.current(s.connection)
+    let editor = hero.theme.Theme {
+        field: t.background, field_foreground: t.foreground, field_radius: 0.0
+        field_border_width: 0.0, font_sm: 13.0, ..t
+    }
+    v.row_at("editor", e.generation, ui.Box { h: .Fill }) { mut v =>
+        let font = ui.Font { size_pt: 13.0, line_height: 20.0, align: .Right, face: ui.FACE_MONO, explicit_face: true }
+        v.col("gutter", ui.Box { h: .Fill, w: .Fixed(53.0), pad: ui.Insets { top: 4.0, right: 13.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.decorative()
+            let style=v.style(ui.Style {font,text_align:.Some(.Right),color:.Some(hero.ink(t.muted))})
+            let start=0u64
+            let visible=(field_h/20.0).to_u64()+1
+            for i in 0..visible {
+                if start>=e.lines.len() {break}
+                let end=e.lines.find_from("\n",start)??e.lines.len()
+                v.row_ix(i,ui.Box {h:.Fixed(20.0)}) {mut v=>
+                    v.text_box("number",e.lines[start..end],.Fill,.Fill,style)
+                }
+                start=end+1
+            }
+        }
+        hero.text_area(mut v, "document", s.catalog.text("Edit file"), e.editor, field_h, editor,
+            hero.Input { disabled: busy || !s.connection.can_call("writeProjectFile") }) { move change => .Files(.Input(move change)) }
+    }
+}

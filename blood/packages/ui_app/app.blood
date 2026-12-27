@@ -209,6 +209,10 @@ impl ui.App<Msg> for Model {
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal) {
+            s.editor_action(.Back {small:false})
+            if s.explorer.session.active() {return}
+        }
         if s.gh_actions.open && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
             s.close_gh_actions()
         }
@@ -221,8 +225,7 @@ impl ui.App<Msg> for Model {
             .CycleOption(kind) => s.cycle(kind)
             .ToggleFiles => {
                 if s.git.visible && s.git.files {
-                    if s.explorer.data.file.is_some() { s.file_action(.Close) }
-                    else { s.repository_action(.Toggle) }
+                    s.repository_action(.Hide)
                 } else {
                     if !s.git.visible { s.repository_action(.Toggle) }
                     s.repository_action(.ChangeTab(true))

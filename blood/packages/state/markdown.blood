@@ -297,11 +297,15 @@ pub fn Item.typeset(mut item: Item, wrap: bool) {
 pub fn Timeline.wrap_code(mut t: Timeline, position: u64, revision: u64, block: u64) {
     if position >= t.items.len() || t.revision != revision { return }
     let .Some(document) = std.mem.replace(mut t.items[position].rich,.None) else { return }
+    document.wrap_code(block)
+    t.items[position].rich = .Some(move document)
+}
+
+pub fn Markdown.wrap_code(mut document:Markdown,block:u64) {
     if block < document.blocks.len() && document.blocks[block].kind == .Code {
         document.blocks[block].wrap = !document.blocks[block].wrap
         document.blocks[block].left = 0
     }
-    t.items[position].rich = .Some(move document)
 }
 
 @derive(Copy, Eq)
@@ -310,6 +314,11 @@ pub enum Pan { Start, Drag, Increment }
 pub fn Timeline.pan_code(mut t: Timeline, position: u64, revision: u64, block: u64, limit: u64, amount: i64, mode: Pan) {
     if position >= t.items.len() || t.revision != revision { return }
     let .Some(document) = std.mem.replace(mut t.items[position].rich,.None) else { return }
+    document.pan_code(block,limit,amount,mode)
+    t.items[position].rich = .Some(move document)
+}
+
+pub fn Markdown.pan_code(mut document:Markdown,block:u64,limit:u64,amount:i64,mode:Pan) {
     if block < document.blocks.len() && document.blocks[block].kind == .Code && !document.blocks[block].wrap {
         let start = document.blocks[block].left
         if mode == .Start { document.blocks[block].drag_from = start }
@@ -317,5 +326,4 @@ pub fn Timeline.pan_code(mut t: Timeline, position: u64, revision: u64, block: u
         let next = std.num.max(0i64,base.to_i64().saturating_add(amount))
         document.blocks[block].left = std.num.min(limit, next.to_u64())
     }
-    t.items[position].rich = .Some(move document)
 }

@@ -9958,5 +9958,313 @@
         "cases": [1]
       }
     }
+  },
+  "editor-navigation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_surface_tests.blood#compact editor tree, preview, source, conditional Save and Back use one document",
+      "packages/state/project_editor_tests.blood#expanded editor uses one tree, a compact file subpage, dirty confirmation and a shared preview",
+      "tests/editor-browser.test.mjs#the fullscreen tree debounces a real search",
+      "tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/FileEditorOverlay.test.tsx": {
+        "digest": "aa8f98d8f3f80a5d28116ac65a37130c659470f06c85c707b537141d1f008954",
+        "cases": [1]
+      }
+    }
+  },
+  "editor-owner-reads": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_scope_tests.blood#remote lists and file reads share the selected project location while compact and wide pages retain distinct navigation",
+      "packages/state/project_editor_tests.blood#expanded editor uses one tree, a compact file subpage, dirty confirmation and a shared preview",
+      "packages/state/project_editor_tests.blood#expanded editor cannot install a response for a different file",
+      "tests/editor-browser.test.mjs#the fullscreen tree debounces a real search",
+      "tests/editor-browser.test.mjs#paired editor keeps per-file drafts"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/FileEditorOverlay.test.tsx": {
+        "digest": "aa8f98d8f3f80a5d28116ac65a37130c659470f06c85c707b537141d1f008954",
+        "cases": [4, 5]
+      }
+    }
+  },
+  "editor-tree-search": {
+    "complete": true,
+    "features": ["procedure:searchProjectTree"],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/state/tree_ops_reload_tests.blood#search: debounces and resolves the effective search config from connection settings and project",
+      "packages/state/tree_ops_reload_tests.blood#search: stale query and root-switch replies never replace the visible results",
+      "tests/editor-browser.test.mjs#the fullscreen tree debounces a real search"
+    ]
+  },
+  "editor-files-command": {
+    "complete": true,
+    "features": ["shortcut:files.open"],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_scope_tests.blood#Files command retains the focused editor, its unsaved text and the previous preview tab when opening a permanent file",
+      "tests/editor-browser.test.mjs#the center editor keeps the Git review"
+    ]
+  },
+  "editor-commands": {
+    "complete": true,
+    "features": ["shortcut:editor.toggle-markdown-preview", "shortcut:editor.close"],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_placement_tests.blood#the preview button, shortcut, tab navigation and close commands share the same active document",
+      "packages/ui_app/editor_surface_tests.blood#compact editor tree, preview, source, conditional Save and Back use one document",
+      "packages/ui_app/editor_surface_tests.blood#desktop tab selection preserves independent drafts and close checks the background dirty document",
+      "tests/editor-browser.test.mjs#paired editor keeps per-file drafts"
+    ]
+  },
+  "editor-preview": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_placement_tests.blood#the preview button, shortcut, tab navigation and close commands share the same active document",
+      "packages/ui_app/editor_surface_tests.blood#compact editor tree, preview, source, conditional Save and Back use one document",
+      "tests/editor-browser.test.mjs#paired editor keeps per-file drafts"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/FileEditorOverlay.test.tsx": {
+        "digest": "aa8f98d8f3f80a5d28116ac65a37130c659470f06c85c707b537141d1f008954",
+        "cases": [6]
+      }
+    }
+  },
+  "editor-unsaved": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_surface_tests.blood#compact editor tree, preview, source, conditional Save and Back use one document",
+      "packages/ui_app/editor_surface_tests.blood#desktop tab selection preserves independent drafts and close checks the background dirty document",
+      "packages/state/project_editor_conflicts_tests.blood#a rejected save offers only verified conflicts and never refreshes away a newer edit",
+      "packages/state/project_editor_tests.blood#modal tab close checks all unsaved buffers and refuses a foreign connection",
+      "tests/editor-browser.test.mjs#the fullscreen tree debounces a real search",
+      "tests/editor-browser.test.mjs#paired editor keeps per-file drafts"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/FileEditorOverlay.test.tsx": {
+        "digest": "aa8f98d8f3f80a5d28116ac65a37130c659470f06c85c707b537141d1f008954",
+        "cases": [3]
+      }
+    }
+  },
+  "editor-layout": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_placement_tests.blood#file opening always uses the center and preserves Git, Files, Usage or a hidden right panel",
+      "packages/ui_app/editor_placement_tests.blood#opening from a Git review retains the selected review, and hiding its panel never closes the center file",
+      "packages/ui_app/editor_scope_tests.blood#Files command retains the focused editor, its unsaved text and the previous preview tab when opening a permanent file",
+      "packages/state/tree_ops_view_tests.blood#panel: opens the existing fullscreen editor from the compact file tree",
+      "packages/state/tree_ops_view_tests.blood#panel: preserves inline file opening for the desktop panel",
+      "packages/state/tree_ops_view_tests.blood#panel: keeps the visible tree active when opening a file activates the inline editor",
+      "tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page",
+      "tests/editor-browser.test.mjs#the center editor keeps the Git review",
+      "tests/editor-browser.test.mjs#paired editor keeps per-file drafts"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/ProjectFilesPanel.test.tsx": {
+        "digest": "d9d217931313ec80b1184a4d20dced5f468744990d2f4484e9c49d9161ec4d01",
+        "cases": [1, 2, 4]
+      }
+    }
+  },
+  "editor-remaining": {
+    "complete": false,
+    "features": ["shortcut:tab.next", "shortcut:tab.previous", "view:FileEditorOverlay"],
+    "implementation": [
+      "packages/state/project_editor.blood",
+      "packages/state/project_editor_conflicts.blood",
+      "packages/state/project_editor_tree.blood",
+      "packages/ui_app/editor_input.blood",
+      "packages/ui_app/editor_prompts.blood",
+      "packages/ui_app/editor_session.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_actions.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/app_web/edit.blood",
+      "packages/ui_app/shortcuts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/editor_placement_tests.blood#file opening always uses the center and preserves Git, Files, Usage or a hidden right panel",
+      "packages/ui_app/editor_placement_tests.blood#the preview button, shortcut, tab navigation and close commands share the same active document",
+      "packages/ui_app/editor_surface_tests.blood#desktop tab selection preserves independent drafts and close checks the background dirty document",
+      "packages/state/project_editor_conflicts_tests.blood#a rejected save offers only verified conflicts and never refreshes away a newer edit",
+      "packages/state/tree_ops_view_tests.blood#panel: preserves inline file opening for the desktop panel",
+      "packages/state/tree_ops_view_tests.blood#panel: preserves panel and compact-tab visibility while inline editor is open",
+      "packages/state/tree_ops_view_tests.blood#panel: suspends the retained panel during its exit animation",
+      "packages/state/tree_ops_view_tests.blood#panel: suspends the covered tree until fullscreen closes",
+      "tests/editor-browser.test.mjs#the fullscreen tree debounces a real search",
+      "tests/editor-browser.test.mjs#the center editor keeps the Git review",
+      "tests/editor-browser.test.mjs#paired editor keeps per-file drafts"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/ProjectFilesPanel.test.tsx": {
+        "digest": "d9d217931313ec80b1184a4d20dced5f468744990d2f4484e9c49d9161ec4d01",
+        "cases": [3, 6]
+      }
+    }
   }
 }

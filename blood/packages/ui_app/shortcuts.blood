@@ -76,12 +76,18 @@ pub fn ShortcutMap.defaults(platform: str) -> ShortcutMap {
 pub fn install_keys(s: Model, mut v: ui.View<Msg>) {
     if s.surface != .Desktop || s.keys.capturing { return }
     for item in s.keys.registrations { v.key(item.key, item.mods, .Shortcut(item.index)) }
+    if s.explorer.session.active() && !editor_prompt_open(s) && s.git.dialog==.Closed && s.explorer.dialog==.Closed {
+        for mods in [ui.Mods {ctrl:true},ui.Mods {cmd:true}] {
+            v.key(.Char(119),mods,.Files(.Editor(.CloseTab {index:s.explorer.ui.selected,revision:s.explorer.session.tabs.revision})))
+            if s.explorer.session.preview() {v.key(.Char(115),mods,.Files(.Save))}
+        }
+    }
 }
 
 priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
     let composer = s.is_prompt(id)
-    let editor = s.git.visible && s.git.files && s.explorer.data.file.is_some()
-    let editing = editor && id == editor_id(s.explorer.generation)
+    let editor = s.explorer.session.active()
+    let editing = editor && s.explorer.is_document(id)
     let terminal = s.terminal_open && id == screen_id()
     let context = match s.page {
         .Conversation => "thread", .Settings => "settings", .Home => "home", .Draft => "draft"
@@ -89,7 +95,7 @@ priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
     }
     let has_project = s.project_index().is_some()
     let has_thread = s.page == .Conversation && !s.connection.timeline.thread.is_empty()
-    let markdown = editor && (s.explorer.open_path.ends_with(".md") || s.explorer.open_path.ends_with(".markdown"))
+    let markdown = editor && protocol.file_tabs_is_markdown(s.explorer.open_path)
     let cli = !has_thread || s.composer.current.selection.presentation == "terminal"
     let rail = ui.Id.root().child("surface").child("workspace").child("sidebar")
     let sidebar = for i in 0..s.connection.workspace.threads.len() {
@@ -119,8 +125,18 @@ priv fn next_thread(s: Model, forward: bool) -> Option<Msg> {
 
 priv fn command(s: Model, name: str) -> Option<Msg> {
     let repo = s.project_index().is_some()
-    let editor = s.git.files && s.git.visible && s.explorer.data.file.is_some()
-    if editor && s.explorer.dirty() && name != "editor.save" && name != "editor.close" { return .None }
+    let editor = s.explorer.session.active()
+    if editor {
+        match name {
+            "files.toggle"|"files.open"=>return .Some(.ToggleFiles)
+            "editor.save"=>return .Some(.Files(.Save))
+            "editor.close"=>return .Some(.Files(.Editor(.CloseTab {index:s.explorer.ui.selected,revision:s.explorer.session.tabs.revision})))
+            "editor.toggle-markdown-preview"=>return .Some(.Files(.Editor(.TogglePreview)))
+            "tab.next"=>return .Some(.Files(.Editor(.Cycle {next:true})))
+            "tab.previous"=>return .Some(.Files(.Editor(.Cycle {next:false})))
+            _=>return .None
+        }
+    }
     match name {
         "palette.open" => .Some(.Navigate(.Search))
         "settings.open" => .Some(.Settings)
@@ -137,8 +153,6 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
         "terminal.toggle" => if repo || s.terminal_open { .Some(.ToggleTerminal) } else { .None }
         "files.open" | "files.toggle" => if repo { .Some(.ToggleFiles) } else { .None }
         "git.open" => if repo { .Some(.Git(.Toggle)) } else { .None }
-        "editor.save" => if editor { .Some(.Files(.Save)) } else { .None }
-        "editor.close" => if editor { .Some(.Files(.Close)) } else { .None }
         "pane.close" => if s.page == .Conversation { .Some(.Home) } else { .None }
         "composer.open-model-picker" => if s.can_edit() { .Some(.Show(.Models)) } else { .None }
         "composer.cycle-effort" => .Some(.CycleOption(.Effort))
@@ -150,7 +164,12 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
 pub fn Model.key_action(s: Model, chord: str, id: ui.Id, input: bool) -> Option<Msg> {
     if s.pin_selector.open || s.media.menu || s.media.preview!=0 || s.media.transfer.busy() || s.keys.capturing || s.releases.open || s.gh_actions.open || s.automations.open || s.pullreq.open || s.project_options.open || s.workflow.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
         s.composer.menu != .Closed || s.git.dialog != .Closed || s.explorer.dialog != .Closed ||
-        s.connection.phase != .Live || chord.is_empty() || !s.keys.chords.contains(chord) { return .None }
+        s.connection.phase != .Live || chord.is_empty() || editor_prompt_open(s) { return .None }
+    if s.explorer.session.active() && s.explorer.session.tabs.active.is_some() {
+        if chord=="ctrl+w" || chord=="meta+w" {return command(s,"editor.close")}
+        if s.explorer.session.preview() && (chord=="ctrl+s" || chord=="meta+s") {return command(s,"editor.save")}
+    }
+    if !s.keys.chords.contains(chord) {return .None}
     let context = input_context(s, id, input)
     for i in 0..s.keys.chords.len() {
         if s.keys.chords[i] != chord { continue }

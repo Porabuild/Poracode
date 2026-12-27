@@ -25,7 +25,9 @@ priv fn file_tabs_poll_opens(mut f: FileTabs, mut s: Connection) {
 priv fn file_tabs_complete_open(mut f: FileTabs, mut s: Connection, pending: FileTabsPendingOpen, receipt: Receipt) {
     if receipt.ok() {
         let parsed: Option<protocol.FileTabsRead> = try protocol.file_tabs_read_result(std.json.Cursor.new(receipt.data))
-        if parsed is .Some(result) {
+        // The outstanding read owns exactly one host path. A rename can
+        // change its destination tab, but never the file the host read.
+        if parsed is .Some(result) && result.path==pending.read_path {
             if result.status == "missing" {
                 let error = "File not found: ${result.path}"
                 file_tabs_open_failed(mut f, mut s, pending, error, "missing", receipt.code)
@@ -208,7 +210,7 @@ priv fn file_tabs_poll_refresh(mut f: FileTabs, mut s: Connection) {
         batch.reads[i].token = 0
         if receipt.ok() {
             let parsed: Option<protocol.FileTabsRead> = try protocol.file_tabs_read_result(std.json.Cursor.new(receipt.data))
-            if parsed is .Some(result) { batch.reads[i].result = .Some(result) }
+            if parsed is .Some(result) && result.path==batch.reads[i].path { batch.reads[i].result = .Some(result) }
         }
     }
     if !mut_done {
@@ -234,8 +236,11 @@ priv fn file_tabs_apply_refresh(mut f: FileTabs, batch: FileTabsRefreshBatch) {
             result.modified_at == f.buffers[index].modified_at &&
             result.size_bytes == f.buffers[index].size_bytes { continue }
         if result.status == "ready" && result.content == f.buffers[index].text {
-            if result.modified_at != f.buffers[index].modified_at ||
+            if f.buffers[index].awaiting_owner || result.modified_at != f.buffers[index].modified_at ||
                 result.content != f.buffers[index].saved {
+                f.buffers[index].awaiting_owner=false
+                f.buffers[index].line_ending=result.line_ending.clone()
+                f.buffers[index].bom=result.bom
                 let instance = file_tabs_next_instance(mut f)
                 f.buffers[index].modified_at = result.modified_at.clone()
                 f.buffers[index].saved = result.content.clone()

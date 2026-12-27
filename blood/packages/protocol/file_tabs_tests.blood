@@ -138,6 +138,13 @@ test "decodes read and write wire results and rejects invalid payloads" {
         "{\"path\":\"a.txt\",\"status\":\"ready\",\"content\":\"\",\"modifiedAtMs\":-1}"
     ))
     assert bad_status.is_none() && bad_ending.is_none() && bad_mtime.is_none()
+    for data in [r#"{"path":"notes.txt","status":"ready","modifiedAtMs":1}"#,
+        r#"{"path":"notes.txt","status":"ready","content":null,"modifiedAtMs":1}"#] {
+        let missing:Option<FileTabsRead>=try file_tabs_read_result(std.json.Cursor.new(data))
+        assert missing.is_none()
+    }
+    let blank=file_tabs_read_result(std.json.Cursor.new(r#"{"path":"notes.txt","status":"ready","content":"","modifiedAtMs":0}"#))?
+    assert blank.content.is_empty() && blank.status=="ready"
     assert file_tabs_write_result(std.json.Cursor.new("{\"modifiedAtMs\":12}"))? == "12"
     let bad_write: Option<str> = try file_tabs_write_result(std.json.Cursor.new("{\"modifiedAtMs\":false}"))
     assert bad_write.is_none()

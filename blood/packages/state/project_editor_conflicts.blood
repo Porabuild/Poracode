@@ -1,0 +1,64 @@
+namespace state
+
+/// A write error alone does not establish a conflict. Read the exact file
+/// without mutating its draft, then offer the verified copy only if it differs.
+priv struct EditorCheck {
+    path:str
+    instance:u64
+    token:u64
+}
+
+priv struct EditorCopy {
+    instance:u64
+    file:protocol.FileTabsRead
+}
+
+fn ProjectEditor.check_failed_save(mut e:ProjectEditor,mut c:Connection,path:str) {
+    if !e.current(c) || !protocol.relative_path(path) || !c.can_call("readProjectFile") {return}
+    let .Some(root)=e.tabs.root else {return}
+    let .Some(buffer)=e.tabs.buffer(path) else {return}
+    if !buffer.dirty || buffer.loading || buffer.status!="ready" || e.checks.len()>=64 {return}
+    let instance=buffer.instance
+    let body="{\"projectLocation\":${root.location},\"path\":${std.json.encode(path)}}"
+    let ticket:Option<u64>=try c.call("readProjectFile",body)
+    if ticket is .Some(token) {
+        e.checks.push(EditorCheck {path:path.clone(),instance,token})
+    }
+}
+
+fn ProjectEditor.resolve_checks(mut e:ProjectEditor,mut c:Connection) {
+    let i=0u64
+    while i<e.checks.len() {
+        let .Some(reply)=c.receipt(e.checks[i].token) else {i+=1;continue}
+        let .Some(check)=e.checks.try_remove(i) else {continue}
+        if !reply.ok() {continue}
+        let parsed:Option<protocol.FileTabsRead>=try protocol.file_tabs_read_result(std.json.Cursor.new(reply.data))
+        let .Some(file)=parsed else {continue}
+        if file.path!=check.path || file.status!="ready" {continue}
+        let .Some(buffer)=e.tabs.buffer(check.path) else {continue}
+        if buffer.instance!=check.instance || !buffer.dirty || buffer.loading {continue}
+        if file.content==buffer.saved && file.modified_at==buffer.modified_at {continue}
+        e.conflicts.push(EditorCopy {instance:check.instance,file:move file})
+    }
+    if e.pending_exit || !e.pending_close.is_empty() || !e.conflict.is_empty() {return}
+    while !e.conflicts.is_empty() {
+        let copy=e.conflicts[0]
+        if e.tabs.buffer(copy.file.path) is .Some(b) && b.instance==copy.instance && b.dirty {
+            e.conflict=copy.file.path.clone()
+            break
+        }
+        let _=e.conflicts.try_remove(0)
+    }
+}
+
+fn ProjectEditor.use_host_copy(mut e:ProjectEditor) {
+    let path=std.mem.replace(mut e.conflict,"")
+    let .Some(copy)=e.conflicts.try_remove(0) else {return}
+    let .Some(index)=e.tabs.buffer_index(path) else {return}
+    if copy.file.path!=path || e.tabs.buffers[index].instance!=copy.instance {return}
+    let diff=e.tabs.buffers[index].git_diff.clone()
+    let fresh=file_tabs_buffer_from_read(mut e.tabs,copy.file,path,diff)
+    e.tabs.buffers[index]=move fresh
+    e.tabs.revision+=1
+    e.error=""
+}
