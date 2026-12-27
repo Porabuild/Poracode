@@ -1,0 +1,385 @@
+namespace state
+
+test "image motion: pager rubber bands at last image and never navigates past it" {
+    let motion = im_motion(3, 2, "c")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    assert im_close(motion.pager.track_x, -86.27, 0.02)
+    let up = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    assert !up.navigates
+    let _ = image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2
+}
+
+test "image motion: pager catch freezes offset and drags back without navigating old settle" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    let up = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    assert up.navigates && motion.pager.pending.is_some()
+    let old_token = motion.pager.settle_token
+    let ev = im_event(2, "touch", 200.0, 200.0, 1700.0)
+    ev.track_x = -250.0
+    let _ = image_motion_pointer_down(mut motion, ev)
+    assert motion.pager.track_x == -250.0 && motion.pager.transition.mode == .Disabled
+    assert motion.pager.phase == .Dragging && motion.pager.index == 1
+    assert !image_motion_track_transition_end(mut motion, true, "transform")
+    assert !image_motion_track_timeout(mut motion, old_token, 5000.0)
+    assert motion.pager.index == 1 && motion.pager.track_x == -250.0
+    im_move(mut motion, 2, "touch", 400.0, 200.0, 1800.0)
+    assert motion.pager.track_x == -50.0
+    let released = im_up(mut motion, 2, "touch", 400.0, 200.0, 2000.0)
+    assert !released.navigates && motion.pager.index == 1
+    assert motion.pager.track_x == 0.0 && motion.pager.phase == .Settling
+    assert motion.pager.transition.duration_ms == 220.0
+    assert !image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 1 && im_pager_rest(motion)
+}
+
+test "image motion: pager catch release decides from whole displayed offset" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    let ev = im_event(2, "touch", 200.0, 200.0, 1700.0)
+    ev.track_x = -250.0
+    let _ = image_motion_pointer_down(mut motion, ev)
+    let up = im_up(mut motion, 2, "touch", 200.0, 200.0, 1710.0)
+    assert up.navigates && motion.pager.index == 1
+    assert motion.pager.track_x == -416.0 && motion.pager.transition.easing == .Commit
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2 && im_pager_rest(motion)
+}
+
+test "image motion: pager continues an interrupted rubber band bounce" {
+    let motion = im_motion(3, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 100.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 300.0, 200.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 300.0, 200.0, 1600.0)
+    assert motion.pager.index == 0 && motion.pager.phase == .Settling
+    let ev = im_event(2, "touch", 200.0, 200.0, 1700.0)
+    ev.track_x = 50.0
+    let _ = image_motion_pointer_down(mut motion, ev)
+    assert motion.pager.track_x == 50.0 && motion.pager.phase == .Dragging
+    im_move(mut motion, 2, "touch", 201.0, 200.0, 1710.0)
+    assert motion.pager.track_x > 50.0 && motion.pager.track_x - 50.0 < 1.0
+    im_move(mut motion, 2, "touch", 212.0, 200.0, 1715.0)
+    assert std.f64.abs(motion.pager.track_x - 50.0) < 15.0
+    assert motion.pager.track_x > 50.0
+    im_move(mut motion, 2, "touch", 100.0, 200.0, 1720.0)
+    assert motion.pager.track_x < 50.0
+}
+
+test "image motion: pager ignores late timer and transition of interrupted settle" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    let old_token = motion.pager.settle_token
+    let ev = im_event(2, "touch", 200.0, 200.0, 1700.0)
+    ev.track_x = -250.0
+    let _ = image_motion_pointer_down(mut motion, ev)
+    let up = im_up(mut motion, 2, "touch", 200.0, 200.0, 1710.0)
+    assert up.navigates
+    assert motion.pager.track_x == -416.0 && motion.pager.phase == .Settling
+    let new_token = motion.pager.settle_token
+    assert new_token != old_token
+    assert !image_motion_track_timeout(mut motion, old_token, 5000.0)
+    assert !image_motion_track_transition_end(mut motion, true, "opacity")
+    assert !image_motion_track_transition_end(mut motion, false, "transform")
+    assert motion.pager.index == 1 && motion.pager.track_x == -416.0
+    assert motion.pager.phase == .Settling
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2
+    assert !image_motion_track_timeout(mut motion, new_token, 9000.0)
+}
+
+test "image motion: pager catch near start snaps back instead of committing" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    let ev = im_event(2, "touch", 200.0, 200.0, 1700.0)
+    ev.track_x = -30.0
+    let _ = image_motion_pointer_down(mut motion, ev)
+    let up = im_up(mut motion, 2, "touch", 200.0, 200.0, 1710.0)
+    assert !up.navigates && motion.pager.track_x == 0.0
+    let _ = image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 1
+}
+
+test "image motion: pager fallback timer completes settle once" {
+    let motion = im_motion(3, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    let up = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    assert up.navigates && motion.pager.index == 0
+    let token = motion.pager.settle_token
+    assert !image_motion_track_timeout(mut motion, token, 1999.0)
+    assert motion.pager.index == 0
+    assert image_motion_track_timeout(mut motion, token, 2000.0)
+    assert motion.pager.index == 1 && im_pager_rest(motion)
+}
+
+test "image motion: pager drops settle when another control changes image" {
+    let motion = im_motion(3, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    assert motion.pager.phase == .Settling
+    image_motion_navigate(mut motion, "page-2", 1, 3, "b", true)
+    assert motion.pager.index == 1 && motion.pager.track_x == 0.0
+    assert motion.pager.phase == .Idle
+    assert !image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 1
+}
+
+test "image motion: second finger during locked swipe is ignored" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 200.0, 1500.0)
+    assert motion.pager.track_x == -100.0 && image_motion_percent(motion) == 100
+    let second = im_down_target(mut motion, 2, "touch", 350.0, 200.0, 1600.0, true)
+    assert !second.registered
+    assert motion.pager.track_x == -100.0 && motion.pager.transition.mode == .Cleared
+    im_move(mut motion, 2, "touch", 395.0, 200.0, 1650.0)
+    im_move(mut motion, 2, "touch", 380.0, 200.0, 1700.0)
+    assert image_motion_percent(motion) == 100 && motion.pager.track_x == -100.0
+    im_move(mut motion, 1, "touch", 150.0, 200.0, 1800.0)
+    assert motion.pager.track_x == -150.0 && image_motion_percent(motion) == 100
+    assert motion.pager.transition.mode == .Cleared
+}
+
+test "image motion: native gesture under locked swipe is prevented without zoom" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 200.0, 200.0, 1500.0)
+    assert motion.pager.track_x == -100.0
+    assert im_gesture_start(mut motion, 1.0).prevented && im_gesture_change(mut motion, 2.0).prevented
+    assert im_gesture_change(mut motion, 3.0).prevented
+    assert image_motion_percent(motion) == 100 && motion.pager.track_x == -100.0
+    let _ = im_gesture_end(mut motion, 3.0)
+    im_move(mut motion, 1, "touch", 150.0, 200.0, 1600.0)
+    assert motion.pager.track_x == -150.0 && image_motion_percent(motion) == 100
+}
+
+test "image motion: first finger lift during locked swipe settles from current offset" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 150.0, 200.0, 1500.0)
+    let _ = im_down_target(mut motion, 2, "touch", 350.0, 200.0, 1600.0, true)
+    let up = im_up(mut motion, 1, "touch", 150.0, 200.0, 1700.0)
+    assert up.navigates && motion.pager.index == 1
+    assert motion.pager.track_x == -416.0 && motion.pager.transition.easing == .Commit
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 2
+    im_move(mut motion, 2, "touch", 100.0, 200.0, 1800.0)
+    let _ = im_up(mut motion, 2, "touch", 100.0, 200.0, 1900.0)
+    assert motion.pager.index == 2 && image_motion_percent(motion) == 100
+}
+
+test "image motion: two fingers before swipe lock pinch instead" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down_target(mut motion, 1, "touch", 150.0, 200.0, 1000.0, true)
+    let _ = im_down_target(mut motion, 2, "touch", 250.0, 200.0, 1010.0, true)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1100.0)
+    im_move(mut motion, 2, "touch", 300.0, 200.0, 1110.0)
+    assert image_motion_percent(motion) != 100
+    assert !motion.pager.has_transform && motion.pager.track_x == 0.0
+}
+
+test "image motion: pointer cancel settles pager back without navigating" {
+    let motion = im_motion(3, 1, "b")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    let _ = im_cancel(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    assert motion.pager.track_x == 0.0 && motion.pager.phase == .Settling
+    assert !image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 1 && im_pager_rest(motion)
+}
+
+test "image motion: pager swipes away from an unready page" {
+    let motion = im_motion(3, 0, "")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 180.0, 200.0, 1500.0)
+    assert motion.pager.track_x == -120.0
+    let up = im_up(mut motion, 1, "touch", 180.0, 200.0, 1600.0)
+    assert up.navigates && motion.pager.track_x == -416.0
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 1
+}
+
+test "image motion: pager swipes away from a failed page with no card" {
+    let motion = im_motion(2, 1, "")
+    let _ = im_down(mut motion, 1, "touch", 100.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 300.0, 200.0, 1500.0)
+    let up = im_up(mut motion, 1, "touch", 300.0, 200.0, 1600.0)
+    assert up.navigates
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 0
+}
+
+priv fn im_zoomed_motion(index: u64) -> ImageMotion {
+    let motion = im_motion(3, index, "b")
+    image_motion_zoom_in(mut motion)
+    motion
+}
+
+test "image motion: zoomed right edge outward drag pages next" {
+    let motion = im_zoomed_motion(0)
+    assert image_motion_percent(motion) == 150
+    let _ = im_down(mut motion, 1, "touch", 300.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 300.0, 1100.0)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 300.0, 1200.0)
+    assert motion.zoom.canvas.pan.x == -100.0 && motion.pager.track_x == 0.0
+    let _ = im_down(mut motion, 2, "touch", 300.0, 300.0, 2000.0)
+    im_move(mut motion, 2, "touch", 250.0, 300.0, 2100.0)
+    assert motion.pager.track_x == -50.0 && motion.pager.phase == .Dragging
+    assert motion.zoom.canvas.pan.x == -100.0
+    im_move(mut motion, 2, "touch", 120.0, 300.0, 2200.0)
+    assert motion.pager.track_x == -180.0 && motion.zoom.canvas.pan.x == -100.0
+    let up = im_up(mut motion, 2, "touch", 120.0, 300.0, 2300.0)
+    assert up.navigates && motion.pager.track_x == -416.0
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 1
+    image_motion_navigate(mut motion, "page-2", 1, 3, "c", true)
+    assert image_motion_percent(motion) == 100 && motion.zoom.canvas.scale == 1.0
+}
+
+test "image motion: zoomed left edge outward drag pages previous" {
+    let motion = im_zoomed_motion(1)
+    let _ = im_down(mut motion, 1, "touch", 100.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 300.0, 300.0, 1100.0)
+    let _ = im_up(mut motion, 1, "touch", 300.0, 300.0, 1200.0)
+    assert motion.zoom.canvas.pan.x == 100.0
+    let _ = im_down(mut motion, 2, "touch", 100.0, 300.0, 2000.0)
+    im_move(mut motion, 2, "touch", 280.0, 300.0, 2100.0)
+    assert motion.pager.track_x == 180.0
+    let up = im_up(mut motion, 2, "touch", 280.0, 300.0, 2200.0)
+    assert up.navigates && motion.pager.track_x == 416.0
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert motion.pager.index == 0
+}
+
+test "image motion: zoomed inward drag at edge pans and elsewhere also pans" {
+    let motion = im_zoomed_motion(0)
+    let _ = im_down(mut motion, 1, "touch", 300.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 300.0, 1100.0)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 300.0, 1200.0)
+    assert motion.zoom.canvas.pan.x == -100.0
+    let _ = im_down(mut motion, 2, "touch", 200.0, 300.0, 2000.0)
+    im_move(mut motion, 2, "touch", 250.0, 300.0, 2100.0)
+    let _ = im_up(mut motion, 2, "touch", 250.0, 300.0, 2200.0)
+    assert motion.zoom.canvas.pan.x == -50.0 && !motion.pager.has_transform
+    assert motion.pager.index == 0
+    let _ = im_down(mut motion, 3, "touch", 300.0, 300.0, 3000.0)
+    im_move(mut motion, 3, "touch", 280.0, 300.0, 3100.0)
+    assert !motion.pager.has_transform
+    assert motion.zoom.canvas.pan.x == -70.0
+    let _ = im_up(mut motion, 3, "touch", 280.0, 300.0, 3200.0)
+    assert motion.pager.index == 0
+}
+
+test "image motion: zoomed vertical first lock keeps panning for the gesture" {
+    let motion = im_zoomed_motion(0)
+    let _ = im_down(mut motion, 1, "touch", 300.0, 300.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 300.0, 1100.0)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 300.0, 1200.0)
+    assert motion.zoom.canvas.pan.x == -100.0
+    let _ = im_down(mut motion, 2, "touch", 300.0, 300.0, 2000.0)
+    im_move(mut motion, 2, "touch", 296.0, 200.0, 2050.0)
+    im_move(mut motion, 2, "touch", 150.0, 200.0, 2100.0)
+    let _ = im_up(mut motion, 2, "touch", 150.0, 200.0, 2200.0)
+    assert !motion.pager.has_transform && motion.pager.index == 0
+}
+
+test "image motion: thumbnail navigation switches instantly without animating" {
+    let motion = im_motion(3, 0, "a")
+    image_motion_navigate(mut motion, "page-3", 2, 3, "c", true)
+    assert motion.pager.index == 2 && im_pager_rest(motion)
+    assert motion.pager.transition.mode == .Cleared
+    assert image_motion_pager_style_transform(motion.pager) == ""
+}
+
+test "image motion: direct writes keep render revision through drag and phase-change settle" {
+    let motion = im_motion(3, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 280.0, 200.0, 1100.0)
+    assert motion.pager.track_x == -20.0 && motion.pager.phase == .Dragging
+    let during_drag = image_motion_render_revision(motion)
+    im_move(mut motion, 1, "touch", 270.0, 200.0, 1150.0)
+    im_move(mut motion, 1, "touch", 100.0, 200.0, 1500.0)
+    assert image_motion_render_revision(motion) == during_drag
+    assert motion.pager.track_x == -200.0
+    let before_release = motion.pager.render_revision
+    let up = im_up(mut motion, 1, "touch", 100.0, 200.0, 1600.0)
+    assert up.navigates && motion.pager.phase == .Settling
+    assert motion.pager.render_revision == before_release + 1
+    // The settle writes directly until the phase ends.
+    let during_settle = image_motion_render_revision(motion)
+    assert image_motion_track_transition_end(mut motion, true, "transform")
+    assert image_motion_render_revision(motion) > during_settle
+    assert motion.pager.index == 1 && im_pager_rest(motion)
+}
+
+test "image motion: reduced motion navigates on release while finger tracks" {
+    let motion = im_motion(3, 0, "a")
+    motion.reduced_motion = true
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 180.0, 200.0, 1600.0)
+    assert motion.pager.track_x == -120.0
+    let up = im_up(mut motion, 1, "touch", 180.0, 200.0, 1700.0)
+    assert up.navigates && up.navigated_now && motion.pager.index == 1
+    assert image_motion_pager_style_transform(motion.pager) == ""
+    assert image_motion_pager_style_transition(motion.pager) == ""
+}
+
+test "image motion: reduced motion fast drag and release returns track to rest" {
+    let motion = im_motion(3, 0, "a")
+    motion.reduced_motion = true
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 180.0, 200.0, 1030.0)
+    let up = im_up(mut motion, 1, "touch", 180.0, 200.0, 1035.0)
+    assert up.navigates && up.navigated_now && motion.pager.index == 1
+    assert im_pager_rest(motion)
+}
+
+test "image motion: reduced motion snap back at once" {
+    let motion = im_motion(3, 1, "b")
+    motion.reduced_motion = true
+    let _ = im_down(mut motion, 1, "touch", 300.0, 200.0, 1000.0)
+    im_move(mut motion, 1, "touch", 260.0, 200.0, 1500.0)
+    let up = im_up(mut motion, 1, "touch", 260.0, 200.0, 1600.0)
+    assert !up.navigates && !up.navigated_now && motion.pager.index == 1
+    assert im_pager_rest(motion)
+    assert image_motion_pager_style_transform(motion.pager) == ""
+    assert image_motion_pager_style_transition(motion.pager) == ""
+}
+
+test "image motion property: pager catch preserves displayed geometry across widths" {
+    for width in [320.0f64, 400.0, 1024.0] {
+        for step in 0..13 {
+            let shown = width * 0.6 * (step.to_f64() / 12.0 - 0.5)
+            let motion = im_motion(3, 1, "b")
+            image_motion_set_stage(
+                mut motion,
+                ImageMotionStageRect { left: 0.0, top: 0.0, width, height: 300.0 },
+                800.0,
+            )
+            let _ = im_down(mut motion, 1, "touch", width, 200.0, 1000.0)
+            im_move(mut motion, 1, "touch", 0.0, 200.0, 1500.0)
+            let _ = im_up(mut motion, 1, "touch", 0.0, 200.0, 1600.0)
+            assert motion.pager.phase == .Settling
+            let ev = im_event(2, "touch", width / 2.0, 200.0, 1700.0)
+            ev.track_x = shown
+            let _ = image_motion_pointer_down(mut motion, ev)
+            assert motion.pager.track_x == shown && motion.pager.phase == .Dragging
+            let up = im_up(mut motion, 2, "touch", width / 2.0, 200.0, 1710.0)
+            if std.f64.abs(shown) >= width * 0.25 {
+                assert up.navigates
+            } else {
+                assert !up.navigates
+            }
+        }
+    }
+}

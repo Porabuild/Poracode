@@ -1,0 +1,117 @@
+namespace state
+
+/// Ctrl-wheel zoom on the stage. Plain wheel leaves the viewport; while a
+/// native gesture owns the pinch, ctrl-wheel is prevented without zooming.
+pub fn image_motion_wheel(
+    mut motion: ImageMotion,
+    event: ImageMotionWheelEvent,
+) -> ImageMotionWheelOutcome {
+    if !motion.gestures_enabled || !motion.has_image {
+        return ImageMotionWheelOutcome {}
+    }
+    let stage = motion.stage
+    let image = motion.image_metrics
+    image_motion_zoom_apply_wheel(
+        mut motion.zoom,
+        event.ctrl_key,
+        event.delta_y,
+        event.delta_mode,
+        event.client_x,
+        event.client_y,
+        stage,
+        image,
+        event.time_stamp,
+    )
+}
+
+/// Wheel release fallback timer callback.
+pub fn image_motion_wheel_timeout(
+    mut motion: ImageMotion,
+    token: u64,
+    now_ms: f64,
+) -> bool {
+    image_motion_zoom_wheel_timeout(mut motion.zoom, token, now_ms)
+}
+
+/// Native WebKit `gesturestart`.
+pub fn image_motion_gesture_start(
+    mut motion: ImageMotion,
+    event: ImageMotionGestureEvent,
+) -> ImageMotionGestureOutcome {
+    if !motion.gestures_enabled || !motion.has_image {
+        return ImageMotionGestureOutcome {}
+    }
+    if motion.swipe_locked {
+        return ImageMotionGestureOutcome { prevented: true }
+    }
+    motion.suppress_click = true
+    let scale = image_motion_gesture_scale(event.scale) ?? 1.0
+    motion.zoom.native_scale = .Some(scale)
+    if !motion.zoom.gesture_active {
+        motion.zoom.gesture_active = true
+        motion.zoom.render_revision += 1
+    }
+    ImageMotionGestureOutcome { prevented: true, suppress_click: true }
+}
+
+/// Native WebKit `gesturechange`. The cumulative gesture scale applies the
+/// ratio since the previous change around the pointer anchor, unless two touch
+/// pointers own the pinch. A locked swipe prevents the event and ignores it.
+pub fn image_motion_gesture_change(
+    mut motion: ImageMotion,
+    event: ImageMotionGestureEvent,
+) -> ImageMotionGestureOutcome {
+    if !motion.gestures_enabled || !motion.has_image {
+        return ImageMotionGestureOutcome {}
+    }
+    if motion.swipe_locked {
+        return ImageMotionGestureOutcome { prevented: true }
+    }
+    let .Some(next_scale) = image_motion_gesture_scale(event.scale) else {
+        return ImageMotionGestureOutcome { prevented: true }
+    }
+    let .Some(previous_scale) = motion.zoom.native_scale else {
+        return ImageMotionGestureOutcome { prevented: true }
+    }
+    if !motion.zoom.gesture_active {
+        motion.zoom.gesture_active = true
+        motion.zoom.render_revision += 1
+    }
+    motion.zoom.native_scale = .Some(next_scale)
+    if motion.pointers.len() >= 2 {
+        return ImageMotionGestureOutcome { prevented: true }
+    }
+    let anchor = if event.client_x.is_finite() && event.client_y.is_finite() {
+        image_motion_stage_anchor(motion.stage, event.client_x, event.client_y)
+    } else {
+        CanvasPoint {}
+    }
+    let factor = next_scale / previous_scale
+    let stage = motion.stage
+    let image = motion.image_metrics
+    let applied = image_motion_zoom_apply_factor(
+        mut motion.zoom,
+        factor,
+        anchor,
+        stage.width,
+        stage.height,
+        image,
+    )
+    ImageMotionGestureOutcome { prevented: true, applied }
+}
+
+/// Native WebKit `gestureend`.
+pub fn image_motion_gesture_end(
+    mut motion: ImageMotion,
+    event: ImageMotionGestureEvent,
+) -> ImageMotionGestureOutcome {
+    if !motion.gestures_enabled || !motion.has_image {
+        return ImageMotionGestureOutcome {}
+    }
+    motion.zoom.native_scale = .None
+    if motion.zoom.gesture_active {
+        motion.zoom.gesture_active = false
+        motion.zoom.render_revision += 1
+    }
+    ImageMotionGestureOutcome { prevented: true }
+}

@@ -9603,5 +9603,173 @@
         ]
       }
     }
+  },
+  "image-motion-imagelightbox-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/image_motion_dismiss.blood",
+      "packages/state/image_motion_geometry.blood",
+      "packages/state/image_motion_gesture.blood",
+      "packages/state/image_motion_pager.blood",
+      "packages/state/image_motion_release.blood",
+      "packages/state/image_motion_touch.blood",
+      "packages/state/image_motion_wheel.blood",
+      "packages/state/image_motion_zoom.blood"
+    ],
+    "checks": [
+      "packages/state/image_motion_swipe_tests.blood#image motion: horizontal touch swipe commits without dismissal and zoomed pan ignores swipe",
+      "packages/state/image_motion_tests.blood#image motion: a gesture suppresses dismissal but a fresh backdrop click closes",
+      "packages/state/image_motion_tests.blood#image motion: a real stage drag suppresses dismissal",
+      "packages/state/image_motion_tests.blood#image motion: a small stage tap is not suppressed",
+      "packages/state/image_motion_tests.blood#image motion: active pan continues when a live relocation keeps the image key",
+      "packages/state/image_motion_tests.blood#image motion: batched wheel increments accumulate and clamp scale",
+      "packages/state/image_motion_tests.blood#image motion: cancelled pointers are ignored on later moves",
+      "packages/state/image_motion_tests.blood#image motion: double click toggles fit to 2x at the click anchor and back",
+      "packages/state/image_motion_tests.blood#image motion: identical source navigation resets captures and gestures",
+      "packages/state/image_motion_tests.blood#image motion: native gesture scale applies and blocks ctrl wheel while active",
+      "packages/state/image_motion_tests.blood#image motion: native gesture scale is ignored while two touch pointers pinch",
+      "packages/state/image_motion_tests.blood#image motion: navigation resets zoom and ignores stale pointer moves",
+      "packages/state/image_motion_tests.blood#image motion: only ctrl wheel zooms and anchors at the pointer",
+      "packages/state/image_motion_tests.blood#image motion: pinch starts when the first touch lands on the stage",
+      "packages/state/image_motion_tests.blood#image motion: pinch translates the midpoint and continues with the remaining pointer",
+      "packages/state/image_motion_tests.blood#image motion: pinch zooms out and in with two distinct touch pointers",
+      "packages/state/image_motion_tests.blood#image motion: second pointer without motion still suppresses dismissal",
+      "packages/state/image_motion_tests.blood#image motion: stage origin touch captures stage and still dismisses a backdrop tap",
+      "packages/state/image_motion_tests.blood#image motion: wheel deltas normalize pixel line and page units"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ImageLightbox.test.tsx": {
+        "digest": "6d3ffb2739f8d7c2cf9674350fae489b0e9799b88a326ce657e40e09de609ba3",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 36, 46]
+      }
+    }
+  },
+  "image-motion-imagelightbox-dismiss-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/image_motion_dismiss.blood",
+      "packages/state/image_motion_geometry.blood",
+      "packages/state/image_motion_gesture.blood",
+      "packages/state/image_motion_pager.blood",
+      "packages/state/image_motion_release.blood",
+      "packages/state/image_motion_touch.blood",
+      "packages/state/image_motion_wheel.blood",
+      "packages/state/image_motion_zoom.blood"
+    ],
+    "checks": [
+      "packages/state/image_motion_dismiss_tests.blood#image motion: committed close survives image change and closes once",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: committed close survives live relocation and closes once",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: committed close timer survives image change and closes once",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: drag moves do not bump render revision",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: first vertical movement past slop locks dismissal for the gesture",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: long horizontal drag pages at dx -120 dy 110",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: mouse drag neither pages nor dismisses",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: movement inside swipe slop is ignored",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: new drag takes over snap back in flight",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: page change drops in-flight dismissal drag",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: page change drops snap back without closing",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: page change resets uncommitted drag without closing",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pen horizontal drag has no pager",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pointer cancel snaps dismissal back",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion closes immediately and page change does not repeat",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion closes on commit without animated close frame",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion second finger cancels instantly",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: reduced motion snaps back instantly",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: second finger before lock starts no dismissal",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: second finger cancels dismissal and pinch takes over",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: slightly more horizontal first movement pages",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: slightly more vertical first movement dismisses",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: stepped drag locks pager at first movement past slop",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: video slide ignores gestures",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: zoomed back out dismisses again",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: zoomed vertical drag pans and never dismisses",
+      "packages/state/image_motion_swipe_tests.blood#image motion: closed dismissal stays on final frame and ignores new drags",
+      "packages/state/image_motion_swipe_tests.blood#image motion: diagonal horizontal lock stays with pager",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal closes once when settle transition ends",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal drag follows finger with scaled backdrop and chrome",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal timer closes once when transition never ends",
+      "packages/state/image_motion_swipe_tests.blood#image motion: dismissal timer finishes snap back",
+      "packages/state/image_motion_swipe_tests.blood#image motion: flick under 24px does not close",
+      "packages/state/image_motion_swipe_tests.blood#image motion: horizontal touch drag pages and does not dismiss",
+      "packages/state/image_motion_swipe_tests.blood#image motion: mouse drag never dismisses",
+      "packages/state/image_motion_swipe_tests.blood#image motion: pen dismisses like a finger",
+      "packages/state/image_motion_swipe_tests.blood#image motion: release at exactly 15 percent closes without speed",
+      "packages/state/image_motion_swipe_tests.blood#image motion: release just under 15 percent snaps back",
+      "packages/state/image_motion_swipe_tests.blood#image motion: rested finger before release does not close",
+      "packages/state/image_motion_swipe_tests.blood#image motion: short fast flick closes",
+      "packages/state/image_motion_swipe_tests.blood#image motion: single image still dismisses",
+      "packages/state/image_motion_swipe_tests.blood#image motion: small dismissal drag snaps back and restores visuals",
+      "packages/state/image_motion_swipe_tests.blood#image motion: upward drag only stretches and never closes"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ImageLightbox.dismiss.test.tsx": {
+        "digest": "88b2bc65d831129a9fb814613ecda803fe505d31d577c5f4931fe81200b32a61",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43
+        ]
+      }
+    }
+  },
+  "image-motion-imagelightbox-pager-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/image_motion_dismiss.blood",
+      "packages/state/image_motion_geometry.blood",
+      "packages/state/image_motion_gesture.blood",
+      "packages/state/image_motion_pager.blood",
+      "packages/state/image_motion_release.blood",
+      "packages/state/image_motion_touch.blood",
+      "packages/state/image_motion_wheel.blood",
+      "packages/state/image_motion_zoom.blood"
+    ],
+    "checks": [
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager commits a short fast flick with clamped duration",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager commits at 30 percent and navigates after transition",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager drags the track while current image keeps its transform",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager flicks backwards to previous",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager ignores a flick opposing the drag direction",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager rubber bands at first image and never navigates past it",
+      "packages/state/image_motion_dismiss_tests.blood#image motion: pager snaps back from a slow 20 percent release",
+      "packages/state/image_motion_pager_tests.blood#image motion: direct writes keep render revision through drag and phase-change settle",
+      "packages/state/image_motion_pager_tests.blood#image motion: first finger lift during locked swipe settles from current offset",
+      "packages/state/image_motion_pager_tests.blood#image motion: native gesture under locked swipe is prevented without zoom",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager catch freezes offset and drags back without navigating old settle",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager catch near start snaps back instead of committing",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager catch release decides from whole displayed offset",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager continues an interrupted rubber band bounce",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager drops settle when another control changes image",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager fallback timer completes settle once",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager ignores late timer and transition of interrupted settle",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager rubber bands at last image and never navigates past it",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager swipes away from a failed page with no card",
+      "packages/state/image_motion_pager_tests.blood#image motion: pager swipes away from an unready page",
+      "packages/state/image_motion_pager_tests.blood#image motion: pointer cancel settles pager back without navigating",
+      "packages/state/image_motion_pager_tests.blood#image motion: reduced motion fast drag and release returns track to rest",
+      "packages/state/image_motion_pager_tests.blood#image motion: reduced motion navigates on release while finger tracks",
+      "packages/state/image_motion_pager_tests.blood#image motion: reduced motion snap back at once",
+      "packages/state/image_motion_pager_tests.blood#image motion: second finger during locked swipe is ignored",
+      "packages/state/image_motion_pager_tests.blood#image motion: thumbnail navigation switches instantly without animating",
+      "packages/state/image_motion_pager_tests.blood#image motion: two fingers before swipe lock pinch instead",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed inward drag at edge pans and elsewhere also pans",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed left edge outward drag pages previous",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed right edge outward drag pages next",
+      "packages/state/image_motion_pager_tests.blood#image motion: zoomed vertical first lock keeps panning for the gesture",
+      "packages/state/image_motion_swipe_tests.blood#image motion: click on an empty slide is not suppressed and reaches backdrop close",
+      "packages/state/image_motion_swipe_tests.blood#image motion: navigation bounds clamp and disable at both ends",
+      "packages/state/image_motion_swipe_tests.blood#image motion: single image has no pager gesture or navigation"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ImageLightbox.pager.test.tsx": {
+        "digest": "010e5aa45ab8d5dc7297ccac3737dc0b818c212b4ffce52caf087b8df3929dbe",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 39, 40, 43, 44, 45
+        ]
+      }
+    }
   }
 }

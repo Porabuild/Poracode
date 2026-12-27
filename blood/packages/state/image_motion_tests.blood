@@ -1,0 +1,488 @@
+namespace state
+
+priv fn im_close(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn im_motion(count: u64, index: u64, key: str) -> ImageMotion {
+    let motion = image_motion_new("page", index, count, key)
+    image_motion_set_stage(
+        mut motion,
+        ImageMotionStageRect { left: 0.0, top: 0.0, width: 400.0, height: 300.0 },
+        800.0,
+    )
+    image_motion_set_image_metrics(
+        mut motion,
+        .Some(CanvasImageMetrics {
+            natural_width: 400.0,
+            natural_height: 300.0,
+            layout_width: 400.0,
+            layout_height: 300.0,
+        }),
+    )
+    motion
+}
+
+priv fn im_stage(width: f64, height: f64) -> ImageMotionStageRect {
+    ImageMotionStageRect { left: 0.0, top: 0.0, width, height }
+}
+
+priv fn im_event(
+    id: u64,
+    kind: str,
+    x: f64,
+    y: f64,
+    t: f64,
+) -> ImageMotionPointerEvent {
+    ImageMotionPointerEvent {
+        pointer_id: id,
+        pointer_type: kind.clone(),
+        button: 0,
+        client_x: x,
+        client_y: y,
+        time_stamp: t,
+    }
+}
+
+priv fn im_down_target(
+    mut motion: ImageMotion,
+    id: u64,
+    kind: str,
+    x: f64,
+    y: f64,
+    t: f64,
+    on_image: bool,
+) -> ImageMotionPointerOutcome {
+    let event = im_event(id, kind, x, y, t)
+    event.target_is_image = on_image
+    image_motion_pointer_down(mut motion, event)
+}
+
+priv fn im_down(
+    mut motion: ImageMotion,
+    id: u64,
+    kind: str,
+    x: f64,
+    y: f64,
+    t: f64,
+) -> ImageMotionPointerOutcome {
+    im_down_target(mut motion, id, kind, x, y, t, false)
+}
+
+priv fn im_move(
+    mut motion: ImageMotion,
+    id: u64,
+    kind: str,
+    x: f64,
+    y: f64,
+    t: f64,
+) {
+    image_motion_pointer_move(mut motion, im_event(id, kind, x, y, t))
+}
+
+priv fn im_up(
+    mut motion: ImageMotion,
+    id: u64,
+    kind: str,
+    x: f64,
+    y: f64,
+    t: f64,
+) -> ImageMotionPointerOutcome {
+    image_motion_pointer_up(mut motion, im_event(id, kind, x, y, t))
+}
+
+priv fn im_cancel(
+    mut motion: ImageMotion,
+    id: u64,
+    kind: str,
+    x: f64,
+    y: f64,
+    t: f64,
+) -> ImageMotionPointerOutcome {
+    image_motion_pointer_cancel(mut motion, im_event(id, kind, x, y, t))
+}
+
+priv fn im_lost(mut motion: ImageMotion, id: u64) -> ImageMotionPointerOutcome {
+    image_motion_lost_pointer_capture(
+        mut motion,
+        ImageMotionPointerEvent { pointer_id: id, pointer_type: "touch" },
+    )
+}
+
+priv fn im_vertical_drag(
+    mut motion: ImageMotion,
+    kind: str,
+    dy: f64,
+    start_t: f64,
+    move_t: f64,
+    release_t: f64,
+) -> ImageMotionPointerOutcome {
+    let _ = im_down(mut motion, 1, kind, 200.0, 300.0, start_t)
+    im_move(mut motion, 1, kind, 200.0, 300.0 + dy, move_t)
+    im_up(mut motion, 1, kind, 200.0, 300.0 + dy, release_t)
+}
+
+priv fn im_wheel(
+    mut motion: ImageMotion,
+    ctrl: bool,
+    delta_y: f64,
+    delta_mode: u64,
+    x: f64,
+    y: f64,
+    t: f64,
+) -> ImageMotionWheelOutcome {
+    image_motion_wheel(
+        mut motion,
+        ImageMotionWheelEvent {
+            ctrl_key: ctrl,
+            delta_y,
+            delta_mode,
+            client_x: x,
+            client_y: y,
+            time_stamp: t,
+        },
+    )
+}
+
+priv fn im_gesture_start(mut motion: ImageMotion, scale: f64) -> ImageMotionGestureOutcome {
+    image_motion_gesture_start(
+        mut motion,
+        ImageMotionGestureEvent { scale, client_x: 200.0, client_y: 150.0 },
+    )
+}
+
+priv fn im_gesture_change(mut motion: ImageMotion, scale: f64) -> ImageMotionGestureOutcome {
+    image_motion_gesture_change(
+        mut motion,
+        ImageMotionGestureEvent { scale, client_x: 200.0, client_y: 150.0 },
+    )
+}
+
+priv fn im_gesture_end(mut motion: ImageMotion, scale: f64) -> ImageMotionGestureOutcome {
+    image_motion_gesture_end(
+        mut motion,
+        ImageMotionGestureEvent { scale, client_x: 200.0, client_y: 150.0 },
+    )
+}
+
+priv fn im_rest(motion: ImageMotion) -> bool {
+    motion.dismiss.phase == .Idle && !motion.dismiss.frame_active &&
+        motion.dismiss.pending.is_none()
+}
+
+priv fn im_pager_rest(motion: ImageMotion) -> bool {
+    motion.pager.phase == .Idle && !motion.pager.has_transform &&
+        motion.pager.pending.is_none() && motion.pager.transition.mode == .Cleared
+}
+
+// ---------------------------------------------------------------------------
+// Suite 176: lightbox gestural zoom, pan, native gestures and swipe ownership.
+// ---------------------------------------------------------------------------
+
+test "image motion: double click toggles fit to 2x at the click anchor and back" {
+    let motion = im_motion(1, 0, "a")
+    assert image_motion_double_click(mut motion, 100.0, 75.0)
+    assert motion.zoom.canvas.scale == 2.0 && motion.zoom.canvas.animate
+    assert image_motion_percent(motion) == 200
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) ==
+        "translate3d(100px, 75px, 0) scale(2)"
+    assert image_motion_double_click(mut motion, 100.0, 75.0)
+    assert motion.zoom.canvas.scale == 1.0
+    assert motion.zoom.canvas.pan.x == 0.0 && motion.zoom.canvas.pan.y == 0.0
+    assert image_motion_percent(motion) == 100
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) ==
+        "translate3d(0px, 0px, 0) scale(1)"
+}
+
+test "image motion: only ctrl wheel zooms and anchors at the pointer" {
+    let motion = im_motion(1, 0, "a")
+    assert !im_wheel(mut motion, false, -100.0, 0, 200.0, 150.0, 1000.0).prevented
+    assert motion.zoom.canvas.scale == 1.0
+    let zoom = im_wheel(mut motion, true, -100.0, 0, 100.0, 75.0, 1100.0)
+    assert zoom.prevented && zoom.applied && zoom.interacted
+    assert image_motion_percent(motion) == 122
+    assert im_close(motion.zoom.canvas.scale, 1.2214027581601699, 1.0e-12)
+    assert im_close(motion.zoom.canvas.pan.x, 22.1402758, 1.0e-5)
+    assert im_close(motion.zoom.canvas.pan.y, 16.6052069, 1.0e-5)
+    assert !motion.zoom.canvas.animate
+    let out = im_wheel(mut motion, true, 100.0, 0, 100.0, 75.0, 1200.0)
+    assert out.prevented && out.applied
+    assert image_motion_percent(motion) == 100
+    assert im_close(motion.zoom.canvas.scale, 1.0, 1.0e-12)
+}
+
+test "image motion: wheel deltas normalize pixel line and page units" {
+    let pixel = im_motion(1, 0, "a")
+    let _ = im_wheel(mut pixel, true, -16.0, 0, 200.0, 150.0, 1000.0)
+    assert image_motion_percent(pixel) == 103
+    let line = im_motion(1, 0, "a")
+    let _ = im_wheel(mut line, true, -1.0, 1, 200.0, 150.0, 1000.0)
+    assert image_motion_percent(line) == 103
+    let page = im_motion(1, 0, "a")
+    let _ = im_wheel(mut page, true, -1.0, 2, 200.0, 150.0, 1000.0)
+    assert image_motion_percent(page) == 182
+}
+
+test "image motion: batched wheel increments accumulate and clamp scale" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_wheel(mut motion, true, -100.0, 0, 200.0, 150.0, 1000.0)
+    let _ = im_wheel(mut motion, true, -100.0, 0, 200.0, 150.0, 1000.0)
+    assert image_motion_percent(motion) == 149
+    let _ = im_wheel(mut motion, true, -10000.0, 0, 200.0, 150.0, 1010.0)
+    assert image_motion_percent(motion) == 400
+    assert !image_motion_can_zoom_in(motion)
+    let _ = im_wheel(mut motion, true, 10000.0, 0, 200.0, 150.0, 1020.0)
+    assert image_motion_percent(motion) == 100
+    assert !image_motion_can_zoom_out(motion)
+}
+
+test "image motion: pinch zooms out and in with two distinct touch pointers" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down_target(mut motion, 1, "touch", 150.0, 150.0, 1000.0, true)
+    let _ = im_down_target(mut motion, 2, "touch", 250.0, 150.0, 1010.0, true)
+    im_move(mut motion, 1, "touch", 100.0, 150.0, 1100.0)
+    im_move(mut motion, 2, "touch", 300.0, 150.0, 1110.0)
+    assert motion.zoom.canvas.scale == 2.0 && motion.zoom.canvas.pan.x == 0.0
+    assert image_motion_percent(motion) == 200
+    im_move(mut motion, 1, "touch", 150.0, 150.0, 1200.0)
+    im_move(mut motion, 2, "touch", 250.0, 150.0, 1210.0)
+    assert motion.zoom.canvas.scale == 1.0
+    assert motion.zoom.canvas.pan.x == 0.0 && motion.zoom.canvas.pan.y == 0.0
+    assert image_motion_percent(motion) == 100
+}
+
+test "image motion: pinch translates the midpoint and continues with the remaining pointer" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down_target(mut motion, 1, "touch", 150.0, 150.0, 1000.0, true)
+    let _ = im_down_target(mut motion, 2, "touch", 250.0, 150.0, 1010.0, true)
+    im_move(mut motion, 1, "touch", 100.0, 150.0, 1100.0)
+    im_move(mut motion, 2, "touch", 300.0, 150.0, 1110.0)
+    im_move(mut motion, 1, "touch", 120.0, 150.0, 1120.0)
+    im_move(mut motion, 2, "touch", 320.0, 150.0, 1130.0)
+    assert motion.zoom.canvas.scale == 2.0
+    assert motion.zoom.canvas.pan.x == 20.0 && motion.zoom.canvas.pan.y == 0.0
+    let _ = im_up(mut motion, 2, "touch", 320.0, 150.0, 1200.0)
+    im_move(mut motion, 1, "touch", 150.0, 160.0, 1300.0)
+    assert motion.zoom.canvas.scale == 2.0
+    assert motion.zoom.canvas.pan.x == 50.0 && motion.zoom.canvas.pan.y == 10.0
+}
+
+test "image motion: cancelled pointers are ignored on later moves" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down_target(mut motion, 1, "touch", 150.0, 150.0, 1000.0, true)
+    let _ = im_down_target(mut motion, 2, "touch", 250.0, 150.0, 1010.0, true)
+    im_move(mut motion, 1, "touch", 100.0, 150.0, 1100.0)
+    im_move(mut motion, 2, "touch", 300.0, 150.0, 1110.0)
+    let before = image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale)
+    let _ = im_cancel(mut motion, 1, "touch", 100.0, 150.0, 1200.0)
+    let _ = im_lost(mut motion, 2)
+    im_move(mut motion, 1, "touch", 50.0, 50.0, 1300.0)
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) == before
+    assert image_motion_pointer_count(motion) == 0
+    assert !image_motion_is_interacting(motion)
+}
+
+test "image motion: a gesture suppresses dismissal but a fresh backdrop click closes" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down_target(mut motion, 1, "touch", 150.0, 150.0, 1000.0, true)
+    let _ = im_down_target(mut motion, 2, "touch", 250.0, 150.0, 1010.0, true)
+    im_move(mut motion, 1, "touch", 100.0, 150.0, 1100.0)
+    im_move(mut motion, 2, "touch", 300.0, 150.0, 1110.0)
+    assert image_motion_click_capture(mut motion)
+    let _ = im_up(mut motion, 1, "touch", 100.0, 150.0, 1200.0)
+    let _ = im_up(mut motion, 2, "touch", 300.0, 150.0, 1210.0)
+    let _ = im_down(mut motion, 9, "mouse", 10.0, 10.0, 1300.0)
+    let _ = im_up(mut motion, 9, "mouse", 10.0, 10.0, 1310.0)
+    assert !image_motion_click_capture(mut motion)
+}
+
+test "image motion: native gesture scale applies and blocks ctrl wheel while active" {
+    let motion = im_motion(1, 0, "a")
+    assert im_gesture_start(mut motion, 1.0).prevented
+    assert im_gesture_change(mut motion, 1.5).applied
+    assert image_motion_percent(motion) == 150
+    assert im_gesture_change(mut motion, 2.0).applied
+    assert image_motion_percent(motion) == 200
+    let wheel = im_wheel(mut motion, true, -100.0, 0, 200.0, 150.0, 1000.0)
+    assert wheel.prevented && !wheel.applied && !wheel.interacted
+    assert image_motion_percent(motion) == 200
+    let _ = im_gesture_end(mut motion, 2.0)
+    assert !image_motion_is_interacting(motion)
+}
+
+test "image motion: native gesture scale is ignored while two touch pointers pinch" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down_target(mut motion, 1, "touch", 150.0, 150.0, 1000.0, true)
+    let _ = im_down_target(mut motion, 2, "touch", 250.0, 150.0, 1010.0, true)
+    let _ = im_gesture_start(mut motion, 1.0)
+    let change = im_gesture_change(mut motion, 2.0)
+    assert change.prevented && !change.applied
+    assert image_motion_percent(motion) == 100
+}
+
+test "image motion: navigation resets zoom and ignores stale pointer moves" {
+    let motion = im_motion(2, 0, "a")
+    assert im_wheel(mut motion, true, -100.0, 0, 200.0, 150.0, 1000.0).applied
+    let _ = im_down_target(mut motion, 7, "touch", 100.0, 100.0, 1100.0, true)
+    im_move(mut motion, 7, "touch", 150.0, 100.0, 1200.0)
+    let _ = im_gesture_start(mut motion, 1.0)
+    assert motion.zoom.canvas.scale > 1.0
+    image_motion_navigate(mut motion, "page-2", 1, 2, "b", true)
+    assert motion.zoom.canvas.scale == 1.0 && motion.zoom.canvas.pan.x == 0.0
+    assert image_motion_percent(motion) == 100
+    assert image_motion_pointer_count(motion) == 0
+    assert motion.zoom.native_scale.is_none()
+    let change = im_gesture_change(mut motion, 2.0)
+    assert !change.applied && image_motion_percent(motion) == 100
+    let before = image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale)
+    im_move(mut motion, 7, "touch", 300.0, 300.0, 1300.0)
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) == before
+    let _ = im_gesture_start(mut motion, 1.0)
+    assert im_gesture_change(mut motion, 2.0).applied
+    assert image_motion_percent(motion) == 200
+}
+
+test "image motion: identical source navigation resets captures and gestures" {
+    let motion = im_motion(2, 0, "same")
+    let _ = im_down_target(mut motion, 1, "touch", 150.0, 150.0, 1000.0, true)
+    let _ = im_down_target(mut motion, 2, "touch", 250.0, 150.0, 1010.0, true)
+    im_move(mut motion, 1, "touch", 100.0, 150.0, 1100.0)
+    im_move(mut motion, 2, "touch", 300.0, 150.0, 1110.0)
+    assert image_motion_percent(motion) == 200
+    assert image_motion_pointer_capture(motion, 1) == .Some(.Image)
+    let _ = im_gesture_start(mut motion, 1.0)
+    image_motion_navigate(mut motion, "page-2", 1, 2, "same", true)
+    assert motion.zoom.canvas.scale == 1.0
+    assert image_motion_pointer_count(motion) == 0
+    assert motion.zoom.native_scale.is_none()
+    let before = image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale)
+    im_move(mut motion, 1, "touch", 300.0, 300.0, 1300.0)
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) == before
+    let _ = im_gesture_change(mut motion, 2.0)
+    let _ = im_gesture_change(mut motion, 3.0)
+    assert image_motion_percent(motion) == 100
+    let _ = im_gesture_start(mut motion, 1.0)
+    assert im_gesture_change(mut motion, 2.0).applied
+    assert image_motion_percent(motion) == 200
+}
+
+test "image motion: stage origin touch captures stage and still dismisses a backdrop tap" {
+    let motion = im_motion(1, 0, "a")
+    let down = im_down(mut motion, 1, "touch", 50.0, 50.0, 1000.0)
+    assert down.captured == .Some(.Stage) && down.registered
+    assert image_motion_pointer_capture(motion, 1) == .Some(.Stage)
+    assert motion.pointers[0].capture == .Stage
+    let up = im_up(mut motion, 1, "touch", 50.0, 50.0, 1100.0)
+    assert up.released == .Some(.Stage)
+    assert image_motion_pointer_count(motion) == 0
+    assert !image_motion_click_capture(mut motion)
+}
+
+test "image motion: a small stage tap is not suppressed" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 50.0, 50.0, 1000.0)
+    im_move(mut motion, 1, "touch", 52.0, 51.0, 1100.0)
+    let _ = im_up(mut motion, 1, "touch", 52.0, 51.0, 1200.0)
+    assert !image_motion_click_capture(mut motion)
+    assert im_rest(motion) && !motion.swipe_locked && !motion.dismiss_locked
+}
+
+test "image motion: pinch starts when the first touch lands on the stage" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 150.0, 150.0, 1000.0)
+    let _ = im_down(mut motion, 2, "touch", 250.0, 150.0, 1010.0)
+    assert motion.pointers[0].capture == .Stage && motion.pointers[1].capture == .Stage
+    assert image_motion_pointer_capture(motion, 1) == .Some(.Stage)
+    assert image_motion_pointer_capture(motion, 2) == .Some(.Stage)
+    im_move(mut motion, 1, "touch", 100.0, 150.0, 1100.0)
+    im_move(mut motion, 2, "touch", 300.0, 150.0, 1110.0)
+    assert image_motion_percent(motion) == 200
+}
+
+test "image motion: second pointer without motion still suppresses dismissal" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 150.0, 150.0, 1000.0)
+    let _ = im_down(mut motion, 2, "touch", 250.0, 150.0, 1010.0)
+    let _ = im_up(mut motion, 1, "touch", 150.0, 150.0, 1100.0)
+    let _ = im_up(mut motion, 2, "touch", 250.0, 150.0, 1110.0)
+    assert image_motion_click_capture(mut motion)
+}
+
+test "image motion: a real stage drag suppresses dismissal" {
+    let motion = im_motion(1, 0, "a")
+    let _ = im_down(mut motion, 1, "touch", 50.0, 50.0, 1000.0)
+    im_move(mut motion, 1, "touch", 80.0, 50.0, 1100.0)
+    let _ = im_up(mut motion, 1, "touch", 80.0, 50.0, 1200.0)
+    assert image_motion_click_capture(mut motion)
+    assert image_motion_click_capture(mut motion) == false
+}
+
+test "image motion: pan clamps to the zoomed image edges and settles pan geometry" {
+    let motion = im_motion(1, 0, "a")
+    image_motion_set_image_metrics(
+        mut motion,
+        .Some(CanvasImageMetrics {
+            natural_width: 400.0,
+            natural_height: 300.0,
+            layout_width: 400.0,
+            layout_height: 300.0,
+        }),
+    )
+    image_motion_zoom_in(mut motion)
+    assert motion.zoom.canvas.scale == 1.5 && motion.zoom.canvas.animate
+    let _ = im_down(mut motion, 1, "touch", 300.0, 150.0, 1000.0)
+    im_move(mut motion, 1, "touch", 100.0, 150.0, 1100.0)
+    assert motion.zoom.canvas.pan.x == -100.0 && motion.zoom.canvas.pan.y == 0.0
+    im_move(mut motion, 1, "touch", 900.0, 900.0, 1200.0)
+    assert motion.zoom.canvas.pan.x == 100.0 && motion.zoom.canvas.pan.y == 75.0
+    let _ = im_up(mut motion, 1, "touch", 900.0, 900.0, 1300.0)
+    assert im_rest(motion) && motion.zoom.canvas.scale == 1.5
+}
+
+test "image motion: adaptive measurement caps zoom and preserves chosen pixels on resize" {
+    let motion = im_motion(1, 0, "a")
+    let large = CanvasImageMetrics {
+        natural_width: 6000.0,
+        natural_height: 3000.0,
+        layout_width: 1000.0,
+        layout_height: 500.0,
+    }
+    image_motion_set_stage(mut motion, im_stage(1000.0, 500.0), 800.0)
+    image_motion_set_image_metrics(mut motion, .Some(large))
+    assert image_motion_image_loaded(mut motion)
+    assert motion.zoom.canvas.max_scale == 12.0
+    assert im_close(motion.zoom.canvas.fit, 500.0 / 3000.0, 1.0e-12)
+    assert image_motion_percent(motion) == 17
+    image_motion_zoom_in(mut motion)
+    image_motion_zoom_in(mut motion)
+    assert image_motion_percent(motion) == 33
+    assert im_close(motion.zoom.canvas.scale, 2.0, 1.0e-12)
+    let shrunk = CanvasImageMetrics {
+        natural_width: 6000.0,
+        natural_height: 3000.0,
+        layout_width: 3000.0,
+        layout_height: 1500.0,
+    }
+    image_motion_set_image_metrics(mut motion, .Some(shrunk))
+    assert image_motion_resize(mut motion)
+    assert motion.zoom.canvas.max_scale == 4.0 && motion.zoom.canvas.scale == 1.0
+    assert motion.zoom.canvas.fit == 0.5
+    assert image_motion_percent(motion) == 50
+}
+
+test "image motion: active pan continues when a live relocation keeps the image key" {
+    let motion = im_motion(1, 0, "blob:thumbnail")
+    image_motion_zoom_in(mut motion)
+    assert motion.zoom.canvas.scale == 1.5
+    let down = im_down_target(mut motion, 1, "mouse", 0.0, 0.0, 1000.0, true)
+    assert down.registered && down.prevented
+    image_motion_page_live(mut motion, "relocated", 1, 2, "blob:thumbnail", true)
+    assert motion.pager.index == 1 && motion.pager.count == 2
+    assert motion.zoom.canvas.scale == 1.5
+    assert image_motion_pointer_count(motion) == 1
+    im_move(mut motion, 1, "mouse", 50.0, 25.0, 1100.0)
+    assert motion.zoom.canvas.scale == 1.5
+    assert motion.zoom.canvas.pan.x == 50.0 && motion.zoom.canvas.pan.y == 25.0
+    assert image_motion_image_transform(motion.zoom.canvas.pan, motion.zoom.canvas.scale) ==
+        "translate3d(50px, 25px, 0) scale(1.5)"
+}

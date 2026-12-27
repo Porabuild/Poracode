@@ -1,0 +1,167 @@
+namespace state
+
+priv fn image_motion_finish_pointer(
+    mut motion: ImageMotion,
+    event: ImageMotionPointerEvent,
+    allow_commit: bool,
+) -> ImageMotionPointerOutcome {
+    let .Some(index) = image_motion_pointer_index(motion, event.pointer_id) else {
+        return ImageMotionPointerOutcome {}
+    }
+    let .Some(entry) = motion.pointers.try_remove(index) else {
+        return ImageMotionPointerOutcome {}
+    }
+    let outcome = ImageMotionPointerOutcome { released: .Some(entry.capture) }
+    let was_swiping = motion.swipe_locked
+    let was_dismissing = motion.dismiss_locked
+    if motion.pointers.len() == 0 {
+        motion.swipe_locked = false
+        motion.dismiss_decided = false
+        motion.dismiss_locked = false
+        motion.zoom_gesture_decided = false
+        motion.had_multi_touch = false
+        if motion.zoom.pointer_active {
+            motion.zoom.pointer_active = false
+            motion.zoom.render_revision += 1
+        }
+    }
+    let same_generation = entry.image_key == motion.generation_key &&
+        entry.reset_revision == motion.reset_revision
+    if was_dismissing && motion.dismiss_enabled {
+        if !motion.zoom.canvas.animate {
+            motion.zoom.canvas.animate = true
+            motion.zoom.render_revision += 1
+        }
+        if !allow_commit || !same_generation {
+            let now = event.time_stamp
+            let reduced = motion.reduced_motion
+            image_motion_dismiss_cancel(mut motion.dismiss, now, reduced)
+        } else {
+            let velocity = release_velocity(
+                entry.vertical_samples,
+                event.time_stamp,
+                event.client_y,
+            )
+            let dy = event.client_y - entry.start_y
+            let reduced = motion.reduced_motion
+            let has_confirm = motion.has_confirm_close
+            let result = image_motion_dismiss_release(
+                mut motion.dismiss,
+                dy,
+                velocity,
+                event.time_stamp,
+                ImageMotionDismissReleaseOptions {
+                    reduced_motion: reduced,
+                    has_confirm,
+                },
+            )
+            outcome.close_now = result.close_now
+            outcome.close_deferred = result.close_deferred
+            outcome.confirm_close = result.confirm
+        }
+        return outcome
+    }
+    if !was_swiping { return outcome }
+    if !image_motion_swipe_available(motion) { return outcome }
+    if !motion.zoom.canvas.animate {
+        motion.zoom.canvas.animate = true
+        motion.zoom.render_revision += 1
+    }
+    if !allow_commit || !same_generation {
+        let now = event.time_stamp
+        let reduced = motion.reduced_motion
+        image_motion_pager_cancel(mut motion.pager, now, reduced)
+    } else {
+        let velocity = release_velocity(entry.samples, event.time_stamp, event.client_x)
+        let dx = event.client_x - entry.start_x
+        let width = motion.stage.width
+        let reduced = motion.reduced_motion
+        let result = image_motion_pager_release(
+            mut motion.pager,
+            dx,
+            velocity,
+            width,
+            event.time_stamp,
+            reduced,
+        )
+        outcome.navigates = result.navigates
+        outcome.navigated_now = result.navigated_now
+        // The click that follows a navigating swipe must not dismiss once the
+        // new generation's reset would otherwise clear its suppression.
+        if result.navigates { motion.preserve_click_suppression = true }
+    }
+    outcome
+}
+
+/// Stage pointer up: finishes dismissal or swipe with release velocity.
+pub fn image_motion_pointer_up(
+    mut motion: ImageMotion,
+    event: ImageMotionPointerEvent,
+) -> ImageMotionPointerOutcome {
+    image_motion_finish_pointer(mut motion, event, true)
+}
+
+/// Stage pointer cancel: abandons the gesture without committing.
+pub fn image_motion_pointer_cancel(
+    mut motion: ImageMotion,
+    event: ImageMotionPointerEvent,
+) -> ImageMotionPointerOutcome {
+    image_motion_finish_pointer(mut motion, event, false)
+}
+
+/// Lost pointer capture: abandons the gesture without committing.
+pub fn image_motion_lost_pointer_capture(
+    mut motion: ImageMotion,
+    event: ImageMotionPointerEvent,
+) -> ImageMotionPointerOutcome {
+    image_motion_finish_pointer(mut motion, event, false)
+}
+
+/// Stage click capture. Returns true when the click follows a gesture and must
+/// be prevented and stopped; the suppression is consumed once. A fresh
+/// backdrop click afterwards returns false and closes the lightbox.
+pub fn image_motion_click_capture(mut motion: ImageMotion) -> bool {
+    if !motion.gestures_enabled { return false }
+    if !motion.suppress_click { return false }
+    motion.suppress_click = false
+    true
+}
+
+/// Track transition end. Returns true when the settle navigated; the caller
+/// then updates the page and image through `image_motion_navigate`.
+pub fn image_motion_track_transition_end(
+    mut motion: ImageMotion,
+    self_target: bool,
+    property: str,
+) -> bool {
+    image_motion_pager_transition_end(mut motion.pager, self_target, property)
+}
+
+/// Track settle fallback timer. Returns true when the settle navigated.
+pub fn image_motion_track_timeout(
+    mut motion: ImageMotion,
+    token: u64,
+    now_ms: f64,
+) -> bool {
+    image_motion_pager_timeout(mut motion.pager, token, now_ms)
+}
+
+/// Dialog transition end. Returns true when a pending close should call its
+/// close callback; a snap-back returns to rest and returns false.
+pub fn image_motion_dialog_transition_end(
+    mut motion: ImageMotion,
+    self_target: bool,
+    property: str,
+) -> bool {
+    image_motion_dismiss_transition_end(mut motion.dismiss, self_target, property)
+}
+
+/// Dialog settle fallback timer. Returns true when a pending close should call
+/// its close callback.
+pub fn image_motion_dialog_timeout(
+    mut motion: ImageMotion,
+    token: u64,
+    now_ms: f64,
+) -> bool {
+    image_motion_dismiss_timeout(mut motion.dismiss, token, now_ms)
+}
