@@ -7262,5 +7262,227 @@
         "cases": [9]
       }
     }
+  },
+  "file-tabs-editortablabels": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/file_tabs_paths.blood",
+      "packages/state/file_tabs.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_edits.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/state/file_tabs_refresh.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_session.blood",
+      "packages/state/file_tabs_strip.blood"
+    ],
+    "checks": [
+      "packages/protocol/file_tabs_tests.blood#expands to the shortest unique suffix for multi-level collisions",
+      "packages/protocol/file_tabs_tests.blood#handles root-level collisions with nested files cleanly",
+      "packages/protocol/file_tabs_tests.blood#normalizes Windows backslash separators",
+      "packages/protocol/file_tabs_tests.blood#omits unique basenames",
+      "packages/protocol/file_tabs_tests.blood#uses one trailing directory segment for single-level collisions"
+    ],
+    "suites": {
+      "src/renderer/state/editorTabLabels.test.ts": {
+        "digest": "a361f747b724f704f4962c6a3af9094802d6ed82a18228bba2610103b54fbacc",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "file-tabs-fileeditorsave": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/file_tabs_paths.blood",
+      "packages/state/file_tabs.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_edits.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/state/file_tabs_refresh.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_session.blood",
+      "packages/state/file_tabs_strip.blood"
+    ],
+    "checks": [
+      "packages/state/file_tabs_host_tests.blood#does not apply a background refresh to a newer reopened buffer",
+      "packages/state/file_tabs_host_tests.blood#does not let an older read's outcome replace or remove a newer open (success and failure)",
+      "packages/state/file_tabs_host_tests.blood#does not replace a newer reopened baseline with an older save acknowledgment",
+      "packages/state/file_tabs_host_tests.blood#does not resurrect a buffer closed before its read finishes",
+      "packages/state/file_tabs_host_tests.blood#finishes a pending read after renaming file and folder paths",
+      "packages/state/file_tabs_host_tests.blood#keeps text typed during a pending save dirty and saves it on the next request",
+      "packages/state/file_tabs_host_tests.blood#keeps the newest disk read when watcher refreshes overlap",
+      "packages/state/file_tabs_host_tests.blood#preserves unsaved content and its baseline when the backend rejects a conflict",
+      "packages/state/file_tabs_host_tests.blood#retries the current path when a pending old-path read fails after rename",
+      "packages/state/file_tabs_pending_tests.blood#observes an external write immediately after a local save",
+      "packages/state/file_tabs_pending_tests.blood#reconciles watcher events received before the save acknowledgment"
+    ],
+    "suites": {
+      "src/renderer/state/fileEditorSave.test.ts": {
+        "digest": "8ec600138164f53d806fef899589a404516b6ab2d038d4c583f7c3ce92c22842",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "file-tabs-fileeditorstore-openfailure": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/file_tabs_paths.blood",
+      "packages/state/file_tabs.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_edits.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/state/file_tabs_refresh.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_session.blood",
+      "packages/state/file_tabs_strip.blood"
+    ],
+    "checks": [
+      "packages/state/file_tabs_authority_tests.blood#a cached file cannot cross a client, a permission reduction, or a relocated project root",
+      "packages/state/file_tabs_authority_tests.blood#reattaching the same file root refreshes clean tabs while retaining unsent edits",
+      "packages/state/file_tabs_pending_tests.blood#dismisses the empty panel after a missing, rejected or project-relative read so it cannot cover conversations",
+      "packages/state/file_tabs_pending_tests.blood#dismisses the empty panel if a renamed file's retry also fails",
+      "packages/state/file_tabs_pending_tests.blood#does not close a file opened in a new context when an old read fails",
+      "packages/state/file_tabs_pending_tests.blood#keeps another file and its unsaved edits open when a later read fails",
+      "packages/state/file_tabs_pending_tests.blood#preserves a newer open of the same file (closeFirst and finishNewRead variants)",
+      "packages/state/file_tabs_pending_tests.blood#preserves the current file and its reveal when a different file fails later",
+      "packages/state/file_tabs_pending_tests.blood#preserves the fullscreen file browser when its only read fails"
+    ],
+    "suites": {
+      "src/renderer/state/fileEditorStore.openFailure.test.ts": {
+        "digest": "1c5a27fd3f541a2c05e7823c39c83928e3041c45aa8f9d9c3c07ec09aa4bb35a",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "file-tabs-fileeditorstore": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/file_tabs_paths.blood",
+      "packages/state/file_tabs.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_edits.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/state/file_tabs_refresh.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_session.blood",
+      "packages/state/file_tabs_strip.blood"
+    ],
+    "checks": [
+      "packages/state/file_tabs_authority_tests.blood#a cached file cannot cross a client, a permission reduction, or a relocated project root",
+      "packages/state/file_tabs_authority_tests.blood#reattaching the same file root refreshes clean tabs while retaining unsent edits",
+      "packages/state/file_tabs_external_tests.blood#does not apply a file read that resolves after the root session clears",
+      "packages/state/file_tabs_external_tests.blood#does not overwrite a reopened image buffer with a stale refresh",
+      "packages/state/file_tabs_external_tests.blood#keeps an external image's size through the shared file-read normalization",
+      "packages/state/file_tabs_external_tests.blood#keeps the size of an image the editor can't open",
+      "packages/state/file_tabs_external_tests.blood#leaves an unchanged image buffer untouched",
+      "packages/state/file_tabs_external_tests.blood#preserves unchanged media buffer and map identity while refreshing an actual disk stat change",
+      "packages/state/file_tabs_external_tests.blood#reads and writes remote files outside the project through the owning host",
+      "packages/state/file_tabs_external_tests.blood#refreshes an open image when the file changes on disk",
+      "packages/state/file_tabs_external_tests.blood#refreshes binary and large media while keeping dirty source edits",
+      "packages/state/file_tabs_external_tests.blood#refreshes image size metadata even if the mtime is unchanged",
+      "packages/state/file_tabs_external_tests.blood#replaces the existing preview tab at the same position",
+      "packages/state/file_tabs_pending_tests.blood#checks clean buffers together and reads only changed bodies, even with matching mtimes",
+      "packages/state/file_tabs_pending_tests.blood#saves project files through the remote bridge without local git side effects",
+      "packages/state/file_tabs_pending_tests.blood#tracks a save across rename and retains newer edits (accepted and refused)",
+      "packages/state/file_tabs_tests.blood#closeTab clears previewTab when the preview tab is closed",
+      "packages/state/file_tabs_tests.blood#closes modal overlay when all tabs are closed but keeps fullscreen overlay open",
+      "packages/state/file_tabs_tests.blood#closes multiple tabs atomically and preserves the active tab when untouched",
+      "packages/state/file_tabs_tests.blood#editing a preview tab promotes it to permanent",
+      "packages/state/file_tabs_tests.blood#is a no-op for non-markdown active files",
+      "packages/state/file_tabs_tests.blood#is a no-op when called with empty or unknown paths",
+      "packages/state/file_tabs_tests.blood#is a no-op with fewer than two tabs",
+      "packages/state/file_tabs_tests.blood#is a no-op without an active file",
+      "packages/state/file_tabs_tests.blood#leaves already-absolute paths unchanged",
+      "packages/state/file_tabs_tests.blood#leaves normal project-relative paths unchanged",
+      "packages/state/file_tabs_tests.blood#moves to the next and previous tab",
+      "packages/state/file_tabs_tests.blood#pinTab is a no-op for permanent tabs",
+      "packages/state/file_tabs_tests.blood#pinTab promotes a preview tab to permanent",
+      "packages/state/file_tabs_tests.blood#removePath clears previewTab when the preview file is deleted",
+      "packages/state/file_tabs_tests.blood#removes nested tabs and buffers when a folder is deleted",
+      "packages/state/file_tabs_tests.blood#renamePath remaps previewTab",
+      "packages/state/file_tabs_tests.blood#renames nested open buffers when a folder path changes",
+      "packages/state/file_tabs_tests.blood#resolves a worktree-rooted relative path with .. against the worktree (not the main repo)",
+      "packages/state/file_tabs_tests.blood#resolves an escaping relative under main repo context against the main root",
+      "packages/state/file_tabs_tests.blood#retargets the preview when a different markdown tab toggles it on",
+      "packages/state/file_tabs_tests.blood#returns raw path when no rootContext",
+      "packages/state/file_tabs_tests.blood#selects the first tab for next and the last for previous when none is active",
+      "packages/state/file_tabs_tests.blood#switches activePath and clears pendingReveal when active tab is closed",
+      "packages/state/file_tabs_tests.blood#toggles SVG source/preview through the existing shared preview command",
+      "packages/state/file_tabs_tests.blood#turns the preview on for the active markdown file and back off",
+      "packages/state/file_tabs_tests.blood#wraps around at both ends"
+    ],
+    "suites": {
+      "src/renderer/state/fileEditorStore.test.ts": {
+        "digest": "1d61e9dce496eb1ef22ce7d78eff2f9c0c7fcca5488c09117e1bcd9056be64be",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40
+        ]
+      }
+    }
+  },
+  "file-tabs-fileeditorscope-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/file_tabs_paths.blood",
+      "packages/state/file_tabs.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_edits.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/state/file_tabs_refresh.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_session.blood",
+      "packages/state/file_tabs_strip.blood"
+    ],
+    "checks": [
+      "packages/protocol/file_tabs_tests.blood#opens Home files without mounting the project tree",
+      "packages/protocol/file_tabs_tests.blood#opens remote Home files without mounting the project tree",
+      "packages/protocol/file_tabs_tests.blood#retains tree browsing for a local project",
+      "packages/protocol/file_tabs_tests.blood#retains tree browsing for a remote project",
+      "packages/state/file_tabs_tests.blood#opens Home files without mounting the project tree",
+      "packages/state/file_tabs_tests.blood#opens remote Home files without mounting the project tree",
+      "packages/state/file_tabs_tests.blood#retains tree browsing for a local project",
+      "packages/state/file_tabs_tests.blood#retains tree browsing for a remote project"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/FileEditorScope.test.tsx": {
+        "digest": "ddc1d76fe79cea649a5117cd3f6aa58d44e87491290a1b91639d82ece4637509",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "file-tabs-fileeditorpane-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/file_tabs_paths.blood",
+      "packages/state/file_tabs.blood",
+      "packages/state/file_tabs_connection.blood",
+      "packages/state/file_tabs_edits.blood",
+      "packages/state/file_tabs_receipts.blood",
+      "packages/state/file_tabs_refresh.blood",
+      "packages/state/file_tabs_requests.blood",
+      "packages/state/file_tabs_session.blood",
+      "packages/state/file_tabs_strip.blood"
+    ],
+    "checks": [
+      "packages/state/file_tabs_tests.blood#closes a tab on middle click",
+      "packages/state/file_tabs_tests.blood#does not re-render tab strip for edits to an unrelated background buffer",
+      "packages/state/file_tabs_tests.blood#keeps dirty dot visible when tab is focused and truncates deeply nested duplicate parent labels",
+      "packages/state/file_tabs_tests.blood#renders file icons, duplicate parent labels, dirty dot, and close aria-labels",
+      "packages/state/file_tabs_tests.blood#supports context menu pin, copy relative path, close others, and close to right with dirty confirm",
+      "packages/state/file_tabs_tests.blood#supports roving tabindex arrow-key navigation (ArrowRight, ArrowLeft, Home, End)"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.test.tsx": {
+        "digest": "7c7cf6d68e2656ca44bc405e87952b0fc70b9b1d09ca6dd0455389231ef9f05c",
+        "cases": [1, 2, 3, 4, 6, 7]
+      }
+    }
   }
 }

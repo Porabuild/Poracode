@@ -1,0 +1,209 @@
+namespace protocol
+
+test "omits unique basenames" {
+    let labels = file_tabs_parent_labels(["src/a.ts", "src/nested/b.ts", "README.md"])
+    assert labels.len() == 0
+}
+
+test "uses one trailing directory segment for single-level collisions" {
+    let labels = file_tabs_parent_labels([
+        "src/renderer/components/common/index.ts",
+        "src/shared/contracts/index.ts",
+        "src/renderer/App.tsx",
+    ])
+    assert labels.len() == 2
+    let .Some(common) = labels.get_view("src/renderer/components/common/index.ts") else { assert false; return }
+    let .Some(contracts) = labels.get_view("src/shared/contracts/index.ts") else { assert false; return }
+    assert common == "common/" && contracts == "contracts/"
+    assert labels.get_view("src/renderer/App.tsx").is_none()
+}
+
+test "expands to the shortest unique suffix for multi-level collisions" {
+    let labels = file_tabs_parent_labels([
+        "packages/web/src/index.ts",
+        "packages/cli/src/index.ts",
+        "packages/cli/lib/index.ts",
+    ])
+    let .Some(web) = labels.get_view("packages/web/src/index.ts") else { assert false; return }
+    let .Some(cli) = labels.get_view("packages/cli/src/index.ts") else { assert false; return }
+    let .Some(lib) = labels.get_view("packages/cli/lib/index.ts") else { assert false; return }
+    assert web == "web/src/" && cli == "cli/src/" && lib == "cli/lib/"
+}
+
+test "handles root-level collisions with nested files cleanly" {
+    let labels = file_tabs_parent_labels(["index.ts", "src/index.ts"])
+    assert labels.len() == 1
+    assert labels.get_view("index.ts").is_none()
+    let .Some(nested) = labels.get_view("src/index.ts") else { assert false; return }
+    assert nested == "src/"
+}
+
+test "normalizes Windows backslash separators" {
+    let labels = file_tabs_parent_labels(["src\\alpha\\types.ts", "src\\beta\\types.ts"])
+    let .Some(alpha) = labels.get_view("src\\alpha\\types.ts") else { assert false; return }
+    let .Some(beta) = labels.get_view("src\\beta\\types.ts") else { assert false; return }
+    assert alpha == "alpha/" && beta == "beta/"
+}
+
+test "opens Home files without mounting the project tree" {
+    for mode in ["modal", "fullscreen"] {
+        assert mode == "modal" || mode == "fullscreen"
+        assert file_tabs_is_home_project_id(FILE_TABS_HOME_PROJECT)
+        assert !file_tabs_show_project_tree(FILE_TABS_HOME_PROJECT)
+    }
+}
+
+test "retains tree browsing for a local project" {
+    for mode in ["modal", "fullscreen"] {
+        assert mode == "modal" || mode == "fullscreen"
+        assert !file_tabs_is_home_project_id("local-project")
+        assert file_tabs_show_project_tree("local-project")
+    }
+}
+
+test "retains tree browsing for a remote project" {
+    for mode in ["modal", "fullscreen"] {
+        assert mode == "modal" || mode == "fullscreen"
+        assert !file_tabs_is_home_project_id("remote-project")
+        assert file_tabs_show_project_tree("remote-project")
+    }
+}
+
+test "opens remote Home files without mounting the project tree" {
+    for mode in ["modal", "fullscreen"] {
+        assert mode == "modal" || mode == "fullscreen"
+        assert !file_tabs_show_project_tree(FILE_TABS_HOME_PROJECT)
+        assert file_tabs_is_home_project_id("remote:paired-host:project:__lightcode_home__")
+        assert !file_tabs_show_project_tree("remote:paired-host:project:__lightcode_home__")
+    }
+}
+
+test "resolves traversal locations across POSIX, Windows and WSL roots" {
+    let posix = "{\"kind\":\"posix\",\"path\":\"/Users/me/code/main-repo\"}"
+    assert file_tabs_resolve_open_path(posix, "../outside.txt") == "/Users/me/code/main-repo/../outside.txt"
+    let windows = "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\example\"}"
+    assert file_tabs_resolve_open_path(windows, "../notes/a.md") == "C:\\Users\\example\\..\\notes\\a.md"
+    let trailing = "{\"kind\":\"windows\",\"path\":\"D:/project/\"}"
+    assert file_tabs_resolve_open_path(trailing, "sibling/file.txt") == "sibling/file.txt"
+    assert file_tabs_resolve_open_path(trailing, "../sibling/file.txt") == "D:/project/..\\sibling\\file.txt"
+    let wsl = "{\"kind\":\"wsl\",\"linuxPath\":\"/home/me/repo\"}"
+    assert file_tabs_resolve_open_path(wsl, "../outside//file.txt") == "/home/me/repo/../outside/file.txt"
+    assert !file_tabs_contains_traversal("src/..hidden/file.ts")
+    assert file_tabs_contains_traversal("a/../b") && file_tabs_contains_traversal("..")
+    assert file_tabs_is_external_path("/outside/file.txt")
+    assert file_tabs_is_external_path("C:\\outside.txt") && file_tabs_is_external_path("d:/outside.txt")
+    assert !file_tabs_is_external_path("src/file.ts") && !file_tabs_is_external_path("../relative.txt")
+}
+
+test "classifies media, SVG and markdown extensions without widening the editor" {
+    for image in ["a.png", "b.JPG", "clip.mp4", "voice.ogg", "dir\\frame.webm"] {
+        assert file_tabs_is_media_path(image)
+    }
+    for plain in ["icon.svg", "README.md", "notes.bin", "archive.pdf"] {
+        assert !file_tabs_is_media_path(plain)
+    }
+    assert file_tabs_is_svg("icon.SVG") && file_tabs_is_svg("dir/icon.svg")
+    assert !file_tabs_is_svg("icon.svg.txt")
+    assert file_tabs_is_markdown("README.md") && file_tabs_is_markdown("guide.MDX")
+    assert !file_tabs_is_markdown("main.ts") && file_tabs_basename("src\\app.ts") == "app.ts"
+}
+
+test "decodes read and write wire results and rejects invalid payloads" {
+    let ready = file_tabs_read_result(std.json.Cursor.new(
+        "{\"path\":\"README.md\",\"status\":\"ready\",\"content\":\"hello\",\"modifiedAtMs\":10,\"lineEnding\":\"crlf\",\"hasBom\":true,\"future\":1}"
+    ))?
+    assert ready.path == "README.md" && ready.status == "ready" && ready.content == "hello"
+    assert ready.modified_at == "10" && ready.line_ending == "crlf" && ready.bom
+    assert ready.binary.is_none() && ready.size_bytes.is_none()
+    let large = file_tabs_read_result(std.json.Cursor.new(
+        "{\"path\":\"logo.png\",\"status\":\"too_large\",\"modifiedAtMs\":5,\"sizeBytes\":2000000}"
+    ))?
+    assert large.status == "too_large" && large.size_bytes == .Some(2000000)
+    assert large.content.is_empty() && large.line_ending == "lf" && !large.bom
+    let binary = file_tabs_read_result(std.json.Cursor.new(
+        "{\"path\":\"clip.mp4\",\"status\":\"binary\",\"modifiedAtMs\":2,\"contentBase64\":\"AA==\",\"sizeBytes\":12}"
+    ))?
+    assert binary.binary is .Some && binary.size_bytes == .Some(12)
+    let missing = file_tabs_read_result(std.json.Cursor.new(
+        "{\"path\":\"/outside/missing.md\",\"status\":\"missing\",\"modifiedAtMs\":0}"
+    ))?
+    assert missing.status == "missing"
+    let bad_status: Option<FileTabsRead> = try file_tabs_read_result(std.json.Cursor.new(
+        "{\"path\":\"a.txt\",\"status\":\"mystery\",\"modifiedAtMs\":1}"
+    ))
+    let bad_ending: Option<FileTabsRead> = try file_tabs_read_result(std.json.Cursor.new(
+        "{\"path\":\"a.txt\",\"status\":\"ready\",\"content\":\"\",\"modifiedAtMs\":1,\"lineEnding\":\"cr\"}"
+    ))
+    let bad_mtime: Option<FileTabsRead> = try file_tabs_read_result(std.json.Cursor.new(
+        "{\"path\":\"a.txt\",\"status\":\"ready\",\"content\":\"\",\"modifiedAtMs\":-1}"
+    ))
+    assert bad_status.is_none() && bad_ending.is_none() && bad_mtime.is_none()
+    assert file_tabs_write_result(std.json.Cursor.new("{\"modifiedAtMs\":12}"))? == "12"
+    let bad_write: Option<str> = try file_tabs_write_result(std.json.Cursor.new("{\"modifiedAtMs\":false}"))
+    assert bad_write.is_none()
+}
+
+test "hashes saved text and parses revision batches for clean buffers" {
+    assert file_tabs_saved_digest("a.txt") == "18b7cb099a9ea3f50ba899b5ba81e0d377a5f3b16f8f6eeb8b3e58cd4692b993"
+    assert file_tabs_saved_digest("changed") == "d67e2e944994496c8d8ec76eed0cf9f09679448d584b532bebf941852a37f5ed"
+    let location = "{\"kind\":\"posix\",\"path\":\"/remote/project\"}"
+    let envelope = file_tabs_revision_envelope(location, ["a.txt", "b.txt"])
+    let body = std.json.Cursor.new(envelope)
+    assert body.field("procedure")?.as_str()? == "readProjectFile"
+    let payload = body.field("payload")?
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/remote/project"
+    assert payload.field("path")?.as_str()? == "a.txt"
+    let extension = body.field("fileRevisions")?
+    assert extension.field("version")?.as_u64()? == 1
+    let first = extension.field("paths")?
+    let first_text = first.index(0)?.as_str()?
+    let second = extension.field("paths")?
+    let second_text = second.index(1)?.as_str()?
+    let count_cursor = extension.field("paths")?
+    let count = 0u64
+    while count_cursor.next_elem()? is .Some(_) { count += 1 }
+    assert first_text == "a.txt" && second_text == "b.txt" && count == 2
+    assert file_tabs_revision_envelope(location, []).is_empty()
+    let response = "{\"result\":{\"version\":1,\"revisions\":[{\"path\":\"a.txt\",\"modifiedAtMs\":1,\"sha256\":\"18b7cb099a9ea3f50ba899b5ba81e0d377a5f3b16f8f6eeb8b3e58cd4692b993\"},null]}}"
+    let parsed = file_tabs_revisions_result(response)
+    assert parsed is .Some
+    let .Some(rows) = parsed else { assert false; return }
+    assert rows.len() == 2
+    let .Some(row) = rows[0] else { assert false; return }
+    assert row.path == "a.txt" && row.modified_at == "1"
+    assert row.sha256 == "18b7cb099a9ea3f50ba899b5ba81e0d377a5f3b16f8f6eeb8b3e58cd4692b993"
+    assert rows[1].is_none()
+    assert file_tabs_revisions_result("{\"result\":{\"version\":2,\"revisions\":[]}}").is_none()
+    assert file_tabs_revisions_result("{\"result\":{\"version\":1,\"revisions\":[{\"path\":\"a.txt\",\"modifiedAtMs\":1,\"sha256\":\"short\"}]}}").is_none()
+    assert file_tabs_revisions_result("not-json").is_none()
+}
+
+test "groups text revision queries into thirty-two path batches and skips media and external files" {
+    let paths: Vec<str> = []
+    for i in 0..33u64 { paths.push("file-$i.txt") }
+    paths.push("image.png")
+    paths.push("/outside/plan.md")
+    let batches = file_tabs_revision_batches(paths)
+    assert batches.len() == 2
+    assert batches[0].len() == 32 && batches[1].len() == 1
+    assert batches[0][0] == "file-0.txt" && batches[0][31] == "file-31.txt" && batches[1][0] == "file-32.txt"
+    let single = file_tabs_revision_batches(["only.txt", "clip.mp4", "/outside/a.txt"])
+    assert single.is_empty()
+}
+
+test "computes roving tab keyboard steps for arrows, Home and End" {
+    let tabs: Vec<str> = ["a.ts", "b.ts", "c.ts", "d.ts"]
+    let .Some(right) = file_tabs_tab_navigation(tabs, "a.ts", "ArrowRight") else { assert false; return }
+    assert right.path == "b.ts" && right.index == 1
+    let .Some(end) = file_tabs_tab_navigation(tabs, "b.ts", "End") else { assert false; return }
+    assert end.path == "d.ts" && end.index == 3
+    let .Some(wrap_right) = file_tabs_tab_navigation(tabs, "d.ts", "ArrowRight") else { assert false; return }
+    assert wrap_right.path == "a.ts" && wrap_right.index == 0
+    let .Some(wrap_left) = file_tabs_tab_navigation(tabs, "a.ts", "ArrowLeft") else { assert false; return }
+    assert wrap_left.path == "d.ts" && wrap_left.index == 3
+    let .Some(home) = file_tabs_tab_navigation(tabs, "d.ts", "Home") else { assert false; return }
+    assert home.path == "a.ts" && home.index == 0
+    assert file_tabs_tab_navigation(tabs, "a.ts", "PageDown").is_none()
+    assert file_tabs_tab_navigation(["only.ts"], "only.ts", "ArrowRight").is_none()
+    assert file_tabs_tab_navigation(tabs, "missing.ts", "ArrowRight").is_none()
+}

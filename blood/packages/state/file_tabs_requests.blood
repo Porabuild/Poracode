@@ -1,0 +1,207 @@
+namespace state
+
+priv fn file_tabs_open_tabs(mut f: FileTabs, path: str, overlay: FileTabsOverlay, preview: bool) {
+    let already_open = f.tabs.contains(path)
+    let current_preview = f.preview is .Some(value) && value == path
+    if preview {
+        if already_open && !current_preview {
+            f.overlay = overlay
+            return
+        }
+        let old_preview: Option<str> = if f.preview is .Some(value) { .Some(value.clone()) } else { .None }
+        if old_preview is .Some(old) && old != path {
+            let old_index = f.tab_index(old)
+            f.tabs.retain { tab => tab != old }
+            f.buffers.retain { buffer => buffer.path != old }
+            if !f.tabs.contains(path) {
+                let insert_at = old_index ?? f.tabs.len()
+                let next: Vec<str> = []
+                for i in 0..f.tabs.len() + 1 {
+                    if i == insert_at { next.push(path.clone()) }
+                    if i < f.tabs.len() { next.push(f.tabs[i].clone()) }
+                }
+                f.tabs = move next
+            }
+        } else if !already_open {
+            f.tabs.push(path.clone())
+        }
+        f.preview = .Some(path.clone())
+        f.overlay = overlay
+    } else {
+        if !already_open { f.tabs.push(path.clone()) }
+        if current_preview { f.preview = .None }
+        f.overlay = overlay
+    }
+}
+
+priv fn file_tabs_buffer_from_read(mut f: FileTabs, result: protocol.FileTabsRead, path: str, git_diff: Option<str>) -> FileTabsBuffer {
+    let instance = file_tabs_next_instance(mut f)
+    if result.status != "ready" {
+        return FileTabsBuffer {
+            path: path.clone(), status: result.status.clone(), modified_at: result.modified_at.clone()
+            text: "", saved: "", line_ending: "lf", bom: false, dirty: false, loading: false
+            binary: result.binary.clone(), size_bytes: result.size_bytes
+            save_id: 0, load_id: 0, instance, git_diff: git_diff.clone()
+        }
+    }
+    FileTabsBuffer {
+        path: path.clone(), status: "ready", modified_at: result.modified_at.clone()
+        text: result.content.clone(), saved: result.content.clone(), line_ending: result.line_ending.clone()
+        bom: result.bom, dirty: false, loading: false, binary: .None, size_bytes: .None
+        save_id: 0, load_id: 0, instance, git_diff: git_diff.clone()
+    }
+}
+
+priv fn file_tabs_opened_outcome(id: u64, path: str, result: protocol.FileTabsRead, http_status: u64) -> FileTabsOutcome {
+    FileTabsOutcome {
+        id, kind: .Opened, path: path.clone(), status: result.status.clone(), content: result.content.clone()
+        modified_at: result.modified_at.clone(), line_ending: result.line_ending.clone(), bom: result.bom
+        binary: result.binary.clone(), size_bytes: result.size_bytes
+        error: "", error_code: "", http_status
+    }
+}
+
+priv fn file_tabs_cached_outcome(id: u64, buffer: FileTabsBuffer) -> FileTabsOutcome {
+    FileTabsOutcome {
+        id, kind: .Opened, path: buffer.path.clone(), status: buffer.status.clone()
+        content: if buffer.status == "ready" { buffer.text.clone() } else { "" }
+        modified_at: buffer.modified_at.clone(), line_ending: buffer.line_ending.clone(), bom: buffer.bom
+        binary: buffer.binary.clone(), size_bytes: buffer.size_bytes
+        error: "", error_code: "", http_status: 200
+    }
+}
+
+/// Open a file into the host-scoped buffer set. Reuses a loaded buffer,
+/// otherwise creates a loading tab and reads through the owning host.
+pub fn FileTabs.open(mut f: FileTabs, mut s: Connection, path: str, options: FileTabsOpenOptions) -> u64 {
+    let op_id = file_tabs_next_id(mut f)
+    let root = if f.root is .Some(value) {
+        value.clone()
+    } else {
+        f.outcomes.push(FileTabsOutcome {
+            id: op_id, kind: .OpenFailed, error: "No file editor context is active."
+            error_code: "no-context", http_status: 0
+        })
+        return op_id
+    }
+    let open_path = protocol.file_tabs_resolve_open_path(root.location, path)
+    let permitted=s.can_call(file_tabs_read_operation(open_path))
+    if !file_tabs_root_matches(root,s) || !file_tabs_claim(mut f,s) || !permitted {
+        let reason=if !file_tabs_root_matches(root,s) {"host"} else if !permitted {"scopes"} else {"stale"}
+        f.outcomes.push(FileTabsOutcome {id:op_id,kind:.OpenFailed,path:open_path,error:reason.clone(),error_code:reason})
+        return op_id
+    }
+    let reveal: Option<FileTabsReveal> = match options.line {
+        .Some(line) if line > 0 => .Some(FileTabsReveal {
+            path: open_path.clone(), line, token: file_tabs_next_reveal(mut f)
+        })
+        _ => .None
+    }
+    let markdown: Option<str> = if options.markdown_preview { .Some(open_path.clone()) } else { .None }
+
+    let cached: Option<u64> = .None
+    for i in 0..f.buffers.len() {
+        if f.buffers[i].path == open_path && !f.buffers[i].loading { cached = .Some(i); break }
+    }
+    if cached is .Some(index) {
+        file_tabs_open_tabs(mut f, open_path, options.overlay, options.preview)
+        let instance = file_tabs_next_instance(mut f)
+        f.buffers[index].git_diff = options.git_diff.clone()
+        f.buffers[index].instance = instance
+        f.active = .Some(open_path.clone())
+        f.markdown_preview = markdown
+        if reveal is .Some(value) { f.reveal = .Some(value) }
+        f.revision += 1
+        let snapshot = f.buffers[index].clone()
+        f.outcomes.push(file_tabs_cached_outcome(op_id, snapshot))
+        return op_id
+    }
+
+    let load_id = file_tabs_next_load(mut f)
+    let instance = file_tabs_next_instance(mut f)
+    file_tabs_open_tabs(mut f, open_path.clone(), options.overlay, options.preview)
+    let loading = FileTabsBuffer {
+        path: open_path.clone(), status: "ready", modified_at: "0", text: "", saved: ""
+        line_ending: "lf", bom: false, dirty: false, loading: true, binary: .None, size_bytes: .None
+        save_id: 0, load_id, instance, git_diff: options.git_diff.clone()
+    }
+    let replaced = for i in 0..f.buffers.len() {
+        if f.buffers[i].path == open_path {
+            f.buffers[i] = loading.clone()
+            break true
+        }
+    } else { false }
+    if !replaced { f.buffers.push(loading) }
+    f.active = .Some(open_path.clone())
+    f.markdown_preview = markdown
+    if reveal is .Some(value) { f.reveal = .Some(value) }
+    f.revision += 1
+
+    let token = file_tabs_issue_read(mut s, root, open_path)
+    if token is .Some(value) {
+        let authority = file_tabs_authority(s)
+        f.pending_opens.push(FileTabsPendingOpen {
+            op_id, token: value, load_id, attempt_instance: instance, read_path: open_path
+            git_diff: options.git_diff.clone(), session: f.session, authority
+        })
+        return op_id
+    }
+    let operation = file_tabs_read_operation(open_path)
+    let reason = if !file_tabs_root_matches(root, s) {
+        "host"
+    } else if !s.can_call(operation) {
+        "scopes"
+    } else {
+        "unavailable"
+    }
+    let _ = f.close(open_path)
+    f.outcomes.push(FileTabsOutcome {
+        id: op_id, kind: .OpenFailed, path: open_path, error: reason.clone(), error_code: reason, http_status: 0
+    })
+    op_id
+}
+
+/// Save a dirty ready buffer using its baseline timestamp. Returns None when
+/// the buffer is not eligible (missing, loading, leased, or clean).
+pub fn FileTabs.save(mut f: FileTabs, mut s: Connection, path: str) -> Option<u64> {
+    let root = if f.root is .Some(value) { value.clone() } else { return .None }
+    let .Some(index) = file_tabs_buffer_index(f, path) else { return .None }
+    if f.buffers[index].status != "ready" || f.buffers[index].loading ||
+        f.buffers[index].save_id != 0 || !f.buffers[index].dirty { return .None }
+    let op_id = file_tabs_next_id(mut f)
+    let submitted = f.buffers[index].text.clone()
+    let base_saved = f.buffers[index].saved.clone()
+    let base_modified = f.buffers[index].modified_at.clone()
+    let refresh_token = f.refresh_token
+    let save_id = file_tabs_next_save(mut f)
+    let instance = file_tabs_next_instance(mut f)
+    f.buffers[index].save_id = save_id
+    f.buffers[index].instance = instance
+    f.revision += 1
+
+    let token:Option<u64>=if file_tabs_claim(mut f,s) {file_tabs_issue_write(mut s,root,path,submitted,base_modified)} else {.None}
+    if token is .Some(value) {
+        let authority = file_tabs_authority(s)
+        f.pending_saves.push(FileTabsPendingSave {
+            op_id, token: value, save_id, path: path.clone(), base_modified_at: base_modified
+            base_saved, submitted, refresh_token, session: f.session, authority
+        })
+        return .Some(op_id)
+    }
+    let operation = if protocol.file_tabs_is_external_path(path) { "writeExternalFile" } else { "writeProjectFile" }
+    let reason = if !file_tabs_root_matches(root, s) {
+        "host"
+    } else if !s.can_call(operation) {
+        "scopes"
+    } else {
+        "unavailable"
+    }
+    let cleared = file_tabs_next_instance(mut f)
+    f.buffers[index].save_id = 0
+    f.buffers[index].instance = cleared
+    f.revision += 1
+    f.outcomes.push(FileTabsOutcome {
+        id: op_id, kind: .SaveFailed, path: path.clone(), error: reason.clone(), error_code: reason, http_status: 0
+    })
+    .Some(op_id)
+}

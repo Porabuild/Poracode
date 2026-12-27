@@ -1,0 +1,316 @@
+namespace state
+
+priv fn file_tabs_host_connection() -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let s = Connection.new()
+    assert s.install_contract(source)
+    s.phase = .Live
+    s.grant.access = "test-access"
+    s.scopes = protocol.ALL_SCOPES
+    s.host_id = "host-fixture"
+    s.endpoint = "https://host.example.test"
+    s.nonce = "client-fixture"
+    move s
+}
+
+priv fn file_tabs_host_root(project: str, location: str, remote: bool) -> FileTabsRoot {
+    FileTabsRoot {
+        host: "host-fixture", project: project.clone(), project_name: "Project"
+        root_label: "Project", location: location.clone(), worktree: "", remote
+    }
+}
+
+priv fn file_tabs_host_buffer(path: str) -> FileTabsBuffer {
+    FileTabsBuffer {
+        path: path.clone(), status: "ready", modified_at: "1", text: path.clone(), saved: path.clone()
+        line_ending: "lf", bom: false, dirty: false, loading: false
+        binary: .None, size_bytes: .None, save_id: 0, load_id: 0, instance: 0, git_diff: .None
+    }
+}
+
+priv fn file_tabs_host_dirty(path: str, text: str, saved: str, mtime: str) -> FileTabsBuffer {
+    FileTabsBuffer {
+        path: path.clone(), status: "ready", modified_at: mtime.clone(), text: text.clone(), saved: saved.clone()
+        line_ending: "lf", bom: false, dirty: true, loading: false
+        binary: .None, size_bytes: .None, save_id: 0, load_id: 0, instance: 0, git_diff: .None
+    }
+}
+
+priv fn file_tabs_host_viewer(path: str, status: str, mtime: str, size: Option<u64>) -> FileTabsBuffer {
+    FileTabsBuffer {
+        path: path.clone(), status: status.clone(), modified_at: mtime.clone(), text: "", saved: ""
+        line_ending: "lf", bom: false, dirty: false, loading: false
+        binary: .None, size_bytes: size, save_id: 0, load_id: 0, instance: 0, git_diff: .None
+    }
+}
+
+priv fn file_tabs_host_ready_response(path: str, content: str, mtime: str) -> str {
+    "{\"result\":{\"path\":${std.json.encode(path)},\"status\":\"ready\",\"content\":${std.json.encode(content)},\"modifiedAtMs\":$mtime,\"lineEnding\":\"lf\",\"hasBom\":false}}"
+}
+
+priv fn file_tabs_host_media_response(path: str, status: str, mtime: str, size: Option<u64>) -> str {
+    let bytes = match size {
+        .Some(value) => ",\"sizeBytes\":$value"
+        .None => ""
+    }
+    "{\"result\":{\"path\":${std.json.encode(path)},\"status\":${std.json.encode(status)},\"modifiedAtMs\":$mtime$bytes}}"
+}
+
+priv fn file_tabs_host_write_ok(mtime: str) -> str {
+    "{\"result\":{\"modifiedAtMs\":$mtime}}"
+}
+
+priv fn file_tabs_host_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn file_tabs_host_payload(req: protocol.Request) -> str fails { std.json.Bad } {
+    let payload = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    payload
+}
+
+priv fn file_tabs_host_open_token(tabs: FileTabs, op_id: u64) -> u64 {
+    for pending in tabs.pending_opens {
+        if pending.op_id == op_id { return pending.token }
+    }
+    0
+}
+
+priv fn file_tabs_host_save_token(tabs: FileTabs, op_id: u64) -> u64 {
+    for pending in tabs.pending_saves {
+        if pending.op_id == op_id { return pending.token }
+    }
+    0
+}
+
+priv fn file_tabs_host_complete(mut s: Connection, token: u64, code: u64, data: str) {
+    let active_match = if s.active is .Some(req) { req.serial == token } else { false }
+    if active_match { s.active = .None }
+    s.queue.retain { req => req.serial != token }
+    let done: Option<()> = try s.complete_call(token, code, data)
+    assert done.is_some()
+}
+
+test "does not replace a newer reopened baseline with an older save acknowledgment" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("save-race-project", "{\"kind\":\"posix\",\"path\":\"/remote/project\"}", true))
+    tabs.tabs = ["README.md"]
+    tabs.active = .Some("README.md")
+    tabs.buffers = [file_tabs_host_dirty("README.md", "submitted text", "original text", "1")]
+    let .Some(save_op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let save_token = file_tabs_host_save_token(tabs, save_op)
+    let .Some(write_req) = s.take() else { assert false; return }
+    assert tabs.close("README.md")
+    let open_op = tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let open_token = file_tabs_host_open_token(tabs, open_op)
+    file_tabs_host_complete(mut s, open_token, 200, file_tabs_host_ready_response("README.md", "newer disk content", "10"))
+    tabs.update(mut s)
+    tabs.update_buffer("README.md", "newer local edit")
+    assert s.accept(write_req, 200, file_tabs_host_write_ok("2"), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("README.md") else { assert false; return }
+    assert buffer.text == "newer local edit" && buffer.saved == "newer disk content"
+    assert buffer.modified_at == "10" && buffer.dirty && buffer.save_id == 0
+    assert save_token != 0
+}
+
+test "does not let an older read's outcome replace or remove a newer open (success and failure)" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    for failure in [false, true] {
+        let tabs = FileTabs.new()
+        tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/remote/project\"}", true))
+        let old_op = tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+        let .Some(old_req) = s.take() else { assert false; return }
+        let new_op = tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+        let new_token = file_tabs_host_open_token(tabs, new_op)
+        file_tabs_host_complete(mut s, new_token, 200, file_tabs_host_ready_response("README.md", "new read", "10"))
+        tabs.update(mut s)
+        if failure {
+            assert s.accept(old_req, 500, file_tabs_host_error("old_read", "old read failed"), "")
+        } else {
+            assert s.accept(old_req, 200, file_tabs_host_ready_response("README.md", "old read", "1"), "")
+        }
+        tabs.update(mut s)
+        let .Some(old_outcome) = tabs.outcome(old_op) else { assert false; return }
+        if failure {
+            assert old_outcome.kind == .OpenFailed && old_outcome.error == "old read failed"
+        } else {
+            assert old_outcome.kind == .Opened && old_outcome.content == "old read"
+        }
+        let .Some(buffer) = tabs.buffer("README.md") else { assert false; return }
+        assert buffer.text == "new read" && tabs.tabs.contains("README.md")
+        let .Some(new_outcome) = tabs.outcome(new_op) else { assert false; return }
+        assert new_outcome.kind == .Opened && new_outcome.error.is_empty()
+    }
+}
+
+test "does not resurrect a buffer closed before its read finishes" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    let op = tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(req) = s.take() else { assert false; return }
+    assert tabs.close("README.md")
+    assert s.accept(req, 200, file_tabs_host_ready_response("README.md", "closed file", "10"), "")
+    tabs.update(mut s)
+    assert tabs.buffers.is_empty() && !tabs.tabs.contains("README.md")
+    assert tabs.active.is_none() && tabs.overlay == .None
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .Opened && outcome.content == "closed file"
+}
+
+test "does not apply a background refresh to a newer reopened buffer" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["README.md"]
+    let buffer = file_tabs_host_dirty("README.md", "original", "original", "1")
+    buffer.dirty = false
+    tabs.buffers = [buffer]
+    assert tabs.refresh(mut s, .None)
+    let .Some(refresh_req) = s.take() else { assert false; return }
+    assert tabs.close("README.md")
+    let open_op = tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let open_token = file_tabs_host_open_token(tabs, open_op)
+    file_tabs_host_complete(mut s, open_token, 200, file_tabs_host_ready_response("README.md", "new open", "10"))
+    tabs.update(mut s)
+    let .Some(reopened) = tabs.buffer("README.md") else { assert false; return }
+    let instance = reopened.instance
+    assert s.accept(refresh_req, 200, file_tabs_host_ready_response("README.md", "old refresh", "1"), "")
+    tabs.update(mut s)
+    let .Some(buffer_now) = tabs.buffer("README.md") else { assert false; return }
+    assert buffer_now.text == "new open" && buffer_now.saved == "new open"
+    assert buffer_now.modified_at == "10" && buffer_now.instance == instance
+}
+
+test "finishes a pending read after renaming file and folder paths" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    for (path, from, to, renamed) in [
+        ("README.md", "README.md", "renamed.md", "renamed.md"),
+        ("src/README.md", "src", "lib", "lib/README.md"),
+    ] {
+        let tabs = FileTabs.new()
+        tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+        let op = tabs.open(mut s, path, FileTabsOpenOptions { overlay: .Modal, line: .Some(12) })
+        let .Some(req) = s.take() else { assert false; return }
+        tabs.rename_path(from, to)
+        assert s.accept(req, 200, file_tabs_host_ready_response(path, "loaded before rename", "10"), "")
+        tabs.update(mut s)
+        let .Some(buffer) = tabs.buffer(renamed) else { assert false; return }
+        assert buffer.path == renamed && buffer.text == "loaded before rename" && !buffer.loading
+        assert tabs.buffer(path).is_none()
+        let .Some(active) = tabs.active else { assert false; return }
+        assert active == renamed
+        let .Some(reveal) = tabs.reveal else { assert false; return }
+        assert reveal.path == renamed && reveal.line == 12
+        let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+        assert outcome.kind == .Opened && outcome.path == renamed && outcome.content == "loaded before rename"
+    }
+}
+
+test "retries the current path when a pending old-path read fails after rename" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    let op = tabs.open(mut s, "README.md", FileTabsOpenOptions { overlay: .Modal })
+    let .Some(first) = s.take() else { assert false; return }
+    tabs.rename_path("README.md", "renamed.md")
+    assert s.accept(first, 500, file_tabs_host_error("missing", "old path no longer exists"), "")
+    tabs.update(mut s)
+    let .Some(second) = s.take() else { assert false; return }
+    let payload_text = file_tabs_host_payload(second)?
+    let payload = std.json.Cursor.new(payload_text)
+    assert payload.field("path")?.as_str()? == "renamed.md"
+    assert s.accept(second, 200, file_tabs_host_ready_response("renamed.md", "loaded after rename", "10"), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("renamed.md") else { assert false; return }
+    assert buffer.text == "loaded after rename" && !buffer.loading
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .Opened && outcome.path == "renamed.md"
+    assert s.take().is_none()
+}
+
+test "keeps text typed during a pending save dirty and saves it on the next request" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["README.md"]
+    tabs.buffers = [file_tabs_host_dirty("README.md", "submitted text", "original text", "1")]
+    let .Some(op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let .Some(write) = s.take() else { assert false; return }
+    let payload_text = file_tabs_host_payload(write)?
+    let payload = std.json.Cursor.new(payload_text)
+    assert payload.field("content")?.as_str()? == "submitted text"
+    assert payload.field("baseModifiedAtMs")?.as_f64()? == 1.0
+    tabs.update_buffer("README.md", "typed while saving")
+    tabs.bump_refresh_token()
+    assert !tabs.refresh(mut s, .None)
+    assert s.accept(write, 200, file_tabs_host_write_ok("2"), "")
+    tabs.update(mut s)
+    let .Some(buffer) = tabs.buffer("README.md") else { assert false; return }
+    assert buffer.text == "typed while saving" && buffer.saved == "submitted text"
+    assert buffer.modified_at == "2" && buffer.dirty && buffer.save_id == 0
+    let .Some(saved) = tabs.outcome(op) else { assert false; return }
+    assert saved.kind == .Saved && saved.error.is_empty()
+    assert s.take().is_none()
+    let .Some(next_op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let .Some(next_write) = s.take() else { assert false; return }
+    let next_payload_text = file_tabs_host_payload(next_write)?
+    let next_payload = std.json.Cursor.new(next_payload_text)
+    assert next_payload.field("content")?.as_str()? == "typed while saving"
+    assert next_payload.field("baseModifiedAtMs")?.as_f64()? == 2.0
+    assert s.accept(next_write, 200, file_tabs_host_write_ok("3"), "")
+    tabs.update(mut s)
+    let .Some(done) = tabs.buffer("README.md") else { assert false; return }
+    assert done.saved == "typed while saving" && !done.dirty && done.modified_at == "3"
+    let .Some(next_outcome) = tabs.outcome(next_op) else { assert false; return }
+    assert next_outcome.kind == .Saved
+}
+
+test "preserves unsaved content and its baseline when the backend rejects a conflict" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["README.md"]
+    tabs.buffers = [file_tabs_host_dirty("README.md", "submitted text", "original text", "1")]
+    let .Some(op) = tabs.save(mut s, "README.md") else { assert false; return }
+    let .Some(write) = s.take() else { assert false; return }
+    let conflict = "The file changed on disk. Reload it before saving."
+    assert s.accept(write, 409, file_tabs_host_error("file_save_conflict", conflict), "")
+    tabs.update(mut s)
+    let .Some(outcome) = tabs.outcome(op) else { assert false; return }
+    assert outcome.kind == .SaveFailed && outcome.error == conflict
+    assert outcome.error_code == "file_save_conflict" && outcome.http_status == 409
+    let .Some(buffer) = tabs.buffer("README.md") else { assert false; return }
+    assert buffer.text == "submitted text" && buffer.saved == "original text"
+    assert buffer.modified_at == "1" && buffer.dirty && buffer.save_id == 0
+    assert s.take().is_none()
+}
+
+test "keeps the newest disk read when watcher refreshes overlap" {
+    let s = provide { std.sys.Host } { file_tabs_host_connection()? }
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_host_root("p1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", false))
+    tabs.tabs = ["README.md"]
+    let clean = file_tabs_host_dirty("README.md", "original", "original", "1")
+    clean.dirty = false
+    tabs.buffers = [clean]
+    assert tabs.refresh(mut s, .None)
+    let .Some(older) = s.take() else { assert false; return }
+    for i in 0..50u64 {
+        assert tabs.refresh(mut s, .None)
+        assert i < 50
+    }
+    assert s.queue.is_empty() && s.jobs.len() == 1
+    assert s.accept(older, 200, file_tabs_host_ready_response("README.md", "older disk content", "11"), "")
+    tabs.update(mut s)
+    let .Some(first) = tabs.buffer("README.md") else { assert false; return }
+    assert first.text == "older disk content" && first.modified_at == "11"
+    let .Some(newer_req) = s.take() else { assert false; return }
+    assert s.jobs.len() == 1
+    assert s.accept(newer_req, 200, file_tabs_host_ready_response("README.md", "newer disk content", "12"), "")
+    tabs.update(mut s)
+    let .Some(second) = tabs.buffer("README.md") else { assert false; return }
+    assert second.text == "newer disk content" && second.modified_at == "12"
+}

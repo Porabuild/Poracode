@@ -1,0 +1,292 @@
+namespace state
+
+@derive(Copy, Eq)
+/// Active presentation surface for the file editor overlay.
+pub enum FileTabsOverlay { None, Modal, Fullscreen }
+
+@derive(Copy, Eq)
+/// Terminal outcome kind for one open or save request.
+pub enum FileTabsOutcomeKind { Opened, OpenFailed, Saved, SaveFailed }
+
+@derive(Copy, Eq)
+/// Direction used by tab cycling.
+pub enum FileTabsCycle { Next, Previous }
+
+/// Host-scoped editor root. `location` is the raw ProjectLocation JSON sent
+/// to the owning host; `host` is that host's identity.
+pub struct FileTabsRoot {
+    pub host: str = ""
+    pub project: str = ""
+    pub project_name: str = ""
+    pub root_label: str = ""
+    pub location: str = ""
+    pub worktree: str = ""
+    pub remote: bool = false
+}
+
+/// One open editor buffer with its saved baseline and transient operation ids.
+pub struct FileTabsBuffer {
+    pub path: str = ""
+    pub status: str = "ready"
+    pub modified_at: str = "0"
+    pub text: str = ""
+    pub saved: str = ""
+    pub line_ending: str = "lf"
+    pub bom: bool = false
+    pub dirty: bool = false
+    pub loading: bool = false
+    pub binary: Option<str> = .None
+    pub size_bytes: Option<u64> = .None
+    pub save_id: u64 = 0
+    pub load_id: u64 = 0
+    pub instance: u64 = 0
+    pub git_diff: Option<str> = .None
+}
+
+/// Pending line reveal owned by the active editor path.
+pub struct FileTabsReveal {
+    pub path: str = ""
+    pub line: u64 = 0
+    pub token: u64 = 0
+}
+
+/// Settled result of one asynchronous open or save operation.
+pub struct FileTabsOutcome {
+    pub id: u64 = 0
+    pub kind: FileTabsOutcomeKind = .Opened
+    pub path: str = ""
+    pub status: str = ""
+    pub content: str = ""
+    pub modified_at: str = ""
+    pub line_ending: str = "lf"
+    pub bom: bool = false
+    pub binary: Option<str> = .None
+    pub size_bytes: Option<u64> = .None
+    pub error: str = ""
+    pub error_code: str = ""
+    pub http_status: u64 = 0
+}
+
+/// Options for opening a file tab.
+pub struct FileTabsOpenOptions {
+    pub overlay: FileTabsOverlay = .Modal
+    pub preview: bool = false
+    pub line: Option<u64> = .None
+    pub markdown_preview: bool = false
+    pub git_diff: Option<str> = .None
+}
+
+/// Request identity bound to one live connection generation.
+pub struct FileTabsAuthority {
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+}
+
+/// One in-flight open read. The load id survives rename; the attempt instance
+/// proves whether the current buffer moved since the last read attempt.
+pub struct FileTabsPendingOpen {
+    pub op_id: u64 = 0
+    pub token: u64 = 0
+    pub load_id: u64 = 0
+    pub attempt_instance: u64 = 0
+    pub read_path: str = ""
+    pub git_diff: Option<str> = .None
+    pub session: u64 = 0
+    pub authority: FileTabsAuthority = FileTabsAuthority {}
+}
+
+/// One in-flight save bound to its submitted text and baseline.
+pub struct FileTabsPendingSave {
+    pub op_id: u64 = 0
+    pub token: u64 = 0
+    pub save_id: u64 = 0
+    pub path: str = ""
+    pub base_modified_at: str = "0"
+    pub base_saved: str = ""
+    pub submitted: str = ""
+    pub refresh_token: u64 = 0
+    pub session: u64 = 0
+    pub authority: FileTabsAuthority = FileTabsAuthority {}
+}
+
+/// One read in a refresh batch with the buffer instance it snapshotted.
+pub struct FileTabsRefreshRead {
+    pub path: str = ""
+    pub token: u64 = 0
+    pub instance: u64 = 0
+    pub done: bool = false
+    pub result: Option<protocol.FileTabsRead> = .None
+    pub authority: FileTabsAuthority = FileTabsAuthority {}
+}
+
+/// Active single-flight refresh batch plus one coalesced follow-up.
+pub struct FileTabsRefreshBatch {
+    pub session: u64 = 0
+    pub reads: Vec<FileTabsRefreshRead> = []
+    pub next: bool = false
+}
+
+/// Tab metadata consumed by the shared tab strip and context actions.
+pub struct FileTabsTabInfo {
+    pub index: u64 = 0
+    pub path: str = ""
+    pub basename: str = ""
+    pub parent_label: Option<str> = .None
+    pub preview: bool = false
+    pub active: bool = false
+    pub dirty: bool = false
+    pub loading: bool = false
+    pub tab_index: i64 = -1
+    pub close_label: str = ""
+    pub aria_description: str = ""
+}
+
+/// Host-scoped file editor buffers, tabs, selections and pending operations.
+pub struct FileTabs {
+    pub root: Option<FileTabsRoot> = .None
+    pub overlay: FileTabsOverlay = .None
+    pub tabs: Vec<str> = []
+    pub active: Option<str> = .None
+    pub preview: Option<str> = .None
+    pub markdown_preview: Option<str> = .None
+    pub buffers: Vec<FileTabsBuffer> = []
+    pub refresh_token: u64 = 0
+    pub reveal: Option<FileTabsReveal> = .None
+    pub revision: u64 = 0
+    pub outcomes: Vec<FileTabsOutcome> = []
+    priv client:Option<FileTabsAuthority>=.None
+    priv session: u64 = 0
+    priv next_id: u64 = 0
+    priv next_reveal: u64 = 0
+    priv next_load: u64 = 0
+    priv next_save: u64 = 0
+    priv next_instance: u64 = 0
+    priv pending_opens: Vec<FileTabsPendingOpen> = []
+    priv pending_saves: Vec<FileTabsPendingSave> = []
+    priv refresh: Option<FileTabsRefreshBatch> = .None
+}
+
+/// Empty editor state.
+pub fn FileTabs.new() -> FileTabs { FileTabs {} }
+
+/// Look up a buffer by its current path.
+pub fn FileTabs.buffer(tabs: FileTabs, path: str) -> Option<view FileTabsBuffer> from { tabs } {
+    for i in 0..tabs.buffers.len() {
+        if tabs.buffers[i].path == path { return .Some(tabs.buffers[i]) }
+    }
+    .None
+}
+
+/// Index of a buffer in insertion order.
+pub fn FileTabs.buffer_index(tabs: FileTabs, path: str) -> Option<u64> {
+    for i in 0..tabs.buffers.len() {
+        if tabs.buffers[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// Look up a settled operation outcome by its open/save request id.
+pub fn FileTabs.outcome(tabs: FileTabs, id: u64) -> Option<view FileTabsOutcome> from { tabs } {
+    for i in 0..tabs.outcomes.len() {
+        if tabs.outcomes[i].id == id { return .Some(tabs.outcomes[i]) }
+    }
+    .None
+}
+
+/// Index of a path in the tab strip.
+pub fn FileTabs.tab_index(tabs: FileTabs, path: str) -> Option<u64> {
+    for i in 0..tabs.tabs.len() {
+        if tabs.tabs[i] == path { return .Some(i) }
+    }
+    .None
+}
+
+/// True when any ready buffer has unsaved edits.
+pub fn FileTabs.has_dirty_buffers(tabs: FileTabs) -> bool {
+    for buffer in tabs.buffers {
+        if buffer.status == "ready" && buffer.dirty { return true }
+    }
+    false
+}
+
+/// Home files omit the project tree; local and remote projects retain it.
+pub fn FileTabs.show_project_tree(tabs: FileTabs) -> bool {
+    if tabs.root is .Some(root) { return protocol.file_tabs_show_project_tree(root.project) }
+    false
+}
+
+/// Resolve a user-opened traversal against this editor's root.
+pub fn FileTabs.resolve_open_path(tabs: FileTabs, raw: str) -> str {
+    if tabs.root is .Some(root) {
+        return protocol.file_tabs_resolve_open_path(root.location, raw)
+    }
+    raw.clone()
+}
+
+/// Pin the preview tab, promoting it to permanent.
+pub fn FileTabs.pin(mut tabs: FileTabs, path: str) {
+    if tabs.preview is .Some(current) && current == path {
+        tabs.preview = .None
+        tabs.revision += 1
+    }
+}
+
+/// Set the active overlay presentation.
+pub fn FileTabs.set_overlay(mut tabs: FileTabs, overlay: FileTabsOverlay) {
+    if tabs.overlay != overlay {
+        tabs.overlay = overlay
+        tabs.revision += 1
+    }
+}
+
+/// Select an active tab path or clear the selection.
+pub fn FileTabs.select(mut tabs: FileTabs, path: Option<str>) {
+    tabs.active = path.clone()
+    tabs.revision += 1
+}
+
+/// Select a concrete active tab path.
+pub fn FileTabs.select_path(mut tabs: FileTabs, path: str) {
+    tabs.active = .Some(path.clone())
+    tabs.revision += 1
+}
+
+/// Toggle the active Markdown or SVG preview; other files are a no-op.
+pub fn FileTabs.toggle_markdown_preview(mut tabs: FileTabs) {
+    let .Some(path) = tabs.active else { return }
+    if !protocol.file_tabs_is_markdown(path) && !protocol.file_tabs_is_svg(path) { return }
+    if tabs.markdown_preview is .Some(current) && current == path {
+        tabs.markdown_preview = .None
+    } else {
+        tabs.markdown_preview = .Some(path.clone())
+    }
+    tabs.revision += 1
+}
+
+/// Cycle to the adjacent tab, wrapping at both ends.
+pub fn FileTabs.cycle_tab(mut tabs: FileTabs, direction: FileTabsCycle) {
+    if tabs.tabs.len() < 2 { return }
+    let length = tabs.tabs.len().to_i64()
+    let current: i64 = if tabs.active is .Some(path) {
+        match tabs.tab_index(path) {
+            .Some(index) => index.to_i64()
+            .None => -1i64
+        }
+    } else { -1i64 }
+    let delta: i64 = if direction == .Next { 1i64 } else { -1i64 }
+    let from: i64 = if current == -1 {
+        if direction == .Next { -1i64 } else { 0i64 }
+    } else { current }
+    let raw = from + delta
+    let next_index = if raw < 0 { raw + length } else if raw >= length { raw - length } else { raw }
+    let index = next_index.to_u64()
+    if index >= tabs.tabs.len() { return }
+    let next_path = tabs.tabs[index].clone()
+    if tabs.active is .Some(path) {
+        if path == next_path { return }
+    }
+    tabs.active = .Some(next_path)
+    tabs.revision += 1
+}

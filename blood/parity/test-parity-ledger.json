@@ -19672,9 +19672,15 @@
         "handles root-level collisions with nested files cleanly",
         "normalizes Windows backslash separators"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["file-tabs-editortablabels"],
+        "2": ["file-tabs-editortablabels"],
+        "3": ["file-tabs-editortablabels"],
+        "4": ["file-tabs-editortablabels"],
+        "5": ["file-tabs-editortablabels"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/entityHost.test.ts",
@@ -19747,9 +19753,21 @@
         "reconciles watcher events received before the save acknowledgment",
         "observes an external write immediately after a local save"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["file-tabs-fileeditorsave"],
+        "2": ["file-tabs-fileeditorsave"],
+        "3": ["file-tabs-fileeditorsave"],
+        "4": ["file-tabs-fileeditorsave"],
+        "5": ["file-tabs-fileeditorsave"],
+        "6": ["file-tabs-fileeditorsave"],
+        "7": ["file-tabs-fileeditorsave"],
+        "8": ["file-tabs-fileeditorsave"],
+        "9": ["file-tabs-fileeditorsave"],
+        "10": ["file-tabs-fileeditorsave"],
+        "11": ["file-tabs-fileeditorsave"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/fileEditorStore.openFailure.test.ts",
@@ -19764,9 +19782,17 @@
         "preserves a newer open of the same file ($closeFirst, $finishNewRead)",
         "preserves the current file and its reveal when a different file fails later"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["file-tabs-fileeditorstore-openfailure"],
+        "2": ["file-tabs-fileeditorstore-openfailure"],
+        "3": ["file-tabs-fileeditorstore-openfailure"],
+        "4": ["file-tabs-fileeditorstore-openfailure"],
+        "5": ["file-tabs-fileeditorstore-openfailure"],
+        "6": ["file-tabs-fileeditorstore-openfailure"],
+        "7": ["file-tabs-fileeditorstore-openfailure"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/fileEditorStore.test.ts",
@@ -19814,9 +19840,50 @@
         "closes modal overlay when all tabs are closed but keeps fullscreen overlay open",
         "is a no-op when called with empty or unknown paths"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["file-tabs-fileeditorstore"],
+        "2": ["file-tabs-fileeditorstore"],
+        "3": ["file-tabs-fileeditorstore"],
+        "4": ["file-tabs-fileeditorstore"],
+        "5": ["file-tabs-fileeditorstore"],
+        "6": ["file-tabs-fileeditorstore"],
+        "7": ["file-tabs-fileeditorstore"],
+        "8": ["file-tabs-fileeditorstore"],
+        "9": ["file-tabs-fileeditorstore"],
+        "10": ["file-tabs-fileeditorstore"],
+        "11": ["file-tabs-fileeditorstore"],
+        "12": ["file-tabs-fileeditorstore"],
+        "13": ["file-tabs-fileeditorstore"],
+        "14": ["file-tabs-fileeditorstore"],
+        "15": ["file-tabs-fileeditorstore"],
+        "16": ["file-tabs-fileeditorstore"],
+        "17": ["file-tabs-fileeditorstore"],
+        "18": ["file-tabs-fileeditorstore"],
+        "19": ["file-tabs-fileeditorstore"],
+        "20": ["file-tabs-fileeditorstore"],
+        "21": ["file-tabs-fileeditorstore"],
+        "22": ["file-tabs-fileeditorstore"],
+        "23": ["file-tabs-fileeditorstore"],
+        "24": ["file-tabs-fileeditorstore"],
+        "25": ["file-tabs-fileeditorstore"],
+        "26": ["file-tabs-fileeditorstore"],
+        "27": ["file-tabs-fileeditorstore"],
+        "28": ["file-tabs-fileeditorstore"],
+        "29": ["file-tabs-fileeditorstore"],
+        "30": ["file-tabs-fileeditorstore"],
+        "31": ["file-tabs-fileeditorstore"],
+        "32": ["file-tabs-fileeditorstore"],
+        "33": ["file-tabs-fileeditorstore"],
+        "34": ["file-tabs-fileeditorstore"],
+        "35": ["file-tabs-fileeditorstore"],
+        "36": ["file-tabs-fileeditorstore"],
+        "37": ["file-tabs-fileeditorstore"],
+        "38": ["file-tabs-fileeditorstore"],
+        "39": ["file-tabs-fileeditorstore"],
+        "40": ["file-tabs-fileeditorstore"]
+      },
+      "verifiedCases": 40,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/galleryCacheAdmission.test.ts",
@@ -25251,9 +25318,14 @@
         "retains tree browsing for a remote project",
         "opens remote Home files without mounting the project tree"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["file-tabs-fileeditorscope-partial"],
+        "2": ["file-tabs-fileeditorscope-partial"],
+        "3": ["file-tabs-fileeditorscope-partial"],
+        "4": ["file-tabs-fileeditorscope-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorPane.test.tsx",
@@ -25268,9 +25340,16 @@
         "does not re-render tab strip for edits to an unrelated background buffer",
         "keeps dirty dot visible when tab is focused and truncates deeply nested duplicate parent labels"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["file-tabs-fileeditorpane-partial"],
+        "2": ["file-tabs-fileeditorpane-partial"],
+        "3": ["file-tabs-fileeditorpane-partial"],
+        "4": ["file-tabs-fileeditorpane-partial"],
+        "6": ["file-tabs-fileeditorpane-partial"],
+        "7": ["file-tabs-fileeditorpane-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/FileEditorPane/FileEditorTabs.chromium.test.tsx",

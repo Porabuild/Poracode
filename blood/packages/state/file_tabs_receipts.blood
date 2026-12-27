@@ -1,0 +1,266 @@
+namespace state
+
+/// Poll completed set and save receipts, apply latest-wins state transitions,
+/// retry renamed reads, and run one coalesced refresh follow-up.
+pub fn FileTabs.update(mut f: FileTabs, mut s: Connection) {
+    file_tabs_poll_opens(mut f, mut s)
+    file_tabs_poll_saves(mut f, mut s)
+    file_tabs_poll_refresh(mut f, mut s)
+}
+
+priv fn file_tabs_poll_opens(mut f: FileTabs, mut s: Connection) {
+    let i = 0u64
+    while i < f.pending_opens.len() {
+        if !file_tabs_authority_matches(f.pending_opens[i].authority, s) {
+            let _ = f.pending_opens.try_remove(i)
+            continue
+        }
+        let token = f.pending_opens[i].token
+        let .Some(receipt) = s.receipt(token) else { i += 1; continue }
+        let .Some(pending) = f.pending_opens.try_remove(i) else { continue }
+        file_tabs_complete_open(mut f, mut s, pending, receipt)
+    }
+}
+
+priv fn file_tabs_complete_open(mut f: FileTabs, mut s: Connection, pending: FileTabsPendingOpen, receipt: Receipt) {
+    if receipt.ok() {
+        let parsed: Option<protocol.FileTabsRead> = try protocol.file_tabs_read_result(std.json.Cursor.new(receipt.data))
+        if parsed is .Some(result) {
+            if result.status == "missing" {
+                let error = "File not found: ${result.path}"
+                file_tabs_open_failed(mut f, mut s, pending, error, "missing", receipt.code)
+                return
+            }
+            let mut_result_path = result.path.clone()
+            if pending.session == f.session {
+                if file_tabs_load_index(f, pending.load_id) is .Some(index) {
+                    let current_path = f.buffers[index].path.clone()
+                    let buffer = file_tabs_buffer_from_read(mut f, result, current_path, pending.git_diff)
+                    f.buffers[index] = move buffer
+                    f.revision += 1
+                    mut_result_path = current_path
+                }
+            }
+            f.outcomes.push(file_tabs_opened_outcome(pending.op_id, mut_result_path, result, receipt.code))
+        } else {
+            file_tabs_open_failed(mut f, mut s, pending, "invalid-result", "invalid-result", receipt.code)
+        }
+        return
+    }
+    let message = file_tabs_receipt_error(receipt)
+    let code = if receipt.error.is_empty() { "request_failed" } else { receipt.error.clone() }
+    file_tabs_open_failed(mut f, mut s, pending, message, code, receipt.code)
+}
+
+priv fn file_tabs_receipt_error(receipt: Receipt) -> str {
+    let message = receipt.explanation().to_owned()
+    if !message.is_empty() { return message }
+    if !receipt.error.is_empty() { return receipt.error.clone() }
+    "request_failed"
+}
+
+priv fn file_tabs_open_failed(mut f: FileTabs, mut s: Connection, pending: FileTabsPendingOpen, error: str, code: str, http_status: u64) {
+    if pending.session == f.session {
+        if file_tabs_load_index(f, pending.load_id) is .Some(index) {
+            let current_path = f.buffers[index].path.clone()
+            let current_instance = f.buffers[index].instance
+            if current_instance != pending.attempt_instance {
+                let root: Option<FileTabsRoot> = if f.root is .Some(value) { .Some(value.clone()) } else { .None }
+                if root is .Some(value) {
+                    let token = file_tabs_issue_read(mut s, value, current_path)
+                    if token is .Some(next_token) {
+                        let authority = file_tabs_authority(s)
+                        f.pending_opens.push(FileTabsPendingOpen {
+                            op_id: pending.op_id, token: next_token, load_id: pending.load_id
+                            attempt_instance: current_instance, read_path: current_path
+                            git_diff: pending.git_diff.clone(), session: pending.session, authority
+                        })
+                        return
+                    }
+                    let operation = file_tabs_read_operation(current_path)
+                    let reason = if !file_tabs_root_matches(value, s) {
+                        "host"
+                    } else if !s.can_call(operation) {
+                        "scopes"
+                    } else {
+                        "unavailable"
+                    }
+                    let _ = f.close(current_path)
+                    f.outcomes.push(FileTabsOutcome {
+                        id: pending.op_id, kind: .OpenFailed, path: pending.read_path.clone()
+                        error: reason.clone(), error_code: reason, http_status: 0
+                    })
+                    return
+                }
+            }
+            let _ = f.close(current_path)
+        }
+    }
+    f.outcomes.push(FileTabsOutcome {
+        id: pending.op_id, kind: .OpenFailed, path: pending.read_path.clone()
+        error: error.clone(), error_code: code.clone(), http_status
+    })
+}
+
+priv fn file_tabs_poll_saves(mut f: FileTabs, mut s: Connection) {
+    let i = 0u64
+    while i < f.pending_saves.len() {
+        if !file_tabs_authority_matches(f.pending_saves[i].authority, s) {
+            let _ = f.pending_saves.try_remove(i)
+            continue
+        }
+        let token = f.pending_saves[i].token
+        let .Some(receipt) = s.receipt(token) else { i += 1; continue }
+        let .Some(pending) = f.pending_saves.try_remove(i) else { continue }
+        file_tabs_complete_save(mut f, mut s, pending, receipt)
+    }
+}
+
+priv fn file_tabs_complete_save(mut f: FileTabs, mut s: Connection, pending: FileTabsPendingSave, receipt: Receipt) {
+    if !receipt.ok() {
+        let message = file_tabs_receipt_error(receipt)
+        let code = if receipt.error.is_empty() { "request_failed" } else { receipt.error.clone() }
+        file_tabs_fail_save(mut f, pending, message, code, receipt.code)
+        return
+    }
+    let parsed: Option<str> = try protocol.file_tabs_write_result(std.json.Cursor.new(receipt.data))
+    if parsed is .None {
+        file_tabs_fail_save(mut f, pending, "invalid-result", "invalid-result", receipt.code)
+        return
+    }
+    let mtime = parsed ?? "0"
+    let mut_outcome_path = pending.path.clone()
+    let mut_follow: Option<str> = .None
+    if pending.session == f.session {
+        if file_tabs_save_index(f, pending.save_id) is .Some(index) {
+            mut_outcome_path = f.buffers[index].path.clone()
+            let baseline_ok = f.buffers[index].status == "ready" &&
+                f.buffers[index].modified_at == pending.base_modified_at &&
+                f.buffers[index].saved == pending.base_saved
+            if baseline_ok {
+                let matches_submitted = f.buffers[index].text == pending.submitted
+                let token_changed = f.refresh_token != pending.refresh_token
+                let instance = file_tabs_next_instance(mut f)
+                f.buffers[index].modified_at = mtime
+                f.buffers[index].saved = pending.submitted.clone()
+                f.buffers[index].dirty = f.buffers[index].text != pending.submitted
+                f.buffers[index].save_id = 0
+                f.buffers[index].instance = instance
+                f.revision += 1
+                if token_changed && matches_submitted { mut_follow = .Some(mut_outcome_path.clone()) }
+            } else {
+                let instance = file_tabs_next_instance(mut f)
+                f.buffers[index].save_id = 0
+                f.buffers[index].instance = instance
+                f.revision += 1
+            }
+        }
+    }
+    f.outcomes.push(FileTabsOutcome {
+        id: pending.op_id, kind: .Saved, path: mut_outcome_path, error: "", error_code: "", http_status: receipt.code
+    })
+    if mut_follow is .Some(path) {
+        if f.root is .Some(root) {
+            if root.host == s.host_id { let _ = f.refresh(mut s, .Some(path)) }
+        }
+    }
+}
+
+priv fn file_tabs_fail_save(mut f: FileTabs, pending: FileTabsPendingSave, error: str, code: str, http_status: u64) {
+    let mut_path = if pending.path.is_empty() { "" } else { pending.path.clone() }
+    if pending.session == f.session {
+        if file_tabs_save_index(f, pending.save_id) is .Some(index) {
+            mut_path = f.buffers[index].path.clone()
+            let instance = file_tabs_next_instance(mut f)
+            f.buffers[index].save_id = 0
+            f.buffers[index].instance = instance
+            f.revision += 1
+        }
+    }
+    f.outcomes.push(FileTabsOutcome {
+        id: pending.op_id, kind: .SaveFailed, path: mut_path, error: error.clone(), error_code: code.clone(), http_status
+    })
+}
+
+priv fn file_tabs_poll_refresh(mut f: FileTabs, mut s: Connection) {
+    let current = std.mem.replace(mut f.refresh, .None)
+    let .Some(batch) = current else { return }
+    if batch.session != f.session {
+        for i in 0..batch.reads.len() {
+            let read = batch.reads[i]
+            if !read.done && read.token != 0 && file_tabs_authority_matches(read.authority, s) {
+                s.release_read(read.token)
+            }
+        }
+        return
+    }
+    let mut_done = true
+    for i in 0..batch.reads.len() {
+        let read = batch.reads[i]
+        if read.done { continue }
+        if !file_tabs_authority_matches(read.authority, s) {
+            batch.reads[i].done = true
+            batch.reads[i].token = 0
+            continue
+        }
+        let .Some(receipt) = s.receipt(read.token) else { mut_done = false; continue }
+        batch.reads[i].done = true
+        batch.reads[i].token = 0
+        if receipt.ok() {
+            let parsed: Option<protocol.FileTabsRead> = try protocol.file_tabs_read_result(std.json.Cursor.new(receipt.data))
+            if parsed is .Some(result) { batch.reads[i].result = .Some(result) }
+        }
+    }
+    if !mut_done {
+        f.refresh = .Some(batch)
+        return
+    }
+    let follow = batch.next
+    file_tabs_apply_refresh(mut f, batch)
+    if follow { let _ = f.refresh(mut s, .None) }
+}
+
+priv fn file_tabs_apply_refresh(mut f: FileTabs, batch: FileTabsRefreshBatch) {
+    let mut_changed = false
+    for i in 0..batch.reads.len() {
+        let read = batch.reads[i]
+        let .Some(result) = read.result else { continue }
+        let .Some(index) = file_tabs_buffer_index(f, read.path) else { continue }
+        if f.buffers[index].instance != read.instance ||
+            f.buffers[index].dirty || f.buffers[index].loading { continue }
+        let media = protocol.file_tabs_is_media_path(read.path)
+        if f.buffers[index].status != "ready" && !media { continue }
+        if media && result.status != "ready" && result.status == f.buffers[index].status &&
+            result.modified_at == f.buffers[index].modified_at &&
+            result.size_bytes == f.buffers[index].size_bytes { continue }
+        if result.status == "ready" && result.content == f.buffers[index].text {
+            if result.modified_at != f.buffers[index].modified_at ||
+                result.content != f.buffers[index].saved {
+                let instance = file_tabs_next_instance(mut f)
+                f.buffers[index].modified_at = result.modified_at.clone()
+                f.buffers[index].saved = result.content.clone()
+                f.buffers[index].dirty = false
+                f.buffers[index].instance = instance
+                mut_changed = true
+            }
+            continue
+        }
+        let git_diff = f.buffers[index].git_diff.clone()
+        let buffer = file_tabs_buffer_from_read(mut f, result, read.path, git_diff)
+        f.buffers[index] = move buffer
+        mut_changed = true
+    }
+    if mut_changed { f.revision += 1 }
+}
+
+/// Watcher entry point: only the matching project and worktree bump the token
+/// and schedule a coalesced refresh.
+pub fn FileTabs.watch(mut f: FileTabs, mut s: Connection, project: str, worktree: str) -> bool {
+    let matches = if f.root is .Some(root) {
+        root.project == project && root.worktree == worktree
+    } else { false }
+    if !matches || !file_tabs_claim(mut f,s) {return false}
+    f.bump_refresh_token()
+    let _ = f.refresh(mut s, .None);
+    true
+}

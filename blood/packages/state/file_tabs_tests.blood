@@ -1,0 +1,513 @@
+namespace state
+
+priv fn file_tabs_pure_buffer(path: str) -> FileTabsBuffer {
+    FileTabsBuffer {
+        path: path.clone(), status: "ready", modified_at: "1", text: path.clone(), saved: path.clone()
+        line_ending: "lf", bom: false, dirty: false, loading: false
+        binary: .None, size_bytes: .None, save_id: 0, load_id: 0, instance: 0, git_diff: .None
+    }
+}
+
+priv fn file_tabs_pure_root(project: str, location: str, remote: bool) -> FileTabsRoot {
+    FileTabsRoot {
+        host: "host-fixture", project: project.clone(), project_name: "Project"
+        root_label: "Project", location: location.clone(), worktree: "", remote
+    }
+}
+
+test "renames nested open buffers when a folder path changes" {
+    let tabs = FileTabs.new()
+    tabs.overlay = .Fullscreen
+    tabs.tabs = ["src/a.ts", "src/nested/b.ts"]
+    tabs.active = .Some("src/nested/b.ts")
+    tabs.buffers = [file_tabs_pure_buffer("src/a.ts"), file_tabs_pure_buffer("src/nested/b.ts")]
+    tabs.rename_path("src", "app")
+    assert tabs.tabs == ["app/a.ts", "app/nested/b.ts"]
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "app/nested/b.ts"
+    assert tabs.buffers.len() == 2
+    assert tabs.buffers[0].path == "app/a.ts" && tabs.buffers[0].text == "src/a.ts"
+    assert tabs.buffers[1].path == "app/nested/b.ts" && tabs.buffers[1].text == "src/nested/b.ts"
+    assert tabs.refresh_token == 1
+}
+
+test "removes nested tabs and buffers when a folder is deleted" {
+    let tabs = FileTabs.new()
+    tabs.overlay = .Modal
+    tabs.tabs = ["src/a.ts", "src/nested/b.ts", "other.ts"]
+    tabs.active = .Some("src/nested/b.ts")
+    tabs.buffers = [
+        file_tabs_pure_buffer("src/a.ts"), file_tabs_pure_buffer("src/nested/b.ts"),
+        file_tabs_pure_buffer("other.ts"),
+    ]
+    tabs.remove_path("src")
+    assert tabs.tabs == ["other.ts"]
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "other.ts"
+    assert tabs.buffers.len() == 1 && tabs.buffers[0].path == "other.ts"
+    assert tabs.overlay == .Modal && tabs.refresh_token == 1
+}
+
+test "pinTab promotes a preview tab to permanent" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts", "b.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.preview = .Some("b.ts")
+    tabs.buffers = [file_tabs_pure_buffer("a.ts"), file_tabs_pure_buffer("b.ts")]
+    tabs.pin("b.ts")
+    assert tabs.preview.is_none()
+    assert tabs.tabs == ["a.ts", "b.ts"]
+}
+
+test "pinTab is a no-op for permanent tabs" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts", "b.ts"]
+    tabs.active = .Some("a.ts")
+    tabs.preview = .Some("b.ts")
+    tabs.buffers = [file_tabs_pure_buffer("a.ts"), file_tabs_pure_buffer("b.ts")]
+    let before = tabs.revision
+    tabs.pin("a.ts")
+    assert tabs.preview is .Some
+    let .Some(preview) = tabs.preview else { assert false; return }
+    assert preview == "b.ts" && tabs.revision == before
+}
+
+test "editing a preview tab promotes it to permanent" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts"]
+    tabs.active = .Some("a.ts")
+    tabs.preview = .Some("a.ts")
+    tabs.buffers = [file_tabs_pure_buffer("a.ts")]
+    tabs.update_buffer("a.ts", "changed content")
+    assert tabs.preview.is_none()
+    assert tabs.buffers[0].dirty && tabs.buffers[0].text == "changed content"
+}
+
+test "closeTab clears previewTab when the preview tab is closed" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts", "b.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.preview = .Some("b.ts")
+    tabs.overlay = .Modal
+    tabs.buffers = [file_tabs_pure_buffer("a.ts"), file_tabs_pure_buffer("b.ts")]
+    assert tabs.close("b.ts")
+    assert tabs.preview.is_none()
+    assert tabs.tabs == ["a.ts"] && tabs.buffers.len() == 1
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "a.ts"
+}
+
+test "renamePath remaps previewTab" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["src/a.ts"]
+    tabs.active = .Some("src/a.ts")
+    tabs.preview = .Some("src/a.ts")
+    tabs.markdown_preview = .Some("src/a.ts")
+    tabs.buffers = [file_tabs_pure_buffer("src/a.ts")]
+    tabs.rename_path("src", "app")
+    let .Some(preview) = tabs.preview else { assert false; return }
+    let .Some(markdown) = tabs.markdown_preview else { assert false; return }
+    assert preview == "app/a.ts" && markdown == "app/a.ts"
+    assert tabs.buffers[0].path == "app/a.ts"
+}
+
+test "removePath clears previewTab when the preview file is deleted" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["src/a.ts", "other.ts"]
+    tabs.active = .Some("src/a.ts")
+    tabs.preview = .Some("src/a.ts")
+    tabs.markdown_preview = .Some("src/a.ts")
+    tabs.overlay = .Modal
+    tabs.buffers = [file_tabs_pure_buffer("src/a.ts"), file_tabs_pure_buffer("other.ts")]
+    tabs.remove_path("src")
+    assert tabs.preview.is_none() && tabs.markdown_preview.is_none()
+    assert tabs.tabs == ["other.ts"]
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "other.ts"
+}
+
+test "turns the preview on for the active markdown file and back off" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["README.md"]
+    tabs.active = .Some("README.md")
+    tabs.buffers = [file_tabs_pure_buffer("README.md")]
+    tabs.toggle_markdown_preview()
+    let .Some(path) = tabs.markdown_preview else { assert false; return }
+    assert path == "README.md"
+    tabs.toggle_markdown_preview()
+    assert tabs.markdown_preview.is_none()
+}
+
+test "retargets the preview when a different markdown tab toggles it on" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["b.md"]
+    tabs.active = .Some("b.md")
+    tabs.markdown_preview = .Some("a.md")
+    tabs.buffers = [file_tabs_pure_buffer("b.md")]
+    tabs.toggle_markdown_preview()
+    let .Some(path) = tabs.markdown_preview else { assert false; return }
+    assert path == "b.md"
+}
+
+test "is a no-op for non-markdown active files" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts"]
+    tabs.active = .Some("a.ts")
+    tabs.markdown_preview = .Some("kept.md")
+    tabs.buffers = [file_tabs_pure_buffer("a.ts")]
+    let before = tabs.revision
+    tabs.toggle_markdown_preview()
+    let .Some(path) = tabs.markdown_preview else { assert false; return }
+    assert path == "kept.md" && tabs.revision == before
+}
+
+test "is a no-op without an active file" {
+    let tabs = FileTabs.new()
+    let before = tabs.revision
+    tabs.toggle_markdown_preview()
+    assert tabs.markdown_preview.is_none() && tabs.revision == before
+}
+
+test "moves to the next and previous tab" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.cycle_tab(.Next)
+    let .Some(next) = tabs.active else { assert false; return }
+    assert next == "c.ts"
+    tabs.cycle_tab(.Previous)
+    let .Some(previous) = tabs.active else { assert false; return }
+    assert previous == "b.ts"
+}
+
+test "wraps around at both ends" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.active = .Some("c.ts")
+    tabs.cycle_tab(.Next)
+    let .Some(wrapped) = tabs.active else { assert false; return }
+    assert wrapped == "a.ts"
+    tabs.cycle_tab(.Previous)
+    let .Some(back) = tabs.active else { assert false; return }
+    assert back == "c.ts"
+}
+
+test "is a no-op with fewer than two tabs" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["only.ts"]
+    tabs.active = .Some("only.ts")
+    let before = tabs.revision
+    tabs.cycle_tab(.Next)
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "only.ts" && tabs.revision == before
+}
+
+test "selects the first tab for next and the last for previous when none is active" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.cycle_tab(.Next)
+    let .Some(first) = tabs.active else { assert false; return }
+    assert first == "a.ts"
+    tabs.active = .None
+    tabs.cycle_tab(.Previous)
+    let .Some(last) = tabs.active else { assert false; return }
+    assert last == "c.ts"
+}
+
+test "resolves a worktree-rooted relative path with .. against the worktree (not the main repo)" {
+    let tabs = FileTabs.new()
+    let location = "{\"kind\":\"posix\",\"path\":\"/Users/me/code/main-repo/.git/worktrees/feature-x\"}"
+    tabs.set_root(file_tabs_pure_root("proj-1", location, false))
+    assert tabs.resolve_open_path("../sibling/file.txt") ==
+        "/Users/me/code/main-repo/.git/worktrees/feature-x/../sibling/file.txt"
+}
+
+test "resolves an escaping relative under main repo context against the main root" {
+    let tabs = FileTabs.new()
+    let location = "{\"kind\":\"posix\",\"path\":\"/Users/me/code/main-repo\"}"
+    tabs.set_root(file_tabs_pure_root("proj-1", location, false))
+    assert tabs.resolve_open_path("../outside.txt") == "/Users/me/code/main-repo/../outside.txt"
+}
+
+test "leaves normal project-relative paths unchanged" {
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_pure_root("proj-1", "{\"kind\":\"posix\",\"path\":\"/Users/me/code/main-repo\"}", false))
+    assert tabs.resolve_open_path("src/app.ts") == "src/app.ts"
+    assert tabs.resolve_open_path("README.md") == "README.md"
+}
+
+test "leaves already-absolute paths unchanged" {
+    let tabs = FileTabs.new()
+    tabs.set_root(file_tabs_pure_root("proj-1", "{\"kind\":\"posix\",\"path\":\"/Users/me/code/main-repo\"}", false))
+    assert tabs.resolve_open_path("/etc/hosts") == "/etc/hosts"
+    assert tabs.resolve_open_path("/tmp/x.txt") == "/tmp/x.txt"
+    assert tabs.resolve_open_path("C:\\outside.txt") == "C:\\outside.txt"
+}
+
+test "returns raw path when no rootContext" {
+    let tabs = FileTabs.new()
+    assert tabs.resolve_open_path("../foo") == "../foo"
+}
+
+test "toggles SVG source/preview through the existing shared preview command" {
+    let tabs = FileTabs.new()
+    tabs.active = .Some("icon.svg")
+    tabs.markdown_preview = .None
+    tabs.toggle_markdown_preview()
+    let .Some(path) = tabs.markdown_preview else { assert false; return }
+    assert path == "icon.svg"
+    tabs.toggle_markdown_preview()
+    assert tabs.markdown_preview.is_none()
+}
+
+test "closes multiple tabs atomically and preserves the active tab when untouched" {
+    let tabs = FileTabs.new()
+    tabs.overlay = .Modal
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.preview = .Some("c.ts")
+    tabs.markdown_preview = .Some("c.ts")
+    tabs.reveal = .Some(FileTabsReveal { path: "b.ts", line: 12, token: 1 })
+    tabs.buffers = [
+        file_tabs_pure_buffer("a.ts"), file_tabs_pure_buffer("b.ts"), file_tabs_pure_buffer("c.ts"),
+    ]
+    assert tabs.close_many(["a.ts", "c.ts"])
+    assert tabs.tabs == ["b.ts"] && tabs.buffers.len() == 1 && tabs.buffers[0].path == "b.ts"
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "b.ts"
+    assert tabs.preview.is_none() && tabs.markdown_preview.is_none()
+    let .Some(reveal) = tabs.reveal else { assert false; return }
+    assert reveal.path == "b.ts" && reveal.line == 12 && reveal.token == 1
+    assert tabs.overlay == .Modal
+}
+
+test "switches activePath and clears pendingReveal when active tab is closed" {
+    let tabs = FileTabs.new()
+    tabs.overlay = .Modal
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.preview = .Some("c.ts")
+    tabs.markdown_preview = .Some("c.ts")
+    tabs.reveal = .Some(FileTabsReveal { path: "b.ts", line: 12, token: 1 })
+    tabs.buffers = [
+        file_tabs_pure_buffer("a.ts"), file_tabs_pure_buffer("b.ts"), file_tabs_pure_buffer("c.ts"),
+    ]
+    assert tabs.close_many(["b.ts", "c.ts"])
+    assert tabs.tabs == ["a.ts"]
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "a.ts" && tabs.reveal.is_none() && tabs.overlay == .Modal
+}
+
+test "closes modal overlay when all tabs are closed but keeps fullscreen overlay open" {
+    let tabs = FileTabs.new()
+    tabs.overlay = .Modal
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.preview = .Some("c.ts")
+    tabs.markdown_preview = .Some("c.ts")
+    tabs.reveal = .Some(FileTabsReveal { path: "b.ts", line: 12, token: 1 })
+    tabs.buffers = [
+        file_tabs_pure_buffer("a.ts"), file_tabs_pure_buffer("b.ts"), file_tabs_pure_buffer("c.ts"),
+    ]
+    assert tabs.close_many(["a.ts", "b.ts", "c.ts"])
+    assert tabs.overlay == .None && tabs.active.is_none() && tabs.tabs.is_empty()
+    tabs.overlay = .Fullscreen
+    tabs.tabs = ["a.ts"]
+    tabs.active = .Some("a.ts")
+    tabs.buffers = [file_tabs_pure_buffer("a.ts")]
+    assert tabs.close_many(["a.ts"])
+    assert tabs.overlay == .Fullscreen && tabs.tabs.is_empty()
+}
+
+test "is a no-op when called with empty or unknown paths" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["a.ts", "b.ts", "c.ts"]
+    tabs.active = .Some("b.ts")
+    tabs.preview = .Some("c.ts")
+    tabs.markdown_preview = .Some("c.ts")
+    tabs.buffers = [
+        file_tabs_pure_buffer("a.ts"), file_tabs_pure_buffer("b.ts"), file_tabs_pure_buffer("c.ts"),
+    ]
+    let before = tabs.revision
+    assert !tabs.close_many([])
+    assert !tabs.close_many(["missing.ts"])
+    assert !tabs.close("missing.ts")
+    assert tabs.revision == before && tabs.tabs == ["a.ts", "b.ts", "c.ts"]
+}
+
+test "renders file icons, duplicate parent labels, dirty dot, and close aria-labels" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["src/common/index.ts", "src/contracts/index.ts", "src/app/SortableTab.tsx", "README.md"]
+    tabs.active = .Some("src/common/index.ts")
+    tabs.preview = .Some("README.md")
+    let dirty = file_tabs_pure_buffer("src/app/SortableTab.tsx")
+    dirty.dirty = true
+    dirty.text = "edited"
+    tabs.buffers = [
+        file_tabs_pure_buffer("src/common/index.ts"), file_tabs_pure_buffer("src/contracts/index.ts"),
+        dirty, file_tabs_pure_buffer("README.md"),
+    ]
+    let info = tabs.tab_strip()
+    assert info.len() == 4
+    assert info[0].basename == "index.ts" && info[0].parent_label == .Some("common/")
+    assert info[1].basename == "index.ts" && info[1].parent_label == .Some("contracts/")
+    assert info[2].basename == "SortableTab.tsx" && info[2].parent_label.is_none()
+    assert info[2].dirty && !info[2].preview && info[2].close_label == "Close SortableTab.tsx"
+    assert info[2].aria_description == "Unsaved changes" && info[2].tab_index == -1i64
+    assert info[3].preview && !info[3].dirty && info[3].parent_label.is_none()
+    assert info[0].active && info[0].tab_index == 0i64 && info[0].close_label == "Close index.ts"
+    assert info[0].path == "src/common/index.ts"
+}
+
+test "supports roving tabindex arrow-key navigation (ArrowRight, ArrowLeft, Home, End)" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["src/common/index.ts", "src/contracts/index.ts", "src/app/SortableTab.tsx", "README.md"]
+    tabs.active = .Some("src/common/index.ts")
+    let .Some(right) = tabs.tab_key("src/common/index.ts", "ArrowRight") else { assert false; return }
+    assert right.path == "src/contracts/index.ts" && right.index == 1
+    tabs.select_path(right.path)
+    let .Some(end) = tabs.tab_key("src/contracts/index.ts", "End") else { assert false; return }
+    assert end.path == "README.md" && end.index == 3
+    tabs.select_path(end.path)
+    let .Some(wrap) = tabs.tab_key("README.md", "ArrowRight") else { assert false; return }
+    assert wrap.path == "src/common/index.ts" && wrap.index == 0
+    tabs.select_path(wrap.path)
+    let .Some(left) = tabs.tab_key("src/common/index.ts", "ArrowLeft") else { assert false; return }
+    assert left.path == "README.md" && left.index == 3
+    tabs.select_path(left.path)
+    let .Some(home) = tabs.tab_key("README.md", "Home") else { assert false; return }
+    assert home.path == "src/common/index.ts" && home.index == 0
+    tabs.select_path(home.path)
+    let .Some(active) = tabs.active else { assert false; return }
+    assert active == "src/common/index.ts"
+}
+
+test "closes a tab on middle click" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["src/common/index.ts", "src/contracts/index.ts", "src/app/SortableTab.tsx", "README.md"]
+    tabs.active = .Some("src/common/index.ts")
+    tabs.preview = .Some("README.md")
+    tabs.buffers = [
+        file_tabs_pure_buffer("src/common/index.ts"), file_tabs_pure_buffer("src/contracts/index.ts"),
+        file_tabs_pure_buffer("src/app/SortableTab.tsx"), file_tabs_pure_buffer("README.md"),
+    ]
+    assert tabs.confirm_close(["src/contracts/index.ts"], false)
+    assert !tabs.tabs.contains("src/contracts/index.ts") && tabs.tabs.len() == 3
+    assert tabs.buffers.len() == 3
+}
+
+test "supports context menu pin, copy relative path, close others, and close to right with dirty confirm" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["src/common/index.ts", "src/contracts/index.ts", "src/app/SortableTab.tsx", "README.md"]
+    tabs.active = .Some("src/common/index.ts")
+    tabs.preview = .Some("README.md")
+    let dirty = file_tabs_pure_buffer("src/app/SortableTab.tsx")
+    dirty.dirty = true
+    dirty.text = "edited"
+    tabs.buffers = [
+        file_tabs_pure_buffer("src/common/index.ts"), file_tabs_pure_buffer("src/contracts/index.ts"),
+        dirty, file_tabs_pure_buffer("README.md"),
+    ]
+    tabs.pin("README.md")
+    assert tabs.preview.is_none()
+    assert tabs.tab_strip()[0].path == "src/common/index.ts"
+    let right = tabs.close_right("src/contracts/index.ts")
+    assert right == ["src/app/SortableTab.tsx", "README.md"]
+    let prompt = tabs.close_prompt(right)
+    assert prompt == "Discard unsaved changes in src/app/SortableTab.tsx?"
+    assert !tabs.confirm_close(right, false)
+    assert tabs.tabs.len() == 4 && tabs.buffer("src/app/SortableTab.tsx") is .Some
+    assert tabs.confirm_close(right, true)
+    assert tabs.tabs == ["src/common/index.ts", "src/contracts/index.ts"]
+    assert tabs.buffers.len() == 2 && tabs.buffers[0].path == "src/common/index.ts"
+    let others = tabs.close_others("src/common/index.ts")
+    assert others == ["src/contracts/index.ts"]
+    assert tabs.close_prompt(others).is_empty()
+    assert tabs.confirm_close(others, false)
+    assert tabs.tabs == ["src/common/index.ts"]
+}
+
+test "keeps dirty dot visible when tab is focused and truncates deeply nested duplicate parent labels" {
+    let tabs = FileTabs.new()
+    let deep_a = "packages/very-long-directory-name/src/nested/index.ts"
+    let deep_b = "packages/other-directory-name/src/nested/index.ts"
+    tabs.tabs = [deep_a.clone(), deep_b.clone(), "src/app/SortableTab.tsx"]
+    tabs.active = .Some("src/app/SortableTab.tsx")
+    let dirty = file_tabs_pure_buffer("src/app/SortableTab.tsx")
+    dirty.dirty = true
+    dirty.text = "edited"
+    tabs.buffers = [file_tabs_pure_buffer(deep_a), file_tabs_pure_buffer(deep_b), dirty]
+    let info = tabs.tab_strip()
+    assert info[0].parent_label == .Some("very-long-directory-name/src/nested/")
+    assert info[1].parent_label == .Some("other-directory-name/src/nested/")
+    assert info[2].dirty && info[2].close_label == "Close SortableTab.tsx"
+    assert info[2].active && info[2].tab_index == 0i64
+}
+
+test "does not re-render tab strip for edits to an unrelated background buffer" {
+    let tabs = FileTabs.new()
+    tabs.tabs = ["src/common/index.ts", "src/contracts/index.ts", "src/app/SortableTab.tsx", "README.md"]
+    tabs.active = .Some("src/common/index.ts")
+    tabs.preview = .Some("README.md")
+    let dirty = file_tabs_pure_buffer("src/app/SortableTab.tsx")
+    dirty.dirty = true
+    dirty.text = "edited"
+    tabs.buffers = [
+        file_tabs_pure_buffer("src/common/index.ts"), file_tabs_pure_buffer("src/contracts/index.ts"),
+        dirty, file_tabs_pure_buffer("README.md"), file_tabs_pure_buffer("unrelated.txt"),
+    ]
+    let other_instance = tabs.buffers[0].instance
+    let dirty_state = tabs.buffers[2].dirty
+    tabs.update_buffer("unrelated.txt", "changed")
+    assert tabs.tabs == ["src/common/index.ts", "src/contracts/index.ts", "src/app/SortableTab.tsx", "README.md"]
+    let .Some(active) = tabs.active else { assert false; return }
+    let .Some(preview) = tabs.preview else { assert false; return }
+    assert active == "src/common/index.ts" && preview == "README.md"
+    assert tabs.buffers[0].instance == other_instance && tabs.buffers[2].dirty == dirty_state
+    let .Some(other) = tabs.buffer("unrelated.txt") else { assert false; return }
+    assert other.text == "changed" && other.dirty
+}
+
+test "opens Home files without mounting the project tree" {
+    for overlay in [FileTabsOverlay.Modal, FileTabsOverlay.Fullscreen] {
+        let tabs = FileTabs.new()
+        tabs.set_root(file_tabs_pure_root(protocol.FILE_TABS_HOME_PROJECT,
+            "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\example\"}", false))
+        tabs.set_overlay(overlay)
+        assert !tabs.show_project_tree()
+    }
+}
+
+test "retains tree browsing for a local project" {
+    for overlay in [FileTabsOverlay.Modal, FileTabsOverlay.Fullscreen] {
+        let tabs = FileTabs.new()
+        tabs.set_root(file_tabs_pure_root("local-project",
+            "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\example\"}", false))
+        tabs.set_overlay(overlay)
+        assert tabs.show_project_tree()
+    }
+}
+
+test "retains tree browsing for a remote project" {
+    for overlay in [FileTabsOverlay.Modal, FileTabsOverlay.Fullscreen] {
+        let tabs = FileTabs.new()
+        tabs.set_root(file_tabs_pure_root("remote-project",
+            "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\example\"}", true))
+        tabs.set_overlay(overlay)
+        assert tabs.show_project_tree()
+    }
+}
+
+test "opens remote Home files without mounting the project tree" {
+    for overlay in [FileTabsOverlay.Modal, FileTabsOverlay.Fullscreen] {
+        let tabs = FileTabs.new()
+        tabs.set_root(file_tabs_pure_root(protocol.FILE_TABS_HOME_PROJECT,
+            "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\example\"}", true))
+        tabs.set_overlay(overlay)
+        assert !tabs.show_project_tree()
+        let mirrored = FileTabs.new()
+        mirrored.set_root(file_tabs_pure_root("remote:host:project:__lightcode_home__",
+            "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\example\"}", true))
+        assert !mirrored.show_project_tree()
+    }
+}

@@ -1,0 +1,60 @@
+namespace state
+
+test "a cached file cannot cross a client, a permission reduction, or a relocated project root" {
+    let c=provide {std.sys.Host} {file_tabs_host_connection()?}
+    let tabs=FileTabs.new()
+    let root=file_tabs_host_root("stable-id",r#"{"kind":"posix","path":"/first"}"#,true)
+    tabs.bind(mut c,root)
+    let id=tabs.open(mut c,"notes.md",FileTabsOpenOptions {})
+    let .Some(read)=c.take() else {assert false;return}
+    assert c.accept(read,200,file_tabs_host_ready_response("notes.md","private","45"),"")
+    tabs.update(mut c)
+    let .Some(result)=tabs.take_outcome(id) else {assert false;return}
+    assert result.content=="private" && tabs.take_outcome(id).is_none()
+    c.scopes=0
+    let blocked=tabs.open(mut c,"notes.md",FileTabsOpenOptions {})
+    let .Some(refusal)=tabs.take_outcome(blocked) else {assert false;return}
+    assert refusal.kind==.OpenFailed && refusal.error_code=="scopes" && refusal.content.is_empty()
+    assert c.take().is_none()
+    c.scopes=protocol.ALL_SCOPES
+    c.nonce="second-client"
+    let stale=tabs.open(mut c,"notes.md",FileTabsOpenOptions {})
+    let .Some(denied)=tabs.take_outcome(stale) else {assert false;return}
+    assert denied.kind==.OpenFailed && denied.error_code=="stale" && denied.content.is_empty()
+    assert c.take().is_none()
+    tabs.bind(mut c,root)
+    assert tabs.buffers.is_empty() && tabs.outcomes.is_empty()
+    let next=tabs.open(mut c,"notes.md",FileTabsOpenOptions {})
+    let .Some(reload)=c.take() else {assert false;return}
+    assert c.accept(reload,200,file_tabs_host_ready_response("notes.md","second","46"),"")
+    tabs.update(mut c)
+    let .Some(new)=tabs.take_outcome(next) else {assert false;return}
+    assert new.content=="second"
+    let changed=file_tabs_host_root("stable-id",r#"{"kind":"posix","path":"/other"}"#,true)
+    tabs.bind(mut c,changed)
+    assert tabs.buffers.is_empty() && tabs.active.is_none()
+    let _=tabs.open(mut c,"notes.md",FileTabsOpenOptions {})
+    let .Some(last)=c.take() else {assert false;return}
+    assert std.json.Cursor.new(last.body).field("payload")?.field("projectLocation")?.field("path")?.as_str()?=="/other"
+}
+
+test "reattaching the same file root refreshes clean tabs while retaining unsent edits" {
+    let c=provide {std.sys.Host} {file_tabs_host_connection()?}
+    let tabs=FileTabs.new()
+    let root=file_tabs_host_root("project",r#"{"kind":"posix","path":"/repo"}"#,true)
+    tabs.bind(mut c,root)
+    tabs.tabs=["notes.md","dirty.md"]
+    tabs.buffers=[file_tabs_host_buffer("notes.md"),file_tabs_host_dirty("dirty.md","draft","baseline","2")]
+    c.epoch+=1
+    let blocked=tabs.open(mut c,"notes.md",FileTabsOpenOptions {})
+    let .Some(failed)=tabs.take_outcome(blocked) else {assert false;return}
+    assert failed.kind==.OpenFailed && failed.content.is_empty() && c.take().is_none()
+    tabs.bind(mut c,root)
+    let .Some(read)=c.take() else {assert false;return}
+    assert std.json.Cursor.new(read.body).field("payload")?.field("path")?.as_str()?=="notes.md"
+    assert c.accept(read,200,file_tabs_host_ready_response("notes.md","owner","10"),"")
+    tabs.update(mut c)
+    assert tabs.buffers[0].text=="owner" && tabs.buffers[0].saved=="owner"
+    assert tabs.buffers[1].text=="draft" && tabs.buffers[1].saved=="baseline" && tabs.buffers[1].dirty
+    assert c.take().is_none()
+}

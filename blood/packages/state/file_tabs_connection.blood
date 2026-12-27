@@ -1,0 +1,140 @@
+namespace state
+
+/// Capture the live connection generation that owns outstanding requests.
+pub fn file_tabs_authority(s: Connection) -> FileTabsAuthority {
+    FileTabsAuthority {
+        client: s.nonce.clone(), endpoint: s.endpoint.clone(), host: s.host_id.clone(), epoch: s.epoch
+    }
+}
+
+/// Whether a request authority still names the same live connection.
+pub fn file_tabs_authority_matches(owner: FileTabsAuthority, s: Connection) -> bool {
+    !owner.host.is_empty() && !owner.client.is_empty() && !owner.endpoint.is_empty() &&
+        owner.host == s.host_id && owner.epoch == s.epoch &&
+        owner.client == s.nonce && owner.endpoint == s.endpoint
+}
+
+priv fn file_tabs_root_matches(root: FileTabsRoot, s: Connection) -> bool {
+    !root.host.is_empty() && root.host == s.host_id
+}
+
+priv fn file_tabs_read_operation(path: str) -> str {
+    if protocol.file_tabs_is_external_path(path) { "readExternalFile" } else { "readProjectFile" }
+}
+
+priv fn file_tabs_issue_read(mut s: Connection, root: FileTabsRoot, path: str) -> Option<u64> {
+    if !file_tabs_root_matches(root, s) { return .None }
+    let external = protocol.file_tabs_is_external_path(path)
+    let operation = if external { "readExternalFile" } else { "readProjectFile" }
+    if !s.can_call(operation) { return .None }
+    let payload = if external {
+        "{\"projectLocation\":${root.location},\"absolutePath\":${std.json.encode(path)}}"
+    } else {
+        "{\"projectLocation\":${root.location},\"path\":${std.json.encode(path)}}"
+    }
+    let ticket: Option<u64> = try s.call(operation, payload)
+    ticket
+}
+
+priv fn file_tabs_issue_write(mut s: Connection, root: FileTabsRoot, path: str, content: str, base: str) -> Option<u64> {
+    if !file_tabs_root_matches(root, s) { return .None }
+    let external = protocol.file_tabs_is_external_path(path)
+    let operation = if external { "writeExternalFile" } else { "writeProjectFile" }
+    if !s.can_call(operation) { return .None }
+    let field = if external { "absolutePath" } else { "path" }
+    let time = if base.is_empty() { "0" } else { base }
+    let payload = "{\"projectLocation\":${root.location},\"$field\":${std.json.encode(path)},\"content\":${std.json.encode(content)},\"baseModifiedAtMs\":${time}}"
+    let ticket: Option<u64> = try s.call(operation, payload)
+    ticket
+}
+
+/// Cached bytes are usable only on the creating client. Bind a new
+/// generation explicitly after reconnect and ask the owner for clean files.
+priv fn file_tabs_claim(mut f:FileTabs,s:Connection) -> bool {
+    if f.client is .Some(owner) {return file_tabs_authority_matches(owner,s)}
+    if s.phase!=.Live || s.host_id.is_empty() || s.endpoint.is_empty() || s.nonce.is_empty() {return false}
+    f.client=.Some(file_tabs_authority(s))
+    true
+}
+
+pub fn FileTabs.bind(mut f: FileTabs, mut s: Connection, root: FileTabsRoot) {
+    if !file_tabs_root_matches(root,s) || s.phase!=.Live {return}
+    let revalidate=false
+    if f.client is .Some(owner) && !file_tabs_authority_matches(owner,s) {
+        if owner.host!=s.host_id || owner.client!=s.nonce || owner.endpoint!=s.endpoint {
+            f.dispose(mut s)
+        } else {
+            // Previous-epoch receipt tokens may have been reused. Never
+            // release them from the new connection.
+            f.pending_opens.clear()
+            f.pending_saves.clear()
+            f.outcomes.clear()
+            f.refresh=.None
+            f.session+=1
+            for buffer in mut f.buffers {
+                buffer.save_id=0
+                buffer.load_id=0
+                buffer.loading=false
+            }
+            revalidate=true
+        }
+    }
+    f.client=.Some(file_tabs_authority(s))
+    if f.root is .Some(current) {
+        if file_tabs_same_root(current,root) {
+            if revalidate {let _=f.refresh(mut s,.None)}
+            return
+        }
+    }
+    file_tabs_release_refresh(mut f, mut s)
+    f.set_root(root)
+}
+
+pub fn FileTabs.clear(mut f: FileTabs, mut s: Connection) {
+    file_tabs_release_refresh(mut f, mut s)
+    f.clear_session()
+}
+
+pub fn FileTabs.dispose(mut f: FileTabs, mut s: Connection) {
+    file_tabs_release_refresh(mut f, mut s)
+    let opens = std.mem.replace(mut f.pending_opens, [])
+    for pending in opens {
+        if pending.token != 0 && file_tabs_authority_matches(pending.authority, s) {
+            s.release_read(pending.token)
+        }
+    }
+    let saves = std.mem.replace(mut f.pending_saves, [])
+    for pending in saves {
+        if pending.token != 0 && file_tabs_authority_matches(pending.authority, s) {
+            s.release_read(pending.token)
+        }
+    }
+    f.clear_session()
+    f.client=.None
+    f.outcomes.clear()
+}
+
+priv fn file_tabs_release_refresh(mut f: FileTabs, mut s: Connection) {
+    let current = std.mem.replace(mut f.refresh, .None)
+    let .Some(batch) = current else { return }
+    for i in 0..batch.reads.len() {
+        let read = batch.reads[i]
+        if !read.done && read.token != 0 && file_tabs_authority_matches(read.authority, s) {
+            s.release_read(read.token)
+        }
+    }
+}
+
+priv fn file_tabs_load_index(tabs: FileTabs, load_id: u64) -> Option<u64> {
+    for i in 0..tabs.buffers.len() {
+        if tabs.buffers[i].load_id == load_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn file_tabs_save_index(tabs: FileTabs, save_id: u64) -> Option<u64> {
+    for i in 0..tabs.buffers.len() {
+        if tabs.buffers[i].save_id == save_id { return .Some(i) }
+    }
+    .None
+}
