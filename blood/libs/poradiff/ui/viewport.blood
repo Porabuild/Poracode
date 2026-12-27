@@ -24,7 +24,6 @@ pub struct Labels {
 
 /// A viewport receives scroll offsets in points. The caller retains them
 /// with its own view state, independently from the file revision.
-@derive(Copy)
 pub struct Viewport {
     pub width:f32
     pub height:f32

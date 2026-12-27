@@ -199,3 +199,17 @@ test "a thirty-line replacement exposes each side of line fifteen and reveals li
     assert h.speak("review/code/#5/single/select").contains("line 5")
     assert h.find("review/code/#5/single/line/source/runs/#0/text").is_some()
 }
+
+test "a focus coordinate selects the requested side of split context and the matching unified row" {
+    let line=poradiff.Line {kind:.Context,text:" same",old_line:8,new_line:12}
+    let left=Metrics {focus:.Some(poradiff.Position {side:.Deletions,line:8})}
+    assert left.focused(line,.Some(.Deletions)) && left.focused(line,.None)
+    assert !left.focused(line,.Some(.Additions))
+    let right=Metrics {focus:.Some(poradiff.Position {side:.Additions,line:12})}
+    assert right.focused(line,.Some(.Additions)) && right.focused(line,.None)
+    assert !right.focused(line,.Some(.Deletions))
+    let blank=Metrics {}
+    assert !blank.focused(line,.None)
+    let other=poradiff.Line {kind:.Add,text:"+added",new_line:8}
+    assert !left.focused(other,.None) && !right.focused(other,.None)
+}

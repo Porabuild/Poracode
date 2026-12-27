@@ -15,6 +15,18 @@ pub struct Metrics {
     pub numbers:bool=true
     pub indicators:bool=true
     pub compact:bool=false
+    /// Optional source coordinate to highlight in a single-file viewport.
+    /// The same logical target survives a change of layout.
+    pub focus:Option<poradiff.Position>=.None
+}
+
+/// In a split row, a match must be on the chosen side. A unified context
+/// line contains both sides even when only one gutter is visible.
+@budget(max_heap_allocs:0)
+pub fn Metrics.focused(m:Metrics,line:poradiff.Line,side:Option<poradiff.Side>) -> bool {
+    let .Some(target)=m.focus else {return false}
+    if side.is_some() && side!=.Some(target.side) {return false}
+    line.number(target.side)==.Some(target.line)
 }
 
 /// A stable gutter shared by table and virtual rows. Computing the width
@@ -134,7 +146,7 @@ priv fn number<Msg>(mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,m:Me
 /// low-level line widget serves unified, split and plain code views.
 pub fn code_line<Msg>(mut v:ui.View<Msg>,key:str,line:poradiff.Line,t:hero.theme.Theme,
     m:Metrics,width:f32,side:Option<poradiff.Side>=.None,selected:bool=false) {
-    let c=colors(t,line.kind,selected)
+    let c=colors(t,line.kind,selected || m.focused(line,side))
     let sign=if line.kind==.Add {"+"} else if line.kind==.Delete {"-"} else {""}
     let two=m.numbers && side.is_none() && !m.compact
     let spacing=if m.indicators {24.0f32} else {7.0f32}
