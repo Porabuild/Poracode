@@ -45,11 +45,7 @@ priv fn converge(input: std.json.Cursor) needs { transport_native.Network, std.s
     fails { Check, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection, transport_native.Failure } {
     let local = input.field("native")?.as_str()?
     let remote = input.field("web")?.as_str()?
-    let s = state.Connection.new()
-    let nonce = [0u8; 16]
-    transport_native.random(mut nonce)?
-    s.nonce = std.enc.hex_str(nonce)
-    s.start(protocol.parse_pairing(input.field("link")?.as_str()?)?, "desktop")?
+    let s=open_connection(input)?
     let ws = open_live(mut s)?
     defer { transport_native.Socket.close(move ws) }
     let first = s.socket

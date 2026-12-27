@@ -44,12 +44,7 @@ priv fn wait_baseline(mut s: state.Connection, mut ws: transport_native.Socket) 
 priv fn pty(input: std.json.Cursor)
     needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
     fails { Check, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection, transport_native.Failure } {
-    let s = state.Connection.new()
-    let nonce = [0u8; 16]
-    transport_native.random(mut nonce)?
-    s.nonce = std.enc.hex_str(nonce)
-    let link = input.field("link")?.as_str()?
-    s.start(protocol.parse_pairing(link)?, "desktop")?
+    let s=open_connection(input)?
     let ws = open_live(mut s)?
     defer { transport_native.Socket.close(move ws) }
     flush(mut s, mut ws)?

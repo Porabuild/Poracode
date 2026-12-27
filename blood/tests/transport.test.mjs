@@ -1,9 +1,9 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
-import { standalone, repo, liveDriver } from "./host.mjs";
+import { standalone, repo, liveDriver, liveRequest } from "./host.mjs";
 
 for (const tls of [false, true]) {
   await test(
@@ -13,6 +13,18 @@ for (const tls of [false, true]) {
       await standalone(
         async ({ env, dir, link }) => {
           const probe = liveDriver();
+          // Reject an untrusted local schema before exchanging the same one-shot
+          // grant used below. No settings may be read without validation.
+          const refused = spawnSync(probe, [], {
+            env,
+            cwd: dir,
+            input: JSON.stringify({ link, transport: true, contract: "{}" }),
+            encoding: "utf8",
+            timeout: 10000,
+          });
+          assert.equal(refused.status, 1);
+          assert.equal(refused.stdout, "");
+          assert.equal(refused.stderr.trim(), "Rejected at client contract");
           const child = spawn(probe, [], { env, cwd: dir, timeout: 60000, killSignal: "SIGKILL" });
           let out = "",
             error = "";
@@ -22,7 +34,7 @@ for (const tls of [false, true]) {
           child.stderr.on("data", (chunk) => {
             error += chunk;
           });
-          child.stdin.end(link);
+          child.stdin.end(liveRequest({ link, transport: true }));
           const [code] = await once(child, "close");
           assert.equal(code, 0, error.slice(0, 100));
           assert.equal(out.trim(), "PASS transport tls=" + String(tls) + " sockets=2 pongs=8");

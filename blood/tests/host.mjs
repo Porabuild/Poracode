@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -50,6 +50,17 @@ export function isolated(dir) {
     if (process.env[key]) env[key] = process.env[key];
   }
   return env;
+}
+
+// Every native probe installs the same schema the packaged desktop uses.
+// Transport fixtures must never use the public-only bare reducer.
+export function liveRequest(fields) {
+  const contract = readFileSync(join(repo, "dist/desktop-blood/contract.json"), "utf8");
+  assert.ok(
+    contract === readFileSync(join(repo, "blood/contracts/v3.schema"), "utf8"),
+    "rebuild the desktop with the current v3 contract",
+  );
+  return JSON.stringify({ ...fields, contract });
 }
 
 export function liveDriver() {

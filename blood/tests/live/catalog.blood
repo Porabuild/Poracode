@@ -5,12 +5,7 @@ namespace live
 priv fn catalog(input:std.json.Cursor)
     needs {transport_native.Network,std.sys.Clock,std.sys.Stdio}
     fails {Check,std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,protocol.Rejection,transport_native.Failure} {
-    let c=state.Connection.new()
-    if !c.install_contract(input.field("contract")?.as_str()?) {fail Check {step:"catalog contract"}}
-    let nonce=[0u8;16]
-    transport_native.random(mut nonce)?
-    c.nonce=std.enc.hex_str(nonce)
-    c.start(protocol.parse_pairing(input.field("link")?.as_str()?)?,"desktop")?
+    let c=open_connection(input)?
     let ws=open_live(mut c)?
     defer {transport_native.Socket.close(move ws)}
     flush(mut c,mut ws)?

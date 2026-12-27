@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { join } from "node:path";
-import { standalone, liveDriver } from "./host.mjs";
+import { standalone, liveDriver, liveRequest } from "./host.mjs";
 
 await test("host-owned execd PTY delivers exact bytes through live input, resizing and cursor-sync v2", async () => {
   await standalone(async ({ env, dir, link }) => {
@@ -29,7 +29,7 @@ await test("host-owned execd PTY delivers exact bytes through live input, resizi
       error += chunk;
     });
     probe.stdin.end(
-      JSON.stringify({
+      liveRequest({
         link,
         pty,
         windows,

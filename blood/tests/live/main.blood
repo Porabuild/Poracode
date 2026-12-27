@@ -43,12 +43,23 @@ priv fn check_ping(mut ws: transport_native.Socket, id: u64) needs { transport_n
     fail Check { step: "pong missing" }
 }
 
-priv fn verify(link: str) needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
+/// The schema precedes pairing, so an invalid package cannot consume a grant.
+priv fn open_connection(input:std.json.Cursor) -> state.Connection
+    needs {transport_native.Network}
+    fails {Check,std.json.Bad,protocol.InvalidLink,protocol.Rejection,transport_native.Failure} {
+    let c=state.Connection.new()
+    if !c.install_contract(input.field("contract")?.as_str()?) {fail Check {step:"client contract"}}
+    let nonce=[0u8;16]
+    transport_native.random(mut nonce)?
+    c.nonce=std.enc.hex_str(nonce)
+    c.start(protocol.parse_pairing(input.field("link")?.as_str()?)?,"desktop")?
+    move c
+}
+
+priv fn verify(input:std.json.Cursor) needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
     fails { Check, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection, transport_native.Failure } {
-    let s = state.Connection.new()
-    let pairing = protocol.parse_pairing(link)?
-    let tls = pairing.pin.is_some()
-    s.start(move pairing, "desktop")?
+    let s=open_connection(input)?
+    let tls=s.endpoint.starts_with("https://")
     let previous = ""
     let refresh = ""
     let grants = 0u64
@@ -102,15 +113,13 @@ pub fn main() -> u8 {
         let input = std.sys.Stdio.read_all_bytes(4194304) catch { std.sys.IoError => return 2 }
         let text = input.to_str() ?? ""
         try {
-            if text.starts_with("{") {
-                let request = std.json.Cursor.new(text)
-                if request.get_field("catalog")?.is_some() { catalog(request)? }
-                else if request.get_field("upload")?.is_some() { upload(request)? }
-                else if request.get_field("pty")?.is_some() { pty(request)? }
-                else if request.get_field("repository")?.is_some() { repository(request)? }
-                else { converge(request)? }
-            }
-            else { verify(text.trim())? }
+            let request = std.json.Cursor.new(text)
+            if request.get_field("transport")?.is_some() { verify(request)? }
+            else if request.get_field("catalog")?.is_some() { catalog(request)? }
+            else if request.get_field("upload")?.is_some() { upload(request)? }
+            else if request.get_field("pty")?.is_some() { pty(request)? }
+            else if request.get_field("repository")?.is_some() { repository(request)? }
+            else { converge(request)? }
             0u8
         } catch {
             Check { step } => {

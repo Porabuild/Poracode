@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { readFile, realpath } from "node:fs/promises";
 import { relative, isAbsolute } from "node:path";
 import { test } from "node:test";
-import { liveDriver, standalone } from "./host.mjs";
+import { liveDriver, standalone, liveRequest } from "./host.mjs";
 
 for (const [tls, size] of [
   [false, 8193],
@@ -13,7 +13,6 @@ for (const [tls, size] of [
   await test(
     "native attachment byte identity across " + (tls ? "pinned TLS chunks" : "loopback HTTP"),
     async () => {
-      const contract = await readFile(new URL("../contracts/v3.schema", import.meta.url), "utf8");
       await standalone(
         async ({ link, env, dir }) => {
           const process = spawn(liveDriver(), [], { env, cwd: dir, timeout: 60000 });
@@ -22,7 +21,7 @@ for (const [tls, size] of [
             stderr = [];
           process.stdout.on("data", (chunk) => stdout.push(chunk));
           process.stderr.on("data", (chunk) => stderr.push(chunk));
-          process.stdin.end(JSON.stringify({ link, upload: size, contract }));
+          process.stdin.end(liveRequest({ link, upload: size }));
           const [exit] = await result;
           assert.equal(exit, 0, Buffer.concat(stderr).toString().slice(-300));
           const reply = JSON.parse(Buffer.concat(stdout));

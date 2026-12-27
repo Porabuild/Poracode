@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { standalone, repo, liveDriver } from "./host.mjs";
+import { standalone, repo, liveDriver, liveRequest } from "./host.mjs";
 
 await test("one live host converges native, desktop browser and compact Wasm projections", async () => {
   await standalone(async ({ env, dir, link, pair }) => {
@@ -60,7 +60,7 @@ await test("one live host converges native, desktop browser and compact Wasm pro
       probe.stderr.on("data", (chunk) => {
         error += chunk;
       });
-      probe.stdin.end(JSON.stringify({ link: pair(), native, web }));
+      probe.stdin.end(liveRequest({ link: pair(), native, web }));
       const first = await Promise.race([once(probe.stdout, "data"), exit]);
       assert.equal(first[0]?.toString().trim().split("\n")[0], "ready", error);
       const receipt = desktop.waitForResponse(
