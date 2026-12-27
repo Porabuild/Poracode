@@ -1,0 +1,132 @@
+namespace state
+
+/// Largest single row snapshot admitted into the measurement cache.
+pub const ROW_WINDOW_MAX_TIMELINE_SNAPSHOT_ROWS: u64 = 1024
+
+priv const ROW_WINDOW_MAX_CACHE_ENTRIES: u64 = 16
+priv const ROW_WINDOW_MAX_CACHE_ROWS: u64 = 4096
+priv const ROW_WINDOW_MAX_CACHE_ESTIMATED_BYTES: u64 = 1048576
+priv const ROW_WINDOW_MEASUREMENT_OVERHEAD_BYTES: u64 = 96
+
+pub struct RowWindowTimelineMeasurement {
+    pub key: str
+    pub index: u64
+    pub size: f64
+}
+
+priv struct RowWindowMeasurementCacheEntry {
+    thread_id: str
+    signature: str
+    measurements: Vec<RowWindowTimelineMeasurement>
+    estimated_bytes: u64
+}
+
+/// Bounded, recency-ordered cache of row measurements owned by the timeline
+/// state. All snapshots are owned copies; callers never retain shared buffers.
+pub struct RowWindowMeasurementCache {
+    entries: Vec<RowWindowMeasurementCacheEntry> = []
+    cached_rows: u64 = 0
+    estimated_bytes: u64 = 0
+}
+
+pub fn RowWindowMeasurementCache.new() -> RowWindowMeasurementCache {
+    RowWindowMeasurementCache {}
+}
+
+/// Forget one removed thread without retaining a retired-ID ledger.
+pub fn RowWindowMeasurementCache.forget(mut cache: RowWindowMeasurementCache, thread_id: str) {
+    let .Some(index) = cache.entries.find_index { entry => entry.thread_id == thread_id } else {
+        return
+    }
+    let .Some(entry) = cache.entries.try_remove(index) else { return }
+    cache.cached_rows = cache.cached_rows.saturating_sub(entry.measurements.len())
+    cache.estimated_bytes = cache.estimated_bytes.saturating_sub(entry.estimated_bytes)
+}
+
+/// Read the matching snapshot and mark the thread as most recently used.
+/// Missing, empty or mismatched signatures return an empty vector.
+pub fn RowWindowMeasurementCache.read(
+    mut cache: RowWindowMeasurementCache,
+    thread_id: str,
+    signature: Option<str>,
+) -> Vec<RowWindowTimelineMeasurement> {
+    let exact = signature.clone() ?? ""
+    if exact.is_empty() { return [] }
+    let .Some(index) = cache.entries.find_index { entry => entry.thread_id == thread_id } else {
+        return []
+    }
+    if cache.entries[index].signature != exact { return [] }
+    let .Some(entry) = cache.entries.try_remove(index) else { return [] }
+    let out = entry.measurements.clone()
+    cache.entries.push(move entry)
+    move out
+}
+
+/// Replace a thread's snapshot. The previous entry is retired even when the
+/// replacement is rejected (missing signature, empty or oversized snapshot,
+/// or a snapshot whose estimated bytes exceed the cache budget).
+pub fn RowWindowMeasurementCache.write(
+    mut cache: RowWindowMeasurementCache,
+    thread_id: str,
+    signature: Option<str>,
+    move measurements: Vec<RowWindowTimelineMeasurement>,
+) {
+    cache.forget(thread_id)
+    let sig = signature.clone() ?? ""
+    if sig.is_empty() || measurements.is_empty() ||
+        measurements.len() > ROW_WINDOW_MAX_TIMELINE_SNAPSHOT_ROWS {
+        return
+    }
+    let estimated = std.u64.saturating_mul(
+        protocol.utf16_len(thread_id).saturating_add(protocol.utf16_len(sig)),
+        2,
+    )
+    for m in measurements {
+        let cost = std.u64.saturating_mul(protocol.utf16_len(m.key), 2)
+            .saturating_add(ROW_WINDOW_MEASUREMENT_OVERHEAD_BYTES)
+        estimated = estimated.saturating_add(cost)
+        if estimated > ROW_WINDOW_MAX_CACHE_ESTIMATED_BYTES { return }
+    }
+    let rows = measurements.len()
+    cache.entries.push(RowWindowMeasurementCacheEntry {
+        thread_id: thread_id.clone(),
+        signature: sig,
+        measurements,
+        estimated_bytes: estimated,
+    })
+    cache.cached_rows = cache.cached_rows.saturating_add(rows)
+    cache.estimated_bytes = cache.estimated_bytes.saturating_add(estimated)
+    while cache.entries.len() > ROW_WINDOW_MAX_CACHE_ENTRIES ||
+        cache.cached_rows > ROW_WINDOW_MAX_CACHE_ROWS ||
+        cache.estimated_bytes > ROW_WINDOW_MAX_CACHE_ESTIMATED_BYTES {
+        if cache.entries.is_empty() { break }
+        let oldest = cache.entries[0].thread_id.clone()
+        cache.forget(oldest)
+    }
+}
+
+pub fn RowWindowMeasurementCache.clear(mut cache: RowWindowMeasurementCache) {
+    cache.entries.clear()
+    cache.cached_rows = 0
+    cache.estimated_bytes = 0
+}
+
+/// Layout signature for a timeline measurement cache. The font reader is
+/// called only after the viewport is known to exist with a positive width.
+/// `chat_width` is standard (920 cap), wide (1160 cap), or full (uncapped).
+pub fn row_window_measurement_signature(
+    client_width: Option<f64>,
+    read_font_size: () -> str,
+    chat_width: str,
+) -> Option<str> {
+    let .Some(width) = client_width else { return .None }
+    if width <= 0.0 { return .None }
+    let capped = if chat_width == "full" {
+        width
+    } else {
+        let cap = if chat_width == "wide" { 1160.0 } else { 920.0 }
+        if width > cap { cap } else { width }
+    }
+    let font = read_font_size().trim()
+    .Some("${row_window_number_text(capped)}:$font")
+}

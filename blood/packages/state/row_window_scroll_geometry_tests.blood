@@ -1,0 +1,405 @@
+namespace state
+
+priv fn row_window_scroll_test_metrics(
+    scroll_height: f64,
+    scroll_top: f64,
+    client_height: f64,
+) -> RowWindowScrollMetrics {
+    RowWindowScrollMetrics {
+        scroll_height,
+        scroll_top,
+        client_height,
+    }
+}
+
+priv fn row_window_scroll_test_release(
+    prev_scroll_top: f64,
+    next_scroll_top: f64,
+    is_at_bottom: bool,
+) -> RowWindowReleaseInput {
+    RowWindowReleaseInput {
+        prev_scroll_top,
+        next_scroll_top,
+        is_at_bottom,
+        is_programmatic_scroll: false,
+        scroll_height_shrunk: false,
+        scroll_height_grew: false,
+        viewport_height_changed: false,
+        is_virtualizer_layout_change: false,
+        has_recent_user_scroll_intent: false,
+    }
+}
+
+test "row window scroll geometry: treats within-epsilon distance as at bottom" {
+    assert row_window_is_element_at_bottom(
+        row_window_scroll_test_metrics(1000.0, 896.0, 100.0),
+    )
+    assert row_window_distance_from_bottom(
+        row_window_scroll_test_metrics(1000.0, 896.0, 100.0),
+    ) == 4.0
+    assert ROW_WINDOW_BOTTOM_EPSILON_PX == 4.0
+}
+
+test "row window scroll geometry: scrollHeight 1000, scrollTop 900, clientHeight 100, lastPinnedScrollHeight 1000" {
+    assert row_window_should_skip_scroll_to_bottom_write(
+        row_window_scroll_test_metrics(1000.0, 900.0, 100.0),
+        1000.0,
+    )
+}
+
+test "row window scroll geometry: scrollHeight 1000, scrollTop 800, clientHeight 100, lastPinnedScrollHeight 1000" {
+    assert !row_window_should_skip_scroll_to_bottom_write(
+        row_window_scroll_test_metrics(1000.0, 800.0, 100.0),
+        1000.0,
+    )
+}
+
+test "row window scroll geometry: scrollHeight 0, scrollTop 0, clientHeight 0, lastPinnedScrollHeight 0" {
+    assert !row_window_should_skip_scroll_to_bottom_write(
+        row_window_scroll_test_metrics(0.0, 0.0, 0.0),
+        0.0,
+    )
+}
+
+test "row window scroll geometry: scrollTop 700" {
+    assert !row_window_should_skip_scroll_to_bottom_write(
+        row_window_scroll_test_metrics(800.0, 700.0, 100.0),
+        1000.0,
+    )
+}
+
+test "row window scroll geometry: scrollTop 800" {
+    assert !row_window_should_skip_scroll_to_bottom_write(
+        row_window_scroll_test_metrics(800.0, 800.0, 100.0),
+        1000.0,
+    )
+}
+
+test "row window scroll geometry: does not skip the pin write when content height grows" {
+    assert !row_window_should_skip_scroll_to_bottom_write(
+        row_window_scroll_test_metrics(1200.0, 1100.0, 100.0),
+        1000.0,
+    )
+}
+
+test "row window scroll geometry: stickToBottom true, prevScrollTop 100, nextScrollTop 120" {
+    assert row_window_should_ignore_programmatic_pin_scroll(true, 100.0, 120.0)
+}
+
+test "row window scroll geometry: stickToBottom true, prevScrollTop 120, nextScrollTop 120" {
+    assert row_window_should_ignore_programmatic_pin_scroll(true, 120.0, 120.0)
+}
+
+test "row window scroll geometry: stickToBottom true, prevScrollTop 120, nextScrollTop 100" {
+    assert !row_window_should_ignore_programmatic_pin_scroll(true, 120.0, 100.0)
+}
+
+test "row window scroll geometry: stickToBottom false, prevScrollTop 100, nextScrollTop 120" {
+    assert !row_window_should_ignore_programmatic_pin_scroll(false, 100.0, 120.0)
+}
+
+test "row window scroll geometry: an upward scroll at a stable height" {
+    assert row_window_should_release_stick_to_bottom(
+        row_window_scroll_test_release(200.0, 150.0, false),
+    )
+}
+
+test "row window scroll geometry: a programmatic upward scroll" {
+    let input = row_window_scroll_test_release(200.0, 150.0, false)
+    input.is_programmatic_scroll = true
+    assert !row_window_should_release_stick_to_bottom(input)
+}
+
+test "row window scroll geometry: an upward scroll when content shrinks" {
+    let input = row_window_scroll_test_release(200.0, 150.0, false)
+    input.scroll_height_shrunk = true
+    assert !row_window_should_release_stick_to_bottom(input)
+}
+
+test "row window scroll geometry: an upward scroll that stays at the bottom" {
+    assert !row_window_should_release_stick_to_bottom(
+        row_window_scroll_test_release(200.0, 150.0, true),
+    )
+}
+
+test "row window scroll geometry: content growth without recent user scroll" {
+    let input = row_window_scroll_test_release(200.0, 150.0, false)
+    input.scroll_height_grew = true
+    assert !row_window_should_release_stick_to_bottom(input)
+}
+
+test "row window scroll geometry: content growth with recent user scroll" {
+    let input = row_window_scroll_test_release(200.0, 150.0, false)
+    input.scroll_height_grew = true
+    input.has_recent_user_scroll_intent = true
+    assert row_window_should_release_stick_to_bottom(input)
+}
+
+test "row window scroll geometry: a virtualizer layout change without recent user scroll" {
+    let input = row_window_scroll_test_release(200.0, 150.0, false)
+    input.is_virtualizer_layout_change = true
+    assert !row_window_should_release_stick_to_bottom(input)
+}
+
+test "row window scroll geometry: a virtualizer layout change with recent user scroll" {
+    let input = row_window_scroll_test_release(200.0, 150.0, false)
+    input.is_virtualizer_layout_change = true
+    input.has_recent_user_scroll_intent = true
+    assert row_window_should_release_stick_to_bottom(input)
+}
+
+test "row window scroll geometry: a viewport resize without recent user scroll" {
+    let input = row_window_scroll_test_release(200.0, 150.0, false)
+    input.viewport_height_changed = true
+    assert !row_window_should_release_stick_to_bottom(input)
+}
+
+test "row window scroll geometry: does not arm scroll-intent for in-chat control clicks" {
+    let button = RowWindowPointerNode { tag: "button" }
+    let nested = RowWindowPointerNode { tag: "span" }
+    assert !row_window_should_mark_scroll_intent(true, [button.clone()])
+    assert !row_window_should_mark_scroll_intent(true, [nested.clone(), button])
+    assert !row_window_should_mark_scroll_intent(true, [RowWindowPointerNode { tag: "a" }])
+    let blank = RowWindowPointerNode { tag: "div" }
+    assert row_window_should_mark_scroll_intent(true, [blank.clone()])
+    assert !row_window_should_mark_scroll_intent(false, [])
+    assert row_window_should_mark_scroll_intent(true, [nested, blank])
+}
+
+test "row window scroll geometry: does not arm scroll-intent for ARIA-role controls" {
+    for role in [
+        "button", "link", "checkbox", "radio", "switch", "option", "tab", "slider",
+        "menuitem", "menuitemcheckbox", "menuitemradio",
+    ] {
+        let control = RowWindowPointerNode { tag: "div", role: role.clone() }
+        let nested = RowWindowPointerNode { tag: "span" }
+        assert !row_window_should_mark_scroll_intent(true, [nested, control])
+    }
+}
+
+test "row window scroll geometry: prevScrollTop 100, nextScrollTop 120, hasRecentUserScrollIntent true" {
+    assert row_window_should_reenable_stick_to_bottom(RowWindowReenableInput {
+        prev_scroll_top: 100.0, next_scroll_top: 120.0,
+        is_at_bottom: true, has_recent_user_scroll_intent: true,
+    })
+}
+
+test "row window scroll geometry: prevScrollTop 120, nextScrollTop 118, hasRecentUserScrollIntent true" {
+    assert !row_window_should_reenable_stick_to_bottom(RowWindowReenableInput {
+        prev_scroll_top: 120.0, next_scroll_top: 118.0,
+        is_at_bottom: true, has_recent_user_scroll_intent: true,
+    })
+}
+
+test "row window scroll geometry: prevScrollTop 120, nextScrollTop 118, hasRecentUserScrollIntent false" {
+    assert row_window_should_reenable_stick_to_bottom(RowWindowReenableInput {
+        prev_scroll_top: 120.0, next_scroll_top: 118.0,
+        is_at_bottom: true, has_recent_user_scroll_intent: false,
+    })
+}
+
+test "row window scroll geometry: stickToBottom false, isAtBottom false" {
+    assert row_window_next_show_scroll_down(RowWindowScrollDownInput {
+        stick_to_bottom: false, is_at_bottom: false,
+    })
+}
+
+test "row window scroll geometry: stickToBottom true, isAtBottom false" {
+    assert !row_window_next_show_scroll_down(RowWindowScrollDownInput {
+        stick_to_bottom: true, is_at_bottom: false,
+    })
+}
+
+test "row window scroll geometry: stickToBottom false, isAtBottom true" {
+    assert !row_window_next_show_scroll_down(RowWindowScrollDownInput {
+        stick_to_bottom: false, is_at_bottom: true,
+    })
+}
+
+test "row window scroll geometry: now 100, scrollHeight 1000, clientHeight 200" {
+    assert row_window_should_trust_cached_at_bottom(RowWindowBottomCacheInput {
+        now: 100.0, cached_until: 400.0, scroll_height: 1000.0,
+        last_pinned_scroll_height: 1000.0, client_height: 200.0,
+        last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: now 400, scrollHeight 1000, clientHeight 200" {
+    assert !row_window_should_trust_cached_at_bottom(RowWindowBottomCacheInput {
+        now: 400.0, cached_until: 400.0, scroll_height: 1000.0,
+        last_pinned_scroll_height: 1000.0, client_height: 200.0,
+        last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: now 100, scrollHeight 1200, clientHeight 200" {
+    assert !row_window_should_trust_cached_at_bottom(RowWindowBottomCacheInput {
+        now: 100.0, cached_until: 400.0, scroll_height: 1200.0,
+        last_pinned_scroll_height: 1000.0, client_height: 200.0,
+        last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: now 100, scrollHeight 1000, clientHeight 200, reconcileVirtualizer true" {
+    assert !row_window_should_trust_cached_at_bottom(RowWindowBottomCacheInput {
+        now: 100.0, cached_until: 400.0, scroll_height: 1000.0,
+        last_pinned_scroll_height: 1000.0, client_height: 200.0,
+        last_pinned_client_height: 200.0, reconcile_virtualizer: true,
+    })
+}
+
+test "row window scroll geometry: now 100, scrollHeight 1000, clientHeight 240" {
+    assert !row_window_should_trust_cached_at_bottom(RowWindowBottomCacheInput {
+        now: 100.0, cached_until: 400.0, scroll_height: 1000.0,
+        last_pinned_scroll_height: 1000.0, client_height: 240.0,
+        last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: coalesceUntil 500" {
+    assert row_window_next_at_bottom_cache_until(100.0, 16.0, 500.0) == 500.0
+}
+
+test "row window scroll geometry: coalesceUntil 50" {
+    assert row_window_next_at_bottom_cache_until(100.0, 16.0, 50.0) == 116.0
+}
+
+test "row window scroll geometry: stickToBottom true, now 100, scrollHeight 1000, clientHeight 200" {
+    assert !row_window_should_repin_for_content_growth(RowWindowRepinInput {
+        stick_to_bottom: true, now: 100.0, coalesce_until: 400.0,
+        scroll_height: 1000.0, last_pinned_scroll_height: 1000.0,
+        client_height: 200.0, last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: stickToBottom true, now 100, scrollHeight 1100, clientHeight 200" {
+    assert row_window_should_repin_for_content_growth(RowWindowRepinInput {
+        stick_to_bottom: true, now: 100.0, coalesce_until: 400.0,
+        scroll_height: 1100.0, last_pinned_scroll_height: 1000.0,
+        client_height: 200.0, last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: stickToBottom true, now 100, scrollHeight 1000, clientHeight 240" {
+    assert row_window_should_repin_for_content_growth(RowWindowRepinInput {
+        stick_to_bottom: true, now: 100.0, coalesce_until: 400.0,
+        scroll_height: 1000.0, last_pinned_scroll_height: 1000.0,
+        client_height: 240.0, last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: stickToBottom true, now 500, scrollHeight 1000, clientHeight 200" {
+    assert row_window_should_repin_for_content_growth(RowWindowRepinInput {
+        stick_to_bottom: true, now: 500.0, coalesce_until: 400.0,
+        scroll_height: 1000.0, last_pinned_scroll_height: 1000.0,
+        client_height: 200.0, last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: stickToBottom false, now 100, scrollHeight 1000, clientHeight 200" {
+    assert row_window_should_repin_for_content_growth(RowWindowRepinInput {
+        stick_to_bottom: false, now: 100.0, coalesce_until: 400.0,
+        scroll_height: 1000.0, last_pinned_scroll_height: 1000.0,
+        client_height: 200.0, last_pinned_client_height: 200.0,
+    })
+}
+
+test "row window scroll geometry: a panel resize" {
+    assert row_window_should_coalesce_layout_sync(RowWindowCoalesceInput {
+        is_panel_resizing: true, initial_scroll_settled: true,
+        now: 1000.0, thread_open_coalesce_until: 0.0,
+    })
+}
+
+test "row window scroll geometry: initial scroll that has yet to settle" {
+    assert row_window_should_coalesce_layout_sync(RowWindowCoalesceInput {
+        is_panel_resizing: false, initial_scroll_settled: false,
+        now: 1000.0, thread_open_coalesce_until: 0.0,
+    })
+}
+
+test "row window scroll geometry: settled scroll during the open window" {
+    assert row_window_should_coalesce_layout_sync(RowWindowCoalesceInput {
+        is_panel_resizing: false, initial_scroll_settled: true,
+        now: 100.0, thread_open_coalesce_until: 400.0,
+    })
+}
+
+test "row window scroll geometry: settled scroll after the open window" {
+    assert !row_window_should_coalesce_layout_sync(RowWindowCoalesceInput {
+        is_panel_resizing: false, initial_scroll_settled: true,
+        now: 500.0, thread_open_coalesce_until: 400.0,
+    })
+}
+
+test "row window scroll geometry: reads null when unreported and numeric values when reported" {
+    let space = RowWindowEndSpace {}
+    assert space.read().is_none()
+    space.write(.Some(0.0))
+    assert space.raw == .Some("0")
+    assert space.read() == .Some(0.0)
+    space.write(.Some(240.0))
+    assert space.raw == .Some("240")
+    assert space.read() == .Some(240.0)
+    space.write(.None)
+    assert space.raw.is_none()
+    assert space.read().is_none()
+}
+
+test "row window scroll geometry: epsilon boundary, overscroll and exact precision" {
+    assert row_window_is_element_at_bottom(row_window_scroll_test_metrics(1000.0, 896.0, 100.0))
+    assert !row_window_is_element_at_bottom(row_window_scroll_test_metrics(1000.0, 895.999, 100.0))
+    assert row_window_is_element_at_bottom(row_window_scroll_test_metrics(1000.0, 901.25, 100.0))
+    assert row_window_distance_from_bottom(row_window_scroll_test_metrics(776.5, 700.25, 76.25)) == 0.0
+    assert row_window_number_text(0.0) == "0"
+    assert row_window_number_text(540.25) == "540.25"
+    assert row_window_number_text(std.f64.NAN) == "NaN"
+}
+
+test "row window scroll geometry: pointer chains cover every interactive tag and contenteditable" {
+    for tag in ["button", "a", "input", "textarea", "select", "option", "label", "summary"] {
+        assert !row_window_should_mark_scroll_intent(
+            true,
+            [RowWindowPointerNode { tag: "span" }, RowWindowPointerNode { tag: tag.clone() }],
+        )
+    }
+    assert !row_window_should_mark_scroll_intent(
+        true,
+        [RowWindowPointerNode { tag: "div", contenteditable: true }],
+    )
+    assert row_window_should_mark_scroll_intent(
+        true,
+        [RowWindowPointerNode { tag: "div", contenteditable: false }],
+    )
+    assert row_window_should_mark_scroll_intent(
+        true,
+        [RowWindowPointerNode { tag: "SPAN" }, RowWindowPointerNode { tag: "DIV" }],
+    )
+    assert !row_window_should_mark_scroll_intent(
+        true,
+        [RowWindowPointerNode { tag: "SPAN" }, RowWindowPointerNode { tag: "BUTTON" }],
+    )
+}
+
+test "row window scroll geometry: seeded threshold formulas match their definitions" (seed: u64) {
+    let value = seed
+    for i in 0..24 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let scroll_height = 900.0 + (value % 97).to_f64() + i.to_f64() * 0.25
+        let client_height = 100.0 + (i % 5).to_f64() * 20.0
+        let scroll_top = scroll_height - client_height - ((value >> 8) % 9).to_f64() + 4.0
+        let metrics = row_window_scroll_test_metrics(scroll_height, scroll_top, client_height)
+        let distance = row_window_distance_from_bottom(metrics)
+        assert row_window_is_element_at_bottom(metrics) == (distance <= 4.0)
+        let skip = row_window_should_skip_scroll_to_bottom_write(metrics, scroll_height)
+        assert skip == (scroll_height > 0.0 && row_window_is_element_at_bottom(metrics))
+        let grew = ((value >> 16) % 2) == 0
+        let shrunk = !grew && ((value >> 17) % 2) == 0
+        let input = row_window_scroll_test_release(scroll_top + 30.0, scroll_top, false)
+        input.scroll_height_grew = grew
+        input.scroll_height_shrunk = shrunk
+        input.has_recent_user_scroll_intent = ((value >> 18) % 2) == 0
+        let expected = !shrunk && (!grew || input.has_recent_user_scroll_intent)
+        assert row_window_should_release_stick_to_bottom(input) == expected
+    }
+}

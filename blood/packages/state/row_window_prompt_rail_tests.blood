@@ -1,0 +1,425 @@
+namespace state
+
+priv fn row_window_rail_test_entry(id: str) -> RowWindowTimelineEntry {
+    RowWindowTimelineEntry { id: id.clone() }
+}
+
+priv fn row_window_rail_test_prompt(id: str, position: u64, text: str) -> RowWindowPromptIndexPrompt {
+    RowWindowPromptIndexPrompt { item_id: id.clone(), position, text: text.clone() }
+}
+
+priv fn row_window_rail_test_index(prompts: Vec<RowWindowPromptIndexPrompt>) -> RowWindowPromptIndex {
+    RowWindowPromptIndex { prompts: prompts.clone() }
+}
+
+priv fn row_window_rail_test_items(include_second: bool) -> Map<str, RowWindowPromptRuntimeItem> {
+    let items = Map.new<str, RowWindowPromptRuntimeItem>()
+    items.insert("u1", RowWindowPromptRuntimeItem { kind: "user_message" })
+    items.insert("a1", RowWindowPromptRuntimeItem { kind: "assistant_message" })
+    if include_second {
+        items.insert("u2", RowWindowPromptRuntimeItem { kind: "user_message" })
+    }
+    items
+}
+
+priv fn row_window_rail_test_entries() -> Vec<RowWindowTimelineEntry> {
+    let entries = Vec.new<RowWindowTimelineEntry>()
+    entries.push(row_window_rail_test_entry("u1"))
+    entries.push(row_window_rail_test_entry("a1"))
+    entries.push(row_window_rail_test_entry("u2"))
+    move entries
+}
+
+priv fn row_window_rail_test_loaded_entries() -> Vec<RowWindowTimelineEntry> {
+    let entries = Vec.new<RowWindowTimelineEntry>()
+    entries.push(row_window_rail_test_entry("u3"))
+    entries.push(row_window_rail_test_entry("a3"))
+    entries.push(row_window_rail_test_entry("u4"))
+    move entries
+}
+
+priv fn row_window_rail_test_loaded_indexes() -> Vec<u64> {
+    let indexes = Vec.new<u64>()
+    indexes.push(0)
+    indexes.push(2)
+    move indexes
+}
+
+test "row window prompt rail: [0, 4, 9], 0" {
+    let loaded: [Option<u64>] = [.Some(0), .Some(4), .Some(9)]
+    assert row_window_find_active_prompt_position(loaded, .Some(0)) == 0
+}
+
+test "row window prompt rail: [0, 4, 9], 3" {
+    let loaded: [Option<u64>] = [.Some(0), .Some(4), .Some(9)]
+    assert row_window_find_active_prompt_position(loaded, .Some(3)) == 0
+}
+
+test "row window prompt rail: [0, 4, 9], 4" {
+    let loaded: [Option<u64>] = [.Some(0), .Some(4), .Some(9)]
+    assert row_window_find_active_prompt_position(loaded, .Some(4)) == 1
+}
+
+test "row window prompt rail: [0, 4, 9], 12" {
+    let loaded: [Option<u64>] = [.Some(0), .Some(4), .Some(9)]
+    assert row_window_find_active_prompt_position(loaded, .Some(12)) == 2
+}
+
+test "row window prompt rail: [2, 5], 0" {
+    let loaded: [Option<u64>] = [.Some(2), .Some(5)]
+    assert row_window_find_active_prompt_position(loaded, .Some(0)) == 0
+}
+
+test "row window prompt rail: [2, 5], null" {
+    let loaded: [Option<u64>] = [.Some(2), .Some(5)]
+    assert row_window_find_active_prompt_position(loaded, .None) == 1
+}
+
+test "row window prompt rail: shows every position when they fit" {
+    let window = row_window_window_rail_positions(5, 2, 8)
+    assert window.start == 0 && window.end == 5
+}
+
+test "row window prompt rail: 30, 15, 10" {
+    let window = row_window_window_rail_positions(30, 15, 10)
+    assert window.start == 10 && window.end == 20
+}
+
+test "row window prompt rail: 30, 1, 10" {
+    let window = row_window_window_rail_positions(30, 1, 10)
+    assert window.start == 0 && window.end == 10
+}
+
+test "row window prompt rail: 30, 29, 10" {
+    let window = row_window_window_rail_positions(30, 29, 10)
+    assert window.start == 20 && window.end == 30
+}
+
+test "row window prompt rail: is true when any row of the turn is visible" {
+    let loaded: [Option<u64>] = [.Some(0), .Some(4), .Some(9)]
+    assert row_window_is_prompt_turn_in_view(
+        loaded, 0, .Some(RowWindowVisibleRange { first: 2, last: 3 }), 12,
+    )
+    assert row_window_is_prompt_turn_in_view(
+        loaded, 1, .Some(RowWindowVisibleRange { first: 2, last: 5 }), 12,
+    )
+    assert row_window_is_prompt_turn_in_view(
+        loaded, 2, .Some(RowWindowVisibleRange { first: 11, last: 11 }), 12,
+    )
+}
+
+test "row window prompt rail: is false for turns entirely above or below the viewport" {
+    let loaded: [Option<u64>] = [.Some(0), .Some(4), .Some(9)]
+    assert !row_window_is_prompt_turn_in_view(
+        loaded, 0, .Some(RowWindowVisibleRange { first: 4, last: 6 }), 12,
+    )
+    assert !row_window_is_prompt_turn_in_view(
+        loaded, 2, .Some(RowWindowVisibleRange { first: 4, last: 8 }), 12,
+    )
+    assert !row_window_is_prompt_turn_in_view(loaded, 0, .None, 12)
+}
+
+test "row window prompt rail: magnifies around the hovered tick and falls back to rest beyond it" {
+    let at = row_window_tick_scale(RowWindowTickInput {
+        position: 5, hovered_position: .Some(5),
+    })
+    let near = row_window_tick_scale(RowWindowTickInput {
+        position: 4, hovered_position: .Some(5),
+    })
+    let other_near = row_window_tick_scale(RowWindowTickInput {
+        position: 6, hovered_position: .Some(5),
+    })
+    let far = row_window_tick_scale(RowWindowTickInput {
+        position: 3, hovered_position: .Some(5),
+    })
+    let beyond = row_window_tick_scale(RowWindowTickInput {
+        position: 0, hovered_position: .Some(5),
+    })
+    assert at == 1.0
+    assert near == other_near
+    assert near < 1.0
+    assert far < near
+    assert beyond < far
+}
+
+test "row window prompt rail: widens the active and in-view ticks when nothing is hovered" {
+    let active = row_window_tick_scale(RowWindowTickInput {
+        position: 1, is_active: true, is_in_view: true,
+    })
+    let in_view = row_window_tick_scale(RowWindowTickInput {
+        position: 1, is_active: false, is_in_view: true,
+    })
+    let rest = row_window_tick_scale(RowWindowTickInput {
+        position: 1, is_active: false, is_in_view: false,
+    })
+    assert active > in_view
+    assert in_view > rest
+}
+
+test "row window prompt rail: drops syntax markers but keeps link labels and snake_case names" {
+    let input = "## Done\n\n- fixed **parse_value** in [the parser](https://x.dev)\n> `ok`\n```ts\nconst a = 1;\n```"
+    assert row_window_strip_markdown_preview(input) ==
+        "Done fixed parse_value in the parser ok const a = 1;"
+}
+
+test "row window prompt rail: shows the loaded prompts alone without a host index" {
+    let entries = row_window_rail_test_loaded_entries()
+    let loaded = row_window_rail_test_loaded_indexes()
+    let prompts = row_window_build_rail_prompts(.None, entries.view_of(), loaded.view_of())
+    assert prompts.len() == 2
+    assert prompts[0].id == "u3" && prompts[0].loaded_index == .Some(0) && prompts[0].text.is_empty()
+    assert prompts[1].id == "u4" && prompts[1].loaded_index == .Some(2) && prompts[1].text.is_empty()
+}
+
+test "row window prompt rail: puts the host's older prompts before the loaded ones, in order" {
+    let entries = row_window_rail_test_loaded_entries()
+    let loaded = row_window_rail_test_loaded_indexes()
+    let indexed = Vec.new<RowWindowPromptIndexPrompt>()
+    indexed.push(row_window_rail_test_prompt("u1", 0, "one"))
+    indexed.push(row_window_rail_test_prompt("u2", 2, "two"))
+    indexed.push(row_window_rail_test_prompt("u3", 4, "three"))
+    indexed.push(row_window_rail_test_prompt("u4", 6, "four"))
+    let prompts = row_window_build_rail_prompts(
+        .Some(row_window_rail_test_index(indexed)),
+        entries.view_of(),
+        loaded.view_of(),
+    )
+    assert prompts.len() == 4
+    assert prompts[0].id == "u1" && prompts[0].loaded_index.is_none() && prompts[0].text == "one"
+    assert prompts[1].id == "u2" && prompts[1].loaded_index.is_none() && prompts[1].text == "two"
+    assert prompts[2].id == "u3" && prompts[2].loaded_index == .Some(0) && prompts[2].text == "three"
+    assert prompts[3].id == "u4" && prompts[3].loaded_index == .Some(2) && prompts[3].text == "four"
+}
+
+test "row window prompt rail: keeps loaded prompts the index has not seen yet and drops unreachable unloaded ones" {
+    let entries = row_window_rail_test_loaded_entries()
+    let loaded = row_window_rail_test_loaded_indexes()
+    let indexed = Vec.new<RowWindowPromptIndexPrompt>()
+    indexed.push(row_window_rail_test_prompt("u2", 2, "two"))
+    indexed.push(row_window_rail_test_prompt("u3", 4, "three"))
+    indexed.push(row_window_rail_test_prompt("hidden", 5, "never loadable"))
+    let prompts = row_window_build_rail_prompts(
+        .Some(row_window_rail_test_index(indexed)),
+        entries.view_of(),
+        loaded.view_of(),
+    )
+    assert prompts.len() == 3
+    assert prompts[0].id == "u2" && prompts[0].loaded_index.is_none() && prompts[0].text == "two"
+    assert prompts[1].id == "u3" && prompts[1].loaded_index == .Some(0) && prompts[1].text == "three"
+    assert prompts[2].id == "u4" && prompts[2].loaded_index == .Some(2) && prompts[2].text.is_empty()
+}
+
+test "row window prompt rail: treats every indexed prompt as older when nothing is loaded yet" {
+    let indexed = Vec.new<RowWindowPromptIndexPrompt>()
+    indexed.push(row_window_rail_test_prompt("u1", 0, "one"))
+    let empty_entries = Vec.new<RowWindowTimelineEntry>()
+    let empty_loaded = Vec.new<u64>()
+    let prompts = row_window_build_rail_prompts(
+        .Some(row_window_rail_test_index(indexed)),
+        empty_entries.view_of(),
+        empty_loaded.view_of(),
+    )
+    assert prompts.len() == 1
+    assert prompts[0].id == "u1" && prompts[0].loaded_index.is_none() && prompts[0].text == "one"
+}
+
+test "row window prompt rail: 1" {
+    let loaded: [Option<u64>] = [.None, .None, .Some(0), .Some(4)]
+    assert row_window_find_active_prompt_position(loaded, .Some(1)) == 2
+}
+
+test "row window prompt rail: 4" {
+    let loaded: [Option<u64>] = [.None, .None, .Some(0), .Some(4)]
+    assert row_window_find_active_prompt_position(loaded, .Some(4)) == 3
+}
+
+test "row window prompt rail: a visible index before the first loaded prompt" {
+    let loaded: [Option<u64>] = [.None, .None, .Some(3), .Some(6)]
+    assert row_window_find_active_prompt_position(loaded, .Some(1)) == 1
+}
+
+test "row window prompt rail: a prompt list with no loaded index" {
+    let loaded: [Option<u64>] = [.None, .None, .None]
+    assert row_window_find_active_prompt_position(loaded, .Some(5)) == 2
+}
+
+test "row window prompt rail: 0 / last 9" {
+    let loaded: [Option<u64>] = [.None, .Some(0), .Some(4)]
+    assert !row_window_is_prompt_turn_in_view(
+        loaded, 0, .Some(RowWindowVisibleRange { first: 0, last: 9 }), 10,
+    )
+}
+
+test "row window prompt rail: 1 / last 2" {
+    let loaded: [Option<u64>] = [.None, .Some(0), .Some(4)]
+    assert row_window_is_prompt_turn_in_view(
+        loaded, 1, .Some(RowWindowVisibleRange { first: 0, last: 2 }), 10,
+    )
+}
+
+test "row window prompt rail: array with 4 elements, 0" {
+    let loaded: [Option<u64>] = [.None, .Some(0), .None, .Some(4)]
+    assert row_window_next_loaded_index_after(loaded, 0) == .Some(0)
+}
+
+test "row window prompt rail: array with 4 elements, 1" {
+    let loaded: [Option<u64>] = [.None, .Some(0), .None, .Some(4)]
+    assert row_window_next_loaded_index_after(loaded, 1) == .Some(4)
+}
+
+test "row window prompt rail: array with 4 elements, 3" {
+    let loaded: [Option<u64>] = [.None, .Some(0), .None, .Some(4)]
+    assert row_window_next_loaded_index_after(loaded, 3).is_none()
+}
+
+test "row window prompt rail: returns the same array for the same timeline once every item is known" {
+    let entries = row_window_rail_test_entries()
+    let items = row_window_rail_test_items(true)
+    let cache = RowWindowPromptIndexCache.new()
+    let first = cache.select(1, entries.view_of(), items)
+    assert first.indexes.len() == 2 && first.indexes[0] == 0 && first.indexes[1] == 2
+    assert !first.cache_hit
+    let second = cache.select(1, entries.view_of(), items)
+    assert second.cache_hit
+    assert second.indexes.len() == 2 && second.indexes[0] == 0 && second.indexes[1] == 2
+}
+
+test "row window prompt rail: does not remember a result while an entry's item has not arrived" {
+    let entries = row_window_rail_test_entries()
+    let cache = RowWindowPromptIndexCache.new()
+    let partial_items = row_window_rail_test_items(false)
+    let partial = cache.select(1, entries.view_of(), partial_items)
+    assert partial.indexes.len() == 1 && partial.indexes[0] == 0 && !partial.cache_hit
+    let complete_items = row_window_rail_test_items(true)
+    let complete = cache.select(1, entries.view_of(), complete_items)
+    assert complete.indexes.len() == 2 && complete.indexes[0] == 0 && complete.indexes[1] == 2
+    assert !complete.cache_hit
+    let cached = cache.select(1, entries.view_of(), complete_items)
+    assert cached.cache_hit && cached.indexes.len() == 2
+}
+
+test "row window prompt rail: hides automatic and child prompt items from prompt indexes" {
+    assert !row_window_prompt_item_visible(RowWindowPromptRuntimeItem {
+        kind: "user_message", automatic: true,
+    })
+    assert !row_window_prompt_item_visible(RowWindowPromptRuntimeItem {
+        kind: "user_message", has_parent: true,
+    })
+    assert !row_window_prompt_item_visible(RowWindowPromptRuntimeItem {
+        kind: "assistant_message",
+    })
+    assert row_window_prompt_item_visible(RowWindowPromptRuntimeItem { kind: "user_message" })
+    let entries = Vec.new<RowWindowTimelineEntry>()
+    entries.push(RowWindowTimelineEntry { kind: "event", id: "event-1" })
+    entries.push(row_window_rail_test_entry("u1"))
+    entries.push(row_window_rail_test_entry("u2"))
+    entries.push(row_window_rail_test_entry("u3"))
+    let items = Map.new<str, RowWindowPromptRuntimeItem>()
+    items.insert("event-1", RowWindowPromptRuntimeItem { kind: "user_message" })
+    items.insert("u1", RowWindowPromptRuntimeItem { kind: "user_message" })
+    items.insert("u2", RowWindowPromptRuntimeItem { kind: "user_message", automatic: true })
+    items.insert("u3", RowWindowPromptRuntimeItem { kind: "user_message", has_parent: true })
+    let cache = RowWindowPromptIndexCache.new()
+    let selection = cache.select(4, entries.view_of(), items)
+    assert selection.indexes.len() == 1 && selection.indexes[0] == 1 && !selection.cache_hit
+    let invalidation = cache.select(5, entries.view_of(), items)
+    assert invalidation.indexes.len() == 1 && invalidation.indexes[0] == 1 && !invalidation.cache_hit
+}
+
+test "row window prompt rail: strip markdown handles images, html, block markers and edge underscores" {
+    let input = "_leading_ snake_case trailing_ **bold** ![alt](img) <b>tag</b>\n1. item\n> quote"
+    assert row_window_strip_markdown_preview(input) ==
+        "leading snake_case trailing bold alt tag item quote"
+    assert row_window_strip_markdown_preview("  hello   world  ") == "hello world"
+    assert row_window_strip_markdown_preview("") == ""
+    assert row_window_strip_markdown_preview("```go\nfmt.Println(1)\n```") == "fmt.Println(1)"
+}
+
+test "row window prompt rail: strip markdown truncates to 400 UTF-16 units without splitting scalars" {
+    let ascii = std.text.repeat("a", 401)
+    assert row_window_strip_markdown_preview(ascii) == std.text.repeat("a", 400)
+    let emoji = std.text.repeat("😀", 250)
+    assert row_window_strip_markdown_preview(emoji) == std.text.repeat("😀", 200)
+    let mixed = std.text.repeat("é", 401)
+    assert row_window_strip_markdown_preview(mixed) == std.text.repeat("é", 400)
+}
+
+test "row window prompt rail: tick scales match exact constants and centered windows stay bounded" (seed: u64) {
+    let rest_only = row_window_tick_scale(RowWindowTickInput { position: 0 })
+    assert rest_only == 0.333
+    let view_only = row_window_tick_scale(RowWindowTickInput {
+        position: 0, is_in_view: true,
+    })
+    assert view_only == 0.5
+    let active_only = row_window_tick_scale(RowWindowTickInput {
+        position: 0, is_active: true,
+    })
+    assert active_only == 0.667
+    assert row_window_tick_scale(RowWindowTickInput {
+        position: 0, hovered_position: .Some(0),
+    }) == 1.0
+    assert row_window_tick_scale(RowWindowTickInput {
+        position: 0, hovered_position: .Some(1),
+    }) == 0.667
+    assert row_window_tick_scale(RowWindowTickInput {
+        position: 0, hovered_position: .Some(2),
+    }) == 0.417
+    assert row_window_tick_scale(RowWindowTickInput {
+        position: 0, hovered_position: .Some(3),
+    }) == 0.333
+    let count = 30u64 + (seed % 70)
+    let max = 5u64 + (seed % 20)
+    let active = seed % count
+    let window = row_window_window_rail_positions(count, active, max)
+    assert window.end - window.start == std.num.min(count, max)
+    assert window.end <= count
+    if count > max {
+        assert active >= window.start && active < window.end
+        let ideal = if active > max / 2 { active - max / 2 } else { 0 }
+        let expected = std.num.min(ideal, count - max)
+        assert window.start == expected
+    } else {
+        assert window.start == 0 && window.end == count
+    }
+}
+
+test "row window prompt rail: seeded build preserves loaded order and excludes newer unreachable prompts" (seed: u64) {
+    let entries = row_window_rail_test_loaded_entries()
+    let loaded = row_window_rail_test_loaded_indexes()
+    let indexed = Vec.new<RowWindowPromptIndexPrompt>()
+    let count = 1u64 + (seed % 8)
+    for i in 0..count {
+        indexed.push(row_window_rail_test_prompt("i$i", i, "text-$i"))
+    }
+    indexed.push(row_window_rail_test_prompt("u3", 30, "three"))
+    indexed.push(row_window_rail_test_prompt("u4", 40, "four"))
+    let prompts = row_window_build_rail_prompts(
+        .Some(row_window_rail_test_index(indexed)),
+        entries.view_of(),
+        loaded.view_of(),
+    )
+    assert prompts.len() == count + 2
+    for i in 0..count {
+        assert prompts[i].id == "i$i" && prompts[i].loaded_index.is_none()
+    }
+    assert prompts[count].id == "u3" && prompts[count].loaded_index == .Some(0)
+    assert prompts[count].text == "three"
+    assert prompts[count + 1].id == "u4" && prompts[count + 1].loaded_index == .Some(2)
+    assert prompts[count + 1].text == "four"
+}
+
+test "row window prompt rail: active prompt position falls back to -1 only for empty lists" {
+    let empty: [Option<u64>] = []
+    assert row_window_find_active_prompt_position(empty, .None) == -1
+    let all_unloaded: [Option<u64>] = [.None, .None]
+    assert row_window_find_active_prompt_position(all_unloaded, .Some(5)) == 1
+    assert row_window_find_active_prompt_position(all_unloaded, .None) == 1
+}
+
+test "previews follow ECMAScript whitespace and safely render a final split surrogate" {
+    let source="\u{FEFF}##\u{2003}Heading\u{2028}>\u{00A0}_quote_\u{3000}here\r3.\tDone"
+    assert row_window_strip_markdown_preview(source)=="Heading quote here Done"
+    assert row_window_strip_markdown_preview("a\u{200B}b\u{0085}c")=="a\u{200B}b\u{0085}c"
+    let prefix=std.text.repeat("x",399)
+    assert row_window_strip_markdown_preview("${prefix}😀")=="${prefix}�"
+}

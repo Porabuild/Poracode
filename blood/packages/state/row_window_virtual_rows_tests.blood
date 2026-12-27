@@ -1,0 +1,328 @@
+namespace state
+
+priv fn row_window_virtual_test_layout(sizes: Vec<f64>, start: f64) -> RowWindowVirtualLayout {
+    RowWindowVirtualLayout { start, sizes: sizes.clone() }
+}
+
+priv fn row_window_virtual_test_from(sizes: Vec<f64>) -> RowWindowVirtualLayout {
+    RowWindowVirtualLayout { start: 0.0, sizes: sizes.clone() }
+}
+
+priv fn row_window_virtual_test_row(index: u64, top: f64) -> RowWindowVirtualRow {
+    RowWindowVirtualRow { index: .Some(index), top: .Some(top) }
+}
+
+priv fn row_window_virtual_test_current(index: Option<u64>, top: Option<f64>) -> Option<RowWindowVirtualCurrent> {
+    .Some(RowWindowVirtualCurrent { index, container_top: top })
+}
+
+priv fn row_window_virtual_test_top(result: RowWindowVirtualSync, index: u64) -> Option<f64> {
+    for row in result.rows {
+        if row.index is .Some(found) && found == index { return row.top }
+    }
+    .None
+}
+
+priv fn row_window_virtual_test_index_top(result: RowWindowVirtualSync, slot: u64) -> Option<f64> {
+    result.rows[slot].top
+}
+
+test "row window virtual rows: moves a stale adjacent row to the virtualizer position" {
+    let rows = [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 100.0)]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 100.0]),
+    )
+    assert result.changed == 1
+    assert row_window_virtual_test_top(result, 1) == .Some(160.0)
+}
+
+test "row window virtual rows: does not apply the growth twice when the row already reflowed" {
+    let rows = [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 160.0)]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 100.0]),
+    )
+    assert result.changed == 0
+    assert row_window_virtual_test_top(result, 1) == .Some(160.0)
+}
+
+test "row window virtual rows: replaces a partial reflow with the exact virtualizer position" {
+    let rows = [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 135.0)]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 100.0]),
+    )
+    assert result.changed == 1
+    assert row_window_virtual_test_top(result, 1) == .Some(160.0)
+}
+
+test "row window virtual rows: synchronizes every mounted following row" {
+    let rows = [
+        row_window_virtual_test_row(0, 0.0),
+        row_window_virtual_test_row(1, 100.0),
+        row_window_virtual_test_row(2, 200.0),
+        row_window_virtual_test_row(3, 300.0),
+    ]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 80.0, 120.0, 100.0]),
+    )
+    assert result.changed == 3
+    assert row_window_virtual_test_top(result, 1) == .Some(160.0)
+    assert row_window_virtual_test_top(result, 2) == .Some(240.0)
+    assert row_window_virtual_test_top(result, 3) == .Some(360.0)
+}
+
+test "row window virtual rows: leaves rows before the resized row untouched" {
+    let rows = [
+        row_window_virtual_test_row(0, 0.0),
+        row_window_virtual_test_row(1, 100.0),
+        row_window_virtual_test_row(2, 200.0),
+    ]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(1), .Some(100.0)),
+        row_window_virtual_test_from([100.0, 160.0, 100.0]),
+    )
+    assert result.changed == 1
+    assert row_window_virtual_test_top(result, 0) == .Some(0.0)
+    assert row_window_virtual_test_top(result, 1) == .Some(100.0)
+    assert row_window_virtual_test_top(result, 2) == .Some(260.0)
+}
+
+test "row window virtual rows: uses timeline indices rather than DOM sibling order" {
+    let rows = [
+        row_window_virtual_test_row(2, 200.0),
+        row_window_virtual_test_row(0, 0.0),
+        row_window_virtual_test_row(1, 100.0),
+    ]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([150.0, 90.0, 110.0]),
+    )
+    assert result.changed == 2
+    assert row_window_virtual_test_top(result, 1) == .Some(150.0)
+    assert row_window_virtual_test_top(result, 2) == .Some(240.0)
+}
+
+test "row window virtual rows: accounts for virtualized rows that are not mounted" {
+    let rows = [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(3, 300.0)]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 80.0, 90.0, 100.0]),
+    )
+    assert result.changed == 1
+    assert row_window_virtual_test_top(result, 3) == .Some(330.0)
+}
+
+test "row window virtual rows: preserves the virtualizer's shared render offset during anchor compensation" {
+    let rows = [row_window_virtual_test_row(1, 40.0), row_window_virtual_test_row(2, 120.0)]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(1), .Some(40.0)),
+        row_window_virtual_test_layout([100.0, 160.0, 80.0], 200.0),
+    )
+    assert result.changed == 1
+    assert row_window_virtual_test_top(result, 2) == .Some(200.0)
+}
+
+test "row window virtual rows: ignores non-row siblings and malformed row indices" {
+    let rows = [
+        row_window_virtual_test_row(0, 0.0),
+        row_window_virtual_test_row(1, 100.0),
+        RowWindowVirtualRow { index: .None, top: .Some(40.0) },
+        RowWindowVirtualRow { index: .None, top: .Some(60.0) },
+    ]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([150.0, 100.0]),
+    )
+    assert result.changed == 1
+    assert row_window_virtual_test_top(result, 1) == .Some(150.0)
+    assert row_window_virtual_test_index_top(result, 2) == .Some(40.0)
+    assert row_window_virtual_test_index_top(result, 3) == .Some(60.0)
+}
+
+test "row window virtual rows: does nothing when the current row is detached or malformed" {
+    let rows = [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 100.0)]
+    let detached = row_window_sync_virtual_rows(
+        rows,
+        .None,
+        row_window_virtual_test_from([150.0, 100.0]),
+    )
+    assert detached.changed == 0
+    assert row_window_virtual_test_index_top(detached, 0) == .Some(0.0)
+    let malformed = row_window_sync_virtual_rows(
+        [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 100.0)],
+        row_window_virtual_test_current(.None, .Some(0.0)),
+        row_window_virtual_test_from([150.0, 100.0]),
+    )
+    assert malformed.changed == 0
+    assert row_window_virtual_test_index_top(malformed, 1) == .Some(100.0)
+}
+
+test "row window virtual rows: does nothing when the current wrapper has no numeric position" {
+    let rows = [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 100.0)]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .None),
+        row_window_virtual_test_from([150.0, 100.0]),
+    )
+    assert result.changed == 0
+    assert row_window_virtual_test_index_top(result, 1) == .Some(100.0)
+}
+
+test "row window virtual rows: aborts without partial writes when a required virtual size is invalid" {
+    let rows = [
+        row_window_virtual_test_row(0, 0.0),
+        row_window_virtual_test_row(1, 100.0),
+        row_window_virtual_test_row(2, 200.0),
+    ]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([150.0, std.f64.NAN, 100.0]),
+    )
+    assert result.changed == 0
+    assert row_window_virtual_test_index_top(result, 1) == .Some(100.0)
+    assert row_window_virtual_test_index_top(result, 2) == .Some(200.0)
+}
+
+test "row window virtual rows: keeps sub-pixel-equivalent positions stable" {
+    let rows = [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 159.75)]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 100.0]),
+    )
+    assert result.changed == 0
+    assert row_window_virtual_test_index_top(result, 1) == .Some(159.75)
+}
+
+test "row window virtual rows: negative sizes abort and zero sizes are valid" {
+    let rows = [
+        row_window_virtual_test_row(0, 0.0),
+        row_window_virtual_test_row(1, 100.0),
+        row_window_virtual_test_row(2, 200.0),
+    ]
+    let negative = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([150.0, -1.0, 100.0]),
+    )
+    assert negative.changed == 0
+    assert row_window_virtual_test_top(negative, 1) == .Some(100.0)
+    assert row_window_virtual_test_top(negative, 2) == .Some(200.0)
+    let zeros = row_window_sync_virtual_rows(
+        [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 100.0)],
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([0.0, 100.0]),
+    )
+    assert zeros.changed == 1
+    assert row_window_virtual_test_top(zeros, 1) == .Some(0.0)
+}
+
+test "row window virtual rows: half-pixel boundary updates while smaller deltas remain stable" {
+    let at_half = row_window_sync_virtual_rows(
+        [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 159.5)],
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 100.0]),
+    )
+    assert at_half.changed == 1
+    assert row_window_virtual_test_top(at_half, 1) == .Some(160.0)
+    let below_half = row_window_sync_virtual_rows(
+        [row_window_virtual_test_row(0, 0.0), row_window_virtual_test_row(1, 159.50001)],
+        row_window_virtual_test_current(.Some(0), .Some(0.0)),
+        row_window_virtual_test_from([160.0, 100.0]),
+    )
+    assert below_half.changed == 0
+    assert row_window_virtual_test_index_top(below_half, 1) == .Some(159.50001)
+}
+
+test "row window virtual rows: large timelines synchronize high mounted indices exactly" {
+    let sizes = Vec.new<f64>()
+    for _i in 0..2048 { sizes.push(12.5) }
+    let rows = [
+        row_window_virtual_test_row(2047, 25587.5),
+        row_window_virtual_test_row(20, 999.0),
+        row_window_virtual_test_row(1500, 1.0),
+        row_window_virtual_test_row(500, 6250.0),
+    ]
+    let result = row_window_sync_virtual_rows(
+        rows,
+        row_window_virtual_test_current(.Some(100), .Some(1250.0)),
+        RowWindowVirtualLayout { start: 0.0, sizes },
+    )
+    assert result.changed == 1
+    assert row_window_virtual_test_top(result, 20) == .Some(999.0)
+    assert row_window_virtual_test_top(result, 500) == .Some(6250.0)
+    assert row_window_virtual_test_top(result, 1500) == .Some(18750.0)
+    assert row_window_virtual_test_top(result, 2047) == .Some(25587.5)
+}
+
+test "row window virtual rows: seeded shuffled mounts keep exact offset and skip unchanged rows" (seed: u64) {
+    let value = seed
+    let sizes = Vec.new<f64>()
+    for _i in 0..48 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        sizes.push(20.0 + (value % 13).to_f64() * 0.25)
+    }
+    let start = 17.25
+    let current_index = seed % 12
+    let layout = RowWindowVirtualLayout { start, sizes }
+    let logical = layout.position_at(current_index)
+    let current_top = logical - 33.5
+    let rows = Vec.new<RowWindowVirtualRow>()
+    let expected = Vec.new<f64>()
+    let running = logical
+    for index in current_index..46 {
+        running += layout.size_at(index)
+        expected.push(running - 33.5)
+    }
+    let expected_changed = 0u64
+    let i = 0u64
+    while i < 47 {
+        if i > current_index {
+            let offset = i - current_index - 1
+            let target = expected[offset]
+            if (i % 3) == 0 {
+                rows.push(RowWindowVirtualRow { index: .Some(i), top: .Some(target + 0.25) })
+            } else {
+                rows.push(RowWindowVirtualRow { index: .Some(i), top: .Some(target + 1.0) })
+                expected_changed += 1
+            }
+        } else if i < current_index {
+            rows.push(RowWindowVirtualRow { index: .Some(i), top: .Some(123.0 + i.to_f64()) })
+        }
+        i += 1
+    }
+    let result = row_window_sync_virtual_rows(
+        rows.view_of(),
+        row_window_virtual_test_current(.Some(current_index), .Some(current_top)),
+        layout,
+    )
+    assert result.rows.len() == rows.len()
+    for slot in 0..result.rows.len() {
+        let .Some(found) = result.rows[slot].index else { continue }
+        if found < current_index {
+            assert result.rows[slot].top == .Some(123.0 + found.to_f64())
+        } else if found > current_index {
+            let offset = found - current_index - 1
+            let top = result.rows[slot].top ?? 0.0
+            if (found % 3) == 0 {
+                assert top == expected[offset] + 0.25
+            } else {
+                assert top == expected[offset]
+            }
+        }
+    }
+    assert result.changed == expected_changed
+}

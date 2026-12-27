@@ -1,0 +1,204 @@
+namespace state
+
+/// Edge tolerance used when a short transcript still requests older history.
+pub const ROW_WINDOW_HISTORY_START_EDGE_PX: f64 = 1.0
+
+pub struct RowWindowHistoryGroup {
+    pub head_id: str
+    pub tail_id: str
+}
+
+@derive(Copy)
+pub struct RowWindowHistoryScroller {
+    pub client_height: f64 = 0.0
+    pub scroll_height: f64 = 0.0
+}
+
+pub struct RowWindowHistoryMeasurement {
+    pub thread_id: str
+    pub oldest_entry_id: Option<str> = .None
+    pub oldest_group: Option<RowWindowHistoryGroup> = .None
+    pub scroller: Option<RowWindowHistoryScroller> = .None
+    pub on_start_reached: bool = true
+}
+
+priv struct RowWindowHistoryPending {
+    id: u64
+    oldest_entry_id: str
+}
+
+/// Bounded reducer for continuing a short transcript through history paging.
+/// `measure` returns a request token when the caller should invoke the host's
+/// start-reached callback; the caller later reports the outcome through
+/// `settle` with the callback's loaded flag and the live scroller geometry.
+/// `settle` may itself return a new token for a deferred continuation.
+pub struct RowWindowHistoryTrigger {
+    current_thread_id: Option<str> = .None
+    requested_oldest_entry_id: Option<str> = .None
+    requested_oldest_group: Option<RowWindowHistoryGroup> = .None
+    blocked_oldest_entry_id: Option<str> = .None
+    latest_present: bool = false
+    latest_thread_id: str = ""
+    latest_oldest_entry_id: Option<str> = .None
+    latest_oldest_group: Option<RowWindowHistoryGroup> = .None
+    latest_on_start_reached: bool = true
+    pending: Option<RowWindowHistoryPending> = .None
+    next_request_id: u64 = 1
+}
+
+pub fn row_window_history_trigger() -> RowWindowHistoryTrigger {
+    RowWindowHistoryTrigger {}
+}
+
+/// Clear all pending and requested history state while keeping the current
+/// thread identity.
+pub fn RowWindowHistoryTrigger.reset(mut t: RowWindowHistoryTrigger) {
+    t.requested_oldest_entry_id = .None
+    t.requested_oldest_group = .None
+    t.blocked_oldest_entry_id = .None
+    t.latest_present = false
+    t.latest_thread_id = ""
+    t.latest_oldest_entry_id = .None
+    t.latest_oldest_group = .None
+    t.latest_on_start_reached = true
+    t.pending = .None
+}
+
+pub fn RowWindowHistoryTrigger.measure(
+    mut t: RowWindowHistoryTrigger,
+    measurement: RowWindowHistoryMeasurement,
+) -> Option<u64> {
+    row_window_history_measure_impl(mut t, measurement, false)
+}
+
+/// Explicit paging retry: only starts a request when the same boundary was
+/// previously blocked by a failed or paused page.
+pub fn RowWindowHistoryTrigger.retry(
+    mut t: RowWindowHistoryTrigger,
+    measurement: RowWindowHistoryMeasurement,
+) -> Option<u64> {
+    row_window_history_measure_impl(mut t, measurement, true)
+}
+
+pub fn RowWindowHistoryTrigger.settle(
+    mut t: RowWindowHistoryTrigger,
+    token: u64,
+    loaded: bool,
+    scroller_now: Option<RowWindowHistoryScroller>,
+) -> Option<u64> {
+    let matches = match t.pending.clone() {
+        .Some(pending) => pending.id == token,
+        .None => false,
+    }
+    if !matches { return .None }
+    let request_oldest = match t.pending.clone() {
+        .Some(pending) => pending.oldest_entry_id,
+        .None => "",
+    }
+    t.pending = .None
+    if !loaded {
+        t.requested_oldest_entry_id = .None
+        t.requested_oldest_group = .None
+        t.blocked_oldest_entry_id = .Some(request_oldest)
+        return .None
+    }
+    if !t.latest_present { return .None }
+    let differs = match t.latest_oldest_entry_id.clone() {
+        .Some(latest) => latest != request_oldest,
+        .None => false,
+    }
+    if !differs { return .None }
+    let latest = RowWindowHistoryMeasurement {
+        thread_id: t.latest_thread_id.clone(),
+        oldest_entry_id: t.latest_oldest_entry_id.clone(),
+        oldest_group: t.latest_oldest_group.clone(),
+        scroller: scroller_now,
+        on_start_reached: t.latest_on_start_reached,
+    }
+    row_window_history_measure_impl(mut t, latest, false)
+}
+
+priv fn row_window_history_measure_impl(
+    mut t: RowWindowHistoryTrigger,
+    measurement: RowWindowHistoryMeasurement,
+    retry_blocked: bool,
+) -> Option<u64> {
+    let thread = measurement.thread_id.clone()
+    let thread_changed = match t.current_thread_id.clone() {
+        .Some(current) => current != thread,
+        .None => true,
+    }
+    if thread_changed {
+        t.current_thread_id = .Some(thread.clone())
+        t.reset()
+    }
+    let oldest = measurement.oldest_entry_id.clone()
+    if oldest is .None || !measurement.on_start_reached {
+        t.reset()
+        return .None
+    }
+    let oldest_id = oldest.clone() ?? ""
+    let client_height = 0.0
+    let scroll_height = 0.0
+    if measurement.scroller is .Some(scroller) {
+        client_height = scroller.client_height
+        scroll_height = scroller.scroll_height
+    }
+    if !std.f64.is_finite(client_height) || client_height <= 0.0 ||
+        !std.f64.is_finite(scroll_height) {
+        t.latest_present = false
+        t.latest_thread_id = ""
+        t.latest_oldest_entry_id = .None
+        t.latest_oldest_group = .None
+        t.latest_on_start_reached = true
+        return .None
+    }
+    if scroll_height > client_height {
+        t.reset()
+        return .None
+    }
+    t.latest_present = true
+    t.latest_thread_id = thread
+    t.latest_oldest_entry_id = .Some(oldest_id.clone())
+    t.latest_oldest_group = measurement.oldest_group.clone()
+    t.latest_on_start_reached = measurement.on_start_reached
+    if t.pending.is_some() { return .None }
+    let already_requested = match t.requested_oldest_entry_id.clone() {
+        .Some(requested) => requested == oldest_id,
+        .None => false,
+    }
+    if already_requested { return .None }
+    let group = measurement.oldest_group.clone()
+    if !retry_blocked {
+        let paused = match group.clone() {
+            .Some(current) => match t.requested_oldest_group.clone() {
+                .Some(previous) =>
+                    previous.tail_id == current.tail_id && previous.head_id != current.head_id,
+                .None => false,
+            },
+            .None => false,
+        }
+        if paused {
+            t.requested_oldest_entry_id = .None
+            t.requested_oldest_group = .None
+            t.blocked_oldest_entry_id = .Some(oldest_id.clone())
+            return .None
+        }
+    }
+    let blocked_same = match t.blocked_oldest_entry_id.clone() {
+        .Some(blocked) => blocked == oldest_id,
+        .None => false,
+    }
+    if retry_blocked {
+        if !blocked_same { return .None }
+    } else if blocked_same {
+        return .None
+    }
+    t.requested_oldest_entry_id = .Some(oldest_id.clone())
+    t.requested_oldest_group = group
+    t.blocked_oldest_entry_id = .None
+    let id = t.next_request_id
+    t.next_request_id = t.next_request_id.saturating_add(1)
+    t.pending = .Some(RowWindowHistoryPending { id, oldest_entry_id: oldest_id })
+    .Some(id)
+}

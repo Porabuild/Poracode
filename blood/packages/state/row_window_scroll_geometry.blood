@@ -1,0 +1,238 @@
+namespace state
+
+/// Distance from the bottom still treated as pinned to the transcript tail.
+pub const ROW_WINDOW_BOTTOM_EPSILON_PX: f64 = 4.0
+
+/// Window after opening a thread during which layout measurement coalesces.
+pub const ROW_WINDOW_THREAD_OPEN_COALESCE_MS: f64 = 400.0
+
+/// Numeric text matching JavaScript's number formatting for the common
+/// dataset and measurement-signature values (integers print without ".0").
+pub fn row_window_number_text(value: f64) -> str {
+    if std.f64.is_nan(value) { return "NaN" }
+    if std.f64.is_infinite(value) { return if value < 0.0 { "-Infinity" } else { "Infinity" } }
+    if value == 0.0 { return "0" }
+    if value == std.f64.trunc(value) && std.f64.abs(value) <= 9007199254740992.0 {
+        return "${value.to_i64()}"
+    }
+    std.text.show(value)
+}
+
+@derive(Copy)
+pub struct RowWindowScrollMetrics {
+    pub scroll_height: f64
+    pub scroll_top: f64
+    pub client_height: f64
+}
+
+pub fn row_window_distance_from_bottom(m: RowWindowScrollMetrics) -> f64 {
+    m.scroll_height - m.scroll_top - m.client_height
+}
+
+pub fn row_window_is_element_at_bottom(m: RowWindowScrollMetrics) -> bool {
+    row_window_distance_from_bottom(m) <= ROW_WINDOW_BOTTOM_EPSILON_PX
+}
+
+/// Skip a redundant pin write only when the scroller is already at bottom and
+/// its content height has not changed since the previous confirmed pin.
+pub fn row_window_should_skip_scroll_to_bottom_write(
+    m: RowWindowScrollMetrics,
+    last_pinned_scroll_height: f64,
+) -> bool {
+    if m.scroll_height <= 0.0 { return false }
+    if m.scroll_height != last_pinned_scroll_height { return false }
+    row_window_is_element_at_bottom(m)
+}
+
+@derive(Copy)
+pub struct RowWindowBottomCacheInput {
+    pub now: f64
+    pub cached_until: f64
+    pub scroll_height: f64
+    pub last_pinned_scroll_height: f64
+    pub client_height: f64
+    pub last_pinned_client_height: f64
+    pub reconcile_virtualizer: bool = false
+}
+
+/// Trust a recent at-bottom cache only while content and viewport heights are
+/// unchanged and no virtualizer reconciliation is requested.
+pub fn row_window_should_trust_cached_at_bottom(input: RowWindowBottomCacheInput) -> bool {
+    if input.reconcile_virtualizer { return false }
+    if input.scroll_height != input.last_pinned_scroll_height { return false }
+    if input.client_height != input.last_pinned_client_height { return false }
+    input.now < input.cached_until
+}
+
+pub fn row_window_next_at_bottom_cache_until(
+    now: f64,
+    frame_cache_ms: f64,
+    coalesce_until: f64,
+) -> f64 {
+    std.f64.max(now + frame_cache_ms, coalesce_until)
+}
+
+@derive(Copy)
+pub struct RowWindowRepinInput {
+    pub stick_to_bottom: bool
+    pub now: f64
+    pub coalesce_until: f64
+    pub scroll_height: f64
+    pub last_pinned_scroll_height: f64
+    pub client_height: f64
+    pub last_pinned_client_height: f64
+}
+
+/// During the open coalesce window, re-pin only for changed content or
+/// viewport height; after the window (or while unpinned) re-pin immediately.
+pub fn row_window_should_repin_for_content_growth(input: RowWindowRepinInput) -> bool {
+    if !input.stick_to_bottom { return true }
+    if input.now >= input.coalesce_until { return true }
+    input.scroll_height != input.last_pinned_scroll_height ||
+        input.client_height != input.last_pinned_client_height
+}
+
+/// A programmatic pin write while sticky never moves upward and is ignored by
+/// scroll listeners that would otherwise re-derive button state.
+pub fn row_window_should_ignore_programmatic_pin_scroll(
+    stick_to_bottom: bool,
+    prev_scroll_top: f64,
+    next_scroll_top: f64,
+) -> bool {
+    stick_to_bottom && next_scroll_top >= prev_scroll_top
+}
+
+@derive(Copy)
+pub struct RowWindowReleaseInput {
+    pub prev_scroll_top: f64
+    pub next_scroll_top: f64
+    pub is_at_bottom: bool
+    pub is_programmatic_scroll: bool
+    pub scroll_height_shrunk: bool
+    pub scroll_height_grew: bool
+    pub viewport_height_changed: bool
+    pub is_virtualizer_layout_change: bool
+    pub has_recent_user_scroll_intent: bool
+}
+
+/// Release stick-to-bottom on an upward move that is not at bottom and not
+/// explained by layout compensation (shrink, growth, resize, or anchor sync)
+/// unless a recent user gesture established scroll intent.
+pub fn row_window_should_release_stick_to_bottom(input: RowWindowReleaseInput) -> bool {
+    if input.is_programmatic_scroll { return false }
+    if input.scroll_height_shrunk { return false }
+    if input.viewport_height_changed && !input.has_recent_user_scroll_intent { return false }
+    if input.is_virtualizer_layout_change && !input.has_recent_user_scroll_intent { return false }
+    if input.scroll_height_grew && !input.has_recent_user_scroll_intent { return false }
+    input.next_scroll_top < input.prev_scroll_top && !input.is_at_bottom
+}
+
+pub struct RowWindowPointerNode {
+    pub tag: str = ""
+    pub role: str = ""
+    pub contenteditable: bool = false
+}
+
+priv fn row_window_ascii_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn row_window_tag_matches(tag: str, expected: str) -> bool {
+    if tag.len() != expected.len() { return false }
+    for i in 0..tag.len() {
+        if row_window_ascii_lower(tag.byte(i)) != row_window_ascii_lower(expected.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether an element is an interactive control or annotation surface whose
+/// pointer gestures must not arm scroll-away intent.
+pub fn row_window_is_scroll_intent_control(node: RowWindowPointerNode) -> bool {
+    for tag in ["button", "a", "input", "textarea", "select", "option", "label", "summary"] {
+        if row_window_tag_matches(node.tag, tag) { return true }
+    }
+    if node.contenteditable { return true }
+    for role in [
+        "button", "link", "checkbox", "radio", "switch", "option", "tab", "slider",
+        "menuitem", "menuitemcheckbox", "menuitemradio",
+    ] {
+        if node.role == role { return true }
+    }
+    false
+}
+
+/// `is_element` is false for a missing or non-element event target. `chain`
+/// lists the target first, then its ancestors up to the root.
+pub fn row_window_should_mark_scroll_intent(
+    is_element: bool,
+    chain: [RowWindowPointerNode],
+) -> bool {
+    if !is_element { return false }
+    for node in chain {
+        if row_window_is_scroll_intent_control(node) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+pub struct RowWindowReenableInput {
+    pub prev_scroll_top: f64
+    pub next_scroll_top: f64
+    pub is_at_bottom: bool
+    pub has_recent_user_scroll_intent: bool
+}
+
+/// Re-enable sticky only at bottom unless the user is actively scrolling up.
+pub fn row_window_should_reenable_stick_to_bottom(input: RowWindowReenableInput) -> bool {
+    input.is_at_bottom &&
+        (input.next_scroll_top >= input.prev_scroll_top ||
+            !input.has_recent_user_scroll_intent)
+}
+
+@derive(Copy)
+pub struct RowWindowScrollDownInput {
+    pub stick_to_bottom: bool
+    pub is_at_bottom: bool
+}
+
+/// The scroll-down control shows only while unpinned and away from bottom.
+pub fn row_window_next_show_scroll_down(input: RowWindowScrollDownInput) -> bool {
+    !input.stick_to_bottom && !input.is_at_bottom
+}
+
+@derive(Copy)
+pub struct RowWindowCoalesceInput {
+    pub is_panel_resizing: bool
+    pub initial_scroll_settled: bool
+    pub now: f64
+    pub thread_open_coalesce_until: f64
+}
+
+/// Coalesce layout sync to a single animation frame while resizing, before
+/// initial scroll settles, or during the thread-open measurement window.
+pub fn row_window_should_coalesce_layout_sync(input: RowWindowCoalesceInput) -> bool {
+    input.is_panel_resizing || !input.initial_scroll_settled ||
+        input.now < input.thread_open_coalesce_until
+}
+
+/// Pure stand-in for the scroller dataset entry holding reserved end space.
+/// `raw` absent means unreported; `write(.None)` clears the entry.
+pub struct RowWindowEndSpace {
+    pub raw: Option<str> = .None
+}
+
+pub fn RowWindowEndSpace.read(space: RowWindowEndSpace) -> Option<f64> {
+    let .Some(text) = space.raw.clone() else { return .None }
+    if text.trim().is_empty() { return .Some(0.0) }
+    .Some(std.num.parse_f64(text.trim()) ?? std.f64.NAN)
+}
+
+pub fn RowWindowEndSpace.write(mut space: RowWindowEndSpace, size: Option<f64>) {
+    if size is .Some(value) {
+        space.raw = .Some(row_window_number_text(value))
+    } else {
+        space.raw = .None
+    }
+}

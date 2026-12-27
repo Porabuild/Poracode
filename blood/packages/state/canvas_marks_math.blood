@@ -35,12 +35,6 @@ priv fn canvas_marks_sign(value: f64) -> f64 {
     else { value }
 }
 
-priv fn canvas_marks_is_space(cp: u32) -> bool {
-    cp == 32 || (cp >= 9 && cp <= 13) || cp == 160 || cp == 5760 ||
-        (cp >= 8192 && cp <= 8202) || cp == 8232 || cp == 8233 ||
-        cp == 8239 || cp == 8287 || cp == 12288 || cp == 65279
-}
-
 priv fn canvas_marks_is_digit(b: u8) -> bool {
     b >= 48 && b <= 57
 }

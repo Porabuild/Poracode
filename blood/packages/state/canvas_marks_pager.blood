@@ -116,7 +116,7 @@ priv fn canvas_marks_parse_float_prefix(text: str) -> f64 {
     let i = 0u64
     while i < len {
         let step = std.text.decode_char(text, i)
-        if !canvas_marks_is_space(step.c) { break }
+        if !protocol.js_space(step.c) { break }
         i += step.len
     }
     if i >= len { return std.f64.NAN }
@@ -220,7 +220,7 @@ pub fn parse_translate_x(transform: str) -> f64 {
     let i = prefix_len
     while i < value.len() {
         let step = std.text.decode_char(value, i)
-        if !canvas_marks_is_space(step.c) { break }
+        if !protocol.js_space(step.c) { break }
         i += step.len
     }
     let number_start = i

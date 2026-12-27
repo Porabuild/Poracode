@@ -4557,5 +4557,237 @@
         "cases": [1, 2, 3, 4, 5]
       }
     }
+  },
+  "row-window-chatscrollgeometry-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/row_window_scroll_geometry.blood"],
+    "checks": [
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: treats within-epsilon distance as at bottom",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: scrollHeight 1000, scrollTop 900, clientHeight 100, lastPinnedScrollHeight 1000",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: scrollHeight 1000, scrollTop 800, clientHeight 100, lastPinnedScrollHeight 1000",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: scrollHeight 0, scrollTop 0, clientHeight 0, lastPinnedScrollHeight 0",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: scrollTop 700",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: scrollTop 800",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: does not skip the pin write when content height grows",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, prevScrollTop 100, nextScrollTop 120",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, prevScrollTop 120, nextScrollTop 120",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, prevScrollTop 120, nextScrollTop 100",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom false, prevScrollTop 100, nextScrollTop 120",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: an upward scroll at a stable height",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: a programmatic upward scroll",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: an upward scroll when content shrinks",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: an upward scroll that stays at the bottom",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: content growth without recent user scroll",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: content growth with recent user scroll",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: a virtualizer layout change without recent user scroll",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: a virtualizer layout change with recent user scroll",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: a viewport resize without recent user scroll",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: does not arm scroll-intent for in-chat control clicks",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: does not arm scroll-intent for ARIA-role controls",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: prevScrollTop 100, nextScrollTop 120, hasRecentUserScrollIntent true",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: prevScrollTop 120, nextScrollTop 118, hasRecentUserScrollIntent true",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: prevScrollTop 120, nextScrollTop 118, hasRecentUserScrollIntent false",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom false, isAtBottom false",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, isAtBottom false",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom false, isAtBottom true",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: now 100, scrollHeight 1000, clientHeight 200",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: now 400, scrollHeight 1000, clientHeight 200",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: now 100, scrollHeight 1200, clientHeight 200",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: now 100, scrollHeight 1000, clientHeight 200, reconcileVirtualizer true",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: now 100, scrollHeight 1000, clientHeight 240",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: coalesceUntil 500",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: coalesceUntil 50",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, now 100, scrollHeight 1000, clientHeight 200",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, now 100, scrollHeight 1100, clientHeight 200",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, now 100, scrollHeight 1000, clientHeight 240",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom true, now 500, scrollHeight 1000, clientHeight 200",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: stickToBottom false, now 100, scrollHeight 1000, clientHeight 200",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: a panel resize",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: initial scroll that has yet to settle",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: settled scroll during the open window",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: settled scroll after the open window",
+      "packages/state/row_window_scroll_geometry_tests.blood#row window scroll geometry: reads null when unreported and numeric values when reported"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/chatScrollGeometry.test.ts": {
+        "digest": "a8bcb203264ac9ed6f8669291707d4cb2c42bac12c08459fd0296c555b9cfaaa",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45
+        ]
+      }
+    }
+  },
+  "row-window-absolutescrollby-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/row_window_scroll_write.blood"],
+    "checks": [
+      "packages/state/row_window_scroll_write_tests.blood#row window scroll write: writes the target offset and leaves an unchanged axis alone",
+      "packages/state/row_window_scroll_write_tests.blood#row window scroll write: accepts the two-number form"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/absoluteScrollBy.test.ts": {
+        "digest": "480bcaff3a12dde80aa7ad0bd3fd95880536d88e4d95ba61f7982de5c5834880",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "row-window-timelinemeasurementcache-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/row_window_measurement_cache.blood"],
+    "checks": [
+      "packages/state/row_window_measurement_cache_tests.blood#row window measurement cache: keeps width and font signatures with the existing maximum content width",
+      "packages/state/row_window_measurement_cache_tests.blood#row window measurement cache: skips computed geometry for a missing or unusable viewport",
+      "packages/state/row_window_measurement_cache_tests.blood#row window measurement cache: shares the same state-owned cache with existing component imports"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/timelineMeasurementCache.test.ts": {
+        "digest": "1f1208fce20a70a90e9c227ab5161a950f550f9f2437dabbe3c87ca4d436ceff",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "row-window-underfilledhistory-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/row_window_underfilled_history.blood"],
+    "checks": [
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: waits for actual data after an empty initial measurement",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: deduplicates measurements and synchronous reentry at the same boundary",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: continues when a prepend changes the oldest timeline entry",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: leaves overflowing lists to their normal edge and resets after overflow",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: resets on thread replacement and empty data",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: does not request an unmeasured, hidden or unavailable boundary",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: continues a different measured prepend only after the pending page settles",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: pauses the same tool group and permits explicit paging for both layouts",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: continues when a page supplies hidden child rows or a different visible group",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: does not retry failed paging-state commits and permits one explicit retry",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: does not make a first request from public retry intent",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: invalidates a queued continuation on every reset cause before an old page settles",
+      "packages/state/row_window_underfilled_history_tests.blood#row window underfilled history: rechecks the owning scroller geometry before a deferred continuation"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/underfilledHistory.test.ts": {
+        "digest": "298bdfbfe73b28481ad812d674e462647c4f5bac5f9a28f79b6a906e58a03bf7",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "row-window-virtualrowlayout-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/row_window_virtual_rows.blood"],
+    "checks": [
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: moves a stale adjacent row to the virtualizer position",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: does not apply the growth twice when the row already reflowed",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: replaces a partial reflow with the exact virtualizer position",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: synchronizes every mounted following row",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: leaves rows before the resized row untouched",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: uses timeline indices rather than DOM sibling order",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: accounts for virtualized rows that are not mounted",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: preserves the virtualizer's shared render offset during anchor compensation",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: ignores non-row siblings and malformed row indices",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: does nothing when the current row is detached or malformed",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: does nothing when the current wrapper has no numeric position",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: aborts without partial writes when a required virtual size is invalid",
+      "packages/state/row_window_virtual_rows_tests.blood#row window virtual rows: keeps sub-pixel-equivalent positions stable"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/virtualRowLayout.test.ts": {
+        "digest": "9623fd7180dab217f06c81f6b15c08fee2f785ed37128a4a2391589789ec7f84",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "row-window-promptanchorscrolltop-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/row_window_prompt_anchor.blood"],
+    "checks": [
+      "packages/state/row_window_prompt_anchor_tests.blood#row window prompt anchor: returns null when the thread has no anchored prompt",
+      "packages/state/row_window_prompt_anchor_tests.blood#row window prompt anchor: returns the scroll offset that puts the anchored row flush with the top",
+      "packages/state/row_window_prompt_anchor_tests.blood#row window prompt anchor: returns null when the anchored row is not rendered"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/promptAnchorScrollTop.test.ts": {
+        "digest": "21f7703fc51a9fd5b34c8e0c2bb5fe15ee6ceb4ce00ac6c7621b47e1f2d43ece",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "row-window-promptrailtarget-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/row_window_prompt_rail.blood",
+      "packages/state/row_window_prompt_preview.blood",
+      "packages/protocol/lengths.blood"
+    ],
+    "checks": [
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: [0, 4, 9], 0",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: [0, 4, 9], 3",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: [0, 4, 9], 4",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: [0, 4, 9], 12",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: [2, 5], 0",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: [2, 5], null",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: shows every position when they fit",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: 30, 15, 10",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: 30, 1, 10",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: 30, 29, 10",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: is true when any row of the turn is visible",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: is false for turns entirely above or below the viewport",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: magnifies around the hovered tick and falls back to rest beyond it",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: widens the active and in-view ticks when nothing is hovered",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: drops syntax markers but keeps link labels and snake_case names",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: shows the loaded prompts alone without a host index",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: puts the host's older prompts before the loaded ones, in order",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: keeps loaded prompts the index has not seen yet and drops unreachable unloaded ones",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: treats every indexed prompt as older when nothing is loaded yet",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: 1",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: 4",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: a visible index before the first loaded prompt",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: a prompt list with no loaded index",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: 0 / last 9",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: 1 / last 2",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: array with 4 elements, 0",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: array with 4 elements, 1",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: array with 4 elements, 3",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: returns the same array for the same timeline once every item is known",
+      "packages/state/row_window_prompt_rail_tests.blood#row window prompt rail: does not remember a result while an entry's item has not arrived",
+      "packages/state/row_window_prompt_rail_tests.blood#previews follow ECMAScript whitespace and safely render a final split surrogate"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/promptRailTarget.test.ts": {
+        "digest": "8af6c9c5bee575853a6e8bdf18f0565bb6ec4baa2a0793f2bb40b254eca11d86",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30
+        ]
+      }
+    }
+  },
+  "row-window-stickyprompttarget-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/row_window_sticky_prompt.blood"],
+    "checks": [
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: skips mounted rows that sit above or below the viewport",
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: treats a row ending exactly at the viewport top as scrolled out",
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: array with 1 element, 100, 300",
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: empty array, 0, 300",
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: returns the nearest prompt above the first visible row",
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: returns null while the first prompt itself is the first visible row",
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: keeps the previous prompt while a later prompt is the first visible row",
+      "packages/state/row_window_sticky_prompt_tests.blood#row window sticky prompt: returns null when no prompt precedes the visible content"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/stickyPromptTarget.test.ts": {
+        "digest": "18d0779f5aaf96024097f6cde17d18a9348d886a07be6ac4e7e318f69364c4f4",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
   }
 }

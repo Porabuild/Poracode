@@ -84,7 +84,7 @@ priv fn canvas_marks_split_lines(text: str) -> Vec<str> {
 /// The empty string counts as all spaces, matching `/^\s*$/`.
 priv fn canvas_marks_all_space(text: str) -> bool {
     for cp in text.chars() {
-        if !canvas_marks_is_space(cp) { return false }
+        if !protocol.js_space(cp) { return false }
     }
     true
 }
@@ -103,7 +103,7 @@ priv fn canvas_marks_line_tokens(line: str) -> Vec<str> {
         let scan = pos
         while scan < line.len() {
             let step = std.text.decode_char(line, scan)
-            if canvas_marks_is_space(step.c) { break }
+            if protocol.js_space(step.c) { break }
             scan += step.len
         }
         if scan >= line.len() {
@@ -115,7 +115,7 @@ priv fn canvas_marks_line_tokens(line: str) -> Vec<str> {
         let end = scan
         while end < line.len() {
             let step = std.text.decode_char(line, end)
-            if !canvas_marks_is_space(step.c) { break }
+            if !protocol.js_space(step.c) { break }
             end += step.len
         }
         tokens.push(line[whitespace_start..end].clone())

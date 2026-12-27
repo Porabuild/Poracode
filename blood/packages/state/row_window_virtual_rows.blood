@@ -1,0 +1,110 @@
+namespace state
+
+/// Positions closer than half a pixel already match the virtualizer layout.
+pub const ROW_WINDOW_VIRTUAL_POSITION_EPSILON_PX: f64 = 0.5
+
+/// Cumulative single-column virtualizer layout: row `index` starts at
+/// `start + sum(sizes[0..index])` with no item gap.
+pub struct RowWindowVirtualLayout {
+    pub start: f64 = 0.0
+    pub sizes: Vec<f64> = []
+}
+
+pub fn RowWindowVirtualLayout.position_at(layout: RowWindowVirtualLayout, index: u64) -> f64 {
+    let total = layout.start
+    let limit = std.num.min(index, layout.sizes.len())
+    for i in 0..limit { total += layout.sizes[i] }
+    total
+}
+
+pub fn RowWindowVirtualLayout.size_at(layout: RowWindowVirtualLayout, index: u64) -> f64 {
+    if index < layout.sizes.len() { layout.sizes[index] } else { std.f64.NAN }
+}
+
+@derive(Copy)
+pub struct RowWindowVirtualRow {
+    pub index: Option<u64> = .None
+    pub top: Option<f64> = .None
+}
+
+@derive(Copy)
+pub struct RowWindowVirtualCurrent {
+    pub index: Option<u64> = .None
+    pub container_top: Option<f64> = .None
+}
+
+/// Updated sibling rows in their original order plus the number of mounted
+/// row containers whose position changed.
+pub struct RowWindowVirtualSync {
+    pub changed: u64
+    pub rows: Vec<RowWindowVirtualRow>
+}
+
+priv fn row_window_copy_virtual_rows(rows: [RowWindowVirtualRow]) -> Vec<RowWindowVirtualRow> {
+    let out = Vec.new<RowWindowVirtualRow>()
+    for i in 0..rows.len() { out.push(rows[i]) }
+    move out
+}
+
+/// Synchronize mounted rows following the current row to the virtualizer's
+/// authoritative cumulative positions. Every changed row gets the exact
+/// logical position adjusted by the shared render offset; values are validated
+/// before any row is written so an invalid layout leaves all rows untouched.
+pub fn row_window_sync_virtual_rows(
+    rows: [RowWindowVirtualRow],
+    current: Option<RowWindowVirtualCurrent>,
+    layout: RowWindowVirtualLayout,
+) -> RowWindowVirtualSync {
+    let out = row_window_copy_virtual_rows(rows)
+    let .Some(cur) = current else { return RowWindowVirtualSync { changed: 0, rows: out } }
+    let .Some(current_index) = cur.index else {
+        return RowWindowVirtualSync { changed: 0, rows: out }
+    }
+    let .Some(container_top) = cur.container_top else {
+        return RowWindowVirtualSync { changed: 0, rows: out }
+    }
+    let logical_top = layout.position_at(current_index)
+    if !std.f64.is_finite(container_top) || !std.f64.is_finite(logical_top) {
+        return RowWindowVirtualSync { changed: 0, rows: out }
+    }
+    let max_following: Option<u64> = .None
+    for row in rows {
+        if row.index is .Some(index) && index > current_index {
+            max_following = match max_following {
+                .Some(current_max) => .Some(std.num.max(current_max, index)),
+                .None => .Some(index),
+            }
+        }
+    }
+    let .Some(max_index) = max_following else {
+        return RowWindowVirtualSync { changed: 0, rows: out }
+    }
+    let expected_logical = Vec.new<f64>()
+    let next_top = logical_top
+    let index = current_index
+    while index < max_index {
+        let size = layout.size_at(index)
+        if !std.f64.is_finite(size) || size < 0.0 {
+            return RowWindowVirtualSync { changed: 0, rows: out }
+        }
+        next_top += size
+        expected_logical.push(next_top)
+        index += 1
+    }
+    let render_offset = container_top - logical_top
+    let changed = 0u64
+    for i in 0..out.len() {
+        let .Some(row_index) = out[i].index else { continue }
+        if row_index <= current_index { continue }
+        let offset = row_index - current_index - 1
+        if offset >= expected_logical.len() { continue }
+        let expected_top = expected_logical[offset] + render_offset
+        if out[i].top is .Some(existing) && std.f64.is_finite(existing) &&
+            std.f64.abs(existing - expected_top) < ROW_WINDOW_VIRTUAL_POSITION_EPSILON_PX {
+            continue
+        }
+        out[i].top = .Some(expected_top)
+        changed += 1
+    }
+    RowWindowVirtualSync { changed, rows: out }
+}

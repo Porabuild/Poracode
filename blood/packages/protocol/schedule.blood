@@ -1,26 +1,5 @@
 namespace protocol
 
-priv fn js_space(c: u32) -> bool {
-    (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) ||
-        c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279
-}
-
-pub fn trim_js(text: str) -> str {
-    let first = text.len()
-    let last = 0u64
-    let offset = 0u64
-    for cp in text.chars() {
-        let size = if cp < 128 { 1u64 } else if cp < 2048 { 2u64 } else if cp < 65536 { 3u64 } else { 4u64 }
-        if !js_space(cp) {
-            if first == text.len() { first = offset }
-            last = offset + size
-        }
-        offset += size
-    }
-    if last < first { return "" }
-    text[first..last].clone()
-}
-
 priv fn decimal(text: str) -> u64 {
     for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return std.u64.MAX } }
     std.num.parse_u64(text) ?? std.u64.MAX

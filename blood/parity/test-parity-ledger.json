@@ -11187,9 +11187,55 @@
         "settled scroll after the open window",
         "reads null when unreported and numeric values when reported"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-chatscrollgeometry-1"],
+        "2": ["row-window-chatscrollgeometry-1"],
+        "3": ["row-window-chatscrollgeometry-1"],
+        "4": ["row-window-chatscrollgeometry-1"],
+        "5": ["row-window-chatscrollgeometry-1"],
+        "6": ["row-window-chatscrollgeometry-1"],
+        "7": ["row-window-chatscrollgeometry-1"],
+        "8": ["row-window-chatscrollgeometry-1"],
+        "9": ["row-window-chatscrollgeometry-1"],
+        "10": ["row-window-chatscrollgeometry-1"],
+        "11": ["row-window-chatscrollgeometry-1"],
+        "12": ["row-window-chatscrollgeometry-1"],
+        "13": ["row-window-chatscrollgeometry-1"],
+        "14": ["row-window-chatscrollgeometry-1"],
+        "15": ["row-window-chatscrollgeometry-1"],
+        "16": ["row-window-chatscrollgeometry-1"],
+        "17": ["row-window-chatscrollgeometry-1"],
+        "18": ["row-window-chatscrollgeometry-1"],
+        "19": ["row-window-chatscrollgeometry-1"],
+        "20": ["row-window-chatscrollgeometry-1"],
+        "21": ["row-window-chatscrollgeometry-1"],
+        "22": ["row-window-chatscrollgeometry-1"],
+        "23": ["row-window-chatscrollgeometry-1"],
+        "24": ["row-window-chatscrollgeometry-1"],
+        "25": ["row-window-chatscrollgeometry-1"],
+        "26": ["row-window-chatscrollgeometry-1"],
+        "27": ["row-window-chatscrollgeometry-1"],
+        "28": ["row-window-chatscrollgeometry-1"],
+        "29": ["row-window-chatscrollgeometry-1"],
+        "30": ["row-window-chatscrollgeometry-1"],
+        "31": ["row-window-chatscrollgeometry-1"],
+        "32": ["row-window-chatscrollgeometry-1"],
+        "33": ["row-window-chatscrollgeometry-1"],
+        "34": ["row-window-chatscrollgeometry-1"],
+        "35": ["row-window-chatscrollgeometry-1"],
+        "36": ["row-window-chatscrollgeometry-1"],
+        "37": ["row-window-chatscrollgeometry-1"],
+        "38": ["row-window-chatscrollgeometry-1"],
+        "39": ["row-window-chatscrollgeometry-1"],
+        "40": ["row-window-chatscrollgeometry-1"],
+        "41": ["row-window-chatscrollgeometry-1"],
+        "42": ["row-window-chatscrollgeometry-1"],
+        "43": ["row-window-chatscrollgeometry-1"],
+        "44": ["row-window-chatscrollgeometry-1"],
+        "45": ["row-window-chatscrollgeometry-1"]
+      },
+      "verifiedCases": 45,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/chatToolGroupItem.test.ts",
@@ -11335,9 +11381,12 @@
         "writes the target offset and leaves an unchanged axis alone",
         "accepts the two-number form"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-absolutescrollby-1"],
+        "2": ["row-window-absolutescrollby-1"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/checkpointRevertIdentity.test.ts",
@@ -13600,9 +13649,13 @@
         "skips computed geometry for a missing or unusable viewport",
         "shares the same state-owned cache with existing component imports"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-timelinemeasurementcache-1"],
+        "2": ["row-window-timelinemeasurementcache-1"],
+        "3": ["row-window-timelinemeasurementcache-1"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/underfilledHistory.test.ts",
@@ -13623,9 +13676,23 @@
         "invalidates a queued continuation on %s before an old page settles",
         "rechecks the owning scroller geometry before a deferred continuation"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-underfilledhistory-1"],
+        "2": ["row-window-underfilledhistory-1"],
+        "3": ["row-window-underfilledhistory-1"],
+        "4": ["row-window-underfilledhistory-1"],
+        "5": ["row-window-underfilledhistory-1"],
+        "6": ["row-window-underfilledhistory-1"],
+        "7": ["row-window-underfilledhistory-1"],
+        "8": ["row-window-underfilledhistory-1"],
+        "9": ["row-window-underfilledhistory-1"],
+        "10": ["row-window-underfilledhistory-1"],
+        "11": ["row-window-underfilledhistory-1"],
+        "12": ["row-window-underfilledhistory-1"],
+        "13": ["row-window-underfilledhistory-1"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/useInitialTimelineLayout.test.tsx",
@@ -13735,9 +13802,23 @@
         "aborts without partial writes when a required virtual size is invalid",
         "keeps sub-pixel-equivalent positions stable"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-virtualrowlayout-1"],
+        "2": ["row-window-virtualrowlayout-1"],
+        "3": ["row-window-virtualrowlayout-1"],
+        "4": ["row-window-virtualrowlayout-1"],
+        "5": ["row-window-virtualrowlayout-1"],
+        "6": ["row-window-virtualrowlayout-1"],
+        "7": ["row-window-virtualrowlayout-1"],
+        "8": ["row-window-virtualrowlayout-1"],
+        "9": ["row-window-virtualrowlayout-1"],
+        "10": ["row-window-virtualrowlayout-1"],
+        "11": ["row-window-virtualrowlayout-1"],
+        "12": ["row-window-virtualrowlayout-1"],
+        "13": ["row-window-virtualrowlayout-1"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptAnchorScrollTop.test.ts",
@@ -13748,9 +13829,13 @@
         "returns the scroll offset that puts the anchored row flush with the top",
         "returns null when the anchored row is not rendered"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-promptanchorscrolltop-1"],
+        "2": ["row-window-promptanchorscrolltop-1"],
+        "3": ["row-window-promptanchorscrolltop-1"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptRailTarget.test.ts",
@@ -13788,9 +13873,40 @@
         "returns the same array for the same timeline once every item is known",
         "does not remember a result while an entry's item has not arrived"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-promptrailtarget-1"],
+        "2": ["row-window-promptrailtarget-1"],
+        "3": ["row-window-promptrailtarget-1"],
+        "4": ["row-window-promptrailtarget-1"],
+        "5": ["row-window-promptrailtarget-1"],
+        "6": ["row-window-promptrailtarget-1"],
+        "7": ["row-window-promptrailtarget-1"],
+        "8": ["row-window-promptrailtarget-1"],
+        "9": ["row-window-promptrailtarget-1"],
+        "10": ["row-window-promptrailtarget-1"],
+        "11": ["row-window-promptrailtarget-1"],
+        "12": ["row-window-promptrailtarget-1"],
+        "13": ["row-window-promptrailtarget-1"],
+        "14": ["row-window-promptrailtarget-1"],
+        "15": ["row-window-promptrailtarget-1"],
+        "16": ["row-window-promptrailtarget-1"],
+        "17": ["row-window-promptrailtarget-1"],
+        "18": ["row-window-promptrailtarget-1"],
+        "19": ["row-window-promptrailtarget-1"],
+        "20": ["row-window-promptrailtarget-1"],
+        "21": ["row-window-promptrailtarget-1"],
+        "22": ["row-window-promptrailtarget-1"],
+        "23": ["row-window-promptrailtarget-1"],
+        "24": ["row-window-promptrailtarget-1"],
+        "25": ["row-window-promptrailtarget-1"],
+        "26": ["row-window-promptrailtarget-1"],
+        "27": ["row-window-promptrailtarget-1"],
+        "28": ["row-window-promptrailtarget-1"],
+        "29": ["row-window-promptrailtarget-1"],
+        "30": ["row-window-promptrailtarget-1"]
+      },
+      "verifiedCases": 30,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/stickyPromptTarget.test.ts",
@@ -13806,9 +13922,18 @@
         "keeps the previous prompt while a later prompt is the first visible row",
         "returns null when no prompt precedes the visible content"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["row-window-stickyprompttarget-1"],
+        "2": ["row-window-stickyprompttarget-1"],
+        "3": ["row-window-stickyprompttarget-1"],
+        "4": ["row-window-stickyprompttarget-1"],
+        "5": ["row-window-stickyprompttarget-1"],
+        "6": ["row-window-stickyprompttarget-1"],
+        "7": ["row-window-stickyprompttarget-1"],
+        "8": ["row-window-stickyprompttarget-1"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/usePromptJump.test.tsx",
