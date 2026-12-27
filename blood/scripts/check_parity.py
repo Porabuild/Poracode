@@ -54,7 +54,7 @@ def find_commands():
 
 
 def domains():
-    for script in ("defaults.mjs", "zone-data.mjs"):
+    for script in ("defaults.mjs", "zone-data.mjs", "case-ranges.mjs"):
         subprocess.run(["node", str(ROOT / "scripts" / script)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
     return json.loads(subprocess.check_output(
         ["node", str(ROOT / "scripts/reference.mjs")], cwd=REPO, text=True))

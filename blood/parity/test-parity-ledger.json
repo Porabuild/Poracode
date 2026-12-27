@@ -7266,9 +7266,11 @@
       "domain": "src/renderer/components/find",
       "digest": "f595e043708c3a2925ef4c898c61d98b305daefab5eebadabef6e13f11cc414d",
       "cases": ["cleanup releases only the editor that still owns Find"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["find-index-editorfindbridge-1"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/findController.test.ts",
@@ -7283,9 +7285,17 @@
         "does not search the thread behind a remote folder picker",
         "routes from a provided originating target after focus moves"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["find-index-findcontroller-1"],
+        "2": ["find-index-findcontroller-1"],
+        "3": ["find-index-findcontroller-1"],
+        "4": ["find-index-findcontroller-1"],
+        "5": ["find-index-findcontroller-1"],
+        "6": ["find-index-findcontroller-1"],
+        "7": ["find-index-findcontroller-1"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/findMatching.test.ts",
@@ -7300,9 +7310,17 @@
         "matches across multiple items",
         "skips tool-call groups and returns nothing for an empty query"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["find-index-findmatching-1"],
+        "2": ["find-index-findmatching-1"],
+        "3": ["find-index-findmatching-1"],
+        "4": ["find-index-findmatching-1"],
+        "5": ["find-index-findmatching-1"],
+        "6": ["find-index-findmatching-1"],
+        "7": ["find-index-findmatching-1"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/findText.countOccurrences.test.ts",
@@ -7314,9 +7332,14 @@
         "counts non-overlapping occurrences",
         "returns 0 for an empty needle"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["find-index-findtext-countoccurrences-1"],
+        "2": ["find-index-findtext-countoccurrences-1"],
+        "3": ["find-index-findtext-countoccurrences-1"],
+        "4": ["find-index-findtext-countoccurrences-1"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/findText.test.ts",
@@ -7329,9 +7352,15 @@
         "leaves styles inactive when the highlight API is unavailable",
         "reveals a match inside horizontal overflow when requested"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["find-index-findtext-1"],
+        "2": ["find-index-findtext-1"],
+        "3": ["find-index-findtext-1"],
+        "4": ["find-index-findtext-1"],
+        "5": ["find-index-findtext-1"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/find/gitDiffSearch.test.tsx",

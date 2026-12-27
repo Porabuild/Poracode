@@ -1,0 +1,120 @@
+namespace protocol
+
+test "counts case-insensitively by default" {
+    assert count_occurrences("foo Foo FOO", "foo", false) == 3
+}
+
+test "respects case sensitivity" {
+    assert count_occurrences("foo Foo FOO", "foo", true) == 1
+}
+
+test "counts non-overlapping occurrences" {
+    assert count_occurrences("aaaa", "aa", false) == 2
+    assert count_occurrences("aaaa", "aaa", false) == 1
+}
+
+test "returns 0 for an empty needle" {
+    assert count_occurrences("anything", "", false) == 0
+    assert count_occurrences("", "", true) == 0
+}
+
+test "find index unicode matching folds case, keeps UTF-8 offsets and does not fold sharp s" {
+    assert count_occurrences("CAFÉ café", "café", false) == 2
+    assert count_occurrences("CAFÉ café", "café", true) == 1
+    assert count_occurrences("Ωmega ωMEGA", "ωmega", false) == 2
+    assert count_occurrences("İİ", "i", false) == 2
+    assert count_occurrences("straße", "STRASSE", false) == 0
+    assert count_occurrences("STRASSE", "straße", false) == 0
+    let emoji = find_occurrences("a😀b😀c", "😀", false)
+    assert emoji.len() == 2
+    assert emoji[0] == FindOccurrence { start: 1, end: 5 }
+    assert emoji[1] == FindOccurrence { start: 6, end: 10 }
+    assert count_occurrences("😀😀😀", "😀😀", false) == 1
+    assert count_occurrences("東京 東京", "東京", true) == 2
+    assert count_occurrences("ΟΣ ος", "ος", false) == 2
+    assert count_occurrences("ΟΣ ος", "ος", true) == 1
+    assert count_occurrences("ΟΣ", "οσ", false) == 0
+    assert count_occurrences("ΣΑ", "σα", false) == 1
+    assert find_occurrences("aa", "", false).is_empty()
+}
+
+test "find index occurrences keep original offsets through scalar expansion" {
+    let occurrences = find_occurrences("İxİ", "i", false)
+    assert occurrences.len() == 2
+    assert occurrences[0] == FindOccurrence { start: 0, end: 2 }
+    assert occurrences[1] == FindOccurrence { start: 3, end: 5 }
+    assert find_occurrences("aaaa", "aa", true)[1] == FindOccurrence { start: 2, end: 4 }
+    assert find_occurrences("Needle", "needle", true).is_empty()
+}
+
+test "find index text spans skip hidden and empty segments and preserve document order" {
+    let segments: Vec<FindTextSegment> = []
+    segments.push(FindTextSegment { node: 10, text: "Hello " })
+    segments.push(FindTextSegment { node: 11, text: "hidden", hidden: true })
+    segments.push(FindTextSegment { node: 12, text: "" })
+    segments.push(FindTextSegment { node: 13, text: "world" })
+    let index = find_text_index(segments)
+    assert index.text == "Hello world"
+    assert index.spans.len() == 2
+    assert index.spans[0] == FindTextSpan { node: 10, start: 0, end: 6 }
+    assert index.spans[1] == FindTextSpan { node: 13, start: 6, end: 11 }
+    let ranges = build_match_ranges(index, "WORLD", false)
+    assert ranges.len() == 1
+    assert ranges[0] == FindMatchRange { start_node: 10, start_offset: 6, end_node: 13, end_offset: 5 }
+}
+
+test "find index build_match_ranges spans markup boundaries and resolves each occurrence" {
+    let segments: Vec<FindTextSegment> = []
+    segments.push(FindTextSegment { node: 1, text: "Need" })
+    segments.push(FindTextSegment { node: 2, text: "le" })
+    segments.push(FindTextSegment { node: 3, text: " and " })
+    segments.push(FindTextSegment { node: 4, text: "NEEDLE" })
+    let index = find_text_index(segments)
+    let ranges = build_match_ranges(index, "needle", false)
+    assert ranges.len() == 2
+    assert ranges[0] == FindMatchRange { start_node: 1, start_offset: 0, end_node: 2, end_offset: 2 }
+    assert ranges[1] == FindMatchRange { start_node: 3, start_offset: 5, end_node: 4, end_offset: 6 }
+    assert build_match_ranges(index, "NeEdLe", true).is_empty()
+    assert build_match_ranges(index, "", false).is_empty()
+    let no_segments: Vec<FindTextSegment> = []
+    let empty = find_text_index(no_segments)
+    assert empty.text.is_empty() && empty.spans.is_empty() && build_match_ranges(empty, "x", false).is_empty()
+}
+
+test "find index boundary matches resolve to the earlier segment end" {
+    let segments: Vec<FindTextSegment> = []
+    segments.push(FindTextSegment { node: 1, text: "Hello" })
+    segments.push(FindTextSegment { node: 2, text: " world" })
+    let index = find_text_index(segments)
+    let hello = build_match_ranges(index, "Hello", true)
+    assert hello.len() == 1
+    assert hello[0] == FindMatchRange { start_node: 1, start_offset: 0, end_node: 1, end_offset: 5 }
+    let whole = build_match_ranges(index, "Hello world", true)
+    assert whole.len() == 1
+    assert whole[0] == FindMatchRange { start_node: 1, start_offset: 0, end_node: 2, end_offset: 6 }
+    let unicode: Vec<FindTextSegment> = []
+    unicode.push(FindTextSegment { node: 7, text: "é" })
+    unicode.push(FindTextSegment { node: 8, text: "😀" })
+    let ui = find_text_index(unicode)
+    assert ui.text.len() == 6 && ui.spans[0].end == 2 && ui.spans[1].start == 2 && ui.spans[1].end == 6
+    let r = build_match_ranges(ui, "😀", true)
+    assert r.len() == 1 && r[0] == FindMatchRange { start_node: 7, start_offset: 2, end_node: 8, end_offset: 4 }
+}
+
+test "find applies final sigma around case-ignorable marks and searches all characters of a folded scalar" {
+    assert count_occurrences("Ο\u{0301}Σ", "ς", false)==1
+    assert count_occurrences("ΟΣ\u{0301}Α", "ς", false)==0
+    assert count_occurrences("ΟΣ\u{0301}Α", "σ", false)==1
+    assert count_occurrences("Α'Σ.", "ς", false)==1
+    assert count_occurrences("İİ", "\u{0307}", false)==2
+    assert find_occurrences("İx", "\u{0307}x", false)==[FindOccurrence {start:0,end:3}]
+}
+
+test "counting on a long document allocates only for the query" {
+    let source=std.text.repeat("text TEXT α ",6400)
+    let before=std.perf.heap_bytes()
+    let count=count_occurrences(source,"text",false)
+    let bytes=std.perf.heap_bytes()-before
+    assert count==12800
+    assert bytes<4096
+}

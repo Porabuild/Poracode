@@ -4789,5 +4789,113 @@
         "cases": [1, 2, 3, 4, 5, 6, 7, 8]
       }
     }
+  },
+  "find-index-editorfindbridge-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/find_index_bridge.blood"],
+    "checks": [
+      "packages/state/find_index_bridge_tests.blood#cleanup releases only the editor that still owns Find"
+    ],
+    "suites": {
+      "src/renderer/components/find/editorFindBridge.test.ts": {
+        "digest": "f595e043708c3a2925ef4c898c61d98b305daefab5eebadabef6e13f11cc414d",
+        "cases": [1]
+      }
+    }
+  },
+  "find-index-findcontroller-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/find_index_controller.blood",
+      "packages/state/find_index_cursor.blood"
+    ],
+    "checks": [
+      "packages/state/find_index_controller_tests.blood#falls back to chat in a thread view",
+      "packages/state/find_index_controller_tests.blood#routes browser chrome focus to browser find",
+      "packages/state/find_index_controller_tests.blood#does not open browser find on an app-owned internal page",
+      "packages/state/find_index_controller_tests.blood#requires a native browser for the Find command: true and false",
+      "packages/state/find_index_controller_tests.blood#lets the command palette keep Ctrl+F",
+      "packages/state/find_index_controller_tests.blood#does not search the thread behind a remote folder picker",
+      "packages/state/find_index_controller_tests.blood#routes from a provided originating target after focus moves"
+    ],
+    "suites": {
+      "src/renderer/components/find/findController.test.ts": {
+        "digest": "10295d7aa4dd0d4817cdc8ebb6adc97e7fb39f40de27ed8d720743e0807294ec",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "find-index-findmatching-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/find_index_chat.blood",
+      "packages/protocol/find_index_match.blood",
+      "packages/protocol/find_index_case.blood",
+      "scripts/case-ranges.mjs"
+    ],
+    "checks": [
+      "packages/state/find_index_chat_tests.blood#reads assistant text from streams",
+      "packages/state/find_index_chat_tests.blood#reads user text from payload content blocks",
+      "packages/state/find_index_chat_tests.blood#searches the displayed text, not a stream a display hook replaced",
+      "packages/state/find_index_chat_tests.blood#makes an MCP mention badge findable by its @name directive",
+      "packages/state/find_index_chat_tests.blood#emits one match per occurrence with item index and occurrence",
+      "packages/state/find_index_chat_tests.blood#matches across multiple items",
+      "packages/state/find_index_chat_tests.blood#skips tool-call groups and returns nothing for an empty query"
+    ],
+    "suites": {
+      "src/renderer/components/find/findMatching.test.ts": {
+        "digest": "b509772dab675154995f17d58584f974a2fff5673fa703cbf3778e889691a79e",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "find-index-findtext-countoccurrences-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/find_index_match.blood",
+      "packages/protocol/find_index_case.blood",
+      "scripts/case-ranges.mjs"
+    ],
+    "checks": [
+      "packages/protocol/find_index_match_tests.blood#counts case-insensitively by default",
+      "packages/protocol/find_index_match_tests.blood#respects case sensitivity",
+      "packages/protocol/find_index_match_tests.blood#counts non-overlapping occurrences",
+      "packages/protocol/find_index_match_tests.blood#returns 0 for an empty needle",
+      "packages/protocol/find_index_match_tests.blood#find applies final sigma around case-ignorable marks and searches all characters of a folded scalar",
+      "packages/protocol/find_index_match_tests.blood#counting on a long document allocates only for the query"
+    ],
+    "suites": {
+      "src/renderer/components/find/findText.countOccurrences.test.ts": {
+        "digest": "cc6bd2d19bdccf2467893953094f023aab205e0dab771aead7c8d28bd09e91b1",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "find-index-findtext-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/find_index_highlight.blood",
+      "packages/protocol/find_index_match.blood",
+      "packages/protocol/find_index_case.blood",
+      "scripts/case-ranges.mjs"
+    ],
+    "checks": [
+      "packages/protocol/find_index_highlight_tests.blood#enables the existing colors for matches and preserves current-match priority",
+      "packages/protocol/find_index_highlight_tests.blood#stops matching highlight styles when the query has no matches or closes",
+      "packages/protocol/find_index_highlight_tests.blood#styles a current match resolved separately from the base ranges",
+      "packages/protocol/find_index_highlight_tests.blood#leaves styles inactive when the highlight API is unavailable",
+      "packages/protocol/find_index_highlight_tests.blood#reveals a match inside horizontal overflow when requested"
+    ],
+    "suites": {
+      "src/renderer/components/find/findText.test.ts": {
+        "digest": "e46a85debdb67db8757e68f00eb893624777f1f78a5c9f2030f9579fe8f03456",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
   }
 }

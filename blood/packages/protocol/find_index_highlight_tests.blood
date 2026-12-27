@@ -1,0 +1,187 @@
+namespace protocol
+
+priv fn find_index_scroll_input(scroll_left: f64, range_left: f64, horizontally: bool) -> FindScrollInput {
+    let ancestors: Vec<FindScrollAncestor> = []
+    ancestors.push(FindScrollAncestor {
+        rect_left: 0.0, client_left: 0.0, client_width: 100.0,
+        scroll_width: 300.0, overflow_x: "auto", scroll_left: scroll_left
+    })
+    FindScrollInput {
+        container: FindRect { left: 0.0, top: 0.0, width: 100.0, height: 300.0 },
+        range: FindRect { left: range_left, top: 100.0, width: 40.0, height: 12.0 },
+        container_top: 0.0, container_left: 0.0, ancestors: move ancestors, horizontally: horizontally
+    }
+}
+
+priv fn find_index_range() -> FindMatchRange {
+    FindMatchRange { start_node: 1, start_offset: 0, end_node: 1, end_offset: 4 }
+}
+
+test "enables the existing colors for matches and preserves current-match priority" {
+    let mark = find_index_range()
+    let targets: Vec<FindMatchRange> = []
+    targets.push(mark)
+    let h = FindHighlights {}
+    let effects = set_find_highlights(mut h, targets, .Some(mark))
+    assert FIND_HIGHLIGHT_ATTRIBUTE == "data-poracode-find-highlights"
+    assert FIND_HIGHLIGHT_NAME == "lc-find" && FIND_HIGHLIGHT_CURRENT_NAME == "lc-find-current"
+    assert h.active && h.matches_registered && h.current_registered
+    assert h.matches.len() == 1 && h.matches[0] == mark
+    assert h.current == .Some(mark) && h.current_priority == 1
+    assert h.registry_size() == 2
+    assert effects.len() == 3
+    match effects[0] {
+        .Style { active } => assert active,
+        _ => assert false
+    }
+    match effects[1] {
+        .SetMatches { ranges } => assert ranges.len() == 1 && ranges[0] == mark,
+        _ => assert false
+    }
+    match effects[2] {
+        .SetCurrent { range, priority } => assert range == mark && priority == 1,
+        _ => assert false
+    }
+}
+
+test "stops matching highlight styles when the query has no matches or closes" {
+    let mark = find_index_range()
+    let targets: Vec<FindMatchRange> = []
+    targets.push(mark)
+    let h = FindHighlights {}
+    let _ = set_find_highlights(mut h, targets, .Some(mark))
+    assert h.active && h.registry_size() == 2
+    let empty: Vec<FindMatchRange> = []
+    let effects = set_find_highlights(mut h, empty, .None)
+    assert !h.active && !h.current_registered && h.current.is_none()
+    assert h.matches_registered && h.registry_size() == 1
+    assert effects.len() == 3
+    match effects[2] {
+        .DeleteCurrent => {},
+        _ => assert false
+    }
+    let second: Vec<FindMatchRange> = []
+    second.push(mark)
+    let _ = set_find_highlights(mut h, second, .None)
+    assert h.active && h.matches.len() == 1 && h.current.is_none() && !h.current_registered
+    let clear_effects = clear_find_highlights(mut h)
+    assert !h.active && !h.matches_registered && !h.current_registered && h.registry_size() == 0
+    assert h.matches.is_empty() && h.current.is_none() && clear_effects.len() == 3
+    match clear_effects[1] {
+        .DeleteMatches => {},
+        _ => assert false
+    }
+    match clear_effects[2] {
+        .DeleteCurrent => {},
+        _ => assert false
+    }
+}
+
+test "styles a current match resolved separately from the base ranges" {
+    let mark = find_index_range()
+    let empty: Vec<FindMatchRange> = []
+    let h = FindHighlights {}
+    let effects = set_find_highlights(mut h, empty, .Some(mark))
+    assert h.active && h.matches_registered && h.matches.is_empty()
+    assert h.current == .Some(mark) && h.current_registered && h.current_priority == 1
+    assert effects.len() == 3
+    match effects[2] {
+        .SetCurrent { range, priority } => assert range == mark && priority == 1,
+        _ => assert false
+    }
+}
+
+test "leaves styles inactive when the highlight API is unavailable" {
+    let mark = find_index_range()
+    let targets: Vec<FindMatchRange> = []
+    targets.push(mark)
+    let h = FindHighlights { supported: false }
+    let effects = set_find_highlights(mut h, targets, .None)
+    assert !h.active && !h.matches_registered && !h.current_registered
+    assert h.matches.is_empty() && h.current.is_none() && h.registry_size() == 0
+    assert effects.is_empty()
+    let clear_effects = clear_find_highlights(mut h)
+    assert !h.active && clear_effects.len() == 1
+    match clear_effects[0] {
+        .Style { active } => assert !active,
+        _ => assert false
+    }
+}
+
+test "reveals a match inside horizontal overflow when requested" {
+    let plain = scroll_range_into_view(find_index_scroll_input(0.0, 200.0, false))
+    assert plain.container_top == 0.0 && plain.container_left == 0.0
+    assert plain.ancestors_left.len() == 1 && plain.ancestors_left[0] == 0.0
+    assert plain.effects.is_empty()
+    let revealed = scroll_range_into_view(find_index_scroll_input(0.0, 200.0, true))
+    assert revealed.ancestors_left.len() == 1 && revealed.ancestors_left[0] == 140.0
+    assert revealed.container_top == 0.0 && revealed.container_left == 0.0
+    assert revealed.effects.len() == 1
+    match revealed.effects[0] {
+        .AncestorLeft { index, value } => assert index == 0 && value == 140.0,
+        _ => assert false
+    }
+    let again = scroll_range_into_view(find_index_scroll_input(220.0, -20.0, true))
+    assert again.ancestors_left.len() == 1 && again.ancestors_left[0] == 200.0
+    assert again.effects.len() == 1
+    match again.effects[0] {
+        .AncestorLeft { index, value } => assert index == 0 && value == 200.0,
+        _ => assert false
+    }
+}
+
+test "find index scroll plan nudges vertically with margin, clamps at zero and skips missing boxes" {
+    let input = FindScrollInput {
+        container: FindRect { left: 0.0, top: 0.0, width: 100.0, height: 300.0 },
+        range: FindRect { left: 10.0, top: 240.0, width: 20.0, height: 12.0 }
+    }
+    let plan = scroll_range_into_view(input)
+    assert plan.container_top == 8.0 && plan.container_left == 0.0
+    assert plan.effects.len() == 1
+    match plan.effects[0] {
+        .ContainerTop { value } => assert value == 8.0,
+        _ => assert false
+    }
+    let inner = FindScrollInput {
+        container: FindRect { left: 0.0, top: 0.0, width: 100.0, height: 300.0 },
+        range: FindRect { left: 10.0, top: 40.0, width: 20.0, height: 12.0 }
+    }
+    let clamped = scroll_range_into_view(inner)
+    assert clamped.container_top == 0.0 && clamped.effects.is_empty()
+    let empty = FindScrollInput {
+        container: FindRect { left: 0.0, top: 0.0, width: 100.0, height: 300.0 },
+        range: FindRect { left: 20.0, top: 100.0, width: 0.0, height: 0.0 },
+        container_top: 4.0, container_left: 2.0, horizontally: true
+    }
+    let no_box = scroll_range_into_view(empty)
+    assert no_box.container_top == 4.0 && no_box.container_left == 2.0 && no_box.effects.is_empty()
+}
+
+test "find index horizontal reveal follows inner scrollers and ignores non-scrollable ancestors" {
+    let ancestors: Vec<FindScrollAncestor> = []
+    ancestors.push(FindScrollAncestor {
+        rect_left: 0.0, client_width: 100.0, scroll_width: 300.0,
+        overflow_x: "hidden", scroll_left: 0.0
+    })
+    ancestors.push(FindScrollAncestor {
+        rect_left: 0.0, client_width: 100.0, scroll_width: 300.0,
+        overflow_x: "auto", scroll_left: 0.0
+    })
+    ancestors.push(FindScrollAncestor {
+        rect_left: 0.0, client_width: 100.0, scroll_width: 100.0,
+        overflow_x: "scroll", scroll_left: 5.0
+    })
+    let input = FindScrollInput {
+        container: FindRect { left: 0.0, top: 0.0, width: 100.0, height: 300.0 },
+        range: FindRect { left: 200.0, top: 100.0, width: 40.0, height: 12.0 },
+        ancestors: move ancestors, horizontally: true
+    }
+    let plan = scroll_range_into_view(input)
+    assert plan.ancestors_left.len() == 3
+    assert plan.ancestors_left[0] == 0.0 && plan.ancestors_left[1] == 140.0 && plan.ancestors_left[2] == 5.0
+    assert plan.effects.len() == 1
+    match plan.effects[0] {
+        .AncestorLeft { index, value } => assert index == 1 && value == 140.0,
+        _ => assert false
+    }
+}

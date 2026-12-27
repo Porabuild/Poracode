@@ -1,0 +1,185 @@
+/// Searchable chat transcript text and ordered match collection. Uses the
+/// runtime item model and mirrors the displayed-text truth rules: live stream
+/// during streaming, completed authoritative payload when the producer marks
+/// it, otherwise the stream if present, then payload text blocks.
+namespace state
+
+@derive(Eq)
+priv struct FindAssistantPayload {
+    texts: Vec<str>
+    authoritative: bool
+}
+
+priv fn find_field_string(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if value.kind()? is .Str { return .Some(value.as_str()?) }
+    .None
+}
+
+priv fn find_field_true(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return false }
+    if value.kind()? is .Bool { return value.as_bool()? }
+    false
+}
+
+priv fn find_read_assistant_payload(payload: str) -> Option<FindAssistantPayload> fails { std.json.Bad } {
+    if payload.is_empty() { return .None }
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(content) = root.get_field("content")? else { return .None }
+    if !(content.kind()? is .Array) { return .None }
+    let texts: Vec<str> = []
+    let items = content
+    while items.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { continue }
+        let kind = find_field_string(block, "kind")? ?? ""
+        if kind != "text" { continue }
+        if find_field_string(block, "text")? is .Some(text) { texts.push(move text) }
+    }
+    if texts.is_empty() { return .None }
+    let authoritative = find_field_true(root, "displayAuthoritative")?
+    .Some(FindAssistantPayload { texts: move texts, authoritative })
+}
+
+priv fn find_blocks_text(payload: str) -> str fails { std.json.Bad } {
+    if payload.is_empty() { return "" }
+    let root = std.json.Cursor.new(payload)
+    let kind = root.kind()?
+    let blocks = if kind is .Array {
+        root
+    } else if kind is .Object {
+        let .Some(list) = root.get_field("content")? else { return "" }
+        if !(list.kind()? is .Array) { return "" }
+        list
+    } else {
+        return ""
+    }
+    let out = ""
+    let items = blocks
+    while items.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { continue }
+        let block_kind = find_field_string(entry, "kind")? ?? ""
+        if block_kind == "text" {
+            if find_field_string(entry, "text")? is .Some(text) { out.push(text) }
+        } else if block_kind == "file" {
+            let source = find_field_string(entry, "source")? ?? ""
+            if source != "attachment" {
+                if find_field_string(entry, "path")? is .Some(path) { out.push(path) }
+            }
+        } else if block_kind == "mcp" {
+            if find_field_string(entry, "name")? is .Some(name) {
+                out.push("@")
+                out.push(name)
+            }
+        } else if block_kind == "thread" {
+            if find_field_string(entry, "title")? is .Some(title) {
+                if find_field_string(entry, "threadId")? is .Some(thread_id) {
+                    out.push("@")
+                    if title.is_empty() { out.push(thread_id) } else { out.push(title) }
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// Searchable text contributed by a payload's content blocks. Text blocks are
+/// concatenated in order; non-attachment files contribute their path; MCP
+/// mentions contribute `@Name`; thread links contribute `@title` (or
+/// `@threadId` when the title is empty).
+pub fn find_blocks_to_text(payload: str) -> str {
+    let parsed: Option<str> = try { .Some(find_blocks_text(payload)?) } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn find_stream_tail(item: Item, role: str) -> Option<str> {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return .Some(item.streams[i].tail().to_owned()) }
+    }
+    .None
+}
+
+priv fn find_has_visible(text: str) -> bool {
+    for cp in text.chars() {
+        if !std.text.is_whitespace(cp) { return true }
+    }
+    false
+}
+
+priv fn find_join_payload_text(texts: [str], authoritative: bool) -> str {
+    let parts: Vec<str> = []
+    for i in 0..texts.len() {
+        if texts[i].is_empty() { continue }
+        parts.push(texts[i].clone())
+    }
+    let text = std.text.join(parts, "\n")
+    if authoritative && !find_has_visible(text) { return "" }
+    move text
+}
+
+/// The exact text an assistant message displays for Find and exports.
+/// Selection rule: completed authoritative payload wins; otherwise a nonempty
+/// stream wins; otherwise payload text blocks; otherwise empty. An
+/// authoritative payload whose joined text is all whitespace suppresses output.
+pub fn find_assistant_display_text(item: Item) -> str {
+    let stream = find_stream_tail(item, "assistant_text") ?? ""
+    let payload: Option<FindAssistantPayload> = find_read_assistant_payload(item.payload) catch { std.json.Bad { .. } => .None }
+    if item.status == "completed" && payload is .Some(data) && data.authoritative {
+        return find_join_payload_text(data.texts, true)
+    }
+    if !stream.is_empty() { return move stream }
+    if payload is .Some(data) { return find_join_payload_text(data.texts, false) }
+    ""
+}
+
+/// Searchable text for one runtime chat item: displayed assistant text,
+/// reasoning stream, or user payload blocks. Tool calls and other item kinds
+/// are not searched here.
+pub fn get_chat_item_search_text(item: Item) -> str {
+    match item.kind {
+        "assistant_message" => find_assistant_display_text(item),
+        "reasoning" => find_stream_tail(item, "reasoning_text") ?? "",
+        "user_message" => find_blocks_to_text(item.payload),
+        _ => ""
+    }
+}
+
+/// One visible timeline entry. `item = true` corresponds to a conversation
+/// item entry; `false` corresponds to a collapsed tool-call group, which Find
+/// skips.
+pub struct FindChatEntry {
+    pub id: str
+    pub item: bool = true
+}
+
+@derive(Eq)
+pub struct FindChatMatch {
+    pub item_id: str
+    pub item_index: u64
+    pub occurrence: u64
+}
+
+/// Flatten the visible timeline into ordered matches for `query`, one entry
+/// per non-overlapping occurrence so next/prev steps through every hit.
+/// `item_index` is the entry's index in `entries`, including skipped groups.
+pub fn collect_chat_matches(items: [Item], entries: [FindChatEntry], query: str, case_sensitive: bool) -> Vec<FindChatMatch> {
+    let matches: Vec<FindChatMatch> = []
+    if query.is_empty() || items.is_empty() || entries.is_empty() { return matches }
+    let positions = std.OrderedMap.new<str, u64>()
+    for i in 0..items.len() { positions.insert(items[i].id.clone(), i) }
+    for entry_index in 0..entries.len() {
+        if !entries[entry_index].item { continue }
+        let .Some(item_index) = positions.get_cloned(entries[entry_index].id) else { continue }
+        let text = get_chat_item_search_text(items[item_index])
+        if text.is_empty() { continue }
+        let count = protocol.count_occurrences(text, query, case_sensitive)
+        for occurrence in 0..count {
+            matches.push(FindChatMatch {
+                item_id: entries[entry_index].id.clone(),
+                item_index: entry_index,
+                occurrence
+            })
+        }
+    }
+    move matches
+}
