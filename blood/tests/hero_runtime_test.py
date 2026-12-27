@@ -24,6 +24,14 @@ class RuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Wasm adapter changed"):
                 hero.adapter(Path("untrusted"))
 
+    def test_frame_uses_the_matching_hero_adapter_exactly_once(self):
+        hero.verify_frame(build.CACHE)
+        frame = hero.FRAME_PATH.read_text()
+        self.assertEqual(frame.count(".win.step("), 1)
+        self.assertIn("s.model.metrics)", frame)
+        with self.assertRaisesRegex(ValueError, "Review BloodHeroUI"):
+            hero.frame_source(b"unexpected change")
+
     def test_desktop_and_browser_ship_the_reviewed_runtime(self):
         root = hero.ROOT.parent / "dist"
         index = (root / "web-blood/index.html").read_text()
@@ -42,6 +50,15 @@ class RuntimeTest(unittest.TestCase):
         self.assertNotIn("ui.studio(", host)
         self.assertNotIn("ui.configure(", host)
         self.assertNotIn("BloodInter", host)
+        self.assertNotIn("captureBatch", host)
+        self.assertNotIn("openWindow(bytes, CAP_W", host)
+        self.assertNotIn("create2d", host)
+        render = (web / "render.js").read_text()
+        self.assertIn("trimCap: (rawAlign & 4)", render)
+        self.assertIn("paintParagraph(ink, r, tx, by, scale)", render)
+        self.assertNotIn("ink.textBaseline = 'middle'", render)
+        self.assertIn("pol: (rawAlign & 16)", render)
+        self.assertIn("ink.textBaseline = 'alphabetic'", render)
 
 
 if __name__ == "__main__":

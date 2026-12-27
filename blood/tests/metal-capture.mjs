@@ -1,7 +1,7 @@
 import sharp from "sharp";
 
 // Blood v0.0.23 ui_metal_read_pixels returns sRGB(linearRGB * alpha).
-// hero.capture v0.1.3 swizzles BGRA into RGBA without changing that encoding.
+// hero.capture v0.1.4 swizzles BGRA into RGBA without changing that encoding.
 // Use the same linear-light division as ui_metal_save_png before encoding
 // straight-alpha PNG for comparisons with Chromium. Keep the raw file too.
 // Match Metal's float32 rounding on each step. A double-precision

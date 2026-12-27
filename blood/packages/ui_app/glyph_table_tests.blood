@@ -1,0 +1,63 @@
+namespace ui_app
+
+priv fn glyph_sample() -> Vec<f32> {
+    let widths:Vec<f32>=[]
+    for i in 0..570u64 {
+        let face=i/95
+        let cp=i%95+32
+        let scale=if face==4 {0.6} else if cp==105 {0.25} else if cp==87 {0.875} else {0.5}
+        widths.push(scale)
+    }
+    move widths
+}
+
+test "browser layout honors proportional advances, mono cells, fallback and active family changes" {
+    let metrics=GlyphTable {}
+    let regular=ui.Font {size_pt:13.0}
+    let wide:Vec<u8>=[87,87]
+    let thin:Vec<u8>=[105,105]
+    assert metrics.span(regular,wide.view_of())>metrics.span(regular,thin.view_of())
+    let widths=glyph_sample()
+    assert metrics.install(widths.view_of())
+    assert metrics.span(regular,wide.view_of())==22.75
+    assert metrics.span(regular,thin.view_of())==6.5
+    let mono=ui.Font {size_pt:13.0,face:ui.FACE_MONO}
+    let tabular=ui.Font {size_pt:13.0,face:ui.FACE_TABULAR_MONO}
+    assert metrics.span(mono,thin.view_of())==metrics.span(tabular,wide.view_of())
+    assert metrics.span(mono,thin.view_of())==metrics.span(mono,wide.view_of())
+    assert metrics.span(ui.Font {size_pt:26.0,letter_spacing:1.0},wide.view_of())==47.5
+    widths[55]=0.5
+    assert !metrics.install(widths.view_of()[0..569])
+    widths[569]=0.0
+    assert !metrics.install(widths.view_of())
+    widths[569]=4.0
+    assert !metrics.install(widths.view_of())
+    assert metrics.span(regular,wide.view_of())==22.75
+    widths[569]=1.0
+    assert metrics.install(widths.view_of()) && metrics.span(regular,wide.view_of())==13.0
+}
+
+test "browser measure uses line pitch, explicit breaks and bounded UTF-8 bytes without frame allocations" {
+    let table=GlyphTable {}
+    let sample=glyph_sample()
+    assert table.install(sample.view_of())
+    let font=ui.Font {size_pt:13.0,line_height:20.0,trim_line_height:false}
+    let words:Vec<u8>=[105,105,32,87,87]
+    let breaks:Vec<u8>=[87,10,10,87,10]
+    let cjk:Vec<u8>=[228,184,173,230,150,135]
+    let before=std.perf.heap_allocs()
+    let joined=table.wrapped(font,words.view_of(),40.0)
+    let split=table.wrapped(font,words.view_of(),24.0)
+    let long=table.wrapped(font,words.view_of(),12.0)
+    let blank=table.wrapped(font,breaks.view_of(),80.0)
+    let multi=table.wrapped(font,cjk.view_of(),13.0)
+    let truncated=table.span(font,cjk.view_of()[0..1])
+    let trim=table.wrapped(ui.Font {size_pt:13.0,line_height:20.0},words.view_of(),24.0)
+    let after=std.perf.heap_allocs()
+    assert before==after
+    assert trim.h==36.0 && trim.base==12.0 && trim.w==split.w
+    assert joined.w==35.75 && joined.h==20.0 && joined.base==15.0
+    assert split.w==22.75 && split.h==40.0 && long.h==60.0 && long.w==11.375
+    assert blank.h==80.0 && blank.w==11.375
+    assert multi.h==40.0 && multi.w>0.0 && truncated>0.0
+}

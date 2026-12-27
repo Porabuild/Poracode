@@ -1,6 +1,6 @@
 namespace ui_app
 
-// A pointer opening a 0.1.3 picker leaves focus on the trigger. In
+// A pointer opening a 0.1.4 picker leaves focus on the trigger. In
 // Poracode, Down must advance from the first available option so pointer
 // and keyboard users get the same selection when they switch input modes.
 priv fn picker_event(field:ui.Id,picker:hero.PickerState,move event:hero.PickerEvent) -> hero.PickerEvent {

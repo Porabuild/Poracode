@@ -608,8 +608,7 @@ export async function transport(port, redraw, options) {
     if (closed) return;
     const { dark, wrap, fontSize } = options.appearance();
     const changed = port.appearance(dark, wrap, fontSize, pointer.matches);
-    applyTheme(port, ink);
-    if (changed) redraw();
+    if (applyTheme(port, ink) || changed) redraw();
   }
   const initial = options.appearance();
   port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches);

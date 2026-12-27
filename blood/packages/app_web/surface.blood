@@ -1,13 +1,6 @@
 /// ui.web ABI adapted from Blood 0.0.23 tools/ui-preview/frame.blood (MIT, 2026 Anomaly).
 namespace app_web
 
-priv struct State {
-    model: ui_app.Model
-    outgoing: str = ""
-    device_patch:str = ""
-    surface: ui.web.Surface<ui_app.Msg>
-}
-
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let surface = ui.web.Surface.open<ui_app.Msg>(width, height, reduced)
@@ -28,16 +21,16 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     s.surface.shell.core.theme = hero.kit(s.model.theme)
     let expanding = !s.model.composer.expanded
     let drafting = s.model.page != .Draft
-    let h = s.surface.step(mut s.model, now_ns, kind, mods, a, b)
+    let h = step_web_surface(mut s, now_ns, kind, mods, a, b)
     if s.model.resume_wide_settings(s.surface.win) {
         s.surface.win.invalidate()
-        h=s.surface.step(mut s.model,now_ns,0,0,0,0)
+        h=step_web_surface(mut s,now_ns,0,0,0,0)
     }
     if !s.model.composer.expanded && s.model.page==.Conversation &&
         s.surface.win.focused()==ui_app.compact_editor() && s.model.can_edit() {
         s.model.composer.expanded=true
         s.surface.win.invalidate()
-        h=s.surface.step(mut s.model,now_ns,0,0,0,0)
+        h=step_web_surface(mut s,now_ns,0,0,0,0)
     }
     // Browser IMEs require focus inside the initiating gesture. A newly
     // exposed field only has a valid route after its first committed frame.
@@ -46,7 +39,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         let prompt = s.model.prompt_id()
         if s.surface.win.focused() != prompt && s.surface.win.field_route(prompt).is_some() {
             s.surface.win.input(mut s.model, .Focus(prompt))
-            h = s.surface.step(mut s.model, now_ns, 0, 0, 0, 0)
+            h = step_web_surface(mut s, now_ns, 0, 0, 0, 0)
         }
     }
     // An attachment or an error changes the position of the whole dock.
@@ -60,7 +53,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     if std.f32.abs(s.model.composer.scrim_height-top)>=0.5 {
         s.model.composer.scrim_height=top
         s.surface.win.invalidate()
-        h=s.surface.step(mut s.model,now_ns,0,0,0,0)
+        h=step_web_surface(mut s,now_ns,0,0,0,0)
     }
     s.model.fit_terminal(s.surface.win)
     s.model.track_controls(s.surface.win)
@@ -76,7 +69,9 @@ pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32
         if field.text_rev != basis { return false }
         return multiline(mut s, id, basis, command, anchor, caret, time_ns, data)
     }
-    s.surface.edit(mut s.model, id, time_ns, basis, command, anchor, caret, data)
+    let ok=s.surface.edit(mut s.model, id, time_ns, basis, command, anchor, caret, data)
+    if ok && s.sel_override && s.sel_focus.bits==id {s.sel_override=false}
+    ok
 }
 
 @export("read_surface_text")

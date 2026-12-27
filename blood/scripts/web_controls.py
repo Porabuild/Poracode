@@ -7,7 +7,7 @@ def window(source, replace):
       const bits = d.getUint16(A11Y.reserved, true)
       const field = d.getUint8(A11Y.role) === 8
       const inset = d.getUint32(A11Y.pad, true)""")
-    # Low bits 0..6 follow the v0.1.3 field ABI. Application-specific
+    # Low bits 0..6 follow the v0.1.4 field ABI. Application-specific
     # metadata above bit six is discriminated by the actual control role.
     source = replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
         passive: !!(bits & 2),

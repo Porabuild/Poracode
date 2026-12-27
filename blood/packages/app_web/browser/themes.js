@@ -112,6 +112,8 @@ export function paintBoot(dark) {
   }
 }
 
+const measured = new WeakMap();
+
 export function applyTheme(port, ink) {
   const resolved = port.theme();
   if (!resolved) return;
@@ -155,13 +157,22 @@ export function applyTheme(port, ink) {
   root.style.setProperty("--blood-mono", code);
   ui = next;
   mono = code;
-  if (ink) {
-    const widths = [];
-    for (const weight of [400, 500, 600, 700]) {
-      ink.font = weight + " 100px " + next;
-      for (let codePoint = 32; codePoint <= 126; codePoint++)
-        widths.push(ink.measureText(String.fromCharCode(codePoint)).width / 100);
-    }
-    port.advances(new Float32Array(widths));
+  if (!ink) return false;
+  return measureFaces(port, ink, next, code);
+}
+
+export function measureFaces(port, ink, next, code) {
+  const prior = measured.get(port);
+  if (prior?.ui === next && prior.mono === code) return false;
+  const widths = [];
+  // ui.FACE_REGULAR through ui.FACE_LIGHT, with the tabular mono
+  // slot sharing the resolved code family. Refresh on font changes.
+  for (const [face, weight] of [400, 500, 600, 700, 400, 300].entries()) {
+    ink.font = weight + " 100px " + (face === 4 ? code : next);
+    for (let codePoint = 32; codePoint <= 126; codePoint++)
+      widths.push(ink.measureText(String.fromCharCode(codePoint)).width / 100);
   }
+  if (!port.advances(new Float32Array(widths))) return false;
+  measured.set(port, { ui: next, mono: code });
+  return true;
 }

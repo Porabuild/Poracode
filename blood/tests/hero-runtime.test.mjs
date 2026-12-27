@@ -2,6 +2,42 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { openWeb, waitForSurface } from "./web.mjs";
 import { session } from "./settings-session.mjs";
+import { measureFaces } from "../packages/app_web/browser/themes.js";
+
+await test("the width table follows the active browser font per surface, including live face changes", () => {
+  const records = [];
+  const port = {
+    advances(widths) {
+      records.push(widths);
+      return true;
+    },
+  };
+  const ink = {
+    font: "",
+    measureText(text) {
+      return {
+        width: this.font.includes("Mono")
+          ? 60
+          : (text === "W" ? 80 : 35) + Number(this.font.slice(0, 3)) / 100,
+      };
+    },
+  };
+  assert.ok(measureFaces(port, ink, "Regular", "Mono"));
+  assert.equal(records[0].length, 570);
+  assert.deepEqual(
+    [0, 1, 2, 3, 4, 5].map((i) => Math.round(records[0][i * 95 + 55] * 100)),
+    [84, 85, 86, 87, 60, 83],
+  );
+  assert.equal(measureFaces(port, ink, "Regular", "Mono"), false);
+  assert.ok(measureFaces(port, ink, "Alternate", "Mono"));
+  assert.ok(measureFaces(port, ink, "Alternate", "OtherMono"));
+  assert.ok(measureFaces({ ...port }, ink, "Alternate", "OtherMono"));
+  assert.equal(records.length, 4);
+  const retry = { advances: () => false };
+  assert.equal(measureFaces(retry, ink, "Regular", "Mono"), false);
+  retry.advances = port.advances;
+  assert.ok(measureFaces(retry, ink, "Regular", "Mono"));
+});
 
 await test("the HeroUI host uses the physical viewport, respects the texture budget and paints without WebGPU", async () => {
   await openWeb(async (browser, endpoint) => {

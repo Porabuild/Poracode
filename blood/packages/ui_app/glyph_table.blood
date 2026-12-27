@@ -1,0 +1,137 @@
+namespace ui_app
+
+/// Normalized browser measurements, ordered by ui.FACE_*. The tabular and
+/// plain mono faces share one font. Use the HeroUI tables before hydration
+/// and for scalars outside the local font sample.
+pub struct GlyphTable {
+    priv widths:Vec<f32>=[]
+}
+
+pub fn GlyphTable.install(mut t:GlyphTable,widths:[f32]) -> bool {
+    if widths.len()!=570 {return false}
+    for width in widths {
+        if !width.is_finite() || width<=0.0 || width>3.0 {return false}
+    }
+    t.widths=widths.to_vec()
+    true
+}
+
+@budget(max_heap_allocs:0)
+fn GlyphTable.advance(t:GlyphTable,cp:u32,font:ui.Font) -> f32 {
+    let face=if font.face==ui.FACE_TABULAR_MONO {ui.FACE_MONO} else {font.face}
+    let sc=font.effective_scale()
+    if cp>=32 && cp<=126 && face<=ui.FACE_LIGHT && t.widths.len()==570 {
+        let i=face.to_u64()*95+(cp-32).to_u64()
+        return t.widths[i]*13.0*sc+font.letter_spacing
+    }
+    hero.core.inter_glyph_advance(cp,face)*sc+font.letter_spacing
+}
+
+// Keep the engine's line-height rounding and baseline even for empty lines.
+@budget(max_heap_allocs:0)
+priv fn web_lines(font:ui.Font,width:f32,lines:u64) -> ui.engine.GlyphMetrics {
+    let sc=font.effective_scale()
+    let pitch=16.0*sc
+    let base=12.0*sc
+    if font.line_height>0.0 && !font.trim_line_height && pitch>0.0 {
+        let target=std.f32.round(std.f32.min(ui.nonneg_f32(font.line_height),255.9375)*16.0)/16.0
+        let extra=target-pitch
+        base+=extra*(if extra>=0.0 {0.75} else {0.25})
+    }
+    ui.engine.GlyphMetrics {w:width,h:font.block_height(pitch,lines),base,cap:9.0*sc}
+}
+
+@derive(Copy)
+priv struct WrappedWidth {
+    widest:f32=0.0
+    line:f32=0.0
+    spaces:f32=0.0
+    count:u64=1
+}
+
+priv fn WrappedWidth.finish(mut row:WrappedWidth) {
+    row.widest=std.f32.max(row.widest,row.line)
+    row.line=0.0
+    row.spaces=0.0
+    row.count+=1
+}
+
+// Byte ranges come from the retained declaration slab. Never read a partial
+// scalar past its run or allocate per-word strings during layout.
+@budget(max_heap_allocs:0)
+priv fn GlyphTable.consume(t:GlyphTable,font:ui.Font,bytes:[u8],mut at:u64) -> f32 {
+    let first=bytes[at]
+    if first<128 {
+        at+=1
+        return t.advance(first.to_u32(),font)
+    }
+    let decoded:Option<std.text.Decoded>=try std.bytes.decode_utf8_at(bytes,at)
+    if decoded is .Some(value) {
+        at+=value.len
+        return t.advance(value.c,font)
+    }
+    at+=1
+    t.advance(0xfffd,font)
+}
+
+@budget(max_heap_allocs:0)
+fn GlyphTable.span(t:GlyphTable,font:ui.Font,bytes:[u8]) -> f32 {
+    let width=0.0f32
+    let i=0u64
+    while i<bytes.len() {width+=t.consume(font,bytes,mut i)}
+    width
+}
+
+@budget(max_heap_allocs:0)
+fn GlyphTable.wrapped(t:GlyphTable,font:ui.Font,bytes:[u8],width:f32) -> ui.engine.GlyphMetrics {
+    let limit=if width.is_finite() && width>0.0 {width} else {1.0}
+    let space=t.advance(32,font)
+    let row=WrappedWidth {}
+    let i=0u64
+    while i<bytes.len() {
+        if bytes[i]==10 {
+            row.finish()
+            i+=1
+        } else if bytes[i]==32 {
+            row.spaces+=space
+            i+=1
+        } else {
+            let from=i
+            let word=0.0f32
+            while i<bytes.len() && bytes[i]!=32 && bytes[i]!=10 {
+                word+=t.consume(font,bytes,mut i)
+            }
+            if row.line>0.0 && row.line+row.spaces+word>limit {row.finish()}
+            if word<=limit {
+                row.line+=row.spaces+word
+            } else {
+                // A long unbroken label or CJK run wraps inside the word.
+                let at=from
+                while at<i {
+                    let advance=t.consume(font,bytes,mut at)
+                    if row.line>0.0 && row.line+advance>limit {row.finish()}
+                    row.line+=advance
+                }
+            }
+            row.spaces=0.0
+        }
+    }
+    if row.line+row.spaces<=limit {row.line+=row.spaces}
+    web_lines(font,std.f32.max(row.widest,row.line),row.count)
+}
+
+impl ui.engine.TextSystem for GlyphTable {
+    fn line(t:GlyphTable,font:ui.Font,bytes:Vec<u8>,at:u32,len:u32) -> ui.engine.GlyphMetrics {
+        let start=std.num.min<u64>(at.to_u64(),bytes.len())
+        let end=std.num.min<u64>(start+len.to_u64(),bytes.len())
+        web_lines(font,t.span(font,bytes.view_of()[start..end]),1)
+    }
+    fn wrap(t:GlyphTable,font:ui.Font,bytes:Vec<u8>,at:u32,len:u32,width:f32) -> ui.engine.GlyphMetrics {
+        let start=std.num.min<u64>(at.to_u64(),bytes.len())
+        let end=std.num.min<u64>(start+len.to_u64(),bytes.len())
+        t.wrapped(font,bytes.view_of()[start..end],width)
+    }
+    fn empty(_t:GlyphTable,font:ui.Font) -> ui.engine.GlyphMetrics {
+        web_lines(font,0.0,1)
+    }
+}

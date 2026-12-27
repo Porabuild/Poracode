@@ -39,20 +39,20 @@ Lock {
     LockedDep {
       name: "hero"
       url: "https://github.com/Porabuild/BloodHeroUI.git"
-      version: "0.1.3"
-      ref: "refs/tags/v0.1.3"
-      commit: "564d480e2fa0fd8fb73b400a8c2c375d4e1e1d7b"
-      hash: "blake3:99c6dbfdcf0337b881836449f0c58330869591221b1ef3da01a9031a421a58f5"
+      version: "0.1.4"
+      ref: "refs/tags/v0.1.4"
+      commit: "c1b16d90e4d90da8e562ec7d0101e5da24b80b73"
+      hash: "blake3:d1a4cfdc2a25e77931c1ddb6ed187acf53b69f8535ea6529ef194e91592c5662"
       path: "packages/components"
       deps: ["color", "hero.core", "hero.theme", "svg", "ui", "ui.doc", "ui.tokens"]
     }
     LockedDep {
       name: "hero.capture"
       url: "https://github.com/Porabuild/BloodHeroUI.git"
-      version: "0.1.3"
-      ref: "refs/tags/v0.1.3"
-      commit: "564d480e2fa0fd8fb73b400a8c2c375d4e1e1d7b"
-      hash: "blake3:88dddb706d4ae59865413a39ff0ba17f090ced26110ea564807ec2158ac07280"
+      version: "0.1.4"
+      ref: "refs/tags/v0.1.4"
+      commit: "c1b16d90e4d90da8e562ec7d0101e5da24b80b73"
+      hash: "blake3:b7560be6c40ac6686b3962b3b5b6148b7f336aee09dae7b598f001f75d970530"
       path: "packages/headless"
       deps: ["hero.scene", "hero.theme", "image", "ui"]
       caps: [.Env, .Fs, .Process, .Stdio]
@@ -61,30 +61,30 @@ Lock {
     LockedDep {
       name: "hero.core"
       url: "https://github.com/Porabuild/BloodHeroUI.git"
-      version: "0.1.3"
-      ref: "refs/tags/v0.1.3"
-      commit: "564d480e2fa0fd8fb73b400a8c2c375d4e1e1d7b"
-      hash: "blake3:d97ed507f732ff6189565bc9df7d13373a563d1fc03e36557c64ffc3311369eb"
+      version: "0.1.4"
+      ref: "refs/tags/v0.1.4"
+      commit: "c1b16d90e4d90da8e562ec7d0101e5da24b80b73"
+      hash: "blake3:8b724c65e937cdd95d89b910e156eadd4619050eba978909ac6bec3214527de9"
       path: "packages/core"
       deps: ["color"]
     }
     LockedDep {
       name: "hero.scene"
       url: "https://github.com/Porabuild/BloodHeroUI.git"
-      version: "0.1.3"
-      ref: "refs/tags/v0.1.3"
-      commit: "564d480e2fa0fd8fb73b400a8c2c375d4e1e1d7b"
-      hash: "blake3:77ebeb78d4b7558bbab9f097a7daf144e3d5686a3e92c52585edff2b298f3f84"
+      version: "0.1.4"
+      ref: "refs/tags/v0.1.4"
+      commit: "c1b16d90e4d90da8e562ec7d0101e5da24b80b73"
+      hash: "blake3:d7496a1ad60dbeca6e6b510427ef85a2f3d09d020cc2562a502e65150f607bb7"
       path: "packages/scene"
       deps: ["ui"]
     }
     LockedDep {
       name: "hero.theme"
       url: "https://github.com/Porabuild/BloodHeroUI.git"
-      version: "0.1.3"
-      ref: "refs/tags/v0.1.3"
-      commit: "564d480e2fa0fd8fb73b400a8c2c375d4e1e1d7b"
-      hash: "blake3:3f85e4b36310a737394381763f35ed57e64985b69a07ca4fdcd6edf9cd262087"
+      version: "0.1.4"
+      ref: "refs/tags/v0.1.4"
+      commit: "c1b16d90e4d90da8e562ec7d0101e5da24b80b73"
+      hash: "blake3:e8607e19b559310a8696bb613f506ec853a10eb31c5efd56327dc6fc8ea67122"
       path: "packages/theme"
       deps: ["color", "hero.core"]
     }

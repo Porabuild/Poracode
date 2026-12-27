@@ -11,7 +11,7 @@ priv struct Control {
     h: f32
 }
 
-// v0.1.3 distinguishes Hero checkboxes, switches and radios using
+// v0.1.4 distinguishes Hero checkboxes, switches and radios using
 // semantic state. Only read state markers on choices, never field text.
 priv fn choice_role(role:ui.engine.Role,flags:u8,value:str) -> str {
     if role is .TextField {

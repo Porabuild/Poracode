@@ -62,22 +62,14 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
         return cells.to_f32() * face.size_pt * 0.6
     }
     if s.surface == .Desktop { return v.measure_text(text,face) }
-    if s.advances.len() != 380 || face.face > 3 { return v.measure_text(text,face) }
-    let base = face.face.to_u64() * 95
-    let extent = 0.0f32
-    let at = 0u64
-    while at < text.len() {
-        let c = text.byte(at)
-        if c >= 32 && c <= 126 {
-            extent += s.advances[base + c.to_u64() - 32]
-            at += 1
-        } else {
-            let after = std.text.next_grapheme(text,at)
-            extent += if std.text.grapheme_width(text[at..after]) > 1 { 1.0 } else { 0.6 }
-            at = after
-        }
+    let extent=0.0f32
+    let at=0u64
+    while at<text.len() {
+        let c=std.text.decode_char(text,at)
+        extent+=s.metrics.advance(c.c,face)
+        at+=c.len
     }
-    extent * face.size_pt
+    extent
 }
 
 /// Break only at complete graphemes. Keep individual syntax spans aligned

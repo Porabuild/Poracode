@@ -77,7 +77,7 @@ pub enum Msg {
 
 pub struct Model {
     pub artwork: Artwork = Artwork {}
-    pub advances: Vec<f32> = []
+    pub metrics: GlyphTable = GlyphTable {}
     pub catalog: state.Catalog = state.Catalog.source()
     pub theme: hero.theme.Theme
     pub code_wrap: bool = false

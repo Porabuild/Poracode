@@ -192,9 +192,7 @@ pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
 pub fn advances(handle: u64, widths: [f32]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    if widths.len() != 380 || s.model.connection.epoch != 0 { return false }
-    for value in widths { if !value.is_finite() || value <= 0.0 || value > 3.0 { return false } }
-    s.model.advances = widths.to_vec()
+    if !s.model.metrics.install(widths) {return false}
     s.surface.win.invalidate()
     true
 }

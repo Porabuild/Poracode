@@ -10,8 +10,8 @@ function paintLine(ink, value, x, y, width) {
     ink.fillText(value, x, y);
     return;
   }
-  // The headless layout font uses a fixed advance on Wasm. Preserve
-  // short proportional labels when the final glyph slightly overhangs.
+  // The renderer shapes complete words. Preserve short labels when
+  // kerning or a fallback face makes the final glyph slightly overhang.
   if (value.length < 64 && advance - width <= Math.min(width * 0.18, 7)) {
     ink.fillText(value, x, y, width);
     return;
