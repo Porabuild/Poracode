@@ -1,0 +1,164 @@
+namespace state
+
+pub struct SkillView {
+    pub skill:protocol.SkillEntry
+    pub display_name:str = ""
+    pub location:str = ""
+    pub content:str = ""
+    pub modified_at_ms:str = ""
+    pub loaded:bool = false
+    pub error:bool = false
+    pub save_error:bool = false
+    pub saving:bool = false
+    pub raw:bool = false
+    pub editing:bool = false
+    pub draft:str = ""
+}
+
+pub struct SkillOverride {
+    pub key:str
+    pub enabled:bool
+    pub seq:u64
+}
+
+pub struct SkillToggle {
+    pub key:str
+    pub path:str
+    pub locate:bool = false
+    pub resolved:bool = false
+    pub enabled:bool
+    pub seq:u64
+    pub destination:str
+    pub location:str
+    pub wsl:str
+    pub ticket:u64 = 0
+}
+
+pub struct SkillSettle {
+    pub key:str
+    pub seq:u64
+}
+
+pub struct SkillCache {
+    pub key:str
+    pub scan:protocol.SkillScan
+}
+
+pub struct MemorySkillSuggestion {
+    pub id:str = ""
+    pub project_id:str = ""
+    pub name:str = ""
+    pub description:str = ""
+    pub body:str = ""
+    pub scope:str = "global"
+    pub availability:str = "shared"
+    pub why:str = ""
+    pub status:str = "suggested"
+}
+
+pub struct SkillPage {
+    pub client:str=""
+    pub project_scope:str=""
+    pub host:str = ""
+    pub epoch:u64 = 0
+    pub platform:str = ""
+    pub active:bool = false
+    // Destination state
+    pub destination:str = "user"
+    pub target:SkillTarget = SkillTarget {}
+    pub discovered:Vec<str> = []
+    pub query:str = ""
+    pub filter:str = "all"
+    pub loading:bool = false
+    pub error:bool = false
+    pub scan:Option<protocol.SkillScan> = .None
+    pub scan_target:str = ""
+    pub revision:u64 = 0
+    priv scan_token:u64 = 0
+    priv scan_run:u64 = 0
+    priv scan_key:str = ""
+    priv cache:Vec<SkillCache> = []
+    // Optimistic toggles and mutations
+    pub overrides:Vec<SkillOverride> = []
+    priv toggles:Vec<SkillToggle> = []
+    priv settles:Vec<SkillSettle> = []
+    priv seq:u64 = 0
+    pub pending:Vec<str> = []
+    priv delete_token:u64 = 0
+    priv delete_id:str = ""
+    pub confirm_delete:Option<protocol.SkillEntry> = .None
+    pub failure:str = ""
+    pub notice:str = ""
+    pub notice_arg:str = ""
+    // View modal
+    pub view:Option<SkillView> = .None
+    priv view_read:u64 = 0
+    priv view_write:u64 = 0
+    // Import modal
+    pub import_open:bool = false
+    pub import_destination:str = "user"
+    pub import_availability:str = "shared"
+    pub import_mode:str = "copy"
+    pub import_replace:bool = false
+    pub import_selected:Vec<str> = []
+    pub import_expanded:Vec<str> = []
+    pub import_busy:bool = false
+    pub import_failed:bool = false
+    pub import_scan:Option<protocol.SkillScan> = .None
+    pub import_scan_target:str = ""
+    pub import_loading:bool = false
+    pub import_error:bool = false
+    priv import_scan_token:u64 = 0
+    priv import_scan_run:u64 = 0
+    priv import_token:u64 = 0
+    priv import_count:u64 = 0
+    // Marketplace modal
+    pub market_open:bool = false
+    pub market:str = "skills-sh"
+    pub market_catalog:Option<protocol.MarketplaceResult> = .None
+    pub market_catalog_kind:str = ""
+    pub market_loading:bool = false
+    pub market_error:bool = false
+    pub market_query:str = ""
+    pub market_source:str = "all"
+    pub market_sort:str = "rank"
+    pub market_availability:str = "shared"
+    pub market_official:bool = false
+    pub market_installing:str = ""
+    pub market_request_key:str = ""
+    priv market_token:u64 = 0
+    priv market_run:u64 = 0
+    priv market_install_token:u64 = 0
+    // Browser-local form pickers
+    pub picker:Option<SkillPick> = .None
+    // Main-local memory suggestions: typed outgoing request and result handler.
+    pub suggestions:Vec<MemorySkillSuggestion> = []
+    pub suggestion_requested:bool = false
+    priv suggestion_key:str = ""
+    pub suggestion_error:bool = false
+    pub suggestion_editing:str = ""
+    pub suggestion_name:str = ""
+    pub suggestion_description:str = ""
+    pub suggestion_body:str = ""
+    pub suggestion_pending:str = ""
+    priv memory_outgoing:str = ""
+    priv memory_result_kind:str = ""
+    priv memory_result_id:str = ""
+    // Desktop-only ensureHomeScopeProject request, wired by the shell.
+    pub home_outgoing:str = ""
+    priv home_prompt:str = ""
+    priv home_arg:str = ""
+}
+
+@derive(Copy, Eq)
+pub enum SkillPick {
+    Destination
+    AddDestination
+    ImportDestination
+    ImportMode
+    Status
+    MarketSource
+    MarketSort
+    MarketAvailability
+    MarketKind
+}

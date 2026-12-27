@@ -1,0 +1,162 @@
+namespace protocol
+
+priv fn sk_limit_text(text:str, limit:u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = std.text.floor_char_boundary(text, limit)
+    text[0..end].clone()
+}
+
+/// A shortened path or identifier could direct a mutation at another skill.
+/// Limit display copy independently, but always retain an exact action target.
+priv fn skill_identity(row:std.json.Cursor,key:str,limit:u64) -> str fails {std.json.Bad,Rejection} {
+    let value = required(row,key)?
+    if value.len() > limit { fail .Limit }
+    move value
+}
+
+priv fn sk_entry(row:std.json.Cursor) -> SkillEntry fails { std.json.Bad, Rejection } {
+    let entry = SkillEntry {
+        id: skill_identity(row,"id",4096)?
+        name: skill_identity(row,"name",512)?
+        description: sk_limit_text(row.str_or("description","")?, 16384)
+        folder_name: skill_identity(row,"folderName",512)?
+        absolute_path: skill_identity(row,"absolutePath",16384)?
+        skill_file_path: skill_identity(row,"skillFilePath",16384)?
+        root_path: skill_identity(row,"rootPath",16384)?
+        provider_id: skill_identity(row,"providerId",512)?
+        provider_label: sk_limit_text(required(row,"providerLabel")?, 512)
+        provider_group_id: sk_limit_text(row.str_or("providerGroupId","")?, 512)
+        provider_group_label: sk_limit_text(row.str_or("providerGroupLabel","")?, 512)
+        provider_group_order: row.i64_or("providerGroupOrder", 0i64)?
+        scope: required(row,"scope")?
+        scope_label: sk_limit_text(required(row,"scopeLabel")?, 512)
+        availability: row.str_or("availability","")?
+        origin: required(row,"origin")?
+        plugin_id: sk_limit_text(row.str_or("pluginId","")?, 512)
+        plugin_name: sk_limit_text(row.str_or("pluginName","")?, 512)
+        enabled: row.bool_or("enabled", false)?
+        mutable: row.bool_or("mutable", false)?
+        valid: row.bool_or("valid", true)?
+        portable: row.bool_or("portable", true)?
+        linked: row.bool_or("linked", false)?
+        import_state: row.str_or("importState","")?
+        source_path: sk_limit_text(row.str_or("sourcePath","")?, 16384)
+        invalid_reason: row.str_or("invalidReason","")?
+        invocation: row.str_or("invocation","")?
+    }
+    if entry.scope != "global" && entry.scope != "project" { fail .Invalid }
+    if entry.origin != "managed" && entry.origin != "external" && entry.origin != "built-in" && entry.origin != "plugin" {
+        fail .Invalid
+    }
+    move entry
+}
+
+pub fn skill_scan(raw:str) -> SkillScan fails { std.json.Bad, Rejection } {
+    if raw.is_empty() || raw.len() > 16777216 { fail .Limit }
+    let row = std.json.Cursor.new(raw)
+    let result = SkillScan { can_link_to_global: row.bool_or("canLinkToGlobal", true)? }
+    let skills = row.field("skills")?
+    while skills.next_elem()? is .Some(item) {
+        if result.skills.len() >= 8192 { fail .Limit }
+        result.skills.push(sk_entry(item)?)
+    }
+    let effective = row.field("effectiveSkillIds")?
+    while effective.next_elem()? is .Some(item) {
+        if result.effective.len() >= 8192 { fail .Limit }
+        result.effective.push(item.as_str()?)
+    }
+    if row.opt_str("invocation")? is .Some(kind) {
+        if kind != "slash" && kind != "dollar" && kind != "prompt" && kind != "skill" { fail .Invalid }
+        result.invocation = move kind
+    }
+    let issues = row.field("issues")?
+    while issues.next_elem()? is .Some(item) {
+        if result.issues.len() >= 1024 { fail .Limit }
+        result.issues.push(SkillIssue {
+            provider_id: sk_limit_text(item.str_or("providerId","")?, 512)
+            path: sk_limit_text(item.str_or("path","")?, 16384)
+            message: sk_limit_text(item.str_or("message","")?, 4096)
+        })
+    }
+    move result
+}
+
+priv fn sk_market_skill(row:std.json.Cursor) -> MarketplaceSkill fails { std.json.Bad, Rejection } {
+    let item = MarketplaceSkill {
+        id: skill_identity(row,"id",2048)?
+        marketplace: required(row,"marketplace")?
+        name: skill_identity(row,"name",512)?
+        description: sk_limit_text(row.str_or("description","")?, 8192)
+        source: skill_identity(row,"source",512)?
+        skill_id: skill_identity(row,"skillId",512)?
+        source_ref: sk_limit_text(row.str_or("sourceRef","")?, 512)
+        source_path: sk_limit_text(row.str_or("sourcePath","")?, 2048)
+        installs: row.opt_u64("installs")?
+        stars: row.opt_u64("stars")?
+        votes: row.opt_u64("votes")?
+        security_grade: row.str_or("securityGrade","")?
+        updated_at: sk_limit_text(row.str_or("updatedAt","")?, 128)
+        official: row.bool_or("official", false)?
+        rank: row.u64_or("rank", 0)?
+    }
+    if item.marketplace != "skills-sh" && item.marketplace != "skills-directory" { fail .Invalid }
+    if item.rank == 0 { fail .Invalid }
+    if row.opt_field("weeklyInstalls")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(value) {
+            if item.weekly.len() >= 64 { fail .Limit }
+            item.weekly.push(value.as_u64()?)
+        }
+    }
+    move item
+}
+
+pub fn skill_marketplace_result(raw:str) -> MarketplaceResult fails { std.json.Bad, Rejection } {
+    if raw.is_empty() || raw.len() > 16777216 { fail .Limit }
+    let row = std.json.Cursor.new(raw)
+    let result = MarketplaceResult {
+        marketplace: required(row,"marketplace")?
+        total: row.u64_or("total", 0)?
+    }
+    let list = row.field("skills")?
+    while list.next_elem()? is .Some(item) {
+        if result.skills.len() >= 2048 { fail .Limit }
+        let skill = sk_market_skill(item)?
+        if skill.marketplace != result.marketplace { fail .Invalid }
+        result.skills.push(move skill)
+    }
+    move result
+}
+
+pub fn skill_external_file(raw:str) -> ExternalFile fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    let content = row.opt_str("content")?
+    ExternalFile {
+        path: sk_limit_text(row.str_or("path","")?, 16384)
+        status: required(row,"status")?
+        modified_at_ms: if row.get_field("modifiedAtMs")?.is_some() {modified(row)?} else {""}
+        has_content: content.is_some()
+        content: content ?? ""
+    }
+}
+
+pub fn skill_modified_at(raw:str) -> str fails {std.json.Bad,Rejection} {
+    modified(std.json.Cursor.new(raw))?
+}
+
+pub fn skill_imported(raw:str) -> Vec<str> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    let out:Vec<str> = []
+    let list = row.field("imported")?
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= 1024 { fail .Limit }
+        out.push(sk_limit_text(item.as_str()?, 16384))
+    }
+    move out
+}
+
+pub fn skill_installed(raw:str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    let value = if row.opt_str("installedPath")? is .Some(path) { path } else { row.str_or("installed","")? }
+    sk_limit_text(value, 16384)
+}

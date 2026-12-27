@@ -1,0 +1,77 @@
+namespace ui_app
+
+test "switching the Skills destination or leaving the page fences private suggestion replies" {
+    let m=provide {std.sys.Host} {po_model(.Desktop)?}
+    m.managed=true
+    m.open_options("skills",true)
+    let .Some(first)=m.take_skill_device() else {assert false;return}
+    assert !first.home && first.payload=="{\"action\":\"suggestions\"}" && m.take_skill_device().is_none()
+    m.skill_page_action(.PickDestination {id:"project:project-fixture-001"})
+    let .Some(next)=m.take_skill_device() else {assert false;return}
+    assert next.id>first.id
+    assert std.json.Cursor.new(next.payload).field("projectId")?.as_str()?=="project-fixture-001"
+    assert !m.skill_device_result(first.epoch,first.id,true,"[]")
+    assert m.skill_ui.in_flight && !m.skill_page.suggestion_error
+    assert m.skill_device_result(next.epoch,next.id,true,"[]")
+    assert !m.skill_ui.in_flight && m.skill_page.suggestions.is_empty()
+    m.skill_page_action(.PickDestination {id:"user"})
+    let .Some(stale)=m.take_skill_device() else {assert false;return}
+    m.options_action(.Close)
+    assert !m.skill_device_result(stale.epoch,stale.id,true,"[]")
+    assert !m.skill_page.active && m.skill_page.suggestions.is_empty()
+    m.open_options("skills",true)
+    let .Some(reopened)=m.take_skill_device() else {assert false;return}
+    assert reopened.id>stale.id && !m.skill_device_result(stale.epoch,stale.id,true,"[]")
+    assert m.skill_ui.in_flight
+    m.connection.nonce="second-client"
+    assert !m.skill_device_result(reopened.epoch,reopened.id,true,"[]")
+    m.update_skill_page()
+    assert m.skill_page.client=="second-client"
+}
+
+test "a paired desktop or web Skills page cannot issue a private owner command" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let m=provide {std.sys.Host} {po_model(surface)?}
+        m.remote_session=true
+        m.open_options("skills",true)
+        assert m.take_skill_device().is_none()
+        assert m.skill_page.platform=="darwin"
+        let .Some(scan)=m.connection.take() else {assert false;return}
+        assert protocol.call_name(scan.body)?=="scanSkills"
+        assert std.json.Cursor.new(scan.body).field("payload")?.get_field("projectLocation")?.is_none()
+        assert m.connection.accept(scan,200,ui_scan([],true),"")
+        m.update_skill_page()
+        assert m.skill_page.scan.is_some()
+        assert m.take_skill_device().is_none()
+    }
+}
+
+test "project Skills starts directly on its own descriptor and does not request the user location first" {
+    for (surface,width) in [(Surface.Desktop,1280.0f32),(Surface.Browser,1280.0),(Surface.Browser,390.0)] {
+        let m=provide {std.sys.Host} {po_model(surface)?}
+        m.managed=surface==.Desktop
+        m.open_project_options()
+        let .Some(repos)=m.connection.take() else {assert false;return}
+        assert m.connection.accept(repos,200,po_repos_answer(),"")
+        m.project_options.reconcile(mut m.connection)
+        m.update_project_options(.Section(.Skills))
+        assert m.skill_page.target.project_id=="project-fixture-001"
+        let .Some(scan)=m.connection.take() else {assert false;return}
+        assert protocol.call_name(scan.body)?=="scanSkills"
+        let location=std.json.Cursor.new(scan.body).field("payload")?.field("projectLocation")?
+        assert location.field("kind")?.as_str()?=="posix"
+        assert location.field("path")?.as_str()?=="/Users/fixture/project"
+        assert m.connection.accept(scan,200,ui_scan([],true),"")
+        m.update_skill_page()
+        assert m.skill_page.scan.is_some() && m.connection.take().is_none()
+        let h=hero.scene.Harness.open<Model,Msg>(move m,width,844.0,true)
+        h.redraw()
+        let _=h.settle(90)
+        let base=if width<768.0 {"surface/project-options/compact/body/skills"}
+            else {"surface/project-options/shell/content/scroll/center/inner/skills"}
+        assert h.speak("$base/description").contains("Project skills are available only")
+        assert h.find("$base/body/toolbar/location").is_some()
+        h.model.update_project_options(.Back)
+        assert !h.model.skill_page.active && h.model.take_skill_device().is_none()
+    }
+}

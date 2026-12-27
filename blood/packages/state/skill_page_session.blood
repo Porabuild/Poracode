@@ -1,0 +1,126 @@
+namespace state
+
+/// Retire every in-flight token before leaving or changing host authority.
+pub fn SkillPage.retire(mut p:SkillPage, mut c:Connection) {
+    if !p.owns(c) {p=SkillPage.new();return}
+    if p.scan_token != 0 { c.release_read(p.scan_token); p.scan_token = 0 }
+    for i in 0..p.toggles.len() {
+        if p.toggles[i].ticket != 0 { c.release_read(p.toggles[i].ticket); p.toggles[i].ticket = 0 }
+    }
+    if p.delete_token != 0 { c.release_read(p.delete_token); p.delete_token = 0 }
+    if p.view_read != 0 { c.release_read(p.view_read); p.view_read = 0 }
+    if p.view_write != 0 { c.release_read(p.view_write); p.view_write = 0 }
+    if p.import_token != 0 { c.release_read(p.import_token); p.import_token = 0 }
+    if p.import_scan_token != 0 { c.release_read(p.import_scan_token); p.import_scan_token = 0 }
+    if p.market_token != 0 { c.release_read(p.market_token); p.market_token = 0 }
+    if p.market_install_token != 0 { c.release_read(p.market_install_token); p.market_install_token = 0 }
+    p.toggles.clear()
+    p.pending.clear()
+    p.seq += 1
+}
+
+pub fn SkillPage.owns(p:SkillPage,c:Connection) -> bool {
+    p.host==c.host_id && p.epoch==c.epoch && p.client==c.nonce
+}
+
+/// Request numbers can repeat across hosts, clients and epochs. Drop
+/// previous projections without releasing a new client's in-flight reads.
+pub fn SkillPage.bind(mut p:SkillPage,mut c:Connection,platform:str) -> bool {
+    if p.owns(c) {
+        if p.platform!=platform {p.platform=platform.clone()}
+        return false
+    }
+    let previous=p.revision
+    p=SkillPage.new()
+    p.client=c.nonce.clone()
+    p.host=c.host_id.clone()
+    p.epoch=c.epoch
+    p.platform=platform.clone()
+    p.revision=previous+1
+    true
+}
+
+/// Called when the settings overlay enters the Skills section.
+pub fn SkillPage.open(mut p:SkillPage, mut c:Connection, platform:str, workspace:Workspace) {
+    p.open_in(mut c,platform,workspace,"")
+}
+
+pub fn SkillPage.open_in(mut p:SkillPage,mut c:Connection,platform:str,workspace:Workspace,project:str) {
+    p.bind(mut c, platform)
+    if p.active && p.project_scope==project {return}
+    if p.active {p.close(mut c)}
+    p.active = true
+    p.project_scope=project.clone()
+    p.destination = if project.is_empty() {"user"} else {"project:$project"}
+    p.target = skill_resolve_target(p.destination, workspace, p.discovered)
+    p.query = ""
+    p.filter = "all"
+    p.failure = ""
+    p.notice = ""
+    p.notice_arg = ""
+    p.error = false
+    p.loading = false
+    p.confirm_delete = .None
+    p.view = .None
+    p.import_open = false
+    p.market_open = false
+    p.picker = .None
+    p.overrides.clear()
+    p.settles.clear()
+    p.pending.clear()
+    p.suggestions.clear()
+    p.suggestion_requested = false
+    p.suggestion_key = ""
+    p.suggestion_error = false
+    p.suggestion_editing = ""
+    p.suggestion_pending = ""
+    p.revision += 1
+    skill_page_show_cached(mut p)
+    let _ = p.reload(mut c)
+}
+
+/// Called whenever the overlay leaves the Skills section or host changes.
+pub fn SkillPage.close(mut p:SkillPage, mut c:Connection) {
+    if !p.active {
+        if p.scan_token != 0 || p.view is .Some(_) || p.market_open || p.import_open { p.retire(mut c) }
+        return
+    }
+    p.retire(mut c)
+    p.active = false
+    p.memory_outgoing=""
+    p.home_outgoing=""
+    p.home_prompt=""
+    p.home_arg=""
+    p.suggestions.clear()
+    p.suggestion_pending=""
+    p.suggestion_editing=""
+    p.suggestion_body=""
+    p.suggestion_description=""
+    p.suggestion_name=""
+    p.scan = .None
+    p.scan_target = ""
+    p.scan_key = ""
+    p.loading = false
+    p.error = false
+    p.query = ""
+    p.filter = "all"
+    p.overrides.clear()
+    p.settles.clear()
+    p.confirm_delete = .None
+    p.view = .None
+    p.import_open = false
+    p.import_scan = .None
+    p.import_loading = false
+    p.import_error = false
+    p.import_selected.clear()
+    p.import_expanded.clear()
+    p.market_open = false
+    p.market_catalog = .None
+    p.market_catalog_kind = ""
+    p.market_loading = false
+    p.market_error = false
+    p.market_installing = ""
+    p.market_request_key = ""
+    p.picker = .None
+    p.revision += 1
+}

@@ -61,6 +61,7 @@ priv fn po_icon_catalog(mut v: ui.View<Msg>, key: str, query: str, t: hero.theme
 }
 
 pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    if skill_project_view(s) {skill_page_modals(s,mut v)}
     if memory_project_view(s) {memory_page_dialogs(s,mut v)}
     if server_project_view(s) {server_page_modals(s,mut v)}
     let p = s.project_options

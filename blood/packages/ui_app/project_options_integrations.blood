@@ -37,13 +37,8 @@ priv fn po_plugins(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
 
 priv fn po_skills(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
     if !compact_mode { po_heading(s, mut v, t, "Skills", 12.0) }
-    hero.text(mut v, "description", s.catalog.text("Project skills are available only when agents run in this project. Each provider applies its own precedence rules when names overlap."), t,
-        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-    v.spacer("gap", .Hug, .Fixed(16.0))
-    po_scope_heading(s, mut v, t, "environment")
-    v.col("delegate-skills", ui.Box { pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0 }) }) { mut v =>
-        hero.text(mut v, "note", s.catalog.text("Shared Skills editor from Settings applies here at project scope."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-    }
+    let width=project_section_width(s,v.width())
+    skill_page_content(s,mut v,width)
 }
 
 priv fn po_memory(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {

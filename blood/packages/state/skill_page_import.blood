@@ -1,0 +1,299 @@
+namespace state
+
+pub fn SkillPage.import_candidates(p:SkillPage) -> Vec<protocol.SkillEntry> {
+    let out:Vec<protocol.SkillEntry> = []
+    let .Some(scan) = p.scan else { return move out }
+    for i in 0..scan.skills.len() {
+        let skill = scan.skills[i].clone()
+        if skill.scope != p.target.scope || skill.origin != "external" || !skill.valid || !skill.portable { continue }
+        out.push(move skill)
+    }
+    move out
+}
+
+pub fn SkillPage.import_target(p:SkillPage, workspace:Workspace) -> SkillTarget {
+    skill_resolve_target(p.import_destination, workspace, p.discovered)
+}
+
+priv fn skill_import_scan_for(p:SkillPage, workspace:Workspace) -> Option<protocol.SkillScan> {
+    let destination = p.import_target(workspace)
+    if destination.id == p.target.id { return p.scan.clone() }
+    if p.import_scan_target == destination.id { return p.import_scan.clone() }
+    .None
+}
+
+pub fn SkillPage.import_state_for(p:SkillPage, workspace:Workspace, skill:protocol.SkillEntry) -> str {
+    let destination = p.import_target(workspace)
+    let .Some(scan) = skill_import_scan_for(p, workspace) else { return "available" }
+    let folder = std.text.lower(skill.folder_name)
+    let found = scan.skills.find_index { item =>
+        item.origin == "managed" && item.scope == destination.scope &&
+        (if item.availability.is_empty() { "shared" } else { item.availability }) == p.import_availability &&
+        std.text.lower(item.folder_name) == folder
+    }
+    if found.is_none() { return "available" }
+    if p.import_availability == "shared" && destination.id == p.target.id &&
+        skill.scope == destination.scope && skill.import_state == "already-imported" { return "already-imported" }
+    "conflict"
+}
+
+pub fn SkillPage.import_effective_scan(p:SkillPage, workspace:Workspace) -> bool {
+    skill_import_scan_for(p, workspace).is_some()
+}
+
+pub fn SkillPage.import_allowed(p:SkillPage, workspace:Workspace, skill:protocol.SkillEntry) -> bool {
+    let state_value = p.import_state_for(workspace, skill)
+    state_value == "available" || (state_value == "conflict" && p.import_replace)
+}
+
+pub fn SkillPage.import_can_link(p:SkillPage, workspace:Workspace) -> bool {
+    let .Some(scan) = p.scan else { return false }
+    p.target.id == "user" && p.import_destination == "user" && scan.can_link_to_global
+}
+
+pub fn SkillPage.import_can_submit(p:SkillPage, workspace:Workspace) -> bool {
+    if !p.import_open || p.import_busy || !skill_import_scan_for(p, workspace).is_some() { return false }
+    let candidates = p.import_candidates()
+    let count = 0u64
+    let conflict = false
+    for i in 0..candidates.len() {
+        if !p.import_selected.contains(candidates[i].id) { continue }
+        count += 1
+        if p.import_state_for(workspace, candidates[i]) == "conflict" { conflict = true }
+    }
+    if count == 0 || (conflict && !p.import_replace) { return false }
+    true
+}
+
+pub fn SkillPage.import_groups(p:SkillPage) -> Vec<SkillGroup> {
+    let candidates = p.import_candidates()
+    let groups:Vec<SkillGroup> = []
+    for i in 0..candidates.len() {
+        let skill = candidates[i].clone()
+        let key = "${skill.scope}:${skill.provider_id}"
+        if (groups.find_index { item => item.key == key }) is .Some(index) {
+            groups[index].skills.push(move skill)
+        } else {
+            let first = move skill
+            let group = SkillGroup {
+                key:key.clone(), title:first.provider_label.clone(), subtitle:first.root_path.clone(), skills:[]
+            }
+            group.skills.push(move first)
+            groups.push(move group)
+        }
+    }
+    move groups
+}
+
+pub fn SkillPage.open_import(mut p:SkillPage) {
+    if p.scan.is_none() { return }
+    p.import_open = true
+    p.import_destination = p.destination.clone()
+    p.import_availability = "shared"
+    p.import_mode = "copy"
+    p.import_replace = false
+    p.import_selected.clear()
+    p.import_expanded.clear()
+    p.import_busy = false
+    p.import_failed = false
+    p.import_scan = .None
+    p.import_scan_target = ""
+    p.import_loading = false
+    p.import_error = false
+    p.picker = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.close_import(mut p:SkillPage, mut c:Connection) {
+    if p.import_token != 0 { c.release_read(p.import_token); p.import_token = 0 }
+    if p.import_scan_token != 0 { c.release_read(p.import_scan_token); p.import_scan_token = 0 }
+    p.import_open = false
+    p.import_busy = false
+    p.import_failed = false
+    p.import_scan = .None
+    p.import_scan_target = ""
+    p.import_loading = false
+    p.import_error = false
+    p.import_selected.clear()
+    p.import_expanded.clear()
+    p.revision += 1
+}
+
+pub fn SkillPage.import_select_destination(mut p:SkillPage, mut c:Connection, workspace:Workspace, id:str) {
+    if !p.import_open { return }
+    let destination = skill_resolve_target(id, workspace, p.discovered)
+    p.import_destination = destination.id.clone()
+    p.import_selected.clear()
+    p.import_replace = false
+    p.import_mode = "copy"
+    p.picker = .None
+    if p.import_scan_token != 0 { c.release_read(p.import_scan_token); p.import_scan_token = 0 }
+    p.import_scan = .None
+    p.import_scan_target = ""
+    p.import_loading = false
+    p.import_error = false
+    p.revision += 1
+    if destination.id == p.target.id { return }
+    if !c.can_call("scanSkills") {
+        p.import_error = true
+        return
+    }
+    p.import_scan_run += 1
+    p.import_loading = true
+    let body = protocol.skill_scan_payload(destination.location, destination.wsl)
+    let result:Option<u64> = try c.call("scanSkills", body)
+    if result is .Some(token) {
+        p.import_scan_token = token
+        p.import_scan_target = destination.id.clone()
+    } else {
+        p.import_loading = false
+        p.import_error = true
+    }
+    p.revision += 1
+}
+
+pub fn SkillPage.import_destination_done(mut p:SkillPage, mut c:Connection) {
+    if p.import_scan_token == 0 { return }
+    let token = p.import_scan_token
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(token) else { return }
+    p.import_scan_token = 0
+    p.import_loading = false
+    if reply.ok() {
+        let parsed:Option<protocol.SkillScan> = try protocol.skill_scan(reply.data)
+        if parsed is .Some(scan) {
+            p.import_scan = .Some(move scan)
+            p.import_error = false
+        } else {
+            p.import_error = true
+        }
+    } else {
+        p.import_error = true
+    }
+    p.revision += 1
+}
+
+pub fn SkillPage.set_import_availability(mut p:SkillPage, value:str) {
+    let next = if value == "poracode" { "poracode" } else { "shared" }
+    if p.import_availability == next { return }
+    p.import_availability = next.clone()
+    p.import_selected.clear()
+    p.import_replace = false
+    p.picker = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.set_import_mode(mut p:SkillPage, value:str, workspace:Workspace) {
+    let next = if value == "link" && p.import_can_link(workspace) { "link" } else { "copy" }
+    if p.import_mode == next { return }
+    p.import_mode = next.clone()
+    p.picker = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.set_import_replace(mut p:SkillPage, value:bool) {
+    p.import_replace = value
+    p.revision += 1
+}
+
+pub fn SkillPage.toggle_import_selected(mut p:SkillPage, workspace:Workspace, skill:protocol.SkillEntry) {
+    if !p.import_open || !p.import_allowed(workspace, skill) { return }
+    if p.import_selected.contains(skill.id) { p.import_selected.retain { item => item != skill.id } }
+    else { p.import_selected.push(skill.id.clone()) }
+    p.revision += 1
+}
+
+pub fn SkillPage.toggle_import_group(mut p:SkillPage, key:str) {
+    if p.import_expanded.contains(key) { p.import_expanded.retain { item => item != key } }
+    else { p.import_expanded.push(key.clone()) }
+    p.revision += 1
+}
+
+pub fn SkillPage.import_select_all(mut p:SkillPage, workspace:Workspace) {
+    let candidates = p.import_candidates()
+    let selectable:Vec<str> = []
+    let all_selected = true
+    for i in 0..candidates.len() {
+        if !p.import_allowed(workspace, candidates[i]) { continue }
+        selectable.push(candidates[i].id.clone())
+        if !p.import_selected.contains(candidates[i].id) { all_selected = false }
+    }
+    p.import_selected.clear()
+    if !all_selected {
+        for i in 0..selectable.len() { p.import_selected.push(selectable[i].clone()) }
+    }
+    p.revision += 1
+}
+
+pub fn SkillPage.import_submit(mut p:SkillPage, mut c:Connection, workspace:Workspace) -> bool {
+    if p.import_busy || p.import_token != 0 { return false }
+    if !p.import_can_submit(workspace) { return false }
+    if !c.can_call("importSkills") {
+        p.import_failed = true
+        p.revision += 1
+        return false
+    }
+    let destination = p.import_target(workspace)
+    let source_project = if p.target.scope == "project" { p.target.location.clone() } else { "" }
+    let source_wsl = if p.target.scope != "project" && !p.target.wsl.is_empty() { p.target.wsl.clone() } else { "" }
+    let items:Vec<str> = []
+    let candidates = p.import_candidates()
+    for i in 0..candidates.len() {
+        let skill = candidates[i]
+        if !p.import_selected.contains(skill.id) { continue }
+        items.push(protocol.skill_import_item(protocol.SkillImportItem {
+            source_path:skill.absolute_path.clone(), source_location:source_project.clone()
+            source_wsl:source_wsl.clone(), destination_scope:destination.scope.clone()
+            availability:p.import_availability.clone(), mode:p.import_mode.clone()
+            replace:p.import_replace, location:destination.location.clone(), wsl:destination.wsl.clone()
+        }))
+    }
+    if items.is_empty() { return false }
+    let body = protocol.skill_import_payload(items)
+    let result:Option<u64> = try c.call("importSkills", body)
+    let .Some(token) = result else {
+        p.import_failed = true
+        p.revision += 1
+        return false
+    }
+    p.import_token = token
+    p.import_busy = true
+    p.import_failed = false
+    p.import_count = 0u64
+    for skill in candidates {
+        if p.import_selected.contains(skill.id) { p.import_count += 1 }
+    }
+    p.revision += 1
+    true
+}
+
+pub fn SkillPage.import_done(mut p:SkillPage, mut c:Connection) {
+    if p.import_token == 0 { return }
+    let token = p.import_token
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(token) else { return }
+    p.import_token = 0
+    p.import_busy = false
+    if reply.ok() {
+        let parsed:Option<Vec<str>> = try protocol.skill_imported(reply.data)
+        if parsed.is_none() {
+            p.import_failed = true
+        } else {
+            let count = p.import_count
+            p.import_open = false
+            p.import_selected.clear()
+            p.import_expanded.clear()
+            p.import_scan = .None
+            p.import_scan_target = ""
+            p.notice = if count == 1 { "Imported 1 skill." } else { "Imported {0} skills." }
+            p.notice_arg = "$count"
+            let _ = p.reload(mut c)
+        }
+    } else {
+        p.import_failed = true
+    }
+    p.revision += 1
+}
+
+// ---------------------------------------------------------------------------
+// Marketplace modal

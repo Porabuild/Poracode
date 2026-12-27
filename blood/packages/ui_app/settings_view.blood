@@ -17,6 +17,7 @@ pub enum OptionsAction {
 priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="appearance" {s.appearance_leave()}
     if s.directory.active=="profile" {s.close_profile()}
+    if s.directory.active=="skills" {s.leave_skill_page()}
     if s.directory.active=="memory" {s.memory_page_leave()}
     if s.directory.active=="mcpServers" {s.server_page_leave()}
 }
@@ -26,6 +27,7 @@ priv fn Model.enter_section(mut s:Model) {
     match s.directory.active {
         "appearance"=>s.appearance_activate()
         "profile"=>s.open_profile()
+        "skills"=>s.skill_page_sync()
         "memory"=>s.memory_page_enter()
         "mcpServers"=>{s.server_page_open();s.update_server_page()}
         "changelog"=>s.releases.acknowledge(false)
@@ -36,7 +38,7 @@ priv fn Model.enter_section(mut s:Model) {
 /// Resizing the compact index to a split pane remounts its last section.
 /// Returning to the phone index must still release that section's reads.
 pub fn Model.resume_wide_settings(mut s:Model,scene:ui.Scene<Msg>) -> bool {
-    if s.project_options.open && !s.project_options.compact_section && (s.project_options.section==.Mcp || s.project_options.section==.Memory) {
+    if s.project_options.open && !s.project_options.compact_section && (s.project_options.section==.Mcp || s.project_options.section==.Memory || s.project_options.section==.Skills) {
         let detail=ui.Id.root().child("surface").child("project-options").child("shell").child("content")
         if scene.rect_of(detail).is_some() {
             s.update_project_options(.Section(s.project_options.section))
@@ -257,6 +259,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     }
     if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
     else if s.pin_selector.open {sidebar_selector(s,mut v)}
+    if s.directory.active=="skills" && !s.directory.suspended {skill_page_modals(s,mut v)}
     if s.directory.active=="memory" && !s.directory.suspended {memory_page_dialogs(s,mut v)}
     if s.directory.active=="appearance" {appearance_modals(s,mut v)}
     if s.profile.open {profile_modals(s,mut v)}

@@ -1,0 +1,216 @@
+namespace state
+
+pub fn SkillPage.ask_delete(mut p:SkillPage, skill:protocol.SkillEntry) {
+    if !skill.mutable || p.delete_token != 0 { return }
+    p.confirm_delete = .Some(skill.clone())
+    p.revision += 1
+}
+
+pub fn SkillPage.cancel_delete(mut p:SkillPage) {
+    p.confirm_delete = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.delete_confirm(mut p:SkillPage, mut c:Connection, workspace:Workspace) -> bool {
+    let skill = std.mem.replace(mut p.confirm_delete, .None)
+    let .Some(target_skill) = skill else { return false }
+    p.sync_target(workspace)
+    if p.delete_token != 0 { return false }
+    if !c.can_call("deleteSkill") {
+        p.failure = "Couldn't update the skill."
+        p.revision += 1
+        return false
+    }
+    let body = protocol.skill_delete_payload(target_skill.absolute_path, p.target.location, p.target.wsl)
+    let result:Option<u64> = try c.call("deleteSkill", body)
+    let .Some(token) = result else {
+        p.failure = "Couldn't update the skill."
+        p.revision += 1
+        return false
+    }
+    p.delete_token = token
+    p.delete_id = target_skill.id.clone()
+    p.pending.push(target_skill.id.clone())
+    p.revision += 1
+    true
+}
+
+pub fn SkillPage.publish_delete(mut p:SkillPage, mut c:Connection) {
+    if p.delete_token == 0 { return }
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(p.delete_token) else { return }
+    p.delete_token = 0
+    let id = p.delete_id.clone()
+    p.delete_id = ""
+    p.pending.retain { item => item != id }
+    if reply.ok() {
+        let _ = p.reload(mut c)
+    } else {
+        p.failure = "Couldn't update the skill."
+    }
+    p.revision += 1
+}
+
+pub fn SkillPage.open_view(mut p:SkillPage, mut c:Connection, skill:protocol.SkillEntry, workspace:Workspace) {
+    if p.view_read != 0 { c.release_read(p.view_read); p.view_read = 0 }
+    if p.view_write != 0 { c.release_read(p.view_write); p.view_write = 0 }
+    p.sync_target(workspace)
+    let project_location = if p.target.scope == "project" { p.target.location.clone() } else { "" }
+    let location = protocol.skill_view_location(protocol.SkillViewContext {
+        skill_path:skill.absolute_path.clone(), platform:p.platform.clone()
+        project_location:project_location, wsl:p.target.wsl.clone()
+    })
+    let view = SkillView {
+        display_name:skill_display_name(skill), skill:skill.clone(), location:location.clone()
+    }
+    p.revision += 1
+    let body = protocol.skill_external_read_payload(location, skill.skill_file_path)
+    let result:Option<u64> = if c.can_call("readExternalFile") { try c.call("readExternalFile", body) } else { .None }
+    if result is .Some(token) {
+        p.view_read = token
+    } else {
+        view.error = true
+    }
+    p.view = .Some(move view)
+}
+
+pub fn SkillPage.view_read_done(mut p:SkillPage, mut c:Connection) {
+    if p.view_read == 0 { return }
+    let token = p.view_read
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(token) else { return }
+    p.view_read = 0
+    let .Some(view) = std.mem.replace(mut p.view, .None) else { return }
+    let updated = move view
+    if reply.ok() {
+        let parsed:Option<protocol.ExternalFile> = try protocol.skill_external_file(reply.data)
+        if parsed is .Some(file) && file.status == "ready" && file.has_content {
+            updated.loaded = true
+            updated.content = move file.content
+            updated.modified_at_ms = file.modified_at_ms
+            updated.error = false
+        } else {
+            updated.loaded = false
+            updated.error = true
+        }
+    } else {
+        updated.error = true
+    }
+    p.view = .Some(move updated)
+    p.revision += 1
+}
+
+pub fn SkillPage.toggle_raw(mut p:SkillPage) {
+    let .Some(view) = std.mem.replace(mut p.view, .None) else { return }
+    let updated = move view
+    if !updated.editing {
+        updated.raw = !updated.raw
+        p.revision += 1
+    }
+    p.view = .Some(move updated)
+}
+
+pub fn SkillPage.edit_view(mut p:SkillPage) -> bool {
+    let .Some(view) = std.mem.replace(mut p.view, .None) else { return false }
+    let updated = move view
+    if !updated.skill.mutable || !updated.loaded || updated.saving || updated.editing {
+        p.view = .Some(move updated)
+        return false
+    }
+    updated.draft = updated.content.clone()
+    updated.editing = true
+    updated.raw = false
+    updated.save_error = false
+    p.view = .Some(move updated)
+    p.revision += 1
+    true
+}
+
+pub fn SkillPage.cancel_view_edit(mut p:SkillPage) {
+    let .Some(view) = std.mem.replace(mut p.view, .None) else { return }
+    let updated = move view
+    if !updated.saving {
+        updated.editing = false
+        updated.save_error = false
+        p.revision += 1
+    }
+    p.view = .Some(move updated)
+}
+
+pub fn SkillPage.set_view_draft(mut p:SkillPage, value:str) {
+    let .Some(view) = std.mem.replace(mut p.view, .None) else { return }
+    let updated = move view
+    if updated.editing && !updated.saving {
+        updated.draft = value.clone()
+        p.revision += 1
+    }
+    p.view = .Some(move updated)
+}
+
+pub fn SkillPage.save_view(mut p:SkillPage, mut c:Connection) -> bool {
+    let .Some(view) = std.mem.replace(mut p.view, .None) else { return false }
+    let updated = move view
+    if !updated.editing || updated.saving || !updated.loaded || !updated.skill.mutable {
+        p.view = .Some(move updated)
+        return false
+    }
+    if !p.owns(c) || !c.can_call("writeExternalFile") || updated.modified_at_ms.is_empty() {
+        updated.save_error = true
+        p.view = .Some(move updated)
+        p.revision += 1
+        return false
+    }
+    let body = protocol.skill_external_write_payload(protocol.SkillFileTarget {
+        location:updated.location.clone(),path:updated.skill.skill_file_path.clone()
+    },updated.draft,updated.modified_at_ms)
+    let result:Option<u64> = if body.is_empty() {.None} else {try c.call("writeExternalFile",body)}
+    let .Some(token) = result else {
+        updated.save_error = true
+        p.view = .Some(move updated)
+        p.revision += 1
+        return false
+    }
+    updated.saving = true
+    updated.save_error = false
+    p.view = .Some(move updated)
+    p.view_write = token
+    p.revision += 1
+    true
+}
+
+pub fn SkillPage.view_write_done(mut p:SkillPage, mut c:Connection) {
+    if p.view_write == 0 { return }
+    let token = p.view_write
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(token) else { return }
+    p.view_write = 0
+    let .Some(view) = std.mem.replace(mut p.view, .None) else { return }
+    let updated = move view
+    updated.saving = false
+    if reply.ok() {
+        let modified:Option<str> = try protocol.skill_modified_at(reply.data)
+        if modified is .Some(stamp) && !stamp.is_empty() {
+            updated.content = updated.draft.clone()
+            updated.modified_at_ms = stamp
+            updated.editing = false
+            updated.save_error = false
+            p.view = .Some(move updated)
+            let _ = p.reload(mut c)
+            p.revision += 1
+            return
+        }
+    }
+    updated.save_error = true
+    p.view = .Some(move updated)
+    p.revision += 1
+}
+
+pub fn SkillPage.close_view(mut p:SkillPage, mut c:Connection) {
+    if p.view_read != 0 { c.release_read(p.view_read); p.view_read = 0 }
+    if p.view_write != 0 { c.release_read(p.view_write); p.view_write = 0 }
+    p.view = .None
+    p.revision += 1
+}
+
+// ---------------------------------------------------------------------------
+// Import modal

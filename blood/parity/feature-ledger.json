@@ -308,8 +308,8 @@
     {
       "id": "component:skills",
       "source": "src/renderer/components/skills",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["skills-destination"]
     },
     {
       "id": "component:startup",
@@ -2172,8 +2172,8 @@
     {
       "id": "procedure:deleteSkill",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["skills-lifecycle"]
     },
     {
       "id": "procedure:detectSetupScript",
@@ -2922,8 +2922,8 @@
     {
       "id": "procedure:importSkills",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["skills-import"]
     },
     {
       "id": "procedure:inspectWorktreeRemoval",
@@ -2946,8 +2946,8 @@
     {
       "id": "procedure:installMarketplaceSkill",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["skills-marketplace"]
     },
     {
       "id": "procedure:invokeThreadSessionAction",
@@ -2994,8 +2994,8 @@
     {
       "id": "procedure:listSkillMarketplace",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["skills-marketplace"]
     },
     {
       "id": "procedure:listThreadSessionActions",
@@ -3090,8 +3090,8 @@
     {
       "id": "procedure:readExternalFile",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["skills-editor"]
     },
     {
       "id": "procedure:readProjectFile",
@@ -3228,8 +3228,8 @@
     {
       "id": "procedure:scanSkills",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["skills-list"]
     },
     {
       "id": "procedure:searchProjectFiles",
@@ -3252,8 +3252,8 @@
     {
       "id": "procedure:setSkillEnabled",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["skills-lifecycle"]
     },
     {
       "id": "procedure:stageThreadInput",
@@ -3330,8 +3330,8 @@
     {
       "id": "procedure:writeExternalFile",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["skills-editor"]
     },
     {
       "id": "procedure:writeProjectFile",

@@ -1,0 +1,366 @@
+namespace ui_app
+
+pub enum SkillPageAction {
+    Refresh
+    Search { value:str }
+    Filter { value:str }
+    Picker { pick:Option<state.SkillPick> }
+    PickDestination { id:str }
+    PickAdd { id:str }
+    Toggle { id:str }
+    DeleteAsk { id:str }
+    DeleteCancel
+    DeleteConfirm
+    ViewOpen { id:str }
+    ViewClose
+    ViewRaw
+    ViewEdit
+    ViewCancelEdit
+    ViewChange { change:ui.FieldChange }
+    ViewSave
+    ImportOpen
+    ImportClose
+    ImportDestination { id:str }
+    ImportAvailability { value:str }
+    ImportMode { value:str }
+    ImportReplace { value:bool }
+    ImportGroup { key:str }
+    ImportSelect { id:str }
+    ImportAll
+    ImportSubmit
+    MarketOpen
+    MarketClose
+    MarketQuery { value:str }
+    MarketKind { value:str }
+    MarketAvailability { value:str }
+    MarketSource { value:str }
+    MarketSort { value:str }
+    MarketOfficial { value:bool }
+    MarketInstall { id:str }
+    SuggestionEdit { id:str }
+    SuggestionCancel
+    SuggestionField { which:u64,value:str }
+    SuggestionBodyEdit { change:ui.FieldChange }
+    SuggestionApprove { id:str }
+    SuggestionDismiss { id:str }
+    DismissNotice
+    DismissError
+}
+
+pub struct SkillUi {
+    pub serial:u64=0
+    pub in_flight:bool=false
+    pub workspace_revision:u64=0
+    pub destination:str=""
+    pub job_home:bool=false
+    pub draft:Option<hero.TextAreaState>=.None
+    pub suggestion:Option<hero.TextAreaState>=.None
+}
+
+pub fn skill_project_view(s:Model) -> bool {
+    s.project_options.open && s.project_options.compact_section && s.project_options.section==.Skills
+}
+
+priv fn skill_page_active(s:Model) -> bool {
+    skill_project_view(s) || (s.page==.Settings && s.directory.active=="skills" && !s.directory.suspended)
+}
+
+pub fn Model.leave_skill_page(mut s:Model) {
+    s.skill_page.close(mut s.connection)
+    s.skill_ui=SkillUi {serial:s.skill_ui.serial+1}
+}
+
+pub fn Model.skill_page_sync(mut s:Model) {
+    let owner=s.skill_page.owns(s.connection)
+    if !owner {
+        s.skill_page=state.SkillPage.new()
+        s.skill_ui=SkillUi {serial:s.skill_ui.serial+1}
+    }
+    if !skill_page_active(s) || s.connection.phase!=.Live {
+        if s.skill_page.active {s.leave_skill_page()}
+        return
+    }
+    let scoped=skill_project_view(s)
+    if s.skill_page.active && (if scoped {s.skill_page.project_scope!=s.project_options.project_id}
+        else {!s.skill_page.project_scope.is_empty()}) {s.leave_skill_page()}
+    if !s.skill_page.active {
+        let project=if scoped {s.project_options.project_id.clone()} else {""}
+        let workspace=s.connection.workspace
+        let platform=if s.connection.descriptor is .Some(host) && !host.platform.is_empty() {
+            host.platform.clone()
+        } else {s.keys.platform.clone()}
+        s.skill_page.open_in(mut s.connection,platform,workspace,project)
+        if s.managed && !appearance_remote(s) && platform=="win32" && !s.wsls.names.is_empty() {
+            if s.wsls.live_for(s.connection) {s.skill_page_set_wsl_distros(s.wsls.names)}
+        }
+        s.skill_ui.workspace_revision=s.connection.revision
+        s.skill_page_suggestions()
+    } else if s.skill_ui.workspace_revision!=s.connection.revision {
+        s.skill_ui.workspace_revision=s.connection.revision
+        let revision=s.skill_page.revision
+        s.skill_page.sync_target(s.connection.workspace)
+        if revision!=s.skill_page.revision {
+            let _=s.skill_page.reload(mut s.connection)
+            s.skill_page_suggestions()
+        }
+    }
+    s.skill_page_progress()
+}
+
+pub fn Model.update_skill_page(mut s:Model) {
+    if !s.skill_page.active && !skill_page_active(s) {
+        if !s.skill_page.host.is_empty() && !s.skill_page.owns(s.connection) {
+            s.skill_page=state.SkillPage.new()
+            s.skill_ui=SkillUi {serial:s.skill_ui.serial+1}
+        }
+        return
+    }
+    s.skill_page_sync()
+}
+
+pub fn Model.skill_page_progress(mut s:Model) {
+    if s.connection.phase != .Live {
+        return
+    }
+    // Convert a completed memory suggestion request result supplied by the shell.
+    s.skill_page.publish_scan(mut s.connection)
+    s.skill_page.process_toggles(mut s.connection)
+    s.skill_page.publish_delete(mut s.connection)
+    s.skill_page.view_read_done(mut s.connection)
+    s.skill_page.view_write_done(mut s.connection)
+    s.skill_page.import_destination_done(mut s.connection)
+    s.skill_page.import_done(mut s.connection)
+    s.skill_page.market_done(mut s.connection)
+    s.skill_page.market_install_done(mut s.connection)
+}
+
+/// Main-local suggestions request: only the desktop shell can deliver this.
+priv fn Model.skill_page_suggestions(mut s:Model) {
+    let local=s.managed && !appearance_remote(s)
+    let eligible = local && s.skill_page.target.scope == "global" && s.skill_page.target.wsl.is_empty() ||
+        local && s.skill_page.target.scope == "project"
+    let project_id = if s.skill_page.target.scope == "project" { s.skill_page.target.project_id.clone() } else { "" }
+    let key = "${s.skill_page.target.id}:${s.skill_page.target.location}"
+    if s.skill_ui.destination!=key {
+        s.skill_ui.serial+=1
+        s.skill_ui.in_flight=false
+        s.skill_ui.destination=key.clone()
+        s.skill_ui.suggestion=.None
+    }
+    s.skill_page.ensure_suggestions(local && eligible, key, project_id)
+}
+
+/// Parent shell drains one main-local memoryCommand request when non-empty.
+pub fn Model.take_skill_memory(mut s:Model) -> str { s.skill_page.take_memory() }
+
+/// Parent shell reports the memoryCommand outcome. Success keeps the typed payload.
+pub fn Model.skill_page_memory_result(mut s:Model, ok:bool, raw:str) {
+    if s.skill_page.suggestion_pending.is_empty() {
+        s.skill_page.memory_result(ok, raw)
+    } else {
+        s.skill_page.suggestion_done(mut s.connection, ok)
+    }
+}
+
+/// Parent shell drains the desktop-only Home project request when non-empty.
+pub fn Model.take_skill_home(mut s:Model) -> str { s.skill_page.take_home() }
+
+pub fn Model.skill_page_home_result(mut s:Model, project_id:str) {
+    if s.skill_page.home_result(project_id) is .Some(create) { s.skill_page_start_creator(create) }
+}
+
+pub fn Model.skill_page_home_failed(mut s:Model) { s.skill_page.home_failed() }
+
+pub fn Model.skill_page_set_wsl_distros(mut s:Model, values:Vec<str>) {
+    s.skill_page.set_discovered(values)
+    s.skill_page.sync_target(s.connection.workspace)
+}
+
+priv fn skill_page_find(s:Model, id:str) -> Option<protocol.SkillEntry> {
+    let .Some(scan) = s.skill_page.scan else { return .None }
+    for i in 0..scan.skills.len() {
+        if scan.skills[i].id == id { return .Some(scan.skills[i].clone()) }
+    }
+    .None
+}
+
+priv fn Model.skill_page_start_creator(mut s:Model, create:state.SkillCreate) {
+    let label = s.catalog.text(create.prompt)
+    let destination = if create.prompt_arg.is_empty() { label.to_owned() }
+        else { label.to_owned().replace("{0}", create.prompt_arg) }
+    let prompt = s.catalog.text("/skill-creator-poracode Create a new managed skill for {destinationLabel}.").to_owned()
+        .replace("{destinationLabel}", destination)
+    s.leave_skill_page()
+    if s.project_options.open {s.close_project_options()}
+    if s.page==.Settings {s.options_action(.Close)}
+    s.draft(create.project_id)
+    s.composer.current.doc = hero.TextAreaState.new(move prompt)
+    s.composer.current.invalid = false
+}
+
+priv fn Model.skill_page_add(mut s:Model, target_id:str) {
+    let workspace = s.connection.workspace
+    let target = state.skill_resolve_target(target_id, workspace, s.skill_page.discovered)
+    if s.skill_page.create_skill(workspace, target_id) is .Some(create) {
+        s.skill_page_start_creator(create)
+        return
+    }
+    if target.scope=="global" {
+        if s.managed && !appearance_remote(s) {
+            s.skill_page.request_home_skill(target)
+            return
+        }
+        // The paired owner's project list is the only permitted fallback.
+        for project in s.connection.workspace.projects {
+            if project.id.is_empty() || project.id==state.SKILL_HOME_ID {continue}
+            let fallback=project.id.clone()
+            s.skill_page.request_home_skill(target)
+            let _=s.skill_page.take_home()
+            s.skill_page_home_result(fallback)
+            return
+        }
+    }
+    s.skill_page.failure = "Add a project before creating a skill."
+}
+
+pub fn skill_editor_id() -> ui.Id {
+    ui.Id.root().child("surface").child("skill-view").child("place").child("panel")
+        .child("content").child("editor").child("draft")
+}
+
+pub fn Model.edit_skill_draft(mut s:Model,change:ui.FieldChange) -> bool {
+    if !skill_page_active(s) || !s.skill_page.active || !s.skill_page.owns(s.connection) || s.connection.phase!=.Live {return false}
+    let .Some(view)=s.skill_page.view else {return false}
+    if !view.editing || view.saving || !view.skill.mutable {return false}
+    let .Some(doc)=s.skill_ui.draft.take() else {return false}
+    let changed=doc.apply(change)
+    if changed {s.skill_page.set_view_draft(doc.value().to_owned())}
+    s.skill_ui.draft=.Some(move doc)
+    changed
+}
+
+pub fn Model.skill_page_action(mut s:Model, event:SkillPageAction) {
+    if !skill_page_active(s) || !s.skill_page.active || !s.skill_page.owns(s.connection) || s.connection.phase!=.Live {return}
+    match event {
+        .Refresh => { let _ = s.skill_page.reload(mut s.connection) }
+        .Search { value } => {
+            s.skill_page.set_query(value)
+            s.skill_page.set_picker(.None)
+        }
+        .Filter { value } => {
+            s.skill_page.set_filter(value)
+            s.skill_page.set_picker(.None)
+        }
+        .Picker { pick } => s.skill_page.set_picker(pick)
+        .PickDestination { id } => {
+            s.skill_page.set_picker(.None)
+            let workspace = s.connection.workspace
+            s.skill_page.select_destination(mut s.connection, workspace, id)
+            s.skill_page_suggestions()
+        }
+        .PickAdd { id } => {
+            s.skill_page.set_picker(.None)
+            s.skill_page_add(id)
+        }
+        .Toggle { id } => {
+            let .Some(skill) = skill_page_find(s, id) else { return }
+            let workspace = s.connection.workspace
+            let _ = s.skill_page.toggle(mut s.connection, skill, workspace)
+        }
+        .DeleteAsk { id } => {
+            let .Some(skill) = skill_page_find(s, id) else { return }
+            s.skill_page.ask_delete(skill)
+        }
+        .DeleteCancel => s.skill_page.cancel_delete()
+        .DeleteConfirm => {
+            let workspace = s.connection.workspace
+            let _ = s.skill_page.delete_confirm(mut s.connection, workspace)
+        }
+        .ViewOpen { id } => {
+            let .Some(skill) = skill_page_find(s, id) else { return }
+            let workspace = s.connection.workspace
+            s.skill_page.open_view(mut s.connection, skill, workspace)
+        }
+        .ViewClose => {
+            s.skill_page.close_view(mut s.connection)
+            s.skill_ui.draft=.None
+        }
+        .ViewRaw => s.skill_page.toggle_raw()
+        .ViewEdit => {
+            if s.skill_page.edit_view() && s.skill_page.view is .Some(view) {
+                s.skill_ui.draft=.Some(hero.TextAreaState.new(view.draft.clone()))
+            }
+        }
+        .ViewCancelEdit => {
+            s.skill_page.cancel_view_edit()
+            s.skill_ui.draft=.None
+        }
+        .ViewChange {change}=>{let _=s.edit_skill_draft(change)}
+        .ViewSave => { let _ = s.skill_page.save_view(mut s.connection) }
+        .ImportOpen => s.skill_page.open_import()
+        .ImportClose => s.skill_page.close_import(mut s.connection)
+        .ImportDestination { id } => {
+            let workspace = s.connection.workspace
+            s.skill_page.import_select_destination(mut s.connection, workspace, id)
+        }
+        .ImportAvailability { value } => s.skill_page.set_import_availability(value)
+        .ImportMode { value } => {
+            let workspace = s.connection.workspace
+            s.skill_page.set_import_mode(value, workspace)
+        }
+        .ImportReplace { value } => s.skill_page.set_import_replace(value)
+        .ImportGroup { key } => s.skill_page.toggle_import_group(key)
+        .ImportSelect { id } => {
+            let .Some(skill) = skill_page_find(s, id) else { return }
+            let workspace = s.connection.workspace
+            s.skill_page.toggle_import_selected(workspace, skill)
+        }
+        .ImportAll => {
+            let workspace = s.connection.workspace
+            s.skill_page.import_select_all(workspace)
+        }
+        .ImportSubmit => {
+            let workspace = s.connection.workspace
+            let _ = s.skill_page.import_submit(mut s.connection, workspace)
+        }
+        .MarketOpen => s.skill_page.open_market(mut s.connection)
+        .MarketClose => s.skill_page.close_market(mut s.connection)
+        .MarketQuery { value } => s.skill_page.set_market_query(mut s.connection, value)
+        .MarketKind { value } => s.skill_page.set_marketplace(mut s.connection, value)
+        .MarketAvailability { value } => s.skill_page.set_market_availability(value)
+        .MarketSource { value } => s.skill_page.set_market_source(value)
+        .MarketSort { value } => s.skill_page.set_market_sort(value)
+        .MarketOfficial { value } => s.skill_page.set_market_official(value)
+        .MarketInstall { id } => {
+            let current = s.skill_page.market_current()
+            let .Some(catalog) = current else { return }
+            let found = catalog.skills.find_index { item => item.id == id }
+            let .Some(index) = found else { return }
+            let skill = catalog.skills[index].clone()
+            let workspace = s.connection.workspace
+            let _ = s.skill_page.market_install(mut s.connection, workspace, skill)
+        }
+        .SuggestionEdit { id } => {
+            s.skill_page.begin_suggestion_edit(id)
+            s.skill_ui.suggestion=.Some(hero.TextAreaState.new(s.skill_page.suggestion_body.clone()))
+        }
+        .SuggestionCancel => {
+            s.skill_page.cancel_suggestion_edit()
+            s.skill_ui.suggestion=.None
+        }
+        .SuggestionField { which, value } => s.skill_page.set_suggestion_field(which.to_u32(), value)
+        .SuggestionBodyEdit { change } => {
+            if s.skill_page.suggestion_editing.is_empty() || !s.skill_page.suggestion_pending.is_empty() {return}
+            let .Some(doc)=s.skill_ui.suggestion.take() else {return}
+            if doc.apply(change) {s.skill_page.set_suggestion_field(2,doc.value().to_owned())}
+            s.skill_ui.suggestion=.Some(move doc)
+        }
+        .SuggestionApprove { id } => { let _ = s.skill_page.suggestion_decide(id, "approve") }
+        .SuggestionDismiss { id } => { let _ = s.skill_page.suggestion_decide(id, "dismiss") }
+        .DismissNotice => s.skill_page.clear_notice()
+        .DismissError => s.skill_page.dismiss_error()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering helpers

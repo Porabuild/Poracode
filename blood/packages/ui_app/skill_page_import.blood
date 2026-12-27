@@ -1,0 +1,137 @@
+namespace ui_app
+
+priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
+    let p = s.skill_page
+    if !p.import_open { return }
+    let t = s.theme
+    let workspace = s.connection.workspace
+    let destination = p.import_target(workspace)
+    let destination_label = if destination.scope == "project" { destination.project_name.clone() }
+        else if !destination.wsl.is_empty() { destination.wsl.clone() }
+        else { s.catalog.text(state.skill_global_msgid(p.platform)).to_owned() }
+    let availability_label = s.catalog.text(if p.import_availability == "poracode" {"Poracode only"} else {"All agent apps"})
+    let mode_label = s.catalog.text(if p.import_mode == "link" {"Link to source"} else {"Copy (recommended)"})
+    let candidates = p.import_candidates()
+    let groups = p.import_groups()
+    let can_import = p.import_can_submit(workspace)
+    let selected_count = p.import_selected.len()
+    let selectable_count = 0u64
+    let all_selected = true
+    for i in 0..candidates.len() {
+        if !p.import_allowed(workspace, candidates[i]) { continue }
+        selectable_count += 1
+        if !p.import_selected.contains(candidates[i].id) { all_selected = false }
+    }
+    let has_conflict = false
+    for i in 0..candidates.len() {
+        if p.import_state_for(workspace, candidates[i]) == "conflict" { has_conflict = true }
+    }
+    let body_h = std.f32.max(200.0, std.f32.min(v.height() * 0.65, 512.0))
+    sk_modal(s, mut v, "skill-import", "Import external agent skills", t, hero.Panel { width:720.0, padding:24.0, gap:12.0, close_button:true }, .SkillPage(.ImportClose)) { mut v =>
+        v.row("controls", ui.Box { gap:12.0, align:.End, w:.Fill }) { mut v =>
+            v.col("destination", ui.Box { gap:6.0, w:.Fill }) { mut v =>
+                hero.text(mut v,"label",s.catalog.text("Destination"),t,hero.Text { size:12.0, muted:true })
+                sk_select(s, mut v, "control", "Import destination", destination_label, t, 240.0, 36.0, .SkillPage(.Picker { pick:.Some(.ImportDestination) }))
+            }
+            v.col("availability", ui.Box { gap:6.0, w:.Fill }) { mut v =>
+                hero.text(mut v,"label",s.catalog.text("Availability"),t,hero.Text { size:12.0, muted:true })
+                sk_select(s, mut v, "control", "Skill availability", availability_label, t, 200.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketAvailability) }))
+            }
+            v.col("method", ui.Box { gap:6.0, w:.Fill }) { mut v =>
+                hero.text(mut v,"label",s.catalog.text("Import method"),t,hero.Text { size:12.0, muted:true })
+                sk_select(s, mut v, "control", "Import method", mode_label, t, 200.0, 36.0, .SkillPage(.Picker { pick:.Some(.ImportMode) }))
+            }
+        }
+        hero.text(mut v,"method-hint",s.catalog.text(if p.import_mode == "link" {
+            "The skill stays synchronized with its source and stops working if the source moves."
+        } else { "The skill is copied into the destination and can be changed independently." }),t,
+            hero.Text { size:12.0, muted:true, width:.Fill })
+        if !candidates.is_empty() {
+            v.row("select-all", ui.Box { gap:8.0, align:.Center, pad:ui.Insets.xy(4.0,0.0), w:.Fill }) { mut v =>
+                hero.checkbox(mut v,"all",s.catalog.text("Select all skills"),all_selected,t,
+                    hero.Choice { disabled:selectable_count == 0 }, .SkillPage(.ImportAll))
+                v.spacer("air", .Fill, .Hug)
+                hero.text(mut v,"count","$selected_count/$selectable_count selected",t,hero.Text { size:12.0, muted:true })
+            }
+        }
+        let surface = ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.03))), border_w:1.0 }
+        v.col("list", ui.Box { h:.Fixed(body_h), style:v.style(surface), w:.Fill }) { mut v =>
+            if candidates.is_empty() {
+                v.col("empty", ui.Box { h:.Fill, align:.Center, justify:.Center, pad:ui.Insets.xy(16.0,24.0) }) { mut v =>
+                    hero.text(mut v,"text",s.catalog.text("No external skills were found in this scope."),t,
+                        hero.Text { size:12.0, muted:true, align:.Center, width:.Fill })
+                }
+            } else {
+                v.scroll("groups", ui.Box { h:.Fill, gap:0.0, w:.Fill }) { mut v =>
+                    for gi in 0..groups.len() {
+                        let group = groups[gi].clone()
+                        let expanded = p.import_expanded.contains(group.key)
+                        let first = group.skills[0]
+                        let scope_label = s.catalog.text(if first.scope == "global" {"Global"} else {"Projects"})
+                        v.col_at("group", gi, ui.Box { gap:0.0, w:.Fill }) { mut v =>
+                            v.row("head", ui.Box { h:.Fixed(44.0), align:.Center, gap:8.0, pad:ui.Insets.xy(12.0,8.0), w:.Fill }) { mut v =>
+                                v.row("names", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
+                                    hero.text(mut v,"provider",first.provider_label,t,hero.Text { size:14.0, face:ui.FACE_MEDIUM })
+                                    sk_badge(mut v,"scope",scope_label,t,false)
+                                    hero.text(mut v,"root",first.root_path,t,hero.Text { size:12.0, face:ui.FACE_MONO, muted:true, width:.Fill })
+                                    hero.text(mut v,"count",sk_count(s,group.skills.len()),t,hero.Text { size:12.0, muted:true })
+                                }
+                                let toggle_label = if expanded { "Hide skills from ${first.provider_label}" } else { "Show skills from ${first.provider_label}" }
+                                hero.button(mut v,"expand",toggle_label,t,hero.Button {
+                                    variant:.Ghost, size:.Sm, icon:.Some(.ChevronRight), icon_only:true
+                                }, .SkillPage(.ImportGroup { key:group.key.clone() }))
+                            }
+                            if expanded {
+                                v.col("skills", ui.Box { gap:0.0, w:.Fill }) { mut v =>
+                                    for ri in 0..group.skills.len() {
+                                        let skill = group.skills[ri].clone()
+                                        let state_value = p.import_state_for(workspace, skill)
+                                        let unavailable = state_value == "already-imported" || (state_value == "conflict" && !p.import_replace)
+                                        let state_label = if state_value == "already-imported" { s.catalog.text("Already imported").to_owned() }
+                                            else if state_value == "conflict" { s.catalog.text("Conflicts with a managed skill").to_owned() }
+                                            else { "" }
+                                        let name = if !state_label.is_empty() {
+                                            s.catalog.text("{0}: {stateLabel}").to_owned().replace("{0}", skill.name).replace("{stateLabel}", state_label)
+                                        } else {
+                                            s.catalog.text("Select {0} from {1}").to_owned().replace("{0}", skill.name).replace("{1}", skill.provider_label)
+                                        }
+                                        let checked = !unavailable && p.import_selected.contains(skill.id)
+                                        v.row_at("skill", ri, ui.Box { align:.Center, gap:8.0, pad:ui.Insets { left:44.0, right:12.0, top:6.0, bottom:6.0 }, w:.Fill }) { mut v =>
+                                            hero.checkbox(mut v,"select",name,checked,t,hero.Choice { disabled:unavailable },
+                                                .SkillPage(.ImportSelect { id:skill.id.clone() }))
+                                            v.col("info", ui.Box { w:.Fill, gap:0.0 }) { mut v =>
+                                                hero.text(mut v,"name",skill.name,t,hero.Text { size:14.0, width:.Fill })
+                                                if !skill.description.is_empty() {
+                                                    hero.text(mut v,"description",skill.description,t,hero.Text { size:12.0, muted:true, width:.Fill })
+                                                }
+                                            }
+                                            if !state_label.is_empty() {
+                                                hero.text(mut v,"state",state_label,t,hero.Text { size:12.0, muted:true })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if has_conflict {
+            hero.checkbox(mut v,"replace",s.catalog.text("Allow replacing conflicting managed skills"),p.import_replace,t,hero.Choice {}, .SkillPage(.ImportReplace { value:!p.import_replace }))
+        }
+        if p.import_error {
+            hero.text(mut v,"load-error",s.catalog.text("Couldn't scan agent skills."),t,hero.Text { size:12.0, color:.Some(t.danger), width:.Fill })
+        }
+        if p.import_failed {
+            hero.text(mut v,"error",s.catalog.text("Couldn't import the selected skills."),t,hero.Text { size:12.0, color:.Some(t.danger), width:.Fill })
+        }
+        v.row("footer", ui.Box { gap:8.0, align:.Center, justify:.End, w:.Fill }) { mut v =>
+            let found = if selectable_count == 1 { "Found 1 importable skill" } else { "Found $selectable_count importable skills" }
+            hero.text(mut v,"found",found,t,hero.Text { size:12.0, muted:true, width:.Fill })
+            hero.button(mut v,"submit",s.catalog.text("Import selected"),t,hero.Button {
+                disabled:!can_import, pending:p.import_busy
+            }, .SkillPage(.ImportSubmit))
+        }
+    }
+}

@@ -181,4 +181,5 @@ pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
     }
     s.update_server_page()
     s.update_memory_page()
+    s.update_skill_page()
 }

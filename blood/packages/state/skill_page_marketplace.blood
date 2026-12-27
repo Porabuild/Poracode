@@ -1,0 +1,283 @@
+namespace state
+
+pub fn SkillPage.market_request(p:SkillPage) -> str {
+    let query = if p.market == "skills-directory" { protocol.trim_js(p.market_query) } else { "" }
+    "${p.market}|$query"
+}
+
+priv fn SkillPage.market_start(mut p:SkillPage, mut c:Connection) {
+    if p.market_token != 0 { c.release_read(p.market_token); p.market_token = 0 }
+    p.market_run += 1
+    p.market_request_key = p.market_request()
+    p.market_loading = true
+    p.market_error = false
+    p.revision += 1
+    if !c.can_call("listSkillMarketplace") {
+        p.market_loading = false
+        p.market_error = true
+        return
+    }
+    let query = if p.market == "skills-directory" { p.market_query.clone() } else { "" }
+    let body = protocol.skill_marketplace_payload(p.market, query, "rank")
+    let result:Option<u64> = try c.call("listSkillMarketplace", body)
+    if result is .Some(token) { p.market_token = token }
+    else {
+        p.market_loading = false
+        p.market_error = true
+    }
+}
+
+pub fn SkillPage.open_market(mut p:SkillPage, mut c:Connection) {
+    p.market_open = true
+    p.market_query = ""
+    p.market_source = "all"
+    p.market_sort = "rank"
+    p.market_availability = "shared"
+    p.market_official = false
+    p.market_installing = ""
+    p.market_catalog = .None
+    p.market_catalog_kind = ""
+    p.picker = .None
+    p.market_start(mut c)
+}
+
+pub fn SkillPage.close_market(mut p:SkillPage, mut c:Connection) {
+    if p.market_token != 0 { c.release_read(p.market_token); p.market_token = 0 }
+    if p.market_install_token != 0 { c.release_read(p.market_install_token); p.market_install_token = 0 }
+    p.market_open = false
+    p.market_query = ""
+    p.market_source = "all"
+    p.market_sort = "rank"
+    p.market_availability = "shared"
+    p.market_official = false
+    p.market_loading = false
+    p.market_error = false
+    p.market_installing = ""
+    p.market_catalog = .None
+    p.market_catalog_kind = ""
+    p.market_request_key = ""
+    p.picker = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.set_marketplace(mut p:SkillPage, mut c:Connection, value:str) {
+    let next = if value == "skills-directory" { "skills-directory" } else { "skills-sh" }
+    if p.market == next { p.picker = .None; return }
+    p.market = next.clone()
+    p.market_source = "all"
+    p.market_catalog = .None
+    p.market_catalog_kind = ""
+    p.picker = .None
+    p.market_start(mut c)
+}
+
+pub fn SkillPage.set_market_query(mut p:SkillPage, mut c:Connection, value:str) {
+    if p.market_query == value { return }
+    p.market_query = value.clone()
+    p.revision += 1
+    if p.market == "skills-directory" && p.market_request_key != p.market_request() {
+        p.market_start(mut c)
+    }
+}
+
+pub fn SkillPage.set_market_source(mut p:SkillPage, value:str) {
+    p.market_source = value.clone()
+    p.picker = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.set_market_sort(mut p:SkillPage, value:str) {
+    let next = if value == "installs" || value == "trending" || value == "name" { value } else { "rank" }
+    p.market_sort = next.clone()
+    p.picker = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.set_market_availability(mut p:SkillPage, value:str) {
+    p.market_availability = if value == "poracode" { "poracode" } else { "shared" }
+    p.picker = .None
+    p.revision += 1
+}
+
+pub fn SkillPage.set_market_official(mut p:SkillPage, value:bool) {
+    p.market_official = value
+    p.revision += 1
+}
+
+pub fn SkillPage.market_done(mut p:SkillPage, mut c:Connection) {
+    if p.market_token == 0 { return }
+    let token = p.market_token
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(token) else { return }
+    p.market_token = 0
+    p.market_loading = false
+    if reply.ok() {
+        let parsed:Option<protocol.MarketplaceResult> = try protocol.skill_marketplace_result(reply.data)
+        if parsed is .Some(result) && result.marketplace == p.market {
+            p.market_catalog = .Some(move result)
+            p.market_catalog_kind = p.market.clone()
+            p.market_error = false
+        } else {
+            p.market_error = true
+        }
+    } else {
+        p.market_error = true
+    }
+    p.revision += 1
+}
+
+pub fn SkillPage.market_current(p:SkillPage) -> Option<protocol.MarketplaceResult> {
+    if p.market_catalog_kind != p.market { return .None }
+    p.market_catalog.clone()
+}
+
+pub fn SkillPage.market_installable(p:SkillPage) -> Vec<protocol.MarketplaceSkill> {
+    let out:Vec<protocol.MarketplaceSkill> = []
+    let .Some(catalog) = p.market_current() else { return move out }
+    for i in 0..catalog.skills.len() {
+        let skill = catalog.skills[i].clone()
+        if !protocol.skill_github_source(skill.source) { continue }
+        out.push(move skill)
+    }
+    move out
+}
+
+pub fn SkillPage.market_sources(p:SkillPage) -> Vec<str> {
+    let out:Vec<str> = []
+    for skill in p.market_installable() {
+        if !out.contains(skill.source) { out.push(skill.source.clone()) }
+    }
+    out.sort()
+    move out
+}
+
+pub fn skill_market_recent(skill:protocol.MarketplaceSkill) -> u64 {
+    if skill.weekly.is_empty() { return 0 }
+    skill.weekly[skill.weekly.len() - 1]
+}
+
+pub fn SkillPage.market_visible(p:SkillPage) -> Vec<protocol.MarketplaceSkill> {
+    let out:Vec<protocol.MarketplaceSkill> = []
+    let needle = std.text.lower(protocol.trim_js(p.market_query))
+    let installable = p.market_installable()
+    for i in 0..installable.len() {
+        let skill = installable[i].clone()
+        if p.market_source != "all" && skill.source != p.market_source { continue }
+        if p.market_official && !skill.official { continue }
+        if !needle.is_empty() {
+            let haystack = std.text.lower("${skill.name} ${skill.description} ${skill.source}")
+            if !haystack.contains(needle) { continue }
+        }
+        out.push(move skill)
+    }
+    out.sort_by { left, right =>
+        if p.market_sort == "name" { return std.text.cmp(std.text.lower(left.name), std.text.lower(right.name)) }
+        if p.market_sort == "trending" {
+            let l = skill_market_recent(right)
+            let r = skill_market_recent(left)
+            if l < r { return .Less }
+            if l > r { return .Greater }
+            return .Equal
+        }
+        if p.market_sort == "installs" {
+            let l = right.installs ?? right.stars ?? 0
+            let r = left.installs ?? left.stars ?? 0
+            if l < r { return .Less }
+            if l > r { return .Greater }
+            return .Equal
+        }
+        if left.rank < right.rank { .Less } else if left.rank > right.rank { .Greater } else { .Equal }
+    }
+    move out
+}
+
+pub fn SkillPage.market_metric_total(p:SkillPage) -> u64 {
+    let total = 0u64
+    let installable = p.market_installable()
+    if p.market == "skills-directory" {
+        let sources:Vec<str> = []
+        let stars:Vec<u64> = []
+        for skill in installable {
+            if skill.stars is .None { continue }
+            let source = std.text.lower(skill.source)
+            let value = skill.stars ?? 0u64
+            if (sources.find_index { item => item == source }) is .Some(i) {
+                if value > stars[i] { stars[i] = value }
+            } else {
+                sources.push(move source)
+                stars.push(value)
+            }
+        }
+        for value in stars { total += value }
+        return total
+    }
+    for skill in installable { total += skill.installs ?? 0u64 }
+    total
+}
+
+pub fn SkillPage.market_installed(p:SkillPage, skill:protocol.MarketplaceSkill, workspace:Workspace) -> bool {
+    let .Some(scan) = p.scan else { return false }
+    let folder = std.text.lower(skill.skill_id)
+    for i in 0..scan.skills.len() {
+        let item = scan.skills[i]
+        if item.origin != "managed" || item.scope != p.target.scope { continue }
+        let availability = if item.availability.is_empty() { "shared" } else { item.availability }
+        if availability != p.market_availability { continue }
+        if std.text.lower(item.folder_name) == folder { return true }
+    }
+    false
+}
+
+pub fn SkillPage.market_install(mut p:SkillPage, mut c:Connection, workspace:Workspace, skill:protocol.MarketplaceSkill) -> bool {
+    if !p.market_open || !p.market_installing.is_empty() || p.market_install_token != 0 { return false }
+    if p.market_installed(skill, workspace) { return false }
+    p.sync_target(workspace)
+    if !c.can_call("installMarketplaceSkill") {
+        p.notice = "Couldn't install {0}."
+        p.notice_arg = skill.name.clone()
+        p.revision += 1
+        return false
+    }
+    let body = protocol.skill_install_payload(protocol.SkillInstallRequest {
+        marketplace:skill.marketplace.clone(), skill_id:skill.id.clone()
+        destination_scope:p.target.scope.clone(), availability:p.market_availability.clone()
+        replace:false, location:p.target.location.clone(), wsl:p.target.wsl.clone()
+    })
+    let result:Option<u64> = try c.call("installMarketplaceSkill", body)
+    let .Some(token) = result else {
+        p.notice = "Couldn't install {0}."
+        p.notice_arg = skill.name.clone()
+        p.revision += 1
+        return false
+    }
+    p.market_install_token = token
+    p.market_installing = skill.id.clone()
+    p.revision += 1
+    true
+}
+
+pub fn SkillPage.market_install_done(mut p:SkillPage, mut c:Connection) {
+    if p.market_install_token == 0 { return }
+    let token = p.market_install_token
+    if !p.owns(c) { return }
+    let .Some(reply) = c.receipt(token) else { return }
+    p.market_install_token = 0
+    let id = std.mem.replace(mut p.market_installing, "")
+    let current = p.market_current()
+    let name = if current is .Some(catalog) {
+        let found = catalog.skills.find_index { item => item.id == id }
+        if found is .Some(i) { catalog.skills[i].name.clone() } else { "" }
+    } else { "" }
+    if reply.ok() {
+        p.notice = "Installed {0}."
+        p.notice_arg = name
+        let _ = p.reload(mut c)
+    } else {
+        p.notice = "Couldn't install {0}."
+        p.notice_arg = name
+    }
+    p.revision += 1
+}
+
+// ---------------------------------------------------------------------------
+// Main-local memory skill suggestions (typed outgoing state; no fake replies)

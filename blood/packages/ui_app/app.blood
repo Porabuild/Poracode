@@ -70,6 +70,7 @@ pub enum Msg {
     Settings
     Appearance {action:AppearanceAction}
     Profile { event:ProfileAction }
+    SkillPage {event:SkillPageAction}
     MemoryPage {event:MemoryPageAction}
     ServerPage {event:ServerPageAction}
     ProfileTab { group:ProfileGroup, nav:hero.Navigation }
@@ -104,6 +105,8 @@ pub struct Model {
     pub import_source_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
     pub import_destination_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
     pub wsls:state.WslSources=state.WslSources.new()
+    pub skill_page:state.SkillPage=state.SkillPage.new()
+    pub skill_ui:SkillUi=SkillUi {}
     pub memory_page:MemoryPage=MemoryPage {}
     pub server_page:state.ServerPage=state.ServerPage {}
     pub platform:str="linux"
@@ -299,6 +302,7 @@ impl ui.App<Msg> for Model {
                     s.profile_action(.Breakdown {key:move key})
                 }
             }
+            .SkillPage(event)=>s.skill_page_action(event)
             .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
             .ServerPage(event)=>s.server_page_action(event)
             .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)

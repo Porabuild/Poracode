@@ -10264,9 +10264,13 @@
         "keeps Approve disabled until the skill name is valid",
         "lets the user cancel editing a suggested skill"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["skills-suggestions"],
+        "2": ["skills-suggestions"],
+        "3": ["skills-suggestions"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/skills/SkillImportModal.test.tsx",
@@ -10277,9 +10281,13 @@
         "imports a skill into the Poracode-only root",
         "requires explicit replacement consent for a conflict"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["skills-import"],
+        "3": ["skills-import"],
+        "1": ["skills-marketplace"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/skills/SkillMarketplaceModal.test.tsx",
@@ -10289,9 +10297,12 @@
         "shows marketplace metrics, filters, and installs into the selected target",
         "searches the Skills Directory public registry"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["skills-marketplace"],
+        "2": ["skills-marketplace"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/skills/SkillsManager.test.tsx",
@@ -10313,9 +10324,24 @@
         "rolls a skill switch back when the host rejects the change",
         "serializes rapid toggles for the same skill and reloads only after the latest settles"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["skills-list"],
+        "2": ["skills-list"],
+        "3": ["skills-list"],
+        "8": ["skills-list"],
+        "4": ["skills-lifecycle"],
+        "11": ["skills-lifecycle"],
+        "12": ["skills-lifecycle"],
+        "13": ["skills-lifecycle"],
+        "14": ["skills-lifecycle"],
+        "6": ["skills-editor"],
+        "5": ["skills-view"],
+        "7": ["skills-destination"],
+        "9": ["skills-destination"],
+        "10": ["skills-destination"]
+      },
+      "verifiedCases": 10,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/skills/skillHostBridge.test.ts",
@@ -10325,18 +10351,23 @@
         "routes skill procedures to the paired remote host when connectionKey is set",
         "uses local readBridge when connectionKey is omitted"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["skills-destination"],
+        "2": ["skills-destination"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/skills/skillTargets.test.ts",
       "domain": "src/renderer/components/skills",
       "digest": "bf311eb8295b43a794bc3e42c5b95d28670fcf561d2f0f47148c274f22dbd01f",
       "cases": ["resolves Windows, WSL user, and project destinations"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["skills-list"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/skills/useSkills.test.ts",
@@ -10357,9 +10388,13 @@
         "adds the unified managed skill to the %s composer menu",
         "lets a skill's own invocation override the scan-wide form"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["skills-list"],
+        "4": ["skills-list"],
+        "3": ["skills-destination"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/startup/StartupRecoveryScreen.test.tsx",

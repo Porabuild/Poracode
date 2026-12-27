@@ -8371,5 +8371,439 @@
         "cases": [1, 3]
       }
     }
+  },
+  "skills-list": {
+    "complete": true,
+    "features": ["procedure:scanSkills"],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/protocol/skill_page_tests.blood#skill-page-scan: parse normalized entries, optional fields and issues",
+      "packages/protocol/skill_page_tests.blood#skill-page-payloads: global, project and WSL scopes render exact authorized procedure payloads",
+      "packages/protocol/skill_page_tests.blood#skill action identities and paths are rejected rather than silently shortened",
+      "packages/state/skill_page_tests.blood#skill-page-scan: cached display, latest reload, stale reads, errors and retry",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-idle: update_skill_page does no work when no receipt is ready and leaves clean state",
+      "packages/state/skill_page_tests.blood#skill-page-targets-and-groups: Windows, WSL user, project destinations and provider grouping",
+      "packages/state/skill_page_tests.blood#skill-page-plugin-copy: plugin skills use bundled display copy for title, search and rows",
+      "packages/state/skill_page_tests.blood#skill-page-properties: filtered groups partition visible rows in deterministic order",
+      "packages/ui_app/skill_page_device_tests.blood#project Skills starts directly on its own descriptor and does not request the user location first",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-desktop: real settings navigation renders scope, search, sections and modal details",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-layout: compact real drill-in returns to Desktop Settings, retires reads and fits viewport",
+      "packages/ui_app/skill_page_tests.blood#skills toolbar keeps each action separately reachable and clips long paths to a single line",
+      "tests/skills-browser.test.mjs#use the paired file and Enter preserves multiline drafts through host confirmation",
+      "packages/ui_app/documents_tests.blood#multiline changes are scoped to one current document"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillsManager.test.tsx": {
+        "digest": "af8b1df5eae4dec773bf52d11f3d260cfc24ba38e268bfcb7274bc261b4d403f",
+        "cases": [1, 2, 3, 8]
+      },
+      "src/renderer/components/skills/skillTargets.test.ts": {
+        "digest": "bf311eb8295b43a794bc3e42c5b95d28670fcf561d2f0f47148c274f22dbd01f",
+        "cases": [1]
+      },
+      "src/renderer/components/skills/useSkills.test.ts": {
+        "digest": "8c591aaf6ab2041d7e5947b109d4d7d38d5b7eeaf5829cb65c90ad404a0c8be6",
+        "cases": [1, 4]
+      }
+    }
+  },
+  "skills-lifecycle": {
+    "complete": true,
+    "features": ["procedure:setSkillEnabled", "procedure:deleteSkill"],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/state/skill_page_tests.blood#skill-page-toggles: optimistic, serialized per path, rollback and latest reload",
+      "packages/state/skill_page_tests.blood#skill-page-delete: confirmation, pending row, authoritative reload and error rollback",
+      "packages/state/skill_page_tests.blood#a second click during refresh resolves the moved skill and refuses ambiguous destinations",
+      "packages/state/skill_page_tests.blood#a pending folder lookup cannot move a skill on a replacement connection or another destination",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-toggle-delete: optimistic switch serialization, rollback, confirm dialog and reload",
+      "packages/ui_app/skill_page_tests.blood#enabled invalid skills can be disabled but cannot be re-enabled until repaired",
+      "tests/skills-browser.test.mjs#paired skill toggles follow the owner",
+      "packages/protocol/skill_page_tests.blood#skill-page-payloads: global, project and WSL scopes render exact authorized procedure payloads",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-import-marketplace: modals send exact payloads and report failures"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillsManager.test.tsx": {
+        "digest": "af8b1df5eae4dec773bf52d11f3d260cfc24ba38e268bfcb7274bc261b4d403f",
+        "cases": [4, 11, 12, 13, 14]
+      }
+    }
+  },
+  "skills-editor": {
+    "complete": true,
+    "features": ["procedure:readExternalFile", "procedure:writeExternalFile"],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/protocol/skill_page_tests.blood#skill-page-marketplace-and-file-payloads: search queries, installs and external file locations are exact",
+      "packages/state/skill_page_tests.blood#skill-page-view: raw toggle, edit/save, WSL and project locations, stale close and save failure",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-desktop: real settings navigation renders scope, search, sections and modal details",
+      "tests/skills-browser.test.mjs#use the paired file and Enter preserves multiline drafts through host confirmation",
+      "packages/ui_app/documents_tests.blood#multiline changes are scoped to one current document"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillsManager.test.tsx": {
+        "digest": "af8b1df5eae4dec773bf52d11f3d260cfc24ba38e268bfcb7274bc261b4d403f",
+        "cases": [6]
+      }
+    }
+  },
+  "skills-view": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/state/skill_page_tests.blood#skill-page-view: raw toggle, edit/save, WSL and project locations, stale close and save failure",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-desktop: real settings navigation renders scope, search, sections and modal details",
+      "tests/skills-browser.test.mjs#use the paired file and Enter preserves multiline drafts through host confirmation",
+      "packages/ui_app/documents_tests.blood#multiline changes are scoped to one current document"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillsManager.test.tsx": {
+        "digest": "af8b1df5eae4dec773bf52d11f3d260cfc24ba38e268bfcb7274bc261b4d403f",
+        "cases": [5]
+      }
+    }
+  },
+  "skills-import": {
+    "complete": true,
+    "features": ["procedure:importSkills"],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/protocol/skill_page_tests.blood#skill-page-payloads: global, project and WSL scopes render exact authorized procedure payloads",
+      "packages/state/skill_page_tests.blood#skill-page-import: candidate discovery, conflict consent, destination scans and exact payloads",
+      "packages/state/skill_page_tests.blood#skill-page-import-payloads: copy, Poracode root, replacement consent and completion",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-import-marketplace: modals send exact payloads and report failures"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillImportModal.test.tsx": {
+        "digest": "15b933388aba8b1a7f6a268ea13c5d49f0329ef187682b96a6eb3140a7cf8deb",
+        "cases": [2, 3]
+      }
+    }
+  },
+  "skills-marketplace": {
+    "complete": false,
+    "features": ["procedure:listSkillMarketplace", "procedure:installMarketplaceSkill"],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/protocol/skill_page_tests.blood#skill-page-marketplace: parse metrics, weekly installs and reject cross-marketplace rows",
+      "packages/protocol/skill_page_tests.blood#skill-page-payloads: global, project and WSL scopes render exact authorized procedure payloads",
+      "packages/protocol/skill_page_tests.blood#skill-page-marketplace-and-file-payloads: search queries, installs and external file locations are exact",
+      "packages/state/skill_page_tests.blood#skill-page-marketplace: metrics, filters, Skills Directory query, install and failures",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-import-marketplace: modals send exact payloads and report failures"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillMarketplaceModal.test.tsx": {
+        "digest": "2d8fc67bafef4cc4fc36282138f489bc258b2dfcf3af4dd36b271609a3f6fab6",
+        "cases": [1, 2]
+      },
+      "src/renderer/components/skills/SkillImportModal.test.tsx": {
+        "digest": "15b933388aba8b1a7f6a268ea13c5d49f0329ef187682b96a6eb3140a7cf8deb",
+        "cases": [1]
+      }
+    }
+  },
+  "skills-suggestions": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/shell_desktop/skill_settings.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/session.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/state/skill_page_tests.blood#skill-page-suggestions: typed outgoing request, edited approval, validation, cancel and results",
+      "packages/ui_app/skill_page_device_tests.blood#switching the Skills destination or leaving the page fences private suggestion replies",
+      "packages/ui_app/skill_page_device_tests.blood#a paired desktop or web Skills page cannot issue a private owner command",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-suggestions: local desktop edit/approve flow uses typed outgoing state"
+    ],
+    "suites": {
+      "src/renderer/components/skills/MemorySkillSuggestions.test.tsx": {
+        "digest": "25c79f9e3a1f163c606f0cb369b2005125038fcb72381d54f74ed7d63648348b",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "skills-destination": {
+    "complete": false,
+    "features": ["component:skills"],
+    "implementation": [
+      "packages/protocol/skill_page.blood",
+      "packages/protocol/skill_page_decode.blood",
+      "packages/protocol/skill_page_requests.blood",
+      "packages/state/skill_page.blood",
+      "packages/state/skill_page_cache.blood",
+      "packages/state/skill_page_destinations.blood",
+      "packages/state/skill_page_editor.blood",
+      "packages/state/skill_page_import.blood",
+      "packages/state/skill_page_marketplace.blood",
+      "packages/state/skill_page_sections.blood",
+      "packages/state/skill_page_session.blood",
+      "packages/state/skill_page_suggestions.blood",
+      "packages/state/skill_page_toggles.blood",
+      "packages/state/skill_page_types.blood",
+      "packages/ui_app/skill_page.blood",
+      "packages/ui_app/skill_page_controls.blood",
+      "packages/ui_app/skill_page_device.blood",
+      "packages/ui_app/skill_page_dialogs.blood",
+      "packages/ui_app/skill_page_import.blood",
+      "packages/ui_app/skill_page_marketplace.blood",
+      "packages/ui_app/skill_page_view.blood",
+      "packages/shell_desktop/skill_settings.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/session.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_dialogs.blood"
+    ],
+    "checks": [
+      "packages/state/skill_page_tests.blood#skill-page-targets-and-groups: Windows, WSL user, project destinations and provider grouping",
+      "packages/state/skill_page_tests.blood#skill-page-plugin-copy: plugin skills use bundled display copy for title, search and rows",
+      "packages/state/skill_page_tests.blood#skill-page-properties: filtered groups partition visible rows in deterministic order",
+      "packages/ui_app/skill_page_device_tests.blood#project Skills starts directly on its own descriptor and does not request the user location first",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-desktop: real settings navigation renders scope, search, sections and modal details",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-layout: compact real drill-in returns to Desktop Settings, retires reads and fits viewport",
+      "packages/ui_app/skill_page_tests.blood#skills toolbar keeps each action separately reachable and clips long paths to a single line",
+      "packages/protocol/skill_page_tests.blood#skill-page-scan: parse normalized entries, optional fields and issues",
+      "packages/protocol/skill_page_tests.blood#skill-page-payloads: global, project and WSL scopes render exact authorized procedure payloads",
+      "packages/protocol/skill_page_tests.blood#skill action identities and paths are rejected rather than silently shortened",
+      "packages/state/skill_page_tests.blood#skill-page-scan: cached display, latest reload, stale reads, errors and retry",
+      "packages/ui_app/skill_page_tests.blood#skill-page-ui-idle: update_skill_page does no work when no receipt is ready and leaves clean state",
+      "packages/state/skill_page_tests.blood#skill-page-create: project, global home and WSL scopes plus desktop home request",
+      "packages/shell_desktop/skill_settings_tests.blood#skill creation projects only Home identity",
+      "tests/skills-browser.test.mjs#use the paired file and Enter preserves multiline drafts through host confirmation",
+      "packages/ui_app/documents_tests.blood#multiline changes are scoped to one current document",
+      "tests/skills-browser.test.mjs#paired skill toggles follow the owner"
+    ],
+    "suites": {
+      "src/renderer/components/skills/SkillsManager.test.tsx": {
+        "digest": "af8b1df5eae4dec773bf52d11f3d260cfc24ba38e268bfcb7274bc261b4d403f",
+        "cases": [7, 9, 10]
+      },
+      "src/renderer/components/skills/skillHostBridge.test.ts": {
+        "digest": "4b5c26ce0fc74f3f79479868dee80468f39aa8d0c6681918b12785cec5c563b0",
+        "cases": [1, 2]
+      },
+      "src/renderer/components/skills/useSkills.test.ts": {
+        "digest": "8c591aaf6ab2041d7e5947b109d4d7d38d5b7eeaf5829cb65c90ad404a0c8be6",
+        "cases": [3]
+      }
+    }
   }
 }

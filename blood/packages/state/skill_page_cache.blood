@@ -1,0 +1,129 @@
+namespace state
+
+priv fn skill_cache_index(p:SkillPage, key:str) -> Option<u64> {
+    for i in 0..p.cache.len() {
+        if p.cache[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn SkillPage.cached(p:SkillPage, key:str) -> Option<protocol.SkillScan> {
+    if skill_cache_index(p, key) is .Some(i) { return .Some(p.cache[i].scan.clone()) }
+    .None
+}
+
+priv fn skill_page_skill_store_cache(mut p:SkillPage, key:str, move scan:protocol.SkillScan) {
+    if skill_cache_index(p, key) is .Some(i) {
+        p.cache[i].scan = move scan
+        return
+    }
+    if p.cache.len() >= 32 { let _ = p.cache.try_remove(0) }
+    p.cache.push(SkillCache { key:key.clone(), scan:move scan })
+}
+
+priv fn skill_page_show_cached(mut p:SkillPage) {
+    let key = "${p.destination}:${p.target.location}:${p.target.wsl}"
+    p.scan_key = key.clone()
+    if p.cached(key) is .Some(scan) {
+        p.scan = .Some(move scan)
+        p.scan_target = p.destination.clone()
+        p.revision += 1
+    } else {
+        p.scan = .None
+        p.scan_target = ""
+        p.revision += 1
+    }
+}
+
+/// Start a fresh authoritative scan of the current destination. Any previous
+/// in-flight scan is retired so its late reply cannot overwrite this one.
+pub fn SkillPage.reload(mut p:SkillPage, mut c:Connection) -> bool {
+    if p.scan_token != 0 {
+        c.release_read(p.scan_token)
+        p.scan_token = 0
+    }
+    p.scan_run += 1
+    p.scan_key = "${p.destination}:${p.target.location}:${p.target.wsl}"
+    p.loading = true
+    p.error = false
+    p.revision += 1
+    if !c.can_call("scanSkills") {
+        p.loading = false
+        p.error = true
+        return false
+    }
+    let body = protocol.skill_scan_payload(p.target.location, p.target.wsl)
+    let result:Option<u64> = try c.call("scanSkills", body)
+    let .Some(token) = result else {
+        p.loading = false
+        p.error = true
+        return false
+    }
+    p.scan_token = token
+    true
+}
+
+pub fn SkillPage.set_query(mut p:SkillPage, value:str) {
+    if p.query == value { return }
+    p.query = value.clone()
+    p.revision += 1
+}
+
+pub fn SkillPage.set_filter(mut p:SkillPage, value:str) {
+    let next = if value == "enabled" || value == "disabled" { value } else { "all" }
+    if p.filter == next { return }
+    p.filter = next.clone()
+    p.revision += 1
+}
+
+pub fn SkillPage.set_discovered(mut p:SkillPage, distros:Vec<str>) {
+    p.discovered.clear()
+    for value in distros {
+        if !value.is_empty() && !p.discovered.contains(value) { p.discovered.push(value.clone()) }
+    }
+    p.revision += 1
+}
+
+/// Change the destination scope. Cached rows display immediately while a fresh
+/// scan runs; in-flight work for the old scope is retired.
+pub fn SkillPage.select_destination(mut p:SkillPage, mut c:Connection, workspace:Workspace, id:str) {
+    let target = skill_resolve_target(id, workspace, p.discovered)
+    let changed = p.destination != target.id || p.target.location != target.location || p.target.wsl != target.wsl
+    p.target = move target
+    if changed {
+        p.destination = p.target.id.clone()
+        if p.owns(c) {
+            for job in p.toggles {
+                if job.ticket != 0 { c.release_read(job.ticket) }
+            }
+        }
+        p.toggles.clear()
+        p.settles.clear()
+        p.overrides.clear()
+        p.confirm_delete = .None
+        skill_page_show_cached(mut p)
+    }
+    let _ = p.reload(mut c)
+}
+
+pub fn SkillPage.sync_target(mut p:SkillPage, workspace:Workspace) {
+    let target = skill_resolve_target(p.destination, workspace, p.discovered)
+    let changed = target.id != p.target.id || target.location != p.target.location || target.wsl != p.target.wsl
+    if changed { p.target = move target; p.revision += 1 }
+}
+
+pub fn SkillPage.dismiss_error(mut p:SkillPage) {
+    p.failure = ""
+    p.error = false
+    p.revision += 1
+}
+
+pub fn SkillPage.clear_notice(mut p:SkillPage) {
+    p.notice = ""
+    p.notice_arg = ""
+}
+
+pub fn SkillPage.set_picker(mut p:SkillPage, pick:Option<SkillPick>) {
+    p.picker = pick
+    p.revision += 1
+}

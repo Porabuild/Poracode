@@ -1,0 +1,44 @@
+namespace ui_app
+
+pub struct SkillDeviceJob {
+    pub id:u64
+    pub epoch:u64
+    pub home:bool
+    pub payload:str
+}
+
+priv fn skill_owner_ready(s:Model) -> bool {
+    s.managed && !appearance_remote(s) && s.connection.phase==.Live && s.skill_page.active &&
+        skill_page_active(s) && s.skill_page.owns(s.connection)
+}
+
+/// Every request has a single receiver in the current settings session.
+/// Changing destination, account, page or owner retires the request id.
+pub fn Model.take_skill_device(mut s:Model) -> Option<SkillDeviceJob> {
+    if !skill_owner_ready(s) || s.skill_ui.in_flight {return .None}
+    let home=!s.skill_page.home_outgoing.is_empty()
+    let payload=if home {s.take_skill_home()} else {s.take_skill_memory()}
+    if payload.is_empty() {return .None}
+    s.skill_ui.serial+=1
+    s.skill_ui.job_home=home
+    s.skill_ui.in_flight=true
+    .Some(SkillDeviceJob {id:s.skill_ui.serial,epoch:s.connection.epoch,home,payload:move payload})
+}
+
+pub fn Model.skill_device_result(mut s:Model,epoch:u64,id:u64,ok:bool,raw:str) -> bool {
+    if !skill_owner_ready(s) || !s.skill_ui.in_flight || s.skill_ui.serial!=id || s.connection.epoch!=epoch {return false}
+    s.skill_ui.in_flight=false
+    if !s.skill_ui.job_home {
+        s.skill_page_memory_result(ok,raw)
+        return true
+    }
+    let project:Option<state.Project>=if ok {try state.project(std.json.Cursor.new(raw))} else {.None}
+    let .Some(row)=project else {s.skill_page_home_failed();return true}
+    if row.id!=state.SKILL_HOME_ID || row.location.is_empty() {s.skill_page_home_failed();return true}
+    if !(s.connection.workspace.projects.any {current=>current.id==state.SKILL_HOME_ID}) {
+        s.connection.workspace.projects.push(move row)
+        s.connection.revision+=1
+    }
+    s.skill_page_home_result(state.SKILL_HOME_ID)
+    true
+}

@@ -16,6 +16,7 @@ priv struct Delivery {
     learning:bool=false
     wsls:bool=false
     memory_command:bool=false
+    skill_command:bool=false
     tool_access:bool=false
     server_document:bool=false
     server_write:bool=false
@@ -132,7 +133,16 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             let .Ok(reply) = out.try_recv() else { break }
             if reply.wsls {
                 if model.managed && !model.remote_session && model.connection.epoch==reply.epoch &&
-                    model.wsls.receive(model.connection,reply.serial,reply.data) {scene.invalidate()}
+                    model.wsls.receive(model.connection,reply.serial,reply.data) {
+                    if model.skill_page.active && model.skill_page.owns(model.connection) {
+                        model.skill_page_set_wsl_distros(model.wsls.names)
+                    }
+                    scene.invalidate()
+                }
+                continue
+            }
+            if reply.skill_command {
+                if model.skill_device_result(reply.epoch,reply.serial,reply.status==200,reply.data) {scene.invalidate()}
                 continue
             }
             if reply.memory_command {
@@ -230,11 +240,20 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             }
         }
         if model.platform=="win32" && jobs.len()<16 {
-            let wants=model.managed && !model.remote_session && model.server_page.import.open
+            let wants=model.managed && !model.remote_session && (model.server_page.import.open ||
+                (model.skill_page.active && model.skill_page.owns(model.connection)))
             if model.wsls.pending(model.connection,wants) is .Some(id) {
                 if jobs.try_send(.WslSources {id,epoch:model.connection.epoch}).is_err() {
                     let _=model.wsls.receive(model.connection,id,"[]")
                 }
+            }
+        }
+        if jobs.len()<16 && model.take_skill_device() is .Some(job) {
+            let epoch=job.epoch
+            let id=job.id
+            if jobs.try_send(.Skills(move job)).is_err() {
+                let _=model.skill_device_result(epoch,id,false,"")
+                scene.invalidate()
             }
         }
         if dispatch_memory(mut model,jobs) {scene.invalidate()}

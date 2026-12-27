@@ -30,6 +30,12 @@ const hostSections = {
     label: "MCP Servers",
     control: "Import MCP servers",
   },
+  "settings-skills": {
+    id: "skills",
+    label: "Skills",
+    hint: "Shared skills across agents",
+    control: "Skills location",
+  },
   "settings-memory": {
     id: "memory",
     label: "Memory",
@@ -72,12 +78,16 @@ const threadName = (scene) =>
 const onThread = (scene) =>
   rich(scene) || ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
 const projectScene = (scene) =>
-  scene === "project-settings" || scene === "project-mcp" || scene === "project-memory";
+  scene === "project-settings" ||
+  scene === "project-mcp" ||
+  scene === "project-memory" ||
+  scene === "project-skills";
 const utilityScenes = [
   "gh-actions",
   "project-settings",
   "project-mcp",
   "project-memory",
+  "project-skills",
   "automations",
   "pull-requests",
 ];
@@ -392,7 +402,11 @@ async function browserCapture(client, dir, scene, resized = false) {
         .first()
         .click({ timeout: 7000 });
     } else await select("Open Project Settings");
-    if (scene === "project-memory") {
+    if (scene === "project-skills") {
+      if (reference) await referenceThread(page, "Skills").click({ timeout: 7000 });
+      else await select("Skills");
+      await button(page, "Skills location").waitFor({ timeout: 7000 });
+    } else if (scene === "project-memory") {
       if (reference) await referenceThread(page, "Memory").click({ timeout: 7000 });
       else await select("Memory");
       await button(page, "Manage memories").waitFor({ timeout: 7000 });
@@ -724,9 +738,17 @@ async function referenceCapture(dir, viewport, mode, scene) {
           window.__poracodeDev.stores.panel
             .getState()
             .openProjectSettings("smoke-project", section),
-        scene === "project-mcp" ? "mcp" : scene === "project-memory" ? "memory" : "general",
+        scene === "project-mcp"
+          ? "mcp"
+          : scene === "project-memory"
+            ? "memory"
+            : scene === "project-skills"
+              ? "skills"
+              : "general",
       );
-      if (scene === "project-memory")
+      if (scene === "project-skills")
+        await button(electron, "Skills location").waitFor({ timeout: 7000 });
+      else if (scene === "project-memory")
         await button(electron, "Manage memories").waitFor({ timeout: 7000 });
       else if (scene === "project-mcp")
         await button(electron, "Edit Documents").waitFor({ timeout: 7000 });
@@ -747,6 +769,8 @@ async function referenceCapture(dir, viewport, mode, scene) {
         .first()
         .waitFor({ timeout: 7000 });
       if (profileScene(scene)) await waitProfile(electron, scene, true);
+      if (scene === "settings-skills")
+        await button(electron, "Skills location").waitFor({ timeout: 7000 });
       if (scene === "settings-memory")
         await button(electron, "Manage memories").waitFor({ timeout: 7000 });
       if (scene === "settings-mcp" || scene === "settings-mcp-import")

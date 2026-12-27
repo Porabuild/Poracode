@@ -9,7 +9,7 @@ const packaged = JSON.parse(
 );
 export async function session(run) {
   await standalone(
-    async ({ link, pair }) => {
+    async ({ link, pair, dir }) => {
       const browser = await chromium.launch();
       try {
         const context = await browser.newContext({
@@ -45,7 +45,7 @@ export async function session(run) {
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
         };
         const stored = () => page.evaluate((k) => JSON.parse(localStorage.getItem(k)), key);
-        await run({ page, link, pair, target, press, stored, visits });
+        await run({ page, link, pair, dir, target, press, stored, visits });
         assert.deepEqual(errors, []);
         assert.ok(visits.length > 0);
         for (const row of visits) assert.deepEqual(row, { method: "GET", safe: true });

@@ -1,0 +1,16 @@
+namespace shell_desktop
+
+test "skill creation projects only Home identity and location from the private owner" {
+    let input=r#"[{"id":"other","name":"Other","location":{"kind":"posix","path":"/other"}},{"id":"__lightcode_home__","name":"Home","location":{"kind":"posix","path":"/home/fixture"},"unrelated":"do not disclose"}]"#
+    let row=skill_home(input)?
+    assert !row.contains("unrelated") && !row.contains("other") && !row.contains("do not disclose")
+    let home=state.project(std.json.Cursor.new(row))?
+    assert home.id==state.SKILL_HOME_ID && home.path=="/home/fixture"
+    let none:Option<str>=try skill_home("[]")
+    assert none.is_none()
+    let job=ui_app.SkillDeviceJob {home:true,id:1,epoch:1,payload:"{\"action\":\"ensureHomeScopeProject\"}"}
+    assert skill_request(job)?=="{\"name\":\"dbGetProjects\",\"payload\":{}}"
+    let wrong=ui_app.SkillDeviceJob {home:false,payload:"{\"action\":\"delete\"}",..job}
+    let rejected:Option<str>=try skill_request(wrong)
+    assert rejected.is_none()
+}
