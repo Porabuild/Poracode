@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import sharp from "sharp";
+import { sheet, webScale } from "./compare.mjs";
 import { inspectPair } from "./ui-diff.mjs";
 
 sharp.concurrency(1);
@@ -129,4 +130,52 @@ await test("duplicate names consume the closest exact matches before reporting t
   assert.ok(missing.some((r) => r.name === "Send"));
   assert.ok(missing.some((r) => r.name === "Copy" && r.x === 0));
   assert.ok(s.tree_findings.some((r) => r.kind === "EXTRA_CONTROL" && r.name === "Remove"));
+});
+
+await test("phone sheets preserve 3x PWA pixels and 2x desktop pixels without resampling", async (t) => {
+  assert.equal(webScale(390), 3);
+  assert.equal(webScale(767), 3);
+  assert.equal(webScale(768), 2);
+  assert.equal(webScale(1440), 2);
+  const tmp = new URL("../../tmp/blood/", import.meta.url);
+  await mkdir(tmp, { recursive: true });
+  const dir = await mkdtemp(new URL("originals-", tmp));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const captures = [];
+  const samples = new Map();
+  for (const [label, name, scale] of [
+    ["React PWA", "react", 3],
+    ["Electron", "electron", 2],
+    ["Blood Desktop", "desktop", 2],
+    ["Blood Wasm", "wasm", 3],
+  ]) {
+    const file = join(dir, name + ".png");
+    const source = fixture(390 * scale, 844 * scale);
+    source.paint(17, 35, 3, 1, [81, 94, 255]);
+    source.paint(390 * scale - 7, 844 * scale - 1, 7, 1, [220, 50, 70]);
+    await source.save(file);
+    await writeFile(join(dir, name + ".json"), "[]");
+    captures.push({ label, file });
+    samples.set(scale, await sharp(file).removeAlpha().raw().toBuffer());
+  }
+  const metrics = await sheet(dir, "Phone", captures, "dark", { width: 390, height: 844 });
+  assert.equal(metrics["Blood Wasm"].scale, 3);
+  assert.equal(metrics["Blood Desktop"].scale, 2);
+  for (const [scale, name] of [
+    [3, "mobile-pwa"],
+    [2, "electron-native"],
+  ]) {
+    const image = join(dir, name + ".png");
+    const { width, height } = await sharp(image).metadata();
+    assert.equal(width, 2 * 390 * scale);
+    assert.equal(height, 844 * scale + 100);
+    for (const n of [0, 1]) {
+      const raw = await sharp(image)
+        .extract({ left: n * 390 * scale, top: 100, width: 390 * scale, height: 844 * scale })
+        .removeAlpha()
+        .raw()
+        .toBuffer();
+      assert.ok(samples.get(scale).equals(raw));
+    }
+  }
 });

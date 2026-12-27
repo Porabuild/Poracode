@@ -5,7 +5,7 @@ import { join, resolve, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
-import { sheet } from "./compare.mjs";
+import { sheet, webScale } from "./compare.mjs";
 import { verifyFork } from "./fork.mjs";
 import { captureControls } from "./visual-controls.mjs";
 
@@ -120,7 +120,7 @@ async function browserClient(browser, viewport, colorScheme, reference) {
   const page = await browser.newPage({
     viewport,
     colorScheme,
-    deviceScaleFactor: 2,
+    deviceScaleFactor: webScale(viewport.width),
     serviceWorkers: "block",
     reducedMotion: "reduce",
   });
@@ -500,7 +500,7 @@ async function main() {
           captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
           captures.push(await browserCapture(wasm, dir, scene));
           const title = [scene, mode, size].join(" · ");
-          const metrics = await sheet(dir, title, captures, mode);
+          const metrics = await sheet(dir, title, captures, mode, viewport);
           console.log(title, JSON.stringify(metrics));
         }
         if (

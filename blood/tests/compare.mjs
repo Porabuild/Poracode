@@ -39,24 +39,37 @@ function heading(width, name, subtitle) {
   );
 }
 
-export async function sheet(dir, title, captures, mode) {
-  const { width, height } = await sharp(captures[0].file).metadata();
-  const raw = { width, height, channels: 3 };
-  const references = new Map();
-  const kind = width / 2 < 768 ? "mobile" : "desktop";
-  const caption = (label) =>
-    label === "Blood Wasm" || label === "React PWA" ? label + " · " + kind : label;
-  const targets = ["Blood Desktop", "Blood Wasm"];
-  const pairs = [];
+// Keep each source at its real capture scale. Chromium can paint at 3×
+// on phones while the native Retina capture and Electron use 2×.
+export function webScale(width) {
+  return width < 768 ? 3 : 2;
+}
+
+export async function sheet(dir, title, captures, mode, viewport) {
+  const kind = viewport.width < 768 ? "mobile" : "desktop";
+  const inputs = new Map();
+  const result = {};
   const items = [];
   const differences = [];
-  const result = {};
-  for (const [i, c] of captures.entries()) {
+  let totalWidth = 0,
+    totalHeight = 0,
+    deltaWidth = 0;
+  const combine = (name, width, height, layers) =>
+    sharp({
+      create: { width, height: height + 100, channels: 3, background: "#15151c" },
+    })
+      .composite(layers)
+      .png()
+      .toFile(join(dir, name + ".png"));
+  for (const c of captures) {
+    const browser = c.label === "Blood Wasm" || c.label === "React PWA";
+    const scale = browser ? webScale(viewport.width) : 2;
+    const width = viewport.width * scale,
+      height = viewport.height * scale;
+    const raw = { width, height, channels: 3 };
     const input = await sharp(c.file).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    assert.equal(input.info.width, width);
-    assert.equal(input.info.height, height);
-    // Independent image-level guard also covers the native Metal capture.
-    // A renderer stuck on the other appearance cannot publish a valid sheet.
+    assert.equal(input.info.width, width, c.label + " capture width");
+    assert.equal(input.info.height, height, c.label + " capture height");
     let bright = 0,
       sampled = 0;
     for (let px = 0; px < input.data.length; px += 3 * 1021) {
@@ -64,21 +77,22 @@ export async function sheet(dir, title, captures, mode) {
       sampled++;
     }
     assert.equal(bright > sampled / 2, mode === "light", c.label + " did not render " + mode);
-    const left = i * width;
-    items.push(
-      { input: heading(width, caption(c.label), title), left, top: 0 },
+    const caption = c.label + (browser ? " · " + kind : "");
+    const layer = (left) => [
+      { input: heading(width, caption, title + " · " + scale + "×"), left, top: 0 },
       { input: input.data, raw, left, top: 100 },
-    );
-    if (c.label === "Electron" || c.label === "React PWA") {
-      references.set(c.label, input.data);
-      continue;
-    }
-    const source = c.label === "Blood Wasm" ? "React PWA" : "Electron";
-    assert.ok(references.has(source), "Missing matching reference " + source);
-    pairs.push([source, c.label]);
-    const { delta, changed, meanAbsolute } = metrics(references.get(source), input.data);
-    result[c.label] = { source, changed, meanAbsolute };
-    const x = (pairs.length - 1) * width;
+    ];
+    inputs.set(c.label, { data: input.data, layer, file: c.file });
+    totalHeight = Math.max(totalHeight, height);
+    items.push(...layer(totalWidth));
+    totalWidth += width;
+    if (c.label === "Electron" || c.label === "React PWA") continue;
+    const source = browser ? "React PWA" : "Electron";
+    const reference = inputs.get(source);
+    assert.ok(reference, "Missing matching reference " + source);
+    const { delta, changed, meanAbsolute } = metrics(reference.data, input.data);
+    const name = browser ? kind + "-pwa" : "electron-native";
+    await combine(name, 2 * width, height, [...reference.layer(0), ...layer(width)]);
     differences.push(
       {
         input: heading(
@@ -86,36 +100,31 @@ export async function sheet(dir, title, captures, mode) {
           c.label + " vs " + source,
           "Absolute RGB difference ×4  ·  " + (changed * 100).toFixed(2) + "% over 8/255",
         ),
-        left: x,
+        left: deltaWidth,
         top: 0,
       },
-      { input: delta, raw, left: x, top: 100 },
+      { input: delta, raw, left: deltaWidth, top: 100 },
     );
-  }
-  const combine = (name, n, layers) =>
-    sharp({
-      create: { width: n * width, height: height + 100, channels: 3, background: "#15151c" },
-    })
-      .composite(layers)
-      .png()
-      .toFile(join(dir, name + ".png"));
-  for (const [source, target] of pairs) {
-    const layers = [source, target].flatMap((label, n) => {
-      const i = captures.findIndex((c) => c.label === label);
-      return items.slice(i * 2, i * 2 + 2).map((item) => ({ ...item, left: n * width }));
-    });
-    const name = target === targets[0] ? "electron-native" : kind + "-pwa";
-    await combine(name, 2, layers);
-    const files = [source, target].map((label) => captures.find((c) => c.label === label).file);
-    const { status, report, summary } = await inspectPair(files, join(dir, name), 2);
+    deltaWidth += width;
+    const { status, report, summary } = await inspectPair(
+      [reference.file, c.file],
+      join(dir, name),
+      scale,
+    );
     console.log(name, "exit=" + status, report.split("\n", 2).join(" "));
     if (status) process.exitCode = status;
-    result[target].visualExit = status;
-    result[target].missingControls = summary.missing_ctrl_count;
-    result[target].extraControls = summary.extra_ctrl_count;
+    result[c.label] = {
+      source,
+      scale,
+      changed,
+      meanAbsolute,
+      visualExit: status,
+      missingControls: summary.missing_ctrl_count,
+      extraControls: summary.extra_ctrl_count,
+    };
   }
-  await combine("comparison", captures.length, items);
-  await combine("difference", captures.length - references.size, differences);
+  await combine("comparison", totalWidth, totalHeight, items);
+  await combine("difference", deltaWidth, totalHeight, differences);
   await writeFile(join(dir, "metrics.json"), JSON.stringify(result, null, 2) + "\n");
   return result;
 }
