@@ -8,7 +8,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 # The gallery adapter is Python build code outside the five hashed packages.
 # Review its host/renderer transformations before accepting a new release.
-ADAPTER_SHA256 = "b5aecc6b98bcc5d11846cc3d70b09623466c7bc0cbebbf128d4296e6c18a7832"
+ADAPTER_SHA256 = "99644b992cad3b7a899ae7c38f4c6514c08b1cc3eb9dac2f40202d938b1ee515"
 
 
 def revision():
@@ -109,7 +109,7 @@ def host(cache, src, replace):
     return replace(src, "14px BloodInter,system-ui,sans-serif", "14px Geist,system-ui,sans-serif")
 
 
-FRAME_HASH = "2272a456c833c925663346ec59fdf81990733e607bd58a1222733c6565e74950"
+FRAME_HASH = "59c25ea1fa4a2779a0ca6ec4e0975ce19447f564bf12de9d7d0528e05925757f"
 FRAME_PATH = ROOT / "packages/app_web/frame_generated.blood"
 
 

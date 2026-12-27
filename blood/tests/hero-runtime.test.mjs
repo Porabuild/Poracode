@@ -2,7 +2,44 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { openWeb, waitForSurface } from "./web.mjs";
 import { session } from "./settings-session.mjs";
+import { paintParagraph } from "../packages/app_web/browser/text.js";
 import { measureFaces } from "../packages/app_web/browser/themes.js";
+
+await test("centered and RTL multiline text wraps while cap-trimmed controls stay on one baseline", () => {
+  const render = (text, align, trimCap = false) => {
+    const lines = [];
+    const ink = {
+      measureText(value) {
+        return {
+          width:
+            [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)].length *
+            8,
+        };
+      },
+      fillText(...args) {
+        lines.push(args);
+      },
+    };
+    paintParagraph(ink, { text, w: 48, h: 48, size: 13, align, trimCap }, 24, 32, 2);
+    return lines;
+  };
+  for (const align of [0, 1, 2]) {
+    assert.deepEqual(render("Alpha beta", align), [
+      ["Alpha", 24, 24],
+      ["beta", 24, 40],
+    ]);
+    assert.deepEqual(render("مرحبا بكم", align), [
+      ["مرحبا", 24, 24],
+      ["بكم", 24, 40],
+    ]);
+    assert.deepEqual(render("Alpha beta", align, true), [["Alpha…", 24, 32]]);
+    assert.deepEqual(render("Alpha\nbeta", align, true), [
+      ["Alpha", 24, 24],
+      ["beta", 24, 40],
+    ]);
+    assert.deepEqual(render("a👩🏾‍💻bcd efgh", align, true), [["a👩🏾‍💻bcd…", 24, 32]]);
+  }
+});
 
 await test("the width table follows the active browser font per surface, including live face changes", () => {
   const records = [];

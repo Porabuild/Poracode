@@ -35,7 +35,9 @@ export function paintParagraph(ink, run, x, center, scale) {
   const { text, w, h, size } = run;
   const pitch = size * (16 / 13);
   const limit = Math.max(1, Math.floor((h + 0.001) / pitch));
-  if (limit === 1 || (!text.includes("\n") && ink.measureText(text).width <= w)) {
+  // HeroUI labels marked trimCap occupy one baseline even when their
+  // hit region is tall. Other centered and RTL runs may use every line.
+  if (limit === 1 || (!text.includes("\n") && (run.trimCap || ink.measureText(text).width <= w))) {
     paintLine(ink, text, x, center, w);
     return;
   }
