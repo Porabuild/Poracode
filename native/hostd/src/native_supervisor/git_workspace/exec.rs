@@ -514,15 +514,8 @@ pub(super) fn packaged_wsl_helpers(exe: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn discover_git_helper_binary(base_dir: &Path) -> Option<PathBuf> {
-    if let Ok(override_path) = std::env::var("PORACODE_GIT_HELPER_BIN") {
-        let trimmed = override_path.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.is_file() {
-                return Some(p);
-            }
-            return None;
-        }
+    if let Some(path) = crate::helper_backend::selected_path("git-helper") {
+        return path.is_file().then_some(path);
     }
 
     let exe_name = if cfg!(windows) {

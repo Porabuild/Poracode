@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s prompts</string>
     <string name="settings_open_github_pull_requests_in_poracode">Abrir solicitudes de pull de GitHub en Poracode</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Los enlaces del chat se abren en la vista de revisión cuando el repositorio está en tu espacio de trabajo.</string>
+    <string name="settings_experimental_invalid">Un componente de Blood no superó la verificación.</string>
+    <string name="settings_experimental_missing">Falta un componente de Blood.</string>
+    <string name="settings_experimental_timeout">Un componente de Blood tardó demasiado en responder.</string>
+    <string name="settings_experimental_active_blood">Activo: Blood</string>
+    <string name="settings_experimental_active_rust">Activo: Rust</string>
+    <string name="settings_experimental_override">Una variable de entorno determina el motor.</string>
+    <string name="settings_experimental_backend">Motor de Blood</string>
+    <string name="settings_experimental_frontend">Interfaz de Blood</string>
+    <string name="settings_experimental_unsupported">Blood no está disponible en este sistema.</string>
+    <string name="settings_experimental_title">Experimental</string>
+    <string name="settings_experimental_fallback">Se ha vuelto a Rust</string>
+    <string name="settings_experimental_remote_restart">Reinicia el servidor para aplicar este cambio.</string>
+    <string name="settings_experimental_runtimes">Entornos de ejecución</string>
+    <string name="settings_experimental_credentials">El almacén de credenciales de Blood no está disponible.</string>
+    <string name="settings_experimental_initialization">El servidor no pudo iniciarse con Blood.</string>
+    <string name="settings_experimental_unavailable">No disponible en esta compilación</string>
 </resources>

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -89,6 +90,67 @@ describe("native N-API packaging", () => {
     rmSync(join(fixture, "resources", "computer-use-helper", "manifest.json"));
     await expect(pack("linux", 1)).rejects.toThrow(/computer-use helper manifest missing/);
   });
+
+  it("requires the complete staged set on nightly even when all Rust files are present", async () => {
+    prepare("linux");
+    vi.stubEnv("PORACODE_RELEASE_CHANNEL", "nightly");
+    await expect(pack("linux", 1)).rejects.toThrow(/blood-helpers/);
+  });
+
+  it.each(["arm64", "x64"] as const)(
+    "preserves verified Blood bytes and prunes the other macOS executor for %s",
+    async (arch) => {
+      prepare("darwin");
+      vi.stubEnv("PORACODE_INCLUDE_BLOOD_HELPERS", "1");
+      const root = join(fixture, "Poracode.app/Contents/Resources/blood-helpers");
+      for (const slot of [
+        "credstore",
+        "relay",
+        "wsl-helpers/mcp-relay",
+        "wsl-helpers/git-helper",
+        "wsl-helpers/usage-scanner",
+        "execd",
+      ]) {
+        const bloodTargets =
+          slot === "execd" ? ["darwin-x64", "darwin-arm64"] : ["darwin-universal"];
+        const artifacts: Record<string, unknown> = {};
+        const helper = "poracode-" + slot.split("/").at(-1);
+        const filename = slot === "execd" ? "execd-v1" : helper;
+        for (const target of bloodTargets) {
+          const relativePath = target + "/" + filename;
+          mkdirSync(join(root, slot, target), { recursive: true });
+          const data = Buffer.from("signed " + relativePath);
+          writeFileSync(join(root, slot, relativePath), data);
+          artifacts[target] = {
+            relativePath,
+            bytes: data.length,
+            sha256: createHash("sha256").update(data).digest("hex"),
+          };
+        }
+        const manifest =
+          slot === "execd"
+            ? {
+                targets: artifacts,
+                formatVersion: 1,
+                sourceSha256: "a".repeat(64),
+                helperVersion: "0.5.0",
+                protocolVersion: 5,
+              }
+            : { targets: bloodTargets, helper, helperVersion: "0.1.0", artifacts };
+        writeFileSync(join(root, slot, "manifest.json"), JSON.stringify(manifest));
+      }
+      await pack("darwin", arch === "arm64" ? 3 : 1);
+      const executor = join(root, "execd");
+      expect(
+        Object.keys(JSON.parse(readFileSync(join(executor, "manifest.json"), "utf8")).targets),
+      ).toEqual(["darwin-" + arch]);
+      expect(readFileSync(join(executor, "darwin-" + arch, "execd-v1"), "utf8")).toBe(
+        "signed darwin-" + arch + "/execd-v1",
+      );
+      writeFileSync(join(root, "relay/darwin-universal/poracode-relay"), "different");
+      await expect(pack("darwin", arch === "arm64" ? 3 : 1)).rejects.toThrow(/Wrong Blood/);
+    },
+  );
 
   it("rejects a thin macOS computer-use helper", async () => {
     prepare("darwin", "arm64");

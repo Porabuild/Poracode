@@ -1,3 +1,4 @@
+import { useExperimentalRuntime, offersExperiments } from "@/renderer/state/experimentalRuntime";
 import { msg } from "@lingui/core/macro";
 import {
   applyExternalSharedSettings,
@@ -74,6 +75,11 @@ function settingChanged(a: unknown, b: unknown): boolean {
 // These remain on the wire for older hosts/clients, but each client owns its
 // own value locally instead of pulling or pushing it across hosts.
 const clientOwnedSettingsKeys: ReadonlySet<keyof RemoteSettings> = new Set([
+  // Host-specific choices use only the selected host's guarded settings editor.
+  // Never push a browser's cached opt-in to a different machine.
+  "bloodHelpersBackend",
+  "bloodFrontend",
+  "experimentalRuntime",
   "newsLineEnabled",
   "newsLineActivity",
   "followUpBehavior",
@@ -186,12 +192,16 @@ export function applyDesktopSettings(settings: RemoteSettings, read: number = ++
   if (read < appliedTruth) return;
   appliedTruth = read;
   desktopSettings = settings;
+  useExperimentalRuntime.setState({
+    remoteAvailable: offersExperiments(settings.experimentalRuntime),
+  });
   applyExternalSharedSettings(storeViewOf(settings));
 }
 
 /** Forget the synced snapshot (disconnect / switching desktops). */
 export function resetDesktopSettings(): void {
   desktopSettings = null;
+  useExperimentalRuntime.setState({ remoteAvailable: false });
   settingsGeneration += 1;
   pendingPushes = 0;
   // Invalidate any in-flight push so its late resolution can't repopulate the

@@ -40,6 +40,7 @@ pub mod forward_gateway;
 pub mod forward_http;
 pub mod forward_registry;
 pub mod framed_ipc;
+pub mod helper_backend;
 pub mod helpers;
 pub mod host_admin;
 mod host_memory;

@@ -118,6 +118,7 @@ export async function runSettingsScenario({
       "browser",
       "usage",
       "archived",
+      "experimental",
       "changelog",
       "about",
     ];
@@ -154,6 +155,15 @@ export async function runSettingsScenario({
         `settings section ${section} did not render`,
       );
       assert(!state.crash, `settings section ${section} rendered a crash screen`);
+      if (section === "experimental") {
+        assert(
+          await evaluate(
+            client,
+            `Boolean(document.querySelector('[data-settings-anchor="experimental.backend"] input[role="switch"]') && document.querySelector('[data-settings-anchor="experimental.frontend"] input[role="switch"]:disabled'))`,
+          ),
+          "experimental runtime options are missing or frontend is unexpectedly enabled",
+        );
+      }
       if (section === "skills") {
         await waitForValue(
           () =>

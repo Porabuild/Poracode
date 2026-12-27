@@ -1,0 +1,150 @@
+name: Build Blood helpers
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      release:
+        type: boolean
+        default: false
+    secrets:
+      MAC_CSC_LINK:
+        required: false
+      MAC_CSC_KEY_PASSWORD:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_CLIENT_SECRET:
+        required: false
+      AZURE_SIGNING_ENDPOINT:
+        required: false
+      AZURE_SIGNING_ACCOUNT_NAME:
+        required: false
+      AZURE_SIGNING_CERT_PROFILE:
+        required: false
+      AZURE_SIGNING_PUBLISHER_NAME:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  helpers:
+    name: Blood 0.0.23 (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+            rust: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            rust: aarch64-unknown-linux-musl
+          - os: macos-15
+            target: darwin-universal
+            rust: x86_64-apple-darwin
+          - os: windows-latest
+            target: win32-x64
+            rust: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PORACODE_INCLUDE_BLOOD_HELPERS: "1"
+      BUN_INSTALL_GLOBAL_STORE: "0"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: none
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+          targets: ${{ matrix.rust }}
+      - name: Install Linux build inputs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools clang-18 lld-18 libssl-dev libcurl4-openssl-dev
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Enable the MSVC static CRT, EDITBIN and DUMPBIN
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Check Rosetta
+        if: runner.os == 'macOS'
+        run: arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Restore Blood compiler archive and static C dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tmp/blood-toolchain/*.tar.gz
+            tmp/blood-toolchain/*.zip
+            tmp/blood-deps
+          key: blood-0.0.23-static-1.101.0-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/git-helper/Cargo.toml', 'scripts/build-blood-helpers.py', 'blood-helpers/scripts/*deps.py', 'blood-helpers/scripts/*release.py') }}
+      - name: Install packaging dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build and verify both handshakes and native image formats
+        run: |
+          python scripts/build-blood-helpers.py --install
+          node scripts/prepare-blood-helpers.mjs --from-bin
+          node --test scripts/prepare-blood-helpers.test.mjs
+      - name: Sign and notarize the universal binaries and both executor slices
+        if: inputs.release && runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          node scripts/sign-mac-execd.mjs --blood-only
+          node scripts/mac-notarization-dependency.mjs resources/blood-helpers arm64 x64
+          ditto -c -k --keepParent resources/blood-helpers tmp/blood.zip
+          xcrun notarytool submit tmp/blood.zip --wait --output-format json \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
+          node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
+      - name: Authenticode sign all six Windows binaries including execd-v1.exe
+        if: inputs.release && runner.os == 'Windows'
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_SIGNING_ACCOUNT_NAME }}
+          AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          AZURE_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_SIGNING_PUBLISHER_NAME }}
+        run: node scripts/sign-windows-blood.mjs
+      - name: Freeze the verified resource tree
+        run: |
+          node scripts/prepare-blood-helpers.mjs --check
+          COPYFILE_DISABLE=1 tar -cf tmp/${{ matrix.target }}.tar -C resources/blood-helpers .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.release
+        with:
+          name: blood-helpers-${{ matrix.target }}
+          path: tmp/${{ matrix.target }}.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1

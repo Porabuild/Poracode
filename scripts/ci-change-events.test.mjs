@@ -311,12 +311,17 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
       test_projects: "renderer",
     },
   );
-  // Draft PRs skip all heavy CI lanes until marked ready for review, while still
-  // emitting a valid tree and preflight=true so draft runs can never qualify master.
+  // Only an affected native packaging guard runs on drafts. Keep preflight=true
+  // so draft runs can never qualify master.
+  assert.equal(
+    classify("pull_request", "refs/pull/42/merge", base, renderer, "", "ci", true).blood_helpers,
+    "false",
+  );
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "ci", true),
     {
       tree,
+      blood_helpers: "true",
       preflight: "true",
       core: "false",
       web_build: "false",

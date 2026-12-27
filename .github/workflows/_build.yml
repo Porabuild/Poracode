@@ -38,6 +38,8 @@ on:
         required: false
       SENTRY_AUTH_TOKEN:
         required: false
+      AZURE_SIGNING_PUBLISHER_NAME:
+        required: false
 
 permissions:
   contents: read
@@ -469,6 +471,20 @@ jobs:
           node scripts/prepare-usage-scanner.mjs --platform win --require
         shell: bash
 
+      - name: Download verified Blood helpers
+        if: inputs.channel == 'nightly'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: blood-helpers-${{ matrix.platform == 'win' && 'win32-x64' || format('linux-{0}', matrix.arch) }}
+          merge-multiple: true
+          path: tmp/blood-archives
+      - name: Stage Blood alongside Rust
+        if: inputs.channel == 'nightly'
+        shell: bash
+        run: |
+          node scripts/prepare-relay.mjs --host-only --require
+          node scripts/install-blood-helpers.mjs
+
       - name: Prepare package assets
         env:
           PORACODE_CHANNEL: ${{ inputs.channel }}
@@ -528,6 +544,18 @@ jobs:
           PORACODE_CHANNEL: ${{ inputs.channel }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Verify the packaged Blood helpers
+        if: inputs.channel == 'nightly'
+        shell: bash
+        env:
+          AZURE_SIGNING_PUBLISHER_NAME: ${{ matrix.platform == 'win' && secrets.AZURE_SIGNING_PUBLISHER_NAME || '' }}
+        run: |
+          if [ "${{ matrix.platform }}" = win ]; then
+            node scripts/sign-windows-blood.mjs release/win-unpacked/resources/blood-helpers
+          else
+            node scripts/prepare-blood-helpers.mjs --check release/linux*-unpacked/resources/blood-helpers
+          fi
 
       - name: Launch packaged Windows desktop
         if: matrix.platform == 'win'
@@ -687,6 +715,20 @@ jobs:
 
       # Keep signing credentials out of Cargo. Publish signed bytes before
       # tsdown, the SSH archive and desktop packaging share their hashes.
+      - name: Download verified Blood helpers
+        if: inputs.channel == 'nightly'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: blood-helpers-darwin-universal
+          merge-multiple: true
+          path: tmp/blood-archives
+      - name: Stage Blood alongside Rust
+        if: inputs.channel == 'nightly'
+        shell: bash
+        run: |
+          node scripts/prepare-relay.mjs --platform mac --require
+          node scripts/install-blood-helpers.mjs
+
       - name: Compile macOS execd slices
         run: node scripts/prepare-execd.mjs --out-dir tmp/release-execd
 
@@ -970,6 +1012,10 @@ jobs:
             local execd="execd/darwin-${expected_arch/x86_64/x64}/execd-v1"
             codesign --verify --strict "$app/Contents/Resources/$execd"
             cmp "resources/$execd" "$app/Contents/Resources/$execd"
+            if [[ "$PORACODE_CHANNEL" == nightly ]]; then
+              node scripts/mac-notarization-dependency.mjs "$app/Contents/Resources/blood-helpers" "${{ matrix.arch }}"
+              xcrun stapler validate "$app"
+            fi
             if [[ "$expected_arch" == *arm64* ]]; then
               while IFS= read -r -d '' binary; do
                 binary_arches="$(lipo -archs "$binary" 2>/dev/null || true)"

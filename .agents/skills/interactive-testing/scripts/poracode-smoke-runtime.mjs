@@ -116,7 +116,18 @@ export async function sourceFiles(repoRoot) {
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...SOURCE_PATHS],
     { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 },
   );
-  return new Set(listed.split("\0").filter((name) => name && !TEST_FILE_RE.test(name)));
+  // An explicitly staged experimental build must be frozen and fingerprinted
+  // with the session, just like its other runtime inputs.
+  const files = new Set(listed.split("\0").filter((name) => name && !TEST_FILE_RE.test(name)));
+  if (process.env.PORACODE_INCLUDE_BLOOD_HELPERS === "1") {
+    const { stdout } = await execute(
+      "git",
+      ["ls-files", "--others", "-z", "--", "resources/blood-helpers"],
+      { cwd: repoRoot },
+    );
+    for (const file of stdout.split("\0")) if (file) files.add(file);
+  }
+  return files;
 }
 
 async function snapshotSource(repoRoot, appRoot) {

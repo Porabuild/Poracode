@@ -29,6 +29,7 @@ import com.poracode.app.ui.theme.PoracodeTheme
 internal fun SplitSettingsSidebar(
     selected: SettingsRoute,
     environmentsAvailable: Boolean,
+    offersExperiments: Boolean,
     onSelect: (SettingsRoute) -> Unit,
     onOpenWorkspaces: () -> Unit,
     onOpenConnections: (() -> Unit)? = null,
@@ -43,7 +44,7 @@ internal fun SplitSettingsSidebar(
     val resources = LocalResources.current
     var query by rememberSaveable { mutableStateOf("") }
     val searchResults = if (query.isNotBlank()) {
-        SettingsSearchIndex.search(query, environmentsAvailable) { resources.getString(it) }
+        SettingsSearchIndex.search(query, environmentsAvailable, offersExperiments) { resources.getString(it) }
     } else {
         emptyList()
     }
@@ -128,6 +129,9 @@ internal fun SplitSettingsSidebar(
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_worktrees_title), PoracodeIcons.CreateNewFolder, selected == SettingsRoute.Workspace) { onSelect(SettingsRoute.Workspace) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_threads_title), PoracodeIcons.MarkChatUnread, selected == SettingsRoute.Threads) { onSelect(SettingsRoute.Threads) } }
                 item { PoracodeDrawerNavItem(stringResource(R.string.settings_search_exclusions_title), PoracodeIcons.Search, selected == SettingsRoute.Search) { onSelect(SettingsRoute.Search) } }
+                if (offersExperiments) {
+                    item { PoracodeDrawerNavItem(stringResource(R.string.settings_experimental_title), PoracodeIcons.Code, selected == SettingsRoute.Experimental) { onSelect(SettingsRoute.Experimental) } }
+                }
                 item { PoracodeDrawerNavItem(stringResource(R.string.archived_threads_title), PoracodeIcons.Archive, selected == SettingsRoute.ArchivedThreads) { onSelect(SettingsRoute.ArchivedThreads) } }
 
                 item { PoracodeSectionLabel(stringResource(R.string.settings_help_section), Modifier.padding(top = 12.dp, bottom = 6.dp)) }

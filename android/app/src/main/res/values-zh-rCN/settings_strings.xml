@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s 条提示</string>
     <string name="settings_open_github_pull_requests_in_poracode">在 Poracode 中打开 GitHub 拉取请求</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">当仓库位于你的工作区时，聊天链接将在审查视图中打开。</string>
+    <string name="settings_experimental_invalid">一个 Blood 辅助程序未通过验证。</string>
+    <string name="settings_experimental_missing">缺少一个 Blood 辅助程序。</string>
+    <string name="settings_experimental_timeout">一个 Blood 辅助程序响应超时。</string>
+    <string name="settings_experimental_active_blood">当前使用：Blood</string>
+    <string name="settings_experimental_active_rust">当前使用：Rust</string>
+    <string name="settings_experimental_override">后端由环境变量指定。</string>
+    <string name="settings_experimental_backend">Blood 后端</string>
+    <string name="settings_experimental_frontend">Blood 前端</string>
+    <string name="settings_experimental_unsupported">此系统不支持 Blood。</string>
+    <string name="settings_experimental_title">实验性功能</string>
+    <string name="settings_experimental_fallback">已回退到 Rust</string>
+    <string name="settings_experimental_remote_restart">请重启主机以应用此更改。</string>
+    <string name="settings_experimental_runtimes">运行时</string>
+    <string name="settings_experimental_credentials">Blood 凭据存储不可用。</string>
+    <string name="settings_experimental_initialization">主机无法使用 Blood 启动。</string>
+    <string name="settings_experimental_unavailable">此构建版本不可用</string>
 </resources>

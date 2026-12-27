@@ -3,6 +3,55 @@ import Foundation
 enum SettingsUIStrings {
   private static let table = "Settings"
 
+  static var experimentalInvalid: String {
+    text("settings.experimental.invalid", "A Blood helper failed verification.")
+  }
+  static var experimentalMissing: String {
+    text("settings.experimental.missing", "A Blood helper is missing.")
+  }
+  static var experimentalTimeout: String {
+    text("settings.experimental.timeout", "A Blood helper took too long to respond.")
+  }
+  static var experimentalActiveBlood: String {
+    text("settings.experimental.activeBlood", "Active: Blood")
+  }
+  static var experimentalActiveRust: String {
+    text("settings.experimental.activeRust", "Active: Rust")
+  }
+  static var experimentalOverride: String {
+    text("settings.experimental.override", "An environment variable selects the backend.")
+  }
+  static var experimentalBackend: String {
+    text("settings.experimental.backend", "Blood Backend")
+  }
+  static var experimentalFrontend: String {
+    text("settings.experimental.frontend", "Blood Frontend")
+  }
+  static var experimentalUnsupported: String {
+    text("settings.experimental.unsupported", "Blood is unavailable on this system.")
+  }
+  static var experimentalTitle: String {
+    text("settings.experimental.title", "Experimental")
+  }
+  static var experimentalFallback: String {
+    text("settings.experimental.fallback", "Fallback to Rust")
+  }
+  static var experimentalRemoteRestart: String {
+    text("settings.experimental.remoteRestart", "Restart the host to apply this change.")
+  }
+  static var experimentalRuntimes: String {
+    text("settings.experimental.runtimes", "Runtimes")
+  }
+  static var experimentalCredentials: String {
+    text("settings.experimental.credentials", "The Blood credential store is unavailable.")
+  }
+  static var experimentalInitialization: String {
+    text("settings.experimental.initialization", "The host could not start with Blood.")
+  }
+  static var experimentalUnavailable: String {
+    text("settings.experimental.unavailable", "Unavailable in this build")
+  }
+
   static var personalSection: String { text("settings.section.personal", "Personal") }
   static var models: String { text("settings.route.models", "Models") }
   static var aiHelpers: String { text("settings.route.aiHelpers", "AI Helpers") }

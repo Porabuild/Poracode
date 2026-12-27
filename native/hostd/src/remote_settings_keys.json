@@ -2,6 +2,8 @@
   "agentSettings",
   "autoArchiveDoneAfterDays",
   "autoMarkDoneOnPrMerge",
+  "bloodFrontend",
+  "bloodHelpersBackend",
   "commitGenEffort",
   "commitGenFast",
   "commitGenModel",

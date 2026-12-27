@@ -7,7 +7,7 @@ const CLASSIFIER_PATH = /^scripts\/ci-(?:change-scope|pr-evidence)\.mjs$/u;
 const ANDROID_PATH = /^android\//u;
 const IOS_PATH = /^ios\//u;
 const KNOWN_PATH =
-  /^(?:docs\/|[^/]+\.md$|\.(?:agents|claude|github|husky)\/|\.(?:editorconfig|env\.example|envrc|gitattributes|gitignore|nvmrc|oxfmtrc\.json|oxlintrc(?:\.type-aware)?\.json|vercelignore)$|(?:android|branding|build|chrome-extension|ios|native|packages|packaging|patches|protocol|public|resources|scripts|src|tests|tui|website)\/|(?:LICENSE|bun\.lock|bunfig\.toml|index\.html|lingui\.config\.ts|lint-staged\.config\.js|package\.json|postcss\.config\.mjs|skills-lock\.json|tsconfig\.json|tsdown\.config\.ts|turbo\.json|vercel\.json|vite\.config\.ts|vitest(?:\.(?:browser|integration|perf))?\.config\.ts)$)/u;
+  /^(?:docs\/|[^/]+\.md$|\.(?:agents|claude|github|husky)\/|\.(?:editorconfig|env\.example|envrc|gitattributes|gitignore|nvmrc|oxfmtrc\.json|oxlintrc(?:\.type-aware)?\.json|vercelignore)$|(?:android|blood-helpers|branding|build|chrome-extension|ios|native|packages|packaging|patches|protocol|public|resources|scripts|src|tests|tui|website)\/|(?:LICENSE|bun\.lock|bunfig\.toml|index\.html|lingui\.config\.ts|lint-staged\.config\.js|package\.json|postcss\.config\.mjs|skills-lock\.json|tsconfig\.json|tsdown\.config\.ts|turbo\.json|vercel\.json|vite\.config\.ts|vitest(?:\.(?:browser|integration|perf))?\.config\.ts)$)/u;
 
 const JS_TOOLCHAIN_PATH =
   /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|scripts\/renderer-fast-test-files\.(?:mjs|d\.mts)$|\.github\/actions\/setup-bun\/)/u;
@@ -50,6 +50,20 @@ const BROWSER_LAYOUT_PATH =
   /^(?:src\/(?:renderer|shared)\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vitest\.browser\.config\.ts$|package\.json$|bun\.lock$|\.github\/workflows\/(?:ci|browser-layout)\.yml$)/u;
 const NATIVE_IOS_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|public\/notification\.mp3$|scripts\/generate-native-custom-themes|\.github\/workflows\/native-ci\.yml$)/u;
+
+const BLOOD_PACKAGING_PATHS = [
+  /^blood-helpers\//u,
+  /^build\/(?:blood-helpers\.cjs|after-pack\.cjs|signing\.yml)$/u,
+  /^scripts\/(?:build-blood-helpers|prepare-blood-helpers|install-blood-helpers|sign-windows-blood|sign-mac-execd|mac-notarization-dependency)\./u,
+  /^scripts\/(?:build-desktop-artifact|assemble-server-tarball|verify-server-tarball-contents|prepare-execd)\.mjs$/u,
+  /^native\/(?:crates\/poracode-hello\/|hostd\/src\/helper_backend\.rs$)/u,
+  /^src\/shared\/contracts\/execd(?:Artifact)?\.ts$/u,
+  /^\.github\/workflows\/(?:ci|_blood-helpers|_build|_server-artifact|release-nightly)\.yml$/u,
+];
+
+export function affectsBloodHelpers(paths) {
+  return paths.some((path) => BLOOD_PACKAGING_PATHS.some((pattern) => pattern.test(path)));
+}
 
 function isDocumentation(path) {
   return DOCUMENTATION_PATH.test(path);
@@ -163,6 +177,7 @@ function writeOutputs(scope) {
       `tui=${scope.tui}`,
       `test_perf=${scope.testPerf}`,
       `test_projects=${scope.testProjects}`,
+      `blood_helpers=${scope.bloodHelpers ?? false}`,
       `rust_helper=${scope.rustHelper}`,
       `mcp_relay=${scope.mcpRelay}`,
       `git_helper=${scope.gitHelper}`,
@@ -385,7 +400,14 @@ function checkScope(changed, preflight) {
         path,
       ),
     );
-  return { ...scope, browserLayout, website, preflight: quick, rustQuality };
+  return {
+    ...scope,
+    browserLayout,
+    website,
+    preflight: quick,
+    rustQuality,
+    bloodHelpers: !changed || affectsBloodHelpers(changed),
+  };
 }
 
 export function pullRequestScope(paths, preflight = false) {
@@ -422,12 +444,17 @@ async function main() {
       const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
       appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\n`);
     }
-    const note = "Draft PR: heavy CI lanes are skipped until the PR is marked ready for review.";
+    // The native packaging guard has no release credentials or publishing.
+    const paths = workflow === "ci" ? readEventPaths(process.env.CI_BASE_SHA, true) : [];
+    const bloodHelpers = affectsBloodHelpers(paths ?? []);
+    const note = bloodHelpers
+      ? "Draft PR checks include Blood packaging on all four build targets."
+      : "Draft PR: heavy CI lanes are skipped until the PR is marked ready for review.";
     console.log(note);
     if (process.env.GITHUB_STEP_SUMMARY) {
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, note + "\n");
     }
-    writeOutputs(draftScope());
+    writeOutputs({ ...draftScope(), bloodHelpers });
     return;
   }
   let base = process.env.CI_BASE_SHA;

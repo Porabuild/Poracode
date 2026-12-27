@@ -108,6 +108,7 @@ export async function startDesktopApp(): Promise<void> {
   const computerUseAvailable = isComputerUseBackendAvailable(dirs.computerUseHelperRoot);
   const backend = createDesktopBackendHost({
     backendHostPath: dirs.backendHostPath,
+    helperBackend: shell.helperBackend,
     initialize: buildDesktopBackendInitialize({
       baseDir: shell.paths.baseDir,
       dbPath: shell.paths.dbPath,

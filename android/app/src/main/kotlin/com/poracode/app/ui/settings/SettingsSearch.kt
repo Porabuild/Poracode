@@ -175,6 +175,12 @@ internal object SettingsSearchIndex {
             keywords = listOf("mcp", "servers", "tools", "oauth"),
         ),
         SettingsSearchEntry(
+            target = SettingsSearchTarget.Route(SettingsRoute.Experimental),
+            titleRes = R.string.settings_experimental_title,
+            icon = PoracodeIcons.Code,
+            keywords = listOf("blood", "backend", "frontend", "rust", "runtime"),
+        ),
+        SettingsSearchEntry(
             target = SettingsSearchTarget.Route(SettingsRoute.Search),
             titleRes = R.string.settings_search_exclusions_title,
             icon = PoracodeIcons.Search,
@@ -228,11 +234,13 @@ internal object SettingsSearchIndex {
     fun search(
         query: String,
         environmentsAvailable: Boolean,
+        offersExperiments: Boolean = false,
         resolveTitle: (Int) -> String,
     ): List<SettingsSearchEntry> {
         val terms = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (terms.isEmpty()) return emptyList()
         return entries.filter { entry ->
+            if (!offersExperiments && entry.target == SettingsSearchTarget.Route(SettingsRoute.Experimental)) return@filter false
             if (entry.requiresEnvironments && !environmentsAvailable) return@filter false
             val title = resolveTitle(entry.titleRes).lowercase()
             val haystack = (entry.keywords + title).joinToString(" ")

@@ -110,7 +110,10 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(pane, lease?.key, access.canRead, expectedConnectionId) {
+    LaunchedEffect(route, lease?.key, access.canRead, expectedConnectionId) {
+        if (route == SettingsRoute.DesktopIndex && desktopOwned && access.canRead && !mutation.settingsSaving) {
+            composition.controller.refresh(SettingsPane.Experimental)
+        }
         if (desktopOwned && (pane == SettingsPane.Host || (pane != null && access.canRead))) {
             composition.controller.refresh(pane)
         }
@@ -316,6 +319,7 @@ fun SettingsScreen(
                 )
                 SplitSettingsSidebar(
                     selected = splitRoute,
+                    offersExperiments = access.canRead && entry?.settings.experimentalRuntime()?.visible == true,
                     environmentsAvailable = environmentsAvailable,
                     onSelect = openRoute,
                     onOpenWorkspaces = onOpenWorkspaces,

@@ -40,7 +40,9 @@ const hoisted = vi.hoisted(() => {
     syncWindowsStartupRegistration: vi.fn<() => void>(),
     shouldStartMinimized: vi.fn<() => boolean>(() => false),
     getOwnedSecretStorageKey: vi.fn<() => Promise<string>>(async () => "unused-test-key"),
-    tryResolveCredStoreBinary: vi.fn<() => string | undefined>(() => undefined),
+    tryResolveCredStoreBinary: vi.fn<(options?: { binaryPath?: string }) => string | undefined>(
+      () => undefined,
+    ),
     credStoreStatus: vi.fn<() => Promise<{ available: boolean; backend: string }>>(async () => ({
       available: false,
       backend: "macos-keychain",
@@ -358,6 +360,61 @@ describe("desktopAppShell committed settings cache", () => {
     hoisted.state.desktopOwnerLease.paths.dataRoot = dataRoot;
     return dataRoot;
   }
+
+  it.each(["rust", "blood"] as const)(
+    "keeps stale credential paths out of a %s launch using Rust",
+    async (override) => {
+      const dataRoot = promotedFreshRoot();
+      const helpers = await import("./backend/desktopHelperBackend");
+      const stale = join(dataRoot, "blood-helpers", "poracode-credstore");
+      const selected = new helpers.DesktopHelperBackend(
+        dataRoot,
+        override,
+        override === "blood"
+          ? {
+              credstore: stale,
+              execd: "",
+              relay: "",
+              "git-helper": "",
+              "mcp-relay": "",
+              "usage-scanner": "",
+            }
+          : undefined,
+      );
+      const resolve = vi.spyOn(helpers, "resolveDesktopHelpers").mockResolvedValue(selected);
+      try {
+        vi.stubEnv("PORACODE_HELPER_BACKEND", override);
+        vi.stubEnv("PORACODE_CREDSTORE_BIN", stale);
+        hoisted.tryResolveCredStoreBinary.mockImplementationOnce(
+          (options) => options?.binaryPath ?? stale,
+        );
+        if (override === "blood")
+          hoisted.credStoreStatus.mockRejectedValueOnce(new Error("offline"));
+        hoisted.credStoreStatus.mockResolvedValue({ available: true, backend: "macos-keychain" });
+        const shell = await loadShell();
+        await shell.prepareDesktopNativeShell();
+        expect(selected.blood).toBe(false);
+        const arch =
+          process.platform === "darwin"
+            ? "darwin-universal"
+            : `${process.platform}-${process.arch}`;
+        const name = process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";
+        const binaryPath = join(dataRoot, "credstore", arch, name);
+        expect(hoisted.credStoreStatus).toHaveBeenLastCalledWith(
+          expect.objectContaining({ binaryPath }),
+        );
+        expect(hoisted.getOwnedSecretStorageKey).toHaveBeenCalledTimes(1);
+        expect(hoisted.getOwnedSecretStorageKey).toHaveBeenCalledWith(
+          hoisted.state.desktopOwnerLease,
+          expect.objectContaining({ credStore: expect.objectContaining({ binaryPath }) }),
+        );
+      } finally {
+        resolve.mockRestore();
+        vi.unstubAllEnvs();
+        rmSync(dataRoot, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("authorizes a fresh os-native key for a promoted database root on the real OS store", async () => {
     const dataRoot = promotedFreshRoot();

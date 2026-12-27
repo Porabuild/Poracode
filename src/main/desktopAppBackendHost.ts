@@ -60,6 +60,7 @@ export interface DesktopBrowserNativeControl {
 export interface DesktopBackendHostDeps {
   readonly initialize: ReturnType<typeof buildDesktopBackendInitialize>;
   readonly backendHostPath: string;
+  readonly helperBackend?: import("./backend/desktopHelperBackend").DesktopHelperBackend;
   getAutoUpdater(): AutoUpdaterController;
   readonly browser: DesktopBrowserNativeControl;
 }
@@ -381,6 +382,7 @@ export function createDesktopBackendHost(deps: DesktopBackendHostDeps): DesktopB
   // these callbacks only after construction has finished.
   const backendHost = new BackendHostClient({
     backendHostPath: deps.backendHostPath,
+    ...(deps.helperBackend ? { helperBackend: deps.helperBackend } : {}),
     initialize: deps.initialize,
     resolveExtraEnv: () => desktopApp.hostServices?.supervisorExtraEnv() ?? {},
     ...(desktopApp.performanceDiagnostics

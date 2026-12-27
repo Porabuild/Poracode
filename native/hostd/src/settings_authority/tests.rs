@@ -1219,3 +1219,80 @@ fn appearance_preferences_validate_bounds_and_control_characters() {
         );
     }
 }
+
+#[test]
+fn experimental_runtime_preserves_consent_across_old_and_stale_clients() {
+    let dir = tempfile::tempdir().expect("profile");
+    let file = dir.path().join("settings.json");
+    fs::write(
+        &file,
+        json!({"themeMode":"dark","$poracodeSettingsVersion":3}).to_string(),
+    )
+    .expect("legacy");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let mut stale = auth
+        .read_full()
+        .expect("initial")
+        .with_managed_defaults()
+        .settings;
+    assert_eq!(stale["bloodHelpersBackend"], "rust");
+    assert_eq!(stale["bloodFrontend"], false);
+    assert!(!poracode_hello::backend::saved_blood(dir.path()));
+    let events = crate::events::EventBus::new();
+    let patch = remote_settings_patch(
+        &json!({"bloodHelpersBackend":"blood","experimentalRuntime":{"activeBackend":"blood"}}),
+    );
+    assert_eq!(patch, json!({"bloodHelpersBackend":"blood"}));
+    write_compat_settings_patch(Some(&auth), None, &events, &patch, Some(0), true, true)
+        .expect("paired host opt-in");
+    stale.insert("themeMode".into(), json!("light"));
+    stale.insert(
+        "experimentalRuntime".into(),
+        json!({"activeBackend":"rust"}),
+    );
+    let saved = auth
+        .update_full(stale, None, true)
+        .expect("unrelated stale edit");
+    assert_eq!(saved.settings["bloodHelpersBackend"], "blood");
+    assert!(poracode_hello::backend::saved_blood(dir.path()));
+    let disk: Value = serde_json::from_slice(&fs::read(&file).expect("read")).expect("json");
+    assert!(disk.get("experimentalRuntime").is_none());
+    assert_eq!(disk[SETTINGS_DOCUMENT_VERSION_KEY], 3);
+    for invalid in [
+        json!({"bloodHelpersBackend":"future"}),
+        json!({"bloodFrontend":true}),
+    ] {
+        assert!(
+            write_compat_settings_patch(Some(&auth), None, &events, &invalid, None, true, true)
+                .is_err()
+        );
+    }
+    let fresh = SettingsAuthority::open(dir.path()).expect("reopen");
+    fresh
+        .update_subject(
+            SettingsSubject::Field {
+                field: "bloodHelpersBackend".into(),
+            },
+            Some(json!("rust")),
+            None,
+            true,
+        )
+        .expect("opt out");
+    assert!(!poracode_hello::backend::saved_blood(dir.path()));
+    fs::write(
+        &file,
+        r#"{"bloodHelpersBackend":42,"bloodFrontend":"invalid"}"#,
+    )
+    .expect("fixture");
+    let recovered = SettingsAuthority::open(dir.path()).expect("recover");
+    write_compat_settings_patch(
+        Some(&recovered),
+        None,
+        &events,
+        &json!({"locale":"fr"}),
+        None,
+        true,
+        true,
+    )
+    .expect("unrelated edit after recovery");
+}

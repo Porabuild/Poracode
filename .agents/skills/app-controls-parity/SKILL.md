@@ -212,6 +212,8 @@ preview hub, so it works only on a Mac whose hub is staged and qualified.
 Window placement, pane focus, and local draft editing are client actions. So is
 the image canvas, with its page captures and comments: it only fills a draft.
 
+Experimental runtime preferences (`bloodHelpersBackend`, `bloodFrontend`) are user-only. Paired clients with write access can change their selected host, while `update_settings` rejects both keys. Only the owning desktop can relaunch itself.
+
 Telemetry consent (`privacy` in shared settings) is deliberately user-only:
 `update_settings` refuses the key so an agent can never grant or revoke
 analytics/crash-report consent. There is no MCP counterpart by design; the

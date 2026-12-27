@@ -295,6 +295,23 @@ describe("shared settings crews", () => {
 });
 
 describe("shared settings defaults", () => {
+  it("only adopts a literal Blood opt-in and keeps older profiles on Rust", () => {
+    for (const value of [undefined, null, true, "BLOOD", "future", 1, {}]) {
+      expect(
+        normalizeSharedSettings({ bloodHelpersBackend: value, themeMode: "light" }),
+      ).toMatchObject({
+        bloodHelpersBackend: "rust",
+        bloodFrontend: false,
+        themeMode: "light",
+      });
+    }
+    expect(normalizeSharedSettings({ bloodHelpersBackend: "blood" }).bloodHelpersBackend).toBe(
+      "blood",
+    );
+    expect(
+      normalizeSharedSettings({ experimentalRuntime: { activeBackend: "blood" } }),
+    ).not.toHaveProperty("experimentalRuntime");
+  });
   it("adds explicit voice backend defaults without changing the Transformers model choice", () => {
     const normalized = normalizeSharedSettings({
       audio: {

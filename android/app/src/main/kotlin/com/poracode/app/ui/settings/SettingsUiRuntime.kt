@@ -201,6 +201,7 @@ class SettingsUiController internal constructor(
             SettingsPane.Workspace,
             SettingsPane.Threads,
             SettingsPane.Search,
+            SettingsPane.Experimental,
             -> scope.launch { information.loadSettings() }
             // The host-owned environment pane owns its own bound-host controller.
             SettingsPane.Environments -> Unit

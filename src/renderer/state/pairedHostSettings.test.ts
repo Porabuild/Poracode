@@ -1,3 +1,4 @@
+import { useExperimentalRuntime } from "./experimentalRuntime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteSettings, RemoteSettingsPatch } from "@/shared/remote";
 import type { RemoteServerRecord, RemoteServerRuntime } from "./remoteServers/types";
@@ -49,6 +50,7 @@ import {
   editPairedHostSettings,
   readPairedHostSettings,
   refreshPairedHostSettings,
+  refreshPairedRuntimeAvailability,
 } from "./pairedHostSettings";
 import { currentRemoteServerGeneration } from "./remoteServers/eventSocketRegistry";
 import { useRemoteServersStore } from "./remoteServersStore";
@@ -77,6 +79,29 @@ describe("editPairedHostSettings on the bridge host", () => {
       runtime: { bridge: online, other: online },
     });
   });
+
+  it.each([false, true])(
+    "tracks only online paired runtimes without copying their settings (remote %s)",
+    async (remoteSession) => {
+      session.remote = remoteSession;
+      const nightly = remote({
+        bloodHelpersBackend: "blood",
+        experimentalRuntime: { activeBackend: "blood", available: true },
+      });
+      session.clients.other = clientFor(nightly, nightly);
+      await editPairedHostSettings("other", () => undefined);
+      expect(useExperimentalRuntime.getState().pairedAvailable).toBe(true);
+      expect(useExperimentalRuntime.getState().local).toBeUndefined();
+      expect(session.mirror).not.toHaveBeenCalled();
+      useRemoteServersStore.setState({ runtime: { bridge: online } });
+      refreshPairedRuntimeAvailability();
+      expect(useExperimentalRuntime.getState().pairedAvailable).toBe(false);
+      useRemoteServersStore.setState({ runtime: { bridge: online, other: online } });
+      session.clients.other = clientFor(remote({}), remote({}));
+      await editPairedHostSettings("other", () => undefined);
+      expect(useExperimentalRuntime.getState().pairedAvailable).toBe(false);
+    },
+  );
 
   it("mirrors an edit of the bridge host into the bridge's settings sync", async () => {
     const after = remote({ searchUseIgnoreFiles: false });

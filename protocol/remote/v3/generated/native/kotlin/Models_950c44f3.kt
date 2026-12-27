@@ -5,17 +5,6 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
-@Serializable
-data class RoutesettingsU2DReadResponse_612c3f3d0e(
-    @SerialName("settings") val settings: RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("settings", "RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4", true, false, null, null, null, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
 typealias RoutesettingsU2DWriteRequestU2DDisabledBuiltInMcpServers_79608b5ece = Map<String, Boolean>
 
 @Serializable
@@ -137,10 +126,12 @@ data class RoutesettingsU2DWriteRequestU2DUsage_b6aaa17d32(
 }
 
 @Serializable
-data class RoutesettingsU2DWriteRequest_0c26efb185(
+data class RoutesettingsU2DWriteRequest_ba727209a8(
     @SerialName("agentSettings") val agentSettings: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1> = RemoteField.Missing,
     @SerialName("autoArchiveDoneAfterDays") val autoArchiveDoneAfterDays: RemoteField<Long> = RemoteField.Missing,
     @SerialName("autoMarkDoneOnPrMerge") val autoMarkDoneOnPrMerge: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("bloodFrontend") val bloodFrontend: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("bloodHelpersBackend") val bloodHelpersBackend: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617> = RemoteField.Missing,
     @SerialName("commitGenEffort") val commitGenEffort: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
     @SerialName("commitGenFast") val commitGenFast: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("commitGenModel") val commitGenModel: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
@@ -207,6 +198,8 @@ data class RoutesettingsU2DWriteRequest_0c26efb185(
             RemoteFieldDescriptor("agentSettings", "RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("autoArchiveDoneAfterDays", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("autoMarkDoneOnPrMerge", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("bloodFrontend", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("bloodHelpersBackend", "RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commitGenEffort", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commitGenFast", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commitGenModel", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),

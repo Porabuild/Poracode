@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s prompt</string>
     <string name="settings_open_github_pull_requests_in_poracode">Mở yêu cầu kéo GitHub trong Poracode</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Liên kết trong trò chuyện sẽ mở trong chế độ xem xét khi kho mã nằm trong không gian làm việc của bạn.</string>
+    <string name="settings_experimental_invalid">Một trình trợ giúp Blood không vượt qua bước xác minh.</string>
+    <string name="settings_experimental_missing">Thiếu một trình trợ giúp Blood.</string>
+    <string name="settings_experimental_timeout">Một trình trợ giúp Blood phản hồi quá chậm.</string>
+    <string name="settings_experimental_active_blood">Đang dùng: Blood</string>
+    <string name="settings_experimental_active_rust">Đang dùng: Rust</string>
+    <string name="settings_experimental_override">Biến môi trường quyết định hệ thống xử lý được dùng.</string>
+    <string name="settings_experimental_backend">Hệ thống xử lý Blood</string>
+    <string name="settings_experimental_frontend">Giao diện Blood</string>
+    <string name="settings_experimental_unsupported">Blood không khả dụng trên hệ thống này.</string>
+    <string name="settings_experimental_title">Thử nghiệm</string>
+    <string name="settings_experimental_fallback">Đã chuyển về Rust</string>
+    <string name="settings_experimental_remote_restart">Khởi động lại máy chủ để áp dụng thay đổi này.</string>
+    <string name="settings_experimental_runtimes">Môi trường chạy</string>
+    <string name="settings_experimental_credentials">Kho thông tin xác thực của Blood không khả dụng.</string>
+    <string name="settings_experimental_initialization">Máy chủ không thể khởi động với Blood.</string>
+    <string name="settings_experimental_unavailable">Không có trong bản dựng này</string>
 </resources>

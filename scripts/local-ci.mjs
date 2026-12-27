@@ -34,6 +34,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
     tui: scope.tui,
     test_perf: scope.testPerf,
     rust_quality: scope.rustQuality,
+    blood_helpers: scope.bloodHelpers,
     rust_helper: scope.rustHelper,
     mcp_relay: scope.mcpRelay,
     git_helper: scope.gitHelper,
@@ -71,6 +72,12 @@ export function plan(paths, hosted = [], platform = process.platform) {
       if (deviceJobs.has(id)) {
         if (!/outputs\.(?:ios_ui|android_runtime) == 'true'/u.test(job.if))
           throw new Error(`Review PR scope for ${id}`);
+        continue;
+      }
+      // Like the server recipe, this reusable workflow needs native hosted
+      // runners for each target, including Linux arm64 and Windows MSVC.
+      if (id === "blood_helpers") {
+        if (flags.blood_helpers) hosted.push(id);
         continue;
       }
       if (id === "server_install_qualification") {

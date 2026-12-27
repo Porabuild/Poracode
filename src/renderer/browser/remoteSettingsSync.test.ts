@@ -50,6 +50,24 @@ const input = (provider: string): SharedSettingsInput =>
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("pushDesktopSettingsDiff push ordering", () => {
+  it("cannot copy a cached experimental choice to a different or older desktop", () => {
+    const client = {
+      updateSettings: vi.fn<(patch: RemoteSettingsPatch) => Promise<RemoteSettings>>(),
+    } as unknown as RemoteDesktopClient;
+    for (const remote of [
+      settings("v0"),
+      { ...settings("v0"), bloodHelpersBackend: "rust" as const, bloodFrontend: false },
+    ]) {
+      applyDesktopSettings(remote);
+      pushDesktopSettingsDiff(client, {
+        ...input("v0"),
+        bloodHelpersBackend: "blood",
+        bloodFrontend: true,
+      });
+    }
+    expect(client.updateSettings).not.toHaveBeenCalled();
+  });
+
   it("keeps PWA microphone and transcription choices device-local", () => {
     applyDesktopSettings(settings("v0"));
     const client = {

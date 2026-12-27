@@ -2547,13 +2547,8 @@ impl ExecdClient {
         {
             return Some(path.to_path_buf());
         }
-        for env_key in ["PORACODE_EXECD_PATH", "PORACODE_EXECD_BIN"] {
-            if let Some(val) = std::env::var_os(env_key) {
-                let candidate = PathBuf::from(val);
-                if is_executable_file(&candidate) {
-                    return Some(candidate);
-                }
-            }
+        if let Some(path) = crate::helper_backend::selected_path("execd") {
+            return is_executable_file(&path).then_some(path);
         }
         let bin_name = execd_binary_name();
         if let Ok(exe) = std::env::current_exe()
@@ -3453,9 +3448,15 @@ fn spawn_and_connect_execd(
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn poracode-execd: {e}"))?;
+        // Never start a Rust replacement with a failed launcher still owned.
+        // This guard only covers a new child, never a recovered executor.
+        let mut child = std::mem::DropGuard::new(child, |mut child| {
+            let _ = child.kill();
+            let _ = child.wait();
+        });
 
         if let Some(mut stdin) = child.stdin.take() {
             let line = format!("{provisioning}\n");
@@ -3474,7 +3475,7 @@ fn spawn_and_connect_execd(
         match ready_res {
             Ok(identity) => {
                 break (
-                    Some(child),
+                    Some(std::mem::DropGuard::dismiss(child)),
                     ServiceIdentity {
                         from_service_ready: true,
                         executor_instance_id: executor_instance_id.clone(),
@@ -3490,20 +3491,11 @@ fn spawn_and_connect_execd(
                 );
             }
             Err(ReadyError::StoreBusy) if attempt == 1 && custody_exists => {
-                let _ = child.wait();
                 store_mode = "open";
                 continue;
             }
-            Err(ReadyError::Fatal(msg)) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(msg);
-            }
-            Err(ReadyError::StoreBusy) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Executor store remained busy.".to_owned());
-            }
+            Err(ReadyError::Fatal(msg)) => return Err(msg),
+            Err(ReadyError::StoreBusy) => return Err("Executor store remained busy.".to_owned()),
         }
     };
 
@@ -3575,9 +3567,19 @@ fn read_service_ready_line(
 ) -> Result<ReadyFields, ReadyError> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
+        const READY_LIMIT: u64 = 64 * 1024;
+        let mut reader = BufReader::new(stdout).take(READY_LIMIT + 1);
         let mut line = String::new();
-        let res = reader.read_line(&mut line).map(|_| line);
+        let res = reader.read_line(&mut line).and_then(|bytes| {
+            if bytes as u64 > READY_LIMIT {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Oversized executor ready frame",
+                ))
+            } else {
+                Ok(line)
+            }
+        });
         let _ = tx.send(res);
     });
     let line = match rx.recv_timeout(STARTUP_READY_TIMEOUT) {

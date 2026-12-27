@@ -3434,6 +3434,101 @@ fn paged_history_prompts_turns_notes_schedules_and_pr_watches() {
 }
 
 #[test]
+fn blood_backend_missing_falls_back_and_settings_edits_wait_for_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("host-root");
+    let resources = dir.path().join("resources");
+    let env = [
+        (
+            "PORACODE_HELPER_RESOURCES",
+            resources.to_str().expect("resource path"),
+        ),
+        ("PORACODE_HELPER_BACKEND", ""),
+    ];
+    let args = ["--exit-on-stdin-eof", "--mint-pairing-token"];
+    let rust = spawn_hostd_with_env(&root, &args, &env);
+    assert_eq!(
+        rust.ready["experimentalRuntime"]["requestedBackend"],
+        "rust"
+    );
+    let addr = format!("127.0.0.1:{}", rust.port);
+    let access = mint_access(&addr, &rust);
+    let (code, _, text) = http_raw(
+        &addr,
+        "POST",
+        "/api/settings",
+        &[
+            ("Authorization", &format!("Bearer {access}")),
+            (
+                "x-poracode-protocol-version",
+                &poracode_hostd::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+            ("x-poracode-command-id", &uuid::Uuid::new_v4().to_string()),
+        ],
+        Some(r#"{"bloodHelpersBackend":"blood"}"#),
+    );
+    assert_eq!(code, 200, "{text}");
+    let body: Value = serde_json::from_str(&text).expect("settings reply");
+    assert_eq!(body["settings"]["bloodHelpersBackend"], "blood");
+    assert_eq!(
+        body["settings"]["experimentalRuntime"]["activeBackend"],
+        "rust"
+    );
+    stop_on_stdin_eof(rust);
+    let fallback = spawn_hostd_with_env(&root, &args, &env);
+    let status = &fallback.ready["experimentalRuntime"];
+    assert_eq!(status["requestedBackend"], "blood");
+    assert_eq!(status["activeBackend"], "rust");
+    assert!(matches!(
+        status["fallbackReason"].as_str(),
+        Some("missing" | "unavailable")
+    ));
+    let addr = format!("127.0.0.1:{}", fallback.port);
+    let access = mint_access(&addr, &fallback);
+    let (code, _, text) = http_raw(
+        &addr,
+        "GET",
+        "/api/settings",
+        &[
+            ("Authorization", &format!("Bearer {access}")),
+            (
+                "x-poracode-protocol-version",
+                &poracode_hostd::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ],
+        None,
+    );
+    assert_eq!(code, 200, "{text}");
+    let body: Value = serde_json::from_str(&text).expect("settings after restart");
+    assert_eq!(&body["settings"]["experimentalRuntime"], status);
+    assert_eq!(body["settings"]["bloodHelpersBackend"], "blood");
+    assert!(
+        !status
+            .to_string()
+            .contains(resources.to_string_lossy().as_ref())
+    );
+    stop_on_stdin_eof(fallback);
+
+    // The pinned service can share a profile with an interactive CLI, but
+    // only its versioned list of startup binaries is allowed to run.
+    let service = spawn_hostd_with_env(
+        &root,
+        &args,
+        &[
+            env[0],
+            ("PORACODE_PINNED_SERVICE_V2", "1"),
+            ("PORACODE_HELPER_BACKEND", "blood"),
+        ],
+    );
+    let pinned = &service.ready["experimentalRuntime"];
+    assert_eq!(pinned["requestedBackend"], "rust");
+    assert_eq!(pinned["activeBackend"], "rust");
+    assert_eq!(pinned["environmentOverride"], true);
+    assert_eq!(pinned["helpers"], json!([]));
+    stop_on_stdin_eof(service);
+}
+
+#[test]
 fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("host-root");

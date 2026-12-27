@@ -26,10 +26,12 @@ import {
   Sparkles,
   Brain,
   TerminalSquare,
+  TestTubes,
   UsersRound,
   type LucideIcon,
 } from "lucide-react";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
+import { useShowExperimentalSettings } from "./settingsNavigation";
 import type { SettingsSection } from "./types";
 
 function MobileSettingsRow(props: {
@@ -74,6 +76,7 @@ export function MobileSettingsIndex(props: {
   // that runs the agents, so like Crews and Git they live with the paired
   // host's pages. Keybindings act on this device's keyboard and stay local.
   const remote = isRemoteSession();
+  const showExperimental = useShowExperimentalSettings(readBridge()?.isDev === true);
 
   if (props.screen === "desktop") {
     const rows: Array<{
@@ -195,6 +198,14 @@ export function MobileSettingsIndex(props: {
       },
     );
 
+    if (showExperimental) {
+      rows.push({
+        key: "experimental",
+        icon: TestTubes,
+        label: t`Experimental`,
+        onPress: () => props.onOpenSection("experimental"),
+      });
+    }
     if (props.showArchived) {
       rows.push({
         key: "archived",

@@ -77,6 +77,40 @@ final class SettingsContractTests: XCTestCase {
     )
   }
 
+  func testExperimentalBackendIsOptInAndStatusIsReadOnly() throws {
+    func read(_ settings: [String: Any]) throws -> SettingsDocument {
+      let canonical = try SettingsRemoteV3Contract.settingsReadResponse(
+        SettingsFixtures.data(["settings": settings])
+      )
+      return try JSONDecoding.decode(SettingsReadResponse.self, from: canonical).settings
+    }
+
+    var settings = SettingsFixtures.settings
+    XCTAssertNil(try read(settings).experimentalRuntime)
+    settings["bloodHelpersBackend"] = "blood"
+    settings["experimentalRuntime"] = [
+      "requestedBackend": "rust", "activeBackend": "rust", "available": true,
+      "frontendAvailable": false, "environmentOverride": false, "helpers": [],
+    ] as [String: Any]
+    let document = try read(settings)
+    let runtime = try XCTUnwrap(document.experimentalRuntime)
+    XCTAssertTrue(runtime.visible)
+    XCTAssertTrue(runtime.needsRestart(saved: document.bloodHelpersBackend))
+    XCTAssertFalse(runtime.needsRestart(saved: "rust"))
+    let patch = try SettingsRemoteV3Contract.settingsWriteRequest(
+      SettingsFixtures.data([
+        "bloodHelpersBackend": "blood", "experimentalRuntime": ["activeBackend": "blood"],
+      ])
+    )
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: patch) as? [String: String])
+    XCTAssertEqual(object, ["bloodHelpersBackend": "blood"])
+    XCTAssertThrowsError(
+      try SettingsRemoteV3Contract.settingsWriteRequest(
+        SettingsFixtures.data(["bloodHelpersBackend": "future"])
+      )
+    )
+  }
+
   func testSettingsReadRetainsSearchDefaultsAndAcceptsOlderHostOmission() throws {
     var settings = SettingsFixtures.settings
     settings["agentSettings"] = [

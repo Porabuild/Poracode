@@ -52,10 +52,12 @@ data class RoutesettingsU2DReadResponseU2DSettingsU2DUsage_18dc352c9a(
 typealias RoutesettingsU2DReadResponseU2DSettingsU2DWslCrews_952c3730b7 = Map<String, List<RoutesettingsU2DReadResponseU2DSettingsU2DCrewsU2DItem_94666c7698>>
 
 @Serializable
-data class RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4(
+data class RoutesettingsU2DReadResponseU2DSettings_03af8b738d(
     @SerialName("agentSettings") val agentSettings: RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1,
     @SerialName("autoArchiveDoneAfterDays") val autoArchiveDoneAfterDays: RemoteField<Long> = RemoteField.Missing,
     @SerialName("autoMarkDoneOnPrMerge") val autoMarkDoneOnPrMerge: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("bloodFrontend") val bloodFrontend: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("bloodHelpersBackend") val bloodHelpersBackend: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617> = RemoteField.Missing,
     @SerialName("commitGenEffort") val commitGenEffort: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
     @SerialName("commitGenFast") val commitGenFast: Boolean,
     @SerialName("commitGenModel") val commitGenModel: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
@@ -74,6 +76,7 @@ data class RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4(
     @SerialName("disabledBuiltInMcpServers") val disabledBuiltInMcpServers: RoutesettingsU2DReadResponseU2DSettingsU2DDisabledBuiltInMcpServers_65899fb957,
     @SerialName("enabledMcpServers") val enabledMcpServers: RoutesettingsU2DReadResponseU2DSettingsU2DEnabledMcpServers_2d677fb041,
     @SerialName("experimentJudgeSelection") val experimentJudgeSelection: RemoteField<ProcedureextractContextRequestU2DSelection_32c3720f64> = RemoteField.Missing,
+    @SerialName("experimentalRuntime") val experimentalRuntime: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntime_cc9c9853f6> = RemoteField.Missing,
     @SerialName("followUpBehavior") val followUpBehavior: RoutesettingsU2DReadResponseU2DSettingsU2DFollowUpBehavior_6fcb1a55c0,
     @SerialName("hiddenModels") val hiddenModels: RoutesettingsU2DReadResponseU2DSettingsU2DCrossagentHiddenModels_86d5d72e84,
     @SerialName("hostResourceAdmission") val hostResourceAdmission: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DHostResourceAdmission_055b174643> = RemoteField.Missing,
@@ -124,6 +127,8 @@ data class RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4(
             RemoteFieldDescriptor("agentSettings", "RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("autoArchiveDoneAfterDays", "Long", false, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("autoMarkDoneOnPrMerge", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("bloodFrontend", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("bloodHelpersBackend", "RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commitGenEffort", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commitGenFast", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commitGenModel", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
@@ -142,6 +147,7 @@ data class RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4(
             RemoteFieldDescriptor("disabledBuiltInMcpServers", "RoutesettingsU2DReadResponseU2DSettingsU2DDisabledBuiltInMcpServers_65899fb957", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("enabledMcpServers", "RoutesettingsU2DReadResponseU2DSettingsU2DEnabledMcpServers_2d677fb041", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("experimentJudgeSelection", "ProcedureextractContextRequestU2DSelection_32c3720f64", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("experimentalRuntime", "RoutesettingsU2DReadResponseU2DSettingsU2DExperimentalRuntime_cc9c9853f6", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("followUpBehavior", "RoutesettingsU2DReadResponseU2DSettingsU2DFollowUpBehavior_6fcb1a55c0", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("hiddenModels", "RoutesettingsU2DReadResponseU2DSettingsU2DCrossagentHiddenModels_86d5d72e84", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("hostResourceAdmission", "RoutesettingsU2DReadResponseU2DSettingsU2DHostResourceAdmission_055b174643", false, false, null, null, null, null, null, null, null, null, listOf()),
@@ -186,6 +192,17 @@ data class RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4(
             RemoteFieldDescriptor("wslTitleGenProvider", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("wslTitleGenSelection", "ProcedureextractContextRequestU2DSelection_32c3720f64", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("wslWorktreeBasePath", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class RoutesettingsU2DReadResponse_68fa4d48bd(
+    @SerialName("settings") val settings: RoutesettingsU2DReadResponseU2DSettings_03af8b738d,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("settings", "RoutesettingsU2DReadResponseU2DSettings_03af8b738d", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

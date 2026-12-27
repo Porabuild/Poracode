@@ -1,0 +1,235 @@
+#!/usr/bin/env node
+// Build into an isolated resource tree. A failed build never modifies the previous
+// generation or the Rust files. Both executors use the normal v1 manifest.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import blood from "../build/blood-helpers.cjs";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "../src/shared/contracts/execd.ts";
+import { EXECD_MANIFEST_VERSION } from "../src/shared/contracts/execdArtifact.ts";
+import { execdResource } from "../src/shared/runtimeResourceInventory.ts";
+import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
+import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
+import { hello as verifyExecdHello } from "./prepare-execd.mjs";
+import { spec as credstore } from "./prepare-credstore.mjs";
+import { spec as git } from "./prepare-git-helper.mjs";
+import { spec as mcp } from "./prepare-mcp-relay.mjs";
+import { spec as relay } from "./prepare-relay.mjs";
+import { spec as usage } from "./prepare-usage-scanner.mjs";
+
+const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+const python = process.platform === "win32" ? "python" : "python3";
+const source = join(repoRoot, "blood-helpers");
+const specs = { credstore, "git-helper": git, "mcp-relay": mcp, relay, "usage-scanner": usage };
+const hostArches = process.platform === "darwin" ? ["arm64", "x64"] : [process.arch];
+const destination = join(repoRoot, "resources/blood-helpers");
+
+export function validateBloodHello(slot, hello, path, platform, arch) {
+  const spec = specs[slot];
+  const version = spec.expectedVersion();
+  spec.validateHello(hello, path, version);
+  assert.equal(hello.platform, platform);
+  assert.equal(hello.arch, arch);
+  const crate = readFileSync(join(spec.crateRoot, "Cargo.toml"), "utf8");
+  assert.equal(hello.helperVersion, /^version\s*=\s*"([^"]+)"/mu.exec(crate)?.[1]);
+  return spec.manifestFields(hello, version);
+}
+
+export function checkLinks(path, platform, arch, slot) {
+  if (platform === "linux") {
+    const details = JSON.parse(
+      execFileSync(
+        python,
+        [
+          "-c",
+          "import json,sys,linux_release as linux; from pathlib import Path; print(json.dumps(linux.linkage(Path(sys.argv[1]))))",
+          path,
+        ],
+        { cwd: join(source, "scripts"), encoding: "utf8" },
+      ),
+    );
+    assert.deepEqual(
+      details,
+      { arch, static: slot !== "execd" },
+      "Invalid Linux linkage for " + slot,
+    );
+    if (slot === "execd") {
+      const headers = execFileSync("readelf", ["-lW", path], { encoding: "utf8" });
+      assert.match(
+        headers,
+        arch === "x64" ? /\/ld-linux-x86-64\.so\.2\]/u : /\/ld-linux-aarch64\.so\.1\]/u,
+      );
+    }
+  } else if (platform === "win32" && (slot === "usage-scanner" || slot === "execd")) {
+    const bytes = readFileSync(path);
+    assert(
+      isWindowsGuiExecutable(bytes, "win32-x64", bytes.length),
+      "Expected a Windows GUI image: " + path,
+    );
+  }
+}
+
+function inspect(path, slot, platform, arch) {
+  checkLinks(path, platform, arch, slot);
+  const run = (file, args, options) => {
+    const opts = { ...options, maxBuffer: 64 * 1024 };
+    if (platform === "darwin")
+      return execFileSync(
+        "/usr/bin/arch",
+        [arch === "x64" ? "-x86_64" : "-arm64", file, ...args],
+        opts,
+      );
+    return execFileSync(file, args, opts);
+  };
+  if (slot === "execd") {
+    verifyExecdHello(run, path, arch, platform);
+    return null;
+  }
+  const hello = JSON.parse(
+    run(path, ["--hello"], { encoding: "utf8", timeout: 5000, windowsHide: true }),
+  );
+  return validateBloodHello(slot, hello, path, platform, arch);
+}
+
+export function publishBlood(resources, stage) {
+  const dest = join(resources, "blood-helpers");
+  const scratch = mkdtempSync(join(resources, ".blood-stage-"));
+  const old = join(scratch, "previous");
+  const next = join(scratch, "next");
+  try {
+    mkdirSync(next);
+    stage(next);
+    if (existsSync(dest)) {
+      assert(lstatSync(dest).isDirectory(), "Refusing to replace linked Blood resources");
+      renameSync(dest, old);
+    }
+    try {
+      renameSync(next, dest);
+    } catch (error) {
+      if (existsSync(old)) renameSync(old, dest);
+      throw error;
+    }
+  } finally {
+    if (!existsSync(old) || existsSync(dest)) rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function assemble(root) {
+  const platform = process.platform;
+  const mac = platform === "darwin";
+  const bin = join(source, "bin", mac ? "darwin-universal" : "");
+  const sourceSha256 = execFileSync(
+    python,
+    ["-c", 'from lab import sources; print(sources("execd"))'],
+    { cwd: join(source, "scripts"), encoding: "utf8" },
+  ).trim();
+  const stamp = { builtAt: new Date().toISOString(), gitSha: gitSha(repoRoot) };
+  for (const { slot, dir, filename, targets } of blood.layout(platform, hostArches)) {
+    const original = join(
+      bin,
+      slot === "execd" ? "poracode-execd" + (platform === "win32" ? ".exe" : "") : filename,
+    );
+    assert(lstatSync(original).isFile(), "Expected a regular Blood binary");
+    const records = {};
+    let fields;
+    for (const target of targets) {
+      mkdirSync(join(root, dir, target), { recursive: true });
+      const path = join(root, dir, target, filename);
+      const arch = target.split("-")[1];
+      if (mac && slot === "execd") {
+        execFileSync("lipo", [
+          original,
+          "-thin",
+          arch === "arm64" ? "arm64" : "x86_64",
+          "-output",
+          path,
+        ]);
+      } else copyFileSync(original, path);
+      chmodSync(path, 0o755);
+      if (mac) {
+        const slices = execFileSync("lipo", ["-archs", path], { encoding: "utf8" })
+          .trim()
+          .split(/\s+/u)
+          .sort();
+        assert.deepEqual(
+          slices,
+          slot === "execd" ? [arch === "x64" ? "x86_64" : "arm64"] : ["arm64", "x86_64"],
+        );
+        // Both thin and fat Mach-O images need valid local signatures before launch.
+        execFileSync("codesign", ["--force", "--sign", "-", "--options", "runtime", path]);
+        execFileSync("codesign", ["--verify", "--strict", "--all-architectures", path]);
+      }
+      for (const cpu of arch === "universal" ? hostArches : [arch]) {
+        const checked = inspect(path, slot, platform, cpu);
+        fields ??= checked;
+      }
+      records[target] = {
+        ...blood.fingerprint(path),
+        ...(slot === "execd" ? { relativePath: target + "/" + filename } : {}),
+      };
+    }
+    const manifest =
+      slot === "execd"
+        ? {
+            formatVersion: EXECD_MANIFEST_VERSION,
+            protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+            helperVersion: EXECD_SERVICE_HELPER_VERSION,
+            sourceSha256,
+            targets: records,
+          }
+        : { ...fields, ...stamp, targets, artifacts: records };
+    writeFileSync(join(root, dir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  }
+  checkBlood(root, platform, hostArches);
+}
+
+export function checkBlood(root, platform, arches) {
+  const paths = blood.verifyBlood(root, platform, arches);
+  execdResource(join(root, "execd"));
+  for (const { slot, dir } of blood.layout(platform, arches)) {
+    if (slot === "execd") continue;
+    const spec = specs[slot];
+    const manifest = JSON.parse(readFileSync(join(root, dir, "manifest.json"), "utf8"));
+    spec.verifyManifest(manifest, spec.expectedVersion());
+    if (platform === "win32")
+      checkLinks(join(root, dir, "win32-x64", spec.binaryName + ".exe"), platform, "x64", slot);
+  }
+  return paths;
+}
+
+if (isMain(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args[0] === "--check") {
+    checkBlood(
+      resolve(args[1] ?? destination),
+      process.platform,
+      args.slice(2).length ? args.slice(2) : hostArches,
+    );
+  } else if (blood.includeBlood()) {
+    if (!args.length)
+      execFileSync(
+        process.execPath,
+        ["scripts/heavy-run-gate.mjs", "--", python, "scripts/build-blood-helpers.py"],
+        { cwd: repoRoot, stdio: "inherit" },
+      );
+    else assert.deepEqual(args, ["--from-bin"]);
+    publishBlood(join(repoRoot, "resources"), assemble);
+    console.log("Verified Blood helpers in " + destination);
+  }
+}

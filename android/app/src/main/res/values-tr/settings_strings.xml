@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s istem</string>
     <string name="settings_open_github_pull_requests_in_poracode">GitHub çekme isteklerini Poracode\'da aç</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Depo çalışma alanınızdaysa sohbet bağlantıları inceleme görünümünde açılır.</string>
+    <string name="settings_experimental_invalid">Bir Blood yardımcı programı doğrulanamadı.</string>
+    <string name="settings_experimental_missing">Bir Blood yardımcı programı eksik.</string>
+    <string name="settings_experimental_timeout">Bir Blood yardımcı programı zamanında yanıt vermedi.</string>
+    <string name="settings_experimental_active_blood">Etkin: Blood</string>
+    <string name="settings_experimental_active_rust">Etkin: Rust</string>
+    <string name="settings_experimental_override">Kullanılan arka ucu bir ortam değişkeni belirliyor.</string>
+    <string name="settings_experimental_backend">Blood arka ucu</string>
+    <string name="settings_experimental_frontend">Blood ön yüzü</string>
+    <string name="settings_experimental_unsupported">Blood bu sistemde kullanılamıyor.</string>
+    <string name="settings_experimental_title">Deneysel</string>
+    <string name="settings_experimental_fallback">Rust’a geri dönüldü</string>
+    <string name="settings_experimental_remote_restart">Bu değişikliği uygulamak için ana makineyi yeniden başlatın.</string>
+    <string name="settings_experimental_runtimes">Çalışma ortamları</string>
+    <string name="settings_experimental_credentials">Blood kimlik bilgisi deposu kullanılamıyor.</string>
+    <string name="settings_experimental_initialization">Ana makine Blood ile başlatılamadı.</string>
+    <string name="settings_experimental_unavailable">Bu derlemede kullanılamıyor</string>
 </resources>

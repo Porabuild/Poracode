@@ -1,0 +1,290 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { parse } from "yaml";
+import blood from "../build/blood-helpers.cjs";
+import { resolveTar, tarCommand } from "./server-host-tools.mjs";
+import {
+  checkBlood,
+  checkLinks,
+  publishBlood,
+  validateBloodHello,
+} from "./prepare-blood-helpers.mjs";
+import { signMacBlood, verifySignature } from "./sign-mac-execd.mjs";
+import { signWindowsBlood, windowsSigningOptions } from "./sign-windows-blood.mjs";
+import { installBlood } from "./install-blood-helpers.mjs";
+import { buildElectronBuilderConfig } from "./build-desktop-artifact.mjs";
+import { affectsBloodHelpers } from "./ci-change-scope.mjs";
+
+function scratch(t) {
+  mkdirSync("tmp", { recursive: true });
+  const dir = realpathSync.native(mkdtempSync(resolve("tmp/blood-stage-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function pe(subsystem) {
+  const bytes = Buffer.alloc(512);
+  bytes.writeUInt16LE(0x5a4d, 0);
+  bytes.writeUInt32LE(64, 0x3c);
+  bytes.writeUInt32LE(0x4550, 64);
+  bytes.writeUInt16LE(0x8664, 68);
+  bytes.writeUInt16LE(240, 84);
+  bytes.writeUInt16LE(0x20b, 88);
+  bytes.writeUInt16LE(subsystem, 156);
+  return bytes;
+}
+
+function fixture(root, platform, arches) {
+  const evidence = platform === "win32" ? "windows" : platform;
+  for (const { slot, dir, filename, targets } of blood.layout(platform, arches)) {
+    const name = slot === "relay" ? "relay-server" : slot;
+    const { hello } = JSON.parse(
+      readFileSync(`blood-helpers/parity/evidence/${evidence}/${name}.json`, "utf8"),
+    );
+    const records = {};
+    for (const target of targets) {
+      mkdirSync(join(root, dir, target), { recursive: true });
+      const path = join(root, dir, target, filename);
+      writeFileSync(
+        path,
+        platform === "win32"
+          ? pe(["execd", "usage-scanner"].includes(slot) ? 2 : 3)
+          : Buffer.from(slot + target),
+      );
+      records[target] = {
+        ...blood.fingerprint(path),
+        ...(slot === "execd" ? { relativePath: target + "/" + filename } : {}),
+      };
+    }
+    const manifest =
+      slot === "execd"
+        ? {
+            formatVersion: 1,
+            sourceSha256: "a".repeat(64),
+            helperVersion: hello.helperVersion,
+            protocolVersion: hello.protocolVersion,
+            targets: records,
+          }
+        : {
+            ...validateBloodHello(
+              slot,
+              { ...hello, arch: arches[0] },
+              filename,
+              platform,
+              arches[0],
+            ),
+            targets,
+            artifacts: records,
+          };
+    writeFileSync(join(root, dir, "manifest.json"), JSON.stringify(manifest));
+  }
+}
+
+void test("only Nightly and explicit opt-in package Blood, alongside Rust", () => {
+  assert.equal(blood.includeBlood({}), false);
+  assert.equal(blood.includeBlood({ PORACODE_CHANNEL: "stable" }), false);
+  assert.equal(blood.includeBlood({ PORACODE_CHANNEL: "nightly" }), true);
+  assert.equal(
+    blood.includeBlood({
+      PORACODE_RELEASE_CHANNEL: "nightly",
+      PORACODE_INCLUDE_BLOOD_HELPERS: "0",
+    }),
+    true,
+  );
+  assert.equal(blood.includeBlood({ PORACODE_INCLUDE_BLOOD_HELPERS: "1" }), true);
+  const previous = { ...process.env };
+  try {
+    delete process.env.PORACODE_INCLUDE_BLOOD_HELPERS;
+    for (const channel of ["stable", "nightly"]) {
+      process.env.PORACODE_RELEASE_CHANNEL = channel;
+      for (const platform of ["linux", "mac", "win"]) {
+        const config = parse(buildElectronBuilderConfig("branded", platform));
+        const dirs = config.extraResources.map((entry) => entry.to);
+        for (const name of ["execd", "credstore", "wsl-helpers"]) assert(dirs.includes(name));
+        assert.equal(dirs.includes("blood-helpers"), channel === "nightly");
+        if (channel === "nightly") {
+          assert(dirs.includes("relay"));
+          if (platform === "win") {
+            assert.equal(
+              config.win.signExts.filter((item) => item.startsWith("!blood-helpers")).length,
+              5,
+            );
+            assert(config.win.signExts.includes("!execd-v1.exe"));
+            assert(!config.win.signExts.includes("!poracode-git-helper.exe"));
+          }
+          if (platform === "mac") {
+            const patterns = config.mac.signIgnore.map((pattern) => new RegExp(pattern, "u"));
+            assert(
+              patterns.some((pattern) =>
+                pattern.test("/Contents/Resources/blood-helpers/execd/darwin-arm64/execd-v1"),
+              ),
+            );
+          }
+        }
+      }
+    }
+  } finally {
+    process.env = previous;
+  }
+});
+
+void test("publication preserves Rust, keeps the previous Blood tree on failure and refuses extra files", (t) => {
+  const root = scratch(t);
+  const rust = join(root, "execd");
+  mkdirSync(rust);
+  writeFileSync(join(rust, "manifest.json"), "rust generation");
+  const dest = join(root, "blood-helpers");
+  publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 6);
+  assert.throws(
+    () =>
+      publishBlood(root, () => {
+        throw new Error("failed stage");
+      }),
+    /failed stage/u,
+  );
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 6);
+  writeFileSync(join(dest, "extra"), "unexpected");
+  assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
+  assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
+});
+
+void test("Linux server combines exact x64 and arm64 manifests without losing either executor", (t) => {
+  const root = scratch(t);
+  for (const arch of ["x64", "arm64"]) {
+    const src = join(root, arch);
+    fixture(src, "linux", [arch]);
+    execFileSync(
+      ...tarCommand(resolveTar(), ["-cf", join(root, "linux-" + arch + ".tar"), "-C", src, "."]),
+      {
+        env: { ...process.env, COPYFILE_DISABLE: "1" },
+      },
+    );
+  }
+  installBlood(root, root, "linux", ["arm64", "x64"]);
+  const dest = join(root, "blood-helpers");
+  const files = checkBlood(dest, "linux", ["x64", "arm64"]);
+  assert.equal(files.length, 12);
+  appendFileSync(files[0], "changed");
+  assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
+});
+
+void test("rejects foreign identities, CPU, protocol, versions and missing relay features", () => {
+  const { hello } = JSON.parse(
+    readFileSync("blood-helpers/parity/evidence/linux/mcp-relay.json", "utf8"),
+  );
+  for (const patch of [
+    { arch: "x64" },
+    { platform: "darwin" },
+    { helper: "poracode-relay" },
+    { helperVersion: "0.0.1" },
+    { relayConfigVersion: 2 },
+    { probe: false },
+    { scopedLaunch: false },
+    { httpRelay: false },
+  ]) {
+    assert.throws(() =>
+      validateBloodHello("mcp-relay", { ...hello, ...patch }, "fixture", "linux", "arm64"),
+    );
+  }
+});
+
+void test("macOS signs all seven files and refreshes the byte inventory", (t) => {
+  const root = scratch(t);
+  fixture(root, "darwin", ["arm64", "x64"]);
+  const signed = [];
+  signMacBlood(root, (path) => {
+    signed.push(path);
+    appendFileSync(path, "signed");
+  });
+  assert.deepEqual(checkBlood(root, "darwin", ["arm64", "x64"]), signed);
+  assert.equal(signed.length, 7);
+  const signature = [
+    "Authority=Developer ID Application: Fixture",
+    "TeamIdentifier=FIXTURE",
+    "Timestamp=now",
+    "flags=0x10000(runtime)",
+  ];
+  verifySignature(signature.join("\n"), "FIXTURE");
+  for (const field of signature)
+    assert.throws(() =>
+      verifySignature(signature.filter((value) => value !== field).join("\n"), "FIXTURE"),
+    );
+});
+
+void test("Windows uses the signed GUI executor and scanner and rejects a missing signature", async (t) => {
+  const root = scratch(t);
+  fixture(root, "win32", ["x64"]);
+  assert.throws(() => windowsSigningOptions({}), /Missing Azure/u);
+  const signed = [];
+  await signWindowsBlood(
+    root,
+    (path) => appendFileSync(path, "signed"),
+    (path) => signed.push(path),
+  );
+  assert.equal(signed.length, 6);
+  assert.deepEqual(checkBlood(root, "win32", ["x64"]), signed);
+  await assert.rejects(
+    signWindowsBlood(
+      root,
+      () => {},
+      () => {
+        throw new Error("no signature");
+      },
+    ),
+    /no signature/u,
+  );
+  for (const slot of ["execd", "usage-scanner"]) {
+    const file = join(root, slot + ".exe");
+    writeFileSync(file, pe(3));
+    assert.throws(() => checkLinks(file, "win32", "x64", slot), /GUI image/u);
+  }
+  assert(!existsSync(join(root, "execd", "win32-arm64")));
+});
+
+void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS slices only on relevant changes", () => {
+  for (const path of [
+    "blood-helpers/execd/main.blood",
+    "scripts/prepare-blood-helpers.mjs",
+    "scripts/build-blood-helpers.py",
+    "build/blood-helpers.cjs",
+  ])
+    assert(affectsBloodHelpers([path]));
+  assert(!affectsBloodHelpers(["src/renderer/app.tsx", "native/hostd/src/main.rs"]));
+  const workflow = (file) => parse(readFileSync(".github/workflows/" + file + ".yml", "utf8"));
+  const build = workflow("_blood-helpers").jobs.helpers;
+  assert.deepEqual(build.strategy.matrix.include.map((row) => row.target).sort(), [
+    "darwin-universal",
+    "linux-arm64",
+    "linux-x64",
+    "win32-x64",
+  ]);
+  assert(build.steps.some((step) => step.run?.includes("build-blood-helpers.py --install")));
+  const ci = workflow("ci").jobs;
+  assert(ci.ci_gate.needs.includes("blood_helpers"));
+  assert.equal(ci.blood_helpers.secrets, undefined);
+  assert.equal(workflow("release-nightly").jobs.blood_helpers.with.release, true);
+  assert.equal(workflow("release").jobs.blood_helpers, undefined);
+  for (const job of [
+    workflow("_build").jobs.build,
+    workflow("_build").jobs.mac_prepare,
+    workflow("_server-artifact").jobs.build,
+  ]) {
+    assert.equal(
+      job.steps.find((step) => step.run?.includes("node scripts/install-blood-helpers.mjs")).if,
+      "inputs.channel == 'nightly'",
+    );
+  }
+});

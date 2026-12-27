@@ -46,6 +46,7 @@ pub fn install_console_handler(on_shutdown: fn()) -> Result<(), String> {
 /// # Safety
 /// Call only at single-threaded startup, before any worker can read the environment.
 pub unsafe fn clear_host_environment() {
+    poracode_hello::launch::capture();
     // SAFETY: this is the single-threaded entry point, before any service,
     // signal handler or worker starts reading the process environment.
     unsafe {

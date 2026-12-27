@@ -29,6 +29,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use poracode_hello::backend::Selection;
 use poracode_hostd::auth::{
     ACCESS_TTL_MS, AuthStore, OPERATOR_SCOPES, PAIRING_TTL_MS, PairingOptions,
 };
@@ -54,6 +55,7 @@ use poracode_hostd::events::EventBus;
 use poracode_hostd::framed_ipc::{
     FramedIpcHandler, FramedIpcListener, dispatch_supervisor_operation,
 };
+use poracode_hostd::helper_backend;
 use poracode_hostd::helpers::HelperSupervisor;
 use poracode_hostd::http::{HttpServer, ServerState};
 use poracode_hostd::image_store::ImageStore;
@@ -1887,6 +1889,33 @@ fn read_bounded_manifests(path: &std::path::Path) -> Result<String, String> {
         .map_err(|_| format!("--acp-manifests {} is not valid UTF-8", path.display()))
 }
 
+// Only an unavailable client (no live executor, no admitted executions)
+// may be replaced. A reconnect always retains the accepted generation.
+fn startup_executor(
+    plan: &mut Selection,
+    explicit: Option<PathBuf>,
+    open: impl Fn(Option<PathBuf>) -> Arc<ExecdClient>,
+) -> Arc<ExecdClient> {
+    let path = if plan.active() {
+        plan.path("execd")
+    } else if plan.requested() || poracode_hello::backend::backend_override() == Some(false) {
+        helper_backend::rust_path(plan, "execd", explicit.as_deref())
+    } else {
+        explicit.clone()
+    };
+    let client = open(path);
+    if plan.active() && !client.uses_executor() {
+        drop(client);
+        plan.fallback("initialization", Some("execd"));
+        return open(helper_backend::rust_path(
+            plan,
+            "execd",
+            explicit.as_deref(),
+        ));
+    }
+    client
+}
+
 fn build_execd_client(
     root: &std::path::Path,
     execd_path: Option<PathBuf>,
@@ -2352,6 +2381,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             lease.release();
         })?;
 
+    // Read only the admitted owner's selection. A paired or attached client
+    // never starts a second helper set.
+    let mut plan = helper_backend::select(&root, false);
     // Verify the configured helpers before migration or execution daemon startup.
     let mut supervisor = HelperSupervisor::new();
     let configured: [(&str, &Option<PathBuf>); 4] = [
@@ -2361,6 +2393,16 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         ("credstore", &options.credstore),
     ];
     for (slot, path) in configured {
+        if slot != "hostdb-writer"
+            && (plan.active()
+                || ((plan.requested()
+                    || poracode_hello::backend::backend_override() == Some(false))
+                    && path
+                        .as_deref()
+                        .is_some_and(poracode_hello::launch::blood_path)))
+        {
+            continue;
+        }
         if let Some(path) = path
             && let Err(error) = supervisor.probe(slot, path)
         {
@@ -2435,15 +2477,22 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         eprintln!("poracode-hostd: could not create the Home project: {error}");
     }
     let serve_execd = supervisor_options.is_none().then(|| {
-        build_execd_client(
-            &root,
-            options.execd.clone(),
-            &database_path,
-            &db,
-            lease.custody(),
-            Some(fence.environment_write_permit()),
-        )
+        startup_executor(&mut plan, options.execd.clone(), |path| {
+            build_execd_client(
+                &root,
+                path,
+                &database_path,
+                &db,
+                lease.custody(),
+                Some(fence.environment_write_permit()),
+            )
+        })
     });
+    plan.record_rust_identities();
+    supervisor
+        .record_selection(&plan)
+        .map_err(|error| error.to_string())?;
+    helper_backend::activate(plan)?;
     if let Some(execd) = &serve_execd
         && let Err(error) = reconcile_startup_threads(&db, execd, &events)
     {
@@ -2883,6 +2932,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             "fencingEpoch": custody.fencing_epoch().0,
         },
         "helpers": supervisor.infos_json(),
+        "experimentalRuntime":helper_backend::status(),
         "schemaVersion": db.schema_version(),
     });
     if let Some(tls) = &tls {
@@ -3540,6 +3590,13 @@ fn run() -> Result<(), String> {
     }) {
         return run_sqlite_op(&args);
     }
+    if let [mode, resources] = args.as_slice()
+        && mode == "--helper-plan-v1"
+    {
+        let plan = Selection::resolve(Some(PathBuf::from(resources)), true, None);
+        println!("{}", json!({"status":plan.status(),"paths":plan.paths()}));
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--hello") {
         println!("{}", poracode_hostd::hello_line());
         return Ok(());
@@ -3717,14 +3774,19 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     if let Err(error) = db.ensure_home_project(&events) {
         eprintln!("poracode-hostd: could not create the Home project: {error}");
     }
-    let execd = build_execd_client(
-        &root,
-        options.execd.clone(),
-        &database_path,
-        &db,
-        custody_holder.custody(),
-        custody_holder.environment_write_permit(),
-    );
+    let mut plan = helper_backend::select(&root, true);
+    let execd = startup_executor(&mut plan, options.execd.clone(), |path| {
+        build_execd_client(
+            &root,
+            path,
+            &database_path,
+            &db,
+            custody_holder.custody(),
+            custody_holder.environment_write_permit(),
+        )
+    });
+    plan.record_rust_identities();
+    helper_backend::activate(plan)?;
     if let Err(error) = reconcile_startup_threads(&db, &execd, &events) {
         let _ = execd.clean_shutdown();
         db.clean_shutdown();

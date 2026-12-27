@@ -221,8 +221,16 @@ internal val schema_cc277bf688b969d1: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("kind", "title"), properties = mapOf("kind" to schema_c669b4e26b2b7569, "title" to schema_dfc3f3726c991dbe), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_cc94936c3c2f2ead: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_d39fe03ba59cb6d3, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_cc9733aab3f25827: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("body", "commentId", "expectedBody", "forgeAccount", "forgeRepository", "prNumber", "projectLocation"), properties = mapOf("body" to schema_36fea325bf1aca70, "commentId" to schema_97d85a5eaee82b97, "expectedBody" to schema_bf0b727f7b1c6d07, "forgeAccount" to schema_c2bb40b82b330cd4, "forgeRepository" to schema_36fea325bf1aca70, "prNumber" to schema_23e05d248383ea40, "projectLocation" to schema_080f9cc154af9e27, "threadId" to schema_97d85a5eaee82b97), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_cc9c9853f6a6bdbb: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("activeBackend", "available", "environmentOverride", "frontendAvailable", "helpers", "requestedBackend"), properties = mapOf("activeBackend" to schema_23db96c617f60bff, "available" to schema_feeb8bb50144d96d, "environmentOverride" to schema_feeb8bb50144d96d, "experimentalBuild" to schema_feeb8bb50144d96d, "failedHelper" to schema_bf0b727f7b1c6d07, "fallbackReason" to schema_0c5bb71eac8bb6b8, "frontendAvailable" to schema_feeb8bb50144d96d, "helpers" to schema_cc94936c3c2f2ead, "requestedBackend" to schema_23db96c617f60bff), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_ccc27289c741798a: RemoteSchema by lazy {
@@ -437,14 +445,6 @@ internal val schema_d3359b6d5db5b90d: RemoteSchema by lazy {
     RemoteSchema(type = "string", pattern = "^SHA256:[A-Za-z0-9+/]{43}\$", unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_d3abf2cfac530357: RemoteSchema by lazy {
-    RemoteSchema(type = "string", maxLength = 2000, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_d3b15874962f1fae: RemoteSchema by lazy {
-    RemoteSchema(type = "array", maxItems = 16, items = schema_a6582272610b7f5d, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_d3eae3dc4ae98e61: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("authState", "authUsesProviderLogin", "capabilities", "installed", "presentationMode"), properties = mapOf("authLogoutSupported" to schema_feeb8bb50144d96d, "authMethods" to schema_cd0a57f27ae4fccb, "authState" to schema_2363c4dd0a78ce9d, "authUsesProviderLogin" to schema_feeb8bb50144d96d, "capabilities" to schema_5150e9eaab9203a2, "installationSource" to schema_36fea325bf1aca70, "installed" to schema_feeb8bb50144d96d, "loginCommand" to schema_36fea325bf1aca70, "loginCommandDisplay" to schema_36fea325bf1aca70, "preferTerminalLogin" to schema_feeb8bb50144d96d, "presentationMode" to schema_6508684ba659826b, "providerMetadata" to schema_197c2b8c01d7f4ed, "version" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+internal val schema_d39fe03ba59cb6d3: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("arch", "helper", "helperVersion", "platform", "protocolVersion"), properties = mapOf("arch" to schema_bf0b727f7b1c6d07, "helper" to schema_bf0b727f7b1c6d07, "helperVersion" to schema_bf0b727f7b1c6d07, "platform" to schema_bf0b727f7b1c6d07, "protocolVersion" to schema_3d06117798bf5171), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

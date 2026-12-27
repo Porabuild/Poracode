@@ -1,27 +1,6 @@
 use std::path::{Path, PathBuf};
 
-/// Resolve only the installed host layout, without searching arbitrary parents.
-pub(crate) fn resources_dir(exe: &Path) -> Option<&Path> {
-    if !exe.is_absolute() {
-        return None;
-    }
-    let target = exe.parent()?;
-    let hostd = target.parent()?;
-    let resources = hostd.parent()?;
-    if hostd.file_name()? != "hostd" {
-        return None;
-    }
-    let name = resources.file_name()?;
-    if name == "resources"
-        || (cfg!(target_os = "macos")
-            && name == "Resources"
-            && resources.parent()?.file_name()? == "Contents")
-    {
-        Some(resources)
-    } else {
-        None
-    }
-}
+pub(crate) use poracode_hello::launch::resources_dir;
 
 pub(crate) fn helpers_dir(exe: Option<&Path>, configured: Option<&Path>) -> Option<PathBuf> {
     match configured {

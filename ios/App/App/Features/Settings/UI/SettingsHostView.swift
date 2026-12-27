@@ -14,13 +14,14 @@ enum SettingsHostSplitDestination: Hashable, Sendable {
   case environments
   case plugins
   case search
+  case experimental
   case globalMCP
   case integrations
 
   var refreshRoute: SettingsScreenRoute {
     switch self {
     case .core(let route): route
-    case .git, .threads, .search: .workspace
+    case .git, .threads, .search, .experimental: .workspace
     default: .agents
     }
   }
@@ -82,6 +83,12 @@ struct SettingsHostView: View {
     }
     .task(id: activationIdentity) {
       composition.activate(activeSelection)
+      guard composition.document.document == nil else { return }
+      switch composition.document.state {
+      case .idle, .failed:
+        await composition.refresh(route: .workspace, query: SettingsProfileQuery())
+      case .loading, .loaded: break
+      }
     }
     .overlay(alignment: .bottom) {
       SettingsMutationBanner(
@@ -133,6 +140,7 @@ struct SettingsHostView: View {
         gateway: gateway,
         query: settingsQuery,
         desktopOnly: true,
+        offersExperiments: offersExperiments,
         onSelect: stackNavigation ? nil : { selectSearchHit($0) }
       ) { EmptyView() }
     } else {
@@ -235,6 +243,15 @@ struct SettingsHostView: View {
         identifier: "native-e2e.settings.search",
         stackNavigation: stackNavigation
       )
+      if offersExperiments {
+        hostLink(
+          .experimental,
+          title: SettingsUIStrings.experimentalTitle,
+          systemImage: "testtube.2",
+          identifier: "native-e2e.settings.experimental",
+          stackNavigation: stackNavigation
+        )
+      }
       hostLink(
         .archived,
         title: ArchivedThreadsStrings.title,
@@ -386,6 +403,8 @@ struct SettingsHostView: View {
       }
     case .plugins:
       HostPluginsManagementView { await session.currentBoundAPIClient() }
+    case .experimental:
+      SettingsExperimentalView(session: session)
     case .search:
       SettingsSearchHostPage(session: session)
     case .globalMCP:
@@ -415,10 +434,16 @@ struct SettingsHostView: View {
     case .environments: selectedDestination = .environments
     case .plugins: selectedDestination = .plugins
     case .search: selectedDestination = .search
+    case .experimental: selectedDestination = .experimental
     case .globalMCP: selectedDestination = .globalMCP
     case .integrations: selectedDestination = .integrations
     default: break
     }
+  }
+
+  private var offersExperiments: Bool {
+    composition.selection == activeSelection && composition.gate(.sessionRead) == nil
+      && composition.document.document?.experimentalRuntime?.visible == true
   }
 
   private var activationIdentity: SettingsRefreshIdentity {

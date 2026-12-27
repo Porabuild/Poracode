@@ -2,6 +2,8 @@
   "agentSettings": {},
   "autoArchiveDoneAfterDays": 3,
   "autoMarkDoneOnPrMerge": true,
+  "bloodFrontend": false,
+  "bloodHelpersBackend": "rust",
   "commitGenEffort": "",
   "commitGenFast": false,
   "commitGenModel": "",

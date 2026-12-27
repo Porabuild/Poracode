@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s запросов</string>
     <string name="settings_open_github_pull_requests_in_poracode">Открывать запросы на слияние GitHub в Poracode</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">Ссылки из чата открываются в режиме проверки, если репозиторий есть в вашем рабочем пространстве.</string>
+    <string name="settings_experimental_invalid">Одна из утилит Blood не прошла проверку.</string>
+    <string name="settings_experimental_missing">Отсутствует одна из утилит Blood.</string>
+    <string name="settings_experimental_timeout">Одна из утилит Blood не ответила вовремя.</string>
+    <string name="settings_experimental_active_blood">Активен: Blood</string>
+    <string name="settings_experimental_active_rust">Активен: Rust</string>
+    <string name="settings_experimental_override">Бэкенд задан переменной окружения.</string>
+    <string name="settings_experimental_backend">Бэкенд Blood</string>
+    <string name="settings_experimental_frontend">Интерфейс Blood</string>
+    <string name="settings_experimental_unsupported">Blood недоступен в этой системе.</string>
+    <string name="settings_experimental_title">Экспериментальные функции</string>
+    <string name="settings_experimental_fallback">Возврат к Rust</string>
+    <string name="settings_experimental_remote_restart">Перезапустите хост, чтобы применить изменение.</string>
+    <string name="settings_experimental_runtimes">Среды выполнения</string>
+    <string name="settings_experimental_credentials">Хранилище учётных данных Blood недоступно.</string>
+    <string name="settings_experimental_initialization">Не удалось запустить хост с Blood.</string>
+    <string name="settings_experimental_unavailable">Недоступно в этой сборке</string>
 </resources>

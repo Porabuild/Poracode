@@ -153,4 +153,20 @@
     <string name="settings_profile_prompts_count">%1$s개 프롬프트</string>
     <string name="settings_open_github_pull_requests_in_poracode">GitHub 풀 리퀘스트를 Poracode에서 열기</string>
     <string name="settings_open_github_pull_requests_in_poracode_description">저장소가 작업 공간에 있으면 채팅 링크가 리뷰 보기에서 열립니다.</string>
+    <string name="settings_experimental_invalid">Blood 도우미를 검증하지 못했습니다.</string>
+    <string name="settings_experimental_missing">Blood 도우미가 누락되었습니다.</string>
+    <string name="settings_experimental_timeout">Blood 도우미 응답 시간이 초과되었습니다.</string>
+    <string name="settings_experimental_active_blood">사용 중: Blood</string>
+    <string name="settings_experimental_active_rust">사용 중: Rust</string>
+    <string name="settings_experimental_override">환경 변수로 백엔드가 지정되어 있습니다.</string>
+    <string name="settings_experimental_backend">Blood 백엔드</string>
+    <string name="settings_experimental_frontend">Blood 프런트엔드</string>
+    <string name="settings_experimental_unsupported">이 시스템에서는 Blood를 사용할 수 없습니다.</string>
+    <string name="settings_experimental_title">실험실</string>
+    <string name="settings_experimental_fallback">Rust로 전환됨</string>
+    <string name="settings_experimental_remote_restart">변경 사항을 적용하려면 호스트를 다시 시작하세요.</string>
+    <string name="settings_experimental_runtimes">런타임</string>
+    <string name="settings_experimental_credentials">Blood 자격 증명 저장소를 사용할 수 없습니다.</string>
+    <string name="settings_experimental_initialization">Blood로 호스트를 시작하지 못했습니다.</string>
+    <string name="settings_experimental_unavailable">이 빌드에서는 사용할 수 없음</string>
 </resources>

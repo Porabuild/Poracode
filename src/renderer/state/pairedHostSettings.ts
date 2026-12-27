@@ -9,6 +9,7 @@ import {
   readDesktopSettingsGeneration,
 } from "@/renderer/browser/remoteSettingsSync";
 import { i18n } from "@/renderer/i18n/i18n";
+import { offersExperiments, useExperimentalRuntime } from "./experimentalRuntime";
 import { useSharedSettings } from "./sharedSettingsStore";
 import { currentRemoteServerGeneration } from "./remoteServers/eventSocketRegistry";
 import { selectBrowserBridgeClientServer } from "./remoteServers/browserBridge";
@@ -52,10 +53,30 @@ function viewOf(key: string, entry: Entry): Entry {
   return { ...entry, settings: edits.reduce((doc, edit) => applyPatch(doc, edit.patch), settings) };
 }
 
+/** Advertise online hosts, including an alternate Nightly host in a stable
+ * web client. The bridge host already supplies its own availability. */
+export function refreshPairedRuntimeAvailability() {
+  const state = useRemoteServersStore.getState();
+  const pairedAvailable = state.servers.some((server) => {
+    const key = remoteConnectionKey(server);
+    const entry = authoritative.get(key);
+    return (
+      entry !== undefined &&
+      offersExperiments(entry.settings?.experimentalRuntime) &&
+      state.runtime[key]?.status === "online" &&
+      entry.generation === currentRemoteServerGeneration(key) &&
+      !isBridgeSettingsHost(key)
+    );
+  });
+  if (pairedAvailable !== useExperimentalRuntime.getState().pairedAvailable)
+    useExperimentalRuntime.setState({ pairedAvailable });
+}
+
 /** Records the host's document and shows it under any edits it has not absorbed yet. */
 function publish(key: string, entry: Entry) {
   if (!online(key, entry.generation)) return;
   authoritative.set(key, entry);
+  refreshPairedRuntimeAvailability();
   useDocuments.setState({ [key]: viewOf(key, entry) });
 }
 

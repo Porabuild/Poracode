@@ -1,0 +1,167 @@
+"""Reproduce the qualified Blood toolchain and C inputs without writing Rust resources."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = ROOT / "blood-helpers"
+NATIVE = ROOT / "native"
+CACHE = ROOT / "tmp/blood-deps"
+TARGET = NATIVE / "target/blood-deps"
+CPU = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}[platform.machine().lower()]
+VERSION = "0.0.23"
+TOOLCHAINS = {
+    ("darwin", "aarch64"): ("macos-arm64.tar.gz", "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"),
+    ("win32", "x86_64"): ("windows-x86_64.zip", "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"),
+    ("linux", "x86_64"): ("linux-x86_64.tar.gz", "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"),
+    ("linux", "aarch64"): ("linux-arm64.tar.gz", "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"),
+}
+CURL = "8.24.0"
+OPENSSL = "3.5.10"
+
+
+def run(*args, cwd=WORKSPACE, **env):
+    sp.run(args, cwd=cwd, env={**os.environ, **env}, check=True)
+
+
+def extract(url, sha, directory):
+    archive = directory / url.rsplit("/", 1)[1]
+    if not archive.exists():
+        run("curl", "--fail", "--location", "--retry", "3", "--output", archive, url)
+    with archive.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
+            raise RuntimeError(f"Checksum mismatch: {archive.name}")
+    if os.name == "nt":
+        # Git Bash's GNU tar treats absolute drive paths as remote archives.
+        shutil.unpack_archive(archive, directory)
+    else:
+        run("tar", "-xf", archive, "-C", directory)
+
+
+def compiler(install):
+    archive, digest = TOOLCHAINS[(sys.platform, CPU)]
+    if install:
+        directory = ROOT / "tmp/blood-toolchain"
+        directory.mkdir(parents=True, exist_ok=True)
+        extract(f"https://github.com/anomalyco/blood/releases/download/v{VERSION}/blood-{VERSION}-{archive}", digest, directory)
+        binary, = [p for p in directory.rglob("blood.exe" if os.name == "nt" else "blood") if p.is_file()]
+    else:
+        binary = os.environ.get("BLOOD") or shutil.which("blood") or str(Path.home() / ".blood/bin/blood")
+    if sp.check_output([binary, "--version"], text=True).split()[:2] != ["blood", VERSION]:
+        raise RuntimeError(f"Blood {VERSION} is required")
+    os.environ["BLOOD"] = str(binary)
+
+
+def cargo(triple, *helpers, **env):
+    packages = [arg for helper in helpers for arg in ("-p", "poracode-" + helper)]
+    run("cargo", "build", "--locked", "--profile", "ci-release", "--target", triple, *packages,
+        cwd=NATIVE, CARGO_TARGET_DIR=str(TARGET), CARGO_BUILD_BUILD_DIR=str(TARGET),
+        LIBGIT2_NO_PKG_CONFIG="1", **env)
+    return TARGET / triple / "ci-release"
+
+
+def static_curl(work):
+    extract(f"https://curl.se/download/curl-{CURL}.tar.xz",
+            "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174", work)
+    return work / f"curl-{CURL}"
+
+
+def schannel(prefix, work):
+    src = static_curl(work)
+    build = work / "cmake"
+    disabled = ("BUILD_CURL_EXE BUILD_TESTING BUILD_SHARED_LIBS CURL_USE_OPENSSL CURL_USE_LIBPSL "
+                "CURL_USE_LIBSSH2 CURL_USE_LIBSSH CURL_BROTLI CURL_ZSTD CURL_ZLIB USE_NGHTTP2 "
+                "USE_LIBIDN2 CURL_USE_LIBUV CURL_USE_GSSAPI ENABLE_CURL_MANUAL BUILD_EXAMPLES")
+    run("cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_C_COMPILER=cl.exe",
+        "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DCURL_USE_SCHANNEL=ON", "-DCURL_STATIC_CRT=ON", "-DBUILD_STATIC_LIBS=ON",
+        "-DCURL_DISABLE_LDAP=ON", "-DCURL_DISABLE_LDAPS=ON", "-DCURL_STATICLIB_SUFFIX=",
+        *["-D" + key + "=OFF" for key in disabled.split()])
+    run("cmake", "--build", build, "--target", "install", "--parallel", "3")
+    archive = prefix / "lib/libcurl.lib"
+    if not archive.exists():
+        (prefix / "lib/libcurl_static.lib").rename(archive)
+
+
+def musl(prefix, work):
+    include = prefix / "include"
+    lib = prefix / "lib"
+    kernel = work / "kernel"
+    for folder in ("linux", "asm-generic", f"{CPU}-linux-gnu/asm"):
+        shutil.copytree(Path("/usr/include") / folder, kernel / Path(folder).name)
+    extract(f"https://github.com/openssl/openssl/releases/download/openssl-{OPENSSL}/openssl-{OPENSSL}.tar.gz",
+            "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03", work)
+    ssl = work / f"openssl-{OPENSSL}"
+    env = dict(CC="musl-gcc", CFLAGS="-O2 -fPIC", C_INCLUDE_PATH=str(kernel))
+    run("./Configure", "linux-" + CPU, f"--prefix={prefix}", "--openssldir=/etc/ssl", "--libdir=lib",
+        "no-shared", "no-tests", "no-module", "no-dso", "no-engine", cwd=ssl, **env)
+    run("make", "-j3", "build_libs", cwd=ssl, **env)
+    run("make", "-j2", "install_dev", cwd=ssl, **env)
+    src = static_curl(work)
+    env.update(PKG_CONFIG_LIBDIR=str(lib / "pkgconfig"), CPPFLAGS=f"-I{include}", LDFLAGS=f"-L{lib} -static")
+    run("./configure", f"--prefix={prefix}", f"--libdir={lib}", "--disable-shared", "--enable-static",
+        "--disable-ldap", "--disable-ldaps", "--disable-manual", "--disable-docs",
+        *["--without-" + dep for dep in "libpsl libssh2 libidn2 zstd zlib brotli nghttp2 nghttp3 ngtcp2 quiche librtmp".split()],
+        f"--with-openssl={prefix}", "--with-ca-fallback", "--with-ca-bundle=/etc/ssl/certs/ca-certificates.crt",
+        "--with-ca-path=/etc/ssl/certs", cwd=src, **env)
+    run("make", "-C", "lib", "-j3", cwd=src, **env)
+    for part in ("lib", "include"):
+        run("make", "-C", part, "install", cwd=src, **env)
+    triple = CPU + "-unknown-linux-musl"
+    key = triple.replace("-", "_")
+    deps = cargo(triple, "git-helper", LIBZ_SYS_STATIC="1", **{
+        f"CC_{key}": "musl-gcc", f"CFLAGS_{key}": f"-I{kernel} -O2 -fPIC",
+        f"CARGO_TARGET_{key.upper()}_LINKER": "musl-gcc"}) / "build"
+    for pattern in ("libgit2-sys*/**/out/build/libgit2.a", "libz-sys*/**/out/lib/libz.a"):
+        archive, = deps.glob(pattern)
+        shutil.copyfile(archive, lib / archive.name)
+    for pattern in ("libgit2-sys*/**/out/include/git2*", "libz-sys*/**/out/include/z*.h"):
+        for path in deps.glob(pattern):
+            if path.is_dir():
+                shutil.copytree(path, include / path.name)
+            else:
+                shutil.copyfile(path, include / path.name)
+
+
+def build():
+    if sys.platform == "darwin":
+        os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
+        native = cargo("aarch64-apple-darwin", "git-helper", "execd")
+        intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd")
+        run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
+        run(sys.executable, "scripts/macos_universal.py", intel)
+        return
+    linux = sys.platform == "linux"
+    prefix = CACHE / ("musl" if linux else "schannel")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    if not prefix.exists():
+        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+            work = Path(directory)
+            (musl if linux else schannel)(work / "prefix", work)
+            (work / "prefix").rename(prefix)
+    if linux:
+        native = cargo(CPU + "-unknown-linux-gnu", "git-helper", "execd")
+        with tempfile.TemporaryDirectory() as directory:
+            clang = Path(directory) / "blood-clang"
+            clang.write_text('#!/bin/sh\nexec clang -fuse-ld=lld "$@"\n')
+            clang.chmod(0o700)
+            run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, RUST_BIN_DIR=str(native),
+                BLOOD_CC=str(clang), BLOOD_MUSL_CC="clang")
+    else:
+        native = cargo("x86_64-pc-windows-msvc", "git-helper", "execd",
+                       CARGO_ENCODED_RUSTFLAGS="-C\x1ftarget-feature=+crt-static", LIBZ_SYS_STATIC="1")
+        run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native), CURL_PREFIX=str(prefix),
+            BLOOD_CC=shutil.which("clang.exe") or "clang.exe")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
+    compiler(parser.parse_args().install)
+    build()

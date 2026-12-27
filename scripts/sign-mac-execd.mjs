@@ -6,6 +6,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import blood from "../build/blood-helpers.cjs";
 import { execdResource } from "../src/shared/runtimeResourceInventory.ts";
 
 export function signMacExecd(staging, destination, sign) {
@@ -36,6 +37,13 @@ export function verifySignature(details, team) {
     throw new Error("Expected a timestamped, hardened Developer ID signature for the release team");
 }
 
+export function signMacBlood(root, sign) {
+  const arches = ["arm64", "x64"];
+  for (const path of blood.verifyBlood(root, "darwin", arches)) sign(path);
+  blood.verifyBlood(root, "darwin", arches, { refresh: true });
+  execdResource(join(root, "execd"));
+}
+
 async function main() {
   const { CSC_LINK: cscLink, CSC_KEY_PASSWORD: cscKeyPassword, APPLE_TEAM_ID: team } = process.env;
   if (process.platform !== "darwin" || !team || !cscLink || !cscKeyPassword)
@@ -57,7 +65,7 @@ async function main() {
     try {
       const identity = await findIdentity("Developer ID Application", team, keychainFile);
       if (!identity?.hash) throw new Error("Developer ID Application certificate unavailable");
-      signMacExecd(resolve("tmp/release-execd"), resolve("resources/execd"), (path) => {
+      const sign = (path) => {
         execFileSync("/usr/bin/codesign", [
           "--force",
           "--keychain",
@@ -69,13 +77,16 @@ async function main() {
           "runtime",
           path,
         ]);
-        execFileSync("/usr/bin/codesign", ["--verify", "--strict", path]);
+        execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--all-architectures", path]);
         const details = spawnSync("/usr/bin/codesign", ["--display", "--verbose=4", path], {
           encoding: "utf8",
         });
-        if (details.status !== 0) throw new Error("Cannot inspect signed execd");
+        if (details.status !== 0) throw new Error("Cannot inspect signed helper");
         verifySignature(details.stderr, team);
-      });
+      };
+      if (process.argv.includes("--blood-only"))
+        signMacBlood(resolve("resources/blood-helpers"), sign);
+      else signMacExecd(resolve("tmp/release-execd"), resolve("resources/execd"), sign);
     } finally {
       await removeKeychain(keychainFile);
     }
