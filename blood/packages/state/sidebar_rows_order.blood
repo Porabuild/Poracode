@@ -1,0 +1,475 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum SidebarRowsPlacement { Before, After }
+
+/// Drag payload for one thread row, matching the renderer's `DragSourceData`
+/// thread branch (flat list and project/worktree lists alike).
+pub struct SidebarRowsDragSource {
+    pub thread_id: str
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub sort_group: str = ""
+    pub sort_index: Option<u64> = .None
+    pub sort_disabled: bool = false
+}
+
+/// Resolved relative move: the target thread and before/after placement.
+pub struct SidebarRowsReorderIntent {
+    pub target_id: str
+    pub placement: SidebarRowsPlacement = .Before
+}
+
+/// Inputs to resolve one thread drag/drop into a relative move.
+pub struct SidebarRowsReorderResolveInput {
+    pub threads: Vec<SidebarRowsThread> = []
+    pub source: Option<SidebarRowsDragSource> = .None
+    pub target: Option<SidebarRowsDragSource> = .None
+    pub initial_index: u64 = 0
+    pub final_index: u64 = 0
+}
+
+/// Builds the drag payload of a thread row; non-thread rows return none.
+pub fn sidebar_rows_drag_source(row: SidebarRowsRow) -> Option<SidebarRowsDragSource> {
+    match row {
+        .Thread { thread, thread_index, group, sort_disabled, .. } => {
+            let disabled = match sort_disabled {
+                .Some(value) => value,
+                .None => false
+            }
+            .Some(SidebarRowsDragSource {
+                thread_id: thread.id.clone(),
+                project_id: thread.project_id.clone(),
+                worktree_path: thread.worktree_path.clone(),
+                sort_group: group.clone(),
+                sort_index: .Some(thread_index),
+                sort_disabled: disabled,
+            })
+        }
+        _ => .None
+    }
+}
+
+/// Resolves one thread drop to a relative target and placement. A flat-list
+/// drop requires a hovered thread (its order depends on filters); ordinary
+/// lists fall back to the rendered starred-first index order.
+pub fn sidebar_rows_resolve_thread_reorder(
+    input: SidebarRowsReorderResolveInput,
+) -> Option<SidebarRowsReorderIntent> {
+    let .Some(source) = input.source else { return .None }
+    if source.sort_disabled { return .None }
+    let flat = source.sort_group == SIDEBAR_ROWS_FLAT_SORT_GROUP
+    let target_source: Option<SidebarRowsDragSource> = match input.target {
+        .Some(target) => {
+            let same_scope = flat || target.project_id == source.project_id
+            let same_group = source.sort_group.is_empty() || target.sort_group == source.sort_group
+            if target.thread_id != source.thread_id && !target.sort_disabled &&
+                same_scope && same_group {
+                .Some(target.clone())
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+    if target_source is .Some(target) {
+        let source_index = match source.sort_index {
+            .Some(value) => value,
+            .None => input.initial_index
+        }
+        let target_index = match target.sort_index {
+            .Some(value) => value,
+            .None => input.final_index
+        }
+        let placement: SidebarRowsPlacement = if source_index < target_index { .After } else { .Before }
+        return .Some(SidebarRowsReorderIntent { target_id: target.thread_id.clone(), placement })
+    }
+    if flat { return .None }
+    let project_wide = source.sort_group.starts_with("project-entries:")
+    let candidates: Vec<SidebarRowsThread> = []
+    for thread in input.threads {
+        if thread.project_id != source.project_id || thread.done { continue }
+        let same_worktree = if source.worktree_path.is_empty() {
+            thread.worktree_path.is_empty()
+        } else {
+            thread.worktree_path == source.worktree_path
+        }
+        if project_wide || same_worktree { candidates.push(thread.clone()) }
+    }
+    let rendered = sidebar_rows_sort_starred_first(candidates)
+    if input.final_index >= rendered.len() { return .None }
+    let target = rendered[input.final_index]
+    if target.id == source.thread_id { return .None }
+    let placement: SidebarRowsPlacement = if input.initial_index < input.final_index { .After } else { .Before }
+    .Some(SidebarRowsReorderIntent { target_id: target.id.clone(), placement })
+}
+
+priv fn sidebar_rows_placement_str(placement: SidebarRowsPlacement) -> str {
+    match placement {
+        .Before => "before",
+        .After => "after"
+    }
+}
+
+/// Moves one id before/after another using the shared catalog reorder helper,
+/// preserving other ids and returning the input unchanged on a no-op.
+pub fn sidebar_rows_reorder_ids(
+    ids: Vec<str>,
+    source: str,
+    target: str,
+    placement: SidebarRowsPlacement,
+) -> Vec<str> {
+    catalog_walk_reorder_ids(ids, source, target, sidebar_rows_placement_str(placement))
+}
+
+/// Global manual-order move across projects (the flat list).
+pub fn sidebar_rows_reorder_threads_across_projects(
+    threads: Vec<SidebarRowsThread>,
+    source_id: str,
+    target_id: str,
+    placement: SidebarRowsPlacement,
+) -> Vec<SidebarRowsThread> {
+    let ids: Vec<str> = []
+    for thread in threads { ids.push(thread.id.clone()) }
+    let reordered = sidebar_rows_reorder_ids(ids, source_id, target_id, placement)
+    if reordered == ids { return threads.clone() }
+    let positions: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for i in 0..threads.len() { positions.insert(threads[i].id.clone(), i) }
+    let out: Vec<SidebarRowsThread> = []
+    for id in reordered {
+        if positions.get_cloned(id) is .Some(index) { out.push(threads[index].clone()) }
+    }
+    move out
+}
+
+/// Project-scoped move: reorders only the source project's slots, leaving
+/// threads of other projects in place.
+pub fn sidebar_rows_reorder_threads_in_project(
+    threads: Vec<SidebarRowsThread>,
+    source_id: str,
+    target_id: str,
+    placement: SidebarRowsPlacement,
+) -> Vec<SidebarRowsThread> {
+    let .Some(source_index) = threads.find_index { thread => thread.id == source_id } else {
+        return threads.clone()
+    }
+    let .Some(target_index) = threads.find_index { thread => thread.id == target_id } else {
+        return threads.clone()
+    }
+    if threads[source_index].project_id != threads[target_index].project_id {
+        return threads.clone()
+    }
+    let project_id = threads[source_index].project_id.clone()
+    let project_ids: Vec<str> = []
+    for thread in threads {
+        if thread.project_id == project_id { project_ids.push(thread.id.clone()) }
+    }
+    let reordered = sidebar_rows_reorder_ids(project_ids, source_id, target_id, placement)
+    if reordered == project_ids { return threads.clone() }
+    let positions: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for i in 0..threads.len() { positions.insert(threads[i].id.clone(), i) }
+    let ordered_project: Vec<SidebarRowsThread> = []
+    for id in reordered {
+        if positions.get_cloned(id) is .Some(index) { ordered_project.push(threads[index].clone()) }
+    }
+    let out: Vec<SidebarRowsThread> = []
+    let cursor = 0u64
+    for thread in threads {
+        if thread.project_id != project_id { out.push(thread.clone()); continue }
+        if cursor < ordered_project.len() {
+            out.push(ordered_project[cursor].clone())
+            cursor += 1
+        } else {
+            out.push(thread.clone())
+        }
+    }
+    move out
+}
+
+/// Applies one host's authoritative manual order to that host's rows inside a
+/// shared list: host rows permute between the slots they already occupy, so
+/// other hosts' rows and local rows keep their positions. An unnamed host row
+/// keeps its relative order after the named ones; a repeated id keeps its
+/// first rank.
+pub fn sidebar_rows_order_host_rows(
+    threads: Vec<SidebarRowsThread>,
+    host: str,
+    ordered_host_ids: Vec<str>,
+) -> Vec<SidebarRowsThread> {
+    if ordered_host_ids.is_empty() { return threads.clone() }
+    let rank: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for i in 0..ordered_host_ids.len() {
+        if !rank.contains(ordered_host_ids[i]) {
+            rank.insert(ordered_host_ids[i].clone(), i)
+        }
+    }
+    let scoped: Vec<u64> = []
+    for i in 0..threads.len() {
+        if threads[i].remote_server == host { scoped.push(i) }
+    }
+    if scoped.len() < 2 { return threads.clone() }
+    let scoped_ranks: Vec<Option<u64>> = []
+    for i in 0..scoped.len() {
+        let row = threads[scoped[i]]
+        let host_id = if row.remote_id.is_empty() { row.id.clone() } else { row.remote_id.clone() }
+        scoped_ranks.push(rank.get_cloned(host_id))
+    }
+    let order: Vec<u64> = []
+    for i in 0..scoped.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let ordering: std.Ordering = .Equal
+        let ra = scoped_ranks[a]
+        let rb = scoped_ranks[b]
+        if ra is .Some(left) && rb is .Some(right) {
+            if left < right { ordering = .Less }
+            else if left > right { ordering = .Greater }
+        } else if ra is .Some(_) {
+            ordering = .Less
+        } else if rb is .Some(_) {
+            ordering = .Greater
+        }
+        if ordering != .Equal { ordering }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let changed = for i in 0..order.len() {
+        if order[i] != i { break true }
+    } else { false }
+    if !changed { return threads.clone() }
+    let out: Vec<SidebarRowsThread> = []
+    let cursor = 0u64
+    for i in 0..threads.len() {
+        if threads[i].remote_server == host {
+            let source_index = scoped[order[cursor]]
+            out.push(threads[source_index].clone())
+            cursor += 1
+        } else {
+            out.push(threads[i].clone())
+        }
+    }
+    move out
+}
+
+/// Store id of a thread mirrored from a paired host.
+pub fn sidebar_rows_remote_thread_id(host: str, remote_id: str) -> str {
+    "remote:$host:thread:$remote_id"
+}
+
+/// Store id of a project mirrored from a paired host.
+pub fn sidebar_rows_remote_project_id(host: str, remote_id: str) -> str {
+    "remote:$host:project:$remote_id"
+}
+
+/// Whether an id is a projected paired-host thread id.
+pub fn sidebar_rows_is_projected_remote_thread_id(value: str) -> bool {
+    if !value.starts_with("remote:") { return false }
+    let separator = value.find(":thread:") ?? value.len()
+    separator > 7 && separator + 8 < value.len()
+}
+
+/// Whether an id is a projected paired-host project id.
+pub fn sidebar_rows_is_projected_remote_project_id(value: str) -> bool {
+    if !value.starts_with("remote:") { return false }
+    let separator = value.find(":project:") ?? value.len()
+    separator > 7 && separator + 9 < value.len()
+}
+
+/// Extracts the host thread id from one host's projected id.
+pub fn sidebar_rows_unproject_remote_thread_id(host: str, value: str) -> Option<str> {
+    let prefix = "remote:$host:thread:"
+    if value.starts_with(prefix) && value.len() > prefix.len() {
+        return .Some(value[prefix.len()..].clone())
+    }
+    .None
+}
+
+/// Extracts the host project id from one host's projected id.
+pub fn sidebar_rows_unproject_remote_project_id(host: str, value: str) -> Option<str> {
+    let prefix = "remote:$host:project:"
+    if value.starts_with(prefix) && value.len() > prefix.len() {
+        return .Some(value[prefix.len()..].clone())
+    }
+    .None
+}
+
+/// Projects one host thread into this client's mirrored row namespace.
+pub fn sidebar_rows_project_remote_thread(host: str, thread: SidebarRowsThread) -> SidebarRowsThread {
+    let original_id = thread.id.clone()
+    let original_project = thread.project_id.clone()
+    let projected = thread.clone()
+    projected.id = sidebar_rows_remote_thread_id(host, original_id)
+    projected.project_id = sidebar_rows_remote_project_id(host, original_project)
+    projected.remote_server = host.clone()
+    projected.remote_id = thread.id.clone()
+    move projected
+}
+
+/// Replaces one host's mirrored rows with its latest snapshot while keeping
+/// every other host's rows (and all local rows) in their current slots. Remote
+/// rows append in the host's snapshot order.
+pub fn sidebar_rows_sync_remote_threads(
+    threads: Vec<SidebarRowsThread>,
+    host: str,
+    incoming: Vec<SidebarRowsThread>,
+) -> Vec<SidebarRowsThread> {
+    let out: Vec<SidebarRowsThread> = []
+    for thread in threads {
+        if thread.remote_server != host { out.push(thread.clone()) }
+    }
+    for thread in incoming {
+        out.push(sidebar_rows_project_remote_thread(host, thread))
+    }
+    move out
+}
+
+/// Removes every mirrored thread of one paired host while keeping other rows in place.
+pub fn sidebar_rows_remove_remote_threads(
+    threads: Vec<SidebarRowsThread>,
+    host: str,
+) -> Vec<SidebarRowsThread> {
+    let out: Vec<SidebarRowsThread> = []
+    for thread in threads {
+        if thread.remote_server != host { out.push(thread.clone()) }
+    }
+    move out
+}
+
+/// Inputs for dispatching one resolved reorder against the row owner.
+pub struct SidebarRowsReorderDispatchInput {
+    pub threads: Vec<SidebarRowsThread> = []
+    pub thread_id: str = ""
+    pub target_thread_id: str = ""
+    pub placement: SidebarRowsPlacement = .Before
+    /// "project" or "catalog" (the flat list's global manual order).
+    pub scope: str = "project"
+    /// True when the desktop's managed host can receive reorder commands.
+    pub managed_host_available: bool = true
+    pub host_persists_order: bool = true
+    /// The host's negotiated flat-thread-reorder capability.
+    pub flat_reorder_supported: bool = true
+}
+
+/// Result of a reorder dispatch: optimistic paint, host command, refusals, and rows.
+pub struct SidebarRowsReorderOutcome {
+    pub painted: bool = false
+    pub dispatched: bool = false
+    pub refused_cross_host: bool = false
+    pub refused_unsupported: bool = false
+    pub host: str = ""
+    pub host_kind: str = ""
+    pub target_host_id: str = ""
+    pub scope: str = ""
+    pub placement: SidebarRowsPlacement = .Before
+    pub threads: Vec<SidebarRowsThread> = []
+}
+
+priv fn sidebar_rows_reorder_apply(
+    threads: Vec<SidebarRowsThread>,
+    thread_id: str,
+    target_thread_id: str,
+    placement: SidebarRowsPlacement,
+    scope: str,
+) -> Vec<SidebarRowsThread> {
+    if scope == "catalog" {
+        sidebar_rows_reorder_threads_across_projects(threads, thread_id, target_thread_id, placement)
+    } else {
+        sidebar_rows_reorder_threads_in_project(threads, thread_id, target_thread_id, placement)
+    }
+}
+
+/// Resolves one thread reorder the way the shared host-reorder dispatcher does:
+/// rows owned by a paired host are checked in that host's id space; a target on
+/// another host is refused without painting. A host that cannot persist the
+/// move paints locally only when that matches the existing local-only fallback;
+/// an unsupported flat cross-project move leaves the order untouched. Supported
+/// moves paint optimistically and report the host command to send.
+pub fn sidebar_rows_dispatch_thread_reorder(
+    input: SidebarRowsReorderDispatchInput,
+) -> SidebarRowsReorderOutcome {
+    let outcome = SidebarRowsReorderOutcome {}
+    outcome.scope = if input.scope == "catalog" { "catalog" } else { "project" }
+    outcome.placement = input.placement
+    let source_index = input.threads.find_index { thread => thread.id == input.thread_id }
+    let .Some(source_index) = source_index else {
+        outcome.painted = true
+        outcome.threads = input.threads.clone()
+        return move outcome
+    }
+    let source = input.threads[source_index].clone()
+    let paired = !source.remote_server.is_empty()
+    let allowed = false
+    let will_dispatch = false
+    let blocked_cross = false
+    let blocked_unsupported = false
+    let target_mismatch = false
+    if outcome.scope == "project" {
+        if (input.threads.find_index { thread => thread.id == input.target_thread_id }) is .Some(target_index) {
+            target_mismatch = input.threads[target_index].project_id != source.project_id
+        }
+    }
+    if paired {
+        outcome.host_kind = "paired"
+        outcome.host = source.remote_server.clone()
+        if sidebar_rows_unproject_remote_thread_id(
+            source.remote_server, input.target_thread_id
+        ) is .Some(target_host_id) {
+            outcome.target_host_id = target_host_id
+            let host_project_ok = sidebar_rows_unproject_remote_project_id(
+                source.remote_server, source.project_id
+            ) is .Some(_)
+            if !host_project_ok || target_mismatch {
+                allowed = true
+            } else if outcome.scope == "project" {
+                allowed = true
+                will_dispatch = input.host_persists_order
+            } else if input.host_persists_order && input.flat_reorder_supported {
+                allowed = true
+                will_dispatch = true
+            } else {
+                blocked_unsupported = true
+            }
+        } else {
+            blocked_cross = true
+        }
+    } else {
+        outcome.host_kind = "managed"
+        if !input.managed_host_available {
+            allowed = true
+        } else if sidebar_rows_is_projected_remote_thread_id(input.target_thread_id) {
+            blocked_cross = true
+        } else {
+            outcome.target_host_id = input.target_thread_id.clone()
+            let host_project_ok = !sidebar_rows_is_projected_remote_project_id(source.project_id)
+            if !host_project_ok || target_mismatch {
+                allowed = true
+            } else if outcome.scope == "project" {
+                allowed = true
+                will_dispatch = input.host_persists_order
+            } else if input.host_persists_order && input.flat_reorder_supported {
+                allowed = true
+                will_dispatch = true
+            } else {
+                blocked_unsupported = true
+            }
+        }
+    }
+    if blocked_cross {
+        outcome.refused_cross_host = true
+        outcome.threads = input.threads.clone()
+        return move outcome
+    }
+    if blocked_unsupported {
+        outcome.refused_unsupported = true
+        outcome.threads = input.threads.clone()
+        return move outcome
+    }
+    if allowed {
+        outcome.painted = true
+        outcome.dispatched = will_dispatch
+        outcome.threads = sidebar_rows_reorder_apply(
+            input.threads, input.thread_id, input.target_thread_id, input.placement, outcome.scope
+        )
+    } else {
+        outcome.threads = input.threads.clone()
+    }
+    move outcome
+}

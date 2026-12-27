@@ -1,0 +1,266 @@
+namespace state
+
+/// Inputs for the flat list's project selector, visibility rules, tags, and
+/// thread rows. Every store-backed field is plain data so the model stays
+/// portable and testable without a runtime.
+pub struct SidebarRowsFlatInput {
+    pub projects: Vec<SidebarRowsProject> = []
+    pub threads: Vec<SidebarRowsThread> = []
+    pub workspaces: Vec<SidebarRowsWorkspace> = []
+    pub home_scope_enabled: bool = true
+    pub compact: bool = false
+    pub compact_workspace_filter: Option<str> = .None
+    pub runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub server_labels: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub hidden_thread_ids: Vec<str> = []
+    pub sort_mode: SidebarRowsSortMode = .Updated
+    pub live_background_thread_ids: Vec<str> = []
+    pub open_thread_ids: Vec<str> = []
+    pub experiment_candidate_order: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub manual_groups: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub repo_keys: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+}
+
+/// One logical project across environments, with its member rows in group order.
+pub struct SidebarRowsProjectGroup {
+    pub id: str = ""
+    pub members: Vec<SidebarRowsProject> = []
+}
+
+/// Derived project groups plus project-id to group-index membership.
+pub struct SidebarRowsProjectGroupIndex {
+    pub groups: Vec<SidebarRowsProjectGroup> = []
+    pub memberships: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+}
+
+/// One row of a project selector: a logical project with its listed members.
+pub struct SidebarRowsProjectGroupRow {
+    pub id: str = ""
+    pub members: Vec<SidebarRowsProject> = []
+}
+
+/// One New-thread dropdown entry targeting a reachable environment of a logical project.
+pub struct SidebarRowsNewThreadOption {
+    pub id: str
+    pub name: str
+    pub icon: str = ""
+    pub remote: bool = false
+    pub machine: str = ""
+    pub environments: Vec<SidebarRowsProject> = []
+}
+
+/// Derived project visibility, filter state, and New-thread entries.
+pub struct SidebarRowsProjectModel {
+    pub workspace_projects: Vec<SidebarRowsProject> = []
+    pub visible_projects: Vec<SidebarRowsProject> = []
+    pub actionable_projects: Vec<SidebarRowsProject> = []
+    pub filterable_project_ids: Vec<str> = []
+    pub active_project_filter: Option<Vec<str>> = .None
+    pub new_thread_options: Vec<SidebarRowsNewThreadOption> = []
+    pub show_filter_head: bool = false
+}
+
+/// Whether a project id is Home, local or mirrored from a paired host.
+pub fn sidebar_rows_is_home_id(id: str) -> bool {
+    id == SIDEBAR_ROWS_HOME_ID ||
+        (id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__"))
+}
+
+/// Whether either id of a project row names Home.
+pub fn sidebar_rows_is_home_project(project: SidebarRowsProject) -> bool {
+    sidebar_rows_is_home_id(project.id) || sidebar_rows_is_home_id(project.remote_id)
+}
+
+priv fn sidebar_rows_project_name_key(project: SidebarRowsProject) -> str {
+    std.text.lower(project.name.trim())
+}
+
+priv fn sidebar_rows_project_rank(project: SidebarRowsProject) -> u64 {
+    let remote = if project.remote_server.is_empty() { 0u64 } else { 2u64 }
+    let wsl = if project.location_kind == "wsl" { 1u64 } else { 0u64 }
+    remote + wsl
+}
+
+priv fn sidebar_rows_selector_rank(project: SidebarRowsProject) -> u64 {
+    if sidebar_rows_is_home_project(project) { return 0 }
+    if !project.remote_server.is_empty() { return 2 }
+    1
+}
+
+priv fn sidebar_rows_project_environment(project: SidebarRowsProject) -> str {
+    let host = if project.remote_server.is_empty() { "local" } else { project.remote_server }
+    let env = if project.location_kind == "wsl" { "wsl:${project.distro}" } else { "native" }
+    "$host|$env"
+}
+
+priv struct SidebarRowsProjectGroupBuild {
+    members: Vec<SidebarRowsProject> = []
+    environments: Set<str> = Set.new<str>()
+    names: Set<str> = Set.new<str>()
+    repo_key: str = ""
+    manual: bool = false
+}
+
+priv fn sidebar_rows_new_group_build(
+    project: SidebarRowsProject,
+    repo_key: str,
+    manual: bool,
+) -> SidebarRowsProjectGroupBuild {
+    let builder = SidebarRowsProjectGroupBuild { repo_key: repo_key.clone(), manual }
+    builder.members.push(project.clone())
+    let _ = builder.environments.insert(sidebar_rows_project_environment(project))
+    let _ = builder.names.insert(sidebar_rows_project_name_key(project))
+    move builder
+}
+
+priv fn sidebar_rows_add_group_member(
+    mut builder: SidebarRowsProjectGroupBuild,
+    project: SidebarRowsProject,
+    repo_key: str,
+) {
+    builder.members.push(project.clone())
+    let _ = builder.environments.insert(sidebar_rows_project_environment(project))
+    let _ = builder.names.insert(sidebar_rows_project_name_key(project))
+    if builder.repo_key.is_empty() { builder.repo_key = repo_key.clone() }
+}
+
+/// Derives logical project groups across environments. Known repository keys
+/// decide when both rows have one; otherwise the trimmed, case-folded project
+/// name decides. Home joins other machines' Home rows; one row per environment.
+pub fn sidebar_rows_project_groups(
+    projects: Vec<SidebarRowsProject>,
+    manual_groups: std.OrderedMap<str, str>,
+    repo_keys: std.OrderedMap<str, str>,
+) -> SidebarRowsProjectGroupIndex {
+    let ordered: Vec<u64> = []
+    for i in 0..projects.len() { ordered.push(i) }
+    ordered.sort_by { a, b =>
+        let ra = sidebar_rows_project_rank(projects[a])
+        let rb = sidebar_rows_project_rank(projects[b])
+        if ra < rb { .Less } else if ra > rb { .Greater }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let builders: Vec<SidebarRowsProjectGroupBuild> = []
+    let manual_builders: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    let home_builder: Option<u64> = .None
+    for oi in ordered {
+        let project = projects[oi]
+        let repo_key = repo_keys.get_cloned(project.id) ?? ""
+        if sidebar_rows_is_home_project(project) {
+            let env_key = sidebar_rows_project_environment(project)
+            if home_builder is .Some(index) && !builders[index].environments.contains(env_key) {
+                sidebar_rows_add_group_member(mut builders[index], project, repo_key)
+            } else {
+                let index = builders.len()
+                builders.push(sidebar_rows_new_group_build(project, repo_key, true))
+                if home_builder.is_none() { home_builder = .Some(index) }
+            }
+            continue
+        }
+        let name_key = sidebar_rows_project_name_key(project)
+        if name_key.is_empty() {
+            builders.push(sidebar_rows_new_group_build(project, repo_key, true))
+            continue
+        }
+        let token = manual_groups.get_cloned(project.id)
+        if token is .Some(value) {
+            if manual_builders.get_cloned(value) is .Some(index) && !builders[index].environments.contains(sidebar_rows_project_environment(project)) {
+                sidebar_rows_add_group_member(mut builders[index], project, repo_key)
+            } else {
+                let index = builders.len()
+                builders.push(sidebar_rows_new_group_build(project, repo_key, true))
+                if !manual_builders.contains(value) { manual_builders.insert(value, index) }
+            }
+            continue
+        }
+        let env_key = sidebar_rows_project_environment(project)
+        let matched: Option<u64> = .None
+        for index in 0..builders.len() {
+            if builders[index].manual || builders[index].environments.contains(env_key) { continue }
+            let same = if !builders[index].repo_key.is_empty() && !repo_key.is_empty() {
+                builders[index].repo_key == repo_key
+            } else {
+                builders[index].names.contains(name_key)
+            }
+            if same { matched = .Some(index); break }
+        }
+        if matched is .Some(index) {
+            sidebar_rows_add_group_member(mut builders[index], project, repo_key)
+        } else {
+            builders.push(sidebar_rows_new_group_build(project, repo_key, false))
+        }
+    }
+
+    let positions: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for i in 0..projects.len() { positions.insert(projects[i].id.clone(), i) }
+    let order: Vec<u64> = []
+    for i in 0..builders.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let pa = sidebar_rows_group_min_position(builders[a].members, positions)
+        let pb = sidebar_rows_group_min_position(builders[b].members, positions)
+        if pa < pb { .Less } else if pa > pb { .Greater }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let index = SidebarRowsProjectGroupIndex {}
+    for oi in order {
+        let builder = builders[oi]
+        let anchor = builder.members[0].id.clone()
+        let group = SidebarRowsProjectGroup { id: anchor, members: builder.members }
+        let group_index = index.groups.len()
+        for member in group.members { index.memberships.insert(member.id.clone(), group_index) }
+        index.groups.push(move group)
+    }
+    move index
+}
+
+priv fn sidebar_rows_group_min_position(
+    members: Vec<SidebarRowsProject>,
+    positions: std.OrderedMap<str, u64>,
+) -> u64 {
+    if members.is_empty() { return 0 }
+    let best = positions.get_cloned(members[0].id) ?? 0
+    for member in members {
+        if positions.get_cloned(member.id) is .Some(value) && value < best { best = value }
+    }
+    best
+}
+
+/// Collapses listed project rows into one row per logical project, keeping the
+/// list's first-appearance order and each group's member order.
+pub fn sidebar_rows_group_rows(
+    projects: Vec<SidebarRowsProject>,
+    index: SidebarRowsProjectGroupIndex,
+) -> Vec<SidebarRowsProjectGroupRow> {
+    let rows: Vec<SidebarRowsProjectGroupRow> = []
+    let bucket_keys: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for project in projects {
+        let group_index = index.memberships.get_cloned(project.id)
+        let key = match group_index {
+            .Some(gi) => "g:$gi",
+            .None => "p:${project.id}",
+        }
+        if bucket_keys.get_cloned(key) is .Some(bucket) {
+            rows[bucket].members.push(project.clone())
+        } else {
+            bucket_keys.insert(key, rows.len())
+            let row = SidebarRowsProjectGroupRow { id: project.id.clone() }
+            row.members.push(project.clone())
+            rows.push(move row)
+        }
+    }
+    let final_rows: Vec<SidebarRowsProjectGroupRow> = []
+    for i in 0..rows.len() {
+        let row = rows[i].clone()
+        if row.members.is_empty() { continue }
+        if index.memberships.get_cloned(row.members[0].id) is .Some(gi) {
+            let ordered: Vec<SidebarRowsProject> = []
+            for member in index.groups[gi].members {
+                if (row.members.any { listed => listed.id == member.id }) { ordered.push(member.clone()) }
+            }
+            if ordered.len() == row.members.len() { row.members = move ordered }
+        }
+        if !row.members.is_empty() { row.id = row.members[0].id.clone() }
+        final_rows.push(row)
+    }
+    move final_rows
+}

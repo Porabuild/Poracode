@@ -1,0 +1,243 @@
+namespace state
+
+test "sidebar flat: eases the capped Done viewport open only when the section expands" {
+    assert SIDEBAR_ROWS_DONE_MAX_HEIGHT_PERCENT == 50
+    assert std.f64.abs(sidebar_rows_done_reveal_target(1000.0, 50.0) - 450.0) < 0.001
+    let initial = SidebarRowsDoneRevealInput {
+        collapsed: true, was_collapsed: true, from_height: 0.0, to_height: 400.0,
+    }
+    assert !sidebar_rows_should_reveal_done_viewport(initial)
+    let expanded = SidebarRowsDoneRevealInput {
+        collapsed: false, was_collapsed: true, from_height: 0.0, to_height: 400.0,
+    }
+    assert sidebar_rows_should_reveal_done_viewport(expanded)
+    let reduced = expanded
+    reduced.reduced_motion = true
+    assert !sidebar_rows_should_reveal_done_viewport(reduced)
+    let settling = expanded
+    settling.workspace_switching = true
+    assert !sidebar_rows_should_reveal_done_viewport(settling)
+    let no_gain = expanded
+    no_gain.to_height = 0.0
+    assert !sidebar_rows_should_reveal_done_viewport(no_gain)
+}
+
+test "sidebar flat: pages the pinned Done section without paging the main list" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let threads: Vec<SidebarRowsThread> = [sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")]
+    for i in 0..21 {
+        let thread = sft_thread("d$i", "local-1", "2026-08-01T09:00:00.000Z")
+        thread.done = true
+        threads.push(move thread)
+    }
+    let ui = sft_ui()
+    ui.collapsed_worktrees.insert("done:__flat__", false)
+    let model = sidebar_rows_flat_model(sft_input([home.clone(), local.clone()], threads), ui)
+    let main_keys = sft_row_keys(model.main_rows)
+    assert main_keys == ["thread:p1"]
+    let done_keys = sft_row_keys(model.done_rows)
+    assert done_keys.len() == 21
+    assert sidebar_rows_row_key(model.done_rows[20]) == "done-see-more"
+    assert sidebar_rows_row_sort_disabled(model.main_rows[0])
+    let next = sidebar_rows_ui_reveal_more(mut ui, SIDEBAR_ROWS_FLAT_DONE_SCOPE, SIDEBAR_ROWS_FLAT_PAGE_SIZE)
+    assert next == 40 && ui.thread_list_limits.get_cloned("__flat__:done") == .Some(40)
+    let expanded = sidebar_rows_flat_model(sft_input([home.clone(), local.clone()], threads), ui)
+    assert !sft_row_keys(expanded.main_rows).contains("see-more")
+    assert sft_row_keys(expanded.done_rows).len() == 21
+    assert !sft_row_keys(expanded.done_rows).contains("done-see-more")
+}
+
+test "sidebar flat: keeps the new-thread control as a full row when only one project is visible" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let input = sft_input([home, local], [p1])
+    input.home_scope_enabled = false
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert !model.show_filter_head && !model.new_thread_inline
+    assert model.new_thread_target == .Some("local-1")
+}
+
+test "sidebar flat: drops Home from the active filter when home scope is disabled, keeping the rest" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let second = sft_local_two()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let s1 = sft_thread("s1", "local-2", "2026-08-03T10:00:00.000Z")
+    let input = sft_input([home, local, second], [h1, p1, s1])
+    input.home_scope_enabled = false
+    let ui = sft_ui()
+    ui.flat_filter = .Some([SIDEBAR_ROWS_HOME_ID.clone(), "local-1"])
+    let model = sidebar_rows_flat_model(input, ui)
+    assert model.active_project_filter is .Some(ids) && ids == ["local-1"]
+    assert sft_row_keys(model.rows) == ["thread:p1"]
+}
+
+test "sidebar flat: keeps and re-opens the project draft selected from the new-thread dropdown instead of jumping to a newer thread's project" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let second = sft_local_two()
+    let newer = sft_thread("take-1", "local-2", "2026-08-10T10:00:00.000Z")
+    let older = sft_thread("code-1", "local-1", "2026-08-01T10:00:00.000Z")
+    let threads: Vec<SidebarRowsThread> = [newer, older]
+    let input = sft_input([home, local, second], threads)
+    let ui = sft_ui()
+    ui.view = .Thread { panes: ["take-1"], focused: "take-1" }
+    let model = sidebar_rows_flat_model(input, ui)
+    assert model.new_thread_target == .Some("local-2")
+
+    sidebar_rows_ui_choose_new_thread(mut ui, "local-1", 1)
+    assert ui.view == SidebarRowsView.Draft { project_id: "local-1" }
+    assert ui.last_project_by_workspace.get_cloned("w1") == .Some("local-1")
+
+    sidebar_rows_ui_save_draft(mut ui, "local-1", "release mobile")
+    let model = sidebar_rows_flat_model(input, ui)
+    assert model.new_thread_target == .Some("local-1")
+    assert model.new_thread_active && model.new_thread_has_draft
+
+    let target = model.new_thread_target ?? ""
+    sidebar_rows_ui_open_new_thread(mut ui, target)
+    assert ui.view == SidebarRowsView.Draft { project_id: "local-1" }
+    assert ui.drafts.get_cloned("local-1") == .Some("release mobile")
+
+    sidebar_rows_ui_open_thread(mut ui, "take-1")
+    let model = sidebar_rows_flat_model(input, ui)
+    assert model.new_thread_target == .Some("local-1")
+    assert !model.new_thread_active && model.new_thread_has_draft
+
+    let reopen = model.new_thread_target ?? ""
+    sidebar_rows_ui_open_new_thread(mut ui, reopen)
+    assert ui.view == SidebarRowsView.Draft { project_id: "local-1" }
+    assert ui.drafts.get_cloned("local-1") == .Some("release mobile")
+
+    sidebar_rows_ui_create_thread(mut ui, "local-1", "created-1")
+    assert ui.last_draft_project.is_empty()
+    let next_threads = input.threads.clone()
+    next_threads[0].updated_at = "2099-01-01T00:00:00.000Z"
+    let next_input = input
+    next_input.threads = next_threads
+    let model = sidebar_rows_flat_model(next_input, ui)
+    assert model.new_thread_target == .Some("local-2")
+}
+
+test "sidebar order: leaves remote rows draggable, but never across hosts" {
+    let local: Vec<SidebarRowsThread> = [
+        sft_thread("a1", "alpha", "2026-08-01T00:00:00.000Z"),
+        sft_thread("b1", "beta", "2026-08-01T00:00:00.000Z"),
+    ]
+    let host: Vec<SidebarRowsThread> = [
+        sft_thread("h1", "host-project", "2026-08-01T00:00:00.000Z"),
+        sft_thread("h2", "host-project", "2026-08-01T00:00:00.000Z"),
+    ]
+    let synced = sidebar_rows_sync_remote_threads(local, "d1", host)
+    let rows = sft_flat_build_rows(synced)
+    assert sft_thread_row_ids(rows) == [
+        "a1", "b1", "remote:d1:thread:h1", "remote:d1:thread:h2",
+    ]
+    let .Some(first_drag) = sidebar_rows_drag_source(rows[0]) else { assert false; return }
+    let .Some(remote_drag) = sidebar_rows_drag_source(rows[2]) else { assert false; return }
+    assert !first_drag.sort_disabled
+    assert !remote_drag.sort_disabled
+    assert !rows.any { row => sidebar_rows_row_sort_disabled(row) }
+
+    let .Some(source) = sft_drag_for(rows, "remote:d1:thread:h2") else { assert false; return }
+    let .Some(target) = sft_drag_for(rows, "a1") else { assert false; return }
+    let resolved = sidebar_rows_resolve_thread_reorder(SidebarRowsReorderResolveInput {
+        threads: synced.clone(), source: .Some(source.clone()), target: .Some(target.clone()),
+        initial_index: sft_row_index(source), final_index: sft_row_index(target),
+    })
+    let .Some(intent) = resolved else { assert false; return }
+    assert intent.target_id == "a1" && intent.placement == .Before
+    let outcome = sidebar_rows_dispatch_thread_reorder(SidebarRowsReorderDispatchInput {
+        threads: synced.clone(), thread_id: "remote:d1:thread:h2",
+        target_thread_id: "a1", placement: intent.placement, scope: "catalog",
+    })
+    assert outcome.refused_cross_host && !outcome.painted && !outcome.dispatched
+    assert sft_flat_thread_ids(outcome.threads) == [
+        "a1", "b1", "remote:d1:thread:h1", "remote:d1:thread:h2",
+    ]
+}
+
+test "sidebar order: keeps a local move across an unchanged remote snapshot and reconnect" {
+    let local: Vec<SidebarRowsThread> = [
+        sft_thread("a1", "alpha", "2026-08-01T00:00:00.000Z"),
+        sft_thread("b1", "beta", "2026-08-01T00:00:00.000Z"),
+    ]
+    let host: Vec<SidebarRowsThread> = [
+        sft_thread("h1", "host-project", "2026-08-01T00:00:00.000Z"),
+        sft_thread("h2", "host-project", "2026-08-01T00:00:00.000Z"),
+    ]
+    let synced = sidebar_rows_sync_remote_threads(local, "d1", host)
+    let rows = sft_flat_build_rows(synced)
+    let .Some(source) = sft_drag_for(rows, "b1") else { assert false; return }
+    let .Some(target) = sft_drag_for(rows, "a1") else { assert false; return }
+    let resolved = sidebar_rows_resolve_thread_reorder(SidebarRowsReorderResolveInput {
+        threads: synced.clone(), source: .Some(source.clone()), target: .Some(target.clone()),
+        initial_index: sft_row_index(source), final_index: sft_row_index(target),
+    })
+    let .Some(intent) = resolved else { assert false; return }
+    let outcome = sidebar_rows_dispatch_thread_reorder(SidebarRowsReorderDispatchInput {
+        threads: synced, thread_id: "b1", target_thread_id: "a1",
+        placement: intent.placement, scope: "catalog", managed_host_available: true,
+    })
+    assert outcome.painted && outcome.threads.len() == 4
+    let moved = ["b1", "a1", "remote:d1:thread:h1", "remote:d1:thread:h2"]
+    assert sft_flat_thread_ids(outcome.threads) == moved
+
+    let resynced = sidebar_rows_sync_remote_threads(outcome.threads, "d1", host)
+    assert sft_flat_thread_ids(resynced) == moved
+    let removed = sidebar_rows_remove_remote_threads(resynced, "d1")
+    assert sft_flat_thread_ids(removed) == ["b1", "a1"]
+    let reconnected = sidebar_rows_sync_remote_threads(removed, "d1", host)
+    assert sft_flat_thread_ids(reconnected) == moved
+}
+
+test "sidebar order: host order permutation keeps other hosts and unnamed rows stable" {
+    let a = sft_thread("a", "alpha", "2026-08-01T00:00:00.000Z")
+    let r1 = sft_thread("remote:d1:thread:r1", "remote:d1:project:p", "2026-08-01T00:00:00.000Z")
+    r1.remote_server = "d1"
+    r1.remote_id = "r1"
+    let r2 = sft_thread("remote:d1:thread:r2", "remote:d1:project:p", "2026-08-01T00:00:00.000Z")
+    r2.remote_server = "d1"
+    r2.remote_id = "r2"
+    let b = sft_thread("b", "beta", "2026-08-01T00:00:00.000Z")
+    let r3 = sft_thread("remote:d2:thread:r3", "remote:d2:project:p", "2026-08-01T00:00:00.000Z")
+    r3.remote_server = "d2"
+    r3.remote_id = "r3"
+    let threads: Vec<SidebarRowsThread> = [a, r1, r2, b, r3]
+    let ordered = sidebar_rows_order_host_rows(threads, "d1", ["r2"])
+    assert ordered[0].id == "a" && ordered[1].remote_id == "r2" && ordered[2].remote_id == "r1"
+    assert ordered[3].id == "b" && ordered[4].remote_id == "r3"
+}
+
+test "sidebar order: same-host flat move is allowed and remainder rows follow" {
+    let host: Vec<SidebarRowsThread> = [
+        sft_thread("h1", "host-project", "2026-08-01T00:00:00.000Z"),
+        sft_thread("h2", "host-project", "2026-08-01T00:00:00.000Z"),
+        sft_thread("h3", "host-project", "2026-08-01T00:00:00.000Z"),
+    ]
+    let synced = sidebar_rows_sync_remote_threads([], "d1", host)
+    let rows = sft_flat_build_rows(synced)
+    let .Some(source) = sft_drag_for(rows, "remote:d1:thread:h3") else { assert false; return }
+    let .Some(target) = sft_drag_for(rows, "remote:d1:thread:h1") else { assert false; return }
+    let resolved = sidebar_rows_resolve_thread_reorder(SidebarRowsReorderResolveInput {
+        threads: synced.clone(), source: .Some(source.clone()), target: .Some(target.clone()),
+        initial_index: sft_row_index(source), final_index: sft_row_index(target),
+    })
+    let .Some(intent) = resolved else { assert false; return }
+    assert intent.target_id == "remote:d1:thread:h1" && intent.placement == .Before
+    let outcome = sidebar_rows_dispatch_thread_reorder(SidebarRowsReorderDispatchInput {
+        threads: synced, thread_id: "remote:d1:thread:h3",
+        target_thread_id: intent.target_id, placement: intent.placement, scope: "catalog",
+    })
+    assert outcome.painted && outcome.dispatched && !outcome.refused_cross_host
+    assert sft_flat_thread_ids(outcome.threads) == [
+        "remote:d1:thread:h3", "remote:d1:thread:h1", "remote:d1:thread:h2",
+    ]
+    let applied = sidebar_rows_order_host_rows(outcome.threads, "d1", ["h2", "h1"])
+    assert sft_flat_thread_ids(applied) == [
+        "remote:d1:thread:h2", "remote:d1:thread:h1", "remote:d1:thread:h3",
+    ]
+}

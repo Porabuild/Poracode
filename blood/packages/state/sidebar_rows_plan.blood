@@ -1,0 +1,320 @@
+namespace state
+
+priv fn sidebar_rows_plan_sections(
+    live_entries: Vec<SidebarRowsEntry>,
+    done_entries: Vec<SidebarRowsEntry>,
+    done_collapsed: bool,
+    visible_limit: u64,
+    done_visible_limit: Option<u64>,
+    open_thread_ids: Vec<str>,
+    live_background_thread_ids: Vec<str>,
+) -> SidebarRowsSectionPlan {
+    let listed_done: Vec<SidebarRowsEntry> = []
+    if done_collapsed {
+        for entry in done_entries {
+            if sidebar_rows_entry_has_thread(entry, open_thread_ids) {
+                listed_done.push(entry.clone())
+            }
+        }
+    } else {
+        for entry in done_entries { listed_done.push(entry.clone()) }
+    }
+    let shares_main = done_visible_limit is .None && !done_collapsed
+    let main_items: Vec<SidebarRowsEntry> = []
+    for entry in live_entries { main_items.push(entry.clone()) }
+    if shares_main {
+        for entry in listed_done { main_items.push(entry.clone()) }
+    }
+    let main_selection = sidebar_rows_select_visible_entries(main_items, visible_limit, live_background_thread_ids)
+    let plan = SidebarRowsSectionPlan {}
+    plan.shares_main = shares_main
+    plan.main_hidden = main_selection.hidden_count
+    for i in 0..live_entries.len() {
+        if main_selection.visible[i] { plan.live_visible.push(live_entries[i].clone()) }
+    }
+    if shares_main {
+        let offset = live_entries.len()
+        for i in 0..listed_done.len() {
+            if main_selection.visible[offset + i] { plan.done_visible.push(listed_done[i].clone()) }
+        }
+        plan.done_hidden = main_selection.hidden_count
+    } else {
+        let limit = match done_visible_limit {
+            .Some(value) => value,
+            .None => listed_done.len()
+        }
+        let done_selection = sidebar_rows_select_visible_entries(listed_done, limit, live_background_thread_ids)
+        for i in 0..listed_done.len() {
+            if done_selection.visible[i] { plan.done_visible.push(listed_done[i].clone()) }
+        }
+        plan.done_hidden = done_selection.hidden_count
+    }
+    move plan
+}
+
+priv fn sidebar_rows_label_row(
+    done_collapse_key: str,
+    collapsed: bool,
+    done_entries: Vec<SidebarRowsEntry>,
+    candidate_order: std.OrderedMap<str, u64>,
+) -> SidebarRowsRow {
+    let all_done: Vec<SidebarRowsThread> = []
+    for entry in done_entries {
+        for thread in sidebar_rows_entry_threads(entry) { all_done.push(thread.clone()) }
+    }
+    let done_threads: Vec<SidebarRowsThread> = []
+    for thread in all_done {
+        if candidate_order.len() > 0 && candidate_order.contains(thread.id) { continue }
+        done_threads.push(thread.clone())
+    }
+    let done_count = all_done.len()
+    let protected = done_threads.len() < done_count
+    .SectionLabel {
+        key: "done-label",
+        label: SidebarRowsLabel {
+            id: SIDEBAR_ROWS_DONE_LABEL_ID,
+            message: SIDEBAR_ROWS_DONE_MSGID,
+            done_count,
+        },
+        done_threads,
+        has_protected_done_threads: protected,
+        collapse_key: done_collapse_key.clone(),
+        collapsed,
+        done_count,
+    }
+}
+
+priv fn sidebar_rows_emit_entry(
+    mut rows: Vec<SidebarRowsRow>,
+    entry: SidebarRowsEntry,
+    entry_index: u64,
+    dnd_group: str,
+    dnd_disabled: bool,
+    collapsed: std.OrderedMap<str, bool>,
+    expand_all: bool,
+    live_background_thread_ids: Vec<str>,
+    candidate_order: std.OrderedMap<str, u64>,
+    next_ungrouped: u64,
+) -> u64 {
+    match entry {
+        .Thread { thread } => {
+            rows.push(.Thread {
+                key: "thread:${thread.id}",
+                thread: thread.clone(),
+                thread_index: next_ungrouped,
+                group: dnd_group.clone(),
+                show_worktree_badge: true,
+                show_worktree_files_button: !thread.worktree_path.is_empty(),
+                sort_disabled: .Some(dnd_disabled),
+            })
+            next_ungrouped + 1
+        }
+        .WorktreeGroup { group } => {
+            rows.push(.WorktreeGroup {
+                key: "wt:${group.worktree_path}",
+                group: group.clone(),
+                entry_index,
+                sortable_group: dnd_group.clone(),
+                sort_disabled: dnd_disabled,
+                live_background_thread_ids: live_background_thread_ids.clone(),
+            })
+            if !sidebar_rows_is_collapsed(collapsed, expand_all, group.worktree_path) {
+                for i in 0..group.threads.len() {
+                    let thread = group.threads[i]
+                    rows.push(.Thread {
+                        key: "wt:${group.worktree_path}:thread:${thread.id}",
+                        thread: thread.clone(),
+                        thread_index: i,
+                        group: "wt:${group.worktree_path}",
+                        show_worktree_badge: false,
+                        show_worktree_files_button: false,
+                        in_group: true,
+                        first_in_group: i == 0,
+                        last_in_group: i + 1 == group.threads.len(),
+                    })
+                }
+            }
+            next_ungrouped
+        }
+        .ThreadGroup { group } => {
+            let group_key = "group:${group.group_id}"
+            rows.push(.ThreadGroup {
+                key: group_key.clone(),
+                entry: SidebarRowsThreadGroupEntry {
+                    kind: "thread-group",
+                    group: group.clone(),
+                },
+            })
+            if !sidebar_rows_is_collapsed(collapsed, expand_all, group_key) {
+                let ordered = sidebar_rows_order_group_candidates(group.threads, candidate_order)
+                for i in 0..ordered.len() {
+                    let thread = ordered[i]
+                    rows.push(.Thread {
+                        key: "$group_key:thread:${thread.id}",
+                        thread: thread.clone(),
+                        thread_index: i,
+                        group: group_key.clone(),
+                        show_worktree_badge: !thread.worktree_path.is_empty(),
+                        show_worktree_files_button: !thread.worktree_path.is_empty(),
+                        sort_disabled: .Some(dnd_disabled),
+                        in_group: true,
+                        first_in_group: i == 0,
+                        last_in_group: i + 1 == ordered.len(),
+                    })
+                }
+            }
+            next_ungrouped
+        }
+    }
+}
+
+/// Builds one project section's (or the flat list's) rows: manual order keeps
+/// stored order with starred live threads first; date modes group worktrees
+/// and default groups, sink all-done entries into a collapsible Done section,
+/// and protect pinned/active/error/live-background threads from pagination.
+pub fn sidebar_rows_build(input: SidebarRowsInput) -> Vec<SidebarRowsRow> {
+    let rows: Vec<SidebarRowsRow> = []
+    let dnd_group = sidebar_rows_sort_group(input.project_id)
+    let done_key = sidebar_rows_done_section_key(input.project_id)
+    let done_collapsed = sidebar_rows_is_collapsed(
+        input.collapsed_worktrees, input.expand_all_groups, done_key
+    )
+    let live_bg = input.live_background_thread_ids
+    let candidate_order = input.experiment_candidate_order
+    let open_ids = input.open_thread_ids
+
+    if input.sort_mode == .Manual {
+        let live_source: Vec<SidebarRowsThread> = []
+        let done_source: Vec<SidebarRowsThread> = []
+        for thread in input.project_threads {
+            if thread.done { done_source.push(thread.clone()) }
+            else { live_source.push(thread.clone()) }
+        }
+        let starred_first = sidebar_rows_sort_starred_first(live_source)
+        let live_threads = sidebar_rows_order_manual_candidates(starred_first, candidate_order)
+        let done_threads = sidebar_rows_sort_done_date(done_source)
+        let live_index: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+        for i in 0..live_threads.len() { live_index.insert(live_threads[i].id.clone(), i) }
+        let live_entries: Vec<SidebarRowsEntry> = []
+        for thread in live_threads {
+            live_entries.push(.Thread { thread: thread.clone() })
+        }
+        let done_entries: Vec<SidebarRowsEntry> = []
+        for thread in done_threads {
+            done_entries.push(.Thread { thread: thread.clone() })
+        }
+        let plan = sidebar_rows_plan_sections(
+            live_entries, done_entries, done_collapsed, input.visible_limit,
+            input.done_visible_limit, open_ids, live_bg
+        )
+        for entry in plan.live_visible {
+            let .Thread { thread } = entry else { continue }
+            let index = live_index.get_cloned(thread.id) ?? 0
+            let blocked = match input.can_reorder_thread {
+                .Some(can_reorder) => !can_reorder(thread),
+                .None => false
+            }
+            rows.push(.Thread {
+                key: "thread:${thread.id}",
+                thread: thread.clone(),
+                thread_index: index,
+                group: dnd_group.clone(),
+                show_worktree_badge: true,
+                show_worktree_files_button: !thread.worktree_path.is_empty(),
+                sort_disabled: if blocked { .Some(true) } else { .None },
+            })
+        }
+        if !plan.shares_main && plan.main_hidden > 0 {
+            rows.push(.SeeMore { key: "see-more", hidden_count: plan.main_hidden })
+        }
+        if !done_entries.is_empty() {
+            rows.push(sidebar_rows_label_row(done_key, done_collapsed, done_entries, candidate_order))
+        }
+        let live_len = live_threads.len()
+        for i in 0..plan.done_visible.len() {
+            let .Thread { thread } = plan.done_visible[i] else { continue }
+            rows.push(.Thread {
+                key: "thread:${thread.id}",
+                thread: thread.clone(),
+                thread_index: live_len + i,
+                group: dnd_group.clone(),
+                show_worktree_badge: true,
+                show_worktree_files_button: !thread.worktree_path.is_empty(),
+                sort_disabled: .Some(true),
+            })
+        }
+        if plan.shares_main {
+            if plan.main_hidden > 0 {
+                rows.push(.SeeMore { key: "see-more", hidden_count: plan.main_hidden })
+            }
+        } else if plan.done_hidden > 0 {
+            rows.push(.SeeMore { key: "done-see-more", hidden_count: plan.done_hidden, section: "done" })
+        }
+        return move rows
+    }
+
+    let created = input.sort_mode == .Created
+    let sorted = sidebar_rows_sort_date_desc(input.project_threads, created)
+    let entries = sidebar_rows_group_threads(sorted)
+    let starred_entries: Vec<SidebarRowsEntry> = []
+    let active_entries: Vec<SidebarRowsEntry> = []
+    let dated_done: Vec<SidebarRowsDatedEntry> = []
+    for entry in entries {
+        if sidebar_rows_entry_is_done(entry) {
+            dated_done.push(SidebarRowsDatedEntry {
+                entry: entry.clone(),
+                updated_at: sidebar_rows_entry_latest_updated(entry),
+            })
+        } else if sidebar_rows_entry_is_starred(entry) {
+            starred_entries.push(entry.clone())
+        } else {
+            active_entries.push(entry.clone())
+        }
+    }
+    let done_indices: Vec<u64> = []
+    for i in 0..dated_done.len() { done_indices.push(i) }
+    done_indices.sort_by { a, b =>
+        let order = std.text.cmp(dated_done[b].updated_at, dated_done[a].updated_at)
+        if order != .Equal { order }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    let done_entries: Vec<SidebarRowsEntry> = []
+    for i in done_indices { done_entries.push(dated_done[i].entry.clone()) }
+    let live_entries: Vec<SidebarRowsEntry> = []
+    for entry in starred_entries { live_entries.push(entry.clone()) }
+    for entry in active_entries { live_entries.push(entry.clone()) }
+    let plan = sidebar_rows_plan_sections(
+        live_entries, done_entries, done_collapsed, input.visible_limit,
+        input.done_visible_limit, open_ids, live_bg
+    )
+    let next_ungrouped = 0u64
+    for i in 0..plan.live_visible.len() {
+        next_ungrouped = sidebar_rows_emit_entry(
+            mut rows, plan.live_visible[i], i, dnd_group, true,
+            input.collapsed_worktrees, input.expand_all_groups, live_bg,
+            candidate_order, next_ungrouped
+        )
+    }
+    if !plan.shares_main && plan.main_hidden > 0 {
+        rows.push(.SeeMore { key: "see-more", hidden_count: plan.main_hidden })
+    }
+    if !done_entries.is_empty() {
+        rows.push(sidebar_rows_label_row(done_key, done_collapsed, done_entries, candidate_order))
+    }
+    let done_offset = plan.live_visible.len()
+    for i in 0..plan.done_visible.len() {
+        next_ungrouped = sidebar_rows_emit_entry(
+            mut rows, plan.done_visible[i], done_offset + i, dnd_group, true,
+            input.collapsed_worktrees, input.expand_all_groups, live_bg,
+            candidate_order, next_ungrouped
+        )
+    }
+    if plan.shares_main {
+        if plan.main_hidden > 0 {
+            rows.push(.SeeMore { key: "see-more", hidden_count: plan.main_hidden })
+        }
+    } else if plan.done_hidden > 0 {
+        rows.push(.SeeMore { key: "done-see-more", hidden_count: plan.done_hidden, section: "done" })
+    }
+    move rows
+}

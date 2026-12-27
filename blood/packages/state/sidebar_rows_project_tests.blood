@@ -1,0 +1,308 @@
+namespace state
+
+test "sidebar flat: keeps date order and locks reordering outside manual order" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let second = sft_local_two()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let s1 = sft_thread("s1", "local-2", "2026-08-03T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(
+        sft_input([home, local, second], [p1, s1]), sft_ui()
+    )
+    assert sft_row_keys(model.rows) == ["thread:s1", "thread:p1"]
+    assert sft_row_disabled(model.rows) == [true, true]
+}
+
+test "sidebar flat: keeps Home threads and the new-thread row when the only workspace project is unreachable" {
+    let home = sft_home()
+    let remote = sft_remote_one()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let r1 = sft_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(
+        sft_input([home, remote], [h1, r1]), sft_ui()
+    )
+    assert sft_row_keys(model.rows) == ["thread:h1"]
+    assert model.new_thread_target == .Some(SIDEBAR_ROWS_HOME_ID.clone())
+}
+
+test "sidebar flat: hides remote threads while the server reports an error (e.g. relay answering for an off machine)" {
+    let home = sft_home()
+    let remote = sft_remote_one()
+    let r1 = sft_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    let input = sft_input([home, remote], [r1])
+    input.runtime = sft_runtime("desktop-1", "error")
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert model.rows.is_empty()
+}
+
+test "sidebar flat: keeps a reconnecting machine's threads listed but not as new-thread targets" {
+    let home = sft_home()
+    let remote = sft_remote_one()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let r1 = sft_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    let input = sft_input([home, remote], [h1, r1])
+    input.runtime = sft_runtime("desktop-1", "connecting")
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    let ids = sft_thread_row_ids(model.rows)
+    assert ids.contains("r1") && ids.contains("h1")
+    assert model.new_thread_target == .Some(SIDEBAR_ROWS_HOME_ID.clone())
+    assert sft_option_ids(model.new_thread_options) == [SIDEBAR_ROWS_HOME_ID.clone()]
+}
+
+test "sidebar flat: shows remote threads while the server is online" {
+    let home = sft_home()
+    let remote = sft_remote_one()
+    let r1 = sft_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    let input = sft_input([home, remote], [r1])
+    input.runtime = sft_runtime("desktop-1", "online")
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert sft_row_keys(model.rows) == ["thread:r1"]
+    let tag = sft_tag_for(model.project_tags, "remote-1")
+    assert tag is .Some(value) && value.name == "Mac Poracode" && value.remote
+}
+
+test "sidebar flat: tags remote-project rows with the machine name; local rows carry none" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let remote = sft_remote_one()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let r1 = sft_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    let input = sft_input([home, local, remote], [p1, r1])
+    input.runtime = sft_runtime("desktop-1", "online")
+    input.server_labels = sft_pairs_str([("desktop-1", "Poracode on MacBook 16")])
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    let remote_tag = sft_tag_for(model.project_tags, "remote-1")
+    assert remote_tag is .Some(tag) && tag.machine == "MacBook 16" && tag.remote
+    let local_tag = sft_tag_for(model.project_tags, "local-1")
+    assert local_tag is .Some(tag) && tag.machine == "" && !tag.remote
+}
+
+test "sidebar flat: carries a project's custom icon in the row tag at the tag's scale" {
+    let home = sft_home()
+    let local = sft_local_one()
+    local.icon = "lucide:rocket"
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(sft_input([home, local], [h1, p1]), sft_ui())
+    let tag = sft_tag_for(model.project_tags, "local-1")
+    assert tag is .Some(value) && value.icon == "lucide:rocket"
+    assert tag is .Some(value) && value.icon_size == 10 && value.text_size == 10
+}
+
+test "sidebar flat: tags WSL project rows with the WSL marker; native rows carry none" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let wsl = sft_project("wsl-1")
+    wsl.name = "Ubuntu Repo"
+    wsl.location_kind = "wsl"
+    wsl.distro = "Ubuntu"
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let w1 = sft_thread("w1", "wsl-1", "2026-08-02T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(sft_input([home, local, wsl], [p1, w1]), sft_ui())
+    let wsl_tag = sft_tag_for(model.project_tags, "wsl-1")
+    assert wsl_tag is .Some(tag) && tag.is_wsl && tag.marker == "WSL"
+    let local_tag = sft_tag_for(model.project_tags, "local-1")
+    assert local_tag is .Some(tag) && !tag.is_wsl && tag.marker == ""
+}
+
+test "sidebar flat: scopes Home threads to the workspace they were filed under" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let h_mine = sft_thread("h-mine", SIDEBAR_ROWS_HOME_ID, "2026-08-04T10:00:00.000Z")
+    h_mine.workspace_id = "w1"
+    let h_other = sft_thread("h-other", SIDEBAR_ROWS_HOME_ID, "2026-08-03T10:00:00.000Z")
+    h_other.workspace_id = "w2"
+    let h_legacy = sft_thread("h-legacy", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let input = sft_input([home, local], [h_mine, h_other, h_legacy, p1])
+    input.workspaces = [
+        SidebarRowsWorkspace { id: "w1", name: "Side Hustle" },
+        SidebarRowsWorkspace { id: "w2", name: "Work" },
+    ]
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert sft_row_keys(model.rows) == ["thread:h-mine", "thread:h-legacy", "thread:p1"]
+}
+
+test "sidebar flat: keeps a Home thread with a dangling workspace tag visible" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let dangling = sft_thread("h-dangling", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    dangling.workspace_id = "w-deleted"
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(sft_input([home, local], [dangling, p1]), sft_ui())
+    assert sft_row_keys(model.rows) == ["thread:h-dangling", "thread:p1"]
+}
+
+test "sidebar flat: hides Home threads when home scope is disabled" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let input = sft_input([home, local], [h1, p1])
+    input.home_scope_enabled = false
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert sft_row_keys(model.rows) == ["thread:p1"]
+    assert model.new_thread_target == .Some("local-1")
+}
+
+test "sidebar flat: filters threads to the selected projects and targets new threads there" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let second = sft_local_two()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-03T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let s1 = sft_thread("s1", "local-2", "2026-08-02T10:00:00.000Z")
+    let ui = sft_ui()
+    ui.flat_filter = .Some(["local-1"])
+    let model = sidebar_rows_flat_model(sft_input([home, local, second], [h1, p1, s1]), ui)
+    assert model.active_project_filter is .Some(ids) && ids == ["local-1"]
+    assert sft_row_keys(model.rows) == ["thread:p1"]
+    assert model.new_thread_target == .Some("local-1")
+}
+
+test "sidebar flat: expands a saved filter to every machine of the selected project" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let mirror = sft_local_one()
+    mirror.id = "remote:mac:project:p"
+    mirror.remote_server = "mac"
+    mirror.remote_id = "p"
+    mirror.location_kind = "posix"
+    let second = sft_local_two()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let m1 = sft_thread("m1", "remote:mac:project:p", "2026-08-02T10:00:00.000Z")
+    let s1 = sft_thread("s1", "local-2", "2026-08-03T10:00:00.000Z")
+    let input = sft_input([home, local, mirror, second], [p1, m1, s1])
+    input.runtime = sft_runtime("mac", "online")
+    input.server_labels = sft_pairs_str([("mac", "Poracode on MacBook")])
+    let ui = sft_ui()
+    ui.flat_filter = .Some(["local-1"])
+    let model = sidebar_rows_flat_model(input, ui)
+    let keys = sft_row_keys(model.rows)
+    assert keys.contains("thread:p1") && keys.contains("thread:m1") && !keys.contains("thread:s1")
+    assert model.active_project_filter is .Some(ids) &&
+        ids == ["local-1", "remote:mac:project:p"]
+}
+
+test "sidebar flat: ignores a saved selection that is not visible here, even when a sibling is" {
+    let home = sft_home()
+    let local_w2 = sft_local_one()
+    local_w2.workspace_id = "w2"
+    let wsl_sibling = sft_local_one()
+    wsl_sibling.id = "wsl-1"
+    wsl_sibling.location_kind = "wsl"
+    wsl_sibling.distro = "Ubuntu"
+    let second = sft_local_two()
+    let w1 = sft_thread("w1", "wsl-1", "2026-08-01T10:00:00.000Z")
+    let s1 = sft_thread("s1", "local-2", "2026-08-02T10:00:00.000Z")
+    let input = sft_input([home, local_w2, wsl_sibling, second], [w1, s1])
+    input.workspaces = [
+        SidebarRowsWorkspace { id: "w1", name: "Side Hustle" },
+        SidebarRowsWorkspace { id: "w2", name: "Work" },
+    ]
+    let ui = sft_ui()
+    ui.flat_filter = .Some(["local-1"])
+    let model = sidebar_rows_flat_model(input, ui)
+    assert model.active_project_filter.is_none()
+    let keys = sft_row_keys(model.rows)
+    assert keys.contains("thread:w1") && keys.contains("thread:s1")
+}
+
+test "sidebar flat: treats a persisted selection covering every visible project as no filter" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let ui = sft_ui()
+    ui.flat_filter = .Some([SIDEBAR_ROWS_HOME_ID.clone(), "local-1"])
+    let model = sidebar_rows_flat_model(sft_input([home, local], [h1, p1]), ui)
+    assert model.active_project_filter.is_none()
+    assert sft_row_keys(model.rows) == ["thread:h1", "thread:p1"]
+}
+
+test "sidebar flat: ignores stale project ids in the persisted filter" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let ui = sft_ui()
+    ui.flat_filter = .Some(["deleted-project"])
+    let model = sidebar_rows_flat_model(sft_input([home, local], [h1, p1]), ui)
+    assert model.active_project_filter.is_none()
+    assert sft_row_keys(model.rows) == ["thread:h1", "thread:p1"]
+}
+
+test "sidebar flat: falls back to the first filtered project for new threads when the filter has none" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let ui = sft_ui()
+    ui.flat_filter = .Some(["local-1"])
+    let model = sidebar_rows_flat_model(sft_input([home, local], [h1]), ui)
+    assert model.rows.is_empty()
+    assert model.new_thread_target == .Some("local-1")
+}
+
+test "sidebar flat: omits the project filter when only one project is visible" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let input = sft_input([home, local], [p1])
+    input.home_scope_enabled = false
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert !model.show_filter_head && model.workspace_projects.len() == 1
+    assert model.visible_projects.len() == 1
+    assert sft_row_keys(model.rows) == ["thread:p1"]
+}
+
+test "sidebar flat: keeps the only disabled project in the filter so it can be re-enabled" {
+    let local = sft_local_one()
+    local.disabled = true
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let input = sft_input([local], [p1])
+    input.home_scope_enabled = false
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert model.workspace_projects.len() == 1 && model.workspace_projects[0].id == "local-1"
+    assert model.visible_projects.is_empty()
+    assert model.filterable_project_ids.is_empty()
+    assert model.show_filter_head && model.new_thread_inline
+    assert model.rows.is_empty()
+    assert model.new_thread_target.is_none()
+}
+
+test "sidebar flat: docks the new-thread control into the filter head row when several projects are visible" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(sft_input([home, local], [p1]), sft_ui())
+    assert model.show_filter_head && model.new_thread_inline
+    assert model.new_thread_target == .Some("local-1")
+    assert model.filterable_project_ids.len() == 2
+    assert model.visible_projects.len() == 2
+}
+
+test "sidebar flat: pins the filter/new-thread head above the scrolling rows" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(sft_input([home, local], [p1]), sft_ui())
+    assert model.show_filter_head && model.new_thread_inline
+    assert sft_row_keys(model.rows) == ["thread:p1"]
+    assert sft_row_keys(model.main_rows) == ["thread:p1"]
+}
+
+test "sidebar flat: pins the Done section below the scrolling rows" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let d1 = sft_thread("d1", "local-1", "2026-08-01T09:00:00.000Z")
+    d1.done = true
+    let ui = sft_ui()
+    ui.collapsed_worktrees.insert("done:__flat__", false)
+    let model = sidebar_rows_flat_model(sft_input([home, local], [p1, d1]), ui)
+    assert sft_row_keys(model.rows) == ["thread:p1", "done-label", "thread:d1"]
+    assert sft_row_keys(model.main_rows) == ["thread:p1"]
+    assert model.done_header is .Some(header) &&
+        sidebar_rows_row_kind(header) == "section-label"
+    assert sft_row_keys(model.done_rows) == ["thread:d1"]
+}

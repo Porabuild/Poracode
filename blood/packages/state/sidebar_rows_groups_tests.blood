@@ -1,0 +1,327 @@
+namespace state
+
+test "sidebar rows: moves an entirely Done worktree group under the Done header" {
+    let first = srt_thread("wt-done-1")
+    first.done = true
+    first.worktree_branch = "feature"
+    first.worktree_path = "/repo/wt"
+    let second = srt_thread("wt-done-2")
+    second.done = true
+    second.worktree_branch = "feature"
+    second.worktree_path = "/repo/wt"
+    let threads: Vec<SidebarRowsThread> = [first, second]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        srt_label(false, threads, 2, false),
+        srt_worktree_row(threads, "/repo/wt", "feature", 0, true, srt_set([])),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: carries live background thread ids to worktree group rows" {
+    let live = srt_thread("wt-live")
+    live.worktree_branch = "feature"
+    live.worktree_path = "/repo/wt"
+    let idle = srt_thread("wt-idle")
+    idle.worktree_branch = "feature"
+    idle.worktree_path = "/repo/wt"
+    let threads: Vec<SidebarRowsThread> = [live, idle]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), live_background_thread_ids: srt_set(["wt-live"]),
+        visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        srt_worktree_row(threads, "/repo/wt", "feature", 0, true, srt_set(["wt-live"])),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: marks the endpoints of an expanded group's child rail" {
+    let first = srt_thread("wt-first")
+    first.worktree_branch = "feature"
+    first.worktree_path = "/repo/wt"
+    let second = srt_thread("wt-second")
+    second.worktree_branch = "feature"
+    second.worktree_path = "/repo/wt"
+    let threads: Vec<SidebarRowsThread> = [first, second]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("/repo/wt", false)]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        srt_worktree_row(threads, "/repo/wt", "feature", 0, true, srt_set([])),
+        srt_group_child(threads[0], "wt:/repo/wt:thread:wt-first", 0, "wt:/repo/wt",
+            false, false, .None, true, false),
+        srt_group_child(threads[1], "wt:/repo/wt:thread:wt-second", 1, "wt:/repo/wt",
+            false, false, .None, false, true),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: hides done threads behind See more before live ones" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..8 { threads.push(srt_thread("live-$i")) }
+    for i in 0..5 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = []
+    for i in 0..5 { done_threads.push(threads[8 + i].clone()) }
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..8 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_label(false, done_threads, 5, false))
+    expected.push(srt_locked(threads[8], 8))
+    expected.push(srt_locked(threads[9], 9))
+    expected.push(srt_see_more(3))
+    assert rows == expected
+}
+
+test "sidebar rows: excludes experiment candidates from the Done batch action" {
+    let ordinary = srt_thread("ordinary")
+    ordinary.done = true
+    let candidate_1 = srt_thread("candidate-1")
+    candidate_1.done = true
+    candidate_1.group_id = "experiment-1"
+    let candidate_2 = srt_thread("candidate-2")
+    candidate_2.done = true
+    candidate_2.group_id = "experiment-1"
+    let threads: Vec<SidebarRowsThread> = [ordinary, candidate_1, candidate_2]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+        experiment_candidate_order: srt_candidate_order([
+            ("candidate-1", 0), ("candidate-2", 1),
+        ]),
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[0].clone()]
+    let expected: Vec<SidebarRowsRow> = [srt_label(true, done_threads, 3, true)]
+    assert rows == expected
+}
+
+test "sidebar rows: shows experiment candidates when the group is expanded" {
+    let one = srt_thread("candidate-1")
+    one.group_id = "experiment-1"
+    one.group_name = "Experiment"
+    let two = srt_thread("candidate-2")
+    two.group_id = "experiment-1"
+    two.group_name = "Experiment"
+    let threads: Vec<SidebarRowsThread> = [one, two]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        .ThreadGroup {
+            key: "group:experiment-1",
+            entry: SidebarRowsThreadGroupEntry {
+                kind: "thread-group",
+                group: SidebarRowsDefaultGroup {
+                    kind: "default", group_id: "experiment-1", group_name: "Experiment",
+                    threads: threads.clone(),
+                },
+            },
+        },
+        srt_group_child(threads[0], "group:experiment-1:thread:candidate-1", 0,
+            "group:experiment-1", false, false, .Some(true), true, false),
+        srt_group_child(threads[1], "group:experiment-1:thread:candidate-2", 1,
+            "group:experiment-1", false, false, .Some(true), false, true),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: hides experiment candidates under a collapsed group" {
+    let one = srt_thread("candidate-1")
+    one.group_id = "experiment-1"
+    one.group_name = "Experiment"
+    let two = srt_thread("candidate-2")
+    two.group_id = "experiment-1"
+    two.group_name = "Experiment"
+    let threads: Vec<SidebarRowsThread> = [one, two]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("group:experiment-1", true)]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        .ThreadGroup {
+            key: "group:experiment-1",
+            entry: SidebarRowsThreadGroupEntry {
+                kind: "thread-group",
+                group: SidebarRowsDefaultGroup {
+                    kind: "default", group_id: "experiment-1", group_name: "Experiment",
+                    threads: threads.clone(),
+                },
+            },
+        },
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: keeps worktree controls on threads nested in a thread group" {
+    let one = srt_thread("candidate-1")
+    one.group_id = "experiment-1"
+    one.worktree_branch = "experiment/candidate-1"
+    one.worktree_path = "/repo/candidate-1"
+    let two = srt_thread("candidate-2")
+    two.group_id = "experiment-1"
+    two.worktree_branch = "experiment/candidate-2"
+    two.worktree_path = "/repo/candidate-2"
+    let threads: Vec<SidebarRowsThread> = [one, two]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        .ThreadGroup {
+            key: "group:experiment-1",
+            entry: SidebarRowsThreadGroupEntry {
+                kind: "thread-group",
+                group: SidebarRowsDefaultGroup {
+                    kind: "default", group_id: "experiment-1", group_name: "candidate-1",
+                    threads: threads.clone(),
+                },
+            },
+        },
+        srt_group_child(threads[0], "group:experiment-1:thread:candidate-1", 0,
+            "group:experiment-1", true, true, .Some(true), true, false),
+        srt_group_child(threads[1], "group:experiment-1:thread:candidate-2", 1,
+            "group:experiment-1", true, true, .Some(true), false, true),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: uses experiment candidate order instead of thread recency inside the group" {
+    let three = srt_thread("candidate-3")
+    three.group_id = "experiment-1"
+    three.group_name = "Experiment"
+    three.updated_at = "2026-07-15T00:03:00.000Z"
+    let two = srt_thread("candidate-2")
+    two.group_id = "experiment-1"
+    two.group_name = "Experiment"
+    two.updated_at = "2026-07-15T00:02:00.000Z"
+    let one = srt_thread("candidate-1")
+    one.group_id = "experiment-1"
+    one.group_name = "Experiment"
+    one.updated_at = "2026-07-15T00:01:00.000Z"
+    let threads: Vec<SidebarRowsThread> = [three, two, one]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+        experiment_candidate_order: srt_candidate_order([
+            ("candidate-1", 0), ("candidate-2", 1), ("candidate-3", 2),
+        ]),
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        .ThreadGroup {
+            key: "group:experiment-1",
+            entry: SidebarRowsThreadGroupEntry {
+                kind: "thread-group",
+                group: SidebarRowsDefaultGroup {
+                    kind: "default", group_id: "experiment-1", group_name: "Experiment",
+                    threads: threads.clone(),
+                },
+            },
+        },
+        srt_group_child(threads[2], "group:experiment-1:thread:candidate-1", 0,
+            "group:experiment-1", false, false, .Some(true), true, false),
+        srt_group_child(threads[1], "group:experiment-1:thread:candidate-2", 1,
+            "group:experiment-1", false, false, .Some(true), false, false),
+        srt_group_child(threads[0], "group:experiment-1:thread:candidate-3", 2,
+            "group:experiment-1", false, false, .Some(true), false, true),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: preserves experiment candidate order in manual mode" {
+    let three = srt_thread("candidate-3")
+    three.group_id = "experiment-1"
+    three.group_name = "Experiment"
+    let two = srt_thread("candidate-2")
+    two.group_id = "experiment-1"
+    two.group_name = "Experiment"
+    let one = srt_thread("candidate-1")
+    one.group_id = "experiment-1"
+    one.group_name = "Experiment"
+    let threads: Vec<SidebarRowsThread> = [three, two, one]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+        experiment_candidate_order: srt_candidate_order([
+            ("candidate-1", 0), ("candidate-2", 1), ("candidate-3", 2),
+        ]),
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        srt_plain(threads[2], 0), srt_plain(threads[1], 1), srt_plain(threads[0], 2),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: collapses Done by default and keeps only its header" {
+    let live = srt_thread("live")
+    let done = srt_thread("done-1")
+    done.done = true
+    let threads: Vec<SidebarRowsThread> = [live, done]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[1].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_locked(threads[0], 0),
+        srt_label(true, done_threads, 1, false),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: leaves collapsed done threads out of the See more count" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..8 { threads.push(srt_thread("live-$i")) }
+    for i in 0..5 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = []
+    for i in 0..5 { done_threads.push(threads[8 + i].clone()) }
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..8 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_label(true, done_threads, 5, false))
+    assert rows == expected
+}
+
+test "sidebar rows: counts every done thread including each member of a done worktree group" {
+    let wt1 = srt_thread("wt-done-1")
+    wt1.done = true
+    wt1.worktree_branch = "feature"
+    wt1.worktree_path = "/repo/wt"
+    let wt2 = srt_thread("wt-done-2")
+    wt2.done = true
+    wt2.worktree_branch = "feature"
+    wt2.worktree_path = "/repo/wt"
+    let done = srt_thread("done-1")
+    done.done = true
+    let live = srt_thread("live")
+    let threads: Vec<SidebarRowsThread> = [wt1, wt2, done, live]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[0].clone(), threads[1].clone(), threads[2].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_locked(threads[3], 0),
+        srt_label(true, done_threads, 3, false),
+    ]
+    assert rows == expected
+}

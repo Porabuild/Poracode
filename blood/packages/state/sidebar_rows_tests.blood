@@ -1,0 +1,364 @@
+namespace state
+
+priv const SRT_RECENT: str = "2026-10-20T12:00:00.000Z"
+priv const SRT_GROUP: str = "project-entries:project-1"
+
+priv fn srt_thread(id: str) -> SidebarRowsThread {
+    SidebarRowsThread {
+        id: id.clone(), project_id: "project-1", title: id.clone(),
+        status: "idle", created_at: SRT_RECENT, updated_at: SRT_RECENT,
+    }
+}
+
+priv fn srt_threads(count: u64, status: str) -> Vec<SidebarRowsThread> {
+    let out: Vec<SidebarRowsThread> = []
+    for i in 0..count {
+        let thread = srt_thread("t-$i")
+        thread.status = status.clone()
+        out.push(move thread)
+    }
+    move out
+}
+
+priv fn srt_collapsed(pairs: Vec<(str, bool)>) -> std.OrderedMap<str, bool> {
+    let map: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1) }
+    move map
+}
+
+priv fn srt_candidate_order(pairs: Vec<(str, u64)>) -> std.OrderedMap<str, u64> {
+    let map: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1) }
+    move map
+}
+
+priv fn srt_set(ids: Vec<str>) -> Vec<str> { let out: Vec<str> = []
+    for id in ids { out.push(id.clone()) }
+    move out }
+
+priv fn srt_plain(thread: SidebarRowsThread, index: u64) -> SidebarRowsRow {
+    .Thread {
+        key: "thread:${thread.id}", thread: thread.clone(), thread_index: index, group: SRT_GROUP
+    }
+}
+
+priv fn srt_locked(thread: SidebarRowsThread, index: u64) -> SidebarRowsRow {
+    .Thread {
+        key: "thread:${thread.id}", thread: thread.clone(), thread_index: index,
+        group: SRT_GROUP, sort_disabled: .Some(true)
+    }
+}
+
+priv fn srt_group_child(
+    thread: SidebarRowsThread, key: str, index: u64, group: str,
+    badge: bool, files: bool, disabled: Option<bool>, first: bool, last: bool,
+) -> SidebarRowsRow {
+    .Thread {
+        key: key.clone(), thread: thread.clone(), thread_index: index, group: group.clone(),
+        show_worktree_badge: badge, show_worktree_files_button: files, sort_disabled: disabled,
+        in_group: true, first_in_group: first, last_in_group: last,
+    }
+}
+
+priv fn srt_worktree_row(
+    threads: Vec<SidebarRowsThread>, path: str, branch: str, entry_index: u64,
+    disabled: bool, live: Vec<str>,
+) -> SidebarRowsRow {
+    .WorktreeGroup {
+        key: "wt:$path",
+        group: SidebarRowsWorktreeGroup {
+            kind: "worktree", threads: threads.clone(), worktree_path: path.clone(), worktree_branch: branch.clone(),
+        },
+        entry_index,
+        sortable_group: SRT_GROUP,
+        sort_disabled: disabled,
+        live_background_thread_ids: live.clone(),
+    }
+}
+
+priv fn srt_label(
+    collapsed: bool, done_threads: Vec<SidebarRowsThread>, done_count: u64,
+    has_protected: bool,
+) -> SidebarRowsRow {
+    .SectionLabel {
+        key: "done-label",
+        label: SidebarRowsLabel {
+            id: "kRANTb", message: "Done ({doneCount})", done_count,
+        },
+        done_threads: done_threads.clone(),
+        has_protected_done_threads: has_protected,
+        collapse_key: "done:project-1",
+        collapsed,
+        done_count,
+    }
+}
+
+priv fn srt_see_more(hidden: u64) -> SidebarRowsRow {
+    .SeeMore { key: "see-more", hidden_count: hidden, section: "" }
+}
+
+priv fn srt_done_see_more(hidden: u64) -> SidebarRowsRow {
+    .SeeMore { key: "done-see-more", hidden_count: hidden, section: "done" }
+}
+
+priv fn srt_worktree_gap_rows(threads: Vec<SidebarRowsThread>) -> Vec<SidebarRowsRow> {
+    sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("/wt", false)]), visible_limit: 10,
+    })
+}
+
+priv fn srt_can_reorder(thread: SidebarRowsThread) -> bool {
+    thread.id != "locked"
+}
+
+test "sidebar rows: shows no See more when the list fits the limit" {
+    let threads = srt_threads(10, "idle")
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_plain(threads[i], i)) }
+    assert rows == expected
+}
+
+test "sidebar rows: caps to the limit and reports the hidden count" {
+    let threads = srt_threads(15, "idle")
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_plain(threads[i], i)) }
+    expected.push(srt_see_more(5))
+    assert rows == expected
+}
+
+test "sidebar rows: keeps pinned threads visible past the limit" {
+    let threads = srt_threads(15, "idle")
+    let pinned = srt_thread("pinned")
+    pinned.starred = true
+    threads[14] = pinned
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = []
+    expected.push(srt_plain(threads[14], 0))
+    for i in 0..9 { expected.push(srt_plain(threads[i], i + 1)) }
+    expected.push(srt_see_more(5))
+    assert rows == expected
+}
+
+test "sidebar rows: places the pinned gap after a whole pinned group" {
+    let g1 = srt_thread("g1")
+    g1.starred = true
+    g1.worktree_path = "/wt"
+    g1.worktree_branch = "b"
+    let g2 = srt_thread("g2")
+    g2.worktree_path = "/wt"
+    g2.worktree_branch = "b"
+    let other = srt_thread("other")
+    let group: Vec<SidebarRowsThread> = [g1, g2]
+    let combined: Vec<SidebarRowsThread> = [group[0].clone(), group[1].clone(), other.clone()]
+    let rows = srt_worktree_gap_rows(combined)
+    let index = sidebar_rows_pinned_gap(rows, srt_candidate_order([]))
+    let .Some(at) = index else { assert false; return }
+    assert at == 3
+    assert sidebar_rows_row_thread_id(rows[at]) is .Some(id) && id == "other"
+    assert sidebar_rows_pinned_gap(srt_worktree_gap_rows(group), srt_candidate_order([])).is_none()
+    let only: Vec<SidebarRowsThread> = [other]
+    assert sidebar_rows_pinned_gap(srt_worktree_gap_rows(only), srt_candidate_order([])).is_none()
+}
+
+test "sidebar rows: counts an experiment's candidates as pinned together in manual order" {
+    let order = srt_candidate_order([("c0", 0), ("c1", 1)])
+    for pinned_candidate in ["c0", "c1"] {
+        let c0 = srt_thread("c0")
+        c0.group_id = "exp"
+        c0.starred = pinned_candidate == "c0"
+        let c1 = srt_thread("c1")
+        c1.group_id = "exp"
+        c1.starred = pinned_candidate == "c1"
+        let pinned = srt_thread("pinned")
+        pinned.starred = true
+        let threads: Vec<SidebarRowsThread> = [c0, c1, pinned, srt_thread("other")]
+        let rows = sidebar_rows_build(SidebarRowsInput {
+            project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+            collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+            experiment_candidate_order: order.clone(),
+        })
+        let index = sidebar_rows_pinned_gap(rows, order)
+        let .Some(at) = index else { assert false; continue }
+        assert sidebar_rows_row_thread_id(rows[at]) is .Some(id) && id == "other"
+    }
+}
+
+test "sidebar rows: keeps actively-running threads visible past the limit" {
+    let threads = srt_threads(15, "idle")
+    threads[12].status = "working"
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..9 { expected.push(srt_plain(threads[i], i)) }
+    expected.push(srt_plain(threads[12], 12))
+    expected.push(srt_see_more(5))
+    assert rows == expected
+}
+
+test "sidebar rows: keeps threads with live background activity visible past the limit" {
+    let threads = srt_threads(15, "idle")
+    let background = srt_thread("background")
+    threads[12] = background
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), live_background_thread_ids: srt_set(["background"]),
+        visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..9 { expected.push(srt_plain(threads[i], i)) }
+    expected.push(srt_plain(threads[12], 12))
+    expected.push(srt_see_more(5))
+    assert rows == expected
+}
+
+test "sidebar rows: reveals the next chunk when the limit grows" {
+    let threads = srt_threads(15, "idle")
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 20,
+    })
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..15 { expected.push(srt_plain(threads[i], i)) }
+    assert rows == expected
+}
+
+test "sidebar rows: hides older idle threads behind See more before recent ones" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..5 {
+        let thread = srt_thread("recent-$i")
+        threads.push(move thread)
+    }
+    for i in 0..8 {
+        let thread = srt_thread("old-$i")
+        thread.created_at = "2020-01-01T00:00:00.000Z"
+        thread.updated_at = "2020-01-01T00:00:00.000Z"
+        threads.push(move thread)
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = []
+    for i in 0..10 { expected.push(srt_locked(threads[i], i)) }
+    expected.push(srt_see_more(3))
+    assert rows == expected
+}
+
+test "sidebar rows: sinks done threads into a trailing Done section ordered by last update" {
+    let done_old = srt_thread("done-old")
+    done_old.done = true
+    done_old.updated_at = "2026-07-01T00:00:00.000Z"
+    let live = srt_thread("live")
+    live.updated_at = "2026-07-10T00:00:00.000Z"
+    let done_new = srt_thread("done-new")
+    done_new.done = true
+    done_new.updated_at = "2026-07-20T00:00:00.000Z"
+    let threads: Vec<SidebarRowsThread> = [done_old, live, done_new]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[2].clone(), threads[0].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_locked(threads[1], 0),
+        srt_label(false, done_threads, 2, false),
+        srt_locked(threads[2], 1),
+        srt_locked(threads[0], 2),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: sinks done threads into a locked Done section in manual mode" {
+    let done_old = srt_thread("done-old")
+    done_old.done = true
+    done_old.updated_at = "2026-07-01T00:00:00.000Z"
+    let live_1 = srt_thread("live-1")
+    live_1.updated_at = "2026-07-02T00:00:00.000Z"
+    let done_starred = srt_thread("done-starred")
+    done_starred.done = true
+    done_starred.starred = true
+    done_starred.updated_at = "2020-01-01T00:00:00.000Z"
+    let done_new = srt_thread("done-new")
+    done_new.done = true
+    done_new.updated_at = "2026-07-20T00:00:00.000Z"
+    let live_2 = srt_thread("live-2")
+    live_2.starred = true
+    live_2.updated_at = "2020-01-01T00:00:00.000Z"
+    let live_3 = srt_thread("live-3")
+    live_3.updated_at = "2026-07-30T00:00:00.000Z"
+    let threads: Vec<SidebarRowsThread> = [done_old, live_1, done_starred, done_new, live_2, live_3]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]), visible_limit: 10,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[3].clone(), threads[0].clone(), threads[2].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_plain(threads[4], 0),
+        srt_plain(threads[1], 1),
+        srt_plain(threads[5], 2),
+        srt_label(false, done_threads, 3, false),
+        srt_locked(threads[3], 3),
+        srt_locked(threads[0], 4),
+        srt_locked(threads[2], 5),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: hides done threads behind See more before live ones in manual mode" {
+    let threads: Vec<SidebarRowsThread> = []
+    for i in 0..3 {
+        let thread = srt_thread("done-$i")
+        thread.done = true
+        threads.push(move thread)
+    }
+    for i in 0..3 {
+        threads.push(srt_thread("live-$i"))
+    }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: srt_collapsed([("done:project-1", false)]), visible_limit: 4,
+    })
+    let done_threads: Vec<SidebarRowsThread> = [threads[0].clone(), threads[1].clone(), threads[2].clone()]
+    let expected: Vec<SidebarRowsRow> = [
+        srt_plain(threads[3], 0),
+        srt_plain(threads[4], 1),
+        srt_plain(threads[5], 2),
+        srt_label(false, done_threads, 3, false),
+        srt_locked(threads[0], 3),
+        srt_see_more(2),
+    ]
+    assert rows == expected
+}
+
+test "sidebar rows: keeps a worktree group live while one member is unfinished" {
+    let done = srt_thread("wt-done")
+    done.done = true
+    done.worktree_branch = "feature"
+    done.worktree_path = "/repo/wt"
+    let live = srt_thread("wt-live")
+    live.worktree_branch = "feature"
+    live.worktree_path = "/repo/wt"
+    let threads: Vec<SidebarRowsThread> = [done, live]
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: "project-1", project_threads: threads.clone(), sort_mode: .Updated,
+        collapsed_worktrees: srt_collapsed([]), visible_limit: 10,
+    })
+    let expected: Vec<SidebarRowsRow> = [
+        srt_worktree_row(threads, "/repo/wt", "feature", 0, true, srt_set([])),
+    ]
+    assert rows == expected
+}

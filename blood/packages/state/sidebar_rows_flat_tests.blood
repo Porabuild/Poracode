@@ -1,0 +1,325 @@
+namespace state
+
+priv fn sft_project(id: str) -> SidebarRowsProject {
+    SidebarRowsProject {
+        id: id.clone(), name: id.clone(), workspace_id: "w1", location_kind: "windows",
+    }
+}
+
+priv fn sft_home() -> SidebarRowsProject {
+    SidebarRowsProject {
+        id: SIDEBAR_ROWS_HOME_ID.clone(), name: SIDEBAR_ROWS_HOME_NAME.clone(),
+        disabled: true, location_kind: "windows",
+    }
+}
+
+priv fn sft_local_one() -> SidebarRowsProject {
+    let project = sft_project("local-1")
+    project.name = "Poracode"
+    move project
+}
+
+priv fn sft_local_two() -> SidebarRowsProject {
+    let project = sft_project("local-2")
+    project.name = "Side Project"
+    move project
+}
+
+priv fn sft_remote_one() -> SidebarRowsProject {
+    let project = sft_project("remote-1")
+    project.name = "Mac Poracode"
+    project.remote_server = "desktop-1"
+    project.remote_id = "rp-1"
+    project.location_kind = "posix"
+    move project
+}
+
+priv fn sft_thread(id: str, project_id: str, updated: str) -> SidebarRowsThread {
+    SidebarRowsThread {
+        id: id.clone(), project_id: project_id.clone(), title: "Thread $id",
+        status: "inactive", created_at: updated.clone(), updated_at: updated.clone(),
+    }
+}
+
+priv fn sft_workspace_one() -> SidebarRowsWorkspace {
+    SidebarRowsWorkspace { id: "w1", name: "Side Hustle" }
+}
+
+priv fn sft_workspaces() -> Vec<SidebarRowsWorkspace> {
+    let list: Vec<SidebarRowsWorkspace> = [sft_workspace_one()]
+    move list
+}
+
+priv fn sft_input(
+    projects: Vec<SidebarRowsProject>,
+    threads: Vec<SidebarRowsThread>,
+) -> SidebarRowsFlatInput {
+    SidebarRowsFlatInput {
+        projects: projects.clone(), threads: threads.clone(), workspaces: sft_workspaces(), home_scope_enabled: true,
+        sort_mode: .Updated,
+    }
+}
+
+priv fn sft_ui() -> SidebarRowsUiState {
+    let ui = sidebar_rows_ui_state()
+    ui.active_workspace = "w1"
+    move ui
+}
+
+priv fn sft_pairs_str(pairs: Vec<(str, str)>) -> std.OrderedMap<str, str> {
+    let map: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1.clone()) }
+    move map
+}
+
+priv fn sft_runtime(server: str, status: str) -> std.OrderedMap<str, str> {
+    sft_pairs_str([(server.clone(), status.clone())])
+}
+
+priv fn sft_row_keys(rows: Vec<SidebarRowsRow>) -> Vec<str> {
+    let keys: Vec<str> = []
+    for row in rows { keys.push(sidebar_rows_row_key(row)) }
+    move keys
+}
+
+priv fn sft_row_disabled(rows: Vec<SidebarRowsRow>) -> Vec<bool> {
+    let flags: Vec<bool> = []
+    for row in rows { flags.push(sidebar_rows_row_sort_disabled(row)) }
+    move flags
+}
+
+priv fn sft_thread_row_ids(rows: Vec<SidebarRowsRow>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in rows {
+        match row {
+            .Thread { thread, .. } => ids.push(thread.id.clone()),
+            _ => {}
+        }
+    }
+    move ids
+}
+
+priv fn sft_tag_for(
+    tags: Vec<SidebarRowsProjectTag>,
+    project_id: str,
+) -> Option<SidebarRowsProjectTag> {
+    for tag in tags {
+        if tag.project_id == project_id { return .Some(tag.clone()) }
+    }
+    .None
+}
+
+priv fn sft_flat_build_rows(threads: Vec<SidebarRowsThread>) -> Vec<SidebarRowsRow> {
+    sidebar_rows_build(SidebarRowsInput {
+        project_id: SIDEBAR_ROWS_FLAT_ID, project_threads: threads.clone(), sort_mode: .Manual,
+        collapsed_worktrees: std.OrderedMap.new<str, bool>(), visible_limit: 20,
+    })
+}
+
+priv fn sft_flat_thread_ids(threads: Vec<SidebarRowsThread>) -> Vec<str> {
+    let rows = sft_flat_build_rows(threads)
+    sft_thread_row_ids(rows)
+}
+
+priv fn sft_drag_for(rows: Vec<SidebarRowsRow>, id: str) -> Option<SidebarRowsDragSource> {
+    for row in rows {
+        if sidebar_rows_row_thread_id(row) is .Some(thread_id) && thread_id == id {
+            return sidebar_rows_drag_source(row)
+        }
+    }
+    .None
+}
+
+priv fn sft_row_index(drag: SidebarRowsDragSource) -> u64 {
+    match drag.sort_index {
+        .Some(index) => index,
+        .None => 0
+    }
+}
+
+priv fn sft_candidate_order(ids: Vec<str>) -> std.OrderedMap<str, u64> {
+    let map: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for i in 0..ids.len() { map.insert(ids[i].clone(), i) }
+    move map
+}
+
+priv fn sft_option_ids(options: Vec<SidebarRowsNewThreadOption>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for option in options { ids.push(option.id.clone()) }
+    move ids
+}
+
+test "sidebar flat: does not rebuild parent rows for background command, config, or turn-timing updates" {
+    let project = sft_local_one()
+    let foreground = sft_thread("foreground", "local-1", "2026-08-02T10:00:00.000Z")
+    let background = sft_thread("background", "local-1", "2026-08-01T10:00:00.000Z")
+    let threads: Vec<SidebarRowsThread> = [foreground, background]
+    let cache = sidebar_rows_thread_list_cache()
+    assert cache.update(threads)
+    let rows_before = sidebar_rows_flat_model(
+        sft_input([project.clone()], threads), sft_ui()
+    ).rows
+    let changed = sft_thread("background", "local-1", "2026-08-01T10:00:00.000Z")
+    changed.provider = "changed-command-list"
+    changed.presentation = "gui"
+    changed.raw = "{\"sessionConfigOptions\":[]}"
+    let updated: Vec<SidebarRowsThread> = [threads[0].clone(), changed]
+    assert !cache.update(updated)
+    assert cache.threads[1].provider == "" && cache.threads[1].raw == ""
+    let rows_after = sidebar_rows_flat_model(
+        sft_input([project], threads), sft_ui()
+    ).rows
+    assert sft_row_keys(rows_after) == sft_row_keys(rows_before)
+    assert sft_row_keys(rows_before) == ["thread:foreground", "thread:background"]
+}
+
+test "sidebar flat: rebuilds rows when order, protection, visibility, or grouping changes" {
+    let project = sft_local_one()
+    let newer = sft_thread("newer", "local-1", "2026-08-02T10:00:00.000Z")
+    let older = sft_thread("older", "local-1", "2026-08-01T10:00:00.000Z")
+    let threads: Vec<SidebarRowsThread> = [newer.clone(), older.clone()]
+    let cache = sidebar_rows_thread_list_cache()
+    assert cache.update(threads)
+    let initial = sidebar_rows_flat_model(sft_input([project.clone()], threads), sft_ui())
+    assert sft_row_keys(initial.rows) == ["thread:newer", "thread:older"]
+
+    let older_moved = sft_thread("older", "local-1", "2026-08-03T10:00:00.000Z")
+    let reordered: Vec<SidebarRowsThread> = [newer.clone(), older_moved.clone()]
+    assert cache.update(reordered)
+    let after_order = sidebar_rows_flat_model(sft_input([project.clone()], reordered), sft_ui())
+    assert sft_row_keys(after_order.rows) == ["thread:older", "thread:newer"]
+
+    let ui_one = sft_ui()
+    ui_one.thread_list_limits.insert(SIDEBAR_ROWS_FLAT_ID.clone(), 1)
+    let newer_working = newer.clone()
+    newer_working.status = "working"
+    let protected: Vec<SidebarRowsThread> = [newer_working.clone(), older_moved.clone()]
+    assert cache.update(protected)
+    let after_protection = sidebar_rows_flat_model(
+        sft_input([project.clone()], protected), ui_one
+    )
+    assert sft_thread_row_ids(after_protection.rows) == ["newer"]
+
+    let newer_archived = newer_working.clone()
+    newer_archived.archived = true
+    let hidden: Vec<SidebarRowsThread> = [newer_archived, older_moved.clone()]
+    assert cache.update(hidden)
+    let after_archive = sidebar_rows_flat_model(
+        sft_input([project.clone()], hidden), sft_ui()
+    )
+    assert sft_row_keys(after_archive.rows) == ["thread:older"]
+
+    let newer_grouped = newer_working.clone()
+    newer_grouped.archived = false
+    newer_grouped.worktree_path = "/shared-worktree"
+    newer_grouped.worktree_branch = "feature/shared"
+    let older_grouped = older_moved.clone()
+    older_grouped.worktree_path = "/shared-worktree"
+    older_grouped.worktree_branch = "feature/shared"
+    let grouped: Vec<SidebarRowsThread> = [newer_grouped, older_grouped]
+    assert cache.update(grouped)
+    let after_group = sidebar_rows_flat_model(sft_input([project], grouped), sft_ui())
+    assert sft_row_keys(after_group.rows) == ["wt:/shared-worktree"]
+}
+
+test "sidebar flat: offers one new-thread target per project and remembers its reachable environment" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let mac = sft_remote_one()
+    mac.name = "Poracode"
+    let input = sft_input([home, local.clone(), mac.clone()], [])
+    input.server_labels = sft_pairs_str([("desktop-1", "MacBook")])
+    input.runtime = sft_runtime("desktop-1", "online")
+    let ui = sft_ui()
+    ui.last_used.insert(mac.id.clone(), 1)
+    let model = sidebar_rows_flat_model(input, ui)
+    assert sft_option_ids(model.new_thread_options) == [SIDEBAR_ROWS_HOME_ID.clone(), mac.id.clone()]
+    assert model.new_thread_options[0].name == "Home"
+    assert model.new_thread_options[1].name == "Poracode"
+    assert model.new_thread_options.len() == 2
+
+    sidebar_rows_ui_mark_project_used(mut ui, local.id, 2)
+    let model = sidebar_rows_flat_model(input, ui)
+    assert sft_option_ids(model.new_thread_options) == [SIDEBAR_ROWS_HOME_ID.clone(), local.id.clone()]
+    sidebar_rows_ui_mark_project_used(mut ui, mac.id, 3)
+    let model = sidebar_rows_flat_model(input, ui)
+    assert sft_option_ids(model.new_thread_options) == [SIDEBAR_ROWS_HOME_ID.clone(), mac.id.clone()]
+
+    input.runtime = sft_runtime("desktop-1", "offline")
+    let model = sidebar_rows_flat_model(input, ui)
+    assert sft_option_ids(model.new_thread_options) == [SIDEBAR_ROWS_HOME_ID.clone(), local.id.clone()]
+
+    sidebar_rows_ui_choose_new_thread(mut ui, local.id, 4)
+    assert ui.view == SidebarRowsView.Draft { project_id: local.id.clone() }
+    assert ui.last_project_by_workspace.get_cloned("w1") == .Some(local.id.clone())
+    assert (ui.last_used.get_cloned(local.id.clone()) ?? 0) > 3
+
+    input.runtime = sft_runtime("desktop-1", "online")
+    let model = sidebar_rows_flat_model(input, ui)
+    assert sft_option_ids(model.new_thread_options) == [SIDEBAR_ROWS_HOME_ID.clone(), local.id.clone()]
+    assert model.new_thread_options[1].id == local.id
+}
+
+test "sidebar flat: shows Home threads alongside project threads with the new-thread row" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let h1 = sft_thread("h1", SIDEBAR_ROWS_HOME_ID, "2026-08-02T10:00:00.000Z")
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let model = sidebar_rows_flat_model(
+        sft_input([home, local], [h1, p1]), sft_ui()
+    )
+    assert sft_row_keys(model.rows) == ["thread:h1", "thread:p1"]
+    assert model.new_thread_target == .Some(SIDEBAR_ROWS_HOME_ID.clone())
+    let home_tag = sft_tag_for(model.project_tags, SIDEBAR_ROWS_HOME_ID)
+    assert home_tag is .Some(tag) && tag.name == "Home"
+    let local_tag = sft_tag_for(model.project_tags, "local-1")
+    assert local_tag is .Some(tag) && tag.name == "Poracode"
+}
+
+test "sidebar flat: shows manual order across projects with starred threads first and lets live rows reorder" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let second = sft_local_two()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let s1 = sft_thread("s1", "local-2", "2026-08-04T10:00:00.000Z")
+    s1.done = true
+    let p2 = sft_thread("p2", "local-1", "2026-08-03T10:00:00.000Z")
+    let s2 = sft_thread("s2", "local-2", "2026-08-02T10:00:00.000Z")
+    s2.starred = true
+    let input = sft_input([home, local, second], [p1, s1, p2, s2])
+    input.sort_mode = .Manual
+    let ui = sft_ui()
+    ui.collapsed_worktrees.insert("done:__flat__", false)
+    let model = sidebar_rows_flat_model(input, ui)
+    assert sft_row_keys(model.rows) == [
+        "thread:s2", "thread:p1", "thread:p2", "done-label", "thread:s1",
+    ]
+    assert sft_row_disabled(model.rows) == [false, false, false, false, true]
+    assert model.pinned_gap_index == .Some(1)
+    let gaps: Vec<bool> = []
+    for i in 0..model.rows.len() { gaps.push(model.pinned_gap_index == .Some(i)) }
+    assert gaps == [false, true, false, false, false]
+    assert sft_row_keys(model.main_rows) == ["thread:s2", "thread:p1", "thread:p2"]
+    let .Some(done_header) = model.done_header.clone() else { assert false; return }
+    assert sidebar_rows_row_kind(done_header) == "section-label"
+    assert sft_row_keys(model.done_rows) == ["thread:s1"]
+}
+
+test "sidebar flat: leaves remote mirror rows draggable in manual order and keeps them in the stored order" {
+    let home = sft_home()
+    let local = sft_local_one()
+    let remote = sft_remote_one()
+    let p1 = sft_thread("p1", "local-1", "2026-08-01T10:00:00.000Z")
+    let r1 = sft_thread("r1", "remote-1", "2026-08-03T10:00:00.000Z")
+    r1.remote_server = "desktop-1"
+    r1.remote_id = "r1"
+    let p2 = sft_thread("p2", "local-1", "2026-08-02T10:00:00.000Z")
+    let input = sft_input([home, local, remote], [p1, r1, p2])
+    input.sort_mode = .Manual
+    input.runtime = sft_runtime("desktop-1", "online")
+    let model = sidebar_rows_flat_model(input, sft_ui())
+    assert sft_row_keys(model.rows) == ["thread:p1", "thread:r1", "thread:p2"]
+    assert sft_row_disabled(model.rows) == [false, false, false]
+    let .Thread { thread, .. } = model.rows[1] else { assert false; return }
+    assert thread.remote_server == "desktop-1"
+}

@@ -1,0 +1,219 @@
+namespace state
+
+/// Thread count for one project in the project selector.
+pub struct SidebarRowsThreadCount {
+    pub project_id: str
+    pub count: u64 = 0
+}
+
+/// Derived flat-list state: filtered projects/threads, controller props, tags, and rows.
+pub struct SidebarRowsFlatModel {
+    pub workspace_projects: Vec<SidebarRowsProject> = []
+    pub visible_projects: Vec<SidebarRowsProject> = []
+    pub actionable_projects: Vec<SidebarRowsProject> = []
+    pub filterable_project_ids: Vec<str> = []
+    pub active_project_filter: Option<Vec<str>> = .None
+    pub new_thread_options: Vec<SidebarRowsNewThreadOption> = []
+    pub project_tags: Vec<SidebarRowsProjectTag> = []
+    pub listable_threads: Vec<SidebarRowsThread> = []
+    pub visible_threads: Vec<SidebarRowsThread> = []
+    pub selection_threads: Vec<SidebarRowsThread> = []
+    pub thread_counts: Vec<SidebarRowsThreadCount> = []
+    pub done_thread_count: u64 = 0
+    pub show_done: bool = false
+    pub rows: Vec<SidebarRowsRow> = []
+    pub main_rows: Vec<SidebarRowsRow> = []
+    pub done_header: Option<SidebarRowsRow> = .None
+    pub done_rows: Vec<SidebarRowsRow> = []
+    pub pinned_gap_index: Option<u64> = .None
+    pub show_filter_head: bool = false
+    pub new_thread_target: Option<str> = .None
+    pub new_thread_inline: bool = false
+    pub new_thread_has_draft: bool = false
+    pub new_thread_active: bool = false
+}
+
+priv fn sidebar_rows_filter_contains(filter: Option<Vec<str>>, id: str) -> bool {
+    match filter {
+        .None => true,
+        .Some(ids) => sidebar_rows_id_list_contains(ids, id),
+    }
+}
+
+/// Builds the complete flat/compact list model from the current projects,
+/// threads, runtime status, workspace scope, and persisted client UI state.
+/// Filtering, visibility, new-thread targeting, row paging, Done splitting,
+/// pinned-gap placement, tags, and stable selection all share this one pass.
+pub fn sidebar_rows_flat_model(
+    input: SidebarRowsFlatInput,
+    ui: SidebarRowsUiState,
+) -> SidebarRowsFlatModel {
+    let project_model = sidebar_rows_project_model(input, ui)
+    let active = sidebar_rows_active_workspace(input.workspaces, ui.active_workspace)
+    let known = sidebar_rows_known_workspaces(input.workspaces)
+    let model = SidebarRowsFlatModel {}
+
+    let visible_ids = Set.new<str>()
+    for project in project_model.visible_projects {
+        let _ = visible_ids.insert(project.id.clone())
+    }
+    let hidden_ids = Set.new<str>()
+    for id in input.hidden_thread_ids { let _ = hidden_ids.insert(id.clone()) }
+
+    let listable: Vec<SidebarRowsThread> = []
+    for thread in input.threads {
+        if thread.archived || hidden_ids.contains(thread.id) { continue }
+        if !visible_ids.contains(thread.project_id) { continue }
+        if !sidebar_rows_thread_in_workspace(
+            thread.project_id, thread.workspace_id, input.workspaces, input.compact,
+            input.compact_workspace_filter, active, known
+        ) { continue }
+        listable.push(thread.clone())
+    }
+    model.listable_threads = listable
+    model.show_done = input.compact && ui.flat_list_show_done
+    let listable_for_view = model.listable_threads.clone()
+    if input.compact {
+        let visible: Vec<SidebarRowsThread> = []
+        for thread in listable_for_view {
+            if thread.done == model.show_done { visible.push(thread.clone()) }
+        }
+        model.visible_threads = move visible
+    } else {
+        for thread in listable_for_view {
+            model.visible_threads.push(thread.clone())
+        }
+    }
+    if input.compact {
+        let count = 0u64
+        for thread in model.listable_threads {
+            if thread.done && sidebar_rows_filter_contains(project_model.active_project_filter, thread.project_id) {
+                count += 1
+            }
+        }
+        model.done_thread_count = count
+    }
+
+    let visible_for_selection = model.visible_threads.clone()
+    match project_model.active_project_filter {
+        .Some(ids) => {
+            for thread in visible_for_selection {
+                if sidebar_rows_id_list_contains(ids, thread.project_id) {
+                    model.selection_threads.push(thread.clone())
+                }
+            }
+        }
+        .None => model.selection_threads = visible_for_selection
+    }
+
+    let counts: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for thread in model.visible_threads {
+        let current = counts.get_cloned(thread.project_id) ?? 0
+        counts.insert(thread.project_id.clone(), current + 1)
+    }
+    for key in counts.keys() {
+        model.thread_counts.push(SidebarRowsThreadCount {
+            project_id: key.clone(),
+            count: counts.get_cloned(key) ?? 0,
+        })
+    }
+
+    let preferred = sidebar_rows_view_open_draft_project(ui)
+    let target = sidebar_rows_pick_new_thread_project(
+        model.selection_threads, project_model.actionable_projects,
+        project_model.active_project_filter, preferred
+    )
+    if target is .Some(project_id) {
+        model.new_thread_target = .Some(project_id.clone())
+        model.new_thread_has_draft = sidebar_rows_ui_has_draft(ui, project_id)
+        model.new_thread_active = sidebar_rows_ui_is_draft_active(ui, project_id)
+    }
+
+    for project in project_model.visible_projects {
+        model.project_tags.push(sidebar_rows_tag(project, input.server_labels))
+    }
+
+    let visible_limit = sidebar_rows_ui_limit(ui, SIDEBAR_ROWS_FLAT_ID, SIDEBAR_ROWS_FLAT_PAGE_SIZE)
+    let done_limit = sidebar_rows_ui_limit(
+        ui, SIDEBAR_ROWS_FLAT_DONE_SCOPE, SIDEBAR_ROWS_FLAT_PAGE_SIZE
+    )
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: SIDEBAR_ROWS_FLAT_ID,
+        project_threads: model.selection_threads.clone(),
+        sort_mode: input.sort_mode,
+        collapsed_worktrees: ui.collapsed_worktrees.clone(),
+        expand_all_groups: false,
+        visible_limit,
+        live_background_thread_ids: input.live_background_thread_ids.clone(),
+        open_thread_ids: input.open_thread_ids.clone(),
+        experiment_candidate_order: input.experiment_candidate_order.clone(),
+        done_visible_limit: .Some(done_limit),
+    })
+    let sections = sidebar_rows_split_sections(rows)
+    model.pinned_gap_index = sidebar_rows_pinned_gap(
+        sections.main_rows, input.experiment_candidate_order
+    )
+    model.rows = rows
+    model.main_rows = sections.main_rows
+    model.done_header = sections.done_header
+    model.done_rows = sections.done_rows
+
+    model.workspace_projects = project_model.workspace_projects
+    model.visible_projects = project_model.visible_projects
+    model.actionable_projects = project_model.actionable_projects
+    model.filterable_project_ids = project_model.filterable_project_ids
+    model.active_project_filter = project_model.active_project_filter
+    model.new_thread_options = project_model.new_thread_options
+    model.show_filter_head = project_model.show_filter_head
+    model.new_thread_inline = model.show_filter_head
+    move model
+}
+
+/// Identity-preserving flat-list thread projection: only fields that affect
+/// rows trigger a rebuild; command lists, session config, and turn timing do
+/// not. Keeps the previous list when unchanged so callers can skip rebuilding.
+pub struct SidebarRowsThreadListCache {
+    pub threads: Vec<SidebarRowsThread> = []
+    pub revision: u64 = 0
+    priv initialized: bool = false
+}
+
+/// Creates an empty list-field identity cache.
+pub fn sidebar_rows_thread_list_cache() -> SidebarRowsThreadListCache {
+    SidebarRowsThreadListCache {}
+}
+
+priv fn sidebar_rows_same_list_fields(a: SidebarRowsThread, b: SidebarRowsThread) -> bool {
+    a.id == b.id && a.project_id == b.project_id && a.workspace_id == b.workspace_id &&
+        a.title == b.title && a.status == b.status && a.attention == b.attention &&
+        a.archived == b.archived && a.done == b.done && a.starred == b.starred &&
+        a.group_id == b.group_id && a.group_name == b.group_name &&
+        a.worktree_path == b.worktree_path && a.worktree_branch == b.worktree_branch &&
+        a.created_at == b.created_at && a.updated_at == b.updated_at
+}
+
+/// Whether list-relevant fields changed between two thread snapshots.
+pub fn sidebar_rows_threads_need_rebuild(
+    previous: Vec<SidebarRowsThread>,
+    next: Vec<SidebarRowsThread>,
+) -> bool {
+    if previous.len() != next.len() { return true }
+    for i in 0..next.len() {
+        if !sidebar_rows_same_list_fields(previous[i], next[i]) { return true }
+    }
+    false
+}
+
+/// Updates the cache and returns true when callers must rebuild rows.
+pub fn SidebarRowsThreadListCache.update(
+    mut cache: SidebarRowsThreadListCache,
+    next: Vec<SidebarRowsThread>,
+) -> bool {
+    if cache.initialized && !sidebar_rows_threads_need_rebuild(cache.threads, next) {
+        return false
+    }
+    cache.initialized = true
+    cache.threads = next.clone()
+    cache.revision += 1
+    true
+}

@@ -1,0 +1,241 @@
+namespace state
+
+priv fn sidebar_rows_id_list_contains(ids: Vec<str>, id: str) -> bool {
+    for item in ids { if item == id { return true } }
+    false
+}
+
+priv fn sidebar_rows_is_turn_active(status: str) -> bool {
+    status == "launching" || status == "working" || status == "needs_approval" || status == "needs_reply"
+}
+
+/// Pinned, attention-needing, or live-background threads never hide behind
+/// "See more".
+pub fn sidebar_rows_thread_is_protected(
+    thread: SidebarRowsThread,
+    live_background_thread_ids: Vec<str>,
+) -> bool {
+    thread.starred || sidebar_rows_is_turn_active(thread.status) || thread.status == "error" ||
+        sidebar_rows_id_list_contains(live_background_thread_ids, thread.id)
+}
+
+/// Groups project threads into worktree groups (multi-member worktrees at the
+/// first member's position) and then default groups sharing a non-empty group
+/// id. Groups of one dissolve into standalone entries.
+pub fn sidebar_rows_group_threads(threads: Vec<SidebarRowsThread>) -> Vec<SidebarRowsEntry> {
+    let worktree_all: std.OrderedMap<str, Vec<SidebarRowsThread>> = std.OrderedMap.new<str, Vec<SidebarRowsThread>>()
+    let worktree_paths: Vec<str> = []
+    for thread in threads {
+        if thread.worktree_path.is_empty() { continue }
+        if !worktree_all.contains(thread.worktree_path) {
+            worktree_paths.push(thread.worktree_path.clone())
+        }
+        let list = worktree_all.remove(thread.worktree_path) ?? []
+        list.push(thread.clone())
+        worktree_all.insert(thread.worktree_path.clone(), move list)
+    }
+    let worktree_groups: std.OrderedMap<str, SidebarRowsWorktreeGroup> =
+        std.OrderedMap.new<str, SidebarRowsWorktreeGroup>()
+    let worktree_grouped_ids = Set.new<str>()
+    for path in worktree_paths {
+        let .Some(list) = worktree_all.get_cloned(path) else { continue }
+        if list.len() < 2 { continue }
+        let branch = if list[0].worktree_branch.is_empty() {
+            path.clone()
+        } else {
+            list[0].worktree_branch.clone()
+        }
+        let group_threads: Vec<SidebarRowsThread> = []
+        for thread in list {
+            worktree_grouped_ids.insert(thread.id.clone())
+            group_threads.push(thread.clone())
+        }
+        worktree_groups.insert(path.clone(), SidebarRowsWorktreeGroup {
+            kind: "worktree", threads: move group_threads, worktree_path: path.clone(), worktree_branch: branch
+        })
+    }
+
+    let group_id_all: std.OrderedMap<str, Vec<SidebarRowsThread>> = std.OrderedMap.new<str, Vec<SidebarRowsThread>>()
+    let group_id_keys: Vec<str> = []
+    for thread in threads {
+        if thread.group_id.is_empty() || worktree_grouped_ids.contains(thread.id) { continue }
+        if !group_id_all.contains(thread.group_id) { group_id_keys.push(thread.group_id.clone()) }
+        let list = group_id_all.remove(thread.group_id) ?? []
+        list.push(thread.clone())
+        group_id_all.insert(thread.group_id.clone(), move list)
+    }
+    let group_id_groups: std.OrderedMap<str, SidebarRowsDefaultGroup> =
+        std.OrderedMap.new<str, SidebarRowsDefaultGroup>()
+    for key in group_id_keys {
+        let .Some(list) = group_id_all.get_cloned(key) else { continue }
+        if list.len() < 2 { continue }
+        let name = if list[0].group_name.is_empty() { list[0].title.clone() } else { list[0].group_name.clone() }
+        let group_threads: Vec<SidebarRowsThread> = []
+        for thread in list { group_threads.push(thread.clone()) }
+        group_id_groups.insert(key.clone(), SidebarRowsDefaultGroup {
+            kind: "default", group_id: key.clone(), group_name: name, threads: move group_threads
+        })
+    }
+
+    let emitted_worktree = Set.new<str>()
+    let emitted_group = Set.new<str>()
+    let entries: Vec<SidebarRowsEntry> = []
+    for thread in threads {
+        if !thread.worktree_path.is_empty() && worktree_groups.contains(thread.worktree_path) {
+            if !emitted_worktree.contains(thread.worktree_path) {
+                emitted_worktree.insert(thread.worktree_path.clone())
+                if worktree_groups.get_cloned(thread.worktree_path) is .Some(group) {
+                    entries.push(.WorktreeGroup { group })
+                }
+            }
+            continue
+        }
+        if !thread.group_id.is_empty() && group_id_groups.contains(thread.group_id) {
+            if !emitted_group.contains(thread.group_id) {
+                emitted_group.insert(thread.group_id.clone())
+                if group_id_groups.get_cloned(thread.group_id) is .Some(group) {
+                    entries.push(.ThreadGroup { group })
+                }
+            }
+            continue
+        }
+        entries.push(.Thread { thread: thread.clone() })
+    }
+    move entries
+}
+
+/// True when a standalone thread or any group member is starred.
+pub fn sidebar_rows_entry_is_starred(entry: SidebarRowsEntry) -> bool {
+    match entry {
+        .Thread { thread } => thread.starred
+        .WorktreeGroup { group } => group.threads.any { thread => thread.starred }
+        .ThreadGroup { group } => group.threads.any { thread => thread.starred }
+    }
+}
+
+/// True when a thread is done or every member of a group is done.
+pub fn sidebar_rows_entry_is_done(entry: SidebarRowsEntry) -> bool {
+    match entry {
+        .Thread { thread } => thread.done
+        .WorktreeGroup { group } => group.threads.all { thread => thread.done }
+        .ThreadGroup { group } => group.threads.all { thread => thread.done }
+    }
+}
+
+/// Newest updatedAt timestamp among an entry's threads.
+pub fn sidebar_rows_entry_latest_updated(entry: SidebarRowsEntry) -> str {
+    match entry {
+        .Thread { thread } => thread.updated_at.clone()
+        .WorktreeGroup { group } => sidebar_rows_latest_updated(group.threads)
+        .ThreadGroup { group } => sidebar_rows_latest_updated(group.threads)
+    }
+}
+
+/// Newest createdAt timestamp among an entry's threads.
+pub fn sidebar_rows_entry_latest_created(entry: SidebarRowsEntry) -> str {
+    match entry {
+        .Thread { thread } => thread.created_at.clone()
+        .WorktreeGroup { group } => sidebar_rows_latest_created(group.threads)
+        .ThreadGroup { group } => sidebar_rows_latest_created(group.threads)
+    }
+}
+
+priv fn sidebar_rows_latest_updated(threads: Vec<SidebarRowsThread>) -> str {
+    if threads.is_empty() { return "" }
+    let latest = threads[0].updated_at.clone()
+    for thread in threads {
+        if thread.updated_at > latest { latest = thread.updated_at.clone() }
+    }
+    move latest
+}
+
+priv fn sidebar_rows_latest_created(threads: Vec<SidebarRowsThread>) -> str {
+    if threads.is_empty() { return "" }
+    let latest = threads[0].created_at.clone()
+    for thread in threads {
+        if thread.created_at > latest { latest = thread.created_at.clone() }
+    }
+    move latest
+}
+
+/// Whether an entry holds any of the listed thread ids.
+pub fn sidebar_rows_entry_has_thread(entry: SidebarRowsEntry, thread_ids: Vec<str>) -> bool {
+    match entry {
+        .Thread { thread } => sidebar_rows_id_list_contains(thread_ids, thread.id)
+        .WorktreeGroup { group } => group.threads.any { thread => sidebar_rows_id_list_contains(thread_ids, thread.id) }
+        .ThreadGroup { group } => group.threads.any { thread => sidebar_rows_id_list_contains(thread_ids, thread.id) }
+    }
+}
+
+/// All threads held by an entry, in entry order (used for Done counts and
+/// batch actions).
+pub fn sidebar_rows_entry_threads(entry: SidebarRowsEntry) -> Vec<SidebarRowsThread> {
+    let threads: Vec<SidebarRowsThread> = []
+    match entry {
+        .Thread { thread } => threads.push(thread.clone())
+        .WorktreeGroup { group } => {
+            for thread in group.threads { threads.push(thread.clone()) }
+        }
+        .ThreadGroup { group } => {
+            for thread in group.threads { threads.push(thread.clone()) }
+        }
+    }
+    move threads
+}
+
+/// One project-flat page: protected items (starred, active/error, live
+/// background) stay visible; remaining slots fill in list order.
+pub fn sidebar_rows_select_visible_entries(
+    items: Vec<SidebarRowsEntry>,
+    limit: u64,
+    live_background_thread_ids: Vec<str>,
+) -> SidebarRowsVisibleSelection {
+    let result = SidebarRowsVisibleSelection {}
+    if items.len() <= limit {
+        let all: Vec<bool> = []
+        for _i in 0..items.len() { all.push(true) }
+        result.visible = move all
+        result.hidden_count = 0
+        return move result
+    }
+    let visible: Vec<bool> = []
+    let count = 0u64
+    for i in 0..items.len() {
+        let protected = sidebar_rows_entry_is_protected(items[i], live_background_thread_ids)
+        visible.push(protected)
+        if protected { count += 1 }
+    }
+    let remaining = if count >= limit { 0u64 } else { limit - count }
+    let final_visible: Vec<bool> = []
+    for i in 0..visible.len() {
+        let was = visible[i]
+        if !was && remaining > 0 {
+            final_visible.push(true)
+            remaining -= 1
+        } else {
+            final_visible.push(was)
+        }
+    }
+    let visible_count = 0u64
+    for i in 0..final_visible.len() {
+        if final_visible[i] { visible_count += 1 }
+    }
+    result.visible = move final_visible
+    result.hidden_count = items.len() - visible_count
+    move result
+}
+
+priv fn sidebar_rows_entry_is_protected(
+    entry: SidebarRowsEntry,
+    live_background_thread_ids: Vec<str>,
+) -> bool {
+    match entry {
+        .Thread { thread } => sidebar_rows_thread_is_protected(thread, live_background_thread_ids)
+        .WorktreeGroup { group } => group.threads.any { thread =>
+            sidebar_rows_thread_is_protected(thread, live_background_thread_ids)
+        }
+        .ThreadGroup { group } => group.threads.any { thread =>
+            sidebar_rows_thread_is_protected(thread, live_background_thread_ids)
+        }
+    }
+}
