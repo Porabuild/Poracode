@@ -1,0 +1,154 @@
+namespace state
+
+test "provider login: uses host-selected terminal command and local WSL project only after admission" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    let status_json = login_session_test_status_wire("fixture", "Fixture", "missing", "wsl", "Fixture", "fixture login", false, r#"[{"id":"terminal","name":"Terminal","type":"terminal","env":{"PRIVATE":"fixture"}}]"#)
+    let envelope = login_session_test_statuses_envelope(status_json)
+    let s = LoginSessionState.new()
+    let existing = s.start_login(login_session_test_wsl_project(), "Existing", "existing login", [], .None, LoginSessionUrlPolicy {}, 0)
+    let _ = s.take_intents()
+    let f = LoginSessionProviderFlow.new()
+    assert f.start_flow(
+        mut c,
+        LoginFlowTarget {agent_kind:"fixture", env_kind:"wsl", distro:"Fixture", runtime:"", method_id:"terminal", terminal:false}
+    )
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.path == "/api/git/call" && req.required == protocol.scope_bit("session:operate")
+    assert protocol.call_name(req.body)? == "refreshAgentStatuses"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"wslDistros\":[\"Fixture\"],\"scope\":{\"agentKinds\":[\"fixture\"],\"envs\":[{\"kind\":\"wsl\",\"distro\":\"Fixture\"}]}}"
+    assert c.accept(req, 200, envelope, "")
+    f.update(mut c, [], true)
+    assert f.phase == "awaiting-admission" && f.command == "fixture login"
+    assert f.env.len() == 1 && f.env[0].key == "PRIVATE" && f.env[0].value == "fixture"
+    assert login_session_test_active_shell(s) == existing
+    assert login_session_test_intent(s.take_intents(), "shell-start").is_none()
+    assert !f.admit(mut s, true, "", 0)
+    assert f.phase == "failed" && f.error.contains("already open")
+    assert login_session_test_active_shell(s) == existing
+    assert s.take_intents().is_empty()
+    let s2 = LoginSessionState.new()
+    let f2 = LoginSessionProviderFlow.new()
+    assert f2.start_flow(
+        mut c,
+        LoginFlowTarget {agent_kind:"fixture", env_kind:"wsl", distro:"Fixture", runtime:"", method_id:"terminal", terminal:false}
+    )
+    let .Some(req2) = c.take() else { assert false; return }
+    assert c.accept(req2, 200, envelope, "")
+    f2.update(mut c, [], true)
+    assert f2.phase == "awaiting-admission" && s2.active.is_none() && s2.take_intents().is_empty()
+    assert f2.admit(mut s2, true, "", 0)
+    assert f2.opened && f2.phase == "opened" && !f2.shell_id.is_empty()
+    assert login_session_test_active_shell(s2) == f2.shell_id
+    let intents = s2.take_intents()
+    let start = login_session_test_intent(intents, "shell-start")
+    assert start is .Some(intent) && intent.start_in_home
+    assert start is .Some(intent) && intent.project_location.contains("\"kind\":\"wsl\"") && intent.project_location.contains("\"distro\":\"Fixture\"")
+    let write = login_session_test_intent(intents, "shell-write")
+    assert write.is_some()
+    let script = if write is .Some(intent) { intent.command.clone() } else { "" }
+    let inner = login_session_test_unwrap_bash(script)
+    assert inner.contains("clear; PRIVATE='fixture' BROWSER='/bin/true' DISPLAY='' WAYLAND_DISPLAY='' fixture login")
+    // Post-completion refresh preserves the same discovery scope.
+    assert f2.notify_command_complete(mut c, f2.shell_id)
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    assert protocol.call_name(refresh_req.body)? == "refreshAgentStatuses"
+    assert protocol.field_json(std.json.Cursor.new(refresh_req.body), "payload")? == "{\"wslDistros\":[\"Fixture\"],\"scope\":{\"agentKinds\":[\"fixture\"],\"envs\":[{\"kind\":\"wsl\",\"distro\":\"Fixture\"}]}}"
+    let woke = login_session_test_status_wire("fixture", "Fixture", "authenticated", "wsl", "Fixture", "fixture login", false, "")
+    assert c.accept(refresh_req, 200, login_session_test_statuses_envelope(woke), "")
+    f2.update(mut c, [], true)
+    assert f2.post_status is .Some(found) && found.auth_state == "authenticated"
+    assert c.receipts_idle()
+}
+
+test "provider login: denied scope, cancellation, stale authority and retry preserve flow ownership" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    c.scopes = protocol.scope_bit("session:read")
+    let denied = LoginSessionProviderFlow.new()
+    assert !denied.start_flow(
+        mut c,
+        LoginFlowTarget {agent_kind:"fixture", env_kind:"wsl", distro:"Fixture", runtime:"", method_id:"terminal", terminal:false}
+    )
+    assert denied.phase == "failed" && denied.error == "Permission denied" && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    let status_json = login_session_test_status_wire("fixture", "Fixture", "missing", "wsl", "Fixture", "fixture login", false, r#"[{"id":"terminal","name":"Terminal","type":"terminal"}]"#)
+    let envelope = login_session_test_statuses_envelope(status_json)
+    let f = LoginSessionProviderFlow.new()
+    assert f.start_flow(
+        mut c,
+        LoginFlowTarget {agent_kind:"fixture", env_kind:"wsl", distro:"Fixture", runtime:"", method_id:"terminal", terminal:false}
+    )
+    let .Some(first_req) = c.take() else { assert false; return }
+    f.cancel(mut c)
+    assert f.phase == "cancelled" && c.accept(first_req, 200, envelope, "")
+    f.update(mut c, [], true)
+    assert c.receipts_idle() && f.phase == "cancelled"
+    let retry = LoginSessionProviderFlow.new()
+    assert retry.start_flow(
+        mut c,
+        LoginFlowTarget {agent_kind:"fixture", env_kind:"wsl", distro:"Fixture", runtime:"", method_id:"terminal", terminal:false}
+    )
+    let .Some(bad_req) = c.take() else { assert false; return }
+    assert c.accept(bad_req, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    retry.update(mut c, [], true)
+    assert retry.phase == "failed" && retry.error == "Denied"
+    assert retry.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    c.nonce = "other-client"
+    assert c.accept(retry_req, 200, envelope, "")
+    retry.update(mut c, [], true)
+    assert retry.phase == "failed" && retry.error == "Connection changed."
+    assert !c.receipts_idle()
+}
+
+test "agent auth: ACP sign-in chains one scoped refresh and releases on authority loss" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    let status = protocol.LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"wsl", env_distro:"Ubuntu", auth_methods:[protocol.LoginSessionAuthMethod { id:"oauth", name:"OAuth", kind:"agent" }] }
+    let a = LoginSessionAgentState.new()
+    assert a.start_authenticate(mut c, status, "oauth", ["Ubuntu"])
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.required == protocol.scope_bit("session:operate")
+    assert protocol.call_name(req.body)? == "authenticateAcpAgent"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"agentKind\":\"fixture\",\"methodId\":\"oauth\",\"envKind\":\"wsl\",\"wslDistro\":\"Ubuntu\"}"
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    assert protocol.call_name(refresh_req.body)? == "refreshAgentStatuses"
+    assert protocol.field_json(std.json.Cursor.new(refresh_req.body), "payload")? == "{\"wslDistros\":[\"Ubuntu\"],\"scope\":{\"agentKinds\":[\"fixture\"],\"envs\":[{\"kind\":\"wsl\",\"distro\":\"Ubuntu\"}]}}"
+    let refreshed = login_session_test_status_wire("fixture", "Fixture", "authenticated", "wsl", "Ubuntu", "fixture login", false, "")
+    assert c.accept(refresh_req, 200, login_session_test_statuses_envelope(refreshed), "")
+    assert a.update(mut c)
+    assert a.phase == "succeeded" && a.refreshed && a.status is .Some(current) && current.auth_state == "authenticated"
+    let toast = a.take_intent()
+    assert toast is .Some(intent) && intent.kind == "toast-success" && intent.value == "Fixture authenticated."
+    assert c.receipts_idle() && a.take_intent().is_none()
+    // Host error surfaces as a danger toast.
+    let a2 = LoginSessionAgentState.new()
+    assert a2.start_authenticate(mut c, status, "oauth", [])
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert c.accept(fail_req, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    assert a2.update(mut c)
+    assert a2.phase == "failed" && a2.error == "permission_denied"
+    let danger = a2.take_intent()
+    assert danger is .Some(intent) && intent.kind == "toast-danger" && intent.value == "Denied"
+    // Missing scope emits no request.
+    c.scopes = protocol.scope_bit("session:read")
+    let a3 = LoginSessionAgentState.new()
+    assert !a3.start_authenticate(mut c, status, "oauth", [])
+    assert a3.phase == "failed" && a3.error == "Permission denied" && c.take().is_none()
+    // Standalone refresh notifies once only when requested; cancel releases reads.
+    c.scopes = protocol.ALL_SCOPES
+    let a4 = LoginSessionAgentState.new()
+    assert a4.start_status_refresh(mut c, status, [], true)
+    let .Some(refresh_req4) = c.take() else { assert false; return }
+    a4.cancel(mut c)
+    assert a4.phase == "cancelled" && c.accept(refresh_req4, 200, login_session_test_statuses_envelope(refreshed), "")
+    assert c.receipts_idle() && !a4.update(mut c) && a4.take_intent().is_none()
+    let a5 = LoginSessionAgentState.new()
+    assert a5.start_status_refresh(mut c, status, [], true)
+    let .Some(refresh_req5) = c.take() else { assert false; return }
+    assert c.accept(refresh_req5, 200, login_session_test_statuses_envelope(refreshed), "")
+    assert a5.update(mut c)
+    assert a5.phase == "succeeded" && a5.refreshed
+    let toast5 = a5.take_intent()
+    assert toast5 is .Some(intent) && intent.kind == "toast-success"
+}

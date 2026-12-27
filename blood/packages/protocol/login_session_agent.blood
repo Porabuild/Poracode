@@ -1,0 +1,506 @@
+namespace protocol
+
+/// One host-declared environment entry for a terminal login command.
+pub struct LoginSessionEnvVar {
+    pub key: str
+    pub value: str
+}
+
+/// One host-declared authentication method. `kind` is "agent" for an
+/// agent-owned flow, "terminal" for a terminal flow, "env_var" for a
+/// credential form, and "vars" for a method carrying a vars table.
+pub struct LoginSessionAuthMethod {
+    pub id: str = ""
+    pub name: str = ""
+    pub kind: str = "agent"
+    pub env: Vec<LoginSessionEnvVar> = []
+    pub has_vars: bool = false
+}
+
+pub struct LoginSessionRuntimeVariant {
+    pub installed: bool = false
+    pub auth_state: str = "unknown"
+    pub auth_uses_provider_login: bool = false
+    pub login_command: str = ""
+    pub prefer_terminal_login: bool = false
+    pub auth_methods: Vec<LoginSessionAuthMethod> = []
+    pub auth_logout_supported: bool = false
+    pub has_login_fields: bool = false
+}
+
+pub struct LoginSessionNamedVariant {
+    pub name: str = ""
+    pub variant: LoginSessionRuntimeVariant = LoginSessionRuntimeVariant {}
+}
+
+/// Authentication-related projection of one host agent status descriptor.
+pub struct LoginSessionAgentStatus {
+    pub kind: str = ""
+    pub label: str = ""
+    pub installed: bool = false
+    pub auth_state: str = "unknown"
+    pub env_kind: str = ""
+    pub env_distro: str = ""
+    pub login_command: str = ""
+    pub login_command_display: str = ""
+    pub prefer_terminal_login: bool = false
+    pub auth_methods: Vec<LoginSessionAuthMethod> = []
+    pub auth_logout_supported: bool = false
+    pub runtime_variants: Vec<LoginSessionNamedVariant> = []
+    pub model_count: u64 = 0
+}
+
+pub struct LoginSessionStatuses {
+    pub from_cache: bool = false
+    pub windows: Vec<LoginSessionAgentStatus> = []
+    pub wsl: Vec<LoginSessionAgentStatus> = []
+}
+
+pub struct LoginSessionAuthTarget {
+    pub env_kind: str = ""
+    pub wsl_distro: str = ""
+}
+
+pub struct LoginSessionSelection {
+    pub ok: bool = false
+    pub status: LoginSessionAgentStatus = LoginSessionAgentStatus {}
+    pub error: str = ""
+}
+
+/// Resolved sign-in path for one provider auth request. `env` holds only the
+/// environment of an explicitly advertised terminal method.
+pub struct LoginSessionSignIn {
+    pub ok: bool = false
+    pub kind: str = ""
+    pub command: str = ""
+    pub method_id: str = ""
+    pub env: Vec<LoginSessionEnvVar> = []
+    pub error: str = ""
+}
+
+priv fn login_session_env_vars(row: std.json.Cursor) -> Vec<LoginSessionEnvVar> fails { std.json.Bad, Rejection } {
+    let result: Vec<LoginSessionEnvVar> = []
+    let fields = row
+    while fields.next_field()? is .Some(pair) {
+        let key = pair.key_str()?
+        let value = pair.value.as_str()?
+        if result.len() >= 256 { fail .Limit }
+        result.push(LoginSessionEnvVar { key: move key, value: move value })
+    }
+    move result
+}
+
+pub fn login_session_auth_method(row: std.json.Cursor) -> LoginSessionAuthMethod fails { std.json.Bad, Rejection } {
+    let id = row.str_or("id", "")?
+    let name = row.str_or("name", "")?
+    if id.is_empty() || name.is_empty() { fail .Invalid }
+    let kind_type = row.str_or("type", "")?
+    let has_vars = row.get_field("vars")?.is_some()
+    let kind = if kind_type == "env_var" {
+        "env_var"
+    } else if kind_type == "terminal" {
+        "terminal"
+    } else if has_vars {
+        "vars"
+    } else {
+        "agent"
+    }
+    let env: Vec<LoginSessionEnvVar> = []
+    if row.get_field("env")? is .Some(field) && field.kind()? is .Object {
+        env = login_session_env_vars(field)?
+    }
+    LoginSessionAuthMethod { id: move id, name: move name, kind, env: move env, has_vars }
+}
+
+priv fn login_session_auth_methods(row: std.json.Cursor) -> Vec<LoginSessionAuthMethod> fails { std.json.Bad, Rejection } {
+    let result: Vec<LoginSessionAuthMethod> = []
+    let list = row
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= 64 { fail .Limit }
+        result.push(login_session_auth_method(item)?)
+    }
+    move result
+}
+
+priv fn login_session_runtime_variant(row: std.json.Cursor) -> LoginSessionRuntimeVariant fails { std.json.Bad, Rejection } {
+    let installed = row.bool_or("installed", false)?
+    let auth_state = row.str_or("authState", "unknown")?
+    let auth_uses_provider_login = row.bool_or("authUsesProviderLogin", false)?
+    let has_login_fields = row.get_field("loginCommand")?.is_some() ||
+        row.get_field("preferTerminalLogin")?.is_some() ||
+        row.get_field("authMethods")?.is_some() ||
+        row.get_field("authLogoutSupported")?.is_some()
+    let login_command = row.str_or("loginCommand", "")?
+    let prefer_terminal_login = row.bool_or("preferTerminalLogin", false)?
+    let auth_methods: Vec<LoginSessionAuthMethod> = []
+    if row.get_field("authMethods")? is .Some(field) && field.kind()? is .Array {
+        auth_methods = login_session_auth_methods(field)?
+    }
+    let auth_logout_supported = row.bool_or("authLogoutSupported", false)?
+    LoginSessionRuntimeVariant {
+        installed, auth_state, auth_uses_provider_login, login_command
+        prefer_terminal_login, auth_methods: move auth_methods, auth_logout_supported, has_login_fields
+    }
+}
+
+/// Parse one host agent status descriptor. Login fields stay descriptor-local;
+/// no provider identity is inferred from labels or commands.
+pub fn login_session_agent_status(row: std.json.Cursor) -> LoginSessionAgentStatus fails { std.json.Bad, Rejection } {
+    let kind = row.str_or("kind", "")?
+    let label = row.str_or("label", "")?
+    if kind.is_empty() || label.is_empty() { fail .Invalid }
+    if row.get_field("installed")?.is_none() { fail .Invalid }
+    let installed = row.bool_or("installed", false)?
+    if row.get_field("authState")?.is_none() { fail .Invalid }
+    let auth_state = row.str_or("authState", "unknown")?
+    if auth_state != "authenticated" && auth_state != "missing" && auth_state != "unknown" { fail .Invalid }
+    let env_kind = row.str_or("envKind", "")?
+    if !env_kind.is_empty() && env_kind != "windows" && env_kind != "wsl" && env_kind != "posix" { fail .Invalid }
+    let env_distro = row.str_or("envDistro", "")?
+    let login_command = row.str_or("loginCommand", "")?
+    let login_command_display = row.str_or("loginCommandDisplay", "")?
+    let prefer_terminal_login = row.bool_or("preferTerminalLogin", false)?
+    let auth_logout_supported = row.bool_or("authLogoutSupported", false)?
+    let auth_methods: Vec<LoginSessionAuthMethod> = []
+    if row.get_field("authMethods")? is .Some(field) && field.kind()? is .Array {
+        auth_methods = login_session_auth_methods(field)?
+    }
+    let runtime_variants: Vec<LoginSessionNamedVariant> = []
+    if row.get_field("runtimeVariants")? is .Some(field) && field.kind()? is .Object {
+        let fields = field
+        while fields.next_field()? is .Some(pair) {
+            if runtime_variants.len() >= 64 { fail .Limit }
+            let name = pair.key_str()?
+            runtime_variants.push(LoginSessionNamedVariant {
+                name: move name, variant: login_session_runtime_variant(pair.value)?
+            })
+        }
+    }
+    let model_count = 0u64
+    if row.get_field("capabilities")? is .Some(caps) && caps.kind()? is .Object {
+        if caps.get_field("models")? is .Some(models) && models.kind()? is .Array {
+            let list = models
+            while list.next_elem()? is .Some(_) {
+                model_count += 1
+                if model_count > 10000 { fail .Limit }
+            }
+        }
+    }
+    LoginSessionAgentStatus {
+        kind: move kind, label: move label, installed, auth_state, env_kind, env_distro
+        login_command, login_command_display, prefer_terminal_login
+        auth_methods: move auth_methods, auth_logout_supported
+        runtime_variants: move runtime_variants, model_count
+    }
+}
+
+priv fn login_session_status_list(row: std.json.Cursor) -> Vec<LoginSessionAgentStatus> fails { std.json.Bad, Rejection } {
+    let result: Vec<LoginSessionAgentStatus> = []
+    let list = row
+    while list.next_elem()? is .Some(item) {
+        if result.len() >= 2048 { fail .Limit }
+        result.push(login_session_agent_status(item)?)
+    }
+    move result
+}
+
+pub fn login_session_statuses_at(row: std.json.Cursor) -> LoginSessionStatuses fails { std.json.Bad, Rejection } {
+    let from_cache = row.bool_or("fromCache", false)?
+    let windows: Vec<LoginSessionAgentStatus> = []
+    if row.get_field("windows")? is .Some(list) && list.kind()? is .Array {
+        windows = login_session_status_list(list)?
+    }
+    let wsl: Vec<LoginSessionAgentStatus> = []
+    if row.get_field("wsl")? is .Some(list) && list.kind()? is .Array {
+        wsl = login_session_status_list(list)?
+    }
+    LoginSessionStatuses { from_cache, windows: move windows, wsl: move wsl }
+}
+
+pub fn login_session_statuses_response(text: str) -> LoginSessionStatuses fails { std.json.Bad, Rejection } {
+    if text.len() > 16777216 { fail .Limit }
+    let row = std.json.Cursor.new(text)
+    if row.get_field("fromCache")?.is_none() { fail .Invalid }
+    login_session_statuses_at(row)?
+}
+
+pub fn login_session_is_agent_auth(method: LoginSessionAuthMethod) -> bool {
+    method.kind == "agent"
+}
+
+pub fn login_session_find_agent_auth(status: LoginSessionAgentStatus) -> Option<LoginSessionAuthMethod> {
+    for i in 0..status.auth_methods.len() {
+        if login_session_is_agent_auth(status.auth_methods[i]) {
+            return .Some(status.auth_methods[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn login_session_find_terminal_auth(status: LoginSessionAgentStatus) -> Option<LoginSessionAuthMethod> {
+    for i in 0..status.auth_methods.len() {
+        if status.auth_methods[i].kind == "terminal" {
+            return .Some(status.auth_methods[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn login_session_prefers_terminal(status: LoginSessionAgentStatus) -> bool {
+    status.prefer_terminal_login && !status.login_command.is_empty()
+}
+
+pub fn login_session_auth_target(status: LoginSessionAgentStatus) -> LoginSessionAuthTarget {
+    LoginSessionAuthTarget { env_kind: status.env_kind.clone(), wsl_distro: status.env_distro.clone() }
+}
+
+pub fn login_session_auth_target_json(target: LoginSessionAuthTarget) -> str {
+    let out = "{"
+    if !target.env_kind.is_empty() {
+        out.push("\"envKind\":${std.json.encode(target.env_kind)}")
+    }
+    if !target.wsl_distro.is_empty() {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"wslDistro\":${std.json.encode(target.wsl_distro)}")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn login_session_authenticate_payload(status: LoginSessionAgentStatus, method_id: str) -> str {
+    let out = "{\"agentKind\":${std.json.encode(status.kind)},\"methodId\":${std.json.encode(method_id)}"
+    if !status.env_kind.is_empty() {
+        out.push(",\"envKind\":${std.json.encode(status.env_kind)}")
+    }
+    if !status.env_distro.is_empty() {
+        out.push(",\"wslDistro\":${std.json.encode(status.env_distro)}")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn login_session_logout_payload(status: LoginSessionAgentStatus) -> str {
+    let out = "{\"agentKind\":${std.json.encode(status.kind)}"
+    if !status.env_kind.is_empty() {
+        out.push(",\"envKind\":${std.json.encode(status.env_kind)}")
+    }
+    if !status.env_distro.is_empty() {
+        out.push(",\"wslDistro\":${std.json.encode(status.env_distro)}")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn login_session_str_array(values: Vec<str>) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(values[i]))
+    }
+    out.push("]")
+    move out
+}
+
+pub fn login_session_env_json(env_kind: str, distro: str) -> str {
+    if env_kind == "wsl" {
+        return "{\"kind\":\"wsl\",\"distro\":${std.json.encode(distro)}}"
+    }
+    "{\"kind\":\"native\"}"
+}
+
+pub fn login_session_provider_auth_discovery_payload(agent_kind: str, env_kind: str, distro: str) -> str {
+    let distros: Vec<str> = []
+    if env_kind == "wsl" { distros.push(distro.clone()) }
+    let env = login_session_env_json(env_kind, distro)
+    "{\"wslDistros\":${login_session_str_array(distros)},\"scope\":{\"agentKinds\":[${std.json.encode(agent_kind)}],\"envs\":[$env]}}"
+}
+
+pub fn login_session_refresh_statuses_payload(wsl_distros: Vec<str>, agent_kind: str, env_kind: str, distro: str) -> str {
+    let env_kind_norm = if env_kind == "wsl" && !distro.is_empty() { "wsl" } else { "native" }
+    let env = login_session_env_json(env_kind_norm, distro)
+    "{\"wslDistros\":${login_session_str_array(wsl_distros)},\"scope\":{\"agentKinds\":[${std.json.encode(agent_kind)}],\"envs\":[$env]}}"
+}
+
+pub fn login_session_refresh_agent_payload(status: LoginSessionAgentStatus, wsl_distros: Vec<str>) -> str {
+    let is_wsl = status.env_kind == "wsl" && !status.env_distro.is_empty()
+    let env_kind = if is_wsl { "wsl" } else { "native" }
+    login_session_refresh_statuses_payload(wsl_distros, status.kind, env_kind, status.env_distro)
+}
+
+pub fn login_session_status_for_target(statuses: LoginSessionStatuses, kind: str, env_kind: str, distro: str) -> Option<LoginSessionAgentStatus> {
+    if env_kind == "wsl" {
+        for i in 0..statuses.wsl.len() {
+            if statuses.wsl[i].kind == kind && statuses.wsl[i].env_distro == distro {
+                return .Some(statuses.wsl[i].clone())
+            }
+        }
+    } else {
+        for i in 0..statuses.windows.len() {
+            if statuses.windows[i].kind == kind {
+                return .Some(statuses.windows[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn login_session_find_status_for_target(text: str, kind: str, options:LoginSessionAuthTarget) -> Option<LoginSessionAgentStatus> {
+    let env_kind=options.env_kind
+    let distro=options.wsl_distro
+    let parsed: Option<LoginSessionStatuses> = try login_session_statuses_response(text)
+    let .Some(statuses) = parsed else { return .None }
+    login_session_status_for_target(statuses, kind, env_kind, distro)
+}
+
+/// Select the authoritative status for an app-provider sign-in target,
+/// applying runtime-variant login projection exactly at the descriptor boundary.
+pub fn login_session_select_provider_status(text: str, agent_kind: str, options:LoginSessionAuthTarget, runtime: str) -> LoginSessionSelection {
+    let env_kind=options.env_kind
+    let distro=options.wsl_distro
+    let parsed: Option<LoginSessionStatuses> = try login_session_statuses_response(text)
+    let .Some(statuses) = parsed else {
+        return LoginSessionSelection { error: "Invalid provider status response." }
+    }
+    let list = if env_kind == "wsl" { statuses.wsl.clone() } else { statuses.windows.clone() }
+    let chosen: Option<LoginSessionAgentStatus> = .None
+    for i in 0..list.len() {
+        if list[i].kind != agent_kind { continue }
+        let matches = if env_kind == "wsl" {
+            list[i].env_distro == distro
+        } else {
+            list[i].env_kind != "wsl"
+        }
+        if matches {
+            chosen = .Some(list[i].clone())
+            break
+        }
+    }
+    let .Some(base) = chosen else {
+        return LoginSessionSelection { error: "Provider is not installed in this environment." }
+    }
+    if !base.installed {
+        return LoginSessionSelection { error: "Provider is not installed in this environment." }
+    }
+    if runtime.is_empty() {
+        return LoginSessionSelection { ok: true, status: move base, error: "" }
+    }
+    let selected_variant: Option<LoginSessionRuntimeVariant> = .None
+    for i in 0..base.runtime_variants.len() {
+        if base.runtime_variants[i].name == runtime {
+            selected_variant = .Some(base.runtime_variants[i].variant.clone())
+            break
+        }
+    }
+    let .Some(variant) = selected_variant else {
+        return LoginSessionSelection { error: "The selected provider runtime is unavailable." }
+    }
+    if !variant.installed {
+        return LoginSessionSelection { error: "The selected provider runtime is unavailable." }
+    }
+    let out_status = base.clone()
+    out_status.auth_state = variant.auth_state.clone()
+    out_status.login_command = ""
+    out_status.prefer_terminal_login = false
+    out_status.auth_methods = []
+    out_status.auth_logout_supported = false
+    if variant.auth_uses_provider_login && variant.has_login_fields {
+        out_status.login_command = variant.login_command.clone()
+        out_status.prefer_terminal_login = variant.prefer_terminal_login
+        out_status.auth_methods = variant.auth_methods.clone()
+        out_status.auth_logout_supported = variant.auth_logout_supported
+    } else if variant.auth_uses_provider_login {
+        out_status.login_command = base.login_command.clone()
+        out_status.prefer_terminal_login = base.prefer_terminal_login
+        out_status.auth_methods = base.auth_methods.clone()
+        out_status.auth_logout_supported = base.auth_logout_supported
+    } else {
+        let filtered: Vec<LoginSessionAuthMethod> = []
+        for i in 0..variant.auth_methods.len() {
+            if variant.auth_methods[i].kind == "env_var" {
+                filtered.push(variant.auth_methods[i].clone())
+            }
+        }
+        out_status.auth_methods = move filtered
+    }
+    LoginSessionSelection { ok: true, status: move out_status, error: "" }
+}
+
+/// Resolve the host-declared sign-in action for a provider auth request.
+pub fn login_session_select_provider_sign_in(status: LoginSessionAgentStatus, method_id: str, terminal: bool) -> LoginSessionSignIn {
+    let methods = status.auth_methods.clone()
+    if terminal && method_id.is_empty() {
+        if status.login_command.is_empty() {
+            return LoginSessionSignIn { error: "This provider has no terminal sign-in for this environment." }
+        }
+        let chosen: Option<LoginSessionAuthMethod> = .None
+        for i in 0..methods.len() {
+            if methods[i].kind == "terminal" {
+                chosen = .Some(methods[i].clone())
+                break
+            }
+        }
+        let env: Vec<LoginSessionEnvVar> = []
+        let chosen_id = ""
+        if chosen is .Some(method) {
+            env = method.env.clone()
+            chosen_id = method.id.clone()
+        }
+        return LoginSessionSignIn {
+            ok: true, kind: "terminal", command: status.login_command.clone()
+            method_id: chosen_id, env: move env
+        }
+    }
+    let method: Option<LoginSessionAuthMethod> = .None
+    if !method_id.is_empty() {
+        for i in 0..methods.len() {
+            if methods[i].id == method_id {
+                method = .Some(methods[i].clone())
+                break
+            }
+        }
+        if method.is_none() {
+            return LoginSessionSignIn { error: "Choose a sign-in method from provider auth status." }
+        }
+    } else if methods.len() == 1 {
+        method = .Some(methods[0].clone())
+    }
+    if terminal {
+        if method is .Some(chosen) && chosen.kind != "terminal" {
+            return LoginSessionSignIn {
+                error: "Choose an advertised terminal method or omit methodId for terminal sign-in."
+            }
+        }
+    }
+    if method is .Some(chosen) && chosen.kind == "env_var" {
+        return LoginSessionSignIn {
+            error: "Enter this method's environment credentials in the provider settings."
+        }
+    }
+    let method_env: Vec<LoginSessionEnvVar> = []
+    let method_id_out = ""
+    if method is .Some(chosen) {
+        method_id_out = chosen.id.clone()
+        if chosen.kind == "terminal" { method_env = chosen.env.clone() }
+    }
+    if status.prefer_terminal_login && !status.login_command.is_empty() {
+        return LoginSessionSignIn {
+            ok: true, kind: "terminal", command: status.login_command.clone()
+            method_id: method_id_out, env: move method_env
+        }
+    }
+    if method.is_none() && methods.len() > 1 {
+        return LoginSessionSignIn { error: "Choose a sign-in method from provider auth status." }
+    }
+    if method is .Some(chosen) && chosen.kind != "terminal" {
+        return LoginSessionSignIn { ok: true, kind: "agent", method_id: chosen.id.clone() }
+    }
+    if status.login_command.is_empty() {
+        return LoginSessionSignIn {
+            error: "This provider has no terminal sign-in for this environment."
+        }
+    }
+    LoginSessionSignIn {
+        ok: true, kind: "terminal", command: status.login_command.clone()
+        method_id: method_id_out, env: move method_env
+    }
+}

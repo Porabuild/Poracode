@@ -13767,5 +13767,247 @@
       "tests/usage-settings.test.mjs#paired Usage renders one validated reading",
       "tests/usage-browser.test.mjs#the compact thread obtains its named usage ring"
     ]
+  },
+  "client-login-session-2": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/login_session_agent.blood",
+      "packages/protocol/login_session_usage.blood",
+      "packages/state/login_session.blood",
+      "packages/state/login_session_agent_auth.blood",
+      "packages/state/login_session_projects.blood",
+      "packages/state/login_session_provider.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_types.blood",
+      "packages/state/login_session_urls.blood",
+      "packages/state/login_session_usage.blood"
+    ],
+    "checks": [
+      "packages/state/login_session_install_tests.blood#agent install: bash wrapper, pipefail and completion marker",
+      "packages/state/login_session_install_tests.blood#agent install: missing marker on exit or timeout reports failure once",
+      "packages/state/login_session_install_tests.blood#agent login: echoed command text and post-close output never complete",
+      "packages/state/login_session_install_tests.blood#agent login: oversized live chunks scan the whole chunk",
+      "packages/state/login_session_install_tests.blood#agent login: remote baselines complete with own token and ignore foreign tokens",
+      "packages/state/login_session_install_tests.blood#agent login: split exit codes wait for the terminator",
+      "packages/state/login_session_install_tests.blood#agent update: background completion reports both exit codes without disturbing the active login",
+      "packages/state/login_session_install_tests.blood#agent update: failed shell start reports failure and leaves the active login alone",
+      "packages/state/login_session_install_tests.blood#agent update: missing marker on exit or timeout reports failure without disturbing login",
+      "packages/state/login_session_install_tests.blood#terminal login scripts: parsing and quoting properties hold across splits",
+      "packages/state/login_session_tests.blood#agent login: WSL URL handoff opens wrapped and long auth links after debounce",
+      "packages/state/login_session_tests.blood#agent login: Windows PowerShell env and WSL POSIX env prefix",
+      "packages/state/login_session_tests.blood#agent login: device URL normalization clips prompt text and trailing path digits",
+      "packages/state/login_session_tests.blood#agent login: native Windows does not intercept login URLs",
+      "packages/state/login_session_tests.blood#agent login: nonzero exit marks failed and zero exit auto-closes after 1200ms",
+      "packages/state/login_session_tests.blood#agent login: old close timers cannot dismiss a replacement login or second install",
+      "packages/state/login_session_tests.blood#agent login: provider confirmation closes once and dismisses the active shell",
+      "packages/state/login_session_tests.blood#agent login: repeated device link opens once and disabled interception opens nothing",
+      "packages/state/login_session_tests.blood#agent login: skips loopback callbacks and opens a generic WSL link"
+    ],
+    "suites": {
+      "src/renderer/actions/agentLoginActions.test.ts": {
+        "digest": "c9bc82c84ab1aaef0e29981552ad863cbfa939dacca1d938dcc6ead012d26a89",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 26, 27,
+          28
+        ]
+      }
+    }
+  },
+  "client-login-session-4": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/login_session_agent.blood",
+      "packages/protocol/login_session_usage.blood",
+      "packages/state/login_session.blood",
+      "packages/state/login_session_agent_auth.blood",
+      "packages/state/login_session_projects.blood",
+      "packages/state/login_session_provider.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_types.blood",
+      "packages/state/login_session_urls.blood",
+      "packages/state/login_session_usage.blood"
+    ],
+    "checks": [
+      "packages/protocol/login_session_tests.blood#provider auth selection applies runtime login projection and error contracts",
+      "packages/protocol/login_session_tests.blood#provider discovery payloads and status responses keep exact scope and env targeting",
+      "packages/protocol/login_session_tests.blood#provider sign-in selection enforces advertised methods, env and preference rules",
+      "packages/state/login_session_auth_tests.blood#provider login: denied scope, cancellation, stale authority and retry preserve flow ownership",
+      "packages/state/login_session_auth_tests.blood#provider login: uses host-selected terminal command and local WSL project only after admission"
+    ],
+    "suites": {
+      "src/renderer/actions/appProviderLoginActions.test.ts": {
+        "digest": "f0b6f4f3e71bca66c829f95608bf3ec4c1a7dc49971c8e88f1ca5b1f5380bbcf",
+        "cases": [1]
+      }
+    }
+  },
+  "client-login-session-376": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/login_session_agent.blood",
+      "packages/protocol/login_session_usage.blood",
+      "packages/state/login_session.blood",
+      "packages/state/login_session_agent_auth.blood",
+      "packages/state/login_session_projects.blood",
+      "packages/state/login_session_provider.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_types.blood",
+      "packages/state/login_session_urls.blood",
+      "packages/state/login_session_usage.blood"
+    ],
+    "checks": [
+      "packages/protocol/login_session_tests.blood#usage offers and snapshot parsing honor descriptor capabilities and stored state",
+      "packages/state/login_session_usage_tests.blood#usage API-key login: trims the submitted key, stores on success and refreshes",
+      "packages/state/login_session_usage_tests.blood#usage browser login: cancellation marks nothing and refreshes nothing",
+      "packages/state/login_session_usage_tests.blood#usage browser login: overlay close cancels intent but success still stores and refreshes",
+      "packages/state/login_session_usage_tests.blood#usage offers: desktop, API-key, hybrid, browser-only and remote policy",
+      "packages/state/login_session_usage_tests.blood#usage refresh: stale authority, permission denial and retry keep host data isolated",
+      "packages/state/login_session_usage_tests.blood#usage remote scope: hides login and sign-out controls while preserving local state",
+      "packages/state/login_session_usage_tests.blood#usage sign-out: clears stored session and issues one forced provider refresh"
+    ],
+    "suites": {
+      "src/renderer/components/providers/useUsageProviderLogin.test.ts": {
+        "digest": "0c5f9415fb18f6df34907a102a2ad5140434011a919ce957bec42e4b0755041c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "client-login-session-406": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/login_session_agent.blood",
+      "packages/protocol/login_session_usage.blood",
+      "packages/state/login_session.blood",
+      "packages/state/login_session_agent_auth.blood",
+      "packages/state/login_session_projects.blood",
+      "packages/state/login_session_provider.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_types.blood",
+      "packages/state/login_session_urls.blood",
+      "packages/state/login_session_usage.blood"
+    ],
+    "checks": [
+      "packages/state/login_session_discovery_tests.blood#discovery handoff: terminal login targets the exact row project and hides only after opening",
+      "packages/state/login_session_discovery_tests.blood#discovery rows: actionable status, browser hint, settings wording and signed-in refresh"
+    ],
+    "suites": {
+      "src/renderer/components/thread/AgentDiscoverySignIn.test.tsx": {
+        "digest": "a47e4b5a8930f9e5b738d68773eaca8049a00820f1045be54ce9528c19f3aebd",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "client-login-session-627": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/login_session_agent.blood",
+      "packages/protocol/login_session_usage.blood",
+      "packages/state/login_session.blood",
+      "packages/state/login_session_agent_auth.blood",
+      "packages/state/login_session_projects.blood",
+      "packages/state/login_session_provider.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_types.blood",
+      "packages/state/login_session_urls.blood",
+      "packages/state/login_session_usage.blood"
+    ],
+    "checks": [
+      "packages/protocol/login_session_tests.blood#agent descriptors expose methods, env order, runtime projection and model count",
+      "packages/state/login_session_discovery_tests.blood#discovery sign-in: capability resolution and local project isolation"
+    ],
+    "suites": {
+      "src/renderer/components/thread/agentDiscoverySignIn.test.ts": {
+        "digest": "80f6b2e5d4bd90767d77d704e65a22f388100d6a2f74aa88a74491ca943d35b7",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "client-login-session-1119": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/login_session_agent.blood",
+      "packages/protocol/login_session_usage.blood",
+      "packages/state/login_session.blood",
+      "packages/state/login_session_agent_auth.blood",
+      "packages/state/login_session_projects.blood",
+      "packages/state/login_session_provider.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_types.blood",
+      "packages/state/login_session_urls.blood",
+      "packages/state/login_session_usage.blood"
+    ],
+    "checks": [
+      "packages/state/login_session_discovery_tests.blood#terminal overlay: remote session routes its feed to the paired desktop and local does not"
+    ],
+    "suites": {
+      "src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.test.tsx": {
+        "digest": "5bf7101809231f7df1fc879d5d97d8ae36f44e08609f57aacb123b3109a34cb7",
+        "cases": [1]
+      }
+    }
+  },
+  "pending-login-session": {
+    "complete": false,
+    "features": ["view:LoginTerminalOverlay", "component:providers"],
+    "implementation": [
+      "packages/protocol/login_session_agent.blood",
+      "packages/protocol/login_session_usage.blood",
+      "packages/state/login_session.blood",
+      "packages/state/login_session_agent_auth.blood",
+      "packages/state/login_session_projects.blood",
+      "packages/state/login_session_provider.blood",
+      "packages/state/login_session_script.blood",
+      "packages/state/login_session_types.blood",
+      "packages/state/login_session_urls.blood",
+      "packages/state/login_session_usage.blood"
+    ],
+    "checks": [
+      "packages/protocol/login_session_tests.blood#agent descriptors expose methods, env order, runtime projection and model count",
+      "packages/protocol/login_session_tests.blood#provider discovery payloads and status responses keep exact scope and env targeting",
+      "packages/protocol/login_session_tests.blood#provider auth selection applies runtime login projection and error contracts",
+      "packages/protocol/login_session_tests.blood#provider sign-in selection enforces advertised methods, env and preference rules",
+      "packages/protocol/login_session_tests.blood#usage offers and snapshot parsing honor descriptor capabilities and stored state",
+      "packages/state/login_session_auth_tests.blood#provider login: uses host-selected terminal command and local WSL project only after admission",
+      "packages/state/login_session_auth_tests.blood#provider login: denied scope, cancellation, stale authority and retry preserve flow ownership",
+      "packages/state/login_session_auth_tests.blood#agent auth: ACP sign-in chains one scoped refresh and releases on authority loss",
+      "packages/state/login_session_discovery_tests.blood#discovery sign-in: capability resolution and local project isolation",
+      "packages/state/login_session_discovery_tests.blood#discovery rows: actionable status, browser hint, settings wording and signed-in refresh",
+      "packages/state/login_session_discovery_tests.blood#discovery handoff: terminal login targets the exact row project and hides only after opening",
+      "packages/state/login_session_discovery_tests.blood#terminal overlay: remote session routes its feed to the paired desktop and local does not",
+      "packages/state/login_session_install_tests.blood#agent install: bash wrapper, pipefail and completion marker",
+      "packages/state/login_session_install_tests.blood#agent install: completion markers follow neutral POSIX and Windows failure branches",
+      "packages/state/login_session_install_tests.blood#agent update: background completion reports both exit codes without disturbing the active login",
+      "packages/state/login_session_install_tests.blood#agent update: missing marker on exit or timeout reports failure without disturbing login",
+      "packages/state/login_session_install_tests.blood#agent update: failed shell start reports failure and leaves the active login alone",
+      "packages/state/login_session_install_tests.blood#agent install: missing marker on exit or timeout reports failure once",
+      "packages/state/login_session_install_tests.blood#agent login: remote baselines complete with own token and ignore foreign tokens",
+      "packages/state/login_session_install_tests.blood#agent login: split exit codes wait for the terminator",
+      "packages/state/login_session_install_tests.blood#agent login: oversized live chunks scan the whole chunk",
+      "packages/state/login_session_install_tests.blood#agent login: echoed command text and post-close output never complete",
+      "packages/state/login_session_install_tests.blood#terminal login scripts: parsing and quoting properties hold across splits",
+      "packages/state/login_session_tests.blood#agent login: provider confirmation closes once and dismisses the active shell",
+      "packages/state/login_session_tests.blood#agent login: old close timers cannot dismiss a replacement login or second install",
+      "packages/state/login_session_tests.blood#agent login: WSL URL handoff opens wrapped and long auth links after debounce",
+      "packages/state/login_session_tests.blood#agent login: Windows PowerShell env and WSL POSIX env prefix",
+      "packages/state/login_session_tests.blood#agent login: native Windows does not intercept login URLs",
+      "packages/state/login_session_tests.blood#agent login: device URL normalization clips prompt text and trailing path digits",
+      "packages/state/login_session_tests.blood#agent login: skips loopback callbacks and opens a generic WSL link",
+      "packages/state/login_session_tests.blood#agent login: repeated device link opens once and disabled interception opens nothing",
+      "packages/state/login_session_tests.blood#agent login: nonzero exit marks failed and zero exit auto-closes after 1200ms",
+      "packages/state/login_session_tests.blood#login URL capture rejects incomplete authorities, credentials and insecure navigation before producing an intent",
+      "packages/state/login_session_usage_tests.blood#usage offers: desktop, API-key, hybrid, browser-only and remote policy",
+      "packages/state/login_session_usage_tests.blood#usage sign-out: clears stored session and issues one forced provider refresh",
+      "packages/state/login_session_usage_tests.blood#usage browser login: overlay close cancels intent but success still stores and refreshes",
+      "packages/state/login_session_usage_tests.blood#usage browser login: cancellation marks nothing and refreshes nothing",
+      "packages/state/login_session_usage_tests.blood#usage API-key login: trims the submitted key, stores on success and refreshes",
+      "packages/state/login_session_usage_tests.blood#usage remote scope: hides login and sign-out controls while preserving local state",
+      "packages/state/login_session_usage_tests.blood#usage refresh: stale authority, permission denial and retry keep host data isolated"
+    ]
   }
 }

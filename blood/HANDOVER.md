@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      196 of 813 |     131 |     486 |
-| Reference suites                       |    156 of 1,510 |      94 |   1,260 |
-| Individual test declarations           | 1,802 of 14,739 |         |         |
+| Feature inventory                      |      196 of 813 |     132 |     485 |
+| Reference suites                       |    157 of 1,510 |      99 |   1,254 |
+| Individual test declarations           | 1,815 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -50,6 +50,8 @@ Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- `cd blood && blood test --guard packages/{protocol,state}/login_session*_tests.blood` passed 40 of 40. The sign-in reducer selects host-declared methods and the correct project environment. It rejects malformed, insecure and credential-bearing browser links. The login window, installer policy and credential effects remain unwired. Tests assert the requested effects without running provider commands or storing a credential.
 
 - Provider Usage keeps device visibility, display mode and cost choices separate from host collection settings. A mock supervisor served one cached 37.5% daily quota (38% used, 63% remaining). Tests verify the exact refresh account and no static browser inventory. At the repository root, `(cd blood && blood check --all-errors && blood lint && blood test --guard packages/{state,ui_app}/usage*_tests.blood packages/ui_app/{settings,thread_prefs}_tests.blood packages/shell_desktop/capture_tests.blood) && python3 blood/scripts/build.py all && node --test --test-concurrency=1 blood/tests/{usage-browser,usage-settings,scoped-settings-browser,helper-worktree,exclude-browser,visual-controls}.test.mjs` passed 60 guarded tests and 20 Playwright/Node tests. `bun run vitest run --maxWorkers=3 --retry=0 src/renderer/views/SettingsOverlay/parts/{HostUsageSettings,UsageDisplaySettings,UsageSettings.local,UsageSettings}.test.tsx` passed 31 of 31. `node --test --test-concurrency=1 blood/tests/capture-budget.test.mjs` passed both tests for accounting across sessions. Usage and Threads captures are indexed at `tmp/pr-shots/blood-settings-017/review.md`. A remote host can report one usage account without publishing its full collector list. React offers 16 choices from its own build in this fixture. Remote inventory, the local usage-login bridge, settings search anchors and user-visible selection among multiple live connections remain open.
 

@@ -1,0 +1,342 @@
+namespace state
+
+pub struct LoginSessionUsageStored {
+    pub provider_id: str = ""
+    pub stored: bool = false
+}
+
+pub struct LoginSessionUsagePendingLocal {
+    pub provider_id: str = ""
+    pub generation: u64 = 0
+}
+
+/// Portable state for usage-box sign-in, sign-out, stored-session flags and
+/// post-auth provider-usage refresh. Usage credential capture has no login
+/// wire procedure: it is emitted as a local intent and the client reports its
+/// asynchronous outcome back. The post-auth usage refresh uses the host's
+/// `refreshProviderUsage` procedure with authority-fenced receipts.
+pub struct LoginSessionUsageState {
+    pub remote: bool = false
+    pub has_owner: bool = false
+    pub owner: LoginSessionAuthority = LoginSessionAuthority {}
+    pub stored: Vec<LoginSessionUsageStored> = []
+    pub snapshots: Vec<protocol.LoginSessionUsageSnapshot> = []
+    pub browser_pending: Option<LoginSessionUsagePendingLocal> = .None
+    pub api_key_pending: Option<LoginSessionUsagePendingLocal> = .None
+    pub signout_pending: Option<LoginSessionUsagePendingLocal> = .None
+    pub overlay_open: bool = false
+    pub api_key_draft: str = ""
+    pub refresh_pending: LoginSessionPending = LoginSessionPending {}
+    pub refresh_provider: str = ""
+    pub refresh_from: str = ""
+    pub refresh_failure: str = ""
+    pub local_error: str = ""
+    pub generation: u64 = 0
+    pub intents: Vec<LoginSessionIntent> = []
+    pub revision: u64 = 0
+}
+
+pub fn LoginSessionUsageState.new() -> LoginSessionUsageState { LoginSessionUsageState {} }
+
+pub fn LoginSessionUsageState.take_intent(mut s: LoginSessionUsageState) -> Option<LoginSessionIntent> {
+    if s.intents.is_empty() { return .None }
+    .Some(s.intents.try_remove(0) ?? LoginSessionIntent {})
+}
+
+pub fn LoginSessionUsageState.take_intents(mut s: LoginSessionUsageState) -> Vec<LoginSessionIntent> {
+    std.mem.replace(mut s.intents, [])
+}
+
+priv fn login_session_usage_stored_index(s: LoginSessionUsageState, provider_id: str) -> Option<u64> {
+    for i in 0..s.stored.len() {
+        if s.stored[i].provider_id == provider_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn LoginSessionUsageState.stored_get(s: LoginSessionUsageState, provider_id: str) -> Option<bool> {
+    if login_session_usage_stored_index(s, provider_id) is .Some(index) {
+        return .Some(s.stored[index].stored)
+    }
+    .None
+}
+
+pub fn LoginSessionUsageState.has_stored(s: LoginSessionUsageState, provider_id: str) -> bool {
+    s.stored_get(provider_id) ?? false
+}
+
+pub fn LoginSessionUsageState.set_stored(mut s: LoginSessionUsageState, provider_id: str, stored: bool) {
+    if login_session_usage_stored_index(s, provider_id) is .Some(index) {
+        if s.stored[index].stored == stored { return }
+        s.stored[index].stored = stored
+    } else {
+        s.stored.push(LoginSessionUsageStored { provider_id: provider_id.clone(), stored })
+    }
+    s.revision += 1
+}
+
+pub fn LoginSessionUsageState.snapshot(s: LoginSessionUsageState, provider_id: str) -> Option<protocol.LoginSessionUsageSnapshot> {
+    for i in 0..s.snapshots.len() {
+        if s.snapshots[i].provider_id == provider_id { return .Some(s.snapshots[i].clone()) }
+    }
+    .None
+}
+
+pub fn LoginSessionUsageState.set_snapshot(mut s: LoginSessionUsageState, snapshot: protocol.LoginSessionUsageSnapshot) {
+    for i in 0..s.snapshots.len() {
+        if s.snapshots[i].provider_id == snapshot.provider_id {
+            s.snapshots[i] = snapshot.clone()
+            s.revision += 1
+            return
+        }
+    }
+    if s.snapshots.len() >= 4096 { let _ = s.snapshots.try_remove(0) }
+    s.snapshots.push(snapshot.clone())
+    s.revision += 1
+}
+
+pub fn LoginSessionUsageState.set_remote(mut s: LoginSessionUsageState, remote: bool) {
+    if s.remote == remote { return }
+    s.remote = remote
+    s.revision += 1
+}
+
+pub fn LoginSessionUsageState.signing_in(s: LoginSessionUsageState) -> bool {
+    s.browser_pending.is_some() || s.api_key_pending.is_some()
+}
+
+pub fn LoginSessionUsageState.signing_out(s: LoginSessionUsageState) -> bool {
+    s.signout_pending.is_some()
+}
+
+/// Drop host-scoped data when the selected host or epoch changes. Old receipt
+/// tokens are never released on the new connection.
+pub fn LoginSessionUsageState.bind_owner(mut s: LoginSessionUsageState, c: Connection) -> bool {
+    if !s.has_owner {
+        s.owner = login_session_authority(c)
+        s.has_owner = true
+        return true
+    }
+    if login_session_authority_matches(s.owner, c) { return true }
+    s.owner = login_session_authority(c)
+    s.stored.clear()
+    s.snapshots.clear()
+    s.browser_pending = .None
+    s.api_key_pending = .None
+    s.signout_pending = .None
+    s.overlay_open = false
+    s.api_key_draft = ""
+    s.refresh_pending = LoginSessionPending {}
+    s.refresh_provider = ""
+    s.refresh_from = ""
+    s.refresh_failure = ""
+    s.generation += 1
+    s.revision += 1
+    false
+}
+
+pub fn LoginSessionUsageState.offer(s: LoginSessionUsageState, desc: protocol.LoginSessionUsageDescriptor, provider_id: str) -> protocol.LoginSessionUsageOffer {
+    let snap = s.snapshot(provider_id)
+    protocol.login_session_usage_offer(desc, snap, protocol.LoginAccess {stored:s.has_stored(provider_id), remote:s.remote})
+}
+
+pub fn LoginSessionUsageState.start_browser_login(mut s: LoginSessionUsageState, mut c: Connection, desc: protocol.LoginSessionUsageDescriptor, provider_id: str) -> bool {
+    let _ = s.bind_owner(c)
+    if s.remote || s.signing_in() || s.signing_out() { return false }
+    let offer = s.offer(desc, provider_id)
+    if !offer.can_browser_sign_in { return false }
+    s.generation += 1
+    s.browser_pending = .Some(LoginSessionUsagePendingLocal { provider_id: provider_id.clone(), generation: s.generation })
+    s.intents.push(LoginSessionIntent {
+        kind: "usage-login-start", target: provider_id.clone(), label: provider_id.clone()
+        authority: s.owner.clone(), generation: s.generation
+    })
+    s.revision += 1
+    true
+}
+
+/// Track the browser overlay open/close transition. Closing the overlay while
+/// a login is pending emits a cancel intent; the eventual outcome still wins.
+pub fn LoginSessionUsageState.overlay_changed(mut s: LoginSessionUsageState, open: bool) {
+    if s.overlay_open && !open {
+        if s.browser_pending is .Some(pending) {
+            s.intents.push(LoginSessionIntent {
+                kind: "usage-login-cancel", target: pending.provider_id.clone(), label: pending.provider_id.clone()
+                authority: s.owner.clone()
+            })
+        }
+    }
+    s.overlay_open = open
+    s.revision += 1
+}
+
+/// The outcome of one authorization window. A cancellation is silent.
+pub struct LoginOutcome {
+    pub ok:bool
+    pub cancelled:bool
+    pub error:str
+}
+
+pub fn LoginSessionUsageState.complete_browser_login(mut s: LoginSessionUsageState, mut c: Connection, options:LoginOutcome) -> bool {
+    let ok=options.ok
+    let cancelled=options.cancelled
+    let error=options.error
+    let _ = s.bind_owner(c)
+    let pending = if s.browser_pending is .Some(value) { value.clone() } else { return false }
+    s.browser_pending = .None
+    s.overlay_open = false
+    s.revision += 1
+    if !ok {
+        let _ = cancelled
+        s.local_error = error.clone()
+        return false
+    }
+    s.set_stored(pending.provider_id, true)
+    let _ = login_session_usage_issue_refresh(mut s, mut c, pending.provider_id, "browser")
+    true
+}
+
+pub fn LoginSessionUsageState.set_api_key(mut s: LoginSessionUsageState, value: str) {
+    s.api_key_draft = value.clone()
+    s.revision += 1
+}
+
+pub fn LoginSessionUsageState.submit_api_key(mut s: LoginSessionUsageState, mut c: Connection, desc: protocol.LoginSessionUsageDescriptor, provider_id: str) -> bool {
+    let _ = s.bind_owner(c)
+    if s.remote || s.signing_in() || !protocol.login_session_usage_supports_api_key(desc) { return false }
+    let key = s.api_key_draft.trim().clone()
+    if key.is_empty() { return false }
+    s.generation += 1
+    s.api_key_pending = .Some(LoginSessionUsagePendingLocal { provider_id: provider_id.clone(), generation: s.generation })
+    s.intents.push(LoginSessionIntent {
+        kind: "usage-api-key", target: provider_id.clone(), label: provider_id.clone(), value: key
+        authority: s.owner.clone(), generation: s.generation
+    })
+    s.revision += 1
+    true
+}
+
+pub fn LoginSessionUsageState.complete_api_key(mut s: LoginSessionUsageState, mut c: Connection, ok: bool, error: str) -> bool {
+    let _ = s.bind_owner(c)
+    let pending = if s.api_key_pending is .Some(value) { value.clone() } else { return false }
+    s.api_key_pending = .None
+    s.revision += 1
+    if !ok {
+        s.local_error = error.clone()
+        return false
+    }
+    s.api_key_draft = ""
+    s.set_stored(pending.provider_id, true)
+    let _ = login_session_usage_issue_refresh(mut s, mut c, pending.provider_id, "api-key")
+    true
+}
+
+pub fn LoginSessionUsageState.start_signout(mut s: LoginSessionUsageState, mut c: Connection, provider_id: str) -> bool {
+    let _ = s.bind_owner(c)
+    if s.remote || s.signing_in() || s.signing_out() { return false }
+    if !s.has_stored(provider_id) { return false }
+    s.generation += 1
+    s.signout_pending = .Some(LoginSessionUsagePendingLocal { provider_id: provider_id.clone(), generation: s.generation })
+    s.intents.push(LoginSessionIntent {
+        kind: "usage-login-clear", target: provider_id.clone(), label: provider_id.clone()
+        authority: s.owner.clone(), generation: s.generation
+    })
+    s.revision += 1
+    true
+}
+
+/// A resolved local clear request always forgets the stored session and
+/// refreshes usage; a bridge failure leaves the stored flag untouched.
+pub fn LoginSessionUsageState.complete_signout(mut s: LoginSessionUsageState, mut c: Connection, resolved: bool, error: str) -> bool {
+    let _ = s.bind_owner(c)
+    let pending = if s.signout_pending is .Some(value) { value.clone() } else { return false }
+    s.signout_pending = .None
+    s.revision += 1
+    if !resolved {
+        s.local_error = error.clone()
+        return false
+    }
+    s.set_stored(pending.provider_id, false)
+    let _ = login_session_usage_issue_refresh(mut s, mut c, pending.provider_id, "signout")
+    true
+}
+
+priv fn login_session_usage_issue_refresh(mut s: LoginSessionUsageState, mut c: Connection, provider_id: str, from: str) -> bool {
+    let owner_ok = s.bind_owner(c)
+    let _ = owner_ok
+    if s.refresh_pending.token != 0 {
+        let old = s.refresh_pending.clone()
+        login_session_pending_release(mut old, mut c)
+        s.refresh_pending = LoginSessionPending {}
+    }
+    s.refresh_provider = provider_id.clone()
+    s.refresh_from = from.clone()
+    s.refresh_failure = ""
+    if !c.can_call("refreshProviderUsage") {
+        s.refresh_failure = "Permission denied"
+        s.revision += 1
+        return false
+    }
+    let payload = protocol.login_session_usage_refresh_payload(provider_id)
+    let issued: Option<u64> = try c.call("refreshProviderUsage", payload)
+    let .Some(token) = issued else {
+        s.refresh_failure = "unavailable"
+        s.revision += 1
+        return false
+    }
+    s.refresh_pending = login_session_pending(login_session_authority(c), token)
+    s.generation += 1
+    s.revision += 1
+    true
+}
+
+/// Explicit retry/refresh entry point for one provider's usage reading.
+pub fn LoginSessionUsageState.refresh(mut s: LoginSessionUsageState, mut c: Connection, provider_id: str) -> bool {
+    login_session_usage_issue_refresh(mut s, mut c, provider_id, "manual")
+}
+
+/// Consume the post-auth usage refresh reply only for the exact issuing
+/// authority, merging only that provider's snapshot.
+pub fn LoginSessionUsageState.update(mut s: LoginSessionUsageState, mut c: Connection) -> bool {
+    let pending = s.refresh_pending.clone()
+    if pending.token == 0 { return false }
+    if !login_session_authority_matches(pending.authority, c) {
+        let _ = s.bind_owner(c)
+        s.refresh_pending = LoginSessionPending {}
+        s.refresh_failure = "Connection changed."
+        s.revision += 1
+        return false
+    }
+    let .Some(receipt) = c.receipt(pending.token) else { return false }
+    s.refresh_pending = LoginSessionPending {}
+    let provider_id = s.refresh_provider.clone()
+    s.revision += 1
+    if !receipt.ok() {
+        let message = receipt.explanation().to_owned()
+        if message.is_empty() {
+            s.refresh_failure = if receipt.error.is_empty() { "request_failed" } else { receipt.error.clone() }
+        } else {
+            s.refresh_failure = message
+        }
+        return true
+    }
+    let parsed: Option<protocol.LoginSessionUsageResponse> = try protocol.login_session_usage_read_response(receipt.data)
+    let .Some(response) = parsed else {
+        s.refresh_failure = "Invalid response"
+        return true
+    }
+    let found = protocol.login_session_usage_response_find(response, provider_id)
+    if found is .Some(snapshot) {
+        s.set_snapshot(snapshot)
+    }
+    s.refresh_failure = ""
+    true
+}
+
+/// Release an unfinished refresh read for the current authority.
+pub fn LoginSessionUsageState.release_read(mut s: LoginSessionUsageState, mut c: Connection) {
+    let pending = s.refresh_pending.clone()
+    login_session_pending_release(mut pending, mut c)
+    s.refresh_pending = LoginSessionPending {}
+    s.revision += 1
+}

@@ -1,0 +1,192 @@
+namespace state
+
+test "usage offers: desktop, API-key, hybrid, browser-only and remote policy" {
+    let s = LoginSessionUsageState.new()
+    let browser = protocol.LoginSessionUsageDescriptor { id:"fixture-browser", needs_login:true, browser_login:true }
+    let api_key = protocol.LoginSessionUsageDescriptor { id:"fixture-api", needs_login:true, mechanism_api_key:true }
+    let hybrid = protocol.LoginSessionUsageDescriptor { id:"fixture-hybrid", needs_login:true, browser_login:true, api_key_fallback:true }
+    s.set_snapshot(login_session_test_usage_snap("fixture-browser", "auth-missing", .None))
+    let desktop = s.offer(browser, "fixture-browser")
+    assert desktop.supports_login && desktop.can_sign_in && desktop.can_browser_sign_in && !desktop.can_api_key_sign_in
+    s.set_snapshot(login_session_test_usage_snap("fixture-api", "ok", .None))
+    let backed = s.offer(api_key, "fixture-api")
+    assert !backed.can_browser_sign_in && !backed.can_sign_out
+    s.set_stored("fixture-api", true)
+    let stored = s.offer(api_key, "fixture-api")
+    assert !stored.can_browser_sign_in && stored.can_sign_out
+    s.set_snapshot(login_session_test_usage_snap("fixture-hybrid", "auth-missing", .None))
+    let both = s.offer(hybrid, "fixture-hybrid")
+    assert both.can_browser_sign_in && both.can_api_key_sign_in
+    s.set_snapshot(login_session_test_usage_snap("fixture-browser", "auth-missing", .None))
+    let only_browser = s.offer(browser, "fixture-browser")
+    assert only_browser.can_browser_sign_in && !only_browser.can_api_key_sign_in && only_browser.can_sign_in
+    s.set_remote(true)
+    let remote = s.offer(browser, "fixture-browser")
+    assert !remote.supports_login && !remote.can_sign_in && !remote.can_browser_sign_in && !remote.can_api_key_sign_in && !remote.can_sign_out
+    s.set_remote(false)
+    let local_again = s.offer(browser, "fixture-browser")
+    assert local_again.can_browser_sign_in
+}
+
+test "usage sign-out: clears stored session and issues one forced provider refresh" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    let s = LoginSessionUsageState.new()
+    let api_key = login_session_test_api_desc()
+    let _ = s.bind_owner(c)
+    s.set_snapshot(login_session_test_usage_snap("fixture-api", "ok", .None))
+    s.set_stored("fixture-api", true)
+    let _ = api_key
+    assert s.start_signout(mut c, "fixture-api")
+    let intents = s.take_intents()
+    let clear = login_session_test_intent(intents, "usage-login-clear")
+    assert clear is .Some(intent) && intent.target == "fixture-api"
+    assert s.complete_signout(mut c, true, "")
+    assert s.stored_get("fixture-api") is .Some(false)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && protocol.call_name(req.body)? == "refreshProviderUsage"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"providerIds\":[\"fixture-api\"],\"force\":true}"
+    assert c.accept(req, 200, login_session_test_usage_envelope("fixture-api", "auth-missing", ""), "")
+    assert s.update(mut c)
+    assert s.snapshot("fixture-api") is .Some(snap) && snap.status == "auth-missing"
+    assert s.signing_out() == false && c.receipts_idle()
+}
+
+test "usage browser login: overlay close cancels intent but success still stores and refreshes" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    let s = LoginSessionUsageState.new()
+    let desc = login_session_test_browser_desc()
+    let _ = s.bind_owner(c)
+    s.set_snapshot(login_session_test_usage_snap("fixture-browser", "auth-missing", .None))
+    assert s.start_browser_login(mut c, desc, "fixture-browser")
+    let started = s.take_intents()
+    assert login_session_test_intent(started, "usage-login-start") is .Some(intent) && intent.target == "fixture-browser"
+    assert s.overlay_open == false
+    s.overlay_changed(true)
+    assert s.take_intents().is_empty()
+    s.overlay_changed(false)
+    let cancelled = s.take_intents()
+    let cancel = login_session_test_intent(cancelled, "usage-login-cancel")
+    assert cancel is .Some(intent) && intent.target == "fixture-browser"
+    assert s.complete_browser_login(mut c, LoginOutcome {ok:true, cancelled:false, error:""})
+    assert s.stored_get("fixture-browser") is .Some(true)
+    assert !s.signing_in()
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "refreshProviderUsage"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"providerIds\":[\"fixture-browser\"],\"force\":true}"
+    assert c.accept(req, 200, login_session_test_usage_envelope("fixture-browser", "ok", "Pro"), "")
+    assert s.update(mut c)
+    assert s.snapshot("fixture-browser") is .Some(snap) && snap.status == "ok" && s.refresh_failure.is_empty()
+    assert c.receipts_idle()
+}
+
+test "usage browser login: cancellation marks nothing and refreshes nothing" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    let s = LoginSessionUsageState.new()
+    let desc = login_session_test_browser_desc()
+    let _ = s.bind_owner(c)
+    s.set_snapshot(login_session_test_usage_snap("fixture-browser", "auth-missing", .None))
+    assert s.start_browser_login(mut c, desc, "fixture-browser")
+    let _ = s.take_intents()
+    assert !s.complete_browser_login(mut c, LoginOutcome {ok:false, cancelled:true, error:""})
+    assert s.stored_get("fixture-browser").is_none()
+    assert !s.signing_in() && c.take().is_none()
+    let _ = s.take_intents()
+    assert s.take_intents().is_empty()
+}
+
+test "usage API-key login: trims the submitted key, stores on success and refreshes" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    let s = LoginSessionUsageState.new()
+    let desc = login_session_test_api_desc()
+    let _ = s.bind_owner(c)
+    s.set_snapshot(login_session_test_usage_snap("fixture-api", "auth-missing", .None))
+    s.set_api_key("  sk-test  ")
+    assert s.submit_api_key(mut c, desc, "fixture-api")
+    let intents = s.take_intents()
+    let submit = login_session_test_intent(intents, "usage-api-key")
+    assert submit is .Some(intent) && intent.target == "fixture-api" && intent.value == "sk-test"
+    assert s.api_key_draft == "  sk-test  "
+    assert s.complete_api_key(mut c, true, "")
+    assert s.api_key_draft.is_empty() && s.stored_get("fixture-api") is .Some(true)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"providerIds\":[\"fixture-api\"],\"force\":true}"
+    assert c.accept(req, 200, login_session_test_usage_envelope("fixture-api", "ok", "Pro"), "")
+    assert s.update(mut c)
+    assert s.snapshot("fixture-api") is .Some(snap) && snap.status == "ok"
+    assert c.receipts_idle()
+}
+
+test "usage remote scope: hides login and sign-out controls while preserving local state" {
+    let s = LoginSessionUsageState.new()
+    let billing = protocol.LoginSessionUsageDescriptor { id:"fixture-billing", needs_login:true, browser_login:true, browser_balance:true }
+    s.set_snapshot(login_session_test_usage_snap("fixture-billing", "auth-missing", .None))
+    let offered = s.offer(billing, "fixture-billing")
+    assert offered.can_browser_sign_in
+    s.set_snapshot(login_session_test_usage_snap("fixture-billing", "ok", .None))
+    let without_balance = s.offer(billing, "fixture-billing")
+    assert !without_balance.can_browser_sign_in
+    s.set_stored("fixture-billing", true)
+    s.set_snapshot(login_session_test_usage_snap("fixture-billing", "ok", .Some(2)))
+    let local = s.offer(billing, "fixture-billing")
+    assert local.refresh_browser_balance && !local.can_browser_sign_in
+    s.set_remote(true)
+    let remote = s.offer(billing, "fixture-billing")
+    assert !remote.refresh_browser_balance && !remote.can_browser_sign_in && !remote.can_sign_out
+    s.set_remote(false)
+    let restored = s.offer(billing, "fixture-billing")
+    assert restored.refresh_browser_balance
+}
+
+test "usage refresh: stale authority, permission denial and retry keep host data isolated" {
+    let c = provide { std.sys.Host } { login_session_test_connection()? }
+    let s = LoginSessionUsageState.new()
+    let desc = login_session_test_browser_desc()
+    let _ = s.bind_owner(c)
+    s.set_snapshot(login_session_test_usage_snap("fixture-browser", "auth-missing", .None))
+    assert s.start_browser_login(mut c, desc, "fixture-browser")
+    let _ = s.take_intents()
+    c.scopes = protocol.scope_bit("session:read")
+    assert s.complete_browser_login(mut c, LoginOutcome {ok:true, cancelled:false, error:""})
+    assert s.refresh_failure == "Permission denied" && c.take().is_none()
+    assert s.has_stored("fixture-browser")
+    c.scopes = protocol.ALL_SCOPES
+    assert s.refresh(mut c, "fixture-browser")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    assert s.update(mut c)
+    assert s.refresh_failure == "Denied" && s.snapshot("fixture-browser") is .Some(snap) && snap.status == "auth-missing"
+    assert s.refresh(mut c, "fixture-browser")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert c.accept(retry, 200, login_session_test_usage_envelope("fixture-browser", "ok", "Pro"), "")
+    assert s.update(mut c)
+    assert s.refresh_failure.is_empty() && s.snapshot("fixture-browser") is .Some(snap2) && snap2.status == "ok"
+    // Permission denial prevents a request but keeps the confirmed stored session.
+    c.scopes = protocol.scope_bit("session:read")
+    assert s.start_signout(mut c, "fixture-browser")
+    let _ = s.take_intents()
+    assert s.complete_signout(mut c, true, "")
+    assert s.refresh_failure == "Permission denied" && c.take().is_none()
+    assert s.has_stored("fixture-browser") == false
+    // Authority changes never release or consume a token on the new owner.
+    c.scopes = protocol.ALL_SCOPES
+    s.set_stored("fixture-browser", true)
+    assert s.start_signout(mut c, "fixture-browser")
+    let _ = s.take_intents()
+    assert s.complete_signout(mut c, true, "")
+    let .Some(stale) = c.take() else { assert false; return }
+    c.nonce = "other-client"
+    assert c.accept(stale, 200, login_session_test_usage_envelope("fixture-browser", "ok", "Pro"), "")
+    assert !s.update(mut c)
+    assert s.snapshot("fixture-browser").is_none() && s.has_stored("fixture-browser") == false
+    // Releasing an unfinished read discards its reply without changing snapshots.
+    let c2 = provide { std.sys.Host } { login_session_test_connection()? }
+    let s2 = LoginSessionUsageState.new()
+    let _ = s2.bind_owner(c2)
+    s2.set_snapshot(login_session_test_usage_snap("fixture-browser", "auth-missing", .None))
+    assert s2.refresh(mut c2, "fixture-browser")
+    let .Some(pending_req) = c2.take() else { assert false; return }
+    s2.release_read(mut c2)
+    assert c2.accept(pending_req, 200, login_session_test_usage_envelope("fixture-browser", "ok", "Pro"), "")
+    assert c2.receipts_idle() && !s2.update(mut c2)
+    assert s2.snapshot("fixture-browser") is .Some(snap3) && snap3.status == "auth-missing"
+}

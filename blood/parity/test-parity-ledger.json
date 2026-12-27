@@ -2762,9 +2762,36 @@
         "scans a whole oversized live chunk instead of only its trailing window",
         "never completes from the echoed command text or after force close"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["client-login-session-2"],
+        "2": ["client-login-session-2"],
+        "3": ["client-login-session-2"],
+        "4": ["client-login-session-2"],
+        "5": ["client-login-session-2"],
+        "6": ["client-login-session-2"],
+        "7": ["client-login-session-2"],
+        "8": ["client-login-session-2"],
+        "9": ["client-login-session-2"],
+        "10": ["client-login-session-2"],
+        "11": ["client-login-session-2"],
+        "12": ["client-login-session-2"],
+        "13": ["client-login-session-2"],
+        "14": ["client-login-session-2"],
+        "15": ["client-login-session-2"],
+        "16": ["client-login-session-2"],
+        "17": ["client-login-session-2"],
+        "20": ["client-login-session-2"],
+        "21": ["client-login-session-2"],
+        "22": ["client-login-session-2"],
+        "23": ["client-login-session-2"],
+        "24": ["client-login-session-2"],
+        "25": ["client-login-session-2"],
+        "26": ["client-login-session-2"],
+        "27": ["client-login-session-2"],
+        "28": ["client-login-session-2"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/appExperimentActions.test.ts",
@@ -2783,9 +2810,11 @@
       "domain": "src/renderer/actions",
       "digest": "f0b6f4f3e71bca66c829f95608bf3ec4c1a7dc49971c8e88f1ca5b1f5380bbcf",
       "cases": ["uses the host-selected login command and local WSL environment after admission"],
-      "mapped": {},
+      "mapped": {
+        "1": ["client-login-session-4"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/attachmentUploadErrors.test.ts",
@@ -10304,9 +10333,21 @@
         "refreshes usage after a successful API-key sign-in",
         "offers local billing sign-in and preserves remote scope"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["client-login-session-376"],
+        "2": ["client-login-session-376"],
+        "3": ["client-login-session-376"],
+        "4": ["client-login-session-376"],
+        "5": ["client-login-session-376"],
+        "6": ["client-login-session-376"],
+        "7": ["client-login-session-376"],
+        "8": ["client-login-session-376"],
+        "9": ["client-login-session-376"],
+        "10": ["client-login-session-376"],
+        "11": ["client-login-session-376"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/utilityTask.test.ts",
@@ -11038,9 +11079,15 @@
         "uses the Settings wording for a row without a direct auth method",
         "keeps only Refresh and ordinary status on a row that needs no sign-in"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["client-login-session-406"],
+        "2": ["client-login-session-406"],
+        "3": ["client-login-session-406"],
+        "4": ["client-login-session-406"],
+        "5": ["client-login-session-406"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/ChatPane.browserImages.test.tsx",
@@ -16722,9 +16769,23 @@
         "pins an unregistered WSL distro to its own home-rooted project",
         "keeps the browser fallback even when a paired project would match"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-login-session-627"],
+        "2": ["client-login-session-627"],
+        "3": ["client-login-session-627"],
+        "4": ["client-login-session-627"],
+        "5": ["client-login-session-627"],
+        "6": ["client-login-session-627"],
+        "7": ["client-login-session-627"],
+        "8": ["client-login-session-627"],
+        "9": ["client-login-session-627"],
+        "10": ["client-login-session-627"],
+        "11": ["client-login-session-627"],
+        "12": ["client-login-session-627"],
+        "13": ["client-login-session-627"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/buildModelPickerControls.contextReload.test.ts",
@@ -27059,9 +27120,11 @@
       "domain": "src/renderer/views/LoginTerminalOverlay",
       "digest": "5bf7101809231f7df1fc879d5d97d8ae36f44e08609f57aacb123b3109a34cb7",
       "cases": ["subscribes a remote login shell to its routed terminal feed"],
-      "mapped": {},
+      "mapped": {
+        "1": ["client-login-session-1119"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/MainView.test.tsx",

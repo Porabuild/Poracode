@@ -1,0 +1,166 @@
+namespace protocol
+
+priv fn login_session_test_agent_json() -> str {
+    r#"{"kind":"fixture","label":"Fixture","installed":true,"authState":"missing","envKind":"wsl","envDistro":"Ubuntu","loginCommand":"fixture login","loginCommandDisplay":"fixture login","preferTerminalLogin":true,"authLogoutSupported":true,"capabilities":{"models":[{"id":"m1","label":"Model One"}],"efforts":[],"modelEfforts":{},"modes":[],"approvalPolicies":[],"sandboxModes":[],"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"supportsDirectInput":false,"supportsResume":false},"authMethods":[{"id":"agent-one","name":"Agent One"},{"id":"term-one","name":"Terminal One","type":"terminal","env":{"BROWSER":"/bin/true","EXTRA":"value"}},{"id":"env-one","name":"Env One","type":"env_var","vars":[{"name":"TOKEN","secret":true}]}],"runtimeVariants":{"alt":{"presentationMode":"gui","installed":true,"authState":"missing","authUsesProviderLogin":true,"loginCommand":"alt login","preferTerminalLogin":true,"authMethods":[{"id":"alt-term","name":"Alt Terminal","type":"terminal"}],"capabilities":{"models":[],"efforts":[],"modelEfforts":{},"modes":[],"approvalPolicies":[],"sandboxModes":[],"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"supportsDirectInput":false,"supportsResume":false}}}}"#
+}
+
+test "agent descriptors expose methods, env order, runtime projection and model count" {
+    let row = std.json.Cursor.new(login_session_test_agent_json())
+    let status = login_session_agent_status(row)?
+    assert status.kind == "fixture" && status.label == "Fixture" && status.installed && status.auth_state == "missing"
+    assert status.env_kind == "wsl" && status.env_distro == "Ubuntu" && status.login_command == "fixture login"
+    assert status.prefer_terminal_login && status.auth_logout_supported && status.model_count == 1
+    assert status.auth_methods.len() == 3
+    assert status.auth_methods[0].kind == "agent" && status.auth_methods[0].has_vars == false
+    assert status.auth_methods[1].kind == "terminal" && status.auth_methods[1].env.len() == 2
+    assert status.auth_methods[1].env[0].key == "BROWSER" && status.auth_methods[1].env[0].value == "/bin/true"
+    assert status.auth_methods[1].env[1].key == "EXTRA" && status.auth_methods[1].env[1].value == "value"
+    assert status.auth_methods[2].kind == "env_var" && status.auth_methods[2].has_vars
+    assert login_session_find_agent_auth(status) is .Some(agent) && agent.id == "agent-one"
+    let term = login_session_find_terminal_auth(status)
+    assert term is .Some(method) && method.id == "term-one" && method.env.len() == 2
+    assert login_session_prefers_terminal(status)
+    let target = login_session_auth_target(status)
+    assert target.env_kind == "wsl" && target.wsl_distro == "Ubuntu"
+    assert login_session_auth_target_json(target) == "{\"envKind\":\"wsl\",\"wslDistro\":\"Ubuntu\"}"
+    assert login_session_authenticate_payload(status, "agent-one") == "{\"agentKind\":\"fixture\",\"methodId\":\"agent-one\",\"envKind\":\"wsl\",\"wslDistro\":\"Ubuntu\"}"
+    assert login_session_logout_payload(status) == "{\"agentKind\":\"fixture\",\"envKind\":\"wsl\",\"wslDistro\":\"Ubuntu\"}"
+    assert status.runtime_variants.len() == 1 && status.runtime_variants[0].name == "alt"
+    let variant = status.runtime_variants[0].variant
+    assert variant.installed && variant.auth_uses_provider_login && variant.has_login_fields
+    assert variant.login_command == "alt login" && variant.auth_methods.len() == 1
+    assert variant.auth_methods[0].id == "alt-term"
+    // A vars-bearing method without an env_var discriminator is not agent-owned.
+    let vars = std.json.Cursor.new("{\"id\":\"v\",\"name\":\"V\",\"vars\":[]}")
+    let parsed_vars = login_session_auth_method(vars)?
+    assert parsed_vars.kind == "vars" && parsed_vars.has_vars
+    let bad: Option<LoginSessionAgentStatus> = try login_session_agent_status(std.json.Cursor.new("{\"kind\":\"x\",\"label\":\"X\",\"installed\":true,\"authState\":\"other\"}"))
+    assert bad.is_none()
+}
+
+test "provider discovery payloads and status responses keep exact scope and env targeting" {
+    let statuses_json = "{\"fromCache\":false,\"windows\":[],\"wsl\":["
+    statuses_json.push(login_session_test_agent_json())
+    statuses_json.push("]}")
+    let parsed = login_session_statuses_response(statuses_json)?
+    assert !parsed.from_cache && parsed.windows.is_empty() && parsed.wsl.len() == 1
+    let found = login_session_status_for_target(parsed, "fixture", "wsl", "Ubuntu")
+    assert found is .Some(value) && value.kind == "fixture"
+    assert login_session_status_for_target(parsed, "fixture", "wsl", "Other").is_none()
+    let discovery = login_session_provider_auth_discovery_payload("fixture", "wsl", "Ubuntu")
+    assert discovery == "{\"wslDistros\":[\"Ubuntu\"],\"scope\":{\"agentKinds\":[\"fixture\"],\"envs\":[{\"kind\":\"wsl\",\"distro\":\"Ubuntu\"}]}}"
+    assert login_session_provider_auth_discovery_payload("fixture", "native", "") == "{\"wslDistros\":[],\"scope\":{\"agentKinds\":[\"fixture\"],\"envs\":[{\"kind\":\"native\"}]}}"
+    let status = login_session_agent_status(std.json.Cursor.new(login_session_test_agent_json()))?
+    let distros: Vec<str> = ["Ubuntu", "Second"]
+    let refresh = login_session_refresh_agent_payload(status, distros)
+    assert refresh == "{\"wslDistros\":[\"Ubuntu\",\"Second\"],\"scope\":{\"agentKinds\":[\"fixture\"],\"envs\":[{\"kind\":\"wsl\",\"distro\":\"Ubuntu\"}]}}"
+    let native_status = LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing", env_kind:"posix" }
+    assert login_session_refresh_agent_payload(native_status, []) == "{\"wslDistros\":[],\"scope\":{\"agentKinds\":[\"fixture\"],\"envs\":[{\"kind\":\"native\"}]}}"
+}
+
+test "provider auth selection applies runtime login projection and error contracts" {
+    let base_json = login_session_test_agent_json()
+    let response = "{\"fromCache\":false,\"windows\":[],\"wsl\":[$base_json]}"
+    let selected = login_session_select_provider_status(response, "fixture", LoginSessionAuthTarget {env_kind:"wsl", wsl_distro:"Ubuntu"}, "")
+    assert selected.ok && selected.status.login_command == "fixture login"
+    assert selected.status.prefer_terminal_login && selected.status.auth_methods.len() == 3
+    let runtime = login_session_select_provider_status(response, "fixture", LoginSessionAuthTarget {env_kind:"wsl", wsl_distro:"Ubuntu"}, "alt")
+    assert runtime.ok && runtime.status.auth_state == "missing"
+    assert runtime.status.login_command == "alt login" && runtime.status.prefer_terminal_login
+    assert runtime.status.auth_methods.len() == 1 && runtime.status.auth_methods[0].kind == "terminal"
+    let missing_runtime = login_session_select_provider_status(response, "fixture", LoginSessionAuthTarget {env_kind:"wsl", wsl_distro:"Ubuntu"}, "missing")
+    assert !missing_runtime.ok && missing_runtime.error == "The selected provider runtime is unavailable."
+    let missing_provider = login_session_select_provider_status(response, "other", LoginSessionAuthTarget {env_kind:"wsl", wsl_distro:"Ubuntu"}, "")
+    assert !missing_provider.ok && missing_provider.error == "Provider is not installed in this environment."
+    let wrong_distro = login_session_select_provider_status(response, "fixture", LoginSessionAuthTarget {env_kind:"wsl", wsl_distro:"Other"}, "")
+    assert !wrong_distro.ok && wrong_distro.error == "Provider is not installed in this environment."
+    // Native lookup excludes WSL entries.
+    let native_miss = login_session_select_provider_status(response, "fixture", LoginSessionAuthTarget {env_kind:"native", wsl_distro:""}, "")
+    assert !native_miss.ok
+    let variant_off = "{\"fromCache\":false,\"windows\":[{\"kind\":\"fixture\",\"label\":\"Fixture\",\"installed\":true,\"authState\":\"missing\",\"capabilities\":{\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"supportsDirectInput\":false,\"supportsResume\":false},\"loginCommand\":\"base login\",\"authMethods\":[{\"id\":\"term\",\"name\":\"Term\",\"type\":\"terminal\"}],\"runtimeVariants\":{\"sdk\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"missing\",\"authUsesProviderLogin\":false,\"capabilities\":{\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"supportsDirectInput\":false,\"supportsResume\":false},\"authMethods\":[{\"id\":\"env\",\"name\":\"Env\",\"type\":\"env_var\",\"vars\":[{\"name\":\"KEY\"}]},{\"id\":\"agent\",\"name\":\"Agent\"}]}}}],\"wsl\":[]}"
+    let off = login_session_select_provider_status(variant_off, "fixture", LoginSessionAuthTarget {env_kind:"native", wsl_distro:""}, "sdk")
+    assert off.ok && off.status.login_command.is_empty() && !off.status.prefer_terminal_login
+    assert off.status.auth_methods.len() == 1 && off.status.auth_methods[0].kind == "env_var"
+    let fallback = "{\"fromCache\":false,\"windows\":[{\"kind\":\"fixture\",\"label\":\"Fixture\",\"installed\":true,\"authState\":\"missing\",\"capabilities\":{\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"supportsDirectInput\":false,\"supportsResume\":false},\"loginCommand\":\"base login\",\"runtimeVariants\":{\"sdk\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"missing\",\"authUsesProviderLogin\":true,\"capabilities\":{\"models\":[],\"efforts\":[],\"modelEfforts\":{},\"modes\":[],\"approvalPolicies\":[],\"sandboxModes\":[],\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"supportsDirectInput\":false,\"supportsResume\":false}}}}],\"wsl\":[]}"
+    let inherited = login_session_select_provider_status(fallback, "fixture", LoginSessionAuthTarget {env_kind:"native", wsl_distro:""}, "sdk")
+    assert inherited.ok && inherited.status.login_command == "base login"
+}
+
+test "provider sign-in selection enforces advertised methods, env and preference rules" {
+    let terminal_method = LoginSessionAuthMethod { id:"cli", name:"CLI", kind:"terminal", env:[LoginSessionEnvVar { key:"PRIVATE", value:"fixture" }] }
+    let agent_method = LoginSessionAuthMethod { id:"oauth", name:"OAuth", kind:"agent" }
+    let env_method = LoginSessionAuthMethod { id:"env", name:"Env", kind:"env_var", has_vars:true }
+    let status = LoginSessionAgentStatus { kind:"fixture", label:"Fixture", installed:true, auth_state:"missing" }
+    let no_login = login_session_select_provider_sign_in(status, "", false)
+    assert !no_login.ok && no_login.error == "This provider has no terminal sign-in for this environment."
+    let term_status = LoginSessionAgentStatus { login_command:"fixture login", auth_methods:[terminal_method.clone(), agent_method.clone()] }
+    let explicit_terminal = login_session_select_provider_sign_in(term_status, "cli", true)
+    assert explicit_terminal.ok && explicit_terminal.kind == "terminal" && explicit_terminal.command == "fixture login"
+    assert explicit_terminal.method_id == "cli" && explicit_terminal.env.len() == 1 && explicit_terminal.env[0].key == "PRIVATE"
+    let omitted_terminal = login_session_select_provider_sign_in(term_status, "", true)
+    assert omitted_terminal.ok && omitted_terminal.kind == "terminal" && omitted_terminal.method_id == "cli"
+    let wrong_type = login_session_select_provider_sign_in(term_status, "oauth", true)
+    assert !wrong_type.ok && wrong_type.error == "Choose an advertised terminal method or omit methodId for terminal sign-in."
+    let unknown_method = login_session_select_provider_sign_in(term_status, "missing", false)
+    assert !unknown_method.ok && unknown_method.error == "Choose a sign-in method from provider auth status."
+    let ambiguous = login_session_select_provider_sign_in(term_status, "", false)
+    assert !ambiguous.ok && ambiguous.error == "Choose a sign-in method from provider auth status."
+    let agent_selected = login_session_select_provider_sign_in(term_status, "oauth", false)
+    assert agent_selected.ok && agent_selected.kind == "agent" && agent_selected.method_id == "oauth"
+    let env_selected = login_session_select_provider_sign_in(LoginSessionAgentStatus { login_command:"fixture login", auth_methods:[env_method] }, "", false)
+    assert !env_selected.ok && env_selected.error == "Enter this method's environment credentials in the provider settings."
+    let preferred = login_session_select_provider_sign_in(LoginSessionAgentStatus { login_command:"fixture login", prefer_terminal_login:true, auth_methods:[agent_method.clone()] }, "", false)
+    assert preferred.ok && preferred.kind == "terminal" && preferred.command == "fixture login" && preferred.method_id == "oauth"
+    let single_terminal_status = LoginSessionAgentStatus { auth_methods:[terminal_method.clone()] }
+    let single = login_session_select_provider_sign_in(single_terminal_status, "", false)
+    assert !single.ok && single.error == "This provider has no terminal sign-in for this environment."
+    let single_with_command = LoginSessionAgentStatus { login_command:"fixture login", auth_methods:[agent_method.clone()] }
+    let single_agent = login_session_select_provider_sign_in(single_with_command, "", false)
+    assert single_agent.ok && single_agent.kind == "agent" && single_agent.method_id == "oauth"
+}
+
+priv fn login_session_test_usage_snapshot_json(status: str, credits: bool) -> str {
+    let out = "{\"providerId\":\"fixture\",\"status\":${std.json.encode(status)},\"fetchedAt\":2,\"windows\":[]"
+    if credits { out.push(",\"credits\":{\"balance\":0,\"capturedAt\":2}") }
+    out.push("}")
+    move out
+}
+
+test "usage offers and snapshot parsing honor descriptor capabilities and stored state" {
+    let browser = LoginSessionUsageDescriptor { id:"fixture", needs_login:true, browser_login:true }
+    let api_key = LoginSessionUsageDescriptor { id:"fixture", needs_login:true, mechanism_api_key:true }
+    let hybrid = LoginSessionUsageDescriptor { id:"fixture", needs_login:true, browser_login:true, api_key_fallback:true }
+    let billing = LoginSessionUsageDescriptor { id:"fixture", needs_login:true, browser_login:true, browser_balance:true }
+    let missing = login_session_usage_snapshot(std.json.Cursor.new(login_session_test_usage_snapshot_json("auth-missing", false)))?
+    let ok = login_session_usage_snapshot(std.json.Cursor.new(login_session_test_usage_snapshot_json("ok", false)))?
+    let billed = login_session_usage_snapshot(std.json.Cursor.new(login_session_test_usage_snapshot_json("ok", true)))?
+    let offer = login_session_usage_offer(browser, .Some(missing.clone()), LoginAccess {stored:false, remote:false})
+    assert offer.supports_login && offer.can_sign_in && offer.can_browser_sign_in && !offer.can_api_key_sign_in && !offer.can_sign_out
+    let backed = login_session_usage_offer(api_key, .Some(ok.clone()), LoginAccess {stored:false, remote:false})
+    assert !backed.can_browser_sign_in && !backed.can_sign_out && backed.supports_login && !backed.can_sign_in
+    let stored = login_session_usage_offer(api_key, .Some(ok.clone()), LoginAccess {stored:true, remote:false})
+    assert !stored.can_browser_sign_in && stored.can_sign_out
+    let both = login_session_usage_offer(hybrid, .Some(missing.clone()), LoginAccess {stored:false, remote:false})
+    assert both.can_browser_sign_in && both.can_api_key_sign_in
+    let browser_only = login_session_usage_offer(browser, .Some(missing.clone()), LoginAccess {stored:false, remote:false})
+    assert browser_only.can_browser_sign_in && !browser_only.can_api_key_sign_in
+    let remote = login_session_usage_offer(browser, .Some(missing.clone()), LoginAccess {stored:true, remote:true})
+    assert !remote.supports_login && !remote.can_sign_in && !remote.can_browser_sign_in && !remote.can_api_key_sign_in && !remote.can_sign_out
+    // Optional billing stays local and needs a captured balance marker.
+    let local_balance = login_session_usage_offer(billing, .Some(billed.clone()), LoginAccess {stored:true, remote:false})
+    assert local_balance.refresh_browser_balance
+    let remote_balance = login_session_usage_offer(billing, .Some(billed.clone()), LoginAccess {stored:true, remote:true})
+    assert !remote_balance.refresh_browser_balance && !remote_balance.can_browser_sign_in
+    let missing_balance = login_session_usage_offer(billing, .Some(missing.clone()), LoginAccess {stored:false, remote:false})
+    assert missing_balance.can_browser_sign_in
+    let plain_ok = login_session_usage_offer(billing, .Some(ok.clone()), LoginAccess {stored:false, remote:false})
+    assert !plain_ok.can_browser_sign_in && !plain_ok.supports_login
+    let parsed = login_session_usage_read_response("{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"fixture\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[{\"id\":\"w\",\"label\":\"W\",\"usedPercent\":50}],\"credits\":{\"balance\":1,\"capturedAt\":9}}]}")?
+    assert parsed.from_cache == false && parsed.snapshots.len() == 1
+    let snap = parsed.snapshots[0]
+    assert snap.provider_id == "fixture" && snap.status == "ok" && snap.fetched_at == 5
+    assert snap.window_count == 1 && snap.has_credits && snap.credits_captured_at is .Some(9) && !snap.has_cost
+    assert login_session_usage_refresh_payload("fixture") == "{\"providerIds\":[\"fixture\"],\"force\":true}"
+    let bad: Option<LoginSessionUsageSnapshot> = try login_session_usage_snapshot(std.json.Cursor.new("{\"providerId\":\"fixture\",\"status\":\"future\",\"fetchedAt\":1,\"windows\":[]}"))
+    assert bad.is_none()
+}

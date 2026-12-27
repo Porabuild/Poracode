@@ -1,0 +1,205 @@
+namespace state
+
+/// Quote one POSIX shell argument with single quotes.
+pub fn login_session_quote_posix(value: str) -> str {
+    let out = "'"
+    out.push(value.replace("'", "'\\''"))
+    out.push("'")
+    move out
+}
+
+/// Quote one PowerShell single-quoted literal.
+pub fn login_session_quote_powershell(value: str) -> str {
+    let out = "'"
+    out.push(value.replace("'", "''"))
+    out.push("'")
+    move out
+}
+
+pub fn login_session_env_key_valid(key: str) -> bool {
+    if key.is_empty() || key.len() > 128 { return false }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if i == 0 {
+            if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) { return false }
+        } else if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn login_session_env_put(mut env: Vec<protocol.LoginSessionEnvVar>, key: str, value: str) {
+    for i in 0..env.len() {
+        if env[i].key == key {
+            env[i].value = value.clone()
+            return
+        }
+    }
+    env.push(protocol.LoginSessionEnvVar { key: key.clone(), value: value.clone() })
+}
+
+/// Prefix `command` with valid environment entries in the syntax of the target
+/// location: `KEY='value' command` on POSIX/WSL, `$env:KEY = 'value'; command`
+/// on native Windows.
+pub fn login_session_terminal_command(command: str, env: Vec<protocol.LoginSessionEnvVar>, location_kind: str) -> str {
+    let entries: Vec<protocol.LoginSessionEnvVar> = []
+    for i in 0..env.len() {
+        if login_session_env_key_valid(env[i].key) { entries.push(env[i].clone()) }
+    }
+    if entries.is_empty() { return command.clone() }
+    let out = ""
+    if location_kind == "windows" {
+        for i in 0..entries.len() {
+            if i > 0 { out.push("; ") }
+            out.push("$")
+            out.push("env:")
+            out.push(entries[i].key)
+            out.push(" = ")
+            out.push(login_session_quote_powershell(entries[i].value))
+        }
+        out.push("; ")
+        out.push(command)
+    } else {
+        for i in 0..entries.len() {
+            if i > 0 { out.push(" ") }
+            out.push(entries[i].key)
+            out.push("=")
+            out.push(login_session_quote_posix(entries[i].value))
+        }
+        out.push(" ")
+        out.push(command)
+    }
+    move out
+}
+
+/// WSL has no route to the Windows browser from inside the distro shell, so a
+/// WSL login suppresses the command's own opener and leaves URL handoff to
+/// the client policy.
+pub fn login_session_login_env(env: Vec<protocol.LoginSessionEnvVar>, location_kind: str) -> Vec<protocol.LoginSessionEnvVar> {
+    let result = env.clone()
+    if location_kind == "wsl" {
+        login_session_env_put(mut result, "BROWSER", "/bin/true")
+        login_session_env_put(mut result, "DISPLAY", "")
+        login_session_env_put(mut result, "WAYLAND_DISPLAY", "")
+    }
+    move result
+}
+
+pub fn login_session_login_command(command: str, env: Vec<protocol.LoginSessionEnvVar>, location_kind: str) -> str {
+    let effective = login_session_login_env(env, location_kind)
+    let cmd = login_session_terminal_command(command, effective, location_kind)
+    let out = if location_kind == "windows" { "Clear-Host; " } else { "clear; " }
+    out.push(cmd)
+    move out
+}
+
+pub fn login_session_completion_marker(token: str) -> str {
+    "\x1b]777;poracode-login-complete=${token}:"
+}
+
+/// Append a host-shell completion signal carrying the exact action token and
+/// its full exit code. POSIX/WSL runs through bash so fish syntax cannot split
+/// the marker; native Windows uses PowerShell assignment and Write-Host.
+pub fn login_session_append_completion_signal(command: str, location_kind: str, token: str) -> str {
+    if location_kind == "windows" {
+        let out = command.clone()
+        out.push("; $")
+        out.push("lcExit = if ($")
+        out.push("LASTEXITCODE -ne $")
+        out.push("null) { $")
+        out.push("LASTEXITCODE } else { 0 }; Write-Host \"$")
+        out.push("([char]27)]777;poracode-login-complete=${token}:$")
+        out.push("lcExit$")
+        out.push("([char]7)\" -NoNewline")
+        return move out
+    }
+    let bash = command.clone()
+    bash.push("; __lc_exit=$?; printf '\\033]777;poracode-login-complete=${token}:%s\\007' \"")
+    bash.push("$")
+    bash.push("__lc_exit\"")
+    let out = "command bash -lc "
+    out.push(login_session_quote_posix(bash))
+    move out
+}
+
+pub fn login_session_login_script(command: str, env: Vec<protocol.LoginSessionEnvVar>, location_kind: str, token: str) -> str {
+    let base = login_session_login_command(command, env, location_kind)
+    login_session_append_completion_signal(base, location_kind, token)
+}
+
+pub fn login_session_install_script(command: str, env: Vec<protocol.LoginSessionEnvVar>, location_kind: str, token: str) -> str {
+    let base = login_session_terminal_command(command, env, location_kind)
+    if location_kind != "windows" {
+        let next = "set -o pipefail; "
+        next.push(base)
+        base = next
+    }
+    login_session_append_completion_signal(base, location_kind, token)
+}
+
+/// Streaming parser for one exact OSC completion marker with a full exit code.
+/// It keeps only the bounded carry suffix, scans whole oversized chunks first,
+/// and accepts only a terminated exit code.
+pub struct LoginSessionCompletionParser {
+    pub marker: str = ""
+    pub carry: str = ""
+}
+
+pub fn login_session_completion_parser(token: str) -> LoginSessionCompletionParser {
+    LoginSessionCompletionParser { marker: login_session_completion_marker(token) }
+}
+
+pub fn LoginSessionCompletionParser.reset(mut p: LoginSessionCompletionParser) {
+    p.carry = ""
+}
+
+pub fn LoginSessionCompletionParser.push(mut p: LoginSessionCompletionParser, data: str) -> Option<i64> {
+    if p.marker.is_empty() { return .None }
+    let text = p.carry.clone()
+    text.push(data)
+    let found: Option<i64> = .None
+    let at = 0u64
+    while at < text.len() {
+        let marker_at = text.find_from(p.marker, at) ?? text.len()
+        if marker_at >= text.len() { break }
+        let pos = marker_at + p.marker.len()
+        let negative = pos < text.len() && text.byte(pos) == 45
+        if negative { pos += 1 }
+        let digits_start = pos
+        while pos < text.len() && std.text.is_ascii_digit(text.byte(pos)) && pos - digits_start < 10 {
+            pos += 1
+        }
+        let digits = pos - digits_start
+        let terminated = pos < text.len() &&
+            (text.byte(pos) == 7 || (text.byte(pos) == 27 && pos + 1 < text.len() && text.byte(pos + 1) == 92))
+        if digits >= 1 && digits <= 10 && terminated {
+            let value = 0i64
+            for i in digits_start..pos {
+                value = value * 10 + text.byte(i).to_i64() - 48
+            }
+            if negative { value = -value }
+            found = .Some(value)
+            break
+        }
+        if marker_at + 1 >= text.len() { break }
+        at = marker_at + 1
+    }
+    if found is .Some(code) {
+        p.carry = ""
+        return .Some(code)
+    }
+    let limit = p.marker.len() + 1 + 10 + 1
+    if text.len() > limit {
+        let cut = text.floor_char_boundary(text.len() - limit)
+        p.carry = text[cut..].clone()
+    } else {
+        p.carry = move text
+    }
+    .None
+}
+
+pub fn LoginSessionCompletionParser.replace(mut p: LoginSessionCompletionParser, data: str) -> Option<i64> {
+    p.reset()
+    p.push(data)
+}

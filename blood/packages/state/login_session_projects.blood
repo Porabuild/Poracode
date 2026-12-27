@@ -1,0 +1,305 @@
+namespace state
+
+/// Neutral project view used for login target selection. `location` is the
+/// exact raw ProjectLocation JSON sent back to the owning host.
+pub struct LoginSessionProject {
+    pub id: str = ""
+    pub name: str = ""
+    pub location: str = ""
+    pub remote_server_id: str = ""
+    pub location_remote_server_id: str = ""
+    pub kind: str = "posix"
+    pub path: str = ""
+    pub distro: str = ""
+    pub linux_path: str = ""
+    pub unc_path: str = ""
+    pub created_at: str = "1970-01-01T00:00:00.000Z"
+}
+
+pub fn login_session_parse_location(location_json: str) -> LoginSessionProject {
+    let out = LoginSessionProject { location: location_json.clone() }
+    let _parsed: Option<()> = try {
+        let row = std.json.Cursor.new(location_json)
+        if row.kind()? is .Object {
+            let kind = row.str_or("kind", "posix")?
+            if kind == "wsl" || kind == "windows" || kind == "posix" { out.kind = kind }
+            out.path = row.str_or("path", "")?
+            out.distro = row.str_or("distro", "")?
+            out.linux_path = row.str_or("linuxPath", "")?
+            out.unc_path = row.str_or("uncPath", "")?
+            out.location_remote_server_id = row.str_or("remoteServerId", "")?
+        }
+        .Some(())
+    } catch { std.json.Bad { .. } => .None }
+    move out
+}
+
+/// The originating project and its owning machine.
+pub struct LoginProjectSource {
+    pub id:str
+    pub name:str
+    pub location:str
+    pub remote_server_id:str
+}
+
+pub fn login_session_project(options:LoginProjectSource) -> LoginSessionProject {
+    let id=options.id
+    let name=options.name
+    let location_json=options.location
+    let remote_server_id=options.remote_server_id
+    let out = login_session_parse_location(location_json)
+    out.id = id.clone()
+    out.name = name.clone()
+    out.remote_server_id = remote_server_id.clone()
+    move out
+}
+
+pub fn login_session_project_from_state(project: Project) -> LoginSessionProject {
+    let out = login_session_parse_location(project.location)
+    out.id = project.id.clone()
+    out.name = project.name.clone()
+    let raw_remote = ""
+    let raw_created = "1970-01-01T00:00:00.000Z"
+    let _parsed: Option<()> = try {
+        let row = std.json.Cursor.new(project.raw)
+        if row.kind()? is .Object {
+            raw_remote = row.str_or("remoteServerId", "")?
+            let created = row.str_or("createdAt", "1970-01-01T00:00:00.000Z")?
+            if !created.is_empty() { raw_created = created }
+        }
+        .Some(())
+    } catch { std.json.Bad { .. } => .None }
+    out.remote_server_id = raw_remote
+    out.created_at = raw_created
+    move out
+}
+
+priv fn login_session_project_owner(project: LoginSessionProject) -> str {
+    if !project.remote_server_id.is_empty() { return project.remote_server_id.clone() }
+    project.location_remote_server_id.clone()
+}
+
+priv fn login_session_synthetic_wsl(distro: str) -> LoginSessionProject {
+    let unc = "\\\\wsl.localhost\\${distro}"
+    let location = "{\"kind\":\"wsl\",\"distro\":${std.json.encode(distro)},\"linuxPath\":\"~\",\"uncPath\":${std.json.encode(unc)}}"
+    LoginSessionProject {
+        id: "__machine__:wsl:${distro}", name: distro.clone(), location: move location
+        kind: "wsl", distro: distro.clone(), linux_path: "~", unc_path: move unc
+    }
+}
+
+priv fn login_session_synthetic_windows() -> LoginSessionProject {
+    LoginSessionProject {
+        id: "__machine__:windows", name: "Windows"
+        location: "{\"kind\":\"windows\",\"path\":\".\"}"
+        kind: "windows", path: "."
+    }
+}
+
+priv fn login_session_synthetic_posix(label: str) -> LoginSessionProject {
+    LoginSessionProject {
+        id: "__machine__:posix", name: label.clone()
+        location: "{\"kind\":\"posix\",\"path\":\"~\"}"
+        kind: "posix", path: "~"
+    }
+}
+
+/// Resolve the exact local home-rooted project for one login environment.
+/// Paired-desktop projects are excluded, never borrowed for local credentials.
+pub fn login_session_local_project(env_kind: str, env_distro: str, label: str, projects: Vec<LoginSessionProject>, is_windows: bool) -> LoginSessionProject {
+    let local: Vec<LoginSessionProject> = []
+    for i in 0..projects.len() {
+        if login_session_project_owner(projects[i]).is_empty() { local.push(projects[i].clone()) }
+    }
+    if env_kind == "wsl" && !env_distro.is_empty() {
+        for i in 0..local.len() {
+            if local[i].kind == "wsl" && local[i].distro == env_distro { return local[i].clone() }
+        }
+        return login_session_synthetic_wsl(env_distro)
+    }
+    if is_windows {
+        for i in 0..local.len() {
+            if local[i].kind == "windows" { return local[i].clone() }
+        }
+        return login_session_synthetic_windows()
+    }
+    for i in 0..local.len() {
+        if local[i].kind == "posix" { return local[i].clone() }
+    }
+    login_session_synthetic_posix(label)
+}
+
+/// One host-declared discovery row's sign-in action. Every actionable variant
+/// carries the exact descriptor and environment it was resolved from.
+pub struct LoginSessionDiscoverySignIn {
+    pub kind: str = "notNeeded"
+    pub status: Option<protocol.LoginSessionAgentStatus> = .None
+    pub method_id: str = ""
+    pub target_env_kind: str = ""
+    pub target_wsl_distro: str = ""
+    pub command: str = ""
+    pub env: Vec<protocol.LoginSessionEnvVar> = []
+    pub project: Option<LoginSessionProject> = .None
+}
+
+/// Surface capabilities for a discovery sign-in request.
+@derive(Copy)
+pub struct LoginClient {
+    pub browser:bool
+    pub windows:bool
+}
+
+pub fn login_session_resolve_discovery(status: protocol.LoginSessionAgentStatus, options:LoginClient, projects: Vec<LoginSessionProject>) -> LoginSessionDiscoverySignIn {
+    let is_browser_client=options.browser
+    let is_windows=options.windows
+    if status.auth_state != "missing" {
+        return LoginSessionDiscoverySignIn { kind: "notNeeded" }
+    }
+    if is_browser_client {
+        return LoginSessionDiscoverySignIn { kind: "browserFallback" }
+    }
+    let agent_method = protocol.login_session_find_agent_auth(status)
+    let terminal_method = protocol.login_session_find_terminal_auth(status)
+    let can_use_agent = agent_method.is_some()
+    let can_use_terminal = !status.login_command.is_empty()
+    let use_terminal = can_use_terminal && (protocol.login_session_prefers_terminal(status) || !can_use_agent)
+    if use_terminal {
+        let env_kind = if status.env_kind == "wsl" && !status.env_distro.is_empty() { "wsl" } else { "native" }
+        let project = login_session_local_project(env_kind, status.env_distro, status.label, projects, is_windows)
+        let env: Vec<protocol.LoginSessionEnvVar> = []
+        if terminal_method is .Some(method) { env = method.env.clone() }
+        return LoginSessionDiscoverySignIn {
+            kind: "terminal", status: .Some(status.clone()), command: status.login_command.clone()
+            env: move env, project: .Some(project)
+        }
+    }
+    if agent_method is .Some(method) {
+        return LoginSessionDiscoverySignIn {
+            kind: "agentAuth", status: .Some(status.clone()), method_id: method.id.clone()
+            target_env_kind: status.env_kind.clone(), target_wsl_distro: status.env_distro.clone()
+        }
+    }
+    LoginSessionDiscoverySignIn { kind: "settings", status: .Some(status.clone()) }
+}
+
+/// Data-level description of the discovery row's single status slot and
+/// refresh control. Rendering keeps the amber dot, never adds an icon, and
+/// uses a button only when the row has a direct local action.
+pub struct LoginSessionDiscoveryRow {
+    pub kind: str = ""
+    pub element: str = "span"
+    pub accessible_label: str = ""
+    pub text: str = ""
+    pub badge: str = ""
+    pub show_dot: bool = true
+    pub show_icon: bool = false
+    pub show_badge_text: bool = false
+    pub refresh_label: str = ""
+    pub hint: str = ""
+}
+
+pub fn login_session_discovery_row(sign_in: LoginSessionDiscoverySignIn, status: protocol.LoginSessionAgentStatus) -> LoginSessionDiscoveryRow {
+    let actionable = sign_in.kind != "notNeeded" && sign_in.kind != "browserFallback"
+    let badge = if status.auth_state == "missing" {
+        "Sign in needed"
+    } else if status.installed && status.model_count > 0 {
+        "Ready"
+    } else {
+        "Found"
+    }
+    let refresh_label = "Refresh ${status.label}"
+    if !actionable {
+        let hint = if sign_in.kind == "browserFallback" {
+            "Sign in on the paired desktop, then refresh."
+        } else {
+            ""
+        }
+        return LoginSessionDiscoveryRow {
+            kind: sign_in.kind.clone(), element: "span", text: badge.clone(), badge: move badge
+            show_badge_text: true, refresh_label: move refresh_label, hint: move hint
+        }
+    }
+    let is_settings = sign_in.kind == "settings"
+    let accessible_label = if is_settings {
+        "Add credentials for ${status.label} in Settings"
+    } else {
+        "Sign in to ${status.label}"
+    }
+    let text = if is_settings { "Settings" } else { "Sign in" }
+    LoginSessionDiscoveryRow {
+        kind: sign_in.kind.clone(), element: "button", accessible_label: move accessible_label
+        text: text.clone(), refresh_label: move refresh_label
+    }
+}
+
+/// Named action handoff for a discovery row. Terminal handoff hides discovery
+/// only after the login shell actually opens; Settings and agent-auth handoffs
+/// hide immediately. Refresh-after-completion is a delayed host call.
+pub struct LoginSessionDiscoveryHandoff {
+    pub kind: str = ""
+    pub label: str = ""
+    pub command: str = ""
+    pub env: Vec<protocol.LoginSessionEnvVar> = []
+    pub env_kind: str = ""
+    pub wsl_distro: str = ""
+    pub method_id: str = ""
+    pub project: Option<LoginSessionProject> = .None
+    pub hide_on_open: bool = false
+    pub hide_immediately: bool = false
+    pub refresh_on_complete: bool = false
+    pub open_settings: bool = false
+    pub authenticate: bool = false
+    pub opened: bool = false
+}
+
+pub fn login_session_discovery_handoff(sign_in: LoginSessionDiscoverySignIn, label: str) -> LoginSessionDiscoveryHandoff {
+    let handoff = LoginSessionDiscoveryHandoff { kind: sign_in.kind.clone(), label: label.clone() }
+    if sign_in.kind == "terminal" {
+        handoff.command = sign_in.command.clone()
+        handoff.env = sign_in.env.clone()
+        handoff.project = sign_in.project.clone()
+        handoff.hide_on_open = true
+        handoff.refresh_on_complete = true
+    } else if sign_in.kind == "settings" {
+        handoff.hide_immediately = true
+        handoff.open_settings = true
+    } else if sign_in.kind == "agentAuth" {
+        handoff.method_id = sign_in.method_id.clone()
+        handoff.env_kind = sign_in.target_env_kind.clone()
+        handoff.wsl_distro = sign_in.target_wsl_distro.clone()
+        handoff.hide_immediately = true
+        handoff.refresh_on_complete = true
+        handoff.authenticate = true
+    }
+    move handoff
+}
+
+/// Activate a discovery row action against the portable login-session state.
+/// Terminal login starts a concrete local project and emits discovery-hide
+/// only after the shell opens; Settings hides discovery and opens Settings.
+pub fn LoginSessionState.activate_discovery(mut s: LoginSessionState, sign_in: LoginSessionDiscoverySignIn, now_ms: u64) -> LoginSessionDiscoveryHandoff {
+    let status_opt = sign_in.status.clone()
+    let label = if status_opt is .Some(status) { status.label.clone() } else { "" }
+    let handoff = login_session_discovery_handoff(sign_in, label)
+    if handoff.kind == "terminal" {
+        if status_opt is .Some(status) && sign_in.project is .Some(project) {
+            let policy = LoginSessionUrlPolicy {}
+            let shell_id = s.start_login(project, handoff.label, handoff.command, handoff.env, .Some(status.clone()), policy, now_ms)
+            if !shell_id.is_empty() {
+                handoff.opened = true
+                s.push_intent(LoginSessionIntent { kind: "discovery-hide" })
+            }
+        }
+        return move handoff
+    }
+    if handoff.kind == "settings" {
+        s.push_intent(LoginSessionIntent { kind: "discovery-hide" })
+        s.push_intent(LoginSessionIntent { kind: "settings-open" })
+        handoff.opened = true
+        return move handoff
+    }
+    if handoff.kind == "agentAuth" {
+        s.push_intent(LoginSessionIntent { kind: "discovery-hide" })
+    }
+    move handoff
+}
