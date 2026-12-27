@@ -1,0 +1,109 @@
+namespace state
+
+priv fn tree_ops_to_abandon_search_ticket(mut ops: TreeOps, mut c: Connection, vi: u64) {
+    let token = ops.views[vi].search_ticket
+    if token == 0 { return }
+    if ops.views[vi].search_epoch == c.epoch && ops.views[vi].search_host == c.host_id {
+        c.release_read(token)
+    }
+    ops.views[vi].search_ticket = 0
+}
+
+priv fn tree_ops_to_clear_view_search(mut ops: TreeOps, mut c: Connection, vi: u64) {
+    ops.views[vi].search_revision += 1
+    ops.views[vi].search_due = .None
+    tree_ops_to_abandon_search_ticket(mut ops, mut c, vi)
+    ops.views[vi].search_query = ""
+    ops.views[vi].search_results = []
+    ops.views[vi].search_loading = false
+    ops.tree.set_committed_search("")
+}
+
+priv fn tree_ops_to_project_raw(c: Connection, project_id: str) -> str {
+    for row in c.workspace.projects {
+        if row.id == project_id { return row.raw.clone() }
+    }
+    ""
+}
+
+priv fn tree_ops_to_search_entries(data: str) -> Vec<protocol.FileEntry> {
+    let parsed = protocol.tree_ops_parse_search(data) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => return []
+    }
+    parsed
+}
+
+priv fn tree_ops_to_dispatch_search(mut ops: TreeOps, mut c: Connection, vi: u64) {
+    if vi >= ops.views.len() || !ops.views[vi].active { return }
+    let trimmed = std.text.trim(ops.views[vi].search_query)
+    if trimmed.is_empty() { return }
+    ops.views[vi].search_loading = true
+    ops.tree.set_committed_search(trimmed)
+    let project_raw = tree_ops_to_project_raw(c, ops.views[vi].root.project_id.clone())
+    let global_use = protocol.tree_ops_settings_bool(c.settings, "searchUseIgnoreFiles", true)
+    let global_ex = protocol.tree_ops_settings_excludes(c.settings)
+    let project_search = protocol.tree_ops_project_search(project_raw)
+    let config = protocol.tree_ops_resolve_search_config(global_use, move global_ex, move project_search)
+    let payload = protocol.tree_ops_search_payload(
+        ops.views[vi].root.location.clone(), ops.views[vi].search_query.clone(),
+        TREE_OPS_SEARCH_LIMIT, config,
+    ) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => {
+            ops.views[vi].search_results = []
+            ops.views[vi].search_loading = false
+            return
+        }
+    }
+    let call = tree_ops_to_call(mut c, "searchProjectTree", payload)
+    if call.token == 0 {
+        ops.views[vi].search_results = []
+        ops.views[vi].search_loading = false
+        return
+    }
+    ops.views[vi].search_ticket = call.token
+    ops.views[vi].search_ticket_revision = ops.views[vi].search_revision
+    ops.views[vi].search_epoch = c.epoch
+    ops.views[vi].search_host = c.host_id.clone()
+}
+
+priv fn tree_ops_to_process_search_timers(mut ops: TreeOps, mut c: Connection, now_ms: u64) {
+    let count = ops.views.len()
+    for i in 0..count {
+        if i >= ops.views.len() { break }
+        if ops.views[i].search_due is .Some(due) && due <= now_ms {
+            ops.views[i].search_due = .None
+            tree_ops_to_dispatch_search(mut ops, mut c, i)
+        }
+    }
+}
+
+priv fn tree_ops_to_poll_search_receipts(mut ops: TreeOps, mut c: Connection) {
+    let count = ops.views.len()
+    for i in 0..count {
+        if i >= ops.views.len() { break }
+        if !ops.views[i].active || ops.views[i].search_ticket == 0 { continue }
+        if ops.views[i].search_epoch != c.epoch || ops.views[i].search_host != c.host_id {
+            let current = ops.views[i].search_ticket_revision == ops.views[i].search_revision
+            ops.views[i].search_ticket = 0
+            if current {
+                ops.views[i].search_results = []
+                ops.views[i].search_loading = false
+            }
+            continue
+        }
+        let token = ops.views[i].search_ticket
+        let .Some(reply) = c.receipt(token) else { continue }
+        ops.views[i].search_ticket = 0
+        if ops.views[i].search_ticket_revision != ops.views[i].search_revision { continue }
+        if reply.ok() {
+            ops.views[i].search_results = tree_ops_to_search_entries(reply.data)
+        } else {
+            ops.views[i].search_results = []
+        }
+        ops.views[i].search_loading = false
+    }
+}

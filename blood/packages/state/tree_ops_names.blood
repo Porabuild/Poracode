@@ -1,0 +1,82 @@
+namespace state
+
+pub fn TreeOps.names_open(mut ops: TreeOps, mut c: Connection, location: Option<str>) -> u64 {
+    ops.bind_client(mut c)
+    let id = ops.next_chat_id
+    ops.next_chat_id += 1
+    let key = ""
+    let stored_location = ""
+    let active = false
+    let generation = 0u64
+    if location is .Some(loc) {
+        if tree_ops_to_try_project_key(loc) is .Some(parsed_key) {
+            key = parsed_key.clone()
+            stored_location = loc.clone()
+            active = true
+            generation = 1
+        }
+    }
+    ops.names.chats.insert(id, TreeOpsChatOwner {
+        key: key.clone(), location: stored_location, active, generation
+    })
+    if active { tree_ops_to_chat_fetch(mut ops, mut c, id) }
+    id
+}
+
+pub fn TreeOps.names_set(mut ops: TreeOps, mut c: Connection, owner_id: u64, location: Option<str>) {
+    if !ops.current(c) {return}
+    if ops.names.chats.get_view(owner_id) is .None { return }
+    let .Some(chat) = ops.names.chats.remove(owner_id) else { return }
+    if location is .None {
+        chat.active = false
+        ops.names.chats.insert(owner_id, move chat)
+        tree_ops_to_prune_ownerless_requests(mut ops, mut c)
+        return
+    }
+    if location is .Some(loc) {
+        if chat.active && chat.location == loc {
+            ops.names.chats.insert(owner_id, move chat)
+            return
+        }
+        chat.active = false
+        let parsed = tree_ops_to_try_project_key(loc)
+        if parsed is .None {
+            ops.names.chats.insert(owner_id, move chat)
+            tree_ops_to_prune_ownerless_requests(mut ops, mut c)
+            return
+        }
+        let key = parsed ?? ""
+        chat.active = true
+        chat.generation += 1
+        chat.key = key
+        chat.location = loc.clone()
+        ops.names.chats.insert(owner_id, move chat)
+        tree_ops_to_prune_ownerless_requests(mut ops, mut c)
+        tree_ops_to_chat_fetch(mut ops, mut c, owner_id)
+        return
+    }
+    ops.names.chats.insert(owner_id, move chat)
+}
+
+pub fn TreeOps.names_close(mut ops: TreeOps, mut c: Connection, owner_id: u64) {
+    if !ops.current(c) {return}
+    if ops.names.chats.get_view(owner_id) is .None { return }
+    let .Some(chat) = ops.names.chats.remove(owner_id) else { return }
+    chat.active = false
+    ops.names.chats.insert(owner_id, move chat)
+    tree_ops_to_prune_ownerless_requests(mut ops, mut c)
+}
+
+pub fn TreeOps.names_for(ops: TreeOps, location: Option<str>) -> Vec<str> {
+    let empty: Vec<str> = []
+    if location is .Some(loc) {
+        let key = protocol.tree_ops_project_key(loc) catch {
+            std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+            protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+            protocol.Rejection.Limit | protocol.Rejection.Transport => return empty
+        }
+        let .Some(names) = ops.names.by_key.get_cloned(key) else { return empty }
+        return names
+    }
+    empty
+}

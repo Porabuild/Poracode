@@ -25503,9 +25503,16 @@
         "suspends the retained panel during its exit animation",
         "suspends the covered tree until fullscreen closes (compact=%s)"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["tree-ops-projectfilespanel-partial"],
+        "2": ["tree-ops-projectfilespanel-partial"],
+        "3": ["tree-ops-projectfilespanel-partial"],
+        "4": ["tree-ops-projectfilespanel-partial"],
+        "5": ["tree-ops-projectfilespanel-partial"],
+        "6": ["tree-ops-projectfilespanel-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.test.tsx",
@@ -25518,9 +25525,15 @@
         "keeps non-empty search open on blur and closes it on mobile back",
         "omits folder chevrons on compact rows while preserving desktop chevrons"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["tree-ops-projecttreeview-partial"],
+        "2": ["tree-ops-projecttreeview-partial"],
+        "3": ["tree-ops-projecttreeview-partial"],
+        "4": ["tree-ops-projecttreeview-partial"],
+        "5": ["tree-ops-projecttreeview-partial"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.optimistic.test.tsx",
@@ -25536,9 +25549,18 @@
         "moves an entry into a loaded folder immediately and rolls back on failure",
         "remaps a renamed folder's cached children and expansion"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["tree-ops-useprojecttree-optimistic"],
+        "2": ["tree-ops-useprojecttree-optimistic"],
+        "3": ["tree-ops-useprojecttree-optimistic"],
+        "4": ["tree-ops-useprojecttree-optimistic"],
+        "5": ["tree-ops-useprojecttree-optimistic"],
+        "6": ["tree-ops-useprojecttree-optimistic"],
+        "7": ["tree-ops-useprojecttree-optimistic"],
+        "8": ["tree-ops-useprojecttree-optimistic"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.ownership.test.tsx",
@@ -25577,9 +25599,41 @@
         "does not let a retained previous root refresh the active root",
         "does not let a hidden different root replace the visible tree and loads it when shown"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["tree-ops-useprojecttree-ownership"],
+        "2": ["tree-ops-useprojecttree-ownership"],
+        "3": ["tree-ops-useprojecttree-ownership"],
+        "4": ["tree-ops-useprojecttree-ownership"],
+        "5": ["tree-ops-useprojecttree-ownership"],
+        "6": ["tree-ops-useprojecttree-ownership"],
+        "7": ["tree-ops-useprojecttree-ownership"],
+        "8": ["tree-ops-useprojecttree-ownership"],
+        "9": ["tree-ops-useprojecttree-ownership"],
+        "10": ["tree-ops-useprojecttree-ownership"],
+        "11": ["tree-ops-useprojecttree-ownership"],
+        "12": ["tree-ops-useprojecttree-ownership"],
+        "13": ["tree-ops-useprojecttree-ownership"],
+        "14": ["tree-ops-useprojecttree-ownership"],
+        "15": ["tree-ops-useprojecttree-ownership"],
+        "16": ["tree-ops-useprojecttree-ownership"],
+        "19": ["tree-ops-useprojecttree-ownership"],
+        "20": ["tree-ops-useprojecttree-ownership"],
+        "21": ["tree-ops-useprojecttree-ownership"],
+        "22": ["tree-ops-useprojecttree-ownership"],
+        "23": ["tree-ops-useprojecttree-ownership"],
+        "24": ["tree-ops-useprojecttree-ownership"],
+        "25": ["tree-ops-useprojecttree-ownership"],
+        "26": ["tree-ops-useprojecttree-ownership"],
+        "27": ["tree-ops-useprojecttree-ownership"],
+        "29": ["tree-ops-useprojecttree-ownership"],
+        "30": ["tree-ops-useprojecttree-ownership"],
+        "31": ["tree-ops-useprojecttree-ownership"],
+        "17": ["tree-ops-useprojecttree-ownership-partial"],
+        "18": ["tree-ops-useprojecttree-ownership-partial"],
+        "28": ["tree-ops-useprojecttree-ownership-partial"]
+      },
+      "verifiedCases": 28,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitHubActionsView/GitHubActionsView.test.tsx",

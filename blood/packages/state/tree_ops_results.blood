@@ -1,0 +1,77 @@
+namespace state
+
+priv fn tree_ops_to_handle_mutation_receipt(
+    mut ops: TreeOps, mut c: Connection, move mutation: TreeOpsMutation, reply: Receipt, now_ms: u64,
+) {
+    let success = reply.ok()
+    if mutation.kind == "create" {
+        if success {
+            tree_ops_to_invalidate_pending_loads(mut ops, mut c, mutation.root_key)
+            ops.bump_refresh_token(mut c, now_ms)
+            if mutation.entry_type == "file" {
+                tree_ops_to_effect(mut ops, .SelectFile, mutation.to, "", "")
+                tree_ops_to_effect(mut ops, .PinFile, mutation.to, "", "")
+            }
+        } else {
+            tree_ops_to_apply_rollback(mut ops, mut mutation.rollback)
+            tree_ops_to_restore_draft(mut ops, mutation.view_id, mutation.previous_draft, mutation.generation)
+            let .Some(vi) = tree_ops_to_view_index(ops, mutation.view_id) else { tree_ops_to_notice(mut ops, tree_ops_to_reply_message(reply)); return }
+            tree_ops_to_view_reload_paths(mut ops, mut c, vi, move mutation.reload, now_ms)
+            tree_ops_to_notice(mut ops, tree_ops_to_reply_message(reply))
+        }
+        return
+    }
+    if mutation.kind == "rename" || mutation.kind == "move" {
+        if success {
+            tree_ops_to_invalidate_pending_loads(mut ops, mut c, mutation.root_key)
+            tree_ops_to_effect(mut ops, .RenamePath, mutation.from, mutation.to, "")
+            ops.bump_refresh_token(mut c, now_ms)
+        } else {
+            tree_ops_to_apply_rollback(mut ops, mut mutation.rollback)
+            tree_ops_to_restore_draft(mut ops, mutation.view_id, mutation.previous_draft, mutation.generation)
+            let .Some(vi) = tree_ops_to_view_index(ops, mutation.view_id) else { tree_ops_to_notice(mut ops, tree_ops_to_reply_message(reply)); return }
+            tree_ops_to_view_reload_paths(mut ops, mut c, vi, move mutation.reload, now_ms)
+            tree_ops_to_notice(mut ops, tree_ops_to_reply_message(reply))
+        }
+        return
+    }
+    if mutation.kind == "delete" {
+        let missing = protocol.tree_ops_missing_path(reply.error, reply.message)
+        if success || missing {
+            tree_ops_to_invalidate_pending_loads(mut ops, mut c, mutation.root_key)
+            tree_ops_to_effect(mut ops, .RemovePath, mutation.from, "", "")
+            ops.bump_refresh_token(mut c, now_ms)
+            if mutation.entry_type == "directory" && ops.tree.root_key == mutation.root_key {
+                ops.tree.put_entries(mutation.from, [])
+            }
+            if tree_ops_to_view_index(ops, mutation.view_id) is .Some(vi) {
+                tree_ops_to_view_reload_paths(mut ops, mut c, vi, move mutation.reload, now_ms)
+            }
+        } else {
+            tree_ops_to_apply_rollback(mut ops, mut mutation.rollback)
+            if tree_ops_to_view_index(ops, mutation.view_id) is .Some(vi) {
+                tree_ops_to_view_reload_paths(mut ops, mut c, vi, move mutation.reload, now_ms)
+            }
+            tree_ops_to_notice(mut ops, tree_ops_to_reply_message(reply))
+        }
+    }
+}
+
+priv fn tree_ops_to_poll_mutations(mut ops: TreeOps, mut c: Connection, now_ms: u64) {
+    let i = 0u64
+    while i < ops.mutations.len() {
+        if ops.mutations[i].epoch != c.epoch || ops.mutations[i].host != c.host_id {
+            let .Some(mutation) = ops.mutations.try_remove(i) else { break }
+            let failed = Receipt {
+                token: mutation.token, serial: mutation.token, name: "", code: 0, completed: true,
+                error: "connection-changed", message: "connection changed"
+            }
+            tree_ops_to_handle_mutation_receipt(mut ops, mut c, move mutation, failed, now_ms)
+            continue
+        }
+        let token = ops.mutations[i].token
+        let .Some(reply) = c.receipt(token) else { i += 1; continue }
+        let .Some(mutation) = ops.mutations.try_remove(i) else { break }
+        tree_ops_to_handle_mutation_receipt(mut ops, mut c, move mutation, reply, now_ms)
+    }
+}

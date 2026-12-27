@@ -1,0 +1,243 @@
+namespace state
+
+/// Visibility/open-mode inputs for the file panel wrapper.
+pub struct TreeOpsPanelState {
+    pub overlay_mode: str = ""
+    pub panel_visible: bool = true
+    pub visible: bool = true
+    pub compact: bool = false
+    pub compact_actions_visible: bool = true
+}
+
+/// Compact layout flags shared by compact search and toolbar decisions.
+@derive(Copy)
+pub struct TreeOpsCompactFlags {
+    pub compact: bool = false
+    pub compact_actions_visible: bool = true
+    pub hide_collapse_button: bool = false
+}
+
+/// Inputs for the compact search back-handler gate.
+@derive(Copy)
+pub struct TreeOpsBackState {
+    pub compact: bool = false
+    pub search_open: bool = false
+    pub visible: bool = true
+    pub compact_actions_visible: bool = true
+}
+
+/// Inputs for compact toolbar visibility.
+@derive(Copy)
+pub struct TreeOpsToolbarState {
+    pub compact: bool = false
+    pub search_open: bool = false
+}
+
+/// A fullscreen editor owns the tree: the retained panel is suspended while
+/// fullscreen is open, and otherwise the panel and compact-tab visibility
+/// gates decide whether the tree receives events/refresh.
+pub fn tree_ops_panel_tree_visible(state: TreeOpsPanelState) -> bool {
+    if state.overlay_mode == "fullscreen" { return false }
+    state.panel_visible && state.visible && (!state.compact || state.compact_actions_visible)
+}
+
+/// Selecting a file from the compact file tree opens the fullscreen editor;
+/// the desktop panel keeps inline modal opening.
+pub fn tree_ops_open_mode(compact: bool) -> str {
+    if compact { "fullscreen" } else { "modal" }
+}
+
+/// Active mobile back handler condition for compact search.
+pub fn tree_ops_back_handler_active(state: TreeOpsBackState) -> bool {
+    state.compact && state.search_open && state.visible && state.compact_actions_visible
+}
+
+/// Bottom-right compact add menu maps its two items to root actions.
+pub fn tree_ops_compact_add_action(entry_type: str) -> str {
+    if entry_type == "file" { "new-file" } else { "new-folder" }
+}
+
+/// Desktop-only collapse-all toolbar button.
+pub fn tree_ops_show_collapse_all(flags: TreeOpsCompactFlags) -> bool {
+    !flags.compact && !flags.hide_collapse_button
+}
+
+/// Compact rows are not draggable; desktop rows are.
+pub fn tree_ops_row_draggable(compact: bool) -> bool { !compact }
+
+/// Compact rows omit folder chevrons; desktop rows show them for folders with
+/// children.
+pub fn tree_ops_entry_chevron(compact: bool, entry: protocol.FileEntry) -> bool {
+    !compact && entry.folder && entry.children
+}
+
+/// Toolbar (search) visibility: compact hides it until search opens.
+pub fn tree_ops_toolbar_visible(state: TreeOpsToolbarState) -> bool {
+    !state.compact || state.search_open
+}
+
+@derive(Copy, Eq)
+pub enum TreeOpsRowKind { Entry, Draft, Loading }
+
+pub struct TreeOpsRow {
+    pub kind: TreeOpsRowKind = .Loading
+    pub name: str = ""
+    pub path: str = ""
+    pub folder: bool = false
+    pub children: bool = false
+    pub parent_path: str = ""
+    pub draft: Option<TreeOpsDraft> = .None
+    pub depth: u64 = 0
+}
+
+priv struct TreeOpsFlattenFrame {
+    parent_path: str = ""
+    depth: u64 = 0
+    started: bool = false
+    index: u64 = 0
+}
+
+/// Flatten visible tree rows in display order: a create draft comes before the
+/// directory's entries, an empty loading directory yields one loading row, and
+/// expanded folders appear immediately after their row.
+pub fn tree_ops_flatten_rows(tree: TreeOpsTree, draft: Option<TreeOpsDraft>) -> Vec<TreeOpsRow> {
+    let rows: Vec<TreeOpsRow> = []
+    let frames: Vec<TreeOpsFlattenFrame> = []
+    frames.push(TreeOpsFlattenFrame { parent_path: "", depth: 0 })
+    while !frames.is_empty() {
+        let top = frames.len() - 1
+        if !frames[top].started {
+            frames[top].started = true
+            let parent = frames[top].parent_path.clone()
+            let depth = frames[top].depth
+            if draft is .Some(current) && current.mode == "create" && current.parent_path == parent {
+                rows.push(TreeOpsRow {
+                    kind: .Draft, parent_path: parent.clone(), draft: draft.clone(), depth
+                })
+            }
+            let empty = if tree.entries.get_view(parent) is .Some(entries) {
+                entries.len() == 0
+            } else { true }
+            if tree.loading_at(parent) && empty {
+                rows.push(TreeOpsRow { kind: .Loading, parent_path: parent, depth })
+                frames.truncate(frames.len() - 1)
+            }
+            continue
+        }
+        let parent = frames[top].parent_path.clone()
+        let at = frames[top].index
+        let found = false
+        let name = ""
+        let path = ""
+        let folder = false
+        let children = false
+        if tree.entries.get_view(parent) is .Some(entries) {
+            if at < entries.len() {
+                let entry = entries[at]
+                name = entry.name.clone()
+                path = entry.path.clone()
+                folder = entry.folder
+                children = entry.children
+                found = true
+            }
+        }
+        if !found {
+            frames.truncate(frames.len() - 1)
+            continue
+        }
+        frames[top].index += 1
+        let depth = frames[top].depth
+        rows.push(TreeOpsRow { kind: .Entry, name, path: path.clone(), folder, children, depth })
+        if folder && tree.expanded_at(path) {
+            frames.push(TreeOpsFlattenFrame { parent_path: path, depth: depth + 1 })
+        }
+    }
+    move rows
+}
+
+/// Toggle the compact search control; closing clears the query immediately.
+pub fn TreeOps.compact_search_toggle(mut ops: TreeOps, mut c: Connection, view_id: u64, now_ms: u64) {
+    if !ops.current(c) {return}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    if ops.views[vi].compact_search_open {
+        ops.views[vi].compact_search_open = false
+        ops.views[vi].compact_search_blur_pending = false
+        ops.views[vi].compact_search_keyboard_seen = false
+        tree_ops_to_clear_view_search(mut ops, mut c, vi)
+        return
+    }
+    ops.views[vi].compact_search_blur_pending = false
+    ops.views[vi].compact_search_open = true
+}
+
+/// Decide whether a compact input blur schedules the deferred close. Non-empty
+/// queries and blurs into elements inside the search scope keep it open.
+pub fn TreeOps.compact_search_blur(
+    mut ops: TreeOps, view_id: u64, flags: TreeOpsCompactFlags, related_in_scope: bool,
+) -> bool {
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return false }
+    if !flags.compact || !ops.views[vi].compact_search_open { return false }
+    if !std.text.trim(ops.views[vi].search_query).is_empty() { return false }
+    if related_in_scope { return false }
+    ops.views[vi].compact_search_blur_pending = true
+    true
+}
+
+/// Run the zero-delay compact blur timer. Focus that landed inside the tree
+/// scope cancels the close; otherwise the search closes and clears.
+pub fn TreeOps.compact_search_blur_timeout(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, active_in_scope: bool,
+) -> bool {
+    if !ops.current(c) {return false}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return false }
+    if !ops.views[vi].compact_search_blur_pending { return false }
+    ops.views[vi].compact_search_blur_pending = false
+    if active_in_scope { return false }
+    ops.views[vi].compact_search_keyboard_seen = false
+    ops.views[vi].compact_search_open = false
+    tree_ops_to_clear_view_search(mut ops, mut c, vi)
+    true
+}
+
+/// React to keyboard visibility changes for the iOS keyboard-hide path. A
+/// keyboard seen open closes and clears an empty compact search when it hides
+/// without a blur event; non-empty queries stay open.
+pub fn TreeOps.compact_search_keyboard(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, flags: TreeOpsCompactFlags,
+    keyboard_visible: bool,
+) -> bool {
+    if !ops.current(c) {return false}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return false }
+    if !flags.compact || !ops.views[vi].compact_search_open {
+        ops.views[vi].compact_search_keyboard_seen = false
+        return false
+    }
+    if keyboard_visible {
+        ops.views[vi].compact_search_keyboard_seen = true
+        return false
+    }
+    if !ops.views[vi].compact_search_keyboard_seen { return false }
+    if !std.text.trim(ops.views[vi].search_query).is_empty() { return false }
+    ops.views[vi].compact_search_keyboard_seen = false
+    ops.views[vi].compact_search_open = false
+    tree_ops_to_clear_view_search(mut ops, mut c, vi)
+    true
+}
+
+/// Mobile back handler callback: close and clear compact search when active.
+pub fn TreeOps.compact_search_back(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, flags: TreeOpsCompactFlags,
+) -> bool {
+    if !ops.current(c) {return false}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return false }
+    let state = TreeOpsBackState {
+        compact: flags.compact, search_open: ops.views[vi].compact_search_open,
+        visible: ops.views[vi].visible, compact_actions_visible: flags.compact_actions_visible
+    }
+    if !tree_ops_back_handler_active(state) { return false }
+    ops.views[vi].compact_search_blur_pending = false
+    ops.views[vi].compact_search_keyboard_seen = false
+    ops.views[vi].compact_search_open = false
+    tree_ops_to_clear_view_search(mut ops, mut c, vi)
+    true
+}

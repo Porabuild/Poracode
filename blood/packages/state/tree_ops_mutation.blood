@@ -1,0 +1,225 @@
+namespace state
+
+/// Optimistically create an entry, close the draft, then confirm with the host.
+/// Failure rolls back, restores the draft when still relevant, reloads the
+/// parent and records a notice for the caller to toast.
+pub fn TreeOps.create_entry(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, parent_path: str,
+    entry_type: str, name: str, now_ms: u64,
+) -> u64 {
+    if !ops.current(c) {return 0}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return 0 }
+    let trimmed = std.text.trim(name)
+    if trimmed.is_empty() || (entry_type != "file" && entry_type != "directory") { return 0 }
+    let next_path = protocol.tree_ops_child_path(parent_path, trimmed)
+    let previous = TreeOpsDraft {
+        mode: "create", entry_type: entry_type.clone(), parent_path: parent_path.clone(),
+        path: .None, value: trimmed.clone()
+    }
+    let start_generation = ops.tree.generation
+    let root_key = ops.views[vi].root_key.clone()
+    tree_ops_to_invalidate_pending_loads(mut ops, mut c, root_key)
+    ops.views[vi].draft = .None
+    let rollback = tree_ops_optimistic_create(mut ops.tree, protocol.FileEntry {
+        name: trimmed.clone(), path: next_path.clone(), folder: entry_type == "directory", children: false
+    })
+    let payload = protocol.tree_ops_create_payload(ops.views[vi].root.location, next_path, entry_type) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => {
+            tree_ops_rollback(mut ops.tree, move rollback)
+            tree_ops_to_restore_draft(mut ops, view_id, .Some(previous), start_generation)
+            let targets: Vec<str> = [parent_path.clone()]
+            tree_ops_to_view_reload_paths(mut ops, mut c, vi, move targets, now_ms)
+            tree_ops_to_notice(mut ops, "invalid-request")
+            return 0
+        }
+    }
+    let call = tree_ops_to_call(mut c, "createProjectEntry", payload)
+    if call.token == 0 {
+        tree_ops_rollback(mut ops.tree, move rollback)
+        tree_ops_to_restore_draft(mut ops, view_id, .Some(previous), start_generation)
+        let targets: Vec<str> = [parent_path.clone()]
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move targets, now_ms)
+        tree_ops_to_notice(mut ops, call.error)
+        return 0
+    }
+    let reloads: Vec<str> = [parent_path.clone()]
+    let mutation = TreeOpsMutation {
+        id: ops.next_mutation_id, token: call.token, kind: "create", view_id,
+        root_key, generation: start_generation, epoch: c.epoch, host: c.host_id.clone(),
+        from: "", to: next_path, entry_type: entry_type.clone(), parent: parent_path.clone(),
+        reload: move reloads, previous_draft: .Some(previous), rollback: .Some(move rollback)
+    }
+    ops.next_mutation_id += 1
+    ops.mutations.push(move mutation)
+    call.token
+}
+
+/// Rename an entry optimistically; tab remapping is emitted only after the
+/// host confirms. Failure rolls back and restores a matching rename draft.
+pub fn TreeOps.rename_entry(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, path: str, next_name: str, now_ms: u64,
+) -> u64 {
+    if !ops.current(c) {return 0}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return 0 }
+    let trimmed = std.text.trim(next_name)
+    if trimmed.is_empty() { return 0 }
+    let parent = protocol.tree_ops_parent_path(path)
+    let next_path = protocol.tree_ops_child_path(parent, trimmed)
+    let previous: Option<TreeOpsDraft> = .None
+    if ops.views[vi].draft is .Some(current) {
+        if current.path is .Some(current_path) && current_path == path {
+            let restored = current.clone()
+            restored.value = trimmed.clone()
+            previous = .Some(restored)
+        }
+    }
+    let targets: Vec<str> = [parent.clone()]
+    let spec = TreeOpsMoveSpec {
+        kind: "rename", from: path.clone(), to: next_path, entry_type: "file", parent,
+        reloads: move targets, previous_draft: previous, draft_value: trimmed.clone()
+    }
+    tree_ops_begin_move(mut ops, mut c, vi, move spec, now_ms)
+}
+
+/// Move an entry into another directory optimistically; host confirmation
+/// remaps tabs/buffers and schedules the shared watcher refresh.
+pub fn TreeOps.move_path(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, source_path: str, next_parent_path: str, now_ms: u64,
+) -> u64 {
+    if !ops.current(c) {return 0}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return 0 }
+    let name = protocol.tree_ops_basename(source_path)
+    if name.is_empty() { return 0 }
+    let next_path = protocol.tree_ops_child_path(next_parent_path, name)
+    let source_parent = protocol.tree_ops_parent_path(source_path)
+    let targets: Vec<str> = [source_parent.clone(), next_parent_path.clone()]
+    let previous: Option<TreeOpsDraft> = .None
+    let spec = TreeOpsMoveSpec {
+        kind: "move", from: source_path.clone(), to: next_path, entry_type: "file", parent: source_parent,
+        reloads: move targets, previous_draft: previous, draft_value: ""
+    }
+    tree_ops_begin_move(mut ops, mut c, vi, move spec, now_ms)
+}
+
+priv fn tree_ops_begin_move(
+    mut ops: TreeOps, mut c: Connection, vi: u64, move spec: TreeOpsMoveSpec, now_ms: u64,
+) -> u64 {
+    let TreeOpsMoveSpec { kind, from, to, entry_type, parent, reloads, previous_draft, draft_value } = move spec
+    let location = ops.views[vi].root.location.clone()
+    let view_id = ops.views[vi].id
+    let root_key = ops.views[vi].root_key.clone()
+    let start_generation = ops.tree.generation
+    tree_ops_to_invalidate_pending_loads(mut ops, mut c, root_key)
+    let rollback = tree_ops_optimistic_move(mut ops.tree, from, to)
+    let payload = if kind == "rename" {
+        protocol.tree_ops_rename_payload(location, from, draft_value) catch {
+            std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+            protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+            protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                tree_ops_to_apply_rollback(mut ops, mut rollback)
+                tree_ops_to_restore_draft(mut ops, view_id, previous_draft, start_generation)
+                tree_ops_to_view_reload_paths(mut ops, mut c, vi, move reloads, now_ms)
+                tree_ops_to_notice(mut ops, "invalid-request")
+                return 0
+            }
+        }
+    } else {
+        protocol.tree_ops_move_payload(location, from, protocol.tree_ops_parent_path(to)) catch {
+            std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+            protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+            protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                tree_ops_to_apply_rollback(mut ops, mut rollback)
+                tree_ops_to_restore_draft(mut ops, view_id, previous_draft, start_generation)
+                tree_ops_to_view_reload_paths(mut ops, mut c, vi, move reloads, now_ms)
+                tree_ops_to_notice(mut ops, "invalid-request")
+                return 0
+            }
+        }
+    }
+    let operation = if kind == "rename" { "renameProjectEntry" } else { "moveProjectEntry" }
+    let call = tree_ops_to_call(mut c, operation, payload)
+    if call.token == 0 {
+        tree_ops_to_apply_rollback(mut ops, mut rollback)
+        tree_ops_to_restore_draft(mut ops, view_id, previous_draft, start_generation)
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move reloads, now_ms)
+        tree_ops_to_notice(mut ops, call.error)
+        return 0
+    }
+    let mutation = TreeOpsMutation {
+        id: ops.next_mutation_id, token: call.token, kind, view_id, root_key,
+        generation: start_generation, epoch: c.epoch, host: c.host_id.clone(),
+        from, to, entry_type, parent, reload: reloads,
+        previous_draft, rollback
+    }
+    ops.next_mutation_id += 1
+    ops.mutations.push(move mutation)
+    call.token
+}
+
+/// Delete an entry optimistically after the caller confirmed; a missing-path
+/// host refusal is treated as success. Tabs are closed only after confirmation.
+pub fn TreeOps.delete_entry(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, entry: protocol.FileEntry,
+    confirmed: bool, now_ms: u64,
+) -> u64 {
+    if !ops.current(c) {return 0}
+    if !confirmed { return 0 }
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return 0 }
+    return tree_ops_delete_entry_inner(mut ops, mut c, vi, entry, now_ms)
+}
+
+priv fn tree_ops_delete_entry_inner(
+    mut ops: TreeOps, mut c: Connection, vi: u64, entry: protocol.FileEntry, now_ms: u64,
+) -> u64 {
+    let parent = protocol.tree_ops_parent_path(entry.path)
+    let root_key = ops.views[vi].root_key.clone()
+    let view_id = ops.views[vi].id
+    let start_generation = ops.tree.generation
+    tree_ops_to_invalidate_pending_loads(mut ops, mut c, root_key)
+    let rollback = tree_ops_optimistic_remove(mut ops.tree, entry.path)
+    let payload = protocol.tree_ops_delete_payload(ops.views[vi].root.location, entry.path) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => {
+            tree_ops_rollback(mut ops.tree, move rollback)
+            let targets: Vec<str> = [parent.clone()]
+            tree_ops_to_view_reload_paths(mut ops, mut c, vi, move targets, now_ms)
+            tree_ops_to_notice(mut ops, "invalid-request")
+            return 0
+        }
+    }
+    let call = tree_ops_to_call(mut c, "deleteProjectEntry", payload)
+    if call.token == 0 {
+        tree_ops_rollback(mut ops.tree, move rollback)
+        let targets: Vec<str> = [parent.clone()]
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move targets, now_ms)
+        tree_ops_to_notice(mut ops, call.error)
+        return 0
+    }
+    let reloads: Vec<str> = [parent.clone()]
+    let mutation = TreeOpsMutation {
+        id: ops.next_mutation_id, token: call.token, kind: "delete", view_id, root_key,
+        generation: start_generation, epoch: c.epoch, host: c.host_id.clone(),
+        from: entry.path.clone(), to: "", entry_type: protocol.tree_ops_entry_type(entry),
+        parent, reload: move reloads, previous_draft: .None, rollback: .Some(move rollback)
+    }
+    ops.next_mutation_id += 1
+    ops.mutations.push(move mutation)
+    call.token
+}
+
+priv fn tree_ops_to_restore_draft(mut ops: TreeOps, view_id: u64, draft: Option<TreeOpsDraft>, start_generation: u64) {
+    if ops.tree.generation != start_generation { return }
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    if ops.views[vi].draft is .None {
+        ops.views[vi].draft = draft.clone()
+    }
+}
+
+priv fn tree_ops_to_invalidate_pending_loads(mut ops: TreeOps, mut c: Connection, root_key: str) {
+    if ops.tree.root_key != root_key || ops.active_loader == 0 { return }
+    let loader_id = ops.active_loader
+    tree_ops_to_loader_invalidate_current(mut ops, mut c, loader_id)
+}

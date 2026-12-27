@@ -1,0 +1,295 @@
+namespace state
+
+test "ownership: does not invalidate another root's pending listing when a departed delete completes" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root_a = to_root_id("delete-departed-A")
+    let root_b = to_root_id("delete-current-B")
+    let first = ops.mount(mut c, root_a, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return }
+    to_check_list(root_req, "")?
+    assert c.accept(root_req, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    ops.update(mut c, 0)
+    let token = ops.handle_entry_action(mut c, first, to_entry("src/old.txt"), "delete", true, 0)
+    assert token != 0
+    let .Some(delete_req) = c.take() else { assert false; return }
+    let _ = to_procedure(delete_req, "deleteProjectEntry")?
+    ops.close(mut c, first)
+    ops.update(mut c, 0)
+    let current = ops.mount(mut c, root_b, true, 0)
+    assert c.accept(delete_req, 200, "{}", "")
+    let .Some(current_root) = c.take() else { assert false; return }
+    to_check_list(current_root, "")?
+    assert std.json.Cursor.new(to_procedure(current_root, "listProjectTree")?).field("projectLocation")?.field("path")?.as_str()? == "/fixture/delete-current-B"
+    assert c.accept(current_root, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    let current_loader = ops.active_loader - 1
+    let revision_before_delete = ops.loaders[current_loader].revision
+    ops.update(mut c, 0)
+    assert ops.loaders[current_loader].revision == revision_before_delete
+    ops.toggle_directory(mut c, current, "src", 0)
+    let .Some(child_req) = c.take() else { assert false; return }
+    to_check_list(child_req, "src")?
+    assert c.accept(child_req, 200, to_listing("src", [to_entry_json("src/keep-B.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert ops.tree.root_key == "delete-current-B:"
+    assert to_paths(ops, "src") == ["src/keep-B.txt"]
+    ops.update(mut c, 275)
+    let .Some(watch_root) = c.take() else { assert false; return }
+    to_check_list(watch_root, "")?
+    assert c.accept(watch_root, 200, to_listing("", [to_entry_json("src", true, true)]), "")
+    let .Some(watch_src) = c.take() else { assert false; return }
+    to_check_list(watch_src, "src")?
+    assert c.accept(watch_src, 200, to_listing("src", [to_entry_json("src/keep-B.txt", false, false)]), "")
+    ops.update(mut c, 275)
+    assert to_paths(ops, "src") == ["src/keep-B.txt"]
+    assert ops.tree.loading.is_empty()
+}
+
+test "ownership: keeps the completed snapshot when the pending watcher refresh fails" {
+    let c = to_conn()
+    let ops = TreeOps.new()
+    let root = to_root_id("debounced-failure")
+    ops.mount(mut c, root, true, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    to_check_list(initial, "")?
+    ops.bump_refresh_token(mut c, 0)
+    assert c.accept(initial, 200, to_listing("", [to_entry_json("stale.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_paths(ops, "") == ["stale.txt"]
+    assert ops.tree.loading_at("")
+    ops.update(mut c, 275)
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    to_check_list(refresh_req, "")?
+    assert to_accept_error(mut c, refresh_req, 500, "listing_failed", "listing failed")
+    ops.update(mut c, 275)
+    assert ops.tree.loading.is_empty()
+    assert to_paths(ops, "") == ["stale.txt"]
+    let notices = ops.take_notices()
+    assert notices.len() == 1 && notices[0].message == "listing failed"
+}
+
+test "ownership: shows first data and makes progress during sustained watcher events" {
+    for interval in [250u64,300u64] {
+        let c = to_conn()
+        let ops = TreeOps.new()
+        let root = to_root_id("sustained-${interval}")
+        ops.mount(mut c, root, true, 0)
+        let .Some(first) = c.take() else { assert false; continue }
+        to_check_list(first, "")?
+        let pending_req: Option<protocol.Request> = .Some(first)
+        let pending_due = 350u64
+        let pending_name = "version-0.txt"
+        let now = 0u64
+        let version = 0u64
+        let events = 0u64
+        let times: Vec<u64> = []
+        let names: Vec<str> = []
+        let last_name = ""
+        let have_seen = false
+        let iterations = 0u64
+        while events < 20 || pending_req is .Some(_) || ops.next_deadline().is_some() {
+            iterations += 1
+            if iterations > 5000 { assert false; break }
+            let max_time = 18446744073709551615u64
+            let next_event = if events < 20 { (events + 1) * interval } else { max_time }
+            let next_due = if pending_req is .Some(_) { pending_due } else { max_time }
+            let next_timer = ops.next_deadline() ?? max_time
+            let next = std.num.min(std.num.min(next_event, next_due), next_timer)
+            if next == max_time { break }
+            now = next
+            if pending_req is .Some(_) && pending_due <= now {
+                let .Some(req) = std.mem.replace(mut pending_req, .None) else { break }
+                assert c.accept(req, 200, to_listing("", [to_entry_json(pending_name, false, false)]), "")
+                assert c.take().is_none()
+            }
+            ops.update(mut c, now)
+            if pending_req is .None {
+                let candidate = c.take()
+                if candidate is .Some(_) {
+                    let .Some(req) = candidate else { break }
+                    to_check_list(req, "")?
+                    pending_req = .Some(req)
+                    pending_due = now + 350
+                    pending_name = "version-$version.txt"
+                }
+            }
+            let root_rows = ops.tree.entries.get_cloned("")
+            if root_rows is .Some(_) {
+                let .Some(rows) = root_rows else { break }
+                if rows.len() > 0 {
+                    let first_name = rows[0].name.clone()
+                    if !have_seen || first_name != last_name {
+                        times.push(now)
+                        names.push(first_name.clone())
+                        last_name = first_name
+                        have_seen = true
+                    }
+                }
+            }
+            while events < 20 && (events + 1) * interval <= now {
+                events += 1
+                version = events
+                ops.bump_refresh_token(mut c, now)
+                ops.update(mut c, now)
+                if pending_req is .None {
+                    let candidate = c.take()
+                    if candidate is .Some(_) {
+                        let .Some(req) = candidate else { break }
+                        to_check_list(req, "")?
+                        pending_req = .Some(req)
+                        pending_due = now + 350
+                        pending_name = "version-$version.txt"
+                    }
+                }
+            }
+        }
+        assert have_seen && times.len() > 0 && times[0] == 350 && names[0] == "version-0.txt"
+        let progress = false
+        for i in 0..times.len() {
+            if names[i] != "version-0.txt" && times[i] < interval * 20 { progress = true }
+        }
+        assert progress
+        assert to_paths(ops, "") == ["version-20.txt"]
+        assert ops.tree.loading.is_empty()
+        assert pending_req is .None
+        assert c.receipts_idle() && ops.next_deadline().is_none()
+    }
+}
+
+test "ownership: rejects a pre-mutation snapshot even when watcher snapshots may display" {
+    for mutation in ["create", "rename", "move"] {
+        let c = to_conn()
+        let ops = TreeOps.new()
+        let root = to_root_id("mutation-fence-$mutation")
+        let view = ops.mount(mut c, root, true, 0)
+        let .Some(initial) = c.take() else { assert false; continue }
+        to_check_list(initial, "")?
+        let chat = ops.names_open(mut c, .Some(root.location.clone()))
+        let token = if mutation == "create" {
+            ops.create_entry(mut c, view, "", "file", "new.txt", 0)
+        } else if mutation == "rename" {
+            ops.rename_entry(mut c, view, "old.txt", "new.txt", 0)
+        } else {
+            ops.move_path(mut c, view, "old.txt", "src", 0)
+        }
+        assert token != 0
+        assert c.accept(initial, 200, to_listing("", [to_entry_json("old.txt", false, false)]), "")
+        ops.update(mut c, 0)
+        assert to_paths(ops, "").is_empty()
+        assert ops.names_for(.Some(root.location.clone())).is_empty()
+        let .Some(mutation_req) = c.take() else { assert false; continue }
+        let expected_name = if mutation == "create" { "createProjectEntry" } else if mutation == "rename" { "renameProjectEntry" } else { "moveProjectEntry" }
+        let _ = to_procedure(mutation_req, expected_name)?
+        assert to_accept_ok(mut c, mutation_req)
+        ops.update(mut c, 0)
+        let effects = ops.take_effects()
+        if mutation == "create" {
+            assert effects.len() == 2 && effects[0].kind == .SelectFile && effects[1].kind == .PinFile
+            assert effects[0].path == "new.txt" && effects[1].path == "new.txt"
+        } else {
+            assert effects.len() == 1 && effects[0].kind == .RenamePath
+            let destination=if mutation=="move" {"src/old.txt"} else {"new.txt"}
+            assert effects[0].path=="old.txt" && effects[0].to==destination
+        }
+        assert to_paths(ops, "").is_empty()
+        assert ops.names_for(.Some(root.location.clone())).is_empty()
+        ops.update(mut c, 275)
+        let .Some(latest) = c.take() else { assert false; continue }
+        to_check_list(latest, "")?
+        assert c.accept(latest, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+        ops.update(mut c, 275)
+        assert to_paths(ops, "") == ["current.txt"]
+        assert ops.names_for(.Some(root.location.clone())) == ["current.txt"]
+        ops.names_close(mut c, chat)
+    }
+}
+
+test "ownership: does not adopt a names-only request after chat departure" {
+    for departure in ["unmount", "switch", "clear"] {
+        let c = to_conn()
+        let ops = TreeOps.new()
+        let a_id = "departed-names-$departure-A"
+        let b_id = "departed-names-$departure-B"
+        let root_a = to_root_id(a_id)
+        let root_b = to_root_id(b_id)
+        let chat = ops.names_open(mut c, .Some(root_a.location.clone()))
+        let .Some(old_req) = c.take() else { assert false; continue }
+        to_check_list(old_req, "")?
+        if departure == "unmount" {
+            ops.names_close(mut c, chat)
+        } else if departure == "switch" {
+            ops.names_set(mut c, chat, .Some(root_b.location.clone()))
+        } else {
+            ops.names_set(mut c, chat, .None)
+        }
+        ops.bump_refresh_token(mut c, 0)
+        ops.mount(mut c, root_a, true, 0)
+        assert c.accept(old_req, 200, to_listing("", [to_entry_json("departed-A.txt", false, false)]), "")
+        if departure == "switch" {
+            let .Some(b_req) = c.take() else { assert false; continue }
+            let b_payload = to_procedure(b_req, "listProjectTree")?
+            assert std.json.Cursor.new(b_payload).field("projectLocation")?.field("path")?.as_str()? == "/fixture/$b_id"
+            assert c.accept(b_req, 200, to_listing("", [to_entry_json("B.txt", false, false)]), "")
+        }
+        let .Some(current_req) = c.take() else { assert false; continue }
+        to_check_list(current_req, "")?
+        let current_payload = to_procedure(current_req, "listProjectTree")?
+        assert std.json.Cursor.new(current_payload).field("projectLocation")?.field("path")?.as_str()? == "/fixture/$a_id"
+        assert c.accept(current_req, 200, to_listing("", [to_entry_json("current-A.txt", false, false)]), "")
+        ops.update(mut c, 0)
+        assert to_paths(ops, "") == ["current-A.txt"]
+        assert ops.names_for(.Some(root_a.location.clone())) == ["current-A.txt"]
+        let _ = ops.names_open(mut c, .Some(root_a.location.clone()))
+        assert ops.names_for(.Some(root_a.location.clone())) == ["current-A.txt"]
+        assert c.take().is_none()
+    }
+}
+
+test "ownership: defers hidden watcher reloads and catches up once when shown" {
+    for initially_visible in [false, true] {
+        let c = to_conn()
+        let ops = TreeOps.new()
+        let root = to_root_id("visibility-${initially_visible}")
+        let view = ops.mount(mut c, root, initially_visible, 0)
+        let calls = 0u64
+        if initially_visible {
+            let .Some(initial) = c.take() else { assert false; continue }
+            to_check_list(initial, "")?
+            assert c.accept(initial, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+            ops.update(mut c, 0)
+            calls = 1
+            assert to_paths(ops, "") == ["current.txt"]
+        } else {
+            assert c.take().is_none()
+            assert to_paths(ops, "").is_empty()
+        }
+        ops.bump_refresh_token(mut c, 0)
+        ops.rerender(mut c, view, root, false, 0)
+        let now = 0u64
+        for index in 0..4 {
+            now += 300
+            ops.bump_refresh_token(mut c, now)
+            ops.update(mut c, now)
+            assert c.take().is_none()
+        }
+        ops.rerender(mut c, view, root, true, now)
+        let .Some(show_req) = c.take() else { assert false; continue }
+        to_check_list(show_req, "")?
+        assert c.accept(show_req, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+        ops.update(mut c, now)
+        calls += 1
+        assert calls == (if initially_visible { 2u64 } else { 1u64 })
+        assert to_paths(ops, "") == ["current.txt"]
+        ops.rerender(mut c, view, root, false, now)
+        ops.update(mut c, now)
+        ops.rerender(mut c, view, root, true, now)
+        let .Some(second_show) = c.take() else { assert false; continue }
+        to_check_list(second_show, "")?
+        assert c.accept(second_show, 200, to_listing("", [to_entry_json("current.txt", false, false)]), "")
+        ops.update(mut c, now + 300)
+        calls += 1
+        assert calls == (if initially_visible { 3u64 } else { 2u64 })
+        ops.update(mut c, now + 300)
+        assert c.take().is_none()
+    }
+}

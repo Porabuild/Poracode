@@ -1,0 +1,6 @@
+namespace state
+
+test "tree ops constructor starts empty" {
+    let ops = TreeOps.new()
+    assert ops.tree.expanded_at("") && ops.tree.entries.len() == 0
+}

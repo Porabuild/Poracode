@@ -1,0 +1,188 @@
+namespace state
+
+priv fn tree_ops_to_root_attach_loader(
+    mut ops: TreeOps, mut c: Connection, li: u64, request_revision: u64,
+) -> TreeOpsRootAttach {
+    let location = ops.loaders[li].location.clone()
+    let key = protocol.tree_ops_project_key(location) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => {
+            return TreeOpsRootAttach { error: "invalid-location" }
+        }
+    }
+    let existing = if ops.names.inflight.get_view(key) is .Some(id) { id.to_owned() } else { 0 }
+    if existing != 0 {
+        if tree_ops_to_find_root_index(ops, existing) is .Some(index) {
+            let idx = index
+            if tree_ops_to_root_at_current(ops, idx) {
+                ops.names.requests[idx].waiters.push(TreeOpsRootWaiter {
+                    loader_id: li + 1, generation: ops.loaders[li].generation, revision: request_revision
+                })
+                return TreeOpsRootAttach { request_id: existing }
+            }
+            tree_ops_to_abandon_root_at(mut ops, mut c, idx)
+        } else {
+            let _ = ops.names.inflight.remove(key)
+        }
+    }
+    let payload = protocol.tree_ops_list_payload(location, "") catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => {
+            return TreeOpsRootAttach { error: "invalid-location" }
+        }
+    }
+    let call = tree_ops_to_call(mut c, "listProjectTree", payload)
+    if call.token == 0 { return TreeOpsRootAttach { error: call.error.clone() } }
+    let id = ops.next_root_id
+    ops.next_root_id += 1
+    let request = TreeOpsRootRequest {
+        id, key: key.clone(), location: location.clone(), token: call.token,
+        epoch: c.epoch, host: c.host_id.clone(),
+        waiters: [TreeOpsRootWaiter {
+            loader_id: li + 1, generation: ops.loaders[li].generation, revision: request_revision
+        }]
+    }
+    ops.names.requests.push(move request)
+    ops.names.inflight.insert(key, id)
+    TreeOpsRootAttach { request_id: id }
+}
+
+priv fn tree_ops_to_root_attach_chat(
+    mut ops: TreeOps, mut c: Connection, key: str, location: str, owner_id: u64, generation: u64,
+) {
+    let existing = if ops.names.inflight.get_view(key) is .Some(id) { id.to_owned() } else { 0 }
+    if existing != 0 {
+        if tree_ops_to_find_root_index(ops, existing) is .Some(index) {
+            let idx = index
+            if tree_ops_to_root_at_current(ops, idx) {
+                ops.names.requests[idx].chat_owners.push(TreeOpsRootClaim { owner_id, generation })
+                return
+            }
+            tree_ops_to_abandon_root_at(mut ops, mut c, idx)
+        } else {
+            let _ = ops.names.inflight.remove(key)
+        }
+    }
+    let payload = protocol.tree_ops_list_payload(location, "") catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+        protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+        protocol.Rejection.Limit | protocol.Rejection.Transport => return
+    }
+    let call = tree_ops_to_call(mut c, "listProjectTree", payload)
+    if call.token == 0 { return }
+    let id = ops.next_root_id
+    ops.next_root_id += 1
+    let request = TreeOpsRootRequest {
+        id, key: key.clone(), location: location.clone(), token: call.token,
+        epoch: c.epoch, host: c.host_id.clone(),
+        chat_owners: [TreeOpsRootClaim { owner_id, generation }]
+    }
+    ops.names.requests.push(move request)
+    ops.names.inflight.insert(key.clone(), id)
+}
+
+priv fn tree_ops_to_chat_fetch(mut ops: TreeOps, mut c: Connection, owner_id: u64) {
+    let key = if ops.names.chats.get_view(owner_id) is .Some(chat) {
+        if !chat.active { return }
+        chat.key.clone()
+    } else { return }
+    if key.is_empty() { return }
+    let location = if ops.names.chats.get_view(owner_id) is .Some(chat) { chat.location.clone() } else { return }
+    let generation = if ops.names.chats.get_view(owner_id) is .Some(chat) { chat.generation } else { return }
+    if ops.names.by_key.contains(key) { return }
+    tree_ops_to_root_attach_chat(mut ops, mut c, key, location, owner_id, generation)
+}
+
+priv fn tree_ops_to_deliver_root_result(
+    mut ops: TreeOps, req: TreeOpsRootRequest, move result: TreeOpsParsedList, allow_seed: bool,
+) {
+    let ok = result.ok
+    let message = result.message.clone()
+    let entries = result.entries
+    if allow_seed && ok && ops.names.inflight.get_view(req.key) is .Some(id) && id.to_owned() == req.id &&
+        tree_ops_to_claims_current(ops, req.key, req.chat_owners, req.waiters) {
+        let names: Vec<str> = []
+        for i in 0..entries.len() {
+            let name = entries[i].name.clone()
+            if !names.contains(name) { names.push(name) }
+        }
+        ops.names.by_key.insert(req.key.clone(), move names)
+    }
+    if ops.names.inflight.get_view(req.key) is .Some(id) && id.to_owned() == req.id {
+        let _ = ops.names.inflight.remove(req.key)
+    }
+    let placed = false
+    for li in 0..ops.loaders.len() {
+        if ops.loaders[li].batch is .None { continue }
+        let batch_opt = std.mem.replace(mut ops.loaders[li].batch, .None)
+        let .Some(batch) = batch_opt else { continue }
+        for ri in 0..batch.requests.len() {
+            if !batch.requests[ri].root || batch.requests[ri].settled { continue }
+            if batch.requests[ri].root_request_id != req.id { continue }
+            batch.requests[ri].settled = true
+            batch.requests[ri].ok = ok
+            batch.requests[ri].message = message.clone()
+            if !placed {
+                batch.requests[ri].entries = std.mem.replace(mut entries, Vec.new<protocol.FileEntry>())
+                placed = true
+            }
+        }
+        ops.loaders[li].batch = .Some(move batch)
+    }
+}
+
+priv fn tree_ops_to_poll_root_requests(mut ops: TreeOps, mut c: Connection) {
+    let i = 0u64
+    while i < ops.names.requests.len() {
+        if ops.names.requests[i].epoch != c.epoch || ops.names.requests[i].host != c.host_id {
+            let .Some(req) = ops.names.requests.try_remove(i) else { break }
+            let failed = TreeOpsParsedList { message: "connection changed" }
+            tree_ops_to_deliver_root_result(mut ops, req, move failed, false)
+            continue
+        }
+        let token = ops.names.requests[i].token
+        let .Some(reply) = c.receipt(token) else {
+            i += 1
+            continue
+        }
+        let parsed = tree_ops_to_parse_list_result(reply, "")
+        let .Some(req) = ops.names.requests.try_remove(i) else { break }
+        tree_ops_to_deliver_root_result(mut ops, req, move parsed, true)
+    }
+}
+
+priv fn tree_ops_to_poll_loader_batches(mut ops: TreeOps, mut c: Connection) {
+    let count = ops.loaders.len()
+    for li in 0..count {
+        if li >= ops.loaders.len() { break }
+        if ops.loaders[li].batch is .None { continue }
+        let batch_opt = std.mem.replace(mut ops.loaders[li].batch, .None)
+        let .Some(batch) = batch_opt else { continue }
+        for ri in 0..batch.requests.len() {
+            if batch.requests[ri].settled || batch.requests[ri].root { continue }
+            let token = batch.requests[ri].token
+            if token == 0 {
+                batch.requests[ri].settled = true
+                batch.requests[ri].ok = false
+                batch.requests[ri].message = "unavailable"
+                continue
+            }
+            let .Some(reply) = c.receipt(token) else { continue }
+            let path = batch.requests[ri].path.clone()
+            if !reply.ok() && protocol.tree_ops_missing_path(reply.error, reply.message) {
+                batch.requests[ri].settled = true
+                batch.requests[ri].ok = true
+                batch.requests[ri].entries = []
+            } else {
+                let parsed = tree_ops_to_parse_list_result(reply, path)
+                batch.requests[ri].settled = true
+                batch.requests[ri].ok = parsed.ok
+                batch.requests[ri].entries = std.mem.replace(mut parsed.entries, Vec.new<protocol.FileEntry>())
+                batch.requests[ri].message = parsed.message.clone()
+            }
+        }
+        ops.loaders[li].batch = .Some(move batch)
+    }
+}

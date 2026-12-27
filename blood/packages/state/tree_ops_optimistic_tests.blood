@@ -1,0 +1,345 @@
+namespace state
+
+priv fn to_op_conn() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.nonce = "device"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn to_op_root(id: str) -> TreeOpsRoot {
+    TreeOpsRoot {
+        project_id: id.clone(), worktree_path: "", remote_server_id: "paired-host",
+        location: "{\"kind\":\"posix\",\"path\":${std.json.encode("/fixture/$id")},\"remoteServerId\":\"paired-host\"}"
+    }
+}
+
+priv fn to_op_entry_json(path: str, folder: bool, children: bool) -> str {
+    let name = protocol.tree_ops_basename(path)
+    let kind = if folder { "directory" } else { "file" }
+    "{\"name\":${std.json.encode(name)},\"path\":${std.json.encode(path)},\"type\":\"$kind\",\"hasChildren\":${if children { "true" } else { "false" }}}"
+}
+
+priv fn to_op_listing(dir: str, entries: Vec<str>) -> str {
+    let out = "{\"result\":{\"directoryPath\":${std.json.encode(dir)},\"entries\":["
+    for i in 0..entries.len() {
+        if i > 0 { out.push(",") }
+        out.push(entries[i])
+    }
+    out.push("]}}")
+    move out
+}
+
+priv fn to_op_procedure(req: protocol.Request, expected: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == expected
+    protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+}
+
+priv fn to_op_paths(ops: TreeOps, dir: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let .Some(rows) = ops.tree.entries.get_cloned(dir) else { return result }
+    for i in 0..rows.len() { result.push(rows[i].path.clone()) }
+    move result
+}
+
+priv fn to_op_file(path: str) -> protocol.FileEntry {
+    protocol.FileEntry {
+        name: protocol.tree_ops_basename(path), path: path.clone(), folder: false, children: false
+    }
+}
+
+priv fn to_op_list(mut c: Connection, req: protocol.Request, dir: str, entries: Vec<str>) -> bool {
+    let body = to_op_listing(dir, entries)
+    c.accept(req, 200, body, "")
+}
+
+priv fn to_op_fail(mut c: Connection, req: protocol.Request, code: str, message: str) -> bool {
+    let body = "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+    c.accept(req, 500, body, "")
+}
+
+priv fn to_op_view(ops: TreeOps, view_id: u64) -> u64 { ops.view_index(view_id) ?? 0u64 }
+
+priv fn to_op_mount_loaded(mut ops: TreeOps, mut c: Connection, id: str) -> u64 fails { std.json.Bad, protocol.Rejection } {
+    let root = to_op_root(id)
+    let view = ops.mount(mut c, root, true, 0)
+    let .Some(root_req) = c.take() else { assert false; return view }
+    assert protocol.call_name(root_req.body)? == "listProjectTree"
+    assert to_op_list(mut c, root_req, "", [to_op_entry_json("src", true, true), to_op_entry_json("old.txt", false, false)])
+    ops.update(mut c, 0)
+    ops.toggle_directory(mut c, view, "src", 0)
+    let .Some(src_req) = c.take() else { assert false; return view }
+    assert protocol.call_name(src_req.body)? == "listProjectTree"
+    assert to_op_list(mut c, src_req, "src", [to_op_entry_json("src/a.txt", false, false)])
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+    assert to_op_paths(ops, "src") == ["src/a.txt"]
+    view
+}
+
+test "optimistic: closes the draft and shows a created entry before the host answers" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "create-pending")?
+    ops.set_draft(view, .Some(TreeOpsDraft {
+        mode: "create", entry_type: "file", parent_path: "src", path: .None, value: "b"
+    }))
+    assert ops.views[to_op_view(ops, view)].draft.is_some()
+    let token = ops.create_entry(mut c, view, "src", "file", "b.txt", 0)
+    assert token != 0
+    assert ops.views[to_op_view(ops, view)].draft.is_none()
+    assert to_op_paths(ops, "src") == ["src/a.txt", "src/b.txt"]
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = to_op_procedure(req, "createProjectEntry")?
+    assert std.json.Cursor.new(payload).field("path")?.as_str()? == "src/b.txt"
+    assert c.accept(req, 200, "{}", "")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "src").contains("src/b.txt")
+    let effects = ops.take_effects()
+    assert effects.len() == 2 && effects[0].kind == .SelectFile && effects[1].kind == .PinFile
+    assert effects[0].path == "src/b.txt" && effects[1].path == "src/b.txt"
+}
+
+test "optimistic: rolls back a failed create and reopens the draft" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "create-fail")?
+    let token = ops.create_entry(mut c, view, "src", "file", "b.txt", 0)
+    assert token != 0
+    assert to_op_paths(ops, "src") == ["src/a.txt", "src/b.txt"]
+    let .Some(req) = c.take() else { assert false; return }
+    let _ = to_op_procedure(req, "createProjectEntry")?
+    assert to_op_fail(mut c, req, "exists", "exists")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "src") == ["src/a.txt"]
+    let vi = to_op_view(ops, view)
+    let .Some(draft) = ops.views[vi].draft.clone() else { assert false; return }
+    assert draft.mode == "create" && draft.entry_type == "file" && draft.parent_path == "src" && draft.value == "b.txt"
+    let notices = ops.take_notices()
+    assert notices.len() == 1 && notices[0].message == "exists"
+    let .Some(reload) = c.take() else { assert false; return }
+    assert protocol.call_name(reload.body)? == "listProjectTree"
+    assert to_op_list(mut c, reload, "src", [to_op_entry_json("src/a.txt", false, false)])
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "src") == ["src/a.txt"]
+}
+
+test "optimistic: renames locally before the host answers and rolls back on failure" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "rename-fail")?
+    let token = ops.rename_entry(mut c, view, "old.txt", "new.txt", 0)
+    assert token != 0
+    assert to_op_paths(ops, "") == ["src", "new.txt"]
+    assert ops.take_effects().is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = to_op_procedure(req, "renameProjectEntry")?
+    assert std.json.Cursor.new(payload).field("path")?.as_str()? == "old.txt"
+    assert std.json.Cursor.new(payload).field("nextName")?.as_str()? == "new.txt"
+    assert to_op_fail(mut c, req, "EEXIST", "EEXIST")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+    assert ops.take_effects().is_empty()
+    let notices = ops.take_notices()
+    assert notices.len() == 1 && notices[0].message == "EEXIST"
+    let vi = to_op_view(ops, view)
+    assert ops.views[vi].draft.is_none()
+    let .Some(reload) = c.take() else { assert false; return }
+    assert protocol.call_name(reload.body)? == "listProjectTree"
+    assert to_op_list(mut c, reload, "", [to_op_entry_json("src", true, true), to_op_entry_json("old.txt", false, false)])
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+}
+
+test "optimistic: emits the tab rename effect only once the host confirms" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "rename-ok")?
+    let token = ops.rename_entry(mut c, view, "old.txt", "new.txt", 0)
+    assert token != 0
+    assert to_op_paths(ops, "") == ["src", "new.txt"]
+    assert ops.take_effects().is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    let _ = to_op_procedure(req, "renameProjectEntry")?
+    assert c.accept(req, 200, "{}", "")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "new.txt"]
+    let effects = ops.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .RenamePath
+    assert effects[0].path == "old.txt" && effects[0].to == "new.txt"
+    ops.update(mut c, 275)
+    let .Some(reload_root) = c.take() else { assert false; return }
+    assert protocol.call_name(reload_root.body)? == "listProjectTree"
+    assert c.accept(reload_root, 200, to_op_listing("", [to_op_entry_json("src", true, true), to_op_entry_json("old.txt", false, false)]), "")
+    let .Some(reload_src) = c.take() else { assert false; return }
+    assert protocol.call_name(reload_src.body)? == "listProjectTree"
+    assert c.accept(reload_src, 200, to_op_listing("src", [to_op_entry_json("src/a.txt", false, false)]), "")
+    ops.update(mut c, 275)
+    assert ops.tree.loading.is_empty()
+}
+
+test "optimistic: removes a deleted entry immediately and restores it when the host fails" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "delete-fail")?
+    let rejected = ops.delete_entry(mut c, view, to_op_file("old.txt"), false, 0)
+    assert rejected == 0
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+    let token = ops.delete_entry(mut c, view, to_op_file("old.txt"), true, 0)
+    assert token != 0
+    assert to_op_paths(ops, "") == ["src"]
+    assert ops.take_effects().is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = to_op_procedure(req, "deleteProjectEntry")?
+    assert std.json.Cursor.new(payload).field("path")?.as_str()? == "old.txt"
+    assert to_op_fail(mut c, req, "denied", "denied")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+    assert ops.take_effects().is_empty()
+    let notices = ops.take_notices()
+    assert notices.len() == 1 && notices[0].message == "denied"
+    let .Some(reload) = c.take() else { assert false; return }
+    assert protocol.call_name(reload.body)? == "listProjectTree"
+    assert to_op_list(mut c, reload, "", [to_op_entry_json("src", true, true), to_op_entry_json("old.txt", false, false)])
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+}
+
+test "optimistic: emits the tab removal effect only once a delete is confirmed" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "delete-ok")?
+    let token = ops.delete_entry(mut c, view, to_op_file("old.txt"), true, 0)
+    assert token != 0
+    assert to_op_paths(ops, "") == ["src"]
+    assert ops.take_effects().is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    let _ = to_op_procedure(req, "deleteProjectEntry")?
+    assert c.accept(req, 200, "{}", "")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src"]
+    let effects = ops.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .RemovePath && effects[0].path == "old.txt"
+    let .Some(reload) = c.take() else { assert false; return }
+    assert protocol.call_name(reload.body)? == "listProjectTree"
+    assert to_op_list(mut c, reload, "", [to_op_entry_json("src", true, true)])
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src"]
+}
+
+test "optimistic: moves an entry into a loaded folder immediately and rolls back on failure" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "move-fail")?
+    let token = ops.move_path(mut c, view, "old.txt", "src", 0)
+    assert token != 0
+    assert to_op_paths(ops, "") == ["src"]
+    assert to_op_paths(ops, "src") == ["src/a.txt", "src/old.txt"]
+    assert ops.take_effects().is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = to_op_procedure(req, "moveProjectEntry")?
+    assert std.json.Cursor.new(payload).field("path")?.as_str()? == "old.txt"
+    assert std.json.Cursor.new(payload).field("nextParentPath")?.as_str()? == "src"
+    assert to_op_fail(mut c, req, "denied", "denied")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+    assert to_op_paths(ops, "src") == ["src/a.txt"]
+    assert ops.take_effects().is_empty()
+    let notices = ops.take_notices()
+    assert notices.len() == 1 && notices[0].message == "denied"
+    let .Some(reload_root) = c.take() else { assert false; return }
+    assert protocol.call_name(reload_root.body)? == "listProjectTree"
+    assert c.accept(reload_root, 200, to_op_listing("", [to_op_entry_json("src", true, true), to_op_entry_json("old.txt", false, false)]), "")
+    let .Some(reload_src) = c.take() else { assert false; return }
+    assert protocol.call_name(reload_src.body)? == "listProjectTree"
+    assert c.accept(reload_src, 200, to_op_listing("src", [to_op_entry_json("src/a.txt", false, false)]), "")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src", "old.txt"]
+    assert to_op_paths(ops, "src") == ["src/a.txt"]
+}
+
+test "optimistic: remaps a renamed folder's cached children and expansion" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "rename-dir")?
+    let token = ops.rename_entry(mut c, view, "src", "lib", 0)
+    assert token != 0
+    assert to_op_paths(ops, "") == ["lib", "old.txt"]
+    assert to_op_paths(ops, "lib") == ["lib/a.txt"]
+    assert !ops.tree.has_directory("src")
+    assert ops.tree.expanded_at("lib") && !ops.tree.expanded_at("src")
+    assert ops.take_effects().is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    let _ = to_op_procedure(req, "renameProjectEntry")?
+    assert c.accept(req, 200, "{}", "")
+    ops.update(mut c, 0)
+    let effects = ops.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .RenamePath && effects[0].path == "src" && effects[0].to == "lib"
+}
+
+test "optimistic: delete treats a missing-path refusal as success" {
+    let c = to_op_conn()
+    let ops = TreeOps.new()
+    let view = to_op_mount_loaded(mut ops, mut c, "delete-missing")?
+    let token = ops.delete_entry(mut c, view, to_op_file("old.txt"), true, 0)
+    assert token != 0
+    let .Some(req) = c.take() else { assert false; return }
+    let _ = to_op_procedure(req, "deleteProjectEntry")?
+    assert to_op_fail(mut c, req, "ENOENT", "no such file")
+    ops.update(mut c, 0)
+    assert to_op_paths(ops, "") == ["src"]
+    let effects = ops.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .RemovePath && effects[0].path == "old.txt"
+    assert ops.take_notices().is_empty()
+}
+
+test "optimistic: rejects moving a path into itself and fences rollback by generation" {
+    let tree = TreeOpsTree.new()
+    tree.put_entries("", [protocol.FileEntry { name: "src", path: "src", folder: true, children: true }])
+    tree.put_entries("src", [protocol.FileEntry { name: "a.txt", path: "src/a.txt", folder: false, children: false }])
+    let same = tree_ops_optimistic_move(mut tree, "src", "src")
+    assert same.is_none()
+    let nested = tree_ops_optimistic_move(mut tree, "src", "src/nested")
+    assert nested.is_none()
+    tree.expand_many(["src"])
+    let rollback = tree_ops_optimistic_remove(mut tree, "src")
+    assert !tree.has_directory("src") && !tree.expanded_at("src")
+    tree.reset_for_root("another-root:")
+    tree_ops_rollback(mut tree, rollback)
+    assert !tree.has_directory("src")
+    let attempt = tree_ops_optimistic_move(mut tree, "a", "b")
+    assert attempt.is_some()
+}
+
+test "optimistic: create sorts directories first case-insensitively and ignores missing parent or duplicate" {
+    let tree = TreeOpsTree.new()
+    tree.put_entries("", [
+        protocol.FileEntry { name: "Zeta.txt", path: "Zeta.txt", folder: false, children: false },
+        protocol.FileEntry { name: "alpha.txt", path: "alpha.txt", folder: false, children: false }
+    ])
+    let missing = tree_ops_optimistic_create(mut tree, protocol.FileEntry {
+        name: "a.txt", path: "src/a.txt", folder: false, children: false
+    })
+    assert tree.entries.len() == 1
+    let first = tree_ops_optimistic_create(mut tree, protocol.FileEntry {
+        name: "lib", path: "lib", folder: true, children: false
+    })
+    let .Some(rows) = tree.entries.get_cloned("") else { assert false; return }
+    assert rows[0].path == "lib" && rows[1].path == "alpha.txt" && rows[2].path == "Zeta.txt"
+    let duplicate = tree_ops_optimistic_create(mut tree, protocol.FileEntry {
+        name: "alpha.txt", path: "alpha.txt", folder: false, children: false
+    })
+    tree_ops_rollback(mut tree, duplicate)
+    let .Some(rows2) = tree.entries.get_cloned("") else { assert false; return }
+    assert rows2.len() == 3
+    tree_ops_rollback(mut tree, first)
+    let .Some(rows3) = tree.entries.get_cloned("") else { assert false; return }
+    assert rows3.len() == 2 && rows3[0].path == "Zeta.txt"
+    tree_ops_rollback(mut tree, missing)
+}

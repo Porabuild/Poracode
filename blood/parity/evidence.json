@@ -7484,5 +7484,207 @@
         "cases": [1, 2, 3, 4, 6, 7]
       }
     }
+  },
+  "tree-ops-useprojecttree-ownership": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/tree_ops.blood",
+      "packages/state/tree_ops.blood",
+      "packages/state/tree_ops_actions.blood",
+      "packages/state/tree_ops_authority.blood",
+      "packages/state/tree_ops_batch.blood",
+      "packages/state/tree_ops_clock.blood",
+      "packages/state/tree_ops_listing.blood",
+      "packages/state/tree_ops_loader.blood",
+      "packages/state/tree_ops_mutation.blood",
+      "packages/state/tree_ops_names.blood",
+      "packages/state/tree_ops_optimistic.blood",
+      "packages/state/tree_ops_results.blood",
+      "packages/state/tree_ops_search.blood",
+      "packages/state/tree_ops_subscriptions.blood",
+      "packages/state/tree_ops_view.blood"
+    ],
+    "checks": [
+      "packages/state/tree_ops_authority_tests.blood#tree actions cannot send a stale path through another client, even when epoch and host identifiers collide",
+      "packages/state/tree_ops_authority_tests.blood#tree loses private names on revocation and cannot adopt another owner's colliding receipts",
+      "packages/state/tree_ops_fence_tests.blood#ownership: defers hidden watcher reloads and catches up once when shown",
+      "packages/state/tree_ops_fence_tests.blood#ownership: does not adopt a names-only request after chat departure",
+      "packages/state/tree_ops_fence_tests.blood#ownership: does not invalidate another root's pending listing when a departed delete completes",
+      "packages/state/tree_ops_fence_tests.blood#ownership: keeps the completed snapshot when the pending watcher refresh fails",
+      "packages/state/tree_ops_fence_tests.blood#ownership: rejects a pre-mutation snapshot even when watcher snapshots may display",
+      "packages/state/tree_ops_fence_tests.blood#ownership: shows first data and makes progress during sustained watcher events",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: bounds a watcher burst delay and keeps explicit refresh immediate",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: coalesces overlapping watcher events into one trailing load",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: defers a queued refresh when hidden during the initial request",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: does not install a pre-delete directory reply over the mutation reload",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: drops a refresh invalidated during the initial request from tree and names",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: drops an unmounted tree response and clears its loading state",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: refreshes a deleted entry's parent without listing its grandparent",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: reloads cached directories after create rename and move",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: starts a fresh request after the last owner leaves and another mounts later",
+      "packages/state/tree_ops_ownership_tests.blood#ownership: clears search and draft state immediately when the root changes",
+      "packages/state/tree_ops_ownership_tests.blood#ownership: lists the root exactly once on mount and once on a root switch",
+      "packages/state/tree_ops_ownership_tests.blood#ownership: loads only an uncached expanded directory and reuses cached ancestors for search",
+      "packages/state/tree_ops_ownership_tests.blood#ownership: shares chat and tree root requests and seeds names",
+      "packages/state/tree_ops_ownership_tests.blood#ownership: shares initial and directory loads across independent mounts",
+      "packages/state/tree_ops_ownership_tests.blood#ownership: shares one refresh queue and stays visible while either mount is visible",
+      "packages/state/tree_ops_ownership_tests.blood#ownership: shares the initial root request through strict-mode effect replay",
+      "packages/state/tree_ops_reload_tests.blood#ownership: does not let a hidden different root replace the visible tree and loads it when shown",
+      "packages/state/tree_ops_reload_tests.blood#ownership: does not let a retained previous root refresh the active root",
+      "packages/state/tree_ops_reload_tests.blood#ownership: does not pause or refresh a visible owner when an independent hidden owner changes",
+      "packages/state/tree_ops_reload_tests.blood#ownership: does not turn a same-commit owner handoff into a resume refresh",
+      "packages/state/tree_ops_reload_tests.blood#ownership: rejects departed root responses including return to the same root",
+      "packages/state/tree_ops_reload_tests.blood#ownership: revalidates once across owners after a pause without a watcher token and keeps cached rows"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.ownership.test.tsx": {
+        "digest": "2ace6109afd86759d59fe9883a5ccd2318dd84e31be284b0d08a204e3aa453a6",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+          29, 30, 31
+        ]
+      }
+    }
+  },
+  "tree-ops-useprojecttree-ownership-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/tree_ops.blood",
+      "packages/state/tree_ops.blood",
+      "packages/state/tree_ops_actions.blood",
+      "packages/state/tree_ops_authority.blood",
+      "packages/state/tree_ops_batch.blood",
+      "packages/state/tree_ops_clock.blood",
+      "packages/state/tree_ops_listing.blood",
+      "packages/state/tree_ops_loader.blood",
+      "packages/state/tree_ops_mutation.blood",
+      "packages/state/tree_ops_names.blood",
+      "packages/state/tree_ops_optimistic.blood",
+      "packages/state/tree_ops_results.blood",
+      "packages/state/tree_ops_search.blood",
+      "packages/state/tree_ops_subscriptions.blood",
+      "packages/state/tree_ops_view.blood"
+    ],
+    "checks": [
+      "packages/state/tree_ops_authority_tests.blood#tree actions cannot send a stale path through another client, even when epoch and host identifiers collide",
+      "packages/state/tree_ops_authority_tests.blood#tree loses private names on revocation and cannot adopt another owner's colliding receipts",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: does not restore a deleted directory's children from a pending expansion",
+      "packages/state/tree_ops_lifecycle_tests.blood#ownership: invalidates a remounted same-root loader when a departed delete completes",
+      "packages/state/tree_ops_reload_tests.blood#ownership: drops a scheduled refresh when the root switches or unmounts"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.ownership.test.tsx": {
+        "digest": "2ace6109afd86759d59fe9883a5ccd2318dd84e31be284b0d08a204e3aa453a6",
+        "cases": [17, 18, 28]
+      }
+    }
+  },
+  "tree-ops-useprojecttree-optimistic": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/tree_ops.blood",
+      "packages/state/tree_ops.blood",
+      "packages/state/tree_ops_actions.blood",
+      "packages/state/tree_ops_authority.blood",
+      "packages/state/tree_ops_batch.blood",
+      "packages/state/tree_ops_clock.blood",
+      "packages/state/tree_ops_listing.blood",
+      "packages/state/tree_ops_loader.blood",
+      "packages/state/tree_ops_mutation.blood",
+      "packages/state/tree_ops_names.blood",
+      "packages/state/tree_ops_optimistic.blood",
+      "packages/state/tree_ops_results.blood",
+      "packages/state/tree_ops_search.blood",
+      "packages/state/tree_ops_subscriptions.blood",
+      "packages/state/tree_ops_view.blood"
+    ],
+    "checks": [
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: closes the draft and shows a created entry before the host answers",
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: emits the tab removal effect only once a delete is confirmed",
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: emits the tab rename effect only once the host confirms",
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: moves an entry into a loaded folder immediately and rolls back on failure",
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: remaps a renamed folder's cached children and expansion",
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: removes a deleted entry immediately and restores it when the host fails",
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: renames locally before the host answers and rolls back on failure",
+      "packages/state/tree_ops_optimistic_tests.blood#optimistic: rolls back a failed create and reopens the draft"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/useProjectTree.optimistic.test.tsx": {
+        "digest": "ea8e46abf0d4bc4acd9a3cc4661926ac76e7ce3bfba681c1c6e0e23409b87a48",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "tree-ops-projecttreeview-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/tree_ops.blood",
+      "packages/state/tree_ops.blood",
+      "packages/state/tree_ops_actions.blood",
+      "packages/state/tree_ops_authority.blood",
+      "packages/state/tree_ops_batch.blood",
+      "packages/state/tree_ops_clock.blood",
+      "packages/state/tree_ops_listing.blood",
+      "packages/state/tree_ops_loader.blood",
+      "packages/state/tree_ops_mutation.blood",
+      "packages/state/tree_ops_names.blood",
+      "packages/state/tree_ops_optimistic.blood",
+      "packages/state/tree_ops_results.blood",
+      "packages/state/tree_ops_search.blood",
+      "packages/state/tree_ops_subscriptions.blood",
+      "packages/state/tree_ops_view.blood"
+    ],
+    "checks": [
+      "packages/state/tree_ops_view_tests.blood#compact view: closes and clears search when the input blurs",
+      "packages/state/tree_ops_view_tests.blood#compact view: closes and clears search when the keyboard hides without blur",
+      "packages/state/tree_ops_view_tests.blood#compact view: keeps non-empty search open on blur and closes it on mobile back",
+      "packages/state/tree_ops_view_tests.blood#compact view: omits folder chevrons and dragging on compact rows only",
+      "packages/state/tree_ops_view_tests.blood#compact view: puts file creation in the add menu and hides collapse all"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.test.tsx": {
+        "digest": "1f7e510b148d79218f39ab950661d15ffad499ca5e56e0afae883fcc84d4e70e",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "tree-ops-projectfilespanel-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/tree_ops.blood",
+      "packages/state/tree_ops.blood",
+      "packages/state/tree_ops_actions.blood",
+      "packages/state/tree_ops_authority.blood",
+      "packages/state/tree_ops_batch.blood",
+      "packages/state/tree_ops_clock.blood",
+      "packages/state/tree_ops_listing.blood",
+      "packages/state/tree_ops_loader.blood",
+      "packages/state/tree_ops_mutation.blood",
+      "packages/state/tree_ops_names.blood",
+      "packages/state/tree_ops_optimistic.blood",
+      "packages/state/tree_ops_results.blood",
+      "packages/state/tree_ops_search.blood",
+      "packages/state/tree_ops_subscriptions.blood",
+      "packages/state/tree_ops_view.blood"
+    ],
+    "checks": [
+      "packages/state/tree_ops_view_tests.blood#panel: keeps the visible tree active when opening a file activates the inline editor",
+      "packages/state/tree_ops_view_tests.blood#panel: opens the existing fullscreen editor from the compact file tree",
+      "packages/state/tree_ops_view_tests.blood#panel: preserves inline file opening for the desktop panel",
+      "packages/state/tree_ops_view_tests.blood#panel: preserves panel and compact-tab visibility while inline editor is open",
+      "packages/state/tree_ops_view_tests.blood#panel: suspends the covered tree until fullscreen closes",
+      "packages/state/tree_ops_view_tests.blood#panel: suspends the retained panel during its exit animation"
+    ],
+    "suites": {
+      "src/renderer/views/FileEditorOverlay/parts/ProjectFilesPanel.test.tsx": {
+        "digest": "d9d217931313ec80b1184a4d20dced5f468744990d2f4484e9c49d9161ec4d01",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
   }
 }

@@ -1,0 +1,260 @@
+namespace state
+
+/// Watch bursts are coalesced with a bounded trailing delay.
+pub const TREE_OPS_WATCH_DELAY_MS: u64 = 275
+/// Search input debounce before `searchProjectTree` is issued.
+pub const TREE_OPS_SEARCH_DELAY_MS: u64 = 120
+/// Page size used by the project tree search box.
+pub const TREE_OPS_SEARCH_LIMIT: u64 = 50
+
+/// Root context required by the tree reducer. `remote_server_id` mirrors the
+/// client's root context (used by reveal/copy locality); `location` is the
+/// projectLocation JSON shared with the host procedures.
+pub struct TreeOpsRoot {
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub remote_server_id: str = ""
+    pub location: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum TreeOpsEffectKind {
+    SelectFile
+    PinFile
+    RenamePath
+    RemovePath
+    RevealPath
+    CopyText
+    RefreshOpenBuffers
+}
+
+/// Declarative side effect for the UI/tab owner. `path` is the primary path,
+/// `to` the rename/move target, and `text` the copy payload when applicable.
+pub struct TreeOpsEffect {
+    pub kind: TreeOpsEffectKind = .RefreshOpenBuffers
+    pub path: str = ""
+    pub to: str = ""
+    pub text: str = ""
+}
+
+pub struct TreeOpsNotice {
+    pub message: str = ""
+}
+
+/// Per-hook local state mirroring `useProjectTree`: search (including the
+/// compact search chrome), draft, and loader subscription references.
+pub struct TreeOpsView {
+    pub id: u64 = 0
+    pub active: bool = false
+    pub root: TreeOpsRoot = TreeOpsRoot {}
+    pub root_key: str = ""
+    pub state_root_key: str = ""
+    pub visible: bool = true
+    pub sub_loader: u64 = 0
+    pub sub_owner: u64 = 0
+    pub search_query: str = ""
+    pub search_results: Vec<protocol.FileEntry> = []
+    pub search_loading: bool = false
+    pub search_revision: u64 = 0
+    pub search_due: Option<u64> = .None
+    pub search_ticket: u64 = 0
+    pub search_ticket_revision: u64 = 0
+    pub search_epoch: u64 = 0
+    pub search_host: str = ""
+    pub draft: Option<TreeOpsDraft> = .None
+    pub compact_search_open: bool = false
+    pub compact_search_keyboard_seen: bool = false
+    pub compact_search_blur_pending: bool = false
+}
+
+pub struct TreeOpsChatOwner {
+    pub key: str = ""
+    pub location: str = ""
+    pub active: bool = false
+    pub generation: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct TreeOpsRootClaim {
+    pub owner_id: u64 = 0
+    pub generation: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct TreeOpsRootWaiter {
+    pub loader_id: u64 = 0
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+}
+
+pub struct TreeOpsRootRequest {
+    pub id: u64 = 0
+    pub key: str = ""
+    pub location: str = ""
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub host: str = ""
+    pub chat_owners: Vec<TreeOpsRootClaim> = []
+    pub waiters: Vec<TreeOpsRootWaiter> = []
+    pub completed: bool = false
+    pub ok: bool = false
+    pub entries: Vec<protocol.FileEntry> = []
+    pub message: str = ""
+}
+
+/// Shared root-listing cache for chat validation and the tree root loader.
+pub struct TreeOpsRootNames {
+    pub by_key: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new<str, Vec<str>>()
+    pub inflight: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub requests: Vec<TreeOpsRootRequest> = []
+    pub chats: std.OrderedMap<u64, TreeOpsChatOwner> = std.OrderedMap.new<u64, TreeOpsChatOwner>()
+}
+
+pub struct TreeOpsBatchRequest {
+    pub path: str = ""
+    pub root: bool = false
+    pub token: u64 = 0
+    pub root_request_id: u64 = 0
+    pub settled: bool = false
+    pub ok: bool = false
+    pub entries: Vec<protocol.FileEntry> = []
+    pub message: str = ""
+}
+
+pub struct TreeOpsBatch {
+    pub revision: u64 = 0
+    pub requests: Vec<TreeOpsBatchRequest> = []
+}
+
+/// One shared tree loader per generation. Owners are the mounted views whose
+/// visibility keeps it alive; pending paths serialize behind one running batch.
+pub struct TreeOpsLoader {
+    pub id: u64 = 0
+    pub generation: u64 = 0
+    pub root_key: str = ""
+    pub location: str = ""
+    pub epoch: u64 = 0
+    pub host: str = ""
+    pub disposed: bool = false
+    pub visible: bool = false
+    pub refresh_token: u64 = 0
+    pub revision: u64 = 0
+    pub pending_refresh: bool = true
+    pub timer_due: Option<u64> = .None
+    pub running: bool = false
+    pub pending_paths: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub loading_paths: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub owners: std.OrderedMap<u64, bool> = std.OrderedMap.new<u64, bool>()
+    pub batch: Option<TreeOpsBatch> = .None
+    pub needs_retry: bool = false
+}
+
+pub struct TreeOpsMutation {
+    pub id: u64 = 0
+    pub token: u64 = 0
+    pub kind: str = ""
+    pub view_id: u64 = 0
+    pub root_key: str = ""
+    pub generation: u64 = 0
+    pub epoch: u64 = 0
+    pub host: str = ""
+    pub from: str = ""
+    pub to: str = ""
+    pub entry_type: str = "file"
+    pub parent: str = ""
+    pub reload: Vec<str> = []
+    pub previous_draft: Option<TreeOpsDraft> = .None
+    pub rollback: Option<TreeOpsRollback> = .None
+}
+
+priv struct TreeOpsCall {
+    token: u64 = 0
+    error: str = ""
+}
+
+priv struct TreeOpsMoveSpec {
+    kind: str
+    from: str
+    to: str
+    entry_type: str
+    parent: str
+    reloads: Vec<str>
+    previous_draft: Option<TreeOpsDraft>
+    draft_value: str
+}
+
+/// Portable project-tree reducer matching the client tree store, shared
+/// loader, root-name cache, optimistic edits and mutation lifecycle.
+pub struct TreeOps {
+    pub tree: TreeOpsTree = TreeOpsTree.new()
+    pub names: TreeOpsRootNames = TreeOpsRootNames {}
+    pub views: Vec<TreeOpsView> = []
+    pub loaders: Vec<TreeOpsLoader> = []
+    pub mutations: Vec<TreeOpsMutation> = []
+    pub active_loader: u64 = 0
+    pub refresh_token: u64 = 0
+    pub next_view_id: u64 = 1
+    pub next_loader_id: u64 = 1
+    pub next_owner_id: u64 = 1
+    pub next_chat_id: u64 = 1
+    pub next_root_id: u64 = 1
+    pub next_mutation_id: u64 = 1
+    pub effects: Vec<TreeOpsEffect> = []
+    pub notices: Vec<TreeOpsNotice> = []
+    priv session:TreeSession=TreeSession {}
+    pub deferred: Vec<u64> = []
+}
+
+pub fn TreeOps.new() -> TreeOps { TreeOps {} }
+
+pub fn TreeOps.take_effects(mut ops: TreeOps) -> Vec<TreeOpsEffect> {
+    std.mem.replace(mut ops.effects, Vec.new<TreeOpsEffect>())
+}
+
+pub fn TreeOps.take_notices(mut ops: TreeOps) -> Vec<TreeOpsNotice> {
+    std.mem.replace(mut ops.notices, Vec.new<TreeOpsNotice>())
+}
+
+priv fn tree_ops_to_effect(mut ops: TreeOps, kind: TreeOpsEffectKind, path: str, to: str, text: str) {
+    ops.effects.push(TreeOpsEffect { kind, path: path.clone(), to: to.clone(), text: text.clone() })
+}
+
+priv fn tree_ops_to_notice(mut ops: TreeOps, message: str) {
+    ops.notices.push(TreeOpsNotice { message: message.clone() })
+}
+
+priv fn tree_ops_to_apply_rollback(mut ops: TreeOps, mut rollback: Option<TreeOpsRollback>) {
+    let .Some(saved) = std.mem.replace(mut rollback, .None) else { return }
+    tree_ops_rollback(mut ops.tree, move saved)
+}
+
+priv fn tree_ops_to_call(mut c: Connection, operation: str, payload: str) -> TreeOpsCall {
+    let token = c.call(operation, payload) catch {
+        std.json.Bad { .. } => return TreeOpsCall { error: "invalid-request" },
+        protocol.Rejection.Scopes => return TreeOpsCall { error: "permission-denied" },
+        protocol.Rejection.Grant => return TreeOpsCall { error: "permission-denied" },
+        protocol.Rejection.Limit => return TreeOpsCall { error: "limit" },
+        protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Stale | protocol.Rejection.Transport => return TreeOpsCall { error: "unavailable" }
+    }
+    TreeOpsCall { token }
+}
+
+priv fn tree_ops_to_reply_message(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return reply.error.clone() }
+    "failed"
+}
+
+pub fn TreeOps.view_index(ops: TreeOps, view_id: u64) -> Option<u64> {
+    for i in 0..ops.views.len() {
+        if ops.views[i].id == view_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn tree_ops_to_view_index(ops: TreeOps, view_id: u64) -> Option<u64> {
+    for i in 0..ops.views.len() {
+        if ops.views[i].id == view_id && ops.views[i].active { return .Some(i) }
+    }
+    .None
+}

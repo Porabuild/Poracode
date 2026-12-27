@@ -1,0 +1,175 @@
+namespace state
+
+/// Toggle a directory and load it only when expanding an uncached, unloaded path.
+pub fn TreeOps.toggle_directory(mut ops: TreeOps, mut c: Connection, view_id: u64, path: str, now_ms: u64) {
+    if !ops.current(c) {return}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    let expanded = ops.tree.expanded_at(path)
+    ops.tree.toggle_expanded(path)
+    if !expanded && !ops.tree.has_directory(path) && !ops.tree.loading_at(path) {
+        let paths: Vec<str> = [path.clone()]
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move paths, now_ms)
+    }
+}
+
+/// Find/load uncached ancestors, clear the search, then open a search result.
+pub fn TreeOps.open_search_result(mut ops: TreeOps, mut c: Connection, view_id: u64, entry: protocol.FileEntry, now_ms: u64) {
+    if !ops.current(c) {return}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    let parts = entry.path.split("/")
+    let expand_paths: Vec<str> = [""]
+    let load_paths: Vec<str> = [""]
+    let cursor = ""
+    if parts.len() > 1 {
+        for index in 0..(parts.len() - 1) {
+            cursor = if cursor.is_empty() { parts[index].clone() } else { "${cursor}/${parts[index]}" }
+            expand_paths.push(cursor.clone())
+            load_paths.push(cursor.clone())
+        }
+    }
+    ops.tree.expand_many(move expand_paths)
+    let filtered: Vec<str> = []
+    for path in move load_paths {
+        if !ops.tree.has_directory(path) && !ops.tree.loading_at(path) { filtered.push(path) }
+    }
+    if !filtered.is_empty() {
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move filtered, now_ms)
+    }
+    tree_ops_to_clear_view_search(mut ops, mut c, vi)
+    if entry.folder {
+        ops.tree.set_expanded(entry.path, true)
+        let paths: Vec<str> = [entry.path.clone()]
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move paths, now_ms)
+    } else {
+        tree_ops_to_effect(mut ops, .SelectFile, entry.path, "", "")
+    }
+}
+
+/// Debounced search input transition: empty clears results/committed query;
+/// non-empty marks loading and schedules the 120ms search timer.
+pub fn TreeOps.set_search_query(mut ops: TreeOps, mut c: Connection, view_id: u64, query: str, now_ms: u64) {
+    if !ops.current(c) {return}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    let trimmed = std.text.trim(query)
+    let nonempty = !trimmed.is_empty()
+    ops.views[vi].search_revision += 1
+    ops.views[vi].search_due = .None
+    tree_ops_to_abandon_search_ticket(mut ops, mut c, vi)
+    ops.views[vi].search_query = query.clone()
+    ops.views[vi].search_loading = nonempty
+    if !nonempty {
+        ops.views[vi].search_results = []
+        ops.tree.set_committed_search("")
+    } else {
+        ops.views[vi].search_due = .Some(now_ms + TREE_OPS_SEARCH_DELAY_MS)
+    }
+}
+
+pub fn TreeOps.set_draft(mut ops: TreeOps, view_id: u64, draft: Option<TreeOpsDraft>) {
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    ops.views[vi].draft = draft.clone()
+}
+
+pub fn TreeOps.edit_draft_value(mut ops: TreeOps, view_id: u64, value: str) {
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return }
+    let draft = ops.views[vi].draft.clone()
+    ops.views[vi].draft = tree_ops_draft_edit_value(mut draft, value)
+}
+
+pub fn TreeOps.set_drop_target(mut ops: TreeOps, path: Option<str>) {
+    ops.tree.set_drop_target(path)
+}
+
+pub fn tree_ops_delete_prompt(entry: protocol.FileEntry) -> str {
+    "Delete ${entry.path}?"
+}
+
+/// Handle a tree row context-menu action. Delete requires the caller's
+/// confirmation result; reveal/copy emit effects for the platform adapter.
+pub fn TreeOps.handle_entry_action(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, entry: protocol.FileEntry,
+    action: str, confirmed: bool, now_ms: u64,
+) -> u64 {
+    if !ops.current(c) {return 0}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return 0 }
+    let location = ops.views[vi].root.location.clone()
+    if action == "reveal" {
+        if !ops.views[vi].root.remote_server_id.is_empty() { return 0 }
+        tree_ops_to_effect(mut ops, .RevealPath, entry.path, "", "")
+        return 0
+    }
+    if action == "copy-path" {
+        let absolute = protocol.tree_ops_absolute_path(location, entry.path) catch {
+            std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version |
+            protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale |
+            protocol.Rejection.Limit | protocol.Rejection.Transport => return 0
+        }
+        tree_ops_to_effect(mut ops, .CopyText, entry.path, "", absolute)
+        return 0
+    }
+    if action == "copy-relative-path" {
+        tree_ops_to_effect(mut ops, .CopyText, entry.path, "", entry.path)
+        return 0
+    }
+    if action == "rename" {
+        let parent = protocol.tree_ops_parent_path(entry.path)
+        ops.views[vi].draft = .Some(TreeOpsDraft {
+            mode: "rename", entry_type: protocol.tree_ops_entry_type(entry),
+            parent_path: parent, path: .Some(entry.path.clone()), value: entry.name.clone()
+        })
+        return 0
+    }
+    if action == "delete" {
+        if !confirmed { return 0 }
+        return tree_ops_delete_entry_inner(mut ops, mut c, vi, entry, now_ms)
+    }
+    if action == "new-file" || action == "new-folder" {
+        let entry_type = if action == "new-file" { "file" } else { "directory" }
+        ops.tree.set_expanded(entry.path, true)
+        ops.views[vi].draft = .Some(TreeOpsDraft {
+            mode: "create", entry_type: entry_type.clone(), parent_path: entry.path.clone(),
+            path: .None, value: ""
+        })
+        let paths: Vec<str> = [entry.path.clone()]
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move paths, now_ms)
+        return 0
+    }
+    0
+}
+
+/// Handle a root-level toolbar/context action.
+pub fn TreeOps.handle_root_action(
+    mut ops: TreeOps, mut c: Connection, view_id: u64, action: str, now_ms: u64,
+) -> u64 {
+    if !ops.current(c) {return 0}
+    let .Some(vi) = tree_ops_to_view_index(ops, view_id) else { return 0 }
+    if action == "reveal-root" {
+        if !ops.views[vi].root.remote_server_id.is_empty() { return 0 }
+        tree_ops_to_effect(mut ops, .RevealPath, "", "", "")
+        return 0
+    }
+    if action == "new-file" || action == "new-folder" {
+        let entry_type = if action == "new-file" { "file" } else { "directory" }
+        ops.views[vi].draft = .Some(TreeOpsDraft {
+            mode: "create", entry_type: entry_type.clone(), parent_path: "",
+            path: .None, value: ""
+        })
+        return 0
+    }
+    if action == "collapse-all" {
+        ops.tree.collapse_all()
+        ops.tree.clear_entries()
+        let paths: Vec<str> = [""]
+        tree_ops_to_view_reload_paths(mut ops, mut c, vi, move paths, now_ms)
+        return 0
+    }
+    if action == "refresh" {
+        if ops.tree.root_key == ops.views[vi].root_key && ops.views[vi].sub_loader != 0 {
+            let loader_id = ops.views[vi].sub_loader
+            tree_ops_to_loader_refresh(mut ops, mut c, loader_id, now_ms)
+        }
+        tree_ops_to_effect(mut ops, .RefreshOpenBuffers, "", "", "")
+        return 0
+    }
+    0
+}
