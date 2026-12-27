@@ -76,6 +76,9 @@ export function checkLinks(path, platform, arch, slot) {
         arch === "x64" ? /\/ld-linux-x86-64\.so\.2\]/u : /\/ld-linux-aarch64\.so\.1\]/u,
       );
     }
+    console.log(
+      `linux-${arch} ${slot}: verified ${details.static ? "static musl" : "GNU loader"} ELF`,
+    );
   } else if (platform === "win32" && (slot === "usage-scanner" || slot === "execd")) {
     const bytes = readFileSync(path);
     assert(

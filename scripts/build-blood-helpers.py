@@ -81,12 +81,25 @@ def schannel(prefix, work):
     run("cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_C_COMPILER=cl.exe",
         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DCMAKE_INSTALL_LIBDIR=lib",
         "-DCURL_USE_SCHANNEL=ON", "-DCURL_STATIC_CRT=ON", "-DBUILD_STATIC_LIBS=ON",
-        "-DCURL_DISABLE_LDAP=ON", "-DCURL_DISABLE_LDAPS=ON", "-DCURL_STATICLIB_SUFFIX=",
+        "-DCURL_DISABLE_LDAP=ON", "-DCURL_DISABLE_LDAPS=ON",
         *["-D" + key + "=OFF" for key in disabled.split()])
     run("cmake", "--build", build, "--target", "install", "--parallel", "3")
     archive = prefix / "lib/libcurl.lib"
     if not archive.exists():
         (prefix / "lib/libcurl_static.lib").rename(archive)
+
+
+def prefer_msvc_linker():
+    # Git Bash prepends its POSIX link.exe even after msvc-dev-cmd. Both
+    # Cargo host build scripts and the target linker must use the MSVC bin.
+    cl = shutil.which("cl.exe")
+    if not cl or not Path(cl).with_name("link.exe").is_file():
+        raise RuntimeError("Run inside an MSVC x64 developer prompt with cl.exe and link.exe")
+    directory = Path(cl).parent
+    os.environ["PATH"] = str(directory) + os.pathsep + os.environ["PATH"]
+    linker = shutil.which("link.exe")
+    if not linker or not (directory / "link.exe").samefile(linker):
+        raise RuntimeError("MSVC link.exe is shadowed on PATH")
 
 
 def musl(prefix, work):
@@ -138,6 +151,8 @@ def build():
         run(sys.executable, "scripts/macos_universal.py", intel)
         return
     linux = sys.platform == "linux"
+    if os.name == "nt":
+        prefer_msvc_linker()
     prefix = CACHE / ("musl" if linux else "schannel")
     CACHE.mkdir(parents=True, exist_ok=True)
     if not prefix.exists():

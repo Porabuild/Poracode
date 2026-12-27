@@ -27,7 +27,8 @@ def main():
         for package, lib in [("git-helper", "libgit2.a"), ("execd", "libsqlite3.a")]:
             matches = list((intel / "build").glob("**/" + lib))
             require(len(matches) == 1, f"provide exactly one Intel {lib} archive")
-            sp.run(["lipo", "-verify_arch", "x86_64", matches[0]], check=True)
+            # Apple cctools in Xcode 16 consumes everything after -verify_arch as architectures.
+            sp.run(["lipo", matches[0], "-verify_arch", "x86_64"], check=True)
             shutil.copyfile(matches[0], stage / package / "vendor/lib" / lib)
         # Keep Blood's store outside the staged source tree as well.
         with tempfile.TemporaryDirectory(prefix="bh-intel-store-") as cache:

@@ -254,6 +254,39 @@ void test("Windows uses the signed GUI executor and scanner and rejects a missin
   assert(!existsSync(join(root, "execd", "win32-arm64")));
 });
 
+void test("the Windows build puts the MSVC linker ahead of Git Bash for host and target", (t) => {
+  const root = scratch(t);
+  const git = join(root, "Git", "usr", "bin");
+  const msvc = join(root, "Visual Studio", "bin");
+  for (const dir of [git, msvc]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "link.exe"), "", { mode: 0o755 });
+  }
+  writeFileSync(join(msvc, "cl.exe"), "", { mode: 0o755 });
+  execFileSync(process.platform === "win32" ? "python" : "python3", [
+    "-c",
+    `
+import os, runpy, shutil, sys
+from pathlib import Path
+select = runpy.run_path("scripts/build-blood-helpers.py")["prefer_msvc_linker"]
+git, msvc = map(Path, sys.argv[1:])
+os.environ["PATH"] = os.pathsep.join(sys.argv[1:])
+assert (git / "link.exe").samefile(shutil.which("link.exe"))
+select()
+assert (msvc / "link.exe").samefile(shutil.which("link.exe"))
+(msvc / "link.exe").unlink()
+try:
+    select()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("the fallback link.exe was accepted")
+`,
+    git,
+    msvc,
+  ]);
+});
+
 void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS slices only on relevant changes", () => {
   for (const path of [
     "blood-helpers/execd/main.blood",
