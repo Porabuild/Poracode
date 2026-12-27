@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -250,7 +250,11 @@ describe.each(["desktop", "helper"])("remote protocol against %s hostd", (mode) 
     } finally {
       db.close();
     }
-    host = await startTestHostd({ dataRoot: root, extraArgs: ["--host-mode", mode] });
+    host = await startTestHostd({
+      dataRoot: root,
+      extraArgs: ["--host-mode", mode],
+      env: { PORACODE_HELPER_BACKEND: "", PORACODE_PINNED_SERVICE_V2: "" },
+    });
     if (!host.pairingToken) throw new Error("Missing host pairing token");
     const token = await exchangeToken(host.httpBaseUrl, host.pairingToken);
     if (token.status !== 200) throw new Error(`Token exchange failed with HTTP ${token.status}`);
@@ -356,10 +360,25 @@ describe.each(["desktop", "helper"])("remote protocol against %s hostd", (mode) 
 
   it("returns complete settings for a fresh profile and sparse edits", async () => {
     const defaults = await api.settings();
-    expect(pickRemoteSettings(defaultSharedSettings)).toMatchObject(defaults);
+    // The host projects its live selection alongside the persisted settings.
+    const { experimentalRuntime, ...preferences } = defaults;
+    expect(pickRemoteSettings(defaultSharedSettings)).toMatchObject(preferences);
+    expect(preferences).toMatchObject({ bloodHelpersBackend: "rust", bloodFrontend: false });
+    expect(experimentalRuntime).toEqual({
+      requestedBackend: "rust",
+      activeBackend: "rust",
+      available: expect.any(Boolean),
+      experimentalBuild: expect.any(Boolean),
+      environmentOverride: false,
+      frontendAvailable: false,
+      helpers: expect.any(Array),
+    });
     const updated = await api.updateSettings({ prMergeMethod: "rebase" });
     expect(updated).toEqual({ ...defaults, prMergeMethod: "rebase" });
     expect(await api.settings()).toEqual(updated);
+    const saved = JSON.parse(readFileSync(join(host.dataRoot, "settings.json"), "utf8"));
+    expect(saved).toHaveProperty("prMergeMethod", "rebase");
+    expect(saved).not.toHaveProperty("experimentalRuntime");
   });
 
   it("keeps memory sync disabled on a fresh profile", async () => {
