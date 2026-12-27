@@ -1,0 +1,204 @@
+namespace protocol
+
+pub const AUTOMATION_HOME_PROJECT: str = "__lightcode_home__"
+pub const AUTOMATION_SHELL_KIND: str = "shell"
+pub const AUTOMATION_DEVICE_ZONE: str = "device-local"
+pub const AUTOMATION_PAGE_SIZE: u64 = 50
+pub const AUTOMATION_COMMAND_MAX: u64 = 8000
+
+/// A schedule's model selection. The raw projected config is retained so an
+/// unchanged edit round-trips fields this client does not model itself.
+pub struct ScheduleConfig {
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+    pub raw: str = ""
+}
+
+pub struct Recurrence {
+    pub kind: str = "weekly"
+    pub minute: u64 = 0
+    pub days: Vec<u64> = []
+    pub time: str = "08:00"
+    pub time_zone: str = ""
+    pub run_at: str = ""
+    pub every: u64 = 1
+    pub unit: str = "minutes"
+    pub expression: str = ""
+}
+
+@derive(Eq)
+pub struct Automation {
+    pub version: u64 = 1
+    pub action: str = "agent"
+    pub ends_at: Option<str> = .None
+    pub mode: str = "new-thread"
+    pub target_thread: str = ""
+    pub max_runtime: u64 = 3600
+    pub max_iterations: Option<u64> = .None
+    pub stop_on_error: bool = false
+    pub misfire: str = "coalesce"
+    pub retry_kind: str = "none"
+    pub retry_attempts: u64 = 3
+    pub retry_delay: u64 = 60
+    pub retry_initial: u64 = 30
+    pub retry_max: u64 = 300
+    pub completion_kind: str = "none"
+    pub stop_when: str = ""
+    pub confidence: f64 = 0.8
+}
+
+pub struct ScheduledTask {
+    pub id: str = ""
+    pub name: str = ""
+    pub prompt: str = ""
+    pub agent_kind: str = ""
+    pub config: ScheduleConfig = ScheduleConfig {}
+    pub recurrence: Recurrence = Recurrence {}
+    pub enabled: bool = true
+    pub automation: Automation = Automation {}
+    pub project_id: Option<str> = .None
+    pub next_run_at: Option<str> = .None
+    pub last_run_at: Option<str> = .None
+    pub last_completed_at: Option<str> = .None
+    pub last_status: str = "never"
+    pub last_result: Option<str> = .None
+    pub last_error: Option<str> = .None
+    pub iteration_count: Option<u64> = .None
+    pub created_at: str = ""
+    pub updated_at: str = ""
+}
+
+@derive(Eq)
+pub struct CompletionEvaluation {
+    pub stop_matched: bool = false
+    pub confidence: f64 = 0.0
+    pub reason: str = ""
+    pub condition: str = ""
+    pub evaluated_at: str = ""
+}
+
+@derive(Eq)
+pub struct RunResult {
+    pub outcome: str = "unknown"
+    pub summary: Option<str> = .None
+    pub severity: str = "info"
+    pub unread: bool = false
+    pub archived_at: Option<str> = .None
+    pub changed_files: Vec<str> = []
+    pub stop_reason: Option<str> = .None
+    pub evaluation: Option<CompletionEvaluation> = .None
+}
+
+@derive(Eq)
+pub struct ScheduleRun {
+    pub id: str = ""
+    pub schedule_id: str = ""
+    pub thread_id: str = ""
+    pub scheduled_for: Option<str> = .None
+    pub trigger: str = ""
+    pub attempt: Option<u64> = .None
+    pub iteration: Option<u64> = .None
+    pub started_at: str = ""
+    pub completed_at: Option<str> = .None
+    pub status: str = "succeeded"
+    pub summary: Option<str> = .None
+    pub error: Option<str> = .None
+    pub result: Option<RunResult> = .None
+    pub automation_snapshot: Option<Automation> = .None
+}
+
+pub struct AutomationSnapshot {
+    pub schedules: Vec<ScheduledTask> = []
+    pub runs: Vec<ScheduleRun> = []
+    pub unread_count: u64 = 0
+}
+
+pub struct SchedulesResponse {
+    pub schedules: Vec<ScheduledTask> = []
+    pub schedule: Option<ScheduledTask> = .None
+}
+
+pub struct RunCommandResponse {
+    pub run: Option<ScheduleRun> = .None
+    pub cancelled: Option<bool> = .None
+}
+
+pub struct AutomationGroup {
+    pub id: str
+    pub tasks: Vec<ScheduledTask> = []
+}
+
+pub struct AutomationPreview {
+    pub recurrence_valid: bool = false
+    pub next_run: Option<str> = .None
+    pub desktop_calculated: bool = false
+}
+
+pub struct AutomationModelChoice {
+    pub id: str
+    pub label: str
+    pub efforts: Vec<str> = []
+    pub preferred: str = ""
+    pub fast: bool = false
+}
+
+pub struct GuiAgent {
+    pub kind: str
+    pub label: str
+    pub one_shot: bool = false
+    pub models: Vec<AutomationModelChoice> = []
+}
+
+pub struct SchedulePreset {
+    pub id: str
+    pub title: str
+    pub description: str
+    pub prompt: str
+    pub repeat_mode: str
+    pub days: Vec<u64>
+    pub time: str
+}
+
+pub struct ScheduleDraft {
+    pub device_zone: str = "UTC"
+    pub id: str = ""
+    pub original_config: str = ""
+    pub original_agent_kind: str = ""
+    pub name: str = ""
+    pub action: str = "agent"
+    pub prompt: str = ""
+    pub command: str = ""
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+    pub enabled: bool = true
+    pub project_id: Option<str> = .None
+    pub repeat_mode: str = "weekdays"
+    pub days: Vec<u64> = []
+    pub time: str = "08:00"
+    pub time_zone: str = "UTC"
+    pub interval_every: str = "30"
+    pub interval_unit: str = "minutes"
+    pub cron_expression: str = "0 9 * * 1-5"
+    pub run_at: str = ""
+    pub original_recurrence: Option<Recurrence> = .None
+    pub current_next_run_at: Option<str> = .None
+    pub ends_on: str = ""
+    pub original_ends_at: Option<str> = .None
+    pub automation_mode: str = "new-thread"
+    pub heartbeat_target: str = ""
+    pub max_runtime_minutes: str = "60"
+    pub max_iterations: str = ""
+    pub stop_on_error: bool = false
+    pub misfire: str = "coalesce"
+    pub retry_kind: str = "none"
+    pub retry_attempts: str = "3"
+    pub retry_delay: str = "60"
+    pub retry_initial: str = "30"
+    pub retry_max: str = "300"
+    pub completion_kind: str = "none"
+    pub stop_when: str = ""
+    pub confidence_percent: str = "80"
+}

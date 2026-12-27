@@ -49,7 +49,7 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     mount_field(mut s, mut frame)
     // hero.tabs projects the label as the value on its selectable row.
     // Reuse the text slice already committed by the accessibility tree.
-    if s.model.workflow.open {
+    if s.model.workflow.open || s.model.automations.open || s.model.gh_actions.open {
         for node in mut s.surface.controls {
             if node.role == 7u8 && node.label_len == 0 && node.value_len > 0 && (node.flags & ui.SELECTABLE)!=0 {
                 node.reserved = node.reserved | 8u16

@@ -1,0 +1,387 @@
+namespace ui_app
+
+pub fn Model.automations_action(mut s: Model, event: AutomationsAction) {
+    match event {
+        .Close => {
+            if s.automations.data.editing {
+                if s.automations.data.dirty() {
+                    s.automations.data.leave_action = "close"
+                    s.automations.data.leave_arg = ""
+                    s.automations.data.leaving = true
+                    s.automations.data.revision += 1
+                } else {
+                    s.automations.data.close_editor()
+                    s.close_automations()
+                }
+            } else { s.close_automations() }
+        }
+        .Back => {
+            if s.automations.data.editing {
+                if s.automations.data.dirty() {
+                    s.automations.data.leave_action = "back"
+                    s.automations.data.leave_arg = ""
+                    s.automations.data.leaving = true
+                    s.automations.data.revision += 1
+                } else { s.automations.data.close_editor() }
+            } else if !s.automations.data.opened_run.is_empty() {
+                s.automations.data.close_run(mut s.connection)
+            } else {
+                s.automations.data.clear_selection(mut s.connection)
+            }
+        }
+        .ShowSidebar => {
+            s.automations.sidebar_open = true
+            s.automations.sidebar_hidden = false
+        }
+        .HideSidebar => {
+            s.automations.sidebar_open = false
+            s.automations.sidebar_hidden = true
+        }
+        .Section { section } => {
+            if section != "scheduled" && section != "results" { return }
+            if s.automations.data.editing && s.automations.data.dirty() {
+                s.automations.data.leave_action = "section"
+                s.automations.data.leave_arg = section.clone()
+                s.automations.data.leaving = true
+                s.automations.data.revision += 1
+            } else {
+                if s.automations.data.editing { s.automations.data.close_editor() }
+                s.automations.data.section = section.clone()
+                s.automations.data.close_run(mut s.connection)
+                s.automations.data.revision += 1
+                s.sync_automation_docs()
+            }
+        }
+        .Query { value } => s.automations.data.set_query(value)
+        .ResultQuery { value } => {
+            let query = value.clone()
+            s.automations.data.result_query = query.clone()
+            s.automations.data.set_result_query(mut s.connection, query)
+        }
+        .PickOpen { field } => {
+            s.automations.data.pick = field.clone()
+            s.automations.data.revision += 1
+        }
+        .PickClose => { s.automations.data.pick = "" }
+        .Pick { field, index } => {
+            if field == "create" {
+                let options = automation_options(s, "create")
+                s.automations.data.pick = ""
+                if index < options.len() {
+                    if options[index].id == "agent" {
+                        if s.automations.data.editing && s.automations.data.dirty() {
+                            s.automations.data.leave_action = "agent"
+                            s.automations.data.leaving = true
+                            s.automations.data.revision += 1
+                        } else { automation_create_with_agent(mut s) }
+                    } else {
+                        if s.automations.data.editing && s.automations.data.dirty() {
+                            s.automations.data.leave_action = "new"
+                            s.automations.data.leave_arg = ""
+                            s.automations.data.leaving = true
+                            s.automations.data.revision += 1
+                        } else {
+                            let draft = automation_blank_draft(s)
+                            let key = protocol.draft_key(draft)
+                            s.automations.data.start_new(draft, key)
+                            s.sync_automation_docs()
+                        }
+                    }
+                }
+            } else { automation_apply_pick(mut s, field, index) }
+        }
+        .Select { id } => {
+            if s.automations.data.editing && s.automations.data.dirty() {
+                s.automations.data.leave_action = "select"
+                s.automations.data.leave_arg = id.clone()
+                s.automations.data.leaving = true
+                s.automations.data.revision += 1
+            } else {
+                if s.automations.data.editing { s.automations.data.close_editor() }
+                s.automations.data.section = "scheduled"
+                s.automations.data.select_id(mut s.connection, id)
+                s.sync_automation_docs()
+            }
+        }
+        .New => {
+            if s.automations.data.editing && s.automations.data.dirty() {
+                s.automations.data.leave_action = "new"
+                s.automations.data.leave_arg = ""
+                s.automations.data.leaving = true
+                s.automations.data.revision += 1
+            } else {
+                let draft = automation_blank_draft(s)
+                let key = protocol.draft_key(draft)
+                s.automations.data.start_new(draft, key)
+                s.sync_automation_docs()
+            }
+        }
+        .ToolbarNew => {
+            if automation_agents(s).is_empty() {
+                let draft = automation_blank_draft(s)
+                let key = protocol.draft_key(draft)
+                s.automations.data.start_new(draft, key)
+                s.sync_automation_docs()
+            } else {
+                s.automations.data.pick = "create"
+                s.automations.data.revision += 1
+            }
+        }
+        .CreateWithAgent => {
+            if s.automations.data.editing && s.automations.data.dirty() {
+                s.automations.data.leave_action = "agent"
+                s.automations.data.leaving = true
+                s.automations.data.revision += 1
+            } else { automation_create_with_agent(mut s) }
+        }
+        .Edit { id } => {
+            if s.automations.data.find(id) is .Some(index) {
+                let draft = protocol.task_draft(s.automations.data.schedules[index], s.device_zone, automation_now(s))
+                let key = protocol.draft_key(draft)
+                s.automations.data.start_new(draft, key)
+                s.automations.data.close_run(mut s.connection)
+                s.sync_automation_docs()
+            }
+        }
+        .Cancel => {
+            if s.automations.data.editing {
+                if s.automations.data.dirty() {
+                    s.automations.data.leave_action = "cancel"
+                    s.automations.data.leaving = true
+                    s.automations.data.revision += 1
+                } else { s.automations.data.close_editor() }
+            }
+        }
+        .Save => {
+            if s.automations.data.saving || !automation_can_save(s, s.automations.data.draft) { return }
+            let _ = s.automations.data.save_draft(mut s.connection)
+        }
+        .DiscardConfirm => {
+            let action = s.automations.data.leave_action.clone()
+            let arg = s.automations.data.leave_arg.clone()
+            s.automations.data.leaving = false
+            s.automations.data.leave_action = ""
+            s.automations.data.leave_arg = ""
+            s.automations.data.close_editor()
+            if action == "close" { s.close_automations() }
+            else if action == "back" { }
+            else if action == "select" { s.automations.data.select_id(mut s.connection, arg) }
+            else if action == "section" {
+                s.automations.data.section = arg
+                s.automations.data.close_run(mut s.connection)
+                s.automations.data.revision += 1
+            } else if action == "new" {
+                let draft = automation_blank_draft(s)
+                let key = protocol.draft_key(draft)
+                s.automations.data.start_new(draft, key)
+            } else if action == "agent" { automation_create_with_agent(mut s) }
+            else if action == "open-run" { s.automations.data.view_run(mut s.connection, arg) }
+            else if action == "preset" {
+                let pieces = arg.split("|")
+                if pieces.len() == 2 {
+                    automation_start_preset(mut s, pieces[0], pieces[1] == "1")
+                }
+            }
+            s.sync_automation_docs()
+        }
+        .DiscardCancel => {
+            s.automations.data.leaving = false
+            s.automations.data.leave_action = ""
+            s.automations.data.leave_arg = ""
+            s.automations.data.revision += 1
+        }
+        .Delete { id } => {
+            s.automations.data.deleting = id.clone()
+            s.automations.data.revision += 1
+        }
+        .DeleteConfirm => {
+            let id = s.automations.data.deleting.clone()
+            if !id.is_empty() { s.automations.data.delete_task(mut s.connection, id) }
+        }
+        .DeleteCancel => { s.automations.data.deleting = "" }
+        .RunNow { id } => { let _ = s.automations.data.run_now(mut s.connection, id) }
+        .Toggle { id } => s.automations.data.toggle_enabled(mut s.connection, id)
+        .OpenRun { id } => {
+            if s.automations.data.editing && s.automations.data.dirty() {
+                s.automations.data.leave_action = "open-run"
+                s.automations.data.leave_arg = id.clone()
+                s.automations.data.leaving = true
+                s.automations.data.revision += 1
+            } else {
+                if s.automations.data.editing { s.automations.data.close_editor() }
+                s.automations.data.view_run(mut s.connection, id)
+            }
+        }
+        .CloseRun => s.automations.data.close_run(mut s.connection),
+        .RunAgain => {
+            let detail = s.automations.data.detail.clone()
+            if detail is .Some(run) {
+                let _ = s.automations.data.run_now(mut s.connection, run.schedule_id)
+            }
+        }
+        .CancelRun => {
+            let detail = s.automations.data.detail.clone()
+            if detail is .Some(run) { s.automations.data.cancel_run(mut s.connection, run.id) }
+        }
+        .MarkUnread => {
+            let detail = s.automations.data.detail.clone()
+            if detail is .Some(run) {
+                s.automations.data.update_run(mut s.connection, run.id, .Some(true), .None)
+            }
+        }
+        .ArchiveResult => {
+            let detail = s.automations.data.detail.clone()
+            if detail is .Some(run) {
+                s.automations.data.update_run(mut s.connection, run.id, .None, .Some(true))
+            }
+        }
+        .RestoreResult => {
+            let detail = s.automations.data.detail.clone()
+            if detail is .Some(run) {
+                s.automations.data.update_run(mut s.connection, run.id, .None, .Some(false))
+            }
+        }
+        .OpenThread => {
+            let .Some(run) = s.automations.data.detail.clone() else { return }
+            let target = -1i64
+            for i in 0..s.connection.workspace.threads.len() {
+                if s.connection.workspace.threads[i].id == run.thread_id { target = i.to_i64(); break }
+            }
+            if target < 0 {
+                s.automations.data.error = s.catalog.text("That conversation is no longer available.").to_owned()
+                s.automations.data.revision += 1
+                return
+            }
+            s.close_automations()
+            s.conversation(target.to_u64())
+        }
+        .LoadMore => s.automations.data.load_more(mut s.connection),
+        .Retry => s.automations.data.refresh(mut s.connection),
+        .RefreshHistory => s.automations.data.reload_history(mut s.connection),
+        .RefreshDetail => s.automations.data.reload_detail(mut s.connection),
+        .Name { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.name = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .Action { action } => {
+            if action != "agent" && action != "shell" { return }
+            let agents = automation_agents(s)
+            let draft = s.automations.data.draft.clone()
+            let agent: Option<protocol.GuiAgent> = if agents.is_empty() { Option.None } else { Option.Some(agents[0].clone()) }
+            let next = protocol.draft_with_action(draft, action, agent)
+            s.automations.data.update_draft(next)
+        }
+        .Prompt { change } => {
+            if s.automations.prompt_doc.apply(change) {
+                let draft = s.automations.data.draft.clone()
+                draft.prompt = s.automations.prompt_doc.value().to_owned()
+                s.automations.data.update_draft(draft)
+            }
+        }
+        .Command { change } => {
+            if s.automations.command_doc.apply(change) {
+                let draft = s.automations.data.draft.clone()
+                draft.command = s.automations.command_doc.value().to_owned()
+                s.automations.data.update_draft(draft)
+            }
+        }
+        .Enabled { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.enabled = value
+            s.automations.data.update_draft(draft)
+        }
+        .Fast { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.fast = value
+            s.automations.data.update_draft(draft)
+        }
+        .ToggleDay { day } => {
+            let draft = s.automations.data.draft.clone()
+            if day <= 6 {
+                draft.days = state.Automations.end_days(draft, day)
+                s.automations.data.update_draft(draft)
+            }
+        }
+        .IntervalEvery { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.interval_every = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .Cron { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.cron_expression = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .RunAt { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.run_at = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .EndsOn { value } => {
+            if value.is_empty() { return }
+            let draft = s.automations.data.draft.clone()
+            draft.ends_on = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .MaxRuntime { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.max_runtime_minutes = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .MaxIterations { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.max_iterations = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .StopOnError { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.stop_on_error = value
+            s.automations.data.update_draft(draft)
+        }
+        .RetryAttempts { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.retry_attempts = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .RetryDelay { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.retry_delay = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .RetryInitial { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.retry_initial = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .RetryMax { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.retry_max = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .CompletionKind { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.completion_kind = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .StopWhen { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.stop_when = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .Confidence { value } => {
+            let draft = s.automations.data.draft.clone()
+            draft.confidence_percent = value.clone()
+            s.automations.data.update_draft(draft)
+        }
+        .Preset { id, empty } => {
+            let encoded = "${id}|${if empty { "1" } else { "0" }}"
+            if s.automations.data.editing && s.automations.data.dirty() && !empty {
+                s.automations.data.leave_action = "preset"
+                s.automations.data.leave_arg = encoded
+                s.automations.data.leaving = true
+                s.automations.data.revision += 1
+            } else { automation_start_preset(mut s, id, empty) }
+        }
+    }
+}

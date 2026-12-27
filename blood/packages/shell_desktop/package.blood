@@ -1,7 +1,7 @@
 Package {
     name: "shell_desktop"
     entry: "shell_desktop.main"
-    ffi: Ffi { symbols: ["pc_open_https","pc_pick_files","pc_executable_path", "pc_preferred_locale", "blood_ui_post_event"], common: Link { c_sources: ["paths.c","file_picker.c","external.c"] }, macos: Link { frameworks: ["CoreFoundation","AppKit"], libs: ["objc"] }, windows: Link {libs:["comdlg32","shell32"]}, linux:Link {libs:["dl"]} }
+    ffi: Ffi { symbols: ["pc_calendar_zone","pc_open_https","pc_pick_files","pc_executable_path", "pc_preferred_locale", "blood_ui_post_event"], common: Link { c_sources: ["paths.c","file_picker.c","external.c"] }, macos: Link { frameworks: ["CoreFoundation","AppKit"], libs: ["objc"] }, windows: Link {libs:["comdlg32","shell32"]}, linux:Link {libs:["dl"]} }
     deps: [
         Dep { name: "transport_native", allow_ffi: true, caps: [.Net, .Random, .Clock] }
         Dep { name: "protocol" }

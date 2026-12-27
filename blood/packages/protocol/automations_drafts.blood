@@ -1,0 +1,93 @@
+namespace protocol
+
+pub fn new_draft(agent_kind: str, model: str, effort: str, fast: bool, device_zone: str, now_ms: i64) -> ScheduleDraft {
+    let zone = device_zone.clone()
+    if zone.is_empty() { zone = "UTC" }
+    ScheduleDraft {
+        device_zone: zone.clone(), agent_kind: agent_kind.clone(), model: model.clone()
+        effort: effort.clone(), fast, name: "", action: "agent", prompt: "", command: ""
+        enabled: true, project_id: .None, repeat_mode: "weekdays", days: [1, 2, 3, 4, 5]
+        time: "08:00", time_zone: move zone, interval_every: "30", interval_unit: "minutes"
+        cron_expression: "0 9 * * 1-5", run_at: local_input_from_ms(wall_time(device_zone,now_ms+3600000))
+        automation_mode: "new-thread", heartbeat_target: "", max_runtime_minutes: "60"
+        max_iterations: "", stop_on_error: false, misfire: "coalesce", retry_kind: "none"
+        retry_attempts: "3", retry_delay: "60", retry_initial: "30", retry_max: "300"
+        completion_kind: "none", stop_when: "", confidence_percent: "80"
+    }
+}
+
+pub fn draft_with_action(draft: ScheduleDraft, action: str, agent: Option<GuiAgent>) -> ScheduleDraft {
+    let out = draft.clone()
+    out.action = action.clone()
+    if action != "shell" && out.agent_kind.is_empty() {
+        if agent is .Some(chosen) {
+            out.agent_kind = chosen.kind.clone()
+            if !chosen.models.is_empty() {
+                let model = chosen.models[0].id.clone()
+                out.effort = resolve_effort(chosen, model, "")
+                out.model = move model
+            }
+            out.fast = false
+        }
+    }
+    move out
+}
+
+pub fn task_draft(task: ScheduledTask, device_zone: str, now_ms: i64) -> ScheduleDraft {
+    let shell = task.automation.action == "shell"
+    let zone = device_zone.clone()
+    if zone.is_empty() { zone = "UTC" }
+    let repeat = if task.recurrence.kind == "hourly" { "hourly" }
+        else if task.recurrence.kind == "interval" { "interval" }
+        else if task.recurrence.kind == "cron" { "cron" }
+        else if task.recurrence.kind == "once" { "once" }
+        else if task.recurrence.days.len() == 7 { "daily" }
+        else if task.recurrence.days == [1, 2, 3, 4, 5] { "weekdays" }
+        else if task.recurrence.days.len() == 1 { "weekly" }
+        else { "custom" }
+    let days: Vec<u64> = if task.recurrence.kind == "weekly" { task.recurrence.days.clone() } else { [1, 2, 3, 4, 5] }
+    let time = if task.recurrence.kind == "weekly" { task.recurrence.time.clone() }
+        else if task.recurrence.kind == "hourly" {
+            let minute = task.recurrence.minute
+            let minute_text = if minute < 10 { "0$minute" } else { "$minute" }
+            "00:$minute_text"
+        } else { "08:00" }
+    let time_zone = if task.recurrence.kind == "weekly" || task.recurrence.kind == "cron" {
+        if task.recurrence.time_zone.is_empty() { AUTOMATION_DEVICE_ZONE } else { task.recurrence.time_zone.clone() }
+    } else { zone.clone() }
+    let interval_every = if task.recurrence.kind == "interval" { "${task.recurrence.every}" } else { "30" }
+    let interval_unit = if task.recurrence.kind == "interval" { task.recurrence.unit.clone() } else { "minutes" }
+    let cron = if task.recurrence.kind == "cron" { task.recurrence.expression.clone() } else { "0 9 * * 1-5" }
+    let run_at = if task.recurrence.kind == "once" {
+        let ms = parse_ms(task.recurrence.run_at) ?? now_ms
+        local_input_from_ms(wall_time(device_zone,ms))
+    } else { local_input_from_ms(wall_time(device_zone,now_ms+3600000)) }
+    let automation = task.automation
+    let minutes = automation.max_runtime / 60
+    let limit = if automation.max_iterations is .Some(value) { "$value" } else { "" }
+    let max_runtime = if automation.max_runtime % 60 == 0 { "$minutes" } else { number_label(automation.max_runtime.to_f64() / 60.0) }
+    let ends_on = if automation.ends_at is .Some(stamp) { local_date_from_ms(wall_time(device_zone,parse_ms(stamp)??0)) } else { "" }
+    let confidence = number_label(automation.confidence * 100.0)
+    ScheduleDraft {
+        device_zone: zone, id: task.id.clone(), original_config: if shell { "" } else { task.config.raw.clone() }
+        original_agent_kind: if shell { "" } else { task.agent_kind.clone() }
+        name: task.name.clone(), action: if shell { "shell" } else { "agent" }
+        prompt: if shell { "" } else { task.prompt.clone() }, command: if shell { task.prompt.clone() } else { "" }
+        agent_kind: if shell { "" } else { task.agent_kind.clone() }
+        model: if shell { "" } else { task.config.model.clone() }, effort: task.config.effort.clone(), fast: task.config.fast
+        enabled: task.enabled, project_id: task.project_id.clone(), repeat_mode: repeat
+        days: move days, time: move time, time_zone: move time_zone, interval_every: move interval_every
+        interval_unit: move interval_unit, cron_expression: move cron, run_at: move run_at
+        original_recurrence: .Some(task.recurrence.clone()), current_next_run_at: task.next_run_at.clone()
+        ends_on: move ends_on, original_ends_at: automation.ends_at.clone()
+        automation_mode: automation.mode.clone(), heartbeat_target: automation.target_thread.clone()
+        max_runtime_minutes: move max_runtime, max_iterations: move limit
+        stop_on_error: automation.stop_on_error, misfire: automation.misfire.clone()
+        retry_kind: automation.retry_kind.clone(), retry_attempts: "${automation.retry_attempts}"
+        retry_delay: "${automation.retry_delay}", retry_initial: "${automation.retry_initial}"
+        retry_max: "${automation.retry_max}", completion_kind: automation.completion_kind.clone()
+        stop_when: automation.stop_when.clone(), confidence_percent: move confidence
+    }
+}
+
+pub fn is_shell_task(task: ScheduledTask) -> bool { task.automation.action == "shell" }

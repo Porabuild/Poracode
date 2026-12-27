@@ -1,0 +1,230 @@
+namespace protocol
+
+pub fn nullable_text(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if value.kind()? is .Null { return .None }
+    .Some(value.as_str()?)
+}
+
+priv fn required_text(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let value = required(row, key)?
+    move value
+}
+
+priv fn schedule_strings(row: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let source = row
+    let out: Vec<str> = []
+    while source.next_elem()? is .Some(item) { out.push(item.as_str()?) }
+    move out
+}
+
+priv fn day_list(row: std.json.Cursor) -> Vec<u64> fails { std.json.Bad, Rejection } {
+    let source = row
+    let out: Vec<u64> = []
+    while source.next_elem()? is .Some(item) {
+        let day = item.as_u64()?
+        if day > 6 || out.len() >= 7 { fail .Invalid }
+        out.push(day)
+    }
+    if out.is_empty() { fail .Invalid }
+    move out
+}
+
+pub fn parse_config(row: std.json.Cursor) -> ScheduleConfig fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let model = required_text(row, "model")?
+    if !valid_config_model(model) { fail .Invalid }
+    let raw = std.text.from_utf8_slice(row.raw()?) ?? ""
+    ScheduleConfig {
+        model: move model, effort: row.opt_str("effort")? ?? "", fast: row.bool_or("fast", false)?
+        raw: move raw
+    }
+}
+
+pub fn parse_recurrence(row: std.json.Cursor) -> Recurrence fails { std.json.Bad, Rejection } {
+    let kind = required_text(row, "kind")?
+    let value = Recurrence { kind: move kind }
+    match value.kind {
+        "hourly" => {
+            let minute = row.field("minute")?.as_u64()?
+            if minute > 59 { fail .Invalid }
+            value.minute = minute
+        }
+        "weekly" => {
+            let days = row.field("days")?
+            value.days = day_list(days)?
+            let time = row.field("time")?.as_str()?
+            if !valid_time(time) { fail .Invalid }
+            value.time = move time
+            if row.opt_field("timeZone")? is .Some(zone) && !(zone.kind()? is .Null) {
+                let name = zone.as_str()?
+                if !valid_zone(name) { fail .Invalid }
+                value.time_zone = move name
+            }
+        }
+        "once" => {
+            let run_at = row.field("runAt")?.as_str()?
+            let _ = parse_ms(run_at) else { fail .Invalid }
+            value.run_at = move run_at
+        }
+        "interval" => {
+            let every = row.field("every")?.as_u64()?
+            let unit = row.field("unit")?.as_str()?
+            if every < 1 || every > 999 || (unit != "minutes" && unit != "hours" && unit != "days") { fail .Invalid }
+            value.every = every
+            value.unit = move unit
+        }
+        "cron" => {
+            let expression = trim_js(row.field("expression")?.as_str()?)
+            if expression.len() > 120 || !schedule_cron(expression) { fail .Invalid }
+            let zone = row.field("timeZone")?.as_str()?
+            if !valid_zone(zone) { fail .Invalid }
+            value.expression = move expression
+            value.time_zone = move zone
+        }
+        _ => fail .Invalid
+    }
+    move value
+}
+
+pub fn parse_automation(row: std.json.Cursor) -> Automation fails { std.json.Bad, Rejection } {
+    if row.field("version")?.as_u64()? != 1 { fail .Invalid }
+    let value = Automation {
+        max_runtime: row.field("maxRuntimeSeconds")?.as_u64()?
+        stop_on_error: row.field("stopOnError")?.as_bool()?
+        misfire: row.field("misfirePolicy")?.as_str()?
+    }
+    if value.max_runtime < 60 || value.max_runtime > 86400 { fail .Invalid }
+    if value.misfire != "skip" && value.misfire != "coalesce" && value.misfire != "run-latest" { fail .Invalid }
+    if row.opt_field("action")? is .Some(action) && !(action.kind()? is .Null) {
+        let kind = action.as_str()?
+        if kind != "agent" && kind != "shell" { fail .Invalid }
+        value.action = move kind
+    }
+    if row.opt_field("endsAt")? is .Some(ends) && !(ends.kind()? is .Null) {
+        let stamp = ends.as_str()?
+        let _ = parse_ms(stamp) else { fail .Invalid }
+        value.ends_at = .Some(move stamp)
+    }
+    let mode = row.field("mode")?
+    let kind = required_text(mode, "kind")?
+    match kind {
+        "new-thread" => value.mode = "new-thread"
+        "heartbeat" => {
+            let target = required_text(mode, "targetThreadId")?
+            value.mode = "heartbeat"
+            value.target_thread = move target
+        }
+        _ => fail .Invalid
+    }
+    if row.opt_field("maxIterations")? is .Some(items) && !(items.kind()? is .Null) {
+        let limit = items.as_u64()?
+        if limit < 1 || limit > 100 { fail .Invalid }
+        value.max_iterations = .Some(limit)
+    }
+    let retry = row.field("retryPolicy")?
+    let retry_kind = required_text(retry, "kind")?
+    match retry_kind {
+        "none" => value.retry_kind = "none"
+        "fixed" => {
+            let attempts = retry.field("maxAttempts")?.as_u64()?
+            let delay = retry.field("delaySeconds")?.as_u64()?
+            if attempts < 2 || attempts > 6 || delay < 1 || delay > 3600 { fail .Invalid }
+            value.retry_kind = "fixed"
+            value.retry_attempts = attempts
+            value.retry_delay = delay
+        }
+        "exponential" => {
+            let attempts = retry.field("maxAttempts")?.as_u64()?
+            let initial = retry.field("initialDelaySeconds")?.as_u64()?
+            let maximum = retry.field("maxDelaySeconds")?.as_u64()?
+            if attempts < 2 || attempts > 6 || initial < 1 || initial > 3600 ||
+                maximum < 1 || maximum > 3600 || maximum < initial { fail .Invalid }
+            value.retry_kind = "exponential"
+            value.retry_attempts = attempts
+            value.retry_initial = initial
+            value.retry_max = maximum
+        }
+        _ => fail .Invalid
+    }
+    let completion = row.field("completionPolicy")?
+    let completion_kind = required_text(completion, "kind")?
+    match completion_kind {
+        "none" => value.completion_kind = "none"
+        "ai-evaluated" => {
+            let stop = completion.field("stopWhen")?.as_str()?
+            let trimmed = trim_js(stop)
+            if trimmed.is_empty() || trimmed.len() > 2000 { fail .Invalid }
+            let confidence = completion.field("confidenceThreshold")?.as_f64()?
+            if !confidence.is_finite() || confidence < 0.0 || confidence > 1.0 { fail .Invalid }
+            value.completion_kind = "ai-evaluated"
+            value.stop_when = move trimmed
+            value.confidence = confidence
+        }
+        _ => fail .Invalid
+    }
+    if value.action == "shell" && value.mode != "new-thread" { fail .Invalid }
+    if value.mode != "heartbeat" && value.completion_kind != "none" { fail .Invalid }
+    move value
+}
+
+pub fn default_automation() -> Automation { Automation {} }
+
+priv fn task_status_valid(value: str) -> i64 {
+    match value {
+        "never" | "running" | "waiting-for-approval" | "succeeded" | "failed" | "cancelled" | "interrupted" | "skipped" => 1i64
+        _ => -1i64
+    }
+}
+
+priv fn run_status_valid(value: str) -> bool {
+    match value {
+        "running" | "waiting-for-approval" | "succeeded" | "failed" | "cancelled" | "interrupted" | "skipped" => true
+        _ => false
+    }
+}
+
+pub fn parse_task(row: std.json.Cursor) -> ScheduledTask fails { std.json.Bad, Rejection } {
+    let id = required_text(row, "id")?
+    if !uuid(id) { fail .Invalid }
+    let name = required_text(row, "name")?
+    if trim_js(name).is_empty() || name.len() > 120 { fail .Invalid }
+    let prompt = row.field("prompt")?.as_str()?
+    if trim_js(prompt).is_empty() || prompt.len() > 50000 { fail .Invalid }
+    let agent_kind = required_text(row, "agentKind")?
+    let config = parse_config(row.field("config")?)?
+    let recurrence = parse_recurrence(row.field("recurrence")?)?
+    let task = ScheduledTask {
+        id: id.clone(), name: move name, prompt: move prompt, agent_kind: move agent_kind
+        config: move config, recurrence: move recurrence, enabled: row.field("enabled")?.as_bool()?
+        next_run_at: nullable_text(row, "nextRunAt")?, last_run_at: nullable_text(row, "lastRunAt")?
+        last_completed_at: nullable_text(row, "lastCompletedAt")?, last_status: required_text(row, "lastStatus")?
+        last_result: nullable_text(row, "lastResult")?, last_error: nullable_text(row, "lastError")?
+        created_at: required_text(row, "createdAt")?, updated_at: required_text(row, "updatedAt")?
+    }
+    if task_status_valid(task.last_status) < 0 { fail .Invalid }
+    if row.opt_field("automation")? is .Some(automation) && !(automation.kind()? is .Null) {
+        task.automation = parse_automation(automation)?
+    }
+    if row.opt_field("projectId")? is .Some(project) && !(project.kind()? is .Null) {
+        let value = project.as_str()?
+        if value.is_empty() { fail .Invalid }
+        task.project_id = .Some(move value)
+    }
+    if row.opt_field("iterationCount")? is .Some(count) && !(count.kind()? is .Null) {
+        task.iteration_count = .Some(count.as_u64()?)
+    }
+    move task
+}
+
+pub fn parse_evaluation(row: std.json.Cursor) -> CompletionEvaluation fails { std.json.Bad, Rejection } {
+    let value = CompletionEvaluation {
+        stop_matched: row.field("stopMatched")?.as_bool()?
+        confidence: row.field("confidence")?.as_f64()?
+        reason: required_text(row, "reason")?
+        condition: required_text(row, "condition")?
+        evaluated_at: required_text(row, "evaluatedAt")?
+    }
+    if !value.confidence.is_finite() || value.confidence < 0.0 || value.confidence > 1.0 { fail .Invalid }
+    move value
+}

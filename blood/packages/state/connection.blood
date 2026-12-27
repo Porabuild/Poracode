@@ -68,6 +68,8 @@ pub struct Connection {
     priv active_seq: u64 = 0
     priv agent_seq: u64 = 0
     priv project_seq: u64 = 0
+    priv schedules_seq:u64=0
+    priv schedule_notice:Option<str> = .None
     priv thread_seq: u64 = 0
     priv deferred_recovery: Option<bool> = .None
     priv replay_through: u64 = 0

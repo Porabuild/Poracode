@@ -1,0 +1,109 @@
+namespace protocol
+
+pub fn parse_run_result(row: std.json.Cursor) -> RunResult fails { std.json.Bad, Rejection } {
+    let outcome = required_text(row, "outcome")?
+    if outcome != "findings" && outcome != "no-findings" && outcome != "changed-files" &&
+        outcome != "needs-attention" && outcome != "unknown" { fail .Invalid }
+    let severity = required_text(row, "severity")?
+    if severity != "info" && severity != "warning" && severity != "error" { fail .Invalid }
+    let result = RunResult {
+        outcome: move outcome, summary: nullable_text(row, "summary")?, severity: move severity
+        unread: row.field("unread")?.as_bool()?, archived_at: nullable_text(row, "archivedAt")?
+        stop_reason: nullable_text(row, "stopReason")?
+    }
+    let files = row.field("changedFiles")?
+    while files.next_elem()? is .Some(item) {
+        if result.changed_files.len() >= 100 { fail .Limit }
+        result.changed_files.push(item.as_str()?)
+    }
+    if row.opt_field("completionEvaluation")? is .Some(eval) && !(eval.kind()? is .Null) {
+        result.evaluation = .Some(parse_evaluation(eval)?)
+    }
+    move result
+}
+
+pub fn parse_run(row: std.json.Cursor) -> ScheduleRun fails { std.json.Bad, Rejection } {
+    let id = required_text(row, "id")?
+    let schedule_id = required_text(row, "scheduleId")?
+    if !uuid(id) || !uuid(schedule_id) { fail .Invalid }
+    let run = ScheduleRun {
+        id: move id, schedule_id: move schedule_id, thread_id: required_text(row, "threadId")?
+        started_at: required_text(row, "startedAt")?, completed_at: nullable_text(row, "completedAt")?
+        status: required_text(row, "status")?, summary: nullable_text(row, "summary")?
+        error: nullable_text(row, "error")?, scheduled_for: nullable_text(row, "scheduledFor")?
+    }
+    if !run_status_valid(run.status) { fail .Invalid }
+    if row.opt_field("trigger")? is .Some(trigger) && !(trigger.kind()? is .Null) {
+        let value = trigger.as_str()?
+        if value != "manual" && value != "scheduled" && value != "retry" { fail .Invalid }
+        run.trigger = move value
+    }
+    if row.opt_field("attempt")? is .Some(value) && !(value.kind()? is .Null) {
+        let attempt = value.as_u64()?
+        if attempt == 0 { fail .Invalid }
+        run.attempt = .Some(attempt)
+    }
+    if row.opt_field("iteration")? is .Some(value) && !(value.kind()? is .Null) {
+        let iteration = value.as_u64()?
+        if iteration == 0 { fail .Invalid }
+        run.iteration = .Some(iteration)
+    }
+    if row.opt_field("result")? is .Some(result) && !(result.kind()? is .Null) {
+        run.result = .Some(parse_run_result(result)?)
+    }
+    if row.opt_field("automationSnapshot")? is .Some(snapshot) && !(snapshot.kind()? is .Null) {
+        run.automation_snapshot = .Some(parse_automation(snapshot)?)
+    }
+    move run
+}
+
+pub fn parse_schedules(data: str) -> Vec<ScheduledTask> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let out: Vec<ScheduledTask> = []
+    let list = row.field("schedules")?
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= 4096 { fail .Limit }
+        out.push(parse_task(item)?)
+    }
+    move out
+}
+
+pub fn parse_schedules_response(data: str) -> SchedulesResponse fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let response = SchedulesResponse { schedules: parse_schedules(data)? }
+    if row.opt_field("schedule")? is .Some(item) && !(item.kind()? is .Null) {
+        response.schedule = .Some(parse_task(item)?)
+    }
+    move response
+}
+
+pub fn parse_runs(data: str) -> Vec<ScheduleRun> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let out: Vec<ScheduleRun> = []
+    let list = row.field("runs")?
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= 4096 { fail .Limit }
+        out.push(parse_run(item)?)
+    }
+    move out
+}
+
+pub fn parse_snapshot(data: str) -> AutomationSnapshot fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    AutomationSnapshot {
+        schedules: parse_schedules(data)?, runs: parse_runs(data)?
+        unread_count: row.field("unreadCount")?.as_u64()?
+    }
+}
+
+pub fn parse_run_command_response(data: str) -> RunCommandResponse fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let response = RunCommandResponse {}
+    if row.opt_field("run")? is .Some(run) && !(run.kind()? is .Null) {
+        response.run = .Some(parse_run(run)?)
+    }
+    if row.opt_field("cancelled")? is .Some(value) && !(value.kind()? is .Null) {
+        response.cancelled = .Some(value.as_bool()?)
+    }
+    move response
+}

@@ -1,0 +1,154 @@
+namespace state
+
+pub fn Automations.refresh_snapshot(mut a: Automations, mut s: Connection) {
+    if !a.open || a.host != s.host_id || s.phase != .Live || !s.permits("automations-snapshot") ||
+        !s.permits("schedule-runs-read") || s.contract.is_none() {
+        a.loading = false
+        return
+    }
+    abandon_snapshot(mut a,mut s)
+    a.snap_filter = a.result_filter.clone()
+    a.snap_search = a.result_search.clone()
+    a.snapshot_key = a.key()
+    a.loading = true
+    a.snapshot_ticket = issue_json(mut s, "automations-snapshot", Command {
+        path: protocol.inbox_path(a.snap_filter, a.snap_search, protocol.AUTOMATION_PAGE_SIZE, "")
+    })
+    if a.snapshot_ticket == 0 { a.loading = false }
+}
+
+pub fn Automations.refresh(mut a: Automations, mut s: Connection) {
+    if !a.open { return }
+    a.load_error = ""
+    a.refresh_snapshot(mut s)
+}
+
+pub fn Automations.reset_query(mut a: Automations, mut s: Connection) {
+    if a.pages != 1 { a.pages = 1 }
+    a.want_pages = 1
+    a.has_more=false
+    a.load_error=""
+    a.runs.clear()
+    a.result_key = ""
+    a.refresh_snapshot(mut s)
+}
+
+pub fn Automations.set_query(mut a: Automations, query: str) {
+    a.query = query.clone()
+    a.revision += 1
+}
+
+pub fn Automations.set_result_query(mut a: Automations, mut s: Connection, query: str) {
+    if a.result_query == query { return }
+    a.result_query = query.clone()
+    a.result_search = protocol.trim_js(query)
+    a.reset_query(mut s)
+}
+
+pub fn Automations.set_result_filter(mut a: Automations, mut s: Connection, filter: str) {
+    if filter != "unread" && filter != "all" && filter != "archived" { return }
+    if a.result_filter == filter { return }
+    a.result_filter = filter.clone()
+    a.opened_run = ""
+    a.detail = .None
+    a.detail_error = ""
+    if a.detail_ticket != 0 { let _ = s.retract(a.detail_ticket); a.detail_ticket = 0 }
+    a.reset_query(mut s)
+}
+
+pub fn Automations.load_more(mut a: Automations, mut s: Connection) {
+    if !a.has_more || a.loading { return }
+    a.pages += 1
+    a.want_pages = a.pages
+    a.refresh_snapshot(mut s)
+}
+
+fn abandon_snapshot(mut a:Automations,mut s:Connection) {
+    if a.snapshot_ticket!=0 {let _=s.retract(a.snapshot_ticket)}
+    if a.inbox_ticket!=0 {let _=s.retract(a.inbox_ticket)}
+    a.snapshot_ticket=0
+    a.inbox_ticket=0
+    a.incoming=.None
+    a.loading=false
+}
+
+priv fn fail_snapshot(mut a:Automations,error:str) {
+    a.incoming=.None
+    a.loading=false
+    a.loaded=true
+    a.load_error=if error.is_empty() {"host-error"} else {error.clone()}
+    if a.result_key!=a.snapshot_key {a.runs.clear()}
+    a.result_key=a.snapshot_key.clone()
+    a.has_more=a.runs.len()==protocol.AUTOMATION_PAGE_SIZE*a.want_pages
+    a.revision+=1
+}
+
+fn snapshot_state(mut a:Automations,mut s:Connection) {
+    let .Some(reply)=s.receipt(a.snapshot_ticket) else {return}
+    a.snapshot_ticket=0
+    if !reply.ok() {fail_snapshot(mut a,reply.error);return}
+    let next:Option<protocol.AutomationSnapshot> = try protocol.parse_snapshot(reply.data)
+    let .Some(page)=next else {fail_snapshot(mut a,"invalid-result");return}
+    let count=page.runs.len()
+    a.incoming=.Some(page)
+    advance_inbox(mut a,mut s,count)
+}
+
+fn inbox_page(mut a:Automations,mut s:Connection) {
+    let .Some(reply)=s.receipt(a.inbox_ticket) else {return}
+    a.inbox_ticket=0
+    if !reply.ok() {fail_snapshot(mut a,reply.error);return}
+    let parsed:Option<Vec<protocol.ScheduleRun>> = try protocol.parse_runs(reply.data)
+    let .Some(older)=parsed else {fail_snapshot(mut a,"invalid-result");return}
+    let .Some(next)=a.incoming.take() else {return}
+    let count=older.len()
+    for row in older {next.runs.push(row.clone())}
+    a.incoming=.Some(next)
+    advance_inbox(mut a,mut s,count)
+}
+
+// A revision includes the requested inbox depth. Publish it atomically, so
+// a rejected or superseded continuation cannot erase already visible rows.
+priv fn advance_inbox(mut a:Automations,mut s:Connection,count:u64) {
+    let .Some(next)=a.incoming.take() else {return}
+    let requested=protocol.AUTOMATION_PAGE_SIZE*a.want_pages
+    if count==protocol.AUTOMATION_PAGE_SIZE && next.runs.len()<requested {
+        if !s.permits("schedule-run-inbox") {fail_snapshot(mut a,"unavailable");return}
+        let last=next.runs[next.runs.len()-1]
+        let cursor="${last.started_at}|${last.id}"
+        a.inbox_ticket=issue_json(mut s,"schedule-run-inbox",Command {
+            path:protocol.inbox_read_path(a.snap_filter,a.snap_search,count,cursor)
+        })
+        if a.inbox_ticket==0 {fail_snapshot(mut a,"unavailable");return}
+        a.incoming=.Some(next)
+        return
+    }
+    a.loading=false
+    a.loaded=true
+    a.result_key=a.snapshot_key.clone()
+    a.schedules=move next.schedules
+    a.runs=move next.runs
+    a.unread=next.unread_count
+    a.has_more=a.runs.len()==requested
+    a.load_error=""
+    if !a.opened_run.is_empty() && Automations.find_run(a.runs,a.opened_run) is .Some(i) {
+        let row:Option<protocol.ScheduleRun> = .Some(a.runs[i].clone())
+        if !ais_active(row) || ais_active(a.detail) {a.detail=move row}
+    }
+    // Keep a valid selection. Desktop views show the first task without
+    // requiring an explicit click; compact views keep the list until tapped.
+    let now_ms = s.wall_ms
+    if a.selected.is_empty() || a.find(a.selected).is_none() {
+        a.selected = ""
+        a.auto_selected = false
+        if a.auto_select && a.section == "scheduled" {
+            let effective = a.effective_selected(now_ms)
+            if !effective.is_empty() {
+                a.selected = effective
+                a.auto_selected = true
+                issue_history(mut a, mut s)
+            }
+        }
+    }
+    a.revision += 1
+}

@@ -98,6 +98,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     install_keys(s, mut v)
     if s.gh_actions.open { gh_actions_view(s, mut v); return }
     if s.project_options.open { project_options_view(s, mut v); return }
+    if s.automations.open { automations_view(s, mut v); return }
     if s.page==.Settings { settings_view(s,mut v); return }
     let width = v.width()
     if small && s.workflow.open { workflow_view(s,mut v,width) }

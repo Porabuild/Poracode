@@ -1,0 +1,233 @@
+namespace protocol
+
+pub fn is_shell_run(run: ScheduleRun) -> bool {
+    if run.automation_snapshot is .Some(snapshot) { return snapshot.action == "shell" }
+    false
+}
+
+pub fn run_cancellable(run: ScheduleRun) -> bool {
+    run.status == "running" || run.status == "waiting-for-approval" ||
+        (run.result is .Some(result) && result.stop_reason is .Some(reason) && reason == "retry-pending")
+}
+
+pub fn strip_markdown(text: str) -> str {
+    let out = ""
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        // Fenced code markers drop the fence line and keep its contents.
+        if b == 96 && i + 2 < n && text.byte(i + 1) == 96 && text.byte(i + 2) == 96 {
+            let line_end = text.find_from("\n", i) ?? n
+            i = if line_end < n { line_end + 1 } else { n }
+            out.push(" ")
+            continue
+        }
+        if (b == 91 || (b == 33 && i + 1 < n && text.byte(i + 1) == 91)) {
+            let open = if b == 33 { i + 1 } else { i }
+            let close_label = text.find_from("](", open + 1) ?? n
+            if close_label < n {
+                let close_url = text.find_from(")", close_label + 2) ?? n
+                if close_url < n {
+                    let label = text[open + 1..close_label].clone()
+                    out.push(label)
+                    i = close_url + 1
+                    continue
+                }
+            }
+        }
+        if b == 60 {
+            // Strip a simple HTML tag; keep a literal less-than sign.
+            let next = if i + 1 < n { text.byte(i + 1) } else { 0u8 }
+            let after_slash = i + 2 < n && next == 47
+            let first = if after_slash { if i + 2 < n { text.byte(i + 2) } else { 0u8 } } else { next }
+            if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) {
+                let end = text.find_from(">", i + 1) ?? n
+                if end < n {
+                    out.push(" ")
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        if b == 42 || b == 126 || b == 96 || b == 124 {
+            i += 1
+            continue
+        }
+        if b == 10 {
+            out.push(" ")
+            i += 1
+            // Drop leading heading, quote, list or numbered markers.
+            let mut_spaces = 0u64
+            while i + mut_spaces < n && mut_spaces < 3 && text.byte(i + mut_spaces) == 32 { mut_spaces += 1 }
+            let start = i + mut_spaces
+            let mut_end = start
+            if mut_end < n && (text.byte(mut_end) == 35 || text.byte(mut_end) == 62) {
+                let marker = text.byte(mut_end)
+                while mut_end < n && text.byte(mut_end) == marker { mut_end += 1 }
+                if mut_end < n && text.byte(mut_end) == 32 { mut_end += 1 }
+                i = mut_end
+                continue
+            }
+            if mut_end < n && (text.byte(mut_end) == 45 || text.byte(mut_end) == 42 || text.byte(mut_end) == 43) &&
+                mut_end + 1 < n && text.byte(mut_end + 1) == 32 {
+                i = mut_end + 2
+                continue
+            }
+            if mut_end < n && text.byte(mut_end) >= 48 && text.byte(mut_end) <= 57 {
+                let digits = mut_end
+                while mut_end < n && text.byte(mut_end) >= 48 && text.byte(mut_end) <= 57 { mut_end += 1 }
+                if mut_end > digits && mut_end + 1 < n &&
+                    (text.byte(mut_end) == 46 || text.byte(mut_end) == 41) && text.byte(mut_end + 1) == 32 {
+                    i = mut_end + 2
+                    continue
+                }
+            }
+            continue
+        }
+        if b == 95 {
+            // Remove underscore runs at a word boundary; keep snake_case names.
+            let before_space = out.is_empty() || out.byte(out.len() - 1) == 32
+            let mut_end = i
+            while mut_end < n && text.byte(mut_end) == 95 { mut_end += 1 }
+            let after_space = mut_end >= n || text.byte(mut_end) == 32
+            if before_space || after_space {
+                i = mut_end
+                continue
+            }
+        }
+        out.push(text[i..i + 1].clone())
+        i += 1
+    }
+    let collapsed = ""
+    let pending_space = false
+    for i in 0..out.len() {
+        let c = out.byte(i)
+        if c == 32 || c == 9 || c == 13 || c == 10 {
+            if out.len() > 0 && !collapsed.is_empty() { pending_space = true }
+            continue
+        }
+        if pending_space { collapsed.push(" "); pending_space = false }
+        collapsed.push(out[i..i + 1].clone())
+    }
+    if collapsed.len() > 400 { return collapsed[0..collapsed.floor_char_boundary(400)].clone() }
+    move collapsed
+}
+
+pub fn run_preview(run: ScheduleRun) -> Option<str> {
+    if run.error is .Some(error) && !error.is_empty() { return .Some(error.clone()) }
+    if is_shell_run(run) {
+        let .Some(summary) = run.summary else { return .None }
+        let trimmed = summary.trim_end()
+        if trimmed.is_empty() { return .None }
+        let first = trimmed.find("\n") ?? trimmed.len()
+        let end = trimmed.rfind("\n") ?? trimmed.len()
+        let last = if first == trimmed.len() { trimmed.clone() }
+            else { trimmed[end + 1..trimmed.len()].trim().clone() }
+        if last.is_empty() { return .None }
+        return .Some(move last)
+    }
+    let summary = if run.result is .Some(result) && result.summary is .Some(text) { text.clone() }
+        else if run.summary is .Some(text) { text.clone() } else { "" }
+    if summary.is_empty() { return .None }
+    .Some(strip_markdown(summary))
+}
+
+pub fn has_reached_end(task: ScheduledTask, now_ms: i64) -> bool {
+    let .Some(stamp) = task.automation.ends_at else { return false }
+    let .Some(end) = parse_ms(stamp) else { return false }
+    let next = next_recurrence_ms(task.recurrence, now_ms, "UTC")
+    if next is .Some(ms) { return ms > end }
+    end <= now_ms
+}
+
+pub fn is_finished(task: ScheduledTask, now_ms: i64) -> bool {
+    if task.enabled { return false }
+    if task.recurrence.kind == "once" {
+        if task.last_run_at is .Some(ran) && parse_ms(ran) is .Some(at) && parse_ms(task.recurrence.run_at) is .Some(due) {
+            return at >= due
+        }
+        return false
+    }
+    if has_reached_end(task, now_ms) { return true }
+    if task.automation.max_iterations is .Some(limit) {
+        return (task.iteration_count ?? 0u64) >= limit
+    }
+    false
+}
+
+pub fn group_id(task: ScheduledTask, now_ms: i64) -> str {
+    if task.last_status == "waiting-for-approval" || task.last_status == "failed" || task.last_status == "interrupted" {
+        return "attention"
+    }
+    if task.last_status == "running" || task.enabled { return "active" }
+    if is_finished(task, now_ms) { return "finished" }
+    "paused"
+}
+
+pub fn is_running_task(task: ScheduledTask) -> bool {
+    task.last_status == "running" || task.last_status == "waiting-for-approval"
+}
+
+priv fn task_search_match(task: ScheduledTask, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    std.text.lower(task.name).contains(needle) || std.text.lower(task.prompt).contains(needle)
+}
+
+pub fn group_tasks(tasks: Vec<ScheduledTask>, query: str, now_ms: i64) -> Vec<AutomationGroup> {
+    let needle = std.text.lower(trim_js(query))
+    let matching: Vec<ScheduledTask> = []
+    for task in tasks {
+        if task_search_match(task, needle) { matching.push(task.clone()) }
+    }
+    let result: Vec<AutomationGroup> = []
+    for id in ["attention", "active", "paused", "finished"] {
+        let group = AutomationGroup { id: id.clone() }
+        for t in 0..matching.len() {
+            let task = matching[t]
+            if group_id(task, now_ms) == id { group.tasks.push(matching[t].clone()) }
+        }
+        group.tasks.sort_by { left, right =>
+            let a = if left.next_run_at is .Some(stamp) { parse_ms(stamp) ?? 9223372036854775807i64 } else { 9223372036854775807i64 }
+            let b = if right.next_run_at is .Some(stamp) { parse_ms(stamp) ?? 9223372036854775807i64 } else { 9223372036854775807i64 }
+            if a == b { std.text.cmp(std.text.lower(left.name), std.text.lower(right.name)) }
+            else if a < b { .Less } else { .Greater }
+        }
+        if !group.tasks.is_empty() { result.push(move group) }
+    }
+    move result
+}
+
+pub fn presets() -> Vec<SchedulePreset> {
+    let out: Vec<SchedulePreset> = []
+    out.push(SchedulePreset {
+        id: "daily-brief", title: "Daily brief"
+        description: "Start each day with priorities and next steps."
+        prompt: "Review my recent work and summarize today's priorities and next steps."
+        repeat_mode: "weekdays", days: [1, 2, 3, 4, 5], time: "08:00"
+    })
+    out.push(SchedulePreset {
+        id: "weekly-review", title: "Weekly review"
+        description: "Wrap up progress, open items, and risks."
+        prompt: "Summarize this week's progress, unfinished work, and the most important risks for next week."
+        repeat_mode: "weekly", days: [5], time: "16:00"
+    })
+    out.push(SchedulePreset {
+        id: "keep-on-track", title: "Keep me on track"
+        description: "Get a quick check-in during the workday."
+        prompt: "Check my recent progress and give me one focused recommendation for what to do next."
+        repeat_mode: "daily", days: [0, 1, 2, 3, 4, 5, 6], time: "13:00"
+    })
+    move out
+}
+
+pub fn preset_draft(base: ScheduleDraft, preset: SchedulePreset, title: str) -> ScheduleDraft {
+    let draft = base.clone()
+    draft.name = title.clone()
+    draft.prompt = preset.prompt.clone()
+    draft.action = "agent"
+    draft.repeat_mode = preset.repeat_mode.clone()
+    draft.days = preset.days.clone()
+    draft.time = preset.time.clone()
+    draft
+}

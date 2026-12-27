@@ -1,0 +1,94 @@
+namespace ui_app
+
+pub struct ScheduleSuggestion {
+    id:str
+    title:str
+    description:str
+    summary:str
+    accessible:str
+}
+
+pub struct Automations {
+    pub title:str=""
+    pub tabs:Vec<hero.Item> = []
+    pub suggestions:Vec<ScheduleSuggestion> = []
+    pub list_revision:u64=0
+    pub agent_revision:u64=0
+    pub locale:str=""
+    pub has_agent:bool=false
+    pub open: bool = false
+    pub machine_toolbar: bool = true
+    pub sidebar_open: bool = false
+    pub sidebar_hidden: bool = false
+    pub data: state.Automations = state.Automations.new()
+    pub prompt_doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub command_doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub docs_key: str = ""
+}
+
+pub enum AutomationsAction {
+    Close
+    Back
+    ShowSidebar
+    HideSidebar
+    Section { section: str }
+    Query { value: str }
+    ResultQuery { value: str }
+    PickOpen { field: str }
+    Pick { field: str, index: u64 }
+    PickClose
+    Select { id: str }
+    New
+    ToolbarNew
+    CreateWithAgent
+    Edit { id: str }
+    Cancel
+    Save
+    DiscardConfirm
+    DiscardCancel
+    Delete { id: str }
+    DeleteConfirm
+    DeleteCancel
+    RunNow { id: str }
+    Toggle { id: str }
+    OpenRun { id: str }
+    CloseRun
+    RunAgain
+    CancelRun
+    MarkUnread
+    ArchiveResult
+    RestoreResult
+    OpenThread
+    LoadMore
+    Retry
+    RefreshHistory
+    RefreshDetail
+    Name { value: str }
+    Action { action: str }
+    Prompt { change: ui.FieldChange }
+    Command { change: ui.FieldChange }
+    Enabled { value: bool }
+    Fast { value: bool }
+    ToggleDay { day: u64 }
+    IntervalEvery { value: str }
+    Cron { value: str }
+    RunAt { value: str }
+    EndsOn { value: str }
+    MaxRuntime { value: str }
+    MaxIterations { value: str }
+    StopOnError { value: bool }
+    RetryAttempts { value: str }
+    RetryDelay { value: str }
+    RetryInitial { value: str }
+    RetryMax { value: str }
+    CompletionKind { value: str }
+    StopWhen { value: str }
+    Confidence { value: str }
+    Preset { id: str, empty: bool }
+}
+
+pub struct AutoOption {
+    pub id: str
+    pub label: str
+    pub detail: str = ""
+}

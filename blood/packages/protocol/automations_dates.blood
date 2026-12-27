@@ -1,0 +1,77 @@
+namespace protocol
+
+priv fn pad2(n: u64) -> str {
+    if n < 10 { return "0$n" }
+    "$n"
+}
+
+priv fn pad4(n: i32) -> str {
+    let value = if n < 0 { 0u64 } else { n.to_u64() }
+    let text = "$value"
+    let out = ""
+    for _ in 0..(4u64 - std.num.min(4u64, text.len())) { out.push("0") }
+    out.push(text)
+    move out
+}
+
+pub fn parse_ms(value: str) -> Option<i64> {
+    let parsed = std.time.parse_rfc3339(value) catch { std.Malformed { .. } => return .None }
+    .Some(parsed.ns / 1000000)
+}
+
+pub fn iso_from_ms(ms: i64) -> str {
+    let stamp = std.time.Timestamp { ns: ms.saturating_mul(1000000) }
+    let second = std.time.format_rfc3339(stamp)
+    let fraction = "${(ms % 1000) + 1000}"
+    "${second[0..19]}.${fraction[1..4]}Z"
+}
+
+pub fn local_input_from_ms(ms: i64) -> str {
+    let dt = std.time.utc(std.time.Timestamp { ns: ms.saturating_mul(1000000) })
+    let date = dt.date
+    let time = dt.time
+    "${pad4(date.year)}-${pad2(date.month.to_u64())}-${pad2(date.day.to_u64())}T${pad2(time.hour.to_u64())}:${pad2(time.minute.to_u64())}"
+}
+
+pub fn local_date_from_ms(ms: i64) -> str {
+    let dt = std.time.utc(std.time.Timestamp { ns: ms.saturating_mul(1000000) })
+    let date = dt.date
+    "${pad4(date.year)}-${pad2(date.month.to_u64())}-${pad2(date.day.to_u64())}"
+}
+
+pub fn local_date_from_iso(value: str) -> str {
+    let parsed = parse_ms(value) ?? 0i64
+    local_date_from_ms(parsed)
+}
+
+pub fn input_ms(value: str) -> Option<i64> {
+    if value.len()!=16 || value.byte(13)!=58 {return .None}
+    for i in 0..value.len() {if value.byte(i)>=128 {return .None}}
+    let date_text = value[0..10].clone()
+    if value.byte(10) != 84 && value.byte(10) != 32 { return .None }
+    let date = std.time.parse_date(date_text) catch { std.Malformed { .. } => return .None }
+    let hour = std.num.parse_u64(value[11..13].clone()) ?? 100u64
+    let minute = std.num.parse_u64(value[14..16].clone()) ?? 100u64
+    if hour > 23 || minute > 59 { return .None }
+    let day = std.time.days_from_civil(date)
+    .Some(day.saturating_mul(86400000).saturating_add(hour.to_i64().saturating_mul(3600000)).saturating_add(minute.to_i64().saturating_mul(60000)))
+}
+
+pub fn valid_time(value: str) -> bool {
+    if value.len() != 5 || value.byte(2) != 58 { return false }
+    for i in 0..5 {if i!=2 && !std.text.is_ascii_digit(value.byte(i)) {return false}}
+    let hour = std.text.parse_u64(value[0..2].clone()) catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+    let minute = std.text.parse_u64(value[3..5].clone()) catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+    hour <= 23 && minute <= 59
+}
+
+pub fn valid_zone(value: str) -> bool {
+    let zone = trim_js(value)
+    if zone.is_empty() || zone.len() > 128 { return false }
+    if zone == AUTOMATION_DEVICE_ZONE { return true }
+    CalendarZone.parse(zone).is_some()
+}
+
+pub fn valid_config_model(value: str) -> bool {
+    !trim_js(value).is_empty()
+}

@@ -398,8 +398,8 @@
     },
     {
       "id": "discovery:schedules",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["automation-workspace"]
     },
     {
       "id": "discovery:session-import",
@@ -463,18 +463,18 @@
     },
     {
       "id": "event:schedule-deleted",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
     },
     {
       "id": "event:schedule-run-updated",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
     },
     {
       "id": "event:schedule-upserted",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
     },
     {
       "id": "event:thread-exited",
@@ -1058,8 +1058,8 @@
       "id": "http:automations-snapshot",
       "method": "GET",
       "path": "/api/automations",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
     },
     {
       "id": "http:browser-command",
@@ -1667,29 +1667,29 @@
       "id": "http:schedule-run-command",
       "method": "POST",
       "path": "/api/schedules/runs/command",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["automation-workspace"]
     },
     {
       "id": "http:schedule-run-inbox",
       "method": "GET",
       "path": "/api/schedules/inbox",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
     },
     {
       "id": "http:schedule-runs-read",
       "method": "GET",
       "path": "/api/schedules/runs",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["automation-snapshots"]
     },
     {
       "id": "http:schedules-command",
       "method": "POST",
       "path": "/api/schedules/command",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["automation-workspace"]
     },
     {
       "id": "http:schedules-read",
@@ -5395,8 +5395,8 @@
     {
       "id": "view:AutomationsView",
       "source": "src/renderer/views/AutomationsView",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["automation-workspace"]
     },
     {
       "id": "view:ExperimentView",

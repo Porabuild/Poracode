@@ -1,0 +1,82 @@
+namespace ui_app
+
+// --- View helpers ---------------------------------------------------------
+
+fn automation_action_button(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.theme.Theme,
+    spec: ActionStyle, move event: AutomationsAction) {
+    action(mut v, key, name, value, t, spec, .Automations(move event))
+}
+
+fn automation_dropdown(mut v: ui.View<Msg>, s: Model, key: str, field: str, t: hero.theme.Theme) {
+    let small = compact(s.surface, v.width())
+    let label = automation_pick_display(s, field)
+    automation_action_button(mut v, key, automation_pick_label(s, field), label, t, ActionStyle {
+        width: if small { 0.0 } else { 260.0 }, height: 32.0, size: 12.0, trailing: .Some(.ChevronDown)
+        active: s.automations.data.pick == field
+    }, .PickOpen { field: field.clone() })
+}
+
+fn automation_row(mut v: ui.View<Msg>, s: Model, key: str, label: str, detail: str,
+    t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
+    let small = compact(s.surface, v.width())
+    if small {
+        v.col(key, ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.col("label", ui.Box { gap: 1.0 }) { mut v =>
+                hero.text(mut v, "name", label, t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM, width: .Fill })
+                if !detail.is_empty() { hero.text(mut v, "detail", detail, t, hero.Text { size: 11.0, muted: true, width: .Fill }) }
+            }
+            body(mut v)
+        }
+    } else {
+        v.row(key, ui.Box { gap: 16.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.col("label", ui.Box { gap: 1.0, w: .Fill }) { mut v =>
+                hero.text(mut v, "name", label, t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM, width: .Fill })
+                if !detail.is_empty() { hero.text(mut v, "detail", detail, t, hero.Text { size: 11.0, muted: true, width: .Fill }) }
+            }
+            body(mut v)
+        }
+    }
+}
+
+fn automation_run_label(s: Model, status: str) -> str {
+    let key = match status {
+        "running" => "Running"
+        "waiting-for-approval" => "Waiting for approval"
+        "succeeded" => "Succeeded"
+        "failed" => "Failed"
+        "cancelled" => "Cancelled"
+        "skipped" => "Skipped"
+        "interrupted" => "Interrupted"
+        _ => "Running"
+    }
+    s.catalog.text(key).to_owned()
+}
+
+fn automation_run_icon(s: Model, mut v: ui.View<Msg>, key: str, status: str, t: hero.theme.Theme) {
+    let (icon, ink) = match status {
+        "running" => (hero.theme.IconName.Activity, t.accent)
+        "waiting-for-approval" => (hero.theme.IconName.Clock, t.warning)
+        "succeeded" => (hero.theme.IconName.CircleCheck, t.success)
+        "failed" => (hero.theme.IconName.CircleX, t.danger)
+        _ => (hero.theme.IconName.CircleMinus, t.muted)
+    }
+    hero.hero_icon(mut v, key, icon, 14.0, ink, automation_run_label(s, status))
+}
+
+fn automation_errors(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    let data = s.automations.data
+    if !data.error.is_empty() {
+        hero.text(mut v, "error", data.error, t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+    }
+    if !data.load_error.is_empty() {
+        v.row("load-error", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            hero.text(mut v, "message", data.load_error, t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+            hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Ghost, size: .Sm }, .Automations(.Retry))
+        }
+    }
+    let _ = compact_mode
+}
+
+fn automation_panel(s: Model, mut v: ui.View<Msg>, key: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
+    hero.surface(mut v, key, t, hero.Surface.Secondary, ui.Box { gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v => body(mut v) }
+}

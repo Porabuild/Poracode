@@ -1,0 +1,217 @@
+namespace protocol
+
+priv fn timestamp_iso(ms: i64) -> str { iso_from_ms(ms) }
+
+priv fn cron_mask(field:str,lo:u64,hi:u64) -> u64 {
+    let mask=0u64
+    for n in lo..hi+1 {
+        if cron_value(field,n,lo,hi) {mask=mask | (1u64<<n)}
+    }
+    mask
+}
+
+priv fn matches(mask:u64,value:u64) -> bool {(mask & (1u64<<value))!=0}
+
+priv fn next_cron(expression:str,name:str,after_ms:i64) -> Option<i64> {
+    if !schedule_cron(expression) {return .None}
+    let .Some(zone)=CalendarZone.parse(name) else {return .None}
+    let normalized=""
+    for ch in expression.chars() {
+        if js_space(ch) {normalized.push(" ")} else {normalized.push_char(ch)}
+    }
+    let parts=normalized.split(" ")
+    parts.retain {part=>!part.is_empty()}
+    if parts.len()!=5 {return .None}
+    let minutes=cron_mask(parts[0],0,59)
+    let hours=cron_mask(parts[1],0,23)
+    let month_days=cron_mask(parts[2],1,31)
+    let months=cron_mask(parts[3],1,12)
+    let weekdays=cron_mask(parts[4],0,7)
+    let restrict_both=parts[2]!="*" && parts[4]!="*"
+    let local=zone.wall(after_ms)
+    let base_date=std.time.utc(std.time.Timestamp {ns:local.saturating_mul(1000000)}).date
+    let base=std.time.days_from_civil(base_date)
+    // A year ending in 00 can separate valid February dates by eight
+    // years. Search the same ten-year window as the renderer.
+    let cutoff=base_date
+    cutoff.year+=10
+    let days=std.time.days_from_civil(cutoff)-base
+    let end=local.saturating_add(days*86400000)
+    for offset in 0..days+1 {
+        let date=std.time.civil_from_days(base+offset)
+        if !matches(months,date.month.to_u64()) {continue}
+        let weekday=match std.time.weekday(date) {
+            .Mon=>1u64,.Tue=>2,.Wed=>3,.Thu=>4,.Fri=>5,.Sat=>6,.Sun=>0
+        }
+        let dom=matches(month_days,date.day.to_u64())
+        let dow=matches(weekdays,weekday) || (weekday==0 && matches(weekdays,7))
+        if !(if restrict_both {dom || dow} else {dom && dow}) {continue}
+        let midnight=(base+offset)*86400000
+        for hour in 0..24u64 {
+            if !matches(hours,hour) {continue}
+            let start=midnight+hour.to_i64()*3600000
+            if start+3600000<=local {continue}
+            for minute in 0..60u64 {
+                if !matches(minutes,minute) {continue}
+                let candidate=start+minute.to_i64()*60000
+                if candidate<=local {continue}
+                if candidate>end {return .None}
+                if zone.instant(candidate,true) is .Some(ms) && ms>after_ms {return .Some(ms)}
+            }
+        }
+    }
+    .None
+}
+
+priv fn cron_value(field: str, value: u64, low: u64, high: u64) -> bool {
+    for item in field.split(",") {
+        let segments = item.split("/")
+        let step = if segments.len() == 2 { std.num.parse_u64(segments[1].clone()) ?? 0u64 } else { 1u64 }
+        if step == 0 { continue }
+        let base = segments[0]
+        if base == "*" {
+            if value >= low && value <= high && (value - low) % step == 0 { return true }
+            continue
+        }
+        let bounds = base.split("-")
+        let first = std.num.parse_u64(bounds[0].clone()) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
+        let last = if bounds.len() == 2 {
+            std.num.parse_u64(bounds[1].clone()) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
+        } else if segments.len()==2 {high} else {first}
+        if value >= first && value <= last && (value - first) % step == 0 { return true }
+    }
+    false
+}
+
+pub fn next_recurrence_ms(value: Recurrence, after_ms: i64, device_zone: str) -> Option<i64> {
+    match value.kind {
+        "once" => {
+            let run = parse_ms(value.run_at) ?? -1i64
+            if run > after_ms { .Some(run) } else { .None }
+        }
+        "interval" => {
+            let unit = if value.unit == "hours" { 3600000i64 } else if value.unit == "days" { 86400000i64 } else { 60000i64 }
+            .Some(after_ms.saturating_add(value.every.to_i64().saturating_mul(unit)))
+        }
+        "hourly" => {
+            if value.minute>59 {return .None}
+            let .Some(zone)=CalendarZone.parse(device_zone) else {return .None}
+            let local=zone.wall(after_ms)
+            let top=local-((local%3600000+3600000)%3600000)
+            let mark=top+value.minute.to_i64()*60000
+            let .Some(candidate)=zone.instant(mark,false) else {return .None}
+            if candidate>after_ms {.Some(candidate)} else {zone.instant(mark+3600000,false)}
+        }
+        "weekly" => {
+            if !valid_time(value.time) || value.days.is_empty() || (value.days.any {day=>day>6}) {return .None}
+            let device=value.time_zone.is_empty()
+            let .Some(zone)=CalendarZone.parse(if device {device_zone} else {value.time_zone}) else {return .None}
+            let local=zone.wall(after_ms)
+            let base=std.time.days_from_civil(std.time.utc(std.time.Timestamp {ns:local.saturating_mul(1000000)}).date)
+            let hour=decimal(value.time[0..2])
+            let minute=decimal(value.time[3..5])
+            for offset in 0..(if device {8i64} else {22i64}) {
+                let date=std.time.civil_from_days(base+offset)
+                let weekday=match std.time.weekday(date) {
+                    .Mon=>1u64,.Tue=>2,.Wed=>3,.Thu=>4,.Fri=>5,.Sat=>6,.Sun=>0
+                }
+                if !value.days.contains(weekday) {continue}
+                let wall=(base+offset)*86400000+hour.to_i64()*3600000+minute.to_i64()*60000
+                if zone.instant(wall,!device) is .Some(ms) && ms>after_ms {return .Some(ms)}
+            }
+            .None
+        }
+        "cron" => {
+            let zone = if value.time_zone.is_empty() { device_zone } else { value.time_zone }
+            next_cron(value.expression, zone, after_ms)
+        }
+        _ => .None
+    }
+}
+
+fn recurrence_valid(value: Recurrence) -> bool {
+    match value.kind {
+        "hourly" => value.minute <= 59
+        "weekly" => !value.days.is_empty() && !(value.days.any {day=>day>6}) && valid_time(value.time) &&
+            (value.time_zone.is_empty() || valid_zone(value.time_zone))
+        "once" => parse_ms(value.run_at) is .Some
+        "interval" => value.every >= 1 && value.every <= 999 &&
+            (value.unit == "minutes" || value.unit == "hours" || value.unit == "days")
+        "cron" => value.expression.len() <= 120 && valid_zone(value.time_zone) && schedule_cron(value.expression)
+        _ => false
+    }
+}
+
+fn weekly_unchanged(draft: ScheduleDraft, recurrence: Recurrence) -> bool {
+    let .Some(original) = draft.original_recurrence else { return false }
+    if original.kind != "weekly" || recurrence.kind != "weekly" { return false }
+    if recurrence.time != original.time || recurrence.days.len() != original.days.len() { return false }
+    for i in 0..recurrence.days.len() { if recurrence.days[i] != original.days[i] { return false } }
+    true
+}
+
+pub fn draft_preview(draft: ScheduleDraft, after_ms: i64) -> AutomationPreview {
+    if draft.repeat_mode == "cron" && draft.cron_expression.len() > 120 { return AutomationPreview {} }
+    let recurrence = draft_recurrence(draft)
+    if !recurrence_valid(recurrence) { return AutomationPreview {} }
+    if draft.time_zone == AUTOMATION_DEVICE_ZONE && draft.original_recurrence is .Some(original) &&
+        original.kind == "weekly" && recurrence.kind == "weekly" {
+        if weekly_unchanged(draft, recurrence) {
+            return AutomationPreview { recurrence_valid: true, next_run: draft.current_next_run_at.clone() }
+        }
+        return AutomationPreview { recurrence_valid: true, desktop_calculated: true }
+    }
+    if recurrence.kind == "interval" && draft.original_recurrence is .Some(original) &&
+        original.kind == "interval" && recurrence.every == original.every && recurrence.unit == original.unit &&
+        draft.current_next_run_at is .Some(current) {
+        if parse_ms(current) is .Some(scheduled) {
+            if scheduled > after_ms {
+                return AutomationPreview { recurrence_valid: true, next_run: .Some(current.clone()) }
+            }
+            let unit = if recurrence.unit == "hours" { 3600000i64 } else if recurrence.unit == "days" { 86400000i64 } else { 60000i64 }
+            let step = recurrence.every.to_i64().saturating_mul(unit)
+            let elapsed = (after_ms - scheduled) / step + 1
+            let next = scheduled.saturating_add(std.num.max(1i64, elapsed).saturating_mul(step))
+            return AutomationPreview { recurrence_valid: true, next_run: .Some(iso_from_ms(next)) }
+        }
+    }
+    let next = next_recurrence_ms(recurrence, after_ms, draft.device_zone)
+    AutomationPreview {
+        recurrence_valid: true
+        next_run: if next is .Some(ms) { .Some(iso_from_ms(ms)) } else { .None }
+    }
+}
+
+pub fn draft_recurrence_valid(draft: ScheduleDraft) -> bool {
+    draft_preview(draft, 0i64).recurrence_valid
+}
+
+pub fn draft_ends_too_soon(draft: ScheduleDraft, after_ms: i64) -> bool {
+    let ends = effective_ends_at(draft)
+    let .Some(stamp) = ends else { return false }
+    if !draft.enabled { return false }
+    let end = parse_ms(stamp) ?? 0i64
+    let preview = draft_preview(draft, after_ms)
+    let next = if preview.next_run is .Some(text) { parse_ms(text) ?? 0i64 } else { after_ms }
+    end < next
+}
+
+pub fn draft_command_valid(draft: ScheduleDraft) -> bool {
+    let command = draft.command.trim()
+    if command.len() > AUTOMATION_COMMAND_MAX { return false }
+    for line in command.split("\n") {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() && !trimmed.starts_with("#") { return true }
+    }
+    false
+}
+
+pub fn draft_is_valid(draft: ScheduleDraft, recurrence_valid: bool, after_ms: i64) -> bool {
+    if trim_js(draft.name).is_empty() { return false }
+    if draft.action == "shell" {
+        if !draft_command_valid(draft) { return false }
+    } else if trim_js(draft.prompt).is_empty() || draft.agent_kind.is_empty() || draft.model.is_empty() {
+        return false
+    }
+    recurrence_valid && !draft_ends_too_soon(draft, after_ms) && draft_automation_valid(draft)
+}

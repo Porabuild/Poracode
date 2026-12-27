@@ -1,0 +1,405 @@
+namespace protocol
+
+priv fn sample_task() -> ScheduledTask {
+    ScheduledTask {
+        id: "d2ac39e9-14ac-4776-9279-37a1e455a5db", name: "Daily brief", prompt: "Summarize my priorities."
+        agent_kind: "atlas:home", config: ScheduleConfig { model: "atlas-text-5", effort: "high" }
+        recurrence: Recurrence { kind: "weekly", days: [1, 2, 3, 4, 5], time: "08:00" }
+        enabled: true, next_run_at: .None, last_run_at: .None, last_completed_at: .None, last_status: "never"
+        last_result: .None, last_error: .None, created_at: "2026-07-10T12:00:00.000Z", updated_at: "2026-07-10T12:00:00.000Z"
+    }
+}
+
+priv fn sample_agent() -> GuiAgent {
+    GuiAgent {
+        kind: "test"
+        label: "Test Agent"
+        one_shot: true
+        models: [AutomationModelChoice {
+            id: "model-a", label: "Model A", efforts: ["low", "high", "max"], preferred: "low", fast: true
+        }]
+    }
+}
+
+priv fn sample_run() -> ScheduleRun {
+    ScheduleRun {
+        id: "11111111-1111-4111-8111-111111111111", schedule_id: "22222222-2222-4222-8222-222222222222"
+        thread_id: "thread", started_at: "2026-12-25T09:00:00.000Z", completed_at: .Some("2026-12-25T09:01:00.000Z")
+        status: "succeeded"
+    }
+}
+
+// src/renderer/views/AutomationsView/model/automationGroups.test.ts:1-6
+test "automation groups separate finished paused running and attention tasks" {
+    let once = Recurrence { kind: "once", run_at: "2026-07-13T15:00:00.000Z" }
+    let stopped = sample_task()
+    stopped.enabled = false
+    stopped.recurrence = once.clone()
+    assert group_id(stopped, 0) == "paused"
+    stopped.last_run_at = .Some("2026-07-13T15:00:01.000Z")
+    stopped.last_status = "succeeded"
+    assert group_id(stopped, 0) == "finished"
+    stopped.last_run_at = .Some("2026-07-12T15:00:00.000Z")
+    stopped.last_status = "never"
+    assert group_id(stopped, 0) == "paused"
+
+    let unknown = sample_task()
+    unknown.enabled = false
+    unknown.recurrence = Recurrence { kind: "cron", expression: "0 9 * * *", time_zone: "Mars/Base" }
+    unknown.automation = Automation { ends_at: .Some("2020-01-01T00:00:00.000Z") }
+    assert group_id(unknown, parse_ms("2026-07-13T15:00:00.000Z") ?? 0) == "finished"
+    unknown.automation.ends_at = .Some("2999-01-01T00:00:00.000Z")
+    assert group_id(unknown, parse_ms("2026-07-13T15:00:00.000Z") ?? 0) == "paused"
+
+    let running_once = sample_task()
+    running_once.enabled = false
+    running_once.recurrence = once.clone()
+    running_once.last_status = "running"
+    assert group_id(running_once, 0) == "active"
+
+    let ended = sample_task()
+    ended.enabled = false
+    ended.automation = Automation { ends_at: .Some("2026-07-14T00:00:00.000Z") }
+    assert group_id(ended, parse_ms("2026-07-13T15:00:00.000Z") ?? 0) == "finished"
+    ended.automation.ends_at = .Some("2999-01-01T00:00:00.000Z")
+    assert group_id(ended, parse_ms("2026-07-13T15:00:00.000Z") ?? 0) == "paused"
+
+    let iterated = sample_task()
+    iterated.enabled = false
+    iterated.automation = Automation { max_iterations: .Some(3) }
+    iterated.iteration_count = .Some(3)
+    assert group_id(iterated, 0) == "finished"
+    iterated.iteration_count = .Some(2)
+    assert group_id(iterated, 0) == "paused"
+
+    for status in ["failed", "interrupted", "waiting-for-approval"] {
+        let attention = sample_task()
+        attention.enabled = false
+        attention.last_status = status.clone()
+        assert group_id(attention, 0) == "attention"
+    }
+}
+
+// automationGroups.test.ts:7-8
+test "automation groups order by next run, omit empty groups and match name or instructions" {
+    let base = sample_task()
+    base.id = "base"
+    base.next_run_at = .Some("2026-07-13T15:00:00.000Z")
+    let later = base.clone()
+    later.id = "later"
+    later.next_run_at = .Some("2026-07-14T15:00:00.000Z")
+    let paused = base.clone()
+    paused.id = "paused"
+    paused.enabled = false
+    paused.next_run_at = .None
+    let groups = group_tasks([later, paused, base], "", 0)
+    assert groups.len() == 2
+    assert groups[0].id == "active" && groups[0].tasks.len() == 2
+    assert groups[0].tasks[0].id == "base" && groups[0].tasks[1].id == "later"
+    assert groups[1].id == "paused" && groups[1].tasks[0].id == "paused"
+    let found = group_tasks([sample_task()], "PRIORITIES", 0)
+    assert found.len() == 1 && found[0].tasks.len() == 1
+    assert group_tasks([sample_task()], "missing", 0).is_empty()
+}
+
+// scheduleRunStatus.test.ts:1-4
+test "run preview strips markdown, prefers errors and shows the last shell line" {
+    let run = sample_run()
+    run.summary = .Some("Two issues.\n\n- **#412** is a `crash`")
+    assert run_preview(run) is .Some("Two issues. #412 is a crash")
+    run.summary = .Some("Done")
+    run.error = .Some("exit **1**")
+    assert run_preview(run) is .Some("exit **1**")
+    let shell = sample_run()
+    shell.automation_snapshot = .Some(Automation { action: "shell" })
+    shell.summary = .Some("building\n# **ok**\n")
+    assert run_preview(shell) is .Some("# **ok**")
+    shell.summary = .Some("")
+    assert run_preview(shell).is_none()
+    assert run_preview(sample_run()).is_none()
+}
+
+// scheduleDraft.test.ts:1-4 project scope and effort
+test "schedule drafts default to declared effort and round-trip Home or project scope" {
+    let agent = sample_agent()
+    let draft = new_draft(agent.kind, "model-a", resolve_effort(agent, "model-a", ""), false, "UTC", 0)
+    assert draft.effort == "low"
+    assert draft.project_id.is_none()
+    assert draft_input(new_draft("", "", "", false, "UTC", 0)).contains("\"projectId\":null")
+    let project_id = "22222222-2222-4222-8222-222222222222"
+    let with_project = sample_task()
+    with_project.project_id = .Some(project_id.clone())
+    let round = task_draft(with_project, "UTC", 0)
+    let .Some(round_project) = round.project_id else { assert false; return }
+    assert round_project == project_id
+    assert draft_input(round).contains("\"projectId\":\"$project_id\"")
+    let home = task_draft(sample_task(), "UTC", 0)
+    assert home.project_id.is_none() && draft_input(home).contains("\"projectId\":null")
+}
+
+// scheduleDraft.test.ts:5-10 recurrence round-trips and validation
+test "schedule drafts round-trip and validate every recurrence family" {
+    let base = sample_task()
+    base.next_run_at = .Some("2026-07-13T15:00:00.000Z")
+    let fresh = new_draft("atlas:home", "model", "", false, "UTC", 0)
+    assert fresh.time_zone == "UTC"
+    assert draft_recurrence(fresh).kind == "weekly" && draft_recurrence(fresh).time_zone == "UTC"
+    assert field_json(std.json.Cursor.new(draft_input(fresh)),"recurrence")? == r#"{"kind":"weekly","days":[1,2,3,4,5],"time":"08:00","timeZone":"UTC"}"#
+    let legacy = task_draft(base, "UTC", 0)
+    assert legacy.time_zone == AUTOMATION_DEVICE_ZONE
+    assert recurrence_json(draft_recurrence(legacy)) == recurrence_json(base.recurrence)
+    let preview = draft_preview(legacy, parse_ms("2026-07-10T12:00:00.000Z") ?? 0)
+    assert preview.next_run is .Some("2026-07-13T15:00:00.000Z")
+    let changed = legacy.clone()
+    changed.time = "09:00"
+    assert draft_preview(changed, parse_ms("2026-07-10T12:00:00.000Z") ?? 0).next_run.is_none()
+    assert draft_preview(changed, 0).desktop_calculated
+    let cron_draft = legacy.clone()
+    cron_draft.repeat_mode = "cron"
+    assert recurrence_json(draft_recurrence(cron_draft)) == "{\"kind\":\"cron\",\"expression\":\"0 9 * * 1-5\",\"timeZone\":\"UTC\"}"
+    let weekdays_draft = legacy.clone()
+    weekdays_draft.repeat_mode = "weekdays"
+    assert recurrence_json(draft_recurrence(weekdays_draft)) == recurrence_json(base.recurrence)
+    let interval_draft = legacy.clone()
+    interval_draft.repeat_mode = "interval"
+    interval_draft.interval_every = "30"
+    assert draft_preview(interval_draft, parse_ms("2026-07-10T12:00:00.000Z") ?? 0).next_run is .Some("2026-07-10T12:30:00.000Z")
+    let once_empty = legacy.clone()
+    once_empty.repeat_mode = "once"
+    once_empty.run_at = ""
+    assert !draft_preview(once_empty, 0).desktop_calculated
+    let utc = legacy.clone()
+    utc.time_zone = "UTC"
+    assert recurrence_json(draft_recurrence(utc)) == "{\"kind\":\"weekly\",\"days\":[1,2,3,4,5],\"time\":\"08:00\",\"timeZone\":\"UTC\"}"
+
+    let interval_task = sample_task()
+    interval_task.recurrence = Recurrence { kind: "interval", every: 6, unit: "hours" }
+    let interval = task_draft(interval_task, "UTC", 0)
+    assert interval.repeat_mode == "interval" && interval.interval_every == "6" && interval.interval_unit == "hours"
+    assert recurrence_json(draft_recurrence(interval)) == "{\"kind\":\"interval\",\"every\":6,\"unit\":\"hours\"}"
+    let preview_base = sample_task()
+    preview_base.recurrence = Recurrence { kind: "interval", every: 30, unit: "minutes" }
+    preview_base.next_run_at = .Some("2026-07-10T12:30:00.000Z")
+    let interval_preview = task_draft(preview_base, "UTC", 0)
+    assert draft_preview(interval_preview, parse_ms("2026-07-10T12:10:00.000Z") ?? 0).next_run is .Some("2026-07-10T12:30:00.000Z")
+    assert draft_preview(interval_preview, parse_ms("2026-07-10T12:47:00.000Z") ?? 0).next_run is .Some("2026-07-10T13:00:00.000Z")
+
+    let cron_task = sample_task()
+    cron_task.recurrence = Recurrence { kind: "cron", expression: "0 9 * * 1-5", time_zone: "America/New_York" }
+    let cron = task_draft(cron_task, "UTC", 0)
+    assert cron.repeat_mode == "cron" && cron.cron_expression == "0 9 * * 1-5" && cron.time_zone == "America/New_York"
+    assert recurrence_json(draft_recurrence(cron)) == "{\"kind\":\"cron\",\"expression\":\"0 9 * * 1-5\",\"timeZone\":\"America/New_York\"}"
+
+    let invalid_interval = task_draft(sample_task(), "UTC", 0)
+    invalid_interval.repeat_mode = "interval"
+    invalid_interval.interval_every = "0"
+    assert !draft_recurrence_valid(invalid_interval) && !draft_is_valid(invalid_interval,draft_recurrence_valid(invalid_interval),0)
+    let invalid_cron = invalid_interval.clone()
+    invalid_cron.repeat_mode = "cron"
+    invalid_cron.cron_expression = "not a cron expression"
+    assert !draft_recurrence_valid(invalid_cron) && !draft_is_valid(invalid_cron,draft_recurrence_valid(invalid_cron),0)
+    let long_cron = ""
+    for minute in 0..60u64 {
+        if minute > 0 { long_cron.push(",") }
+        long_cron.push("$minute")
+    }
+    long_cron.push(" * * * *")
+    let long_draft = invalid_interval.clone()
+    long_draft.repeat_mode = "cron"
+    long_draft.cron_expression = long_cron.clone()
+    assert !draft_is_valid(long_draft, draft_recurrence_valid(long_draft), 0)
+    let valid_long = new_draft("acme", "model-5.6", "", false, "UTC", 0)
+    valid_long.name = "Daily brief"
+    valid_long.prompt = "Summarize priorities"
+    valid_long.cron_expression = long_cron
+    assert draft_is_valid(valid_long, draft_recurrence_valid(valid_long), 0)
+}
+
+// scheduleDraft.test.ts:11-15 automation guardrails
+test "schedule drafts keep safe automation defaults and heartbeat guardrails" {
+    let fresh = new_draft("", "", "", false, "UTC", 0)
+    assert fresh.automation_mode == "new-thread" && fresh.max_runtime_minutes == "60"
+    assert fresh.misfire == "coalesce" && fresh.retry_kind == "none" && fresh.completion_kind == "none"
+    assert automation_json(draft_automation(fresh)) == "{\"version\":1,\"action\":\"agent\",\"endsAt\":null,\"mode\":{\"kind\":\"new-thread\"},\"maxRuntimeSeconds\":3600,\"maxIterations\":null,\"stopOnError\":false,\"misfirePolicy\":\"coalesce\",\"retryPolicy\":{\"kind\":\"none\"},\"completionPolicy\":{\"kind\":\"none\"}}"
+    let legacy = task_draft(sample_task(), "UTC", 0)
+    assert field_json(std.json.Cursor.new(draft_input(legacy)),"automation")? == automation_json(draft_automation(fresh))
+
+    let automation = Automation {
+        version: 1, action: "agent", ends_at: .None, mode: "heartbeat", target_thread: "thread-1"
+        max_runtime: 2700, max_iterations: .Some(12), stop_on_error: true, misfire: "run-latest"
+        retry_kind: "exponential", retry_attempts: 4, retry_initial: 15, retry_max: 240
+        completion_kind: "ai-evaluated", stop_when: "The release is ready to ship.", confidence: 0.85
+    }
+    let task = sample_task()
+    task.automation = automation.clone()
+    let draft = task_draft(task, "UTC", 0)
+    assert draft.automation_mode == "heartbeat" && draft.heartbeat_target == "thread-1"
+    assert draft.max_runtime_minutes == "45" && draft.max_iterations == "12"
+    assert draft.stop_on_error && draft.misfire == "run-latest"
+    assert draft.retry_kind == "exponential" && draft.retry_attempts == "4"
+    assert draft.retry_initial == "15" && draft.retry_max == "240"
+    assert draft.completion_kind == "ai-evaluated" && draft.stop_when == "The release is ready to ship."
+    assert draft.confidence_percent == "85"
+    assert automation_json(draft_automation(draft)) == automation_json(automation)
+    assert field_json(std.json.Cursor.new(draft_input(draft)),"automation")?==automation_json(automation)
+    assert draft_automation_valid(draft)
+
+    let unlimited = sample_task()
+    unlimited.automation = Automation {
+        mode: "heartbeat", target_thread: "thread-1"
+    }
+    let unlimited_draft = task_draft(unlimited, "UTC", 0)
+    assert unlimited_draft.max_iterations.is_empty()
+    assert draft_automation(unlimited_draft).max_iterations.is_none()
+
+    let common = task_draft(sample_task(), "UTC", 0)
+    common.automation_mode = "new-thread"
+    common.max_runtime_minutes = "1.5"
+    common.max_iterations = "25"
+    common.retry_kind = "fixed"
+    common.retry_attempts = "3"
+    common.retry_delay = "20"
+    common.completion_kind = "ai-evaluated"
+    common.stop_when = "Done"
+    let built = draft_automation(common)
+    assert built.ends_at.is_none() && built.max_runtime == 90 && built.max_iterations is .Some(25)
+    assert built.retry_kind == "fixed" && built.retry_attempts == 3 && built.retry_delay == 20
+    assert built.completion_kind == "none"
+    assert automation_json(built)==r#"{"version":1,"action":"agent","endsAt":null,"mode":{"kind":"new-thread"},"maxRuntimeSeconds":90,"maxIterations":25,"stopOnError":false,"misfirePolicy":"coalesce","retryPolicy":{"kind":"fixed","maxAttempts":3,"delaySeconds":20},"completionPolicy":{"kind":"none"}}"#
+
+    let heartbeat = task_draft(sample_task(), "UTC", 0)
+    heartbeat.automation_mode = "heartbeat"
+    heartbeat.heartbeat_target = "thread-1"
+    heartbeat.max_iterations = "10"
+    let invalid_target = heartbeat.clone()
+    invalid_target.heartbeat_target = ""
+    assert !draft_automation_valid(invalid_target)
+    let invalid_time = heartbeat.clone()
+    invalid_time.max_runtime_minutes = "0"
+    assert draft_automation_issue(invalid_time) == "time-limit"
+    let invalid_iter = heartbeat.clone()
+    invalid_iter.max_iterations = "101"
+    assert draft_automation_issue(invalid_iter) == "iterations"
+    let invalid_retry = heartbeat.clone()
+    invalid_retry.retry_kind = "fixed"
+    invalid_retry.retry_attempts = "1"
+    assert draft_automation_issue(invalid_retry) == "retry"
+    let ceiling = heartbeat.clone()
+    ceiling.retry_kind = "exponential"
+    ceiling.retry_attempts = "3"
+    ceiling.retry_initial = "60"
+    ceiling.retry_max = "30"
+    assert draft_automation_issue(ceiling) == "retry-ceiling"
+    let invalid_stop = heartbeat.clone()
+    invalid_stop.completion_kind = "ai-evaluated"
+    invalid_stop.stop_when = ""
+    assert draft_automation_issue(invalid_stop) == "completion"
+    let invalid_confidence = heartbeat.clone()
+    invalid_confidence.completion_kind = "ai-evaluated"
+    invalid_confidence.stop_when = "Done"
+    invalid_confidence.confidence_percent = "101"
+    assert !draft_automation_valid(invalid_confidence)
+}
+
+// scheduleDraft.test.ts:16-20 shell commands
+test "schedule drafts keep shell commands separate and require real input" {
+    let shell_task = sample_task()
+    shell_task.prompt = "bun run test"
+    shell_task.agent_kind = "shell"
+    shell_task.config = ScheduleConfig { model: "shell" }
+    shell_task.automation = Automation { action: "shell" }
+    let draft = task_draft(shell_task, "UTC", 0)
+    assert draft.action == "shell" && draft.command == "bun run test" && draft.prompt.is_empty()
+    assert draft_input(draft).contains("\"prompt\":\"bun run test\"")
+    assert draft_input(draft).contains("\"agentKind\":\"shell\"")
+    assert draft_input(draft).contains("\"config\":{\"model\":\"shell\"}")
+    assert draft_input(draft).contains("\"action\":\"shell\"")
+    assert std.json.Cursor.new(draft_input(draft)).field("automation")?.field("mode")?.field("kind")?.as_str()?=="new-thread"
+
+    let from_agent = draft_with_action(task_draft(sample_task(), "UTC", 0), "shell", Option.None)
+    assert from_agent.command.is_empty() && !draft_is_valid(from_agent, draft_recurrence_valid(from_agent), 0)
+    let fixed = from_agent.clone()
+    fixed.command = "ls"
+    assert draft_is_valid(fixed, draft_recurrence_valid(fixed), 0)
+
+    let agent = sample_agent()
+    let back = draft_with_action(draft, "agent", .Some(agent))
+    assert back.agent_kind == "test" && back.model == "model-a" && back.prompt.is_empty()
+    back.prompt = "Check"
+    assert draft_input(back).contains("\"action\":\"agent\"")
+
+    let beat = draft.clone()
+    beat.automation_mode = "heartbeat"
+    beat.heartbeat_target = "thread"
+    assert draft_automation(beat).mode == "new-thread"
+
+    let comment_only = draft.clone()
+    comment_only.command = "# later\n\n"
+    assert !draft_command_valid(comment_only)
+    comment_only.command = "# note\nls"
+    assert draft_command_valid(comment_only)
+    let too_long = draft.clone()
+    too_long.command = std.text.repeat("a", 8001)
+    assert !draft_command_valid(too_long)
+}
+
+// scheduleDraft.test.ts:21-24 end date semantics
+test "schedule drafts send null or the whole local end day and reject an end before the next run" {
+    assert effective_ends_at(new_draft("", "", "", false, "UTC", 0)).is_none()
+    let draft = new_draft("", "", "", false, "UTC", 0)
+    draft.ends_on = "2099-03-04"
+    assert effective_ends_at(draft) is .Some("2099-03-04T23:59:59.999Z")
+    let once = draft.clone()
+    once.repeat_mode = "once"
+    assert effective_ends_at(once).is_none()
+    let exact = sample_task()
+    exact.automation.ends_at = .Some("2099-03-04T10:30:00.000Z")
+    let saved = task_draft(exact, "UTC", 0)
+    assert saved.ends_on == "2099-03-04"
+    assert effective_ends_at(saved) is .Some("2099-03-04T10:30:00.000Z")
+    saved.ends_on = "2099-03-05"
+    assert effective_ends_at(saved) is .Some("2099-03-05T23:59:59.999Z")
+
+    let now = parse_ms("2026-07-10T09:00:00.000Z") ?? 0
+    let ending = new_draft("", "", "", false, "UTC", 0)
+    ending.repeat_mode = "daily"
+    ending.time = "08:00"
+    ending.ends_on = "2026-07-10"
+    assert draft_ends_too_soon(ending, now)
+    ending.ends_on = "2026-07-11"
+    assert !draft_ends_too_soon(ending, now)
+    ending.ends_on = "2026-07-10"
+    ending.enabled = false
+    assert !draft_ends_too_soon(ending, now)
+}
+
+// protocol parsing + GUI presentation filtering
+test "automation payload parsers accept v3 tasks runs and GUI agent capabilities" {
+    let task_json = r#"{"id":"d2ac39e9-14ac-4776-9279-37a1e455a5db","name":"Daily brief","prompt":"Summarize.","agentKind":"atlas:home","config":{"model":"atlas-text-5","effort":"high"},"recurrence":{"kind":"weekly","days":[1,2,3,4,5],"time":"08:00"},"enabled":true,"nextRunAt":"2026-07-13T15:00:00.000Z","lastRunAt":null,"lastCompletedAt":null,"lastStatus":"never","lastResult":null,"lastError":null,"createdAt":"2026-07-10T12:00:00.000Z","updatedAt":"2026-07-10T12:00:00.000Z"}"#
+    let snapshot = parse_snapshot("{\"schedules\":[$task_json],\"runs\":[],\"unreadCount\":2}")?
+    assert snapshot.schedules.len() == 1 && snapshot.unread_count == 2
+    let task = snapshot.schedules[0]
+    assert task.name == "Daily brief" && task.config.effort == "high" && task.recurrence.days == [1, 2, 3, 4, 5]
+    let rejected: Option<ScheduledTask> = try parse_task(std.json.Cursor.new(task_json.replace("\"never\"","\"future\"")))
+    assert rejected.is_none()
+
+    let run_json = r#"{"id":"11111111-1111-4111-8111-111111111111","scheduleId":"d2ac39e9-14ac-4776-9279-37a1e455a5db","threadId":"thread","startedAt":"2026-12-25T09:00:00.000Z","completedAt":null,"status":"running","summary":null,"error":null}"#
+    let runs = parse_runs("{\"runs\":[$run_json]}")?
+    assert runs.len() == 1 && runs[0].status == "running"
+
+    let gui_status = r#"{"kind":"atlas:home","label":"Atlas Personal","installed":true,"authState":"authenticated","capabilities":{"models":[{"id":"atlas-text-5","label":"Fable 5"}],"efforts":["high"],"modelEfforts":{"atlas-text-5":["high"]},"defaultEffort":"high","modes":[],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"supportsOneShot":true,"liveInputMode":"terminal","presentationMode":"terminal","presentationModes":["terminal","gui"],"settingDefs":[],"supportsTextOnlyOneShot":true}}"#
+    let .Some(parsed) = gui_agent(gui_status)? else { assert false; return }
+    assert parsed.kind == "atlas:home" && parsed.label == "Atlas Personal" && parsed.models.len() == 1
+    assert parsed.models[0].label == "Fable 5" && parsed.one_shot
+
+    let terminal_only = r#"{"kind":"terminal-fixture","label":"Terminal only","installed":true,"authState":"authenticated","capabilities":{"models":[{"id":"m"}],"efforts":[],"modelEfforts":{},"modes":[],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"presentationMode":"terminal","presentationModes":["terminal"],"settingDefs":[]}}"#
+    let terminal = gui_agent(terminal_only)?
+    assert terminal.is_none()
+
+    let missing_gui_auth = r#"{"kind":"dual-fixture","label":"Dual mode","installed":true,"authState":"authenticated","presentationAuthStates":{"terminal":"authenticated","gui":"missing"},"capabilities":{"models":[{"id":"m"}],"efforts":[],"modelEfforts":{},"modes":[],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"presentationMode":"terminal","presentationModes":["terminal","gui"],"presentationCapabilities":{"gui":{"models":[{"id":"sdk-model","label":"SDK Model"}],"presentationMode":"gui"}},"settingDefs":[]}}"#
+    let missing = gui_agent(missing_gui_auth)?
+    assert missing.is_none()
+    let signed_in=missing_gui_auth.replace(r#""gui":"missing""#,r#""gui":"authenticated""#)
+    let .Some(gui)=gui_agent(signed_in)? else {assert false;return}
+    assert gui.models.len()==1 && gui.models[0].id=="sdk-model" && !gui.one_shot
+}

@@ -1,0 +1,168 @@
+namespace state
+
+pub fn Automations.select_id(mut a: Automations, mut s: Connection, id: str) {
+    let changed = a.selected != id
+    if !changed && !a.auto_selected && a.opened_run.is_empty() && a.history_ticket == 0 && a.history_loaded { return }
+    if a.opened_run.is_empty() && a.history_ticket != 0 { let _ = s.retract(a.history_ticket); a.history_ticket = 0 }
+    if changed {
+        a.history_signal=ScheduleSignal {}
+        a.history.clear()
+        a.history_loaded = false
+        a.history_error = ""
+        a.history_schedule = ""
+    }
+    a.selected = id.clone()
+    a.auto_selected = false
+    a.opened_run = ""
+    a.detail = .None
+    a.detail_error = ""
+    a.detail_key = ""
+    if a.detail_ticket != 0 { let _ = s.retract(a.detail_ticket); a.detail_ticket = 0 }
+    a.revision += 1
+    if !id.is_empty() && (changed || !a.history_loaded) { issue_history(mut a, mut s) }
+}
+
+pub fn Automations.clear_selection(mut a: Automations, mut s: Connection) {
+    if a.history_ticket != 0 { let _ = s.retract(a.history_ticket); a.history_ticket = 0 }
+    a.selected = ""
+    a.auto_selected = false
+    a.history.clear()
+    a.history_loaded = false
+    a.history_error = ""
+    a.history_schedule = ""
+    a.revision += 1
+}
+
+fn issue_history(mut a: Automations, mut s: Connection) {
+    if a.selected.is_empty() || a.host != s.host_id || s.phase != .Live ||
+        !s.permits("schedule-runs-read") || s.contract.is_none() { return }
+    if a.history_ticket != 0 { let _ = s.retract(a.history_ticket) }
+    a.history_schedule = a.selected.clone()
+    a.history_ticket = issue_json(mut s, "schedule-runs-read", Command {
+        path: protocol.runs_path(a.selected)
+    })
+    if a.history_ticket == 0 { a.history_error = "unavailable" }
+}
+
+fn history_state(mut a: Automations, mut s: Connection) {
+    let .Some(reply) = s.receipt(a.history_ticket) else { return }
+    a.history_ticket = 0
+    if a.history_schedule != a.selected { return }
+    if !reply.ok() {
+        a.history_error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+        a.revision += 1
+        return
+    }
+    let parsed: Option<Vec<protocol.ScheduleRun>> = try protocol.parse_runs(reply.data)
+    let .Some(rows) = parsed else {
+        a.history_error = "invalid-result"
+        a.revision += 1
+        return
+    }
+    a.history = move rows
+    a.history_loaded = true
+    a.history_error = ""
+    a.revision += 1
+}
+
+pub fn Automations.reload_history(mut a: Automations, mut s: Connection) {
+    a.history_error = ""
+    issue_history(mut a, mut s)
+}
+
+fn issue_detail(mut a: Automations, mut s: Connection) {
+    if a.opened_run.is_empty() || a.detail_schedule.is_empty() || a.host != s.host_id ||
+        s.phase != .Live || !s.permits("schedule-runs-read") || s.contract.is_none() { return }
+    if a.detail_ticket != 0 { let _ = s.retract(a.detail_ticket) }
+    a.detail_key = "${a.host}|${a.opened_run}"
+    a.detail_ticket = issue_json(mut s, "schedule-runs-read", Command {
+        path: protocol.runs_path(a.detail_schedule)
+    })
+}
+
+pub fn Automations.view_run(mut a: Automations, mut s: Connection, id: str) {
+    let row: Option<protocol.ScheduleRun> = if Automations.find_run(a.runs, id) is .Some(index) {
+        Option.Some(a.runs[index].clone())
+    } else if Automations.find_run(a.history, id) is .Some(index) {
+        Option.Some(a.history[index].clone())
+    } else if a.detail is .Some(current) && current.id == id {
+        a.detail.clone()
+    } else { Option.None }
+    let .Some(run) = row else { return }
+    a.detail_signal=ScheduleSignal {}
+    a.opened_run = id.clone()
+    a.detail = .Some(run.clone())
+    a.detail_error = ""
+    a.detail_schedule = run.schedule_id.clone()
+    a.revision += 1
+    issue_detail(mut a, mut s)
+    if run.result is .Some(result) && result.unread {
+        a.update_run(mut s, id, .Some(false), .None)
+    }
+}
+
+pub fn Automations.close_run(mut a: Automations, mut s: Connection) {
+    if a.detail_ticket != 0 { let _ = s.retract(a.detail_ticket); a.detail_ticket = 0 }
+    a.opened_run = ""
+    a.detail = .None
+    a.detail_error = ""
+    a.detail_key = ""
+    a.detail_schedule = ""
+    a.revision += 1
+}
+
+fn detail_state(mut a: Automations, mut s: Connection) {
+    let .Some(reply) = s.receipt(a.detail_ticket) else { return }
+    a.detail_ticket = 0
+    if a.detail_key != "${a.host}|${a.opened_run}" { return }
+    if !reply.ok() {
+        a.detail_error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+        a.revision += 1
+        return
+    }
+    let parsed: Option<Vec<protocol.ScheduleRun>> = try protocol.parse_runs(reply.data)
+    let .Some(rows) = parsed else {
+        a.detail_error = "invalid-result"
+        a.revision += 1
+        return
+    }
+    if ais_active(a.detail) {
+        // The inbox row is live; keep the selected detail current while also
+        // looking for a terminal copy in the host history.
+        if Automations.find_run(rows, a.opened_run) is .Some(index) {
+            let row = rows[index].clone()
+            if !ais_active(.Some(row.clone())) {
+                a.detail = .Some(row)
+                a.detail_error = ""
+            }
+        }
+    } else if Automations.find_run(rows, a.opened_run) is .Some(index) {
+        let row = rows[index].clone()
+        a.detail = .Some(row)
+        a.detail_error = ""
+    }
+    a.detail_error = ""
+    a.revision += 1
+}
+
+priv fn ais_active(run: Option<protocol.ScheduleRun>) -> bool {
+    let .Some(row) = run else { return false }
+    if row.status == "running" || row.status == "waiting-for-approval" { return true }
+    row.result is .Some(result) && result.stop_reason is .Some(reason) && reason == "retry-pending"
+}
+
+pub fn Automations.reload_detail(mut a: Automations, mut s: Connection) {
+    a.detail_error = ""
+    if !a.opened_run.is_empty() { issue_detail(mut a, mut s) }
+}
+
+pub fn Automations.notify(mut a: Automations, mut s: Connection) {
+    if !a.open { return }
+    reset_schedule_signals(mut a)
+    a.load_error = ""
+    a.history_error = ""
+    a.detail_error = ""
+    a.refresh_snapshot(mut s)
+    if !a.selected.is_empty() { issue_history(mut a, mut s) }
+    if !a.opened_run.is_empty() { issue_detail(mut a, mut s) }
+}

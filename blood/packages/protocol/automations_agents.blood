@@ -1,0 +1,100 @@
+namespace protocol
+
+priv fn string_array(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(found) = row.opt_field(key)? else { return move out }
+    let list = found
+    while list.next_elem()? is .Some(item) { out.push(item.as_str()?) }
+    move out
+}
+
+priv fn capability_models(caps: std.json.Cursor) -> Vec<AutomationModelChoice> fails { std.json.Bad, Rejection } {
+    let out: Vec<AutomationModelChoice> = []
+    let .Some(models) = caps.opt_field("models")? else { return move out }
+    let base_efforts = string_array(caps, "efforts")?
+    let default_effort = caps.str_or("defaultEffort", "")?
+    while models.next_elem()? is .Some(item) {
+        if out.len() >= 1024 { break }
+        let bare = item.kind()? is .Str
+        let id = if bare { item.as_str()? } else { required_text(item, "id")? }
+        if id.is_empty() { continue }
+        let label = if bare { id.clone() } else { item.str_or("label", id)? }
+        let efforts = if caps.opt_field("modelEfforts")? is .Some(map) && map.opt_field(id)? is .Some(list) {
+            let values: Vec<str> = []
+            let source = list
+            while source.next_elem()? is .Some(value) { values.push(value.as_str()?) }
+            move values
+        } else { base_efforts.clone() }
+        let chosen = if caps.opt_field("modelDefaultEfforts")? is .Some(map) && map.opt_field(id)? is .Some(value) {
+            let preferred = value.as_str()?
+            if efforts.contains(preferred) { preferred.clone() } else { "" }
+        } else if efforts.contains(default_effort) { default_effort.clone() } else if !efforts.is_empty() { efforts[0].clone() } else { "" }
+        let mut_fast = false
+        if caps.opt_field("fastModels")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(value) {
+                if value.as_str()? == id && caps.str_or("fastDisabledReason", "")?.is_empty() { mut_fast = true }
+            }
+        }
+        out.push(AutomationModelChoice { id: move id, label: move label, efforts: move efforts, preferred: move chosen, fast: mut_fast })
+    }
+    move out
+}
+
+pub fn gui_agent(raw: str) -> Option<GuiAgent> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    let installed = row.bool_or("installed", false)?
+    let auth = row.str_or("authState", "unknown")?
+    let caps = row.field("capabilities")?
+    let mut_modes = string_array(caps, "presentationModes")?
+    if mut_modes.is_empty() { mut_modes.push(caps.str_or("presentationMode", "terminal")?) }
+    if !mut_modes.contains("gui") { return .None }
+    let effective_auth = if row.opt_field("presentationAuthStates")? is .Some(states) {
+        states.str_or("gui", auth)?
+    } else { auth.clone() }
+    if !installed || effective_auth == "missing" { return .None }
+    let over: Option<std.json.Cursor> = if caps.opt_field("presentationCapabilities")? is .Some(by_mode) {
+        by_mode.opt_field("gui")?
+    } else { Option.None }
+    let .Some(chosen) = over else {
+        let models = capability_models(caps)?
+        if models.is_empty() { return .None }
+        return .Some(GuiAgent {
+            kind: required_text(row, "kind")?, label: row.str_or("label", "")?
+            one_shot: caps.bool_or("supportsTextOnlyOneShot", false) ?? false
+            models: move models
+        })
+    }
+    let presented = chosen
+    let _ = caps
+    let models = capability_models(presented)?
+    if models.is_empty() { return .None }
+    .Some(GuiAgent {
+        kind: required_text(row, "kind")?, label: row.str_or("label", "")?
+        one_shot: presented.bool_or("supportsTextOnlyOneShot", false) ?? false
+        models: move models
+    })
+}
+
+pub fn effort_canonical(value: str) -> str {
+    let key = std.text.ascii_lower_str(trim_js(value))
+    if key == "extra-high" || key == "extra_high" || key == "very-high" { return "xhigh" }
+    move key
+}
+
+pub fn resolve_effort(agent: GuiAgent, model: str, preferred: str) -> str {
+    for choice in agent.models {
+        if choice.id == model {
+            if !preferred.is_empty() && choice.efforts.contains(preferred) { return preferred.clone() }
+            return choice.preferred.clone()
+        }
+    }
+    ""
+}
+
+pub fn model_label(agent: GuiAgent, model: str) -> str {
+    for choice in agent.models {
+        if choice.id == model { return choice.label.clone() }
+    }
+    model.clone()
+}

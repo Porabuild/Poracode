@@ -86,6 +86,16 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 }
             }
         }
+        "schedule-upserted" | "schedule-deleted" | "schedule-run-updated" => {
+            // The event may be a redacted notification. The selected owner
+            // supplies the full snapshot, run history and filtered inbox.
+            let id=event.str_or("scheduleId","")??""
+            if s.schedule_notice is .Some(previous) && previous!=id {
+                // A replay can deliver changes to several tasks before projection.
+                s.schedule_notice=.Some("")
+            } else {s.schedule_notice=.Some(id)}
+            s.schedules_seq=seq
+        }
         "remote-projects-changed" => {
             if event.str_or("mode", "")? == "signal" { return s.refresh_projects(seq)? }
             s.workspace.projects = project_list(event.field("projects")?)?

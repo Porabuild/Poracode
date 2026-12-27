@@ -2809,5 +2809,299 @@
         "cases": [3, 11, 12]
       }
     }
+  },
+  "automation-groups": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/automations.blood",
+      "packages/protocol/automations_agents.blood",
+      "packages/protocol/automations_dates.blood",
+      "packages/protocol/automations_decode.blood",
+      "packages/protocol/automations_drafts.blood",
+      "packages/protocol/automations_encode.blood",
+      "packages/protocol/automations_presentation.blood",
+      "packages/protocol/automations_recurrence.blood",
+      "packages/protocol/automations_requests.blood",
+      "packages/protocol/automations_runs.blood",
+      "packages/protocol/zone_rules.blood",
+      "packages/protocol/zones.blood",
+      "scripts/zone-data.mjs"
+    ],
+    "checks": [
+      "packages/protocol/automations_tests.blood#automation groups separate finished paused running and attention tasks",
+      "packages/protocol/automations_tests.blood#automation groups order by next run, omit empty groups and match name or instructions",
+      "packages/protocol/automations_tests.blood#run preview strips markdown, prefers errors and shows the last shell line"
+    ],
+    "suites": {
+      "src/renderer/views/AutomationsView/model/automationGroups.test.ts": {
+        "digest": "830ef2219f8c5f03a61948af20691f5bcea4919572f7bc1ace5ce61306bb69bf",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/views/AutomationsView/model/scheduleRunStatus.test.ts": {
+        "digest": "0605be60e458e4d9df06b4869e28d8e892ed67abdd2eeb81c2eb61ff1d1faaf6",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "automation-drafts": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/automations.blood",
+      "packages/protocol/automations_agents.blood",
+      "packages/protocol/automations_dates.blood",
+      "packages/protocol/automations_decode.blood",
+      "packages/protocol/automations_drafts.blood",
+      "packages/protocol/automations_encode.blood",
+      "packages/protocol/automations_presentation.blood",
+      "packages/protocol/automations_recurrence.blood",
+      "packages/protocol/automations_requests.blood",
+      "packages/protocol/automations_runs.blood",
+      "packages/protocol/zone_rules.blood",
+      "packages/protocol/zones.blood",
+      "scripts/zone-data.mjs",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/time.blood",
+      "packages/shell_desktop/paths.c",
+      "packages/ui_app/automations_pickers.blood"
+    ],
+    "checks": [
+      "packages/protocol/automations_calendar_tests.blood#nextScheduleRunAt preserves local hourly weekly and interval boundaries",
+      "packages/protocol/automations_calendar_tests.blood#New York and London keep the chosen wall time across seasons",
+      "packages/protocol/automations_calendar_tests.blood#wall-clock schedules skip nonexistent minutes and run only once in a repeated hour",
+      "packages/protocol/automations_calendar_tests.blood#cron rejects hash extensions before calculation and searches through the non-leap century",
+      "packages/protocol/automations_calendar_tests.blood#intervals skip missed slots without moving the thirty-minute cadence",
+      "packages/protocol/automations_calendar_tests.blood#schedule validation rejects out of range intervals, invalid cron and unknown zones",
+      "packages/protocol/automations_calendar_tests.blood#calendar offsets, aliases, fractional zones and end dates use the local day",
+      "packages/protocol/automations_calendar_tests.blood#all schedule menu zones have an invertible, allocation-free ordinary wall time",
+      "packages/protocol/automations_tests.blood#schedule drafts default to declared effort and round-trip Home or project scope",
+      "packages/protocol/automations_tests.blood#schedule drafts round-trip and validate every recurrence family",
+      "packages/protocol/automations_tests.blood#schedule drafts keep safe automation defaults and heartbeat guardrails",
+      "packages/protocol/automations_tests.blood#schedule drafts keep shell commands separate and require real input",
+      "packages/protocol/automations_tests.blood#schedule drafts send null or the whole local end day and reject an end before the next run",
+      "tests/automations-browser.test.mjs#automation snapshots and suggestions"
+    ],
+    "suites": {
+      "src/renderer/views/AutomationsView/model/scheduleDraft.test.ts": {
+        "digest": "619fc7d9cdd9960ea42cdf2d48134e3097be9e68d1b872b4736af4ad66c21196",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+        ]
+      }
+    }
+  },
+  "automation-snapshots": {
+    "complete": true,
+    "features": [
+      "http:automations-snapshot",
+      "http:schedule-run-inbox",
+      "http:schedule-runs-read",
+      "event:schedule-upserted",
+      "event:schedule-deleted",
+      "event:schedule-run-updated"
+    ],
+    "implementation": [
+      "packages/protocol/automations.blood",
+      "packages/protocol/automations_agents.blood",
+      "packages/protocol/automations_dates.blood",
+      "packages/protocol/automations_decode.blood",
+      "packages/protocol/automations_drafts.blood",
+      "packages/protocol/automations_encode.blood",
+      "packages/protocol/automations_presentation.blood",
+      "packages/protocol/automations_recurrence.blood",
+      "packages/protocol/automations_requests.blood",
+      "packages/protocol/automations_runs.blood",
+      "packages/protocol/zone_rules.blood",
+      "packages/protocol/zones.blood",
+      "scripts/zone-data.mjs",
+      "packages/state/automations.blood",
+      "packages/state/automations_drafts.blood",
+      "packages/state/automations_mutations.blood",
+      "packages/state/automations_runs.blood",
+      "packages/state/automations_signals.blood",
+      "packages/state/automations_snapshot.blood",
+      "packages/state/automations_sync.blood",
+      "packages/state/automations_toggles.blood",
+      "packages/state/events.blood",
+      "packages/state/connection.blood",
+      "packages/protocol/auth.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/ui_app/automations_navigation.blood"
+    ],
+    "checks": [
+      "packages/state/automations_tests.blood#automation snapshot ownership clears old queries retains transient rows and refreshes without stale writes",
+      "packages/state/automations_tests.blood#loads older automation results through the narrow inbox read",
+      "packages/state/automations_tests.blood#automation snapshot ignores older hosts uses the current query and reads only on signals",
+      "packages/state/automations_tests.blood#schedule run details stay live after inbox removal and reject late responses",
+      "packages/state/automations_tests.blood#schedule signals invalidate all three reads only once per stream sequence and reset at owner changes",
+      "packages/state/automations_tests.blood#automation options require an advertised protocol version and refresh on reconnect after ready",
+      "packages/state/automations_tests.blood#all results use a fresh cursor per page and publish complete snapshots atomically",
+      "packages/state/automations_tests.blood#an older mutation refresh sees the current host filter search and page limit",
+      "packages/state/automations_tests.blood#matching host notifications coalesce after 100ms with one trailing refresh and no idle polling",
+      "packages/state/automations_tests.blood#schedule details follow matching signals after leaving inbox and recover errors without polling",
+      "packages/state/automations_tests.blood#a late detail response cannot replace a different run or the same id on another host",
+      "tests/automations-browser.test.mjs#automation snapshots and suggestions"
+    ],
+    "suites": {
+      "src/renderer/views/AutomationsView/hooks/useAutomationSnapshot.test.ts": {
+        "digest": "9a9d7673e04fbb7979cd151ab71caa602d62c1c2cd569a7f4b469ca8ba69102b",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/views/AutomationsView/hooks/useScheduleRunDetails.test.ts": {
+        "digest": "eadf410456ff65f4c171f82a7860a2b8cf475e3c994b380acb695c201e7588d0",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "automation-execution-controls": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/automations.blood",
+      "packages/protocol/automations_agents.blood",
+      "packages/protocol/automations_dates.blood",
+      "packages/protocol/automations_decode.blood",
+      "packages/protocol/automations_drafts.blood",
+      "packages/protocol/automations_encode.blood",
+      "packages/protocol/automations_presentation.blood",
+      "packages/protocol/automations_recurrence.blood",
+      "packages/protocol/automations_requests.blood",
+      "packages/protocol/automations_runs.blood",
+      "packages/protocol/zone_rules.blood",
+      "packages/protocol/zones.blood",
+      "scripts/zone-data.mjs",
+      "packages/state/automations.blood",
+      "packages/state/automations_drafts.blood",
+      "packages/state/automations_mutations.blood",
+      "packages/state/automations_runs.blood",
+      "packages/state/automations_signals.blood",
+      "packages/state/automations_snapshot.blood",
+      "packages/state/automations_sync.blood",
+      "packages/state/automations_toggles.blood",
+      "packages/state/events.blood",
+      "packages/state/connection.blood",
+      "packages/protocol/auth.blood",
+      "packages/ui_app/automations.blood",
+      "packages/ui_app/automations_agents.blood",
+      "packages/ui_app/automations_controls.blood",
+      "packages/ui_app/automations_details.blood",
+      "packages/ui_app/automations_dialogs.blood",
+      "packages/ui_app/automations_editor.blood",
+      "packages/ui_app/automations_events.blood",
+      "packages/ui_app/automations_layout.blood",
+      "packages/ui_app/automations_list.blood",
+      "packages/ui_app/automations_navigation.blood",
+      "packages/ui_app/automations_pickers.blood",
+      "packages/ui_app/automations_presentation.blood",
+      "packages/ui_app/automations_presets.blood",
+      "packages/ui_app/automations_runs.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/app_web/edit.blood"
+    ],
+    "checks": [
+      "packages/ui_app/automations_tests.blood#the end date field survives an empty edit until a complete local date is entered",
+      "packages/ui_app/automations_tests.blood#execution guardrails follow mode and scope and select the newest eligible conversation"
+    ],
+    "suites": {
+      "src/renderer/views/AutomationsView/editor/EndDateRow.test.tsx": {
+        "digest": "0b9e90b477cb1409fd05fa4402091accd32133f597a4a5d65bf533fa3449595c",
+        "cases": [1]
+      },
+      "src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.test.tsx": {
+        "digest": "53604f13c7f8ab19639e34b5875d266e599e33f51accc3181e3785a5309fed46",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "automation-workspace": {
+    "complete": false,
+    "features": [
+      "view:AutomationsView",
+      "http:schedule-run-command",
+      "http:schedules-command",
+      "discovery:schedules"
+    ],
+    "implementation": [
+      "packages/protocol/automations.blood",
+      "packages/protocol/automations_agents.blood",
+      "packages/protocol/automations_dates.blood",
+      "packages/protocol/automations_decode.blood",
+      "packages/protocol/automations_drafts.blood",
+      "packages/protocol/automations_encode.blood",
+      "packages/protocol/automations_presentation.blood",
+      "packages/protocol/automations_recurrence.blood",
+      "packages/protocol/automations_requests.blood",
+      "packages/protocol/automations_runs.blood",
+      "packages/protocol/zone_rules.blood",
+      "packages/protocol/zones.blood",
+      "scripts/zone-data.mjs",
+      "packages/ui_app/automations.blood",
+      "packages/ui_app/automations_agents.blood",
+      "packages/ui_app/automations_controls.blood",
+      "packages/ui_app/automations_details.blood",
+      "packages/ui_app/automations_dialogs.blood",
+      "packages/ui_app/automations_editor.blood",
+      "packages/ui_app/automations_events.blood",
+      "packages/ui_app/automations_layout.blood",
+      "packages/ui_app/automations_list.blood",
+      "packages/ui_app/automations_navigation.blood",
+      "packages/ui_app/automations_pickers.blood",
+      "packages/ui_app/automations_presentation.blood",
+      "packages/ui_app/automations_presets.blood",
+      "packages/ui_app/automations_runs.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/app_web/edit.blood",
+      "packages/state/automations.blood",
+      "packages/state/automations_drafts.blood",
+      "packages/state/automations_mutations.blood",
+      "packages/state/automations_runs.blood",
+      "packages/state/automations_signals.blood",
+      "packages/state/automations_snapshot.blood",
+      "packages/state/automations_sync.blood",
+      "packages/state/automations_toggles.blood",
+      "packages/state/events.blood",
+      "packages/state/connection.blood",
+      "packages/protocol/auth.blood",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/time.blood",
+      "packages/shell_desktop/paths.c"
+    ],
+    "checks": [
+      "packages/state/automations_tests.blood#automation snapshot ownership clears old queries retains transient rows and refreshes without stale writes",
+      "packages/state/automations_tests.blood#loads older automation results through the narrow inbox read",
+      "packages/state/automations_tests.blood#automation snapshot ignores older hosts uses the current query and reads only on signals",
+      "packages/state/automations_tests.blood#schedule run details stay live after inbox removal and reject late responses",
+      "packages/state/automations_tests.blood#automation mutations use exact v3 commands, optimistic toggles and late reply guards",
+      "packages/state/automations_tests.blood#automation result triage updates state, archives, cancels and refreshes the inbox",
+      "packages/state/automations_tests.blood#automation host switch, permissions and empty selection are safe",
+      "packages/state/automations_tests.blood#schedule signals invalidate all three reads only once per stream sequence and reset at owner changes",
+      "packages/state/automations_tests.blood#automation options require an advertised protocol version and refresh on reconnect after ready",
+      "packages/state/automations_tests.blood#stale automation controls and read-only views never change enabled state or queue a write",
+      "packages/state/automations_tests.blood#all results use a fresh cursor per page and publish complete snapshots atomically",
+      "packages/state/automations_tests.blood#an older mutation refresh sees the current host filter search and page limit",
+      "packages/state/automations_tests.blood#matching host notifications coalesce after 100ms with one trailing refresh and no idle polling",
+      "packages/state/automations_tests.blood#schedule details follow matching signals after leaving inbox and recover errors without polling",
+      "packages/state/automations_tests.blood#a late detail response cannot replace a different run or the same id on another host",
+      "packages/state/automations_tests.blood#a failed second toggle rolls back to the acknowledged value and a foreign receipt stays fenced",
+      "packages/ui_app/automations_tests.blood#automations show the paired empty state across desktop split, desktop rail, desktop web and compact phone widths",
+      "packages/ui_app/automations_tests.blood#automations desktop detail runs optimistic toggles, editor guards, delete confirmation and option gating",
+      "packages/ui_app/automations_tests.blood#automations compact keeps one pane, opens result triage and lays out the phone editor",
+      "packages/ui_app/automations_tests.blood#automations suggestions, command output and saved result details stay honest in the phone layout",
+      "packages/ui_app/automations_tests.blood#automations split menu starts an agent chat, filters duplicate suggestions and opens linked conversations",
+      "packages/ui_app/automations_tests.blood#the end date field survives an empty edit until a complete local date is entered",
+      "packages/ui_app/automations_tests.blood#execution guardrails follow mode and scope and select the newest eligible conversation",
+      "tests/automations-browser.test.mjs#automation snapshots and suggestions"
+    ],
+    "suites": {
+      "src/renderer/views/AutomationsView/AutomationsView.test.tsx": {
+        "digest": "804eb646496209e065795ad44f76743360eb38ad2e0a19fc60fe7814d552c26a",
+        "cases": [9, 10, 11, 12, 13, 17, 18, 22, 23, 24, 25, 26, 27, 30, 31, 32]
+      }
+    }
   }
 }

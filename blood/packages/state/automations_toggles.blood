@@ -1,0 +1,95 @@
+namespace state
+
+fn start_toggle_for(mut a: Automations, mut s: Connection, id: str) {
+    let .Some(index) = a.toggles.find_index { edge => edge.id == id && !edge.active } else { return }
+    if a.toggles[index].active { return }
+    let .Some(task_index) = a.find(id) else { return }
+    let desired = a.toggles[index].desired
+    let baseline = a.toggles[index].baseline
+    let draft = protocol.task_draft(a.schedules[task_index], a.draft.device_zone, s.wall_ms)
+    draft.enabled = desired
+    let body = protocol.update_body(id, draft)
+    a.error = ""
+    let token=if automation_write(a,s,"schedules-command") {
+        issue_json(mut s,"schedules-command",Command {body:move body})
+    } else {0u64}
+    if token == 0 {
+        let _=a.toggles.try_remove(index)
+        a.schedules[task_index].enabled=baseline
+        a.revision+=1
+        a.error = "unavailable"
+        return
+    }
+    a.toggles[index].active = true
+    a.jobs.push(MutationJob {
+        token, kind: "toggle", id: id.clone(), epoch: a.epoch, host: a.host.clone()
+        enabled: desired, baseline
+    })
+    a.revision += 1
+}
+
+pub fn Automations.toggle_enabled(mut a: Automations, mut s: Connection, id: str) {
+    let .Some(index) = a.find(id) else { return }
+    if !automation_write(a,s,"schedules-command") {return}
+    interrupt_snapshot(mut a,mut s,true)
+    let current = a.schedules[index].enabled
+    let desired = !current
+    a.schedules[index].enabled = desired
+    a.revision += 1
+    if (a.toggles.find_index { edge => edge.id == id }) is .Some(edge) {
+        a.toggles[edge].desired = desired
+    } else {
+        a.toggles.push(ToggleEdge { id: id.clone(), desired, baseline: current, active: false })
+    }
+    start_toggle_for(mut a, mut s, id)
+}
+
+fn finish_toggle(mut a: Automations, mut s: Connection, job: MutationJob, reply: Receipt) {
+    let ok = reply.ok()
+    let parsed: Option<protocol.SchedulesResponse> = if ok { try protocol.parse_schedules_response(reply.data) } else { .None }
+    let next_task:Option<protocol.ScheduledTask> = if parsed is .Some(response) && response.schedule is .Some(task) && task.id==job.id {
+        Option.Some(task.clone())
+    } else {Option.None}
+    let .Some(next)=next_task else {
+        // Failure: restore baseline only if the row still shows the attempted
+        // value; a newer click keeps its optimistic value for the queued write.
+        let .Some(task_index) = a.find(job.id) else { return }
+        if a.schedules[task_index].enabled == job.enabled {
+            a.schedules[task_index].enabled = job.baseline
+        }
+        let .Some(edge) = a.toggles.find_index { item => item.id == job.id } else {
+            a.error = if ok {"invalid-result"} else if reply.error.is_empty() {"host-error"} else {reply.error.clone()}
+            a.revision += 1
+            return
+        }
+        let desired = a.toggles[edge].desired
+        if desired != job.enabled {
+            a.toggles[edge].active = false
+            start_toggle_for(mut a, mut s, job.id)
+            a.error = if ok {"invalid-result"} else if reply.error.is_empty() {"host-error"} else {reply.error.clone()}
+        } else {
+            let _ = a.toggles.try_remove(edge)
+            a.error = if ok {"invalid-result"} else if reply.error.is_empty() {"host-error"} else {reply.error.clone()}
+        }
+        a.revision += 1
+        return
+    }
+    interrupt_snapshot(mut a,mut s,false)
+    let next_id = next.id.clone()
+    let next_enabled = next.enabled
+    a.replace_task(next)
+    let .Some(edge) = a.toggles.find_index { item => item.id == job.id } else {
+        a.revision += 1
+        return
+    }
+    let desired = a.toggles[edge].desired
+    if desired != next_enabled {
+        a.toggles[edge].baseline=next_enabled
+        if a.find(next_id) is .Some(index) { a.schedules[index].enabled = desired }
+        a.toggles[edge].active = false
+        start_toggle_for(mut a, mut s, job.id)
+    } else {
+        let _ = a.toggles.try_remove(edge)
+    }
+    a.revision += 1
+}

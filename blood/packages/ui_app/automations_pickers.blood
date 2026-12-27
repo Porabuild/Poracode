@@ -1,0 +1,277 @@
+namespace ui_app
+
+fn automation_apply_pick(mut s: Model, field: str, index: u64) {
+    let options = automation_options(s, field)
+    if index >= options.len() {
+        s.automations.data.pick = ""
+        return
+    }
+    let id = options[index].id.clone()
+    if field == "filter" {
+        s.automations.data.set_result_filter(mut s.connection, id)
+        s.automations.data.pick = ""
+        return
+    }
+    if field == "machine" {
+        s.automations.data.pick = ""
+        s.automations.data.revision += 1
+        return
+    }
+    let draft = s.automations.data.draft.clone()
+    if field == "project" {
+        if id.is_empty() || id == protocol.AUTOMATION_HOME_PROJECT { draft.project_id = .None }
+        else { draft.project_id = .Some(id) }
+        draft.heartbeat_target = ""
+    } else if field == "agent" {
+        let sep = id.find("|") ?? id.len()
+        let kind = id[0..sep].clone()
+        let model = if sep < id.len() { id[sep + 1..id.len()].clone() } else { "" }
+        let agent_opt = automation_selected_agent(s, kind)
+        let effort = if agent_opt is .Some(agent) { protocol.resolve_effort(agent, model, "") } else { "" }
+        let fast_ok = if agent_opt is .Some(agent) {
+            agent.models.any { item => item.id == model && item.fast }
+        } else { false }
+        if kind != draft.agent_kind { draft.heartbeat_target = "" }
+        draft.agent_kind = move kind
+        draft.model = move model
+        draft.effort = move effort
+        if !fast_ok { draft.fast = false }
+    } else if field == "effort" {
+        draft.effort = id
+    } else if field == "repeat" {
+        draft.repeat_mode = id.clone()
+        if id == "cron" && draft.time_zone == protocol.AUTOMATION_DEVICE_ZONE { draft.time_zone = draft.device_zone.clone() }
+    } else if field == "time" {
+        draft.time = id
+    } else if field == "timezone" {
+        draft.time_zone = id
+    } else if field == "interval_unit" {
+        draft.interval_unit = id
+    } else if field == "automation_mode" {
+        draft.automation_mode = id.clone()
+        if id == "heartbeat" {
+            let targets = automation_heartbeat_threads(s, draft)
+            let valid = for thread in targets {
+                if thread.id == draft.heartbeat_target { break true }
+            } else { false }
+            if !valid { draft.heartbeat_target = if targets.is_empty() { "" } else { targets[0].id.clone() } }
+        }
+    } else if field == "heartbeat_target" {
+        draft.heartbeat_target = id
+    } else if field == "misfire" {
+        draft.misfire = id
+    } else if field == "retry_kind" {
+        draft.retry_kind = id
+    } else if field == "completion_kind" {
+        draft.completion_kind = id
+    } else if field == "ends" {
+        if id == "date" {
+            draft.ends_on = protocol.local_date_from_ms(protocol.wall_time(s.device_zone,automation_now(s)+30i64*86400000))
+        } else {
+            draft.ends_on = ""
+        }
+    }
+    s.automations.data.draft = move draft
+    s.automations.data.pick = ""
+    s.automations.data.revision += 1
+}
+
+fn automation_options(s: Model, field: str) -> Vec<AutoOption> {
+    let draft = s.automations.data.draft.clone()
+    let out: Vec<AutoOption> = []
+    if field == "filter" {
+        out.push(AutoOption { id: "unread", label: s.catalog.text("Unread").to_owned() })
+        out.push(AutoOption { id: "all", label: s.catalog.text("All").to_owned() })
+        out.push(AutoOption { id: "archived", label: s.catalog.text("Archived").to_owned() })
+    } else if field == "create" {
+        out.push(AutoOption { id: "create", label: s.catalog.text("Create automation").to_owned() })
+        out.push(AutoOption { id: "agent", label: s.catalog.text("Create with Agent").to_owned() })
+    } else if field == "machine" {
+        let name = if s.connection.label.is_empty() { s.catalog.text("Connections").to_owned() } else { s.connection.label.clone() }
+        out.push(AutoOption { id: s.connection.host_id.clone(), label: move name })
+    } else if field == "project" {
+        out.push(AutoOption { id: protocol.AUTOMATION_HOME_PROJECT.clone(), label: s.catalog.text("Home").to_owned() })
+        let has_selected = draft.project_id is .None
+        for project in s.connection.workspace.projects {
+            if project.id == protocol.AUTOMATION_HOME_PROJECT { continue }
+            if draft.project_id is .Some(id) && id == project.id { has_selected = true }
+            out.push(AutoOption { id: project.id.clone(), label: project.name.clone(), detail: project.path.clone() })
+        }
+        if !has_selected {
+            if draft.project_id is .Some(id) {
+                out.push(AutoOption { id: id.clone(), label: s.catalog.text("Unavailable project").to_owned() })
+            }
+        }
+    } else if field == "agent" {
+        for agent in automation_agents(s) {
+            for model in agent.models {
+                out.push(AutoOption {
+                    id: "${agent.kind}|${model.id}"
+                    label: "${agent.label} · ${model.label}"
+                    detail: model.id.clone()
+                })
+            }
+        }
+    } else if field == "effort" {
+        if automation_selected_agent(s, draft.agent_kind) is .Some(agent) {
+            for model in agent.models {
+                if model.id == draft.model {
+                    for effort in model.efforts {
+                        out.push(AutoOption { id: effort.clone(), label: automation_effort_label(s, effort) })
+                    }
+                    break
+                }
+            }
+        }
+    } else if field == "repeat" {
+        for pair in [
+            ("hourly", "Hourly"), ("interval", "Interval"), ("daily", "Daily"), ("weekdays", "Weekdays"),
+            ("weekly", "Weekly"), ("custom", "Custom"), ("cron", "Cron"), ("once", "One time")
+        ] {
+            let id = pair.0.clone()
+            let label = s.catalog.text(pair.1).to_owned()
+            out.push(AutoOption { id: move id, label: move label })
+        }
+    } else if field == "time" {
+        if draft.repeat_mode == "hourly" {
+            for minute in [0u64, 15, 30, 45] {
+                let id = "00:${automation_pad2(minute)}"
+                let label = if minute == 0 { s.catalog.text("On the hour").to_owned() }
+                    else { s.catalog.text("{minute} minutes past the hour").to_owned().replace("{minute}", "$minute") }
+                out.push(AutoOption { id: move id, label: move label })
+            }
+        } else {
+            for index in 0..96u64 {
+                let hour = index / 4
+                let minute = (index % 4) * 15
+                let id = "${automation_pad2(hour)}:${automation_pad2(minute)}"
+                out.push(AutoOption { id: id.clone(), label: automation_time_label(s, id) })
+            }
+        }
+    } else if field == "timezone" {
+        let device = s.device_zone.clone()
+        let current = if draft.time_zone.is_empty() { device.clone() } else { draft.time_zone.clone() }
+        let zones:Vec<str> = [current,device,"UTC"]
+        for zone in protocol.SCHEDULE_ZONES.split("\n") {zones.push(zone.clone())}
+        let added=Set.new<str>()
+        for value in zones {
+            if value.is_empty() || !added.insert(value.clone()) {continue}
+            if draft.repeat_mode == "cron" && value == protocol.AUTOMATION_DEVICE_ZONE { continue }
+            let label = if value == protocol.AUTOMATION_DEVICE_ZONE { s.catalog.text("Desktop local time").to_owned() }
+                else { value.replace("_", " ") }
+            out.push(AutoOption { id: value.clone(), label: label.clone() })
+        }
+    } else if field == "interval_unit" {
+        out.push(AutoOption { id: "minutes", label: s.catalog.text("Minutes").to_owned() })
+        out.push(AutoOption { id: "hours", label: s.catalog.text("Hours").to_owned() })
+        out.push(AutoOption { id: "days", label: s.catalog.text("Days").to_owned() })
+    } else if field == "automation_mode" {
+        out.push(AutoOption { id: "new-thread", label: s.catalog.text("Single pass").to_owned() })
+        out.push(AutoOption { id: "heartbeat", label: s.catalog.text("Heartbeat").to_owned() })
+    } else if field == "heartbeat_target" {
+        let targets = automation_heartbeat_threads(s, draft)
+        let found = false
+        for thread in targets {
+            if thread.id == draft.heartbeat_target { found = true }
+            out.push(AutoOption { id: thread.id.clone(), label: thread.title.clone() })
+        }
+        if !draft.heartbeat_target.is_empty() && !found {
+            out.push(AutoOption { id: draft.heartbeat_target.clone(), label: s.catalog.text("Unavailable conversation").to_owned() })
+        }
+    } else if field == "misfire" {
+        out.push(AutoOption { id: "skip", label: s.catalog.text("Skip missed runs").to_owned() })
+        out.push(AutoOption { id: "coalesce", label: s.catalog.text("Run once after reopening").to_owned() })
+        out.push(AutoOption { id: "run-latest", label: s.catalog.text("Run the latest missed run").to_owned() })
+    } else if field == "retry_kind" {
+        out.push(AutoOption { id: "none", label: s.catalog.text("No retries").to_owned() })
+        out.push(AutoOption { id: "fixed", label: s.catalog.text("Fixed delay").to_owned() })
+        out.push(AutoOption { id: "exponential", label: s.catalog.text("Exponential backoff").to_owned() })
+    } else if field == "ends" {
+        out.push(AutoOption { id: "never", label: s.catalog.text("Never").to_owned() })
+        out.push(AutoOption { id: "date", label: s.catalog.text("After a date").to_owned() })
+    }
+    move out
+}
+
+fn automation_pick_label(s: Model, field: str) -> str {
+    match field {
+        "filter" => s.catalog.text("Filter results").to_owned()
+        "machine" => s.catalog.text("Connections").to_owned()
+        "create" => s.catalog.text("Create automation").to_owned()
+        "project" => s.catalog.text("Project").to_owned()
+        "agent" => s.catalog.text("Agent").to_owned()
+        "effort" => s.catalog.text("Effort levels").to_owned()
+        "repeat" => s.catalog.text("Repeat").to_owned()
+        "time" => s.catalog.text(if s.automations.data.draft.repeat_mode == "hourly" { "Minute" } else { "Time" }).to_owned()
+        "timezone" => s.catalog.text("Time zone").to_owned()
+        "interval_unit" => s.catalog.text("Interval unit").to_owned()
+        "automation_mode" => s.catalog.text("Execution mode").to_owned()
+        "heartbeat_target" => s.catalog.text("Conversation").to_owned()
+        "misfire" => s.catalog.text("Missed runs").to_owned()
+        "retry_kind" => s.catalog.text("Retry policy").to_owned()
+        "ends" => s.catalog.text("Ends").to_owned()
+        _ => s.catalog.text("Select").to_owned()
+    }
+}
+
+fn automation_pick_value(s: Model, field: str) -> str {
+    let draft = s.automations.data.draft.clone()
+    match field {
+        "machine" => s.connection.host_id.clone()
+        "project" => if draft.project_id is .Some(id) { id.clone() } else { protocol.AUTOMATION_HOME_PROJECT.clone() }
+        "agent" => "${draft.agent_kind}|${draft.model}"
+        "effort" => draft.effort.clone()
+        "repeat" => draft.repeat_mode.clone()
+        "time" => draft.time.clone()
+        "timezone" => if draft.repeat_mode == "cron" && draft.time_zone == protocol.AUTOMATION_DEVICE_ZONE {
+            draft.device_zone.clone()
+        } else { draft.time_zone.clone() }
+        "interval_unit" => draft.interval_unit.clone()
+        "automation_mode" => draft.automation_mode.clone()
+        "heartbeat_target" => draft.heartbeat_target.clone()
+        "misfire" => draft.misfire.clone()
+        "retry_kind" => draft.retry_kind.clone()
+        "ends" => if draft.ends_on.is_empty() { "never" } else { "date" }
+        "filter" => s.automations.data.result_filter.clone()
+        _ => ""
+    }
+}
+
+fn automation_pick_display(s: Model, field: str) -> str {
+    let value = automation_pick_value(s, field)
+    if field == "timezone" {
+        if value == protocol.AUTOMATION_DEVICE_ZONE {return s.catalog.text("Desktop local time").to_owned()}
+        return value.replace("_"," ")
+    }
+    let options = automation_options(s, field)
+    for option in options {
+        if option.id == value { return option.label.clone() }
+    }
+    if field == "agent" {
+        let sep = value.find("|") ?? value.len()
+        return value[sep + 1..value.len()].clone()
+    }
+    if field == "effort" { return automation_effort_label(s, value) }
+    value
+}
+
+fn automation_start_preset(mut s: Model, id: str, empty: bool) {
+    let found: Option<protocol.SchedulePreset> = .None
+    for preset in protocol.presets() {
+        if preset.id == id { found = .Some(preset.clone()); break }
+    }
+    let .Some(preset) = found else { return }
+    if automation_agents(s).is_empty() { return }
+    let base = automation_blank_draft(s)
+    let title = s.catalog.text(preset.title).to_owned()
+    let draft = protocol.preset_draft(base, preset, title)
+    if empty {
+        let initial = automation_blank_draft(s)
+        let key = protocol.draft_key(initial)
+        s.automations.data.start_new(draft, key)
+        s.automations.data.opened_run = ""
+    } else {
+        s.automations.data.update_draft(draft)
+    }
+    s.sync_automation_docs()
+}

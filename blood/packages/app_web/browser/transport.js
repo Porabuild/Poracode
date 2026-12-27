@@ -163,6 +163,11 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_preferences(handle, ptr, n),
       );
     },
+    deviceZone(zone) {
+      return transfer(encoder.encode(zone), (ptr, n) =>
+        exports.poracode_device_zone(handle, ptr, n),
+      );
+    },
     externalUrl() {
       return guard(() => {
         const ptr = reserve(2048);
@@ -506,6 +511,7 @@ export async function transport(port, redraw, options) {
     n.toString(16).padStart(2, "0"),
   ).join("");
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
+  port.deviceZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const ink = document.createElement("canvas").getContext("2d");
   if (ink) {
     const widths = [];

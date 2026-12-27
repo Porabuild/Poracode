@@ -24385,18 +24385,37 @@
         "treats the paired host of a browser session as remote: supported %s",
         "can create an automation on compact with and without the machine toolbar"
       ],
-      "mapped": {},
+      "mapped": {
+        "9": ["automation-workspace"],
+        "10": ["automation-workspace"],
+        "11": ["automation-workspace"],
+        "12": ["automation-workspace"],
+        "13": ["automation-workspace"],
+        "17": ["automation-workspace"],
+        "18": ["automation-workspace"],
+        "22": ["automation-workspace"],
+        "23": ["automation-workspace"],
+        "24": ["automation-workspace"],
+        "25": ["automation-workspace"],
+        "26": ["automation-workspace"],
+        "27": ["automation-workspace"],
+        "30": ["automation-workspace"],
+        "31": ["automation-workspace"],
+        "32": ["automation-workspace"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/AutomationsView/editor/EndDateRow.test.tsx",
       "domain": "src/renderer/views/AutomationsView",
       "digest": "0b9e90b477cb1409fd05fa4402091accd32133f597a4a5d65bf533fa3449595c",
       "cases": ["keeps the date field while a part of the date is being retyped"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["automation-execution-controls"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.test.tsx",
@@ -24408,9 +24427,14 @@
         "selects the newest eligible conversation when heartbeat is enabled",
         "explains when no compatible conversation exists"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["automation-execution-controls"],
+        "2": ["automation-execution-controls"],
+        "3": ["automation-execution-controls"],
+        "4": ["automation-execution-controls"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/hooks/useAutomationSnapshot.test.ts",
@@ -24426,9 +24450,18 @@
         "does not let a pre-mutation response restore stale schedules or counts",
         "reads on matching host signals and reconnect, with no idle requests"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["automation-snapshots"],
+        "2": ["automation-snapshots"],
+        "3": ["automation-snapshots"],
+        "4": ["automation-snapshots"],
+        "5": ["automation-snapshots"],
+        "6": ["automation-snapshots"],
+        "7": ["automation-snapshots"],
+        "8": ["automation-snapshots"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/hooks/useScheduleRunDetails.test.ts",
@@ -24439,9 +24472,13 @@
         "ignores a late response after changing %s",
         "shows a detail read failure and clears it after a host notification"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["automation-snapshots"],
+        "2": ["automation-snapshots"],
+        "3": ["automation-snapshots"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/model/automationGroups.test.ts",
@@ -24457,9 +24494,18 @@
         "orders each group by next run and omits empty groups",
         "matches the name or the instructions"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["automation-groups"],
+        "2": ["automation-groups"],
+        "3": ["automation-groups"],
+        "4": ["automation-groups"],
+        "5": ["automation-groups"],
+        "6": ["automation-groups"],
+        "7": ["automation-groups"],
+        "8": ["automation-groups"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/model/scheduleDraft.test.ts",
@@ -24491,9 +24537,34 @@
         "keeps an exact saved time until the day changes",
         "rejects an end before the next run unless the automation is paused"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["automation-drafts"],
+        "2": ["automation-drafts"],
+        "3": ["automation-drafts"],
+        "4": ["automation-drafts"],
+        "5": ["automation-drafts"],
+        "6": ["automation-drafts"],
+        "7": ["automation-drafts"],
+        "8": ["automation-drafts"],
+        "9": ["automation-drafts"],
+        "10": ["automation-drafts"],
+        "11": ["automation-drafts"],
+        "12": ["automation-drafts"],
+        "13": ["automation-drafts"],
+        "14": ["automation-drafts"],
+        "15": ["automation-drafts"],
+        "16": ["automation-drafts"],
+        "17": ["automation-drafts"],
+        "18": ["automation-drafts"],
+        "19": ["automation-drafts"],
+        "20": ["automation-drafts"],
+        "21": ["automation-drafts"],
+        "22": ["automation-drafts"],
+        "23": ["automation-drafts"],
+        "24": ["automation-drafts"]
+      },
+      "verifiedCases": 24,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/model/scheduleRunStatus.test.ts",
@@ -24505,9 +24576,14 @@
         "shows the last line a command printed",
         "is null without a summary"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["automation-groups"],
+        "2": ["automation-groups"],
+        "3": ["automation-groups"],
+        "4": ["automation-groups"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/AutomationsView/results/ShellOutput.test.tsx",

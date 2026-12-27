@@ -61,6 +61,8 @@ pub fn Model.deadline(s:Model) -> u64 {
     let run=s.workflow.deadline()
     let actions=s.gh_actions_deadline()
     if actions!=0 && (run==0 || actions<run) {run=actions}
+    let schedule=s.automations.data.deadline()
+    if schedule!=0 && (run==0 || schedule<run) {run=schedule}
     let upload=s.media.transfer.deadline()
     if upload!=0 && (run==0 || upload<run) {run=upload}
     let speech=s.voice_job.deadline()
@@ -75,6 +77,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.connection.advance(now)
     s.workflow.tick(mut s.connection)
     s.reconcile_gh_actions()
+    s.update_automations()
     s.voice_tick()
     s.transfer_tick()
 }

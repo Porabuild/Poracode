@@ -19,6 +19,17 @@ pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
     true
 }
 
+@export("poracode_device_zone")
+pub fn device_zone(handle:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if bytes.len()>128 {return false}
+    let id=std.text.from_utf8_slice(bytes)??""
+    if protocol.CalendarZone.parse(id).is_none() {return false}
+    s.model.device_zone=move id
+    true
+}
+
 @export("poracode_visibility")
 pub fn visibility(handle: u64, visible: bool) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }

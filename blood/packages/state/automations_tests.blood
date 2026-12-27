@@ -1,0 +1,788 @@
+namespace state
+
+priv fn task_id() -> str { "d2ac39e9-14ac-4776-9279-37a1e455a5db" }
+priv fn task2_id() -> str { "3f9b1c2d-8888-4a7b-9c0d-1e2f3a4b5c6d" }
+priv fn run42_id() -> str { "6f3b1a2c-1111-4d5e-8a9b-0c1d2e3f4a5b" }
+priv fn run99_id() -> str { "7f3b1a2c-2222-4d5e-8a9b-0c1d2e3f4a5b" }
+priv fn thread_id() -> str { "aa11bb22-cc33-4d44-9e55-6f77aa88bb99" }
+priv fn project_id() -> str { "11111111-2222-4333-8444-555555555555" }
+
+priv fn run_id_n(n: u64) -> str {
+    let digits = "$n"
+    let pad = ""
+    for _ in 0..(12u64 - digits.len()) { pad.push("0") }
+    "00000000-0000-4000-8000-${pad}${digits}"
+}
+
+priv fn task_json() -> str {
+    let id = task_id()
+    "{\"id\":\"$id\",\"name\":\"Daily brief\",\"prompt\":\"Summarize my priorities.\",\"agentKind\":\"atlas:home\",\"config\":{\"model\":\"atlas-text-5\",\"effort\":\"high\"},\"recurrence\":{\"kind\":\"weekly\",\"days\":[1,2,3,4,5],\"time\":\"08:00\"},\"enabled\":true,\"nextRunAt\":\"2026-07-13T15:00:00.000Z\",\"lastRunAt\":null,\"lastCompletedAt\":null,\"lastStatus\":\"never\",\"lastResult\":null,\"lastError\":null,\"createdAt\":\"2026-07-10T12:00:00.000Z\",\"updatedAt\":\"2026-07-10T12:00:00.000Z\"}"
+}
+
+priv fn task_named(name: str) -> str {
+    task_json().replace("\"name\":\"Daily brief\"", "\"name\":\"$name\"")
+}
+
+priv fn updated_task_json(updated: str) -> str {
+    task_json().replace("\"updatedAt\":\"2026-07-10T12:00:00.000Z\"", "\"updatedAt\":\"$updated\"")
+}
+
+priv fn run_json() -> str {
+    let id = run42_id()
+    let task = task_id()
+    let thread = thread_id()
+    "{\"id\":\"$id\",\"scheduleId\":\"$task\",\"threadId\":\"$thread\",\"startedAt\":\"2026-07-10T09:00:00.000Z\",\"completedAt\":\"2026-07-10T09:01:00.000Z\",\"status\":\"succeeded\",\"summary\":\"Reviewed priorities for today.\",\"error\":null}"
+}
+
+priv fn run_with(id: str, status: str, updated: str) -> str {
+    let task = task_id()
+    let thread = thread_id()
+    "{\"id\":\"$id\",\"scheduleId\":\"$task\",\"threadId\":\"$thread\",\"startedAt\":\"2026-07-10T09:00:00.000Z\",\"completedAt\":null,\"status\":\"$status\",\"summary\":\"$updated\",\"error\":null}"
+}
+
+priv fn snapshot_json(schedules: str, runs: str, unread: u64) -> str {
+    "{\"schedules\":[$schedules],\"runs\":[$runs],\"unreadCount\":$unread}"
+}
+
+priv fn schedules_response(schedules: str, schedule: str) -> str {
+    "{\"schedules\":[$schedules],\"schedule\":$schedule}"
+}
+
+priv fn runs_response(runs: str) -> str {
+    "{\"runs\":[$runs]}"
+}
+
+priv fn automation_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = Connection.new()
+    c.nonce = "device"
+    let graph = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(graph) { fail .Invalid }
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = c.take() else { fail .Invalid }
+    c.answer(discover.epoch, discover.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = c.take() else { fail .Invalid }
+    c.answer(grant.epoch, grant.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = c.take() else { fail .Invalid }
+    c.answer(shell.epoch, shell.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn open_loaded(mut c: Connection) -> Automations fails { protocol.Rejection } {
+    let a = Automations.new()
+    a.open_view(mut c, project_id(), true)
+    let .Some(req) = c.take() else { fail .Invalid }
+    if !c.accept(req, 200, snapshot_json(task_json(), run_json(), 0), "") { fail .Invalid }
+    a.update(mut c)
+    if a.history_ticket != 0 {
+        let .Some(history) = c.take() else { fail .Invalid }
+        if !c.accept(history, 200, runs_response(run_json()), "") { fail .Invalid }
+        a.update(mut c)
+    }
+    move a
+}
+
+// useAutomationSnapshot.test.ts:1-2,5-7
+test "automation snapshot ownership clears old queries retains transient rows and refreshes without stale writes" {
+    for variant in 0..2u64 {
+        let c = provide { std.sys.Host } { automation_connection()? }
+        let a = Automations.new()
+        a.open_view(mut c, project_id(), true)
+        let .Some(first) = c.take() else { assert false; return }
+        assert first.operation == "automations-snapshot" && first.method == "GET"
+        assert first.path.contains("/api/automations?filter=unread&limit=50")
+        assert c.accept(first, 200, snapshot_json(task_json(), run_json(), 1), "")
+        a.update(mut c)
+        let .Some(history) = c.take() else { assert false; return }
+        assert c.accept(history, 200, runs_response(run_json()), "")
+        a.update(mut c)
+        assert a.history_error.is_empty() && a.history_loaded
+        assert a.schedules.len() == 1 && a.runs.len() == 1 && a.unread == 1
+        if variant == 0 {
+            a.set_result_filter(mut c, "archived")
+        } else {
+            a.set_result_query(mut c, "new")
+        }
+        let .Some(next) = c.take() else { assert false; return }
+        assert next.path.contains(if variant == 0 { "filter=archived" } else { "search=new" })
+        assert c.accept(next, 403, "{\"code\":\"offline\"}", "")
+        a.update(mut c)
+        assert a.load_error == "offline" && a.runs.is_empty() && a.unread == 1 && a.schedules.len() == 1
+        a.refresh(mut c)
+        let .Some(retry) = c.take() else { assert false; return }
+        assert c.accept(retry, 200, snapshot_json(task_json(), "", 3), "")
+        a.update(mut c)
+        assert a.load_error.is_empty() && !a.loading && a.unread == 3
+    }
+
+    let c = provide { std.sys.Host } { automation_connection()? }
+    let a = Automations.new()
+    a.open_view(mut c, project_id(), true)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, snapshot_json(task_json(), run_json(), 1), "")
+    a.update(mut c)
+    let .Some(history) = c.take() else { assert false; return }
+    assert c.accept(history, 200, runs_response(run_json()), "")
+    a.update(mut c)
+    let saved = a.runs.clone()
+    a.refresh(mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 403, "{\"code\":\"offline\"}", "")
+    a.update(mut c)
+    assert a.load_error == "offline" && a.runs.len() == 1 && a.runs==saved
+
+    let pending = provide { std.sys.Host } { automation_connection()? }
+    let b = Automations.new()
+    b.open_view(mut pending, project_id(), true)
+    let .Some(stale) = pending.take() else { assert false; return }
+    b.apply_tasks(mut pending, [], false)
+    assert pending.take().is_none()
+    assert pending.accept(stale, 200, snapshot_json(task_json(), run_json(), 42), "")
+    let .Some(next) = pending.take() else { assert false; return }
+    assert next.serial != stale.serial
+    assert pending.accept(next, 200, snapshot_json("", "", 7), "")
+    b.update(mut pending)
+    assert b.unread == 7 && b.schedules.is_empty()
+    b.apply_tasks(mut pending, [], true)
+    assert pending.take().is_none()
+}
+
+// useAutomationSnapshot.test.ts:3
+test "loads older automation results through the narrow inbox read" {
+    let c = provide { std.sys.Host } { automation_connection()? }
+    let a = Automations.new()
+    a.open_view(mut c, project_id(), true)
+    let .Some(first) = c.take() else { assert false; return }
+    let page = ""
+    for i in 0..50u64 {
+        if i > 0 { page.push(",") }
+        page.push(run_with(run_id_n(i), "succeeded", "run $i"))
+    }
+    assert c.accept(first, 200, snapshot_json(task_json(), page, 51), "")
+    a.update(mut c)
+    let .Some(history) = c.take() else { assert false; return }
+    assert c.accept(history, 200, runs_response(run_json()), "")
+    a.update(mut c)
+    assert a.runs.len() == 50 && a.has_more && a.pages == 1
+    a.load_more(mut c)
+    assert a.pages == 2
+    let .Some(reload) = c.take() else { assert false; return }
+    assert c.accept(reload, 200, snapshot_json(task_json(), page, 51), "")
+    a.update(mut c)
+    let .Some(inbox) = c.take() else { assert false; return }
+    assert inbox.operation == "schedule-run-inbox" && inbox.path.starts_with("/api/schedules/inbox?filter=unread&limit=50&cursor=")
+    assert inbox.path=="/api/schedules/inbox?filter=unread&limit=50&cursor=2026-07-10T09%3A00%3A00.000Z%7C${run_id_n(49)}"
+    assert c.accept(inbox, 200, runs_response(run_with(run99_id(), "succeeded", "older")), "")
+    a.update(mut c)
+    assert a.runs.len() == 51 && !a.has_more && !a.loading && a.pages == 2
+    assert a.unread==51 && a.runs[50].id==run99_id() && c.take().is_none()
+}
+
+// useAutomationSnapshot.test.ts:4,6,8
+test "automation snapshot ignores older hosts uses the current query and reads only on signals" {
+    let c1 = provide { std.sys.Host } { automation_connection()? }
+    let c2 = provide { std.sys.Host } { automation_connection()? }
+    let old_pending = provide { std.sys.Host } { automation_connection()? }
+    let a = Automations.new()
+    old_pending.host_id="first"
+    c2.host_id="second"
+    a.open_view(mut old_pending, project_id(), true)
+    let .Some(old) = old_pending.take() else { assert false; return }
+    a.open_view(mut c2, project_id(), true)
+    let .Some(fresh) = c2.take() else { assert false; return }
+    assert c2.accept(fresh, 200, snapshot_json("", "", 7), "")
+    a.update(mut c2)
+    assert a.unread == 7
+    let _ = old_pending.accept(old, 200, snapshot_json(task_json(), "", 99), "")
+    a.update(mut c2)
+    assert a.unread == 7
+
+    let b = open_loaded(mut c1)?
+    assert c1.take().is_none()
+    b.notify(mut c1)
+    let .Some(read) = c1.take() else { assert false; return }
+    assert read.operation == "automations-snapshot"
+    assert c1.accept(read, 200, snapshot_json(task_json(), "", 0), "")
+    let .Some(read_history) = c1.take() else { assert false; return }
+    assert read_history.operation == "schedule-runs-read"
+    assert c1.accept(read_history, 200, runs_response(""), "")
+    b.update(mut c1)
+    assert c1.take().is_none()
+    c1.epoch += 1
+    b.update(mut c1)
+    let .Some(reconnect) = c1.take() else { assert false; return }
+    assert reconnect.operation == "automations-snapshot"
+    assert c1.accept(reconnect, 200, snapshot_json(task_json(), "", 0), "")
+    let .Some(reconnect_history) = c1.take() else { assert false; return }
+    assert reconnect_history.operation == "schedule-runs-read"
+    assert c1.accept(reconnect_history, 200, runs_response(""), "")
+    b.update(mut c1)
+    assert c1.take().is_none()
+}
+
+// useScheduleRunDetails.test.ts:1-3
+test "schedule run details stay live after inbox removal and reject late responses" {
+    let c = provide { std.sys.Host } { automation_connection()? }
+    let a = Automations.new()
+    a.open_view(mut c, project_id(), true)
+    let running = run_with(run42_id(), "running", "running")
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, snapshot_json(task_json(), running, 0), "")
+    a.update(mut c)
+    let .Some(history) = c.take() else { assert false; return }
+    assert c.accept(history, 200, runs_response(running), "")
+    a.update(mut c)
+    a.view_run(mut c, run42_id())
+    let .Some(detail) = c.take() else { assert false; return }
+    assert detail.operation == "schedule-runs-read"
+    assert c.accept(detail, 200, runs_response(running), "")
+    a.update(mut c)
+    let .Some(detail_row) = a.detail else { assert false; return }
+    assert detail_row.status == "running"
+    a.notify(mut c)
+    let .Some(snapshot) = c.take() else { assert false; return }
+    assert c.accept(snapshot, 200, snapshot_json(task_json(), "", 0), "")
+    let .Some(history2) = c.take() else { assert false; return }
+    assert c.accept(history2, 200, runs_response(""), "")
+    let .Some(detail2) = c.take() else { assert false; return }
+    assert c.accept(detail2, 403, "{\"code\":\"offline\"}", "")
+    a.update(mut c)
+    let .Some(detail_row2) = a.detail else { assert false; return }
+    assert detail_row2.status == "running" && a.detail_error == "offline"
+    a.notify(mut c)
+    let .Some(snapshot2) = c.take() else { assert false; return }
+    assert c.accept(snapshot2, 200, snapshot_json(task_json(), "", 0), "")
+    let .Some(history3) = c.take() else { assert false; return }
+    assert c.accept(history3, 200, runs_response(""), "")
+    let .Some(detail3) = c.take() else { assert false; return }
+    let cancelled = run_with(run42_id(), "cancelled", "cancelled")
+    assert c.accept(detail3, 200, runs_response(cancelled), "")
+    a.update(mut c)
+    let .Some(detail_row3) = a.detail else { assert false; return }
+    assert a.detail_error.is_empty() && detail_row3.status == "cancelled"
+
+    a.view_run(mut c, run42_id())
+    let .Some(pending_detail) = c.take() else { assert false; return }
+    a.close_run(mut c)
+    let _ = c.accept(pending_detail, 200, runs_response(run_with(run42_id(), "failed", "late")), "")
+    a.update(mut c)
+    assert a.detail.is_none()
+}
+
+// AutomationsView.test.tsx:1-2,9-13,14-18,27-31 mutations and editing
+test "automation mutations use exact v3 commands, optimistic toggles and late reply guards" {
+    let c = provide { std.sys.Host } { automation_connection()? }
+    let a = open_loaded(mut c)?
+    assert a.schedules.len() == 1 && a.selected == task_id() && a.history.len() == 1
+
+    // Run now accepts a valid schedule command and ignores a late older reply.
+    assert a.run_now(mut c, task_id())
+    assert !a.run_now(mut c,task_id()) && a.jobs.len()==1
+    let .Some(run_req) = c.take() else { assert false; return }
+    assert run_req.operation == "schedules-command" && run_req.method == "POST"
+    let run_body = std.json.Cursor.new(run_req.body)
+    assert run_body.field("kind")?.as_str()? == "run" && run_body.field("id")?.as_str()? == task_id()
+    let late = updated_task_json("2026-07-10T12:00:01.000Z").replace("\"lastStatus\":\"never\"", "\"lastStatus\":\"running\"")
+    assert c.accept(run_req, 200, schedules_response(late, late), "")
+    a.notify(mut c)
+    let .Some(snapshot) = c.take() else { assert false; return }
+    let finished = updated_task_json("2026-07-10T12:00:02.000Z")
+        .replace("\"name\":\"Daily brief\"", "\"name\":\"Finished\"")
+        .replace("\"lastStatus\":\"never\"", "\"lastStatus\":\"succeeded\"")
+    assert c.accept(snapshot, 200, snapshot_json(finished, "", 0), "")
+    let .Some(history) = c.take() else { assert false; return }
+    assert c.accept(history, 200, runs_response(""), "")
+    a.update(mut c)
+    assert a.schedules[0].name == "Finished" && a.schedules[0].last_status == "succeeded"
+
+    // Optimistic pause, restore on failure, serialized rapid toggles with baseline restore.
+    a.toggle_enabled(mut c, task_id())
+    assert !a.schedules[0].enabled
+    let .Some(pause) = c.take() else { assert false; return }
+    let pause_body = std.json.Cursor.new(pause.body)
+    assert pause_body.field("kind")?.as_str()? == "update" && !pause_body.field("task")?.field("enabled")?.as_bool()?
+    assert c.accept(pause, 403, "{\"code\":\"Host unreachable\"}", "")
+    a.update(mut c)
+    assert a.schedules[0].enabled && a.error == "Host unreachable"
+    assert c.take().is_none()
+    a.error = ""
+    a.toggle_enabled(mut c, task_id())
+    assert !a.schedules[0].enabled
+    let .Some(first_toggle) = c.take() else { assert false; return }
+    a.toggle_enabled(mut c, task_id())
+    assert a.schedules[0].enabled
+    assert c.take().is_none()
+    assert c.accept(first_toggle, 403, "{\"code\":\"offline 1\"}", "")
+    a.update(mut c)
+    let .Some(second_toggle) = c.take() else { assert false; return }
+    assert a.schedules[0].enabled && a.error == "offline 1"
+    assert c.accept(second_toggle, 403, "{\"code\":\"offline 2\"}", "")
+    a.update(mut c)
+    assert a.schedules[0].enabled && a.error == "offline 2"
+
+    // Shell command create omits an agent and carries empty agent config.
+    let draft = protocol.new_draft("", "", "", false, "UTC", 0)
+    let shell = protocol.draft_with_action(draft, "shell", Option.None)
+    shell.name = "Nightly tests"
+    shell.command = "bun run test"
+    a.start_new(shell, protocol.draft_key(shell))
+    assert a.save_draft(mut c)
+    let .Some(create) = c.take() else { assert false; return }
+    let create_body = std.json.Cursor.new(create.body)
+    assert create_body.field("kind")?.as_str()? == "create"
+    assert create_body.field("task")?.field("prompt")?.as_str()? == "bun run test"
+    assert create_body.field("task")?.field("agentKind")?.as_str()? == "shell"
+    assert create_body.field("task")?.field("config")?.field("model")?.as_str()? == "shell"
+    assert create_body.field("task")?.field("automation")?.field("action")?.as_str()? == "shell"
+    assert create_body.field("task")?.field("projectId")?.kind()? is .Null
+    let created = task_named("Nightly tests")
+    let _ = c.accept(create, 200, schedules_response(created, created), "")
+    a.update(mut c)
+    assert !a.editing && a.schedules.len() == 1 && a.schedules[0].name == "Nightly tests"
+    let .Some(created_history) = c.take() else { assert false; return }
+    assert c.accept(created_history, 200, runs_response(""), "")
+    a.update(mut c)
+
+    // Save with a new form open keeps the new form while updating the row.
+    let edit = protocol.task_draft(a.schedules[0], "UTC", 0)
+    a.start_new(edit, protocol.draft_key(edit))
+    a.draft.name = "Renamed"
+    assert a.save_draft(mut c)
+    let .Some(update) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(update.body).field("kind")?.as_str()? == "update"
+    a.start_new(protocol.new_draft("atlas:home", "atlas-text-5", "high", false, "UTC", 0), "blank")
+    let renamed = updated_task_json("2026-07-10T12:00:03.000Z").replace("\"name\":\"Daily brief\"", "\"name\":\"Renamed\"")
+    assert c.accept(update, 200, schedules_response(renamed, renamed), "")
+    a.update(mut c)
+    assert a.editing && a.draft.name.is_empty() && a.schedules[0].name == "Renamed"
+
+    // Delete removes the task and refreshes the inbox snapshot.
+    a.close_editor()
+    a.delete_task(mut c, task_id())
+    let .Some(delete) = c.take() else { assert false; return }
+    let delete_body = std.json.Cursor.new(delete.body)
+    assert delete_body.field("kind")?.as_str()? == "delete" && delete_body.field("id")?.as_str()? == task_id()
+    assert c.accept(delete, 200, "{\"schedules\":[]}", "")
+    a.update(mut c)
+    assert a.schedules.is_empty()
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert refresh.operation == "automations-snapshot"
+    assert c.accept(refresh, 200, snapshot_json("", "", 0), "")
+    a.update(mut c)
+    assert a.schedules.is_empty() && a.selected.is_empty()
+}
+
+// AutomationsView.test.tsx:14-19 update/delete results, archived dismissal and cancel
+test "automation result triage updates state, archives, cancels and refreshes the inbox" {
+    let c = provide { std.sys.Host } { automation_connection()? }
+    let unread_result = "{\"outcome\":\"findings\",\"summary\":\"Two risks found.\",\"severity\":\"info\",\"unread\":true,\"archivedAt\":null,\"changedFiles\":[],\"stopReason\":null}"
+    let unread_run = run_json().replace("\"error\":null}", "\"result\":$unread_result,\"error\":null}")
+    let a = Automations.new()
+    a.open_view(mut c, project_id(), true)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, snapshot_json(task_json(), unread_run, 1), "")
+    a.update(mut c)
+    let .Some(history) = c.take() else { assert false; return }
+    assert c.accept(history, 200, runs_response(unread_run), "")
+    a.update(mut c)
+    a.view_run(mut c, run42_id())
+    let .Some(detail) = c.take() else { assert false; return }
+    assert detail.operation == "schedule-runs-read"
+    let read_result = "{\"outcome\":\"findings\",\"summary\":\"Two risks found.\",\"severity\":\"info\",\"unread\":false,\"archivedAt\":null,\"changedFiles\":[],\"stopReason\":null}"
+    let read_run = run_json().replace("\"error\":null}", "\"result\":$read_result,\"error\":null}")
+    assert c.accept(detail, 200, runs_response(read_run), "")
+    let .Some(update_run) = c.take() else { assert false; return }
+    let update_body = std.json.Cursor.new(update_run.body)
+    assert update_body.field("kind")?.as_str()? == "update-state"
+    assert update_body.field("payload")?.field("id")?.as_str()? == run42_id()
+    assert !update_body.field("payload")?.field("unread")?.as_bool()?
+    assert c.accept(update_run, 200, "{\"run\":$read_run}", "")
+    a.update(mut c)
+    assert a.opened_run == run42_id()
+    let .Some(detail_read) = a.detail else { assert false; return }
+    let .Some(result_read) = detail_read.result else { assert false; return }
+    assert !result_read.unread
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert refresh.operation == "automations-snapshot"
+    assert c.accept(refresh, 200, snapshot_json(task_json(), "", 0), "")
+    a.update(mut c)
+    assert a.opened_run == run42_id() && a.detail.is_some()
+
+    a.update_run(mut c, run42_id(), .None, .Some(true))
+    let .Some(archive) = c.take() else { assert false; return }
+    let archive_body = std.json.Cursor.new(archive.body)
+    assert archive_body.field("payload")?.field("archived")?.as_bool()?
+    let archived_result = read_result.replace("\"archivedAt\":null", "\"archivedAt\":\"2026-07-10T09:02:00.000Z\"")
+    let archived_run = run_json().replace("\"error\":null}", "\"result\":$archived_result,\"error\":null}")
+    assert c.accept(archive, 200, "{\"run\":$archived_run}", "")
+    a.update(mut c)
+    assert a.opened_run.is_empty() && a.detail.is_none()
+    let .Some(refresh2) = c.take() else { assert false; return }
+    assert c.accept(refresh2, 200, snapshot_json(task_json(), "", 0), "")
+    a.update(mut c)
+
+    let running = run_with(run42_id(), "running", "working")
+    let b = Automations.new()
+    b.open_view(mut c, project_id(), true)
+    let .Some(first_b) = c.take() else { assert false; return }
+    assert c.accept(first_b, 200, snapshot_json(task_json(), running, 0), "")
+    b.update(mut c)
+    let .Some(history_b) = c.take() else { assert false; return }
+    assert c.accept(history_b, 200, runs_response(running), "")
+    b.update(mut c)
+    b.cancel_run(mut c, run42_id())
+    let .Some(cancel) = c.take() else { assert false; return }
+    let cancel_body = std.json.Cursor.new(cancel.body)
+    assert cancel_body.field("kind")?.as_str()? == "cancel" && cancel_body.field("id")?.as_str()? == run42_id()
+    assert c.accept(cancel, 200, "{\"cancelled\":false}", "")
+    b.update(mut c)
+    assert b.error == "The run could not be cancelled."
+    assert c.take().is_none()
+}
+
+test "automation host switch, permissions and empty selection are safe" {
+    let c = provide { std.sys.Host } { automation_connection()? }
+    let a = open_loaded(mut c)?
+    c.host_id = "another"
+    a.update(mut c)
+    assert !a.open && a.schedules.is_empty() && a.jobs.is_empty()
+    let denied = provide { std.sys.Host } { automation_connection()? }
+    denied.scopes = protocol.scope_bit("session:read")
+    let bare = Automations.new()
+    bare.open_view(mut denied, project_id(), true)
+    let .Some(read_only) = denied.take() else { assert false; return }
+    assert read_only.operation == "automations-snapshot"
+    assert denied.accept(read_only, 200, snapshot_json("", "", 0), "")
+    bare.update(mut denied)
+    bare.start_new(protocol.new_draft("atlas:home", "m", "", false, "UTC", 0), "key")
+    bare.draft.name = "Denied"
+    bare.draft.prompt = "Denied"
+    assert !bare.save_draft(mut denied)
+    assert denied.take().is_none()
+}
+
+test "schedule signals invalidate all three reads only once per stream sequence and reset at owner changes" {
+    let c=provide {std.sys.Host} {automation_connection()?}
+    let a=Automations.new()
+    a.open_view(mut c,project_id(),false)
+    let .Some(first)=c.take() else {assert false;return}
+    assert first.operation=="automations-snapshot" && !a.supports_options
+    assert c.accept(first,200,snapshot_json("","",0),"")
+    a.update(mut c)
+    assert a.loaded && a.schedules.is_empty() && c.take().is_none()
+    for (i,signal) in [(0u64,"schedule-upserted"),(1u64,"schedule-run-updated"),(2u64,"schedule-deleted")] {
+        let event="{\"type\":\"$signal\"}"
+        assert c.apply(std.json.Cursor.new(event),100+i)?
+        a.update(mut c)
+        c.advance(c.clock()+99)
+        a.update(mut c)
+        assert c.take().is_none()
+        c.advance(c.clock()+1)
+        a.update(mut c)
+        let .Some(refresh)=c.take() else {assert false;return}
+        assert refresh.operation=="automations-snapshot" && c.take().is_none()
+        a.update(mut c)
+        assert c.take().is_none()
+        assert c.accept(refresh,200,snapshot_json(if i<2 {task_json()} else {""},"",0),"")
+        a.update(mut c)
+        assert a.schedules.is_empty()==(i==2)
+    }
+    a.close(mut c)
+    assert c.apply(std.json.Cursor.new(r#"{"type":"schedule-upserted"}"#),106)?
+    a.update(mut c)
+    assert !a.open && c.take().is_none() && c.jobs.is_empty() && a.deadline()==0
+}
+
+test "automation options require an advertised protocol version and refresh on reconnect after ready" {
+    let c=provide {std.sys.Host} {automation_connection()?}
+    let raw=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?}
+    for (versions,on) in [("[2]",false),("[2,1]",true)] {
+        let next=raw.replace("\"protocolVersion\":","\"capabilities\":{\"automationOptions\":{\"versions\":$versions}},\"protocolVersion\":")
+        c.descriptor=.Some(protocol.environment(next)?)
+        let a=Automations.new()
+        a.open_view(mut c,project_id(),false)
+        assert a.supports_options==on
+        let .Some(query)=c.take() else {assert false;return}
+        c.reconnect(false)?
+        assert c.phase==.Recovering && c.take().is_none()
+        // The outstanding HTTP read drains before the connection rotates.
+        assert c.accept(query,200,snapshot_json(task_json(),"",0),"")
+        let .Some(ticket)=c.take() else {assert false;return}
+        assert ticket.operation=="websocket-ticket" && ticket.epoch!=query.epoch
+        a.update(mut c)
+        assert c.take().is_none() && a.reload_when_live && a.schedules.is_empty()
+        assert !c.accept(query,200,snapshot_json(task_json(),"",0),"")
+        assert c.accept(ticket,200,r#"{"ticket":"new","expiresAt":"soon"}"#,"")
+        let .Some(socket)=c.take() else {assert false;return}
+        assert socket.method=="WS"
+        c.message(socket.epoch,socket.serial,"{\"type\":\"ready\",\"seq\":${c.cursor}}")?
+        assert c.phase==.Live
+        a.update(mut c)
+        let .Some(fresh)=c.take() else {assert false;return}
+        assert fresh.epoch==c.epoch && fresh.operation=="automations-snapshot"
+        assert c.accept(fresh,200,snapshot_json("","",0),"")
+        a.update(mut c)
+        assert a.schedules.is_empty() && !a.reload_when_live
+        a.close(mut c)
+    }
+}
+
+test "stale automation controls and read-only views never change enabled state or queue a write" {
+    let c=provide {std.sys.Host} {automation_connection()?}
+    let a=open_loaded(mut c)?
+    assert !a.schedules.is_empty() && c.take().is_none()
+    let enabled=a.schedules[0].enabled
+    let grants=c.scopes
+    c.scopes=protocol.scope_bit("session:read")
+    a.toggle_enabled(mut c,task_id())
+    assert a.schedules[0].enabled==enabled && a.toggles.is_empty() && c.take().is_none()
+    c.scopes=grants
+    c.epoch+=1
+    assert !a.run_now(mut c,task_id())
+    a.toggle_enabled(mut c,task_id())
+    a.delete_task(mut c,task_id())
+    a.update_run(mut c,run42_id(),.Some(false),.None)
+    assert a.schedules[0].enabled==enabled && a.toggles.is_empty() && c.take().is_none()
+}
+
+priv fn automation_page(start:u64) -> str {
+    let rows=""
+    for i in start..start+50u64 {
+        if i!=start {rows.push(",")}
+        rows.push(run_with(run_id_n(i),"succeeded","run $i"))
+    }
+    move rows
+}
+
+test "all results use a fresh cursor per page and publish complete snapshots atomically" {
+    let c=provide {std.sys.Host} {automation_connection()?}
+    let a=Automations.new()
+    a.open_view(mut c,project_id(),false)
+    a.set_result_filter(mut c,"all")
+    let page=automation_page(0)
+    for count in 1u64..4u64 {
+        if count>1 {a.load_more(mut c)}
+        let .Some(first)=c.take() else {assert false;return}
+        assert first.operation=="automations-snapshot" && first.path=="/api/automations?filter=all&limit=50"
+        let name="Schedules $count"
+        assert c.accept(first,200,snapshot_json(task_named(name),page,51),"")
+        a.update(mut c)
+        for i in 1u64..count {
+            let .Some(next)=c.take() else {assert false;return}
+            assert next.operation=="schedule-run-inbox"
+            let last=run_id_n(i*50-1)
+            assert next.path=="/api/schedules/inbox?filter=all&limit=50&cursor=2026-07-10T09%3A00%3A00.000Z%7C$last"
+            assert a.loading && a.runs.len()==(count-1)*50 && a.schedules[0].name!=name
+            let rows=if i<2 {automation_page(50)} else {run_with(run99_id(),"succeeded","oldest")}
+            assert c.accept(next,200,runs_response(rows),"")
+            a.update(mut c)
+        }
+        assert c.take().is_none() && !a.loading && a.unread==51
+        assert a.schedules[0].name==name && a.has_more==(count<3)
+        assert a.runs.len()==std.num.min(101u64,50*count)
+    }
+    assert a.runs[100].id==run99_id()
+    a.refresh(mut c)
+    let .Some(fresh)=c.take() else {assert false;return}
+    assert c.accept(fresh,200,snapshot_json(task_named("premature"),page,100),"")
+    a.update(mut c)
+    let .Some(older)=c.take() else {assert false;return}
+    assert c.accept(older,403,r#"{"code":"offline"}"#,"")
+    a.update(mut c)
+    assert a.runs.len()==101 && a.unread==51 && a.schedules[0].name=="Schedules 3" && a.load_error=="offline"
+}
+
+test "an older mutation refresh sees the current host filter search and page limit" {
+    let c=provide {std.sys.Host} {automation_connection()?}
+    let a=Automations.new()
+    a.open_view(mut c,project_id(),false)
+    a.set_result_filter(mut c,"all")
+    a.set_result_query(mut c,"old")
+    let .Some(old)=c.take() else {assert false;return}
+    assert old.path=="/api/automations?filter=all&limit=50&search=old"
+    assert c.accept(old,200,snapshot_json("","",0),"")
+    a.update(mut c)
+    assert !a.loading
+    a.set_result_query(mut c,"new")
+    a.refresh(mut c)
+    let .Some(fresh)=c.take() else {assert false;return}
+    assert fresh.path=="/api/automations?filter=all&limit=50&search=new"
+    assert c.accept(fresh,200,snapshot_json("","",0),"")
+    a.update(mut c)
+    assert !a.loading && c.take().is_none()
+}
+
+test "matching host notifications coalesce after 100ms with one trailing refresh and no idle polling" {
+    let c=provide {std.sys.Host} {automation_connection()?}
+    let other=provide {std.sys.Host} {automation_connection()?}
+    other.host_id="other"
+    let a=Automations.new()
+    a.open_view(mut c,project_id(),false)
+    let .Some(first)=c.take() else {assert false;return}
+    assert c.accept(first,200,snapshot_json("","",0),"")
+    a.update(mut c)
+    let notice=r#"{"type":"schedule-upserted"}"#
+    assert other.apply(std.json.Cursor.new(notice),100)?
+    assert c.apply(std.json.Cursor.new(r#"{"type":"thread-state","threadId":"unrelated","status":"idle","attention":"none"}"#),101)?
+    c.advance(c.clock()+60000)
+    a.update(mut c)
+    assert c.take().is_none()
+    assert c.apply(std.json.Cursor.new(notice),102)?
+    a.update(mut c)
+    assert a.deadline()==c.clock()+100
+    c.advance(c.clock()+35)
+    assert c.apply(std.json.Cursor.new(r#"{"type":"schedule-run-updated"}"#),103)?
+    a.update(mut c)
+    c.advance(c.clock()+64)
+    a.update(mut c)
+    assert c.take().is_none()
+    c.advance(c.clock()+1)
+    a.update(mut c)
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="automations-snapshot" && c.take().is_none()
+    for seq in 104u64..130u64 {
+        assert c.apply(std.json.Cursor.new(notice),seq)?
+        a.update(mut c)
+    }
+    c.advance(c.clock()+1000)
+    a.update(mut c)
+    assert c.take().is_none()
+    assert c.accept(read,200,snapshot_json("","",7),"")
+    a.update(mut c)
+    assert a.unread==7 && c.take().is_none()
+    c.advance(c.clock()+99)
+    a.update(mut c)
+    assert c.take().is_none()
+    c.advance(c.clock()+1)
+    a.update(mut c)
+    let .Some(trailing)=c.take() else {assert false;return}
+    assert trailing.operation=="automations-snapshot" && c.take().is_none()
+    assert c.accept(trailing,200,snapshot_json("","",12),"")
+    a.update(mut c)
+    assert a.unread==12 && c.take().is_none()
+    assert c.apply(std.json.Cursor.new(notice),130)?
+    a.update(mut c)
+    a.close(mut c)
+    c.advance(c.clock()+100)
+    a.update(mut c)
+    assert !a.open && c.take().is_none() && c.jobs.is_empty() && a.deadline()==0
+}
+
+test "schedule details follow matching signals after leaving inbox and recover errors without polling" {
+    for failed in [false,true] {
+        let c=provide {std.sys.Host} {automation_connection()?}
+        let a=Automations.new()
+        a.open_view(mut c,project_id(),false)
+        let running=run_with(run42_id(),"running","working")
+        let .Some(query)=c.take() else {assert false;return}
+        assert c.accept(query,200,snapshot_json(task_json(),running,0),"")
+        a.update(mut c)
+        a.view_run(mut c,run42_id())
+        let .Some(detail)=c.take() else {assert false;return}
+        assert detail.path==protocol.runs_path(task_id())
+        if failed {assert c.accept(detail,403,r#"{"code":"offline"}"#,"")}
+        else {assert c.accept(detail,200,runs_response(running),"")}
+        a.update(mut c)
+        assert a.detail_error==if failed {"offline"} else {""}
+        assert a.deadline()==0
+        a.runs.clear()
+        c.advance(c.clock()+20000)
+        a.update(mut c)
+        assert c.take().is_none()
+        for (index,id) in [(0u64,task2_id()),(1u64,task_id())] {
+            let notice="{\"type\":\"schedule-run-updated\",\"scheduleId\":\"$id\"}"
+            assert c.apply(std.json.Cursor.new(notice),220+index)?
+            a.update(mut c)
+            assert c.take().is_none()
+            c.advance(c.clock()+100)
+            a.update(mut c)
+            let .Some(fresh)=c.take() else {assert false;return}
+            assert fresh.operation=="automations-snapshot"
+            assert c.accept(fresh,200,snapshot_json(task_json(),"",0),"")
+            if index==0 {assert c.take().is_none()}
+            else {
+                let .Some(next)=c.take() else {assert false;return}
+                assert next.path==protocol.runs_path(task_id())
+                assert c.accept(next,200,runs_response(run_with(run42_id(),"cancelled","cancelled")),"")
+            }
+            a.update(mut c)
+        }
+        let .Some(row)=a.detail else {assert false;return}
+        assert row.status=="cancelled" && a.detail_error.is_empty() && c.take().is_none()
+        assert a.deadline()==0
+    }
+}
+
+test "a late detail response cannot replace a different run or the same id on another host" {
+    for different_host in [false,true] {
+        let c=provide {std.sys.Host} {automation_connection()?}
+        let other=provide {std.sys.Host} {automation_connection()?}
+        c.host_id="first"
+        other.host_id="second"
+        let a=open_loaded(mut c)?
+        a.view_run(mut c,run42_id())
+        let .Some(stale)=c.take() else {assert false;return}
+        let id=if different_host {run42_id()} else {run99_id()}
+        let fresh=run_with(id,"cancelled","New host result")
+        if different_host {
+            a.open_view(mut other,project_id(),false)
+            let .Some(query)=other.take() else {assert false;return}
+            assert other.accept(query,200,snapshot_json(task_json(),fresh,0),"")
+            a.update(mut other)
+            a.view_run(mut other,id)
+            let .Some(detail)=other.take() else {assert false;return}
+            assert other.accept(detail,200,runs_response(fresh),"")
+            a.update(mut other)
+        } else {
+            a.runs.push(protocol.parse_run(std.json.Cursor.new(fresh))?)
+            a.view_run(mut c,id)
+            // The serial HTTP lane admits the second request once the old
+            // transport drains. The old response has lost its authority.
+            if c.take() is .Some(early) {
+                assert c.accept(early,200,runs_response(fresh),"")
+                a.update(mut c)
+            }
+        }
+        let .Some(before)=a.detail.clone() else {assert false;return}
+        assert before.id==id && before.summary==.Some("New host result")
+        let older=run_with(run42_id(),"cancelled","Old host result")
+        assert c.accept(stale,200,runs_response(older),"")
+        if different_host {
+            a.update(mut other)
+        } else {
+            if c.take() is .Some(detail) {assert c.accept(detail,200,runs_response(fresh),"")}
+            a.update(mut c)
+        }
+        let .Some(after)=a.detail else {assert false;return}
+        assert after==before && a.detail_ticket==0 && a.detail_error.is_empty()
+    }
+}
+
+test "a failed second toggle rolls back to the acknowledged value and a foreign receipt stays fenced" {
+    let c=provide {std.sys.Host} {automation_connection()?}
+    let a=open_loaded(mut c)?
+    a.toggle_enabled(mut c,task_id())
+    let .Some(pause)=c.take() else {assert false;return}
+    a.toggle_enabled(mut c,task_id())
+    assert a.schedules[0].enabled && c.take().is_none()
+    let paused=task_json().replace("\"enabled\":true","\"enabled\":false")
+    assert c.accept(pause,200,schedules_response(paused,paused),"")
+    a.update(mut c)
+    let .Some(resume)=c.take() else {assert false;return}
+    assert a.schedules[0].enabled
+    assert c.accept(resume,403,r#"{"code":"offline"}"#,"")
+    a.update(mut c)
+    assert !a.schedules[0].enabled && a.error=="offline" && a.toggles.is_empty()
+    a.toggle_enabled(mut c,task_id())
+    let .Some(third)=c.take() else {assert false;return}
+    let wrong=task_json().replace(task_id(),task2_id())
+    assert c.accept(third,200,schedules_response(wrong,wrong),"")
+    a.update(mut c)
+    assert a.schedules.len()==1 && !a.schedules[0].enabled && a.error=="invalid-result"
+    assert a.toggles.is_empty() && c.take().is_none()
+}

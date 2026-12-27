@@ -12,3 +12,14 @@ pub fn message_times(mut model: ui_app.Model) needs { std.sys.Clock } {
     }
     model.connection.timeline.labels(model.catalog.locale,day,local)
 }
+
+pub fn calendar_zone() -> str needs {Installation,std.sys.Env} {
+    if std.sys.Env.var("TZ") is .Some(name) && protocol.CalendarZone.parse(name).is_some() {return name.clone()}
+    let buffer=[0u8;256]
+    let size=Installation.zone(mut buffer).to_u64()
+    if size>0 && size<=buffer.len() {
+        let name=std.text.from_utf8_slice(buffer[0..size])??""
+        if protocol.CalendarZone.parse(name).is_some() {return move name}
+    }
+    "UTC"
+}

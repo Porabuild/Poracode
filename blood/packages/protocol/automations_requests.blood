@@ -1,0 +1,98 @@
+namespace protocol
+
+fn original_config_matches(draft: ScheduleDraft) -> bool {
+    if draft.original_config.is_empty() { return false }
+    let row = std.json.Cursor.new(draft.original_config)
+    let model = row.str_or("model", "") ?? ""
+    let effort = row.str_or("effort", "") ?? ""
+    let fast = row.bool_or("fast", false) ?? false
+    model == draft.model && effort == draft.effort && fast == draft.fast
+}
+
+pub fn draft_input(draft: ScheduleDraft) -> str {
+    let shell = draft.action == "shell"
+    let out = "{\"name\":${std.json.encode(trim_js(draft.name))},\"prompt\":"
+    out.push(std.json.encode(if shell { trim_js(draft.command) } else { trim_js(draft.prompt) }))
+    out.push(",\"agentKind\":${std.json.encode(if shell { AUTOMATION_SHELL_KIND } else { draft.agent_kind })},\"config\":")
+    if shell {
+        out.push("{\"model\":\"shell\"}")
+    } else {
+        let unchanged = !draft.original_config.is_empty() && draft.original_agent_kind == draft.agent_kind &&
+            original_config_matches(draft)
+        if unchanged { out.push(draft.original_config) }
+        else {
+            out.push("{\"model\":${std.json.encode(draft.model)}")
+            if !draft.effort.is_empty() { out.push(",\"effort\":${std.json.encode(draft.effort)}") }
+            if draft.fast { out.push(",\"fast\":true") }
+            out.push("}")
+        }
+    }
+    out.push(",\"recurrence\":${recurrence_json(draft_recurrence(draft))}")
+    out.push(",\"enabled\":${draft.enabled},\"automation\":${automation_json(draft_automation(draft))},\"projectId\":")
+    if draft.project_id is .Some(id) { out.push(std.json.encode(id)) } else { out.push("null") }
+    out.push("}")
+    move out
+}
+
+pub fn create_body(draft: ScheduleDraft) -> str {
+    "{\"kind\":\"create\",\"task\":${draft_input(draft)}}"
+}
+
+pub fn update_body(id: str, draft: ScheduleDraft) -> str {
+    "{\"kind\":\"update\",\"id\":${std.json.encode(id)},\"task\":${draft_input(draft)}}"
+}
+
+pub fn delete_body(id: str) -> str { "{\"kind\":\"delete\",\"id\":${std.json.encode(id)}}" }
+pub fn run_body(id: str) -> str { "{\"kind\":\"run\",\"id\":${std.json.encode(id)}}" }
+
+pub fn update_run_state_body(id: str, unread: Option<bool>, archived: Option<bool>) -> str {
+    let out = "{\"kind\":\"update-state\",\"payload\":{\"id\":${std.json.encode(id)}"
+    if unread is .Some(value) { out.push(",\"unread\":$value") }
+    if archived is .Some(value) { out.push(",\"archived\":$value") }
+    out.push("}}")
+    move out
+}
+
+pub fn cancel_run_body(id: str) -> str {
+    "{\"kind\":\"cancel\",\"id\":${std.json.encode(id)}}"
+}
+
+pub fn inbox_path(filter: str, search: str, limit: u64, cursor: str) -> str {
+    let out = "/api/automations?filter=${encode_param(filter)}"
+    if limit > 0 { out.push("&limit=$limit") }
+    if !cursor.is_empty() { out.push("&cursor=${encode_param(cursor)}") }
+    if !search.is_empty() { out.push("&search=${encode_param(search)}") }
+    move out
+}
+
+pub fn inbox_read_path(filter: str, search: str, limit: u64, cursor: str) -> str {
+    let out = "/api/schedules/inbox?filter=${encode_param(filter)}"
+    if limit > 0 { out.push("&limit=$limit") }
+    if !cursor.is_empty() { out.push("&cursor=${encode_param(cursor)}") }
+    if !search.is_empty() { out.push("&search=${encode_param(search)}") }
+    move out
+}
+
+pub fn runs_path(id: str) -> str {
+    "/api/schedules/runs?id=${encode_param(id)}"
+}
+
+pub fn draft_key(value: ScheduleDraft) -> str {
+    let out = "${value.device_zone}|${value.id}|${value.original_config}|${value.original_agent_kind}|"
+    out.push("${value.name}|${value.action}|${value.prompt}|${value.command}|${value.agent_kind}|")
+    out.push("${value.model}|${value.effort}|${value.fast}|${value.enabled}|")
+    if value.project_id is .Some(id) { out.push("project:$id|") } else { out.push("project:|") }
+    out.push("${value.repeat_mode}|")
+    for day in value.days { out.push("$day,") }
+    out.push("|${value.time}|${value.time_zone}|${value.interval_every}|${value.interval_unit}|")
+    out.push("${value.cron_expression}|${value.run_at}|")
+    if value.original_recurrence is .Some(original) { out.push("orig:${recurrence_json(original)}|") }
+    if value.current_next_run_at is .Some(next) { out.push("next:$next|") }
+    out.push("${value.ends_on}|")
+    if value.original_ends_at is .Some(ends) { out.push("ends:$ends|") }
+    out.push("${value.automation_mode}|${value.heartbeat_target}|${value.max_runtime_minutes}|")
+    out.push("${value.max_iterations}|${value.stop_on_error}|${value.misfire}|${value.retry_kind}|")
+    out.push("${value.retry_attempts}|${value.retry_delay}|${value.retry_initial}|${value.retry_max}|")
+    out.push("${value.completion_kind}|${value.stop_when}|${value.confidence_percent}")
+    move out
+}
