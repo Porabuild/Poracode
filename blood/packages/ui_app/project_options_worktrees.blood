@@ -1,0 +1,64 @@
+namespace ui_app
+
+priv fn po_worktrees(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_mode: bool) {
+    let p = s.project_options
+    let data = if p.data is .Some(data) { data.clone() } else { return }
+    let has_scope = p.environments.len() > 1
+    po_heading(s, mut v, t, "Worktrees", 24.0)
+    v.col("groups", ui.Box { gap: 24.0 }) { mut v =>
+        v.col("shared", ui.Box { gap: 24.0 }) { mut v =>
+            if has_scope { po_scope_heading(s, mut v, t, "shared"); v.spacer("gap", .Hug, .Fixed(-16.0)) }
+            po_field(mut v, "base-branch", s.catalog.text("Default worktree base"), s.catalog.text("Branch new worktrees fork from. You can also star one in the composer's branch picker."), t) { mut v =>
+                let label = s.catalog.text("Default worktree base")
+                let current = if data.worktree_base_branch.is_empty() { s.catalog.text("Repository default branch").to_owned() } else { data.worktree_base_branch.clone() }
+                po_pill_button(mut v, "value", label, t, 320.0, 36.0, .ProjectOptions(.OpenPicker { target: "worktree-base", index: 0, name: "" })) { mut v =>
+                    hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
+                    hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+                }
+                if p.branch_error { hero.text(mut v, "error", s.catalog.text("Couldn't load branches."), t, hero.Text { size: 12.0, color: .Some(t.warning), width: .Fill }) }
+            }
+            v.col("copy-files", ui.Box { gap: 8.0 }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Copy ignored files"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+                hero.text(mut v, "hint", s.catalog.text("Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                po_textarea(s, mut v, "copy", s.catalog.text("Copy ignored files"), p.copy_draft, t, 72.0)
+            }
+        }
+        v.col("environment", ui.Box { gap: 24.0 }) { mut v =>
+            if has_scope { po_scope_heading(s, mut v, t, "environment"); v.spacer("gap", .Hug, .Fixed(-16.0)) }
+            let global_mode = p.global_worktree_mode(s.connection)
+            let mode = if data.worktree_mode.is_empty() { global_mode.clone() } else { data.worktree_mode.clone() }
+            po_field(mut v, "location", s.catalog.text("Worktree location"), s.catalog.text("Override where this project's worktrees are created. Applies to worktrees created from now on."), t) { mut v =>
+                let label = s.catalog.text("Worktree location")
+                let current = if mode == "global" { s.catalog.text("Custom") } else { s.catalog.text("Inside this project") }
+                po_pill_button(mut v, "value", label, t, 200.0, 36.0, .ProjectOptions(.OpenPicker { target: "worktree-mode", index: 0, name: "" })) { mut v =>
+                    hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
+                    hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+                }
+            }
+            if mode == "global" {
+                po_field(mut v, "base-folder", s.catalog.text("Base folder"), s.catalog.text("Folder that holds this project's worktrees. Reset to use the global setting."), t) { mut v =>
+                    let label = s.catalog.text("Base folder")
+                    project_text(mut v, "base", label, p.worktree_path_draft, t, hero.Input { width: .Fixed(240.0) },Msg.ProjectOptions(.CommitWorktreePath)) { move value =>
+                        .ProjectOptions(.EditWorktreePath { value })
+                    }
+                }
+            }
+            v.col("setup-script", ui.Box { gap: 8.0 }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Setup script"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+                hero.text(mut v, "hint", s.catalog.text("Runs in a terminal after a new worktree is created (e.g., pnpm install)."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                        let doc = hero.TextAreaState.new(p.setup_draft.clone())
+                hero.text_area(mut v, "setup", s.catalog.text("Setup script"), doc, 72.0, t, hero.Input {}) { move change =>
+                    .ProjectOptions(.EditField { field: "setup", change: move change })
+                }
+            }
+            v.col("cleanup-script", ui.Box { gap: 8.0 }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Cleanup script"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+                hero.text(mut v, "hint", s.catalog.text("Runs before a worktree is removed (e.g., rm -rf node_modules)."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                let doc = hero.TextAreaState.new(p.cleanup_draft.clone())
+                hero.text_area(mut v, "cleanup", s.catalog.text("Cleanup script"), doc, 72.0, t, hero.Input {}) { move change =>
+                    .ProjectOptions(.EditField { field: "cleanup", change: move change })
+                }
+            }
+        }
+    }
+}

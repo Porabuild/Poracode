@@ -1,0 +1,100 @@
+namespace state
+
+pub fn ProjectOptions.open(mut s: ProjectOptions, mut c: Connection, project_id: str) {
+    if c.phase!=.Live || project_id.is_empty() || !(c.workspace.projects.any { p => p.id == project_id }) { return }
+    if s.open {s.close(mut c)}
+    let generation = s.generation + 1
+    s = ProjectOptions { open: true, project_id: project_id.clone(), host_id: c.host_id.clone(), epoch: c.epoch, generation }
+    if !po_sync_from_connection(mut s, c) {s.close(mut c);return}
+    po_rebuild_environments(mut s, c)
+    s.env_revision = c.revision
+    s.repos_requested = false
+    let _ = s.load_repositories(mut c, false)
+}
+
+pub fn ProjectOptions.close(mut s: ProjectOptions, mut c: Connection) {
+    let ops = std.mem.replace(mut s.pending_ops, [])
+    for op in ops {
+        if op.host_id == c.host_id && op.epoch == c.epoch { let _ = c.retract(op.token) }
+    }
+    let generation = s.generation + 1
+    s = ProjectOptions { generation }
+}
+
+priv fn ProjectOptions.release_pending(mut s: ProjectOptions, mut c: Connection) {
+    let ops = std.mem.replace(mut s.pending_ops, [])
+    for op in ops {
+        if op.host_id == c.host_id && op.epoch == c.epoch { let _ = c.retract(op.token) }
+    }
+}
+
+pub fn ProjectOptions.open_section(mut s: ProjectOptions, mut c: Connection, section: ProjectOptionsSection) {
+    if !s.open { return }
+    s.section = section
+    s.compact_section = true
+    s.icon_open = false
+    s.action_icon_open = false
+    s.add_repo_open = false
+    s.relocate_open = false
+    s.picker = ""
+    if section == .Repositories || section == .Worktrees { s.load_branches(mut c) }
+    if section == .Mcp { s.load_mcp(mut c) }
+}
+
+pub fn ProjectOptions.back(mut s: ProjectOptions) {
+    s.compact_section = false
+    s.icon_open = false
+    s.action_icon_open = false
+    s.add_repo_open = false
+    s.relocate_open = false
+    s.picker = ""
+}
+
+pub fn ProjectOptions.toggle_sidebar(mut s: ProjectOptions) {
+    s.sidebar = !s.sidebar
+}
+
+pub fn ProjectOptions.open_picker(mut s: ProjectOptions, target: str, index: u64, name: str) {
+    s.picker = target.clone()
+    s.picker_index = index
+    s.picker_name = name.clone()
+    s.icon_open = false
+    s.action_icon_open = false
+}
+
+pub fn ProjectOptions.close_picker(mut s: ProjectOptions) {
+    s.picker = ""
+}
+
+pub fn ProjectOptions.pick_picker_value(mut s: ProjectOptions, mut c: Connection, value: str) -> bool {
+    let target = s.picker.clone()
+    let index = s.picker_index
+    let name = s.picker_name.clone()
+    s.picker = ""
+    match target {
+        "worktree-base" => s.pick_worktree_branch(mut c, value),
+        "worktree-mode" => s.pick_worktree_mode(mut c, value),
+        "repo-base" => s.pick_repo_branch(mut c, index, value),
+        "plugin" => s.set_plugin(mut c, name, value),
+        _ => false
+    }
+}
+
+pub fn ProjectOptions.switch_project(mut s: ProjectOptions, mut c: Connection, project_id: str) {
+    if project_id == s.project_id || !po_owns(s, c) { return }
+    if !(c.workspace.projects.any { p => p.id == project_id }) { return }
+    s.release_pending(mut c)
+    let section = s.section
+    let sidebar = s.sidebar
+    let generation = s.generation + 1
+    s = ProjectOptions {
+        open: true, project_id: project_id.clone(), host_id: c.host_id.clone(), epoch: c.epoch, generation
+        section, compact_section: true, sidebar
+    }
+    if !po_sync_from_connection(mut s, c) {s.close(mut c);return}
+    po_rebuild_environments(mut s, c)
+    s.env_revision = c.revision
+    s.load_repositories(mut c, false)
+    if section == .Repositories || section == .Worktrees { s.load_branches(mut c) }
+    if section == .Mcp { s.load_mcp(mut c) }
+}

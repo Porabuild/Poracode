@@ -2698,5 +2698,116 @@
       "packages/ui_app/sidebar_selector_tests.blood#keyboard reorder keeps the pinned settings row focused while an unavailable provider keeps its saved position",
       "packages/ui_app/sidebar_selector_tests.blood#show all and hide all stay inside the same selector, bounded to the phone viewport"
     ]
+  },
+  "project-options": {
+    "complete": false,
+    "features": [
+      "view:ProjectSettingsOverlay",
+      "http:project-command",
+      "http:project-settings",
+      "procedure:gitListBranches",
+      "procedure:addProjectRepository",
+      "procedure:listProjectRepositories",
+      "procedure:updateProjectRepository",
+      "procedure:removeProjectRepository"
+    ],
+    "implementation": [
+      "packages/protocol/project_options.blood",
+      "packages/protocol/project_options_patches.blood",
+      "packages/protocol/project_options_repositories.blood",
+      "packages/state/project_options.blood",
+      "packages/state/project_options_drafts.blood",
+      "packages/state/project_options_fields.blood",
+      "packages/state/project_options_navigation.blood",
+      "packages/state/project_options_overrides.blood",
+      "packages/state/project_options_repositories.blood",
+      "packages/state/project_options_requests.blood",
+      "packages/state/project_options_results.blood",
+      "packages/state/project_options_scripts.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/ui_app/project_options_actions.blood",
+      "packages/ui_app/project_options_dialogs.blood",
+      "packages/ui_app/project_options_general.blood",
+      "packages/ui_app/project_options_integrations.blood",
+      "packages/ui_app/project_options_layout.blood",
+      "packages/ui_app/project_options_repositories.blood",
+      "packages/ui_app/project_options_search.blood",
+      "packages/ui_app/project_options_sections.blood",
+      "packages/ui_app/project_options_worktrees.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/drafts.blood"
+    ],
+    "checks": [
+      "packages/protocol/project_options_tests.blood#project-options-data: parse nested scripts, search, plugins and MCP without dropping fields",
+      "packages/protocol/project_options_tests.blood#project-options-copy-patterns: trim lines and drop blanks and comments",
+      "packages/protocol/project_options_tests.blood#project-options-patches: generated commands pass the real host schema unchanged",
+      "packages/protocol/project_options_tests.blood#project-options-rejects: blank names, bad modes and malformed payloads stay client-side",
+      "packages/protocol/project_options_tests.blood#project-options-repositories: parse layouts, states and exact procedure payloads against the contract",
+      "packages/protocol/project_options_tests.blood#project-options-branches: exact gitListBranches payload, current-first unique names and MCP extraction",
+      "packages/state/project_options_tests.blood#project-options-open: exact repository read and response parsing with branches",
+      "packages/state/project_options_tests.blood#project-options-update: host patch, echo, failure rollback and retry keep the same command",
+      "packages/state/project_options_tests.blood#project-options-scripts-actions: exact scripts patches for scripts and action mutations",
+      "packages/state/project_options_tests.blood#project-options-repositories: mutation payloads, failure restore and remove confirm",
+      "packages/state/project_options_tests.blood#project-options-search-plugins: override maps send exact patches and inherit resets",
+      "packages/state/project_options_tests.blood#project-options-permissions-fences: scopes refuse before enqueue and epoch/host changes invalidate pending",
+      "packages/state/project_options_tests.blood#project-options-environment-mcp-relocate: preserve section across machines and read project settings",
+      "packages/state/project_options_tests.blood#project options prefer a newer workspace event to a late acknowledgement",
+      "packages/state/project_options_tests.blood#typing during a project rename survives both acceptance and rejection without an implicit second write",
+      "packages/state/project_options_tests.blood#editing an action preserves saved scripts and cannot publish unrelated drafts",
+      "packages/state/project_options_tests.blood#project options cannot submit to a different owner before reconciliation",
+      "packages/ui_app/project_options_tests.blood#project-options compact index: rows, section mount, back to index and close",
+      "packages/ui_app/project_options_tests.blood#project-options deep link opens the section with compact back to the index",
+      "packages/ui_app/project_options_tests.blood#project-options desktop split: expanded sidebar at 1280 and rail at narrow Desktop, Browser breakpoint at 768",
+      "packages/ui_app/project_options_tests.blood#project-options harness: repository reply refresh, dialog mutation and real request bodies",
+      "packages/ui_app/project_options_tests.blood#project settings from Search consumes Escape before the underlying composer shortcut",
+      "packages/ui_app/project_options_tests.blood#project name has a single field and commits exactly once on Enter or blur",
+      "packages/ui_app/project_options_tests.blood#one machine has no machine scope and the compact repository page follows the host layout",
+      "tests/project-options.test.mjs#a project rename commits once"
+    ]
+  },
+  "open-project-options": {
+    "complete": true,
+    "features": ["shortcut:project.settings.open"],
+    "implementation": [
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/project_options.blood"
+    ],
+    "checks": [
+      "tests/project-options.test.mjs#a project rename commits once",
+      "packages/ui_app/project_options_tests.blood#project settings from Search consumes Escape"
+    ]
+  },
+  "project-options-navigation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/project_options_layout.blood",
+      "packages/ui_app/project_options_general.blood",
+      "packages/ui_app/project_options_repositories.blood",
+      "packages/ui_app/project_options_search.blood",
+      "packages/state/project_options_results.blood"
+    ],
+    "checks": [
+      "packages/ui_app/project_options_tests.blood#project-options compact index: rows, section mount, back to index and close",
+      "packages/ui_app/project_options_tests.blood#project-options deep link opens the section with compact back to the index",
+      "packages/ui_app/project_options_tests.blood#one machine has no machine scope and the compact repository page follows the host layout",
+      "tests/project-options.test.mjs#a project rename commits once"
+    ],
+    "suites": {
+      "src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.test.tsx": {
+        "digest": "70bd46352658126f9d25be4977086289656d5eb1ef6b341ff14d7153d6d3e36a",
+        "cases": [1, 2, 6]
+      },
+      "src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.test.tsx": {
+        "digest": "24f1d22e4d1f57d83adafea52c72f3c532be283eb27ad878647b53227a524d1b",
+        "cases": [3, 11, 12]
+      }
+    }
   }
 }

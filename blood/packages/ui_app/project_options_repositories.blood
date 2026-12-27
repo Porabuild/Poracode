@@ -1,0 +1,144 @@
+namespace ui_app
+
+priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    let p = s.project_options
+    if !compact_mode { po_heading(s, mut v, t, "Repositories", 12.0) }
+    v.row("actions", ui.Box { gap: 6.0, align: .Center, justify: .End }) { mut v =>
+        let refresh = s.catalog.text("Refresh")
+        v.stack("refresh", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+            v.button_box("action", refresh, .Fill, .Fill, v.style(ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 16.0
+            }), .ProjectOptions(.ReloadRepositories))
+            v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                hero.hero_icon(mut v, "icon", .RefreshCw, 14.0, t.muted, "")
+            }
+        }
+        po_icon_button(mut v, "add", s.catalog.text("Add repository"), .Plus, t, .ProjectOptions(.OpenAddRepo))
+    }
+    v.spacer("gap", .Hug, .Fixed(8.0))
+    if !p.repos_error.is_empty() {
+        v.row("alert", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0, border_w: 1.0, border: .Some(hero.ink(po_hairline(t))) }) }) { mut v =>
+            v.col("text", ui.Box { w: .Fill }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Couldn't look for repositories in this folder."), t, hero.Text { size: 12.0, line_height: 16.0, width: .Fill })
+                hero.text(mut v, "hint", s.catalog.text(p.repos_error), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+            po_text_button(mut v, "retry", s.catalog.text("Retry"), t, 56.0, 28.0, .ProjectOptions(.ReloadRepositories))
+        }
+    }
+    if p.repos.is_empty() && p.repos_loading {
+        v.row("loading", ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+            hero.text(mut v, "status", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+        }
+    }
+    if p.repos_truncated {
+        hero.text(mut v, "truncated", s.catalog.text("This folder is too large to search completely. Add missing repositories yourself."), t, hero.Text { size: 12.0, muted: true, width: .Fill })
+        v.spacer("gap", .Hug, .Fixed(4.0))
+    }
+    for i in 0..p.repos.len() {
+        let repo = p.repos[i]
+        if repo.id.is_empty() && p.repos_layout != "superproject" && p.repos_layout != "single" { continue }
+        if repo.id.is_empty() && p.repos_layout == "single" { continue }
+        let problem = if repo.state == "missing" { s.catalog.text("Folder not found").to_owned() }
+            else if repo.state == "not_downloaded" { s.catalog.text("Not downloaded. Run git submodule update in the project folder.").to_owned() }
+            else { "" }
+        let branch = if !repo.base_branch.is_empty() { repo.base_branch.clone() } else { repo.current_branch.clone() }
+        let secondary = if !problem.is_empty() { problem.clone() } else { repo.description.clone() }
+        let base_label = if !secondary.is_empty() { "${repo.name} $secondary" } else { repo.name.clone() }
+        let accessible = if !branch.is_empty() { "$base_label $branch" } else { base_label }
+        v.col_at("repo", i, ui.Box { style: v.style(ui.Style { bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0, border_w: if t.is_dark() { 0.0 } else { 1.0 }, border: .Some(hero.ink(po_hairline(t))) }) }) { mut v =>
+            v.stack("head", ui.Box { h: .Fixed(48.0) }) { mut v =>
+                let clear = ui.Color.clear()
+                v.button_box("action", accessible, .Fill, .Fill, v.style(ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }), .ProjectOptions(.ToggleRepo { index: i }))
+                v.describe(if repo.expanded { ui.EXPANDED } else { 0u8 }, "")
+                v.row("row", ui.Box { h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.decorative()
+                    glyph(mut v, "icon", .FolderGit2, 16.0, t.muted)
+                    v.col("labels", ui.Box { w: .Fill, gap: 0.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                        hero.text(mut v, "name", repo.name, t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+                        if !secondary.is_empty() {
+                            hero.text(mut v, "description", secondary, t, hero.Text { size: 12.0, line_height: 16.0, muted: problem.is_empty(), color: if problem.is_empty() { .None } else { .Some(t.warning) }, width: .Fill })
+                        }
+                    }
+                    if repo.hidden { hero.text(mut v, "hidden", s.catalog.text("Hidden"), t, hero.Text { size: 12.0, muted: true }) }
+                    if !branch.is_empty() {
+                        let width = std.f32.min(120.0, 7.0 * branch.len().to_f32() + 8.0)
+                        v.text_box("branch", branch, .Fixed(width), .Fixed(16.0), v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO, explicit_face: true }
+                            color: .Some(hero.ink(t.muted)), text_trim: .Cap
+                        }))
+                    }
+                    hero.hero_icon(mut v, "chevron", if repo.expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted, "")
+                }
+            }
+            if repo.expanded {
+                v.col("body", ui.Box { gap: 12.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 12.0, top: 4.0 } }) { mut v =>
+                    v.text_box("path", repo.path, .Fill, .Fixed(16.0), v.style(ui.Style {
+                        font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO, explicit_face: true }
+                        color: .Some(hero.ink(t.muted))
+                    }))
+                    po_repo_field(mut v, "description", s.catalog.text("Description"), t) { mut v =>
+                        let label = s.catalog.text("Description")
+                        project_text(mut v, "description", label, repo.description_draft, t, hero.Input {},Msg.ProjectOptions(.CommitRepoDescription { index: i })) { move value =>
+                            .ProjectOptions(.EditRepoDescription { index: i, value })
+                        }
+                    }
+                    po_repo_field(mut v, "base", s.catalog.text("Base branch"), t) { mut v =>
+                        let label = s.catalog.text("Base branch")
+                        let current = if repo.base_branch.is_empty() { s.catalog.text("Repository default branch").to_owned() } else { repo.base_branch.clone() }
+                        po_pill_button(mut v, "value", label, t, 320.0, 36.0, .ProjectOptions(.OpenPicker { target: "repo-base", index: i, name: repo.id.clone() })) { mut v =>
+                            hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
+                            hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+                        }
+                        if repo.branch_error { hero.text(mut v, "error", s.catalog.text("Couldn't load branches."), t, hero.Text { size: 12.0, color: .Some(t.warning), width: .Fill }) }
+                    }
+                    if !repo.id.is_empty() {
+                        po_repo_field(mut v, "setup", s.catalog.text("Setup script"), t) { mut v =>
+                            po_repo_textarea(s, mut v, "setup", s.catalog.text("Setup script"), repo.setup_draft, i, "setup", t, 56.0)
+                        }
+                        po_repo_field(mut v, "copy", s.catalog.text("Copy ignored files"), t) { mut v =>
+                            po_repo_textarea(s, mut v, "copy", s.catalog.text("Copy ignored files"), repo.copy_draft, i, "copy", t, 56.0)
+                        }
+                    }
+                    v.row("hidden-row", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                        hero.text(mut v, "label", s.catalog.text("Hide from Git"), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                        let swatch_label = "Hide ${repo.name}"
+                        hero.switch(mut v, "hidden", swatch_label, repo.hidden, t, hero.Choice { compact: true },
+                            .ProjectOptions(.ToggleRepoHidden { index: i, value: !repo.hidden }))
+                    }
+                    if repo.source == "added" {
+                        let label = s.catalog.text("Remove from project")
+                        v.row("remove-row", ui.Box { justify: .Start }) { mut v =>
+                            v.stack("remove", ui.Box { w: .Hug, h: .Fixed(32.0) }) { mut v =>
+                                v.button_box("action", label, .Fill, .Fill, v.style(ui.Style {
+                                    bg: .Some(hero.ink(hero.core.mix_oklab(t.background, t.danger, 0.12))), hover_bg: .Some(hero.ink(hero.core.with_alpha(t.danger, 0.18)))
+                                    color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 16.0
+                                }), .ProjectOptions(.AskRemoveRepo { index: i }))
+                                v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                                    v.decorative()
+                                    hero.text(mut v, "label", label, t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, color: .Some(t.danger) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if p.repos_loaded && !p.repos_loading && p.repos_error.is_empty() && p.repos.is_empty() {
+        v.row("empty", ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+            hero.text(mut v, "text", s.catalog.text("No repositories found"), t, hero.Text { size: 12.0, muted: true })
+        }
+    }
+}
+
+pub fn po_row_surface(t: hero.theme.Theme) -> hero.core.RgbaColor {
+    if t.is_dark() { hero.core.rgba32(0x1B1B20FF) } else { hero.core.rgba32(0xE7E7E9FF) }
+}
+
+priv fn po_repo_field(mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        hero.text(mut v, "label", title, t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+        body(mut v)
+    }
+}

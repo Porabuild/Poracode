@@ -1,0 +1,182 @@
+namespace ui_app
+
+priv fn po_dialog_row(mut v: ui.View<Msg>, index: u64, label: str, active: bool, t: hero.theme.Theme, move msg: Msg) {
+    v.stack_at("option", index, ui.Box { w: .Fill, h: .Fixed(36.0) }) { mut v =>
+        let bg = if active { hero.ink(po_row_surface(t)) } else { ui.Color.clear() }
+        v.button_box("action", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hero.ink(po_row_surface(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 8.0 }), msg)
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            hero.text(mut v, "label", label, t, hero.Text { size: 13.0, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, width: .Fill })
+            if active { hero.hero_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
+        }
+    }
+}
+
+priv fn po_icon_catalog(mut v: ui.View<Msg>, key: str, query: str, t: hero.theme.Theme) {
+    let items = [
+        ("rocket", "Rocket"), ("flask-conical", "Flask"), ("briefcase", "Briefcase"),
+        ("box", "Box"), ("folder", "Folder"), ("code", "Code"), ("terminal", "Terminal"),
+        ("globe", "Globe"), ("palette", "Palette"), ("book", "Book"), ("bug", "Bug"),
+        ("shield", "Shield"), ("zap", "Zap"), ("star", "Star"), ("heart", "Heart"),
+        ("coffee", "Coffee"), ("camera", "Camera"), ("music", "Music"), ("plane", "Plane"),
+        ("gamepad", "Gamepad"), ("compass", "Compass"), ("cpu", "Cpu"), ("database", "Database")
+    ]
+    let needle = std.text.lower(query.trim())
+    let filtered: Vec<(str, str)> = []
+    for entry in items {
+        if needle.is_empty() || std.text.lower(entry.0).contains(needle) || std.text.lower(entry.1).contains(needle) {
+            filtered.push(entry.clone())
+        }
+    }
+    if filtered.is_empty() {
+        hero.text(mut v, "empty", "No icons found", t, hero.Text { size: 12.0, muted: true, width: .Fill })
+        return
+    }
+    let cols: Vec<Vec<(str, str)>> = []
+    let row: Vec<(str, str)> = []
+    for entry in filtered {
+        row.push(entry.clone())
+        if row.len() == 6 { cols.push(std.mem.replace(mut row,[])) }
+    }
+    if !row.is_empty() { cols.push(row) }
+    for ci in 0..cols.len() {
+        let col = cols[ci]
+        v.row_at(key, ci, ui.Box { gap: 4.0, h: .Fixed(36.0) }) { mut v =>
+            for ei in 0..col.len() {
+                let entry = col[ei]
+                v.stack_at("cell", ei, ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { mut v =>
+                    let name = "Project icon: ${entry.1}"
+                    let value = "lucide:${entry.0}"
+                    v.button_box("action", name, .Fill, .Fill, v.style(ui.Style {
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(po_row_surface(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
+                    }), .ProjectOptions(.PickIcon { value: move value, clear: false }))
+                    v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        hero.hero_icon(mut v, "icon", .Box, 16.0, t.muted, "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let p = s.project_options
+    if p.icon_open {
+        let title = s.catalog.text("Project icon")
+        modal(s, mut v, "project-icon-picker", title, t, hero.Panel { width: 360.0, header_icon: .Some(.Folder) }, .ProjectOptions(.ToggleIcon)) { mut v =>
+            let search = s.catalog.text("Search icons")
+            hero.input(mut v, "search", search, p.icon_query, t, hero.Input { clearable: true }) { move value =>
+                .ProjectOptions(.SearchIcons { value })
+            }
+            v.scroll("icons", ui.Box { max_h: 260.0, gap: 4.0 }) { mut v =>
+                po_icon_catalog(mut v, "grid", s.project_options.icon_query.clone(), t)
+            }
+            v.row("footer", ui.Box { gap: 6.0 }) { mut v =>
+                hero.button(mut v, "auto", s.catalog.text("Automatic"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "", clear: true }))
+                hero.button(mut v, "default", s.catalog.text("Default"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "none", clear: false }))
+            }
+        }
+    }
+    if !p.picker.is_empty() {
+        let target = p.picker.clone()
+        let title = if target == "worktree-base" { s.catalog.text("Default worktree base") }
+            else if target == "worktree-mode" { s.catalog.text("Worktree location") }
+            else if target == "repo-base" { s.catalog.text("Base branch") }
+            else if target == "plugin" { s.catalog.text("Plugins") }
+            else { s.catalog.text("Choose option") }
+        modal(s, mut v, "project-option-picker", title, t, hero.Panel { width: 360.0 }, .ProjectOptions(.ClosePicker)) { mut v =>
+            v.scroll("options", ui.Box { max_h: 300.0, gap: 2.0 }) { mut v =>
+                if target == "worktree-base" {
+                    let current = if p.data is .Some(data) { data.worktree_base_branch.clone() } else { "" }
+                    po_dialog_row(mut v, 0, s.catalog.text("Repository default branch"), current.is_empty(), t, .ProjectOptions(.PickPicker { value: "" }))
+                    for bi in 0..p.branches.len() {
+                        let branch = p.branches[bi]
+                        po_dialog_row(mut v, bi + 1, branch.clone(), branch == current, t, .ProjectOptions(.PickPicker { value: branch.clone() }))
+                    }
+                } else if target == "worktree-mode" {
+                    let data = if p.data is .Some(data) { data.clone() } else { return }
+                    let global_mode = p.global_worktree_mode(s.connection)
+                    let mode = if data.worktree_mode.is_empty() { global_mode } else { data.worktree_mode.clone() }
+                    po_dialog_row(mut v, 0, s.catalog.text("Custom"), mode == "global", t, .ProjectOptions(.PickPicker { value: "global" }))
+                    po_dialog_row(mut v, 1, s.catalog.text("Inside this project"), mode == "project-relative", t, .ProjectOptions(.PickPicker { value: "project-relative" }))
+                } else if target == "repo-base" {
+                    let index = p.picker_index
+                    if index < p.repos.len() {
+                        let repo = p.repos[index]
+                        po_dialog_row(mut v, 0, s.catalog.text("Repository default branch"), repo.base_branch.is_empty(), t, .ProjectOptions(.PickPicker { value: "" }))
+                        for bi in 0..repo.branches.len() {
+                            let branch = repo.branches[bi].clone()
+                            po_dialog_row(mut v, bi + 1, branch.clone(), branch == repo.base_branch, t, .ProjectOptions(.PickPicker { value: branch.clone() }))
+                        }
+                    }
+                } else if target == "plugin" {
+                    let name = p.picker_name.clone()
+                    let data = if p.data is .Some(data) { data.clone() } else { return }
+                    let on = data.plugins.any { e => e.id == name && e.value }
+                    let off = data.plugins.any { e => e.id == name && !e.value }
+                    let current = if on { "on" } else if off { "off" } else { "inherit" }
+                    po_dialog_row(mut v, 0, s.catalog.text("Use global"), current == "inherit", t, .ProjectOptions(.PickPicker { value: "inherit" }))
+                    po_dialog_row(mut v, 1, s.catalog.text("On"), current == "on", t, .ProjectOptions(.PickPicker { value: "on" }))
+                    po_dialog_row(mut v, 2, s.catalog.text("Off"), current == "off", t, .ProjectOptions(.PickPicker { value: "off" }))
+                }
+            }
+        }
+    }
+    if p.action_icon_open {
+        let title = s.catalog.text("Pick icon")
+        modal(s, mut v, "action-icon-picker", title, t, hero.Panel { width: 320.0 }, .ProjectOptions(.CloseActionIcon)) { mut v =>
+            let icons = ["play", "rocket", "flask-conical", "test", "bug", "terminal", "code", "build", "clean", "deploy", "run"]
+            for ii in 0..icons.len() {
+                let name = icons[ii]
+                v.stack_at("icon", ii, ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
+                    v.button_box("action", name, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(po_row_surface(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0 }), .ProjectOptions(.PickActionIcon { icon: name.clone() }))
+                    v.row("content", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.decorative()
+                        hero.text(mut v, "name", name, t, hero.Text { size: 13.0 })
+                    }
+                }
+            }
+        }
+    }
+    if p.add_repo_open {
+        let title = s.catalog.text("Add repository")
+        modal(s, mut v, "project-add-repository", title, t, hero.Panel { width: 420.0 }, .ProjectOptions(.CloseAddRepo)) { mut v =>
+            hero.text(mut v, "hint", s.catalog.text("Folder path on the project's machine"), t, hero.Text { size: 12.0, muted: true, width: .Fill })
+            let label = s.catalog.text("Folder path")
+            hero.input(mut v, "path", label, p.add_repo_path, t, hero.Input {}) { move value =>
+                .ProjectOptions(.EditAddRepo { value })
+            }
+            v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CloseAddRepo))
+                hero.button(mut v, "confirm", title, t, hero.Button { variant: .Primary, disabled: p.add_repo_path.trim_view().is_empty() }, .ProjectOptions(.ConfirmAddRepo))
+            }
+        }
+    }
+    if p.relocate_open {
+        let title = s.catalog.text("Change project folder")
+        modal(s, mut v, "project-relocate", title, t, hero.Panel { width: 420.0 }, .ProjectOptions(.CloseRelocate)) { mut v =>
+            let label = s.catalog.text("Project folder")
+            hero.input(mut v, "path", label, p.relocate_path, t, hero.Input {}) { move value =>
+                .ProjectOptions(.EditRelocate { value })
+            }
+            v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CloseRelocate))
+                hero.button(mut v, "confirm", s.catalog.text("Change project folder"), t, hero.Button { variant: .Primary, disabled: p.relocate_path.trim_view().is_empty() }, .ProjectOptions(.ConfirmRelocate))
+            }
+        }
+    }
+    for i in 0..p.repos.len() {
+        if !p.repos[i].confirm_remove { continue }
+        let repo = p.repos[i]
+        let title = "Remove ${repo.name}?"
+        modal(s, mut v, "project-remove-repository", title, t, hero.Panel { width: 420.0 }, .ProjectOptions(.CancelRemoveRepo)) { mut v =>
+            hero.text(mut v, "body", s.catalog.text("The folder stays on disk."), t, hero.Text { size: 13.0, muted: true, width: .Fill })
+            v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CancelRemoveRepo))
+                hero.button(mut v, "confirm", s.catalog.text("Remove"), t, hero.Button { variant: .Danger }, .ProjectOptions(.RemoveRepo { index: i }))
+            }
+        }
+        break
+    }
+}

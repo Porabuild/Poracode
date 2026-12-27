@@ -1,0 +1,76 @@
+namespace state
+
+pub fn ProjectOptions.edit_name(mut s: ProjectOptions, value: str) {
+    s.name_edit+=1
+    s.name_draft = value.clone()
+    s.name_dirty = true
+}
+
+pub fn ProjectOptions.commit_name(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let trimmed = s.name_draft.trim()
+    let saved = if s.data is .Some(data) { data.name.clone() } else { "" }
+    if trimmed.is_empty() || trimmed == saved {
+        s.name_draft = saved.clone()
+        s.name_dirty = false
+        return false
+    }
+    s.name_draft = trimmed.clone()
+    let .Ok(patch)=try protocol.project_options_name_patch(trimmed) else {return false}
+    po_send_edit(mut s, mut c,patch,.Name)
+}
+
+pub fn ProjectOptions.toggle_icon_picker(mut s: ProjectOptions) {
+    s.icon_open = !s.icon_open
+    if !s.icon_open { s.icon_query = "" }
+}
+
+pub fn ProjectOptions.edit_icon_query(mut s: ProjectOptions, value: str) {
+    s.icon_query = value.clone()
+}
+
+pub fn ProjectOptions.pick_icon(mut s: ProjectOptions, mut c: Connection, value: str, clear: bool) -> bool {
+    let .Ok(patch)=try protocol.project_options_icon_patch(value, clear) else {return false}
+    s.icon_open = false
+    s.icon_query = ""
+    po_send_patch(mut s, mut c, patch)
+}
+
+pub fn ProjectOptions.pick_worktree_branch(mut s: ProjectOptions, mut c: Connection, branch: str) -> bool {
+    let saved = if s.data is .Some(data) { data.worktree_base_branch.clone() } else { "" }
+    if branch == saved { return false }
+    let .Ok(patch)=try protocol.project_options_worktree_branch_patch(branch) else {return false}
+    po_send_patch(mut s, mut c, patch)
+}
+
+pub fn ProjectOptions.pick_worktree_mode(mut s: ProjectOptions, mut c: Connection, mode: str) -> bool {
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let global_mode = s.global_worktree_mode(c)
+    let base_path = if mode == "global" { data.worktree_base_path.clone() } else { "" }
+    if mode == global_mode && base_path.is_empty() {
+        if data.worktree_mode.is_empty() && data.worktree_base_path.is_empty() { return false }
+        let .Ok(patch)=try protocol.project_options_worktree_location_patch(true, "", "") else {return false}
+        return po_send_patch(mut s, mut c, patch)
+    }
+    let .Ok(patch)=try protocol.project_options_worktree_location_patch(false, mode, base_path) else {return false}
+    po_send_patch(mut s, mut c, patch)
+}
+
+pub fn ProjectOptions.edit_worktree_path(mut s: ProjectOptions, value: str) {
+    s.worktree_path_edit+=1
+    s.worktree_path_draft = value.clone()
+    s.worktree_path_dirty = true
+}
+
+pub fn ProjectOptions.commit_worktree_path(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let data = if s.data is .Some(data) { data.clone() } else { return false }
+    let trimmed = s.worktree_path_draft.trim()
+    if trimmed == data.worktree_base_path { s.worktree_path_dirty = false; return false }
+    let mode = if data.worktree_mode.is_empty() { s.global_worktree_mode(c) } else { data.worktree_mode.clone() }
+    if trimmed.is_empty() && mode == s.global_worktree_mode(c) {
+        if data.worktree_mode.is_empty() && data.worktree_base_path.is_empty() { s.worktree_path_dirty = false; return false }
+        let .Ok(patch)=try protocol.project_options_worktree_location_patch(true, "", "") else {return false}
+        return po_send_edit(mut s, mut c,patch,.Location)
+    }
+    let .Ok(patch)=try protocol.project_options_worktree_location_patch(false, mode, trimmed) else {return false}
+    po_send_edit(mut s, mut c,patch,.Location)
+}

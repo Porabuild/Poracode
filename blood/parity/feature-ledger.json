@@ -1591,7 +1591,7 @@
       "method": "POST",
       "path": "/api/projects/command",
       "status": "partial",
-      "proofs": ["concurrent-projects"]
+      "proofs": ["concurrent-projects", "project-options"]
     },
     {
       "id": "http:project-list",
@@ -1619,7 +1619,7 @@
       "method": "GET",
       "path": "/api/projects/{projectId}/settings",
       "status": "partial",
-      "proofs": ["composer-server-scope"]
+      "proofs": ["composer-server-scope", "project-options"]
     },
     {
       "id": "http:provider-usage",
@@ -2070,8 +2070,8 @@
     {
       "id": "procedure:addProjectRepository",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-options"]
     },
     {
       "id": "procedure:addWorktreeRepositories",
@@ -2772,8 +2772,8 @@
     {
       "id": "procedure:gitListBranches",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-options"]
     },
     {
       "id": "procedure:gitListWorktrees",
@@ -2982,8 +2982,8 @@
     {
       "id": "procedure:listProjectRepositories",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-options"]
     },
     {
       "id": "procedure:listProjectTree",
@@ -3162,8 +3162,8 @@
     {
       "id": "procedure:removeProjectRepository",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-options"]
     },
     {
       "id": "procedure:removeQueuedThreadFollowUp",
@@ -3306,8 +3306,8 @@
     {
       "id": "procedure:updateProjectRepository",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-options"]
     },
     {
       "id": "procedure:waitMcpServerOauth",
@@ -5279,8 +5279,8 @@
     },
     {
       "id": "shortcut:project.settings.open",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["open-project-options"]
     },
     {
       "id": "shortcut:quick-composer.toggle",
@@ -5455,8 +5455,8 @@
     {
       "id": "view:ProjectSettingsOverlay",
       "source": "src/renderer/views/ProjectSettingsOverlay",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-options"]
     },
     {
       "id": "view:PullRequestsOverlay",

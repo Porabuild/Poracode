@@ -1,0 +1,109 @@
+namespace ui_app
+
+priv fn po_env_bar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let p = s.project_options
+    if p.environments.len() <= 1 { return }
+    v.row("machines", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { bottom: 10.0 } }) { mut v =>
+        for ei in 0..p.environments.len() {
+            let env = p.environments[ei]
+            let label = if env.project_id == p.project_id { "On ${env.machine}" } else { env.machine.clone() }
+            let w = std.f32.max(64.0, 16.0 + 7.0 * label.len().to_f32())
+            let active = env.current
+            v.stack_at("machine", ei, ui.Box { w: .Fixed(w), h: .Fixed(28.0) }) { mut v =>
+                let bg = if active { t.surface } else { t.default }
+                v.button_box("action", label, .Fill, .Fill, v.style(ui.Style { bg: .Some(hero.ink(bg)), radius: 14.0, color: .Some(ui.Color.clear()), pad: ui.Insets.zero() }), .ProjectOptions(.SelectEnvironment { project_id: env.project_id.clone() }))
+                v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    hero.text(mut v, "label", label, t, hero.Text { size: 12.0, line_height: 16.0, width: .Hug })
+                }
+            }
+        }
+    }
+}
+
+priv fn po_general(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_mode: bool) {
+    let p = s.project_options
+    let data = if p.data is .Some(data) { data.clone() } else { return }
+    po_heading(s, mut v, t, "General", 24.0)
+    v.col("rows", ui.Box { gap: 16.0 }) { mut v =>
+        po_scope_heading(s, mut v, t, "shared")
+        po_field(mut v, "name", s.catalog.text("Project name"), s.catalog.text("Display name in the sidebar."), t) { mut v =>
+            v.col("field", ui.Box { w: .Fixed(240.0) }) { mut v =>
+                let label = s.catalog.text("Project name")
+                project_text(mut v, "name", label, p.name_draft, t, hero.Input { width: .Fill },Msg.ProjectOptions(.CommitName)) { move value =>
+                    .ProjectOptions(.EditName { value })
+                }
+            }
+        }
+        po_field(mut v, "icon", s.catalog.text("Project icon"), s.catalog.text("Shown next to the project name."), t) { mut v =>
+            let label = s.catalog.text("Change project icon")
+            po_pill_button(mut v, "icon", label, t, 240.0, 36.0, .ProjectOptions(.ToggleIcon)) { mut v =>
+                let initial = state.monogram(data.name)
+                let bg = hero.core.mix_oklab(t.default, t.foreground, 0.09)
+                v.col("avatar", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(bg)), radius: 4.0 }) }) { mut v =>
+                    v.decorative()
+                    hero.text(mut v, "letter", initial, t, hero.Text { size: 10.0, line_height: 12.0, face: ui.FACE_SEMIBOLD, width: .Hug })
+                }
+                v.text_box("label", po_icon_name(data.icon).clone(), .Fill, .Fixed(16.0), v.style(ui.Style {
+                    font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
+                    color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                }))
+            }
+        }
+        po_scope_heading(s, mut v, t, "environment")
+        let folder_label = s.catalog.text("Change project folder")
+        po_field(mut v, "folder", s.catalog.text("Project folder"), s.catalog.text("The repository location on disk. Update it if you moved the folder."), t) { mut v =>
+            po_pill_button(mut v, "folder", folder_label, t, 240.0, 36.0, .ProjectOptions(.OpenRelocate)) { mut v =>
+                hero.hero_icon(mut v, "icon", .FolderOpen, 16.0, t.muted, "")
+                let path = data.location.display()
+                let pos = path.rfind("/") ?? path.rfind("\\") ?? 0u64
+                let base = if pos == path.len() { path.clone() } else if pos == 0 { path.clone() } else { path[pos + 1..path.len()].clone() }
+                let dir = if pos == 0 || pos == path.len() { "" } else { path[0..pos].clone() }
+                v.text_box("base", base, if dir.is_empty() { .Fill } else { .Hug }, .Fixed(16.0), v.style(ui.Style {
+                    font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
+                    color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                }))
+                if !dir.is_empty() {
+                    v.spacer("gap", .Fixed(4.0), .Hug)
+                    let dir_color = hero.core.with_alpha(t.muted, 0.6)
+                    v.text_box("dir", dir, .Fill, .Fixed(16.0), v.style(ui.Style {
+                        font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
+                        color: .Some(hero.ink(dir_color)), text_trim: .Cap
+                    }))
+                }
+            }
+        }
+        if !p.repos_unsupported && (!p.repos_loaded || p.repos_layout == "single") {
+            v.row("repositories", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                v.col("labels", ui.Box { w: .Fill }) { mut v =>
+                    hero.text(mut v, "title", s.catalog.text("Repositories"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+                    if !p.repos_error.is_empty() {
+                        hero.text(mut v, "problem", s.catalog.text("Couldn't look for repositories in this folder."), t, hero.Text { size: 12.0, line_height: 16.0, color: .Some(t.warning), width: .Fill })
+                    }
+                }
+                if !p.repos_error.is_empty() {
+                    po_text_button(mut v, "reload", s.catalog.text("Retry"), t, 56.0, 32.0, .ProjectOptions(.ReloadRepositories))
+                }
+                po_icon_button(mut v, "add", s.catalog.text("Add repository"), .Plus, t, .ProjectOptions(.OpenAddRepo))
+            }
+        }
+        po_env_bar(s, mut v, t)
+    }
+}
+
+pub fn po_icon_button(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, move msg: Msg) {
+    v.stack(key, ui.Box { w:.Fixed(std.f32.max(128.0,v.measure_text(name,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+46.0)),h:.Fixed(32.0) }) {mut v=>
+        let style = ui.Style {
+            bg: .Some(hero.ink(t.default)), hover_bg: .Some(hero.ink(t.hover(.Default)))
+            pressed_bg: .Some(hero.ink(t.pressed(.Default))), color: .Some(ui.Color.clear()), pad:ui.Insets.zero(),radius:6.0
+        }
+        v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.decorative()
+            hero.hero_icon(mut v, "icon", icon, 16.0, t.foreground, "")
+            v.text_box("label",name,.Fill,.Fixed(18.0),v.style(ui.Style {
+                color:.Some(hero.ink(t.foreground)),font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+            }))
+        }
+    }
+}

@@ -57,7 +57,9 @@ async function nativeCapture(thread, selected) {
   );
   const env = isolated(profile);
   const plans = [];
-  if (selected.some(onThread)) env.PORACODE_CAPTURE_THREAD_ID = thread;
+  if (selected.some(onThread) || selected.includes("project-settings"))
+    env.PORACODE_CAPTURE_THREAD_ID = thread;
+  if (selected.includes("project-settings")) env.PORACODE_CAPTURE_PANE = "project-settings";
   if (selected.includes("gh-actions")) env.PORACODE_CAPTURE_PANE = "gh-actions";
   if (selected.includes("workflow")) env.PORACODE_CAPTURE_PANE = "workflow";
   if (selected.some(gitPane))
@@ -186,12 +188,25 @@ async function browserClient(browser, viewport, colorScheme, reference, settings
       return route.fulfill({ path: local });
     });
     page.on("pageerror", (err) => failures.push(err.name));
+    const requests = [];
+    page.on("response", (response) => {
+      const pathname = new URL(response.url()).pathname;
+      if (pathname.startsWith("/api/") || pathname.startsWith("/.well-known/")) {
+        requests.push([response.status(), pathname.split("/").slice(1, 3).join("/")]);
+      }
+    });
     const ready = page.waitForResponse(
       (resp) => new URL(resp.url()).pathname === "/api/agent-statuses" && resp.ok(),
       { timeout: 15000 },
     );
     const navigation = page.goto(url.href, { waitUntil: "domcontentloaded" });
-    await Promise.all([navigation, ready]);
+    await Promise.all([navigation, ready]).catch((error) => {
+      console.error(
+        reference ? "React bootstrap" : "Wasm bootstrap",
+        JSON.stringify({ requests: requests.slice(-12), failures }),
+      );
+      throw error;
+    });
     await page.evaluate(() => document.fonts.ready.then(() => true));
     await page.waitForFunction(
       (small) => document.documentElement.hasAttribute("data-compact-layout") === small,
@@ -256,7 +271,38 @@ async function browserCapture(client, dir, scene) {
     await select(back);
     if (!compact) await button(page, back).waitFor({ state: "hidden", timeout: 7000 });
   }
-  if (scene === "gh-actions") {
+  if (scene === "project-settings") {
+    // Home has no active project in React. Open the same seeded project
+    // through its thread on both clients before invoking its commands.
+    const loaded = page.waitForResponse(
+      (r) => new URL(r.url()).pathname.endsWith("/history") && r.ok(),
+      { timeout: 12000 },
+    );
+    const row = reference ? referenceThread(page) : button(page, "Fork smoke source");
+    await Promise.all([reference ? row.click({ timeout: 7000 }) : press(page, row), loaded]);
+    const platform = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+    await page.keyboard.press(platform ? "Meta+Shift+p" : "Control+Shift+p");
+    if (reference) {
+      const field = page
+        .getByRole("combobox", { name: "Search" })
+        .or(page.getByRole("textbox", { name: "Search" }))
+        .filter({ visible: true })
+        .first();
+      await field.fill("Open Project Settings", { timeout: 7000 });
+      await page
+        .getByRole("option", { name: /Open Project Settings/u })
+        .first()
+        .click({ timeout: 7000 });
+    } else await select("Open Project Settings");
+    if (compact) {
+      await referenceThread(page, "General").waitFor({ timeout: 7000 });
+      await referenceThread(page, "Worktrees").waitFor({ timeout: 7000 });
+    } else {
+      await (
+        reference ? referenceThread(page, "Project icon") : button(page, "Change project icon")
+      ).waitFor({ timeout: 7000 });
+    }
+  } else if (scene === "gh-actions") {
     if (compact) await select("More");
     const destination = reference
       ? referenceThread(page, "GitHub Actions")
@@ -515,7 +561,12 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await hidePanel.click({ timeout: 7000 });
       await hidePanel.waitFor({ state: "hidden", timeout: 7000 });
     }
-    if (scene === "gh-actions") {
+    if (scene === "project-settings") {
+      await electron.evaluate(() =>
+        window.__poracodeDev.stores.panel.getState().openProjectSettings("smoke-project"),
+      );
+      await referenceThread(electron, "Project icon").waitFor({ timeout: 7000 });
+    } else if (scene === "gh-actions") {
       await electron.evaluate(() => {
         const { app } = window.__poracodeDev.stores;
         app.getState().openGitHubActions("smoke-project");
@@ -592,6 +643,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await captureControls(electron, file, true);
     return { file, label: "Electron" };
   } finally {
+    if (scene === "project-settings")
+      await electron.evaluate(() =>
+        window.__poracodeDev.stores.panel.getState().closeProjectSettings(),
+      );
     if (scene === "gh-actions")
       await electron.evaluate(() => {
         window.__poracodeDev.stores.panel.getState().setGitHubActionsContext(null);
@@ -624,7 +679,10 @@ async function main() {
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
     const selected = scenes.split(",");
-    const regular = selected.filter((x) => !rich(x) && x !== "workflow" && x !== "gh-actions");
+    const regular = selected.filter(
+      (x) => !rich(x) && !["workflow", "gh-actions", "project-settings"].includes(x),
+    );
+    if (selected.includes("project-settings")) await nativeCapture(thread, ["project-settings"]);
     if (selected.includes("gh-actions")) await nativeCapture("", ["gh-actions"]);
     if (selected.includes("workflow")) await nativeCapture("sample-workflow", ["workflow"]);
     if (regular.length) await nativeCapture(thread, regular);
@@ -645,7 +703,11 @@ async function main() {
         // Open a separate browser context when a scene requires specific
         // device preferences so other comparisons keep the product defaults.
         const groups = [
-          { items: selected.filter((scene) => scene !== "gh-actions"), settings: {} },
+          {
+            items: selected.filter((scene) => !["gh-actions", "project-settings"].includes(scene)),
+            settings: {},
+          },
+          { items: selected.filter((scene) => scene === "project-settings"), settings: {} },
           {
             items: selected.filter((scene) => scene === "gh-actions"),
             settings: {
@@ -671,6 +733,7 @@ async function main() {
           }
           if (
             !items.includes("gh-actions") &&
+            !items.includes("project-settings") &&
             process.env.PORACODE_BLOOD_VERIFY_FORK === "1" &&
             mode === themes.split(",").at(-1) &&
             size === dimensions.split(",").at(-1)

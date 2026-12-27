@@ -1,0 +1,109 @@
+namespace state
+
+priv fn po_repo_index(s: ProjectOptions, id: str) -> Option<u64> {
+    s.repos.find_index { row => row.id == id }
+}
+
+priv fn po_restore_repo_drafts(mut s: ProjectOptions) {
+    for row in mut s.repos {
+        row.description_draft = row.description.clone()
+        row.setup_draft = row.setup_script.clone()
+        row.copy_draft = row.copy_patterns_text.clone()
+        row.confirm_remove = false
+    }
+}
+
+pub fn ProjectOptions.retry(mut s: ProjectOptions, mut c: Connection) -> bool {
+    if s.retry_kind == 0 { return false }
+    let kind = s.retry_kind
+    let operation = s.retry_operation.clone()
+    let payload = s.retry_payload.clone()
+    let body = s.retry_body.clone()
+    let target = s.retry_target.clone()
+    po_clear_retry(mut s)
+    match kind {
+        1 => po_send_update_body(mut s, mut c, body,.Other),
+        2 => {
+            let .Ok(refresh)=try protocol.project_options_repo_list_payload(s.project_id, true) else {return false}
+            s.repos_loading = true
+            s.repos_error = ""
+            let ok = po_send_repository_call(mut s, mut c, .Repositories, operation, refresh, "")
+            if !ok { s.repos_loading = false }
+            ok
+        }
+        3 => po_send_repository_call(mut s, mut c, .Repository, operation, payload, target),
+        4 => po_send_repository_call(mut s, mut c, .Branches, operation, payload, target),
+        5 => po_send_settings_read(mut s, mut c, payload),
+        _ => false
+    }
+}
+
+pub fn ProjectOptions.load_repositories(mut s: ProjectOptions, mut c: Connection, refresh: bool) -> bool {
+    if !s.open || s.repos_loading || s.repos_requested && !refresh { return false }
+    if c.phase != .Live { return false }
+    if (s.pending_ops.any { op => op.kind == .Repositories }) { return false }
+    let .Ok(payload)=try protocol.project_options_repo_list_payload(s.project_id, refresh) else {return false}
+    s.repos_requested = true
+    if po_send_repository_call(mut s, mut c, .Repositories, "listProjectRepositories", payload, "") {
+        s.repos_loading = true
+        s.repos_error = ""
+        true
+    } else {
+        s.repos_loading = false
+        s.repos_requested = c.phase == .Live
+        false
+    }
+}
+
+priv fn po_send_repository_call(
+    mut s: ProjectOptions, mut c: Connection, kind: ProjectOptionsPendingKind,
+    operation: str, payload: str, target: str,
+) -> bool {
+    if !po_owns(s, c) || !c.can_call(operation) {
+        if kind == .Repositories { s.repos_error = PROJECT_OPTIONS_REPOS_ERROR }
+        else { po_fail(mut s, if kind == .Repositories { 2u8 } else if kind == .Branches { 4u8 } else { 3u8 }, ProjectRetry {operation:operation.clone(), payload:payload.clone(), target:target.clone()}, PROJECT_OPTIONS_SAVE_ERROR) }
+        return false
+    }
+    let token = c.call(operation, payload) catch { std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+        if kind == .Repositories { s.repos_error = PROJECT_OPTIONS_REPOS_ERROR }
+        else { po_fail(mut s, if kind == .Repositories { 2u8 } else if kind == .Branches { 4u8 } else { 3u8 }, ProjectRetry {operation:operation.clone(), payload:payload.clone(), target:target.clone()}, PROJECT_OPTIONS_SAVE_ERROR) }
+        return false
+    } }
+    s.pending_ops.push(ProjectOptionsPending {
+        token, kind, operation: operation.clone(), payload: payload.clone(), target: target.clone()
+        project_id: s.project_id.clone(), host_id: s.host_id.clone(), epoch: s.epoch, generation: s.generation
+    })
+    true
+}
+
+priv fn po_send_update_body(mut s: ProjectOptions, mut c: Connection, body: str,field:ProjectField) -> bool {
+    if !po_owns(s, c) || !c.permits("project-command") {
+        po_fail(mut s, 1, ProjectRetry {operation:"project-command", body:body.clone()}, PROJECT_OPTIONS_SAVE_ERROR)
+        return false
+    }
+    if (s.pending_ops.any {op=>op.kind==.Update && op.body==body && op.edit==po_edit_revision(s,field)}) {return false}
+    let token = c.request_json("project-command", Command { body: body.clone() }) catch { protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+        po_fail(mut s, 1, ProjectRetry {operation:"project-command", body:body.clone()}, PROJECT_OPTIONS_SAVE_ERROR)
+        return false
+    } }
+    s.pending_ops.push(ProjectOptionsPending {
+        token, kind: .Update, operation: "project-command", payload: "", body: body.clone()
+        seq:c.project_seq,field,edit:po_edit_revision(s, field),creating:field==.Actions && s.pending_add_action
+        project_id: s.project_id.clone(), host_id: s.host_id.clone(), epoch: s.epoch, generation: s.generation
+    })
+    true
+}
+
+priv fn po_send_patch(mut s: ProjectOptions, mut c: Connection, patch: str) -> bool {
+    po_send_edit(mut s, mut c,patch,.Other)
+}
+
+priv fn po_send_edit(mut s:ProjectOptions,mut c:Connection,patch:str,field:ProjectField) -> bool {
+    let body = protocol.project_options_update_body(s.project_id, patch) catch {
+        std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+            s.error = PROJECT_OPTIONS_SAVE_ERROR
+            return false
+        }
+    }
+    po_send_update_body(mut s, mut c,body,field)
+}

@@ -1,0 +1,101 @@
+namespace ui_app
+
+pub fn po_action_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, t: hero.theme.Theme, new: bool, index: u64) {
+    let icon: hero.theme.IconName = match name {
+        "rocket" => .Rocket,
+        "test" => .Check,
+        "bug" => .Bug,
+        "terminal" => .Terminal,
+        "code" => .Code,
+        "build" => .Wrench,
+        "clean" => .Trash2,
+        "deploy" => .Upload,
+        "run" => .Play,
+        _ => .Play
+    }
+    let style = ui.Style {
+        bg: .Some(hero.ink(t.default)), hover_bg: .Some(hero.ink(t.hover(.Default)))
+        border_w: 1.0, border: .Some(hero.ink(po_hairline(t))), radius: 8.0
+        color: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+    }
+    v.stack(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+        v.button_box("action", s.catalog.text("Pick icon"), .Fill, .Fill, v.style(style),
+            .ProjectOptions(.OpenActionIcon { new, index }))
+        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            hero.hero_icon(mut v, "icon", icon, 16.0, t.muted, "")
+        }
+    }
+}
+
+priv fn po_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    let p = s.project_options
+    if !compact_mode { po_heading(s, mut v, t, "Actions", 24.0) }
+    hero.text(mut v, "description", s.catalog.text("Custom commands available from the project context menu (right-click)."), t,
+        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    v.spacer("gap", .Hug, .Fixed(12.0))
+    po_scope_heading(s, mut v, t, "shared")
+    for i in 0..p.actions.len() {
+        let action = p.actions[i]
+        v.col_at("card", i, ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style {
+            bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0, border_w: 1.0, border: .Some(hero.ink(po_hairline(t)))
+        }) }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                po_action_icon_button(s, mut v, "icon", action.icon, t, false, i)
+                v.stack("name", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
+                    let label = s.catalog.text("Action name")
+                    hero.input(mut v, "edit", label, action.name, t, hero.Input {}) { move value =>
+                        .ProjectOptions(.EditActionName { index: i, value })
+                    }
+                }
+                let remove = s.catalog.text("Remove action")
+                v.stack("remove", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+                    v.button_box("action", remove, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 16.0 }), .ProjectOptions(.RemoveAction { index: i }))
+                    v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        hero.hero_icon(mut v, "icon", .Trash2, 14.0, t.danger, "")
+                    }
+                }
+            }
+            v.col("command", ui.Box { w: .Fill }) { mut v =>
+                let label = s.catalog.text("Action command")
+                hero.input(mut v, "edit", label, action.command, t, hero.Input {}) { move value =>
+                    .ProjectOptions(.EditActionCommand { index: i, value })
+                }
+            }
+        }
+        v.spacer("gap", .Hug, .Fixed(12.0))
+    }
+    v.col("new", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style {
+        bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0, border_w: 1.0, border: .Some(hero.ink(po_hairline(t)))
+    }) }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            po_action_icon_button(s, mut v, "icon", p.new_action_icon.clone(), t, true, 0)
+            v.col("name", ui.Box { w: .Fill }) { mut v =>
+                let label = s.catalog.text("New action name")
+                hero.input(mut v, "name", label, p.new_action_name, t, hero.Input {}) { move value =>
+                    .ProjectOptions(.EditNewActionName { value })
+                }
+            }
+        }
+        v.col("command", ui.Box { w: .Fill }) { mut v =>
+            let placeholder = s.catalog.text("New action command")
+            hero.input(mut v, "edit", placeholder, p.new_action_command, t, hero.Input {}) { move value =>
+                .ProjectOptions(.EditNewActionCommand { value })
+            }
+        }
+        if !compact_mode {
+            let button = s.catalog.text("Add action")
+            let enabled = !p.new_action_name.trim_view().is_empty() && !p.new_action_command.trim_view().is_empty()
+            v.row("add-row", ui.Box { justify: .Center }) { mut v =>
+                hero.button(mut v, "add", button, t, hero.Button { variant: .Ghost, full_width: true, disabled: !enabled, icon: .Some(.Plus) }, .ProjectOptions(.AddAction))
+            }
+        } else {
+            let button = s.catalog.text("Add action")
+            let enabled = !p.new_action_name.trim_view().is_empty() && !p.new_action_command.trim_view().is_empty()
+            v.row("add-row", ui.Box { justify: .End }) { mut v =>
+                hero.button(mut v, "add", button, t, hero.Button { variant: .Tertiary, disabled: !enabled, icon: .Some(.Plus), size: .Sm }, .ProjectOptions(.AddAction))
+            }
+        }
+    }
+}

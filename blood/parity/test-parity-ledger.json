@@ -27360,9 +27360,13 @@
         "keeps the machine picker in the page flow on compact layouts",
         "shows no machine scope for a project on one machine"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-options-navigation"],
+        "2": ["project-options-navigation"],
+        "6": ["project-options-navigation"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.test.tsx",
@@ -27446,9 +27450,13 @@
         "is a page of its own on phones once the project has repositories",
         "is absent for one repository, which can still add another from General"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["project-options-navigation"],
+        "11": ["project-options-navigation"],
+        "12": ["project-options-navigation"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.test.tsx",

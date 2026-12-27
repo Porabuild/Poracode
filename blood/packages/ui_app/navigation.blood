@@ -53,7 +53,15 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
         if menu == .Search {
             hero.input(mut v, "query", s.catalog.text("Search"), s.navigation.query, t,
                 hero.Input { clearable: true }) { move text => .FindThread(move text) }
-            v.scroll("results", ui.Box { h: .Fixed(size), gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
+            v.scroll("results", ui.Box { h: .Fixed(size), gap: 2.0 }) { mut v =>
+                if s.navigation.project_settings && s.project_index().is_some() && s.selected_project!="__lightcode_home__" {
+                    let label=s.catalog.text("Open Project Settings")
+                    action(mut v,"project-settings",label,label,t,ActionStyle {
+                        icon:.Some(.Settings2),height:if compact(s.surface,v.width()) {44.0} else {32.0}
+                    },.ProjectOptions(.Open))
+                }
+                thread_rows(s,mut v,false)
+            }
         } else if menu == .Filter { filter_body(s, mut v) }
         else if menu == .Overflow {
             v.scroll("links",ui.Box {max_h:size}) {mut v=>

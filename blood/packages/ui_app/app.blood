@@ -38,6 +38,7 @@ pub enum Msg {
     Releases { action:ReleaseAction }
     Workflow { event:WorkflowAction }
     GitHubActions { event:GitHubActionsAction }
+    ProjectOptions { event: ProjectOptionsAction }
     Meter { action:MeterAction }
     ExpandError
     HideError
@@ -90,6 +91,7 @@ pub struct Model {
     pub title: str = "Home"
     pub prefs:state.Preferences = state.Preferences {}
     pub form:state.SettingsForm = state.SettingsForm {}
+    pub project_options:state.ProjectOptions = state.ProjectOptions.new()
     pub links:state.SidebarLinks=state.SidebarLinks {}
     pub pin_selector:PinSelector=PinSelector {}
     pub directory:state.Directory = state.Directory {}
@@ -272,6 +274,7 @@ impl ui.App<Msg> for Model {
             .Releases(action) => s.release_action(action)
             .Workflow(event) => s.workflow_action(event)
             .GitHubActions(event) => s.update_gh_actions(event)
+            .ProjectOptions(event) => s.update_project_options(event)
             .Meter(action) => s.meter_action(action)
             .ExpandError => {
                 s.meter.preview = false
@@ -316,8 +319,17 @@ impl ui.App<Msg> for Model {
                 s.composer.menu = .Closed
             }
             .ExpandRail => s.navigation.expanded_overlay = true
-            .Navigate(menu) => { s.navigation.menu = menu; s.navigation.query = "" }
-            .FindThread(query) => s.navigation.query = std.text.lower(query)
+            .Navigate(menu) => {
+                s.navigation.menu=menu
+                s.navigation.query=""
+                s.navigation.project_settings=true
+            }
+            .FindThread(query) => {
+                let key=std.text.lower(query)
+                let title=std.text.lower(s.catalog.text("Open Project Settings").to_owned())
+                s.navigation.project_settings=key.is_empty() || title.contains(key)
+                s.navigation.query=move key
+            }
             .MoreThreads => s.navigation.visible += 80
             .DoneFilter(done) => { s.navigation.done = done; s.navigation.visible = 80 }
             .FilterProject(i) => {

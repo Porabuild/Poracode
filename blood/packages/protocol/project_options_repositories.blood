@@ -1,0 +1,156 @@
+namespace protocol
+
+pub struct ProjectOptionsRepository {
+    pub id: str
+    pub name: str
+    pub location: ProjectOptionsLocation
+    pub source: str
+    pub submodule: bool
+    pub state: str
+    pub current_branch: str
+    pub description: str
+    pub base_branch: str
+    pub hidden: bool
+    pub setup_script: str
+    pub copy_patterns: Vec<str>
+}
+
+pub struct ProjectOptionsRepositories {
+    pub project_id: str
+    pub layout: str
+    pub repositories: Vec<ProjectOptionsRepository>
+    pub truncated: bool
+}
+
+pub fn project_options_repositories(project_id: str, raw: str) -> ProjectOptionsRepositories fails { std.json.Bad, Rejection } {
+    if raw.len() > 4194304 { fail .Limit }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let layout = required(row, "layout")?
+    if layout != "single" && layout != "superproject" && layout != "folder" && layout != "separate" { fail .Invalid }
+    let .Some(list) = row.get_field("repositories")? else { fail .Invalid }
+    let list_kind = list.kind()?
+    if !(list_kind is .Array) { fail .Invalid }
+    let repositories: Vec<ProjectOptionsRepository> = []
+    while list.next_elem()? is .Some(entry) {
+        if repositories.len() >= 500 { fail .Limit }
+        let .Some(id_cursor) = entry.get_field("id")? else { fail .Invalid }
+        let id = id_cursor.as_str()?
+        let name = entry.str_or("name", "")?
+        let .Some(location_child) = opt_object(entry, "location")? else { fail .Invalid }
+        let location = location_row(location_child)?
+        let source = required(entry, "source")?
+        if source != "root" && source != "found" && source != "added" { fail .Invalid }
+        let state = required(entry, "state")?
+        if state != "ready" && state != "missing" && state != "not_downloaded" { fail .Invalid }
+        let copy_patterns: Vec<str> = []
+        if entry.get_field("copyPatterns")? is .Some(copy) {
+            if !(copy.kind()? is .Null) {
+                if !(copy.kind()? is .Array) { fail .Invalid }
+                copy_patterns = string_list(copy)?
+            }
+        }
+        repositories.push(ProjectOptionsRepository {
+            id: move id, name: move name, location: move location, source: move source
+            submodule: optional_bool(entry, "submodule", false)?, state: move state
+            current_branch: optional_string(entry, "currentBranch", "")?
+            description: optional_string(entry, "description", "")?
+            base_branch: optional_string(entry, "baseBranch", "")?
+            hidden: optional_bool(entry, "hidden", false)?
+            setup_script: optional_string(entry, "setupScript", "")?
+            copy_patterns: move copy_patterns
+        })
+    }
+    ProjectOptionsRepositories { project_id: project_id.clone(), layout: move layout, repositories: move repositories, truncated: optional_bool(row, "truncated", false)? }
+}
+
+pub fn project_options_repo_list_payload(project_id: str, refresh: bool) -> str fails { Rejection } {
+    if project_id.is_empty() { fail .Invalid }
+    if refresh {
+        "{\"projectId\":${std.json.encode(project_id)},\"refresh\":true}"
+    } else {
+        "{\"projectId\":${std.json.encode(project_id)}}"
+    }
+}
+
+pub fn project_options_repo_add_payload(project_id: str, path: str) -> str fails { Rejection } {
+    if project_id.is_empty() || path.is_empty() || path.len() > 4096 { fail .Invalid }
+    "{\"projectId\":${std.json.encode(project_id)},\"path\":${std.json.encode(path)}}"
+}
+
+pub fn project_options_repo_remove_payload(project_id: str, repository_id: str) -> str fails { Rejection } {
+    if project_id.is_empty() || repository_id.len() > 4096 { fail .Invalid }
+    "{\"projectId\":${std.json.encode(project_id)},\"repositoryId\":${std.json.encode(repository_id)}}"
+}
+
+pub fn project_options_repo_update_payload(project_id: str, repository_id: str, patch: str) -> str fails { std.json.Bad, Rejection } {
+    if project_id.is_empty() || repository_id.len() > 4096 { fail .Invalid }
+    if !(std.json.Cursor.new(patch).kind()? is .Object) { fail .Invalid }
+    "{\"projectId\":${std.json.encode(project_id)},\"repositoryId\":${std.json.encode(repository_id)},\"patch\":$patch}"
+}
+
+pub fn project_options_repo_description_patch(text: str) -> str fails { Rejection } {
+    let trimmed = text.trim()
+    if trimmed.len() > 2000 { fail .Invalid }
+    if trimmed.is_empty() { "{\"description\":null}" } else { "{\"description\":${std.json.encode(trimmed)}}" }
+}
+
+pub fn project_options_repo_setup_patch(text: str) -> str fails { Rejection } {
+    let trimmed = text.trim()
+    if trimmed.len() > 1048576 { fail .Limit }
+    if trimmed.is_empty() { "{\"setupScript\":null}" } else { "{\"setupScript\":${std.json.encode(trimmed)}}" }
+}
+
+pub fn project_options_repo_copy_patch(patterns: Vec<str>) -> str fails { Rejection } {
+    if patterns.len() > 4096 { fail .Limit }
+    for item in patterns { if item.is_empty() { fail .Invalid } }
+    if patterns.is_empty() { "{\"copyPatterns\":null}" } else { "{\"copyPatterns\":${std.json.encode(patterns)}}" }
+}
+
+pub fn project_options_repo_base_patch(branch: str) -> str fails { Rejection } {
+    if branch.is_empty() { return "{\"baseBranch\":null}" }
+    if branch.len() > 1024 { fail .Invalid }
+    "{\"baseBranch\":${std.json.encode(branch)}}"
+}
+
+pub fn project_options_repo_hidden_patch(hidden: bool) -> str {
+    "{\"hidden\":${if hidden { "true" } else { "false" }}}"
+}
+
+pub fn project_options_git_branch_payload(location_json: str) -> str fails { std.json.Bad, Rejection } {
+    if location_json.is_empty() || !(std.json.Cursor.new(location_json).kind()? is .Object) { fail .Invalid }
+    "{\"projectLocation\":$location_json,\"includeRemote\":true}"
+}
+
+pub fn project_options_branch_names(raw: str) -> Vec<str> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    let result: Vec<str> = []
+    if row.get_field("current")? is .Some(current) {
+        if !(current.kind()? is .Null) {
+            let value = current.as_str()?
+            if !value.is_empty() { result.push(value) }
+        }
+    }
+    if row.get_field("branches")? is .Some(branches) {
+        let list = branches
+        if !(list.kind()? is .Null) {
+            while list.next_elem()? is .Some(entry) {
+                if result.len() >= 4096 { fail .Limit }
+                let name = if entry.kind()? is .Str { entry.as_str()? } else { entry.str_or("name", "")? }
+                if name.is_empty() || result.contains(name) { continue }
+                result.push(move name)
+            }
+        }
+    }
+    move result
+}
+
+/// Extract the private project-settings list for the shared project MCP editor.
+pub fn project_options_mcp_servers(raw: str) -> str fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    let .Some(servers) = row.get_field("mcpServers")? else { return "[]" }
+    if servers.kind()? is .Null { return "[]" }
+    if !(servers.kind()? is .Array) { fail .Invalid }
+    let data = std.text.from_utf8_slice(servers.raw()?) catch { std.Malformed { .. } => fail .Invalid, _ => ? }
+    move data
+}

@@ -1,0 +1,179 @@
+namespace ui_app
+
+pub enum ProjectOptionsAction {
+    Open
+    Close
+    Section { section: state.ProjectOptionsSection }
+    Back
+    ToggleSidebar
+    SelectEnvironment { project_id: str }
+    EditName { value: str }
+    CommitName
+    ToggleIcon
+    SearchIcons { value: str }
+    PickIcon { value: str, clear: bool }
+    ReloadRepositories
+    ToggleRepo { index: u64 }
+    EditRepoDescription { index: u64, value: str }
+    CommitRepoDescription { index: u64 }
+    EditRepoSetup { index: u64, value: str }
+    CommitRepoSetup { index: u64 }
+    EditRepoCopy { index: u64, value: str }
+    EditRepoField { index: u64, field: str, change: ui.FieldChange }
+    CommitRepoCopy { index: u64 }
+    RepoBase { index: u64 }
+    ToggleRepoHidden { index: u64, value: bool }
+    AskRemoveRepo { index: u64 }
+    CancelRemoveRepo
+    RemoveRepo { index: u64 }
+    OpenAddRepo
+    CloseAddRepo
+    EditAddRepo { value: str }
+    ConfirmAddRepo
+    OpenRelocate
+    CloseRelocate
+    EditRelocate { value: str }
+    ConfirmRelocate
+    EditField { field: str, change: ui.FieldChange }
+    CommitField { field: str }
+    PickWorktreeBase { value: str }
+    PickWorktreeMode { mode: str }
+    EditWorktreePath { value: str }
+    CommitWorktreePath
+    EditNewActionName { value: str }
+    EditNewActionCommand { value: str }
+    AddAction
+    EditActionName { index: u64, value: str }
+    EditActionCommand { index: u64, value: str }
+    RemoveAction { index: u64 }
+    OpenActionIcon { new: bool, index: u64 }
+    CloseActionIcon
+    PickActionIcon { icon: str }
+    SetUseIgnore { value: bool }
+    ResetUseIgnore
+    EditSearchPattern { value: str }
+    AddSearchPattern
+    RemoveSearchPattern { pattern: str }
+    SetPlugin { name: str, choice: str }
+    EditPluginName { value: str }
+    AddPluginOverride { enabled: bool }
+    OpenPicker { target: str, index: u64, name: str }
+    ClosePicker
+    PickPicker { value: str }
+    Retry
+}
+
+pub fn Model.open_project_options(mut s: Model) {
+    let id = s.selected_project.clone()
+    if s.connection.phase!=.Live || id.is_empty() || id=="__lightcode_home__" {return}
+    if s.workflow.open { s.workflow_action(.Close) }
+    s.close_navigation()
+    s.composer.menu = .Closed
+    s.add_project = false
+    s.project_options.open(mut s.connection, id)
+}
+
+pub fn Model.close_project_options(mut s: Model) {
+    s.project_options.close(mut s.connection)
+}
+
+pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
+    match event {
+        .Open => s.open_project_options()
+        .Close => s.project_options.close(mut s.connection)
+        .Section { section } => s.project_options.open_section(mut s.connection, section)
+        .Back => s.project_options.back()
+        .ToggleSidebar => s.project_options.toggle_sidebar()
+        .SelectEnvironment { project_id } => s.project_options.switch_project(mut s.connection, project_id)
+        .EditName { value } => s.project_options.edit_name(value)
+        .CommitName => { let _ = s.project_options.commit_name(mut s.connection) }
+        .ToggleIcon => { let _ = s.project_options.toggle_icon_picker() }
+        .SearchIcons { value } => s.project_options.edit_icon_query(value)
+        .PickIcon { value, clear } => { let _ = s.project_options.pick_icon(mut s.connection, value, clear) }
+        .ReloadRepositories => { let _ = s.project_options.reload_repositories(mut s.connection) }
+        .ToggleRepo { index } => s.project_options.toggle_repo(mut s.connection, index)
+        .EditRepoDescription { index, value } => s.project_options.edit_repo_description(index, value)
+        .CommitRepoDescription { index } => { let _ = s.project_options.commit_repo_description(mut s.connection, index) }
+        .EditRepoSetup { index, value } => s.project_options.edit_repo_setup(index, value)
+        .CommitRepoSetup { index } => { let _ = s.project_options.commit_repo_setup(mut s.connection, index) }
+        .EditRepoCopy { index, value } => s.project_options.edit_repo_copy(index, value)
+        .EditRepoField { index, field, change } => {
+            if index < s.project_options.repos.len() {
+                let row = s.project_options.repos[index]
+                let current = if field == "setup" { row.setup_draft.clone() }
+                    else if field == "copy" { row.copy_draft.clone() }
+                    else if field == "description" { row.description_draft.clone() }
+                    else { "" }
+                let doc = hero.TextAreaState.new(current)
+                if doc.apply(change) {
+                    let value = doc.value().to_owned()
+                    if field == "setup" { s.project_options.edit_repo_setup(index, value); let _ = s.project_options.commit_repo_setup(mut s.connection, index) }
+                    else if field == "copy" { s.project_options.edit_repo_copy(index, value); let _ = s.project_options.commit_repo_copy(mut s.connection, index) }
+                    else if field == "description" { s.project_options.edit_repo_description(index, value); let _ = s.project_options.commit_repo_description(mut s.connection, index) }
+                }
+            }
+        }
+        .CommitRepoCopy { index } => { let _ = s.project_options.commit_repo_copy(mut s.connection, index) }
+        .RepoBase { index } => s.project_options.load_repo_branches(mut s.connection, index)
+        .ToggleRepoHidden { index, value } => { let _ = s.project_options.set_repo_hidden(mut s.connection, index, value) }
+        .AskRemoveRepo { index } => s.project_options.confirm_remove_repo(index, true)
+        .CancelRemoveRepo => { for repo in mut s.project_options.repos {repo.confirm_remove=false} }
+        .RemoveRepo { index } => { let _ = s.project_options.remove_repo(mut s.connection, index) }
+        .OpenAddRepo => s.project_options.open_add_repo()
+        .CloseAddRepo => s.project_options.close_add_repo()
+        .EditAddRepo { value } => s.project_options.edit_add_repo(value)
+        .ConfirmAddRepo => { let _ = s.project_options.confirm_add_repo(mut s.connection) }
+        .OpenRelocate => s.project_options.open_relocate()
+        .CloseRelocate => s.project_options.close_relocate()
+        .EditRelocate { value } => s.project_options.edit_relocate(value)
+        .ConfirmRelocate => { let _ = s.project_options.confirm_relocate(mut s.connection) }
+        .EditField { field, change } => {
+            let current = if field == "setup" { s.project_options.setup_draft.clone() }
+                else if field == "cleanup" { s.project_options.cleanup_draft.clone() }
+                else if field == "copy" { s.project_options.copy_draft.clone() }
+                else if field == "worktree-path" { s.project_options.worktree_path_draft.clone() }
+                else if field == "new-action-command" { s.project_options.new_action_command.clone() }
+                else { "" }
+            let doc = hero.TextAreaState.new(current)
+            if doc.apply(change) {
+                let value = doc.value().to_owned()
+                if field == "setup" { s.project_options.edit_setup(value); let _ = s.project_options.commit_setup(mut s.connection) }
+                else if field == "cleanup" { s.project_options.edit_cleanup(value); let _ = s.project_options.commit_cleanup(mut s.connection) }
+                else if field == "copy" { s.project_options.edit_copy(value); let _ = s.project_options.commit_copy(mut s.connection) }
+                else if field == "worktree-path" { s.project_options.edit_worktree_path(value); let _ = s.project_options.commit_worktree_path(mut s.connection) }
+                else if field == "new-action-command" { s.project_options.new_action_command(value) }
+            }
+        }
+        .CommitField { field } => {
+            if field == "setup" { let _ = s.project_options.commit_setup(mut s.connection) }
+            else if field == "cleanup" { let _ = s.project_options.commit_cleanup(mut s.connection) }
+            else if field == "copy" { let _ = s.project_options.commit_copy(mut s.connection) }
+            else if field == "worktree-path" { let _ = s.project_options.commit_worktree_path(mut s.connection) }
+        }
+        .PickWorktreeBase { value } => { let _ = s.project_options.pick_worktree_branch(mut s.connection, value) }
+        .PickWorktreeMode { mode } => { let _ = s.project_options.pick_worktree_mode(mut s.connection, mode) }
+        .EditWorktreePath { value } => s.project_options.edit_worktree_path(value)
+        .CommitWorktreePath => { let _ = s.project_options.commit_worktree_path(mut s.connection) }
+        .EditNewActionName { value } => s.project_options.new_action_name(value)
+        .EditNewActionCommand { value } => s.project_options.new_action_command(value)
+        .AddAction => { let _ = s.project_options.add_action(mut s.connection) }
+        .EditActionName { index, value } => { let _ = s.project_options.edit_action_name(mut s.connection, index, value) }
+        .EditActionCommand { index, value } => { let _ = s.project_options.edit_action_command(mut s.connection, index, value) }
+        .RemoveAction { index } => { let _ = s.project_options.remove_action(mut s.connection, index) }
+        .OpenActionIcon { new, index } => s.project_options.open_action_icon(new, index)
+        .CloseActionIcon => s.project_options.close_action_icon()
+        .PickActionIcon { icon } => { let _ = s.project_options.pick_action_icon(mut s.connection, icon) }
+        .SetUseIgnore { value } => { let _ = s.project_options.set_use_ignore(mut s.connection, value) }
+        .ResetUseIgnore => { let _ = s.project_options.reset_use_ignore(mut s.connection) }
+        .EditSearchPattern { value } => s.project_options.edit_search_pattern(value)
+        .AddSearchPattern => { let _ = s.project_options.add_search_pattern(mut s.connection) }
+        .RemoveSearchPattern { pattern } => { let _ = s.project_options.remove_search_pattern(mut s.connection, pattern) }
+        .SetPlugin { name, choice } => { let _ = s.project_options.set_plugin(mut s.connection, name, choice) }
+        .EditPluginName { value } => s.project_options.edit_plugin_name(value)
+        .AddPluginOverride { enabled } => { let _ = s.project_options.add_plugin_override(mut s.connection, enabled) }
+        .OpenPicker { target, index, name } => s.project_options.open_picker(target, index, name)
+        .ClosePicker => s.project_options.close_picker()
+        .PickPicker { value } => { let _ = s.project_options.pick_picker_value(mut s.connection, value) }
+        .Retry => { let _ = s.project_options.retry(mut s.connection) }
+    }
+}

@@ -1,0 +1,235 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum ProjectOptionsSection { General, Repositories, Worktrees, Actions, Skills, Memory, Mcp, Plugins, Search }
+
+pub fn ProjectOptionsSection.id(section: ProjectOptionsSection) -> str {
+    match section {
+        .General => "general", .Repositories => "repositories", .Worktrees => "worktrees"
+        .Actions => "actions", .Skills => "skills", .Memory => "memory"
+        .Mcp => "mcp", .Plugins => "plugins", .Search => "search"
+    }
+}
+
+pub fn ProjectOptionsSection.from_id(id: str) -> ProjectOptionsSection {
+    match id {
+        "repositories" => .Repositories, "worktrees" => .Worktrees, "actions" => .Actions
+        "skills" => .Skills, "memory" => .Memory, "mcp" => .Mcp
+        "plugins" => .Plugins, "search" => .Search, _ => .General
+    }
+}
+
+pub const PROJECT_OPTIONS_SAVE_ERROR: str = "Couldn't save this change on the host. Check your connection and permissions, then try again."
+pub const PROJECT_OPTIONS_REPOS_ERROR: str = "Couldn't look for repositories in this folder."
+pub const PROJECT_OPTIONS_BRANCH_ERROR: str = "Couldn't load branches."
+pub const PROJECT_OPTIONS_MCP_ERROR: str = "Couldn't load this project's MCP server settings, so the change was not saved."
+
+@derive(Copy, Eq)
+pub enum ProjectOptionsPendingKind { Update, Repositories, Repository, Branches, Settings }
+
+@derive(Copy,Eq)
+pub enum ProjectField { Other, Name, Setup, Cleanup, CopyFiles, Location, Actions }
+
+pub struct ProjectOptionsPending {
+    pub seq:u64=0
+    pub field:ProjectField = .Other
+    pub edit:u64=0
+    pub creating:bool=false
+    pub token: u64
+    pub kind: ProjectOptionsPendingKind
+    pub operation: str = ""
+    pub payload: str = ""
+    pub body: str = ""
+    pub target: str = ""
+    pub project_id: str = ""
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+}
+
+pub struct ProjectOptionsEnvironment {
+    pub project_id: str
+    pub machine: str
+    pub current: bool = false
+}
+
+pub struct ProjectOptionsRepo {
+    pub id: str
+    pub name: str
+    pub path: str
+    pub source: str
+    pub state: str
+    pub submodule: bool = false
+    pub location_json: str = ""
+    pub description: str = ""
+    pub description_draft: str = ""
+    pub base_branch: str = ""
+    pub current_branch: str = ""
+    pub hidden: bool = false
+    pub setup_script: str = ""
+    pub setup_draft: str = ""
+    pub copy_patterns_text: str = ""
+    pub copy_draft: str = ""
+    pub expanded: bool = false
+    pub confirm_remove: bool = false
+    pub branches: Vec<str> = []
+    pub branches_requested: bool = false
+    pub branch_error: bool = false
+}
+
+pub fn ProjectOptions.new() -> ProjectOptions {ProjectOptions {}}
+
+pub struct ProjectOptions {
+    priv name_edit:u64=0
+    priv setup_edit:u64=0
+    priv cleanup_edit:u64=0
+    priv copy_edit:u64=0
+    priv worktree_path_edit:u64=0
+    priv actions_edit:u64=0
+    pub open: bool = false
+    pub project_id: str = ""
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub section: ProjectOptionsSection = .General
+    pub compact_section: bool = false
+    pub sidebar: bool = true
+    pub raw: str = ""
+    pub data: Option<protocol.ProjectOptionsData> = .None
+    pub name_draft: str = ""
+    pub name_dirty: bool = false
+    pub setup_draft: str = ""
+    pub setup_dirty: bool = false
+    pub cleanup_draft: str = ""
+    pub cleanup_dirty: bool = false
+    pub copy_draft: str = ""
+    pub copy_dirty: bool = false
+    pub worktree_path_draft: str = ""
+    pub worktree_path_dirty: bool = false
+    pub actions: Vec<protocol.ProjectOptionsAction> = []
+    pub actions_dirty: bool = false
+    pub icon_open: bool = false
+    pub icon_query: str = ""
+    pub picker: str = ""
+    pub picker_index: u64 = 0
+    pub picker_name: str = ""
+    pub new_action_name: str = ""
+    pub new_action_command: str = ""
+    pub new_action_icon: str = "play"
+    pub action_icon_open: bool = false
+    pub action_icon_new: bool = false
+    pub action_icon_index: u64 = 0
+    pub pending_add_action: bool = false
+    pub action_seq: u64 = 0
+    pub search_pattern_draft: str = ""
+    pub plugin_name_draft: str = ""
+    pub add_repo_open: bool = false
+    pub add_repo_path: str = ""
+    pub relocate_open: bool = false
+    pub relocate_path: str = ""
+    pub environments: Vec<ProjectOptionsEnvironment> = []
+    pub env_revision: u64 = 0
+    pub repos_layout: str = "single"
+    pub repos_loaded: bool = false
+    pub repos_loading: bool = false
+    pub repos_truncated: bool = false
+    pub repos_unsupported: bool = false
+    pub repos_requested: bool = false
+    pub repos_error: str = ""
+    pub repos: Vec<ProjectOptionsRepo> = []
+    pub branches: Vec<str> = []
+    pub branches_requested: bool = false
+    pub branch_error: bool = false
+    pub mcp_loaded: bool = false
+    pub mcp_loading: bool = false
+    pub mcp_requested: bool = false
+    pub mcp_present: bool = false
+    pub mcp_servers: str = "[]"
+    pub mcp_error: str = ""
+    pub error: str = ""
+    pub retry_kind: u8 = 0
+    pub retry_operation: str = ""
+    pub retry_payload: str = ""
+    pub retry_body: str = ""
+    pub retry_target: str = ""
+    pub pending_ops: Vec<ProjectOptionsPending> = []
+}
+
+pub fn ProjectOptions.has_repositories(s: ProjectOptions) -> bool {
+    s.repos_loaded && s.repos_layout != "single"
+}
+
+pub fn ProjectOptions.permission_denied(s: ProjectOptions, c: Connection) -> bool {
+    c.phase != .Live
+}
+
+priv fn host_setting_str(c: Connection, key: str, fallback: str) -> str {
+    if c.settings.is_empty() { return fallback.clone() }
+    let row = std.json.Cursor.new(c.settings)
+    let value = row.opt_str(key) catch { std.json.Bad { .. } => return fallback.clone() }
+    value ?? fallback.clone()
+}
+
+priv fn host_setting_bool(c: Connection, key: str, fallback: bool) -> bool {
+    if c.settings.is_empty() { return fallback }
+    let row = std.json.Cursor.new(c.settings)
+    let value = row.opt_bool(key) catch { std.json.Bad { .. } => return fallback }
+    value ?? fallback
+}
+
+pub fn ProjectOptions.global_worktree_mode(s: ProjectOptions, c: Connection) -> str {
+    let value = host_setting_str(c, "worktreeStorageMode", "global")
+    if value == "project-relative" { value } else { "global" }
+}
+
+pub fn ProjectOptions.global_use_ignore(s: ProjectOptions, c: Connection) -> bool {
+    host_setting_bool(c, "searchUseIgnoreFiles", true)
+}
+
+pub fn ProjectOptions.global_search_exclude(s: ProjectOptions, c: Connection) -> Vec<protocol.ProjectOptionsBoolField> {
+    let result: Vec<protocol.ProjectOptionsBoolField> = []
+    if c.settings.is_empty() { return result }
+    let row = std.json.Cursor.new(c.settings)
+    let child = row.get_field("searchExclude") catch { std.json.Bad { .. } => return result }
+    let .Some(exclude) = child else { return result }
+    let kind = exclude.kind() catch { std.json.Bad { .. } => return result }
+    if !(kind is .Object) { return result }
+    let running = true
+    while running {
+        let next = exclude.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(entry) = next else { break }
+        let key = entry.key_str() catch { std.json.Bad { .. } => break }
+        let value = entry.value.as_bool() catch { std.json.Bad { .. } => continue }
+        result.push(protocol.ProjectOptionsBoolField { id: key, value })
+    }
+    move result
+}
+
+pub fn ProjectOptions.name(s: ProjectOptions) -> str {
+    if s.data is .Some(data) { return data.name.clone() }
+    ""
+}
+
+pub fn ProjectOptions.path(s: ProjectOptions) -> str {
+    if s.data is .Some(data) { return data.location.display() }
+    ""
+}
+
+priv fn display_copy_patterns(patterns: Vec<str>) -> str {
+    std.text.join(patterns, "\n")
+}
+
+priv fn po_rebuild_environments(mut s: ProjectOptions, c: Connection) {
+    let name = if s.data is .Some(data) { data.name.clone() } else { "" }
+    let result: Vec<ProjectOptionsEnvironment> = []
+    for row in c.workspace.projects {
+        if row.name != name || row.id.starts_with("__lightcode") || row.id.contains("__home__") { continue }
+        let machine = if row.location.contains("\"remoteServerId\"") {
+            let loc = std.json.Cursor.new(row.location)
+            let found = loc.str_or("remoteServerId", "Remote") catch { std.json.Bad { .. } => "Remote" }
+            found
+        } else { "Local" }
+        result.push(ProjectOptionsEnvironment { project_id: row.id.clone(), machine, current: row.id == s.project_id })
+    }
+    s.environments = move result
+}

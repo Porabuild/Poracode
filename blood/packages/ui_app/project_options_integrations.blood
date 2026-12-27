@@ -1,0 +1,78 @@
+namespace ui_app
+
+priv fn po_plugins(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    let p = s.project_options
+    let data = if p.data is .Some(data) { data.clone() } else { return }
+    if !compact_mode { po_heading(s, mut v, t, "Plugins", 12.0) }
+    hero.text(mut v, "description", s.catalog.text("Turn installed plugins on or off for threads in this project. A thread's own plugin choices still win; running threads apply changes on their next launch."), t,
+        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    v.spacer("gap", .Hug, .Fixed(16.0))
+    po_scope_heading(s, mut v, t, "shared")
+    hero.text(mut v, "scope", s.catalog.text("Plugins"), t, hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM, muted: true, width: .Fill })
+    if data.plugins.is_empty() {
+        hero.text(mut v, "empty", s.catalog.text("No installed plugins can be switched per project. Install plugins from Settings, then choose them here."), t,
+            hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    }
+    for pi in 0..data.plugins.len() {
+        let entry = data.plugins[pi]
+        v.row_at("plugin", pi, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0), style: v.style(ui.Style { bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0 }) }) { mut v =>
+            hero.text(mut v, "name", entry.id, t, hero.Text { size: 14.0, face: ui.FACE_MEDIUM, width: .Fill })
+            let label = "${entry.id} in this project"
+            let current = if entry.value { s.catalog.text("On") } else { s.catalog.text("Off") }
+            po_pill_button(mut v, "value", label, t, 180.0, 36.0, .ProjectOptions(.OpenPicker { target: "plugin", index: 0, name: entry.id.clone() })) { mut v =>
+                hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
+                hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+            }
+        }
+        v.spacer("gap", .Hug, .Fixed(6.0))
+    }
+    v.row("add-plugin", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let label = s.catalog.text("Plugin name")
+        hero.input(mut v, "name", label, p.plugin_name_draft, t, hero.Input {}) { move value =>
+            .ProjectOptions(.EditPluginName { value })
+        }
+        po_text_button(mut v, "on", s.catalog.text("Add"), t, 56.0, 36.0, .ProjectOptions(.AddPluginOverride { enabled: true }))
+    }
+}
+
+priv fn po_skills(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    if !compact_mode { po_heading(s, mut v, t, "Skills", 12.0) }
+    hero.text(mut v, "description", s.catalog.text("Project skills are available only when agents run in this project. Each provider applies its own precedence rules when names overlap."), t,
+        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    v.spacer("gap", .Hug, .Fixed(16.0))
+    po_scope_heading(s, mut v, t, "environment")
+    v.col("delegate-skills", ui.Box { pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0 }) }) { mut v =>
+        hero.text(mut v, "note", s.catalog.text("Shared Skills editor from Settings applies here at project scope."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    }
+}
+
+priv fn po_memory(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    if !compact_mode { po_heading(s, mut v, t, "Memory", 12.0) }
+    hero.text(mut v, "description", s.catalog.text("Project memory is stored with this project. The shared Memory editor from Settings applies at project scope."), t,
+        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    v.spacer("gap", .Hug, .Fixed(16.0))
+    po_scope_heading(s, mut v, t, "environment")
+    v.col("delegate-memory", ui.Box { pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0 }) }) { mut v =>
+        hero.text(mut v, "note", s.catalog.text("Shared Memory editor from Settings applies here at project scope."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    }
+}
+
+priv fn po_mcp(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    let p = s.project_options
+    if !compact_mode { po_heading(s, mut v, t, "MCP Servers", 12.0) }
+    hero.text(mut v, "description", s.catalog.text("Workspace MCP servers override user servers with the same name and are added only when agents start in this project."), t,
+        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    v.spacer("gap", .Hug, .Fixed(16.0))
+    po_scope_heading(s, mut v, t, "environment")
+    if p.mcp_loading {
+        hero.text(mut v, "status", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
+    } else if !p.mcp_error.is_empty() {
+        hero.text(mut v, "error", s.catalog.text(p.mcp_error), t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+    } else {
+        v.col("delegate-mcp", ui.Box { pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(hero.ink(po_row_surface(t))), radius: 8.0 }) }) { mut v =>
+            hero.text(mut v, "note", s.catalog.text("Shared MCP server editor from Settings applies here at project scope."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+    }
+}
+
+// ── Dialogs ────────────────────────────────────────────────────────────────

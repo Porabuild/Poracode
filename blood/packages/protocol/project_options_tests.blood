@@ -1,0 +1,156 @@
+namespace protocol
+
+test "project-options-data: parse nested scripts, search, plugins and MCP without dropping fields" {
+    let raw = "{\"id\":\"project-alpha\",\"name\":\"Alpha\",\"icon\":\"lucide:rocket\",\"iconDataUrl\":\"data:image/png;base64,AA==\",\"location\":{\"kind\":\"posix\",\"path\":\"/work/alpha\"},\"scripts\":{\"setupScript\":\"bun install\",\"cleanupScript\":\"rm -rf node_modules\",\"worktreeCopyPatterns\":[\".env\",\".env.*\"],\"actions\":[{\"id\":\"a1\",\"name\":\"Test\",\"command\":\"bun test\",\"icon\":\"flask-conical\"}]},\"worktreeBaseBranch\":\"origin/main\",\"worktreeLocation\":{\"mode\":\"project-relative\"},\"searchSettings\":{\"useIgnoreFiles\":false,\"exclude\":{\"**/dist\":false,\"**/gen\":true}},\"pluginOverrides\":{\"lint\":true,\"fmt\":false},\"mcpServers\":[{\"id\":\"srv\",\"name\":\"docs\"}],\"disabled\":false}"
+    let data = project_options_data(raw)?
+    assert data.id == "project-alpha" && data.name == "Alpha"
+    assert data.has_icon && data.icon == "lucide:rocket" && data.icon_data_url.starts_with("data:image/png")
+    assert data.location.kind == "posix" && data.location.display() == "/work/alpha" && data.location.remote_server_id.is_empty()
+    assert data.has_scripts && data.setup_script == "bun install" && data.cleanup_script == "rm -rf node_modules"
+    assert data.copy_patterns == [".env", ".env.*"]
+    assert data.actions.len() == 1 && data.actions[0].id == "a1" && data.actions[0].command == "bun test" && data.actions[0].icon == "flask-conical"
+    assert data.worktree_base_branch == "origin/main" && data.worktree_mode == "project-relative" && data.worktree_base_path.is_empty()
+    assert data.has_use_ignore && !data.use_ignore_files
+    assert data.search_exclude.len() == 2 && data.search_exclude[0].id == "**/dist" && !data.search_exclude[0].value && data.search_exclude[1].value
+    assert data.has_plugins && data.plugins.len() == 2 && data.plugins[0].id == "lint" && data.plugins[0].value && !data.plugins[1].value
+    assert data.mcp_present && data.mcp_servers.contains("\"docs\"") && !data.disabled
+
+    let sparse = project_options_data("{\"id\":\"p2\",\"name\":\"Sparse\",\"location\":{\"kind\":\"windows\",\"path\":\"E:\\\\work\"}}")?
+    assert !sparse.has_icon && sparse.actions.is_empty() && !sparse.has_scripts && !sparse.has_use_ignore
+    assert sparse.search_exclude.is_empty() && !sparse.has_plugins && !sparse.mcp_present && sparse.mcp_servers == "[]"
+    assert sparse.location.display() == "E:\\work"
+
+    let wsl = project_options_data("{\"id\":\"p3\",\"name\":\"Wsl\",\"location\":{\"kind\":\"wsl\",\"distro\":\"Ubuntu-24.04\",\"linuxPath\":\"/home/dev/repo\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu-24.04\\\\home\\\\dev\\\\repo\"}}")?
+    assert wsl.location.display() == "/home/dev/repo" && wsl.location.distro == "Ubuntu-24.04"
+    assert wsl.location.unc_path.starts_with("\\\\wsl.localhost")
+
+    let bad: Option<ProjectOptionsData> = try project_options_data("{\"id\":\"p\",\"name\":\"n\",\"location\":{\"kind\":\"posix\",\"path\":42}}")
+    assert bad.is_none()
+    let wrong: Option<ProjectOptionsData> = try project_options_data("{\"id\":\"p\",\"name\":\"n\",\"location\":{\"kind\":\"posix\",\"path\":\"/x\"},\"scripts\":[]}")
+    assert wrong.is_none()
+}
+
+test "project-options-copy-patterns: trim lines and drop blanks and comments" {
+    assert project_options_copy_patterns(" .env \n\n# secrets\n.env.*\n  dist/  ") == [".env", ".env.*", "dist/"]
+    assert project_options_copy_patterns(" \n#\n").is_empty()
+    assert std.json.encode(project_options_copy_patterns("a\nb")) == "[\"a\",\"b\"]"
+}
+
+test "project-options-patches: generated commands pass the real host schema unchanged" {
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let actions: Vec<ProjectOptionsAction> = [ProjectOptionsAction { id: "a1", name: "Test", command: "bun test", icon: "play" },
+        ProjectOptionsAction { id: "a2", name: "Lint", command: "bun run lint", icon: "" }]
+    let patches = [
+        project_options_name_patch("  Beta  ")?,
+        project_options_icon_patch("lucide:rocket", false)?,
+        project_options_icon_patch("", true)?,
+        project_options_scripts_patch(.Some("bun install"), .Some("rm -rf node_modules"), [".env", ".env.*"], actions)?,
+        project_options_scripts_patch(.None, .Some(""), [], [])?,
+        project_options_worktree_location_patch(false, "global", "/tmp/wt")?,
+        project_options_worktree_location_patch(false, "project-relative", "")?,
+        project_options_worktree_location_patch(true, "", "")?,
+        project_options_worktree_branch_patch("origin/main")?,
+        project_options_worktree_branch_patch("")?,
+        project_options_search_patch(false, .Some(false), [ProjectOptionsBoolField { id: "**/dist", value: false }])?,
+        project_options_search_patch(true, .None, [])?,
+        project_options_plugins_patch(false, [ProjectOptionsBoolField { id: "lint", value: true }])?,
+        project_options_plugins_patch(true, [])?
+    ]
+    for patch in patches {
+        let body = project_options_update_body("project-alpha", patch)?
+        let projected = schema.project("route.project-command.request", body)?
+        assert same_json(std.json.Cursor.new(body), std.json.Cursor.new(projected))?
+        let row = std.json.Cursor.new(projected)
+        assert required(row, "kind")? == "update" && required(row, "projectId")? == "project-alpha"
+    }
+    assert project_options_name_patch("  Beta  ")? == "{\"name\":\"Beta\"}"
+    let scripts = project_options_update_body("p1", patches[3])?
+    let patch = std.json.Cursor.new(scripts).field("patch")?.field("scripts")?
+    let patch_actions = patch.field("actions")?
+    assert patch.str_or("setupScript", "")? == "bun install" && patch_actions.next_elem()?.is_some()
+    let missing_retry = project_options_search_patch(false, .None, [])?
+    let empty_check: Option<str> = try schema.project("route.project-command.request", project_options_update_body("p1", missing_retry)?)
+    // An empty settings object is still a valid schema object even if the UI collapses it to null.
+    assert empty_check.is_some()
+
+    let relocate = project_options_relocate_body("p1", "/tmp/p1")?
+    let moved = schema.project("route.project-command.request", relocate)?
+    assert same_json(std.json.Cursor.new(relocate), std.json.Cursor.new(moved))?
+}
+
+test "project-options-rejects: blank names, bad modes and malformed payloads stay client-side" {
+    let name: Option<str> = try project_options_name_patch("   ")
+    assert name.is_none()
+    let mode: Option<str> = try project_options_worktree_location_patch(false, "elsewhere", "")
+    assert mode.is_none()
+    let patterns: Option<str> = try project_options_repo_copy_patch([""])
+    assert patterns.is_none()
+    let body: Option<str> = try project_options_update_body("p", "[]")
+    assert body.is_none()
+    let no_id: Option<str> = try project_options_update_body("", "{}")
+    assert no_id.is_none()
+    let long: Option<str> = try project_options_repo_description_patch(std.text.repeat("a", 2001))
+    assert long.is_none()
+    let blank_branch: Option<str> = try project_options_worktree_location_patch(false, "", "/x")
+    assert blank_branch.is_some()
+}
+
+test "project-options-repositories: parse layouts, states and exact procedure payloads against the contract" {
+    let raw = "{\"projectId\":\"project-alpha\",\"layout\":\"superproject\",\"truncated\":true,\"repositories\":[{\"id\":\"\",\"name\":\"acme-workspace\",\"location\":{\"kind\":\"posix\",\"path\":\"/work/alpha\"},\"source\":\"root\",\"submodule\":false,\"state\":\"ready\",\"currentBranch\":\"main\",\"baseBranch\":\"develop\"},{\"id\":\"added:1\",\"name\":\"api\",\"location\":{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/srv/api\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\srv\\\\api\"},\"source\":\"added\",\"submodule\":true,\"state\":\"not_downloaded\",\"description\":\"HTTP service\",\"hidden\":true,\"setupScript\":\"go mod download\",\"copyPatterns\":[\".env\"]}]}"
+    let repos = project_options_repositories("project-alpha", raw)?
+    assert repos.project_id == "project-alpha" && repos.layout == "superproject" && repos.truncated
+    assert repos.repositories.len() == 2
+    let root = repos.repositories[0]
+    assert root.id.is_empty() && root.source == "root" && root.state == "ready" && root.base_branch == "develop" && !root.hidden
+    let api = repos.repositories[1]
+    assert api.id == "added:1" && api.source == "added" && api.submodule && api.state == "not_downloaded"
+    assert api.location.display() == "/srv/api" && api.description == "HTTP service" && api.hidden
+    assert api.setup_script == "go mod download" && api.copy_patterns == [".env"]
+
+    let bad_layout: Option<ProjectOptionsRepositories> = try project_options_repositories("p", "{\"layout\":\"nested\",\"repositories\":[]}")
+    assert bad_layout.is_none()
+    let bad_state: Option<ProjectOptionsRepositories> = try project_options_repositories("p", "{\"layout\":\"single\",\"repositories\":[{\"id\":\"\",\"name\":\"n\",\"location\":{\"kind\":\"posix\",\"path\":\"/x\"},\"source\":\"root\",\"state\":\"gone\"}]}")
+    assert bad_state.is_none()
+
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let list_body = project_options_repo_list_payload("project-alpha", true)?
+    assert list_body == "{\"projectId\":\"project-alpha\",\"refresh\":true}"
+    assert project_options_repo_list_payload("project-alpha", false)? == "{\"projectId\":\"project-alpha\"}"
+    let checked_list = schema.procedure_body(call_body("listProjectRepositories", list_body)?)?
+    assert same_json(std.json.Cursor.new(checked_list).field("payload")?, std.json.Cursor.new(list_body))?
+    let add_body = project_options_repo_add_payload("project-alpha", "/work/api")?
+    let checked_add = schema.procedure_body(call_body("addProjectRepository", add_body)?)?
+    assert same_json(std.json.Cursor.new(checked_add).field("payload")?, std.json.Cursor.new(add_body))?
+    let update_body = project_options_repo_update_payload("project-alpha", "added:1", project_options_repo_description_patch(" HTTP ")?)?
+    assert update_body == "{\"projectId\":\"project-alpha\",\"repositoryId\":\"added:1\",\"patch\":{\"description\":\"HTTP\"}}"
+    let checked_update = schema.procedure_body(call_body("updateProjectRepository", update_body)?)?
+    assert same_json(std.json.Cursor.new(checked_update).field("payload")?, std.json.Cursor.new(update_body))?
+    let remove_body = project_options_repo_remove_payload("project-alpha", "added:1")?
+    let checked_remove = schema.procedure_body(call_body("removeProjectRepository", remove_body)?)?
+    assert same_json(std.json.Cursor.new(checked_remove).field("payload")?, std.json.Cursor.new(remove_body))?
+    assert project_options_repo_description_patch("  ")? == "{\"description\":null}"
+    assert project_options_repo_setup_patch("  ")? == "{\"setupScript\":null}"
+    assert project_options_repo_copy_patch([".env", ".env.*"])? == "{\"copyPatterns\":[\".env\",\".env.*\"]}"
+    assert project_options_repo_copy_patch([])? == "{\"copyPatterns\":null}"
+    assert project_options_repo_base_patch("")? == "{\"baseBranch\":null}" && project_options_repo_base_patch("main")? == "{\"baseBranch\":\"main\"}"
+    assert project_options_repo_hidden_patch(true) == "{\"hidden\":true}"
+}
+
+test "project-options-branches: exact gitListBranches payload, current-first unique names and MCP extraction" {
+    let location = "{\"kind\":\"posix\",\"path\":\"/work/alpha\"}"
+    let payload = project_options_git_branch_payload(location)?
+    assert payload == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/work/alpha\"},\"includeRemote\":true}"
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let checked = schema.procedure_body(call_body("gitListBranches", payload)?)?
+    assert std.json.Cursor.new(checked).field("payload")?.field("includeRemote")?.as_bool()?
+    assert project_options_branch_names("{\"current\":\"main\",\"branches\":[{\"name\":\"main\"},{\"name\":\"develop\"}]}")? == ["main", "develop"]
+    assert project_options_branch_names("{\"current\":null,\"branches\":[\"release\",\"main\"]}")? == ["release", "main"]
+    let bad: Option<Vec<str>> = try project_options_branch_names("{\"current\":42}")
+    assert bad.is_none()
+    assert project_options_mcp_servers("{\"mcpServers\":[{\"id\":\"s\"}]}")? == "[{\"id\":\"s\"}]"
+    assert project_options_mcp_servers("{}")? == "[]"
+    assert project_options_mcp_servers("{\"mcpServers\":null}")? == "[]"
+}

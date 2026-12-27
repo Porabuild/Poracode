@@ -1,0 +1,190 @@
+namespace state
+
+pub fn ProjectOptions.load_repo_branches(mut s: ProjectOptions, mut c: Connection, index: u64) {
+    if index >= s.repos.len() || s.repos[index].branches_requested { return }
+    if c.phase != .Live || !c.can_call("gitListBranches") { return }
+    let location = s.repos[index].location_json.clone()
+    let id = s.repos[index].id.clone()
+    let payload = protocol.project_options_git_branch_payload(location) catch { std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return }
+    s.repos[index].branches_requested = true
+    if !po_send_repository_call(mut s, mut c, .Branches, "gitListBranches", payload, id) {
+        if index < s.repos.len() { s.repos[index].branches_requested = false }
+    }
+}
+
+pub fn ProjectOptions.load_mcp(mut s: ProjectOptions, mut c: Connection) {
+    if s.mcp_loaded || s.mcp_loading || !s.open { return }
+    if !po_owns(s, c) || !c.permits("project-settings") { return }
+    let path = "/api/projects/${protocol.encode_param(s.project_id)}/settings"
+    s.mcp_loading = true
+    s.mcp_requested = true
+    if !po_send_settings_read(mut s, mut c, path) { s.mcp_loading = false }
+}
+
+priv fn po_send_settings_read(mut s: ProjectOptions, mut c: Connection, path: str) -> bool {
+    if !po_owns(s, c) || !c.permits("project-settings") {
+        s.mcp_loading = false
+        s.mcp_error = PROJECT_OPTIONS_MCP_ERROR
+        return false
+    }
+    let token = c.request_json("project-settings", Command { path: path.clone() }) catch { protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+        s.mcp_loading = false
+        s.mcp_error = PROJECT_OPTIONS_MCP_ERROR
+        po_fail(mut s, 5, ProjectRetry {operation:"project-settings", payload:path.clone()}, PROJECT_OPTIONS_MCP_ERROR)
+        return false
+    } }
+    s.pending_ops.push(ProjectOptionsPending {
+        token, kind: .Settings, operation: "project-settings", payload: path.clone()
+        project_id: s.project_id.clone(), host_id: s.host_id.clone(), epoch: s.epoch, generation: s.generation
+    })
+    true
+}
+
+pub fn ProjectOptions.reload_repositories(mut s: ProjectOptions, mut c: Connection) -> bool {
+    s.repos_requested = false
+    s.load_repositories(mut c, true)
+}
+
+pub fn ProjectOptions.toggle_repo(mut s: ProjectOptions, mut c: Connection, index: u64) {
+    if index >= s.repos.len() { return }
+    s.repos[index].expanded = !s.repos[index].expanded
+    if s.repos[index].expanded && s.repos[index].state == "ready" {
+        let id = s.repos[index].id.clone()
+        let location = s.repos[index].location_json.clone()
+        if !s.repos[index].branches_requested && c.phase == .Live && c.can_call("gitListBranches") {
+            let payload = protocol.project_options_git_branch_payload(location) catch { std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return }
+            s.repos[index].branches_requested = true
+            if !po_send_repository_call(mut s, mut c, .Branches, "gitListBranches", payload, id) {
+                if index < s.repos.len() { s.repos[index].branches_requested = false }
+            }
+        }
+    }
+}
+
+pub fn ProjectOptions.edit_repo_description(mut s: ProjectOptions, index: u64, value: str) {
+    if index < s.repos.len() { s.repos[index].description_draft = value.clone() }
+}
+
+pub fn ProjectOptions.commit_repo_description(mut s: ProjectOptions, mut c: Connection, index: u64) -> bool {
+    if index >= s.repos.len() { return false }
+    let row = s.repos[index].clone()
+    let trimmed = row.description_draft.trim()
+    if trimmed == row.description { s.repos[index].description_draft = row.description.clone(); return false }
+    let .Ok(patch)=try protocol.project_options_repo_description_patch(trimmed) else {return false}
+    let input:Option<str> = try protocol.project_options_repo_update_payload(s.project_id, row.id, patch)
+    let .Some(payload)=move input else {return false}
+    s.repos[index].description_draft = trimmed.clone()
+    po_send_repository_call(mut s, mut c, .Repository, "updateProjectRepository", payload, row.id)
+}
+
+pub fn ProjectOptions.edit_repo_setup(mut s: ProjectOptions, index: u64, value: str) {
+    if index < s.repos.len() { s.repos[index].setup_draft = value.clone() }
+}
+
+pub fn ProjectOptions.commit_repo_setup(mut s: ProjectOptions, mut c: Connection, index: u64) -> bool {
+    if index >= s.repos.len() { return false }
+    let row = s.repos[index].clone()
+    if row.id.is_empty() { return false }
+    let trimmed = row.setup_draft.trim()
+    if trimmed == row.setup_script { s.repos[index].setup_draft = row.setup_script.clone(); return false }
+    let .Ok(patch)=try protocol.project_options_repo_setup_patch(trimmed) else {return false}
+    let input:Option<str> = try protocol.project_options_repo_update_payload(s.project_id, row.id, patch)
+    let .Some(payload)=move input else {return false}
+    s.repos[index].setup_draft = trimmed.clone()
+    po_send_repository_call(mut s, mut c, .Repository, "updateProjectRepository", payload, row.id)
+}
+
+pub fn ProjectOptions.edit_repo_copy(mut s: ProjectOptions, index: u64, value: str) {
+    if index < s.repos.len() { s.repos[index].copy_draft = value.clone() }
+}
+
+pub fn ProjectOptions.commit_repo_copy(mut s: ProjectOptions, mut c: Connection, index: u64) -> bool {
+    if index >= s.repos.len() { return false }
+    let row = s.repos[index].clone()
+    if row.id.is_empty() { return false }
+    let patterns = protocol.project_options_copy_patterns(row.copy_draft)
+    let saved = protocol.project_options_copy_patterns(row.copy_patterns_text)
+    if patterns == saved { s.repos[index].copy_draft = row.copy_patterns_text.clone(); return false }
+    let .Ok(patch)=try protocol.project_options_repo_copy_patch(patterns) else {return false}
+    let input:Option<str> = try protocol.project_options_repo_update_payload(s.project_id, row.id, patch)
+    let .Some(payload)=move input else {return false}
+    s.repos[index].copy_draft = display_copy_patterns(protocol.project_options_copy_patterns(row.copy_draft))
+    po_send_repository_call(mut s, mut c, .Repository, "updateProjectRepository", payload, row.id)
+}
+
+pub fn ProjectOptions.pick_repo_branch(mut s: ProjectOptions, mut c: Connection, index: u64, branch: str) -> bool {
+    if index >= s.repos.len() { return false }
+    let row = s.repos[index].clone()
+    if branch == row.base_branch { return false }
+    let .Ok(patch)=try protocol.project_options_repo_base_patch(branch) else {return false}
+    let input:Option<str> = try protocol.project_options_repo_update_payload(s.project_id, row.id, patch)
+    let .Some(payload)=move input else {return false}
+    po_send_repository_call(mut s, mut c, .Repository, "updateProjectRepository", payload, row.id)
+}
+
+pub fn ProjectOptions.set_repo_hidden(mut s: ProjectOptions, mut c: Connection, index: u64, hidden: bool) -> bool {
+    if index >= s.repos.len() { return false }
+    let row = s.repos[index].clone()
+    if hidden == row.hidden || row.id.is_empty() { return false }
+    let patch = protocol.project_options_repo_hidden_patch(hidden)
+    let input:Option<str> = try protocol.project_options_repo_update_payload(s.project_id, row.id, patch)
+    let .Some(payload)=move input else {return false}
+    po_send_repository_call(mut s, mut c, .Repository, "updateProjectRepository", payload, row.id)
+}
+
+pub fn ProjectOptions.confirm_remove_repo(mut s: ProjectOptions, index: u64, open: bool) {
+    if index < s.repos.len() { s.repos[index].confirm_remove = open }
+}
+
+pub fn ProjectOptions.remove_repo(mut s: ProjectOptions, mut c: Connection, index: u64) -> bool {
+    if index >= s.repos.len() { return false }
+    let row = s.repos[index].clone()
+    s.repos[index].confirm_remove = false
+    if row.source != "added" { return false }
+    let .Ok(payload)=try protocol.project_options_repo_remove_payload(s.project_id, row.id) else {return false}
+    po_send_repository_call(mut s, mut c, .Repository, "removeProjectRepository", payload, row.id)
+}
+
+pub fn ProjectOptions.open_add_repo(mut s: ProjectOptions) {
+    s.add_repo_open = true
+    s.add_repo_path = ""
+}
+
+pub fn ProjectOptions.close_add_repo(mut s: ProjectOptions) {
+    s.add_repo_open = false
+}
+
+pub fn ProjectOptions.open_relocate(mut s: ProjectOptions) {
+    if !s.open { return }
+    s.relocate_open = true
+    s.relocate_path = s.path()
+}
+
+pub fn ProjectOptions.close_relocate(mut s: ProjectOptions) {
+    s.relocate_open = false
+}
+
+pub fn ProjectOptions.edit_relocate(mut s: ProjectOptions, value: str) {
+    s.relocate_path = value.clone()
+}
+
+pub fn ProjectOptions.confirm_relocate(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let path = s.relocate_path.trim()
+    if path.is_empty() || s.data is .None { return false }
+    let .Ok(body)=try protocol.project_options_relocate_body(s.project_id, path) else {return false}
+    s.relocate_open = false
+    po_send_update_body(mut s, mut c, body,.Other)
+}
+
+pub fn ProjectOptions.edit_add_repo(mut s: ProjectOptions, value: str) {
+    s.add_repo_path = value.clone()
+}
+
+pub fn ProjectOptions.confirm_add_repo(mut s: ProjectOptions, mut c: Connection) -> bool {
+    let path = s.add_repo_path.trim()
+    if path.is_empty() || path.len() > 4096 { return false }
+    let .Ok(payload)=try protocol.project_options_repo_add_payload(s.project_id, path) else {return false}
+    let ok = po_send_repository_call(mut s, mut c, .Repository, "addProjectRepository", payload, "")
+    if ok { s.add_repo_open = false }
+    ok
+}

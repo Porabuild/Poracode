@@ -1,0 +1,222 @@
+namespace state
+
+priv fn ProjectOptions.apply_repositories(mut s: ProjectOptions, move parsed: protocol.ProjectOptionsRepositories) {
+    let previous = std.mem.replace(mut s.repos, [])
+    let rows: Vec<ProjectOptionsRepo> = []
+    let layout = parsed.layout.clone()
+    let truncated = parsed.truncated
+    let list = parsed.repositories
+    for repo in list {
+        let row = ProjectOptionsRepo {
+            id: repo.id.clone(), name: repo.name.clone(), path: repo.location.display(), source: repo.source
+            state: repo.state, submodule: repo.submodule, location_json: repo.location.raw.clone()
+            description: repo.description.clone(), description_draft: repo.description.clone()
+            base_branch: repo.base_branch.clone(), current_branch: repo.current_branch.clone()
+            hidden: repo.hidden, setup_script: repo.setup_script.clone(), setup_draft: repo.setup_script.clone()
+            copy_patterns_text: display_copy_patterns(repo.copy_patterns)
+            copy_draft: display_copy_patterns(repo.copy_patterns)
+        }
+        for oi in 0..previous.len() {
+            let old = previous[oi]
+            if old.id != row.id { continue }
+            row.expanded = old.expanded
+            row.confirm_remove = old.confirm_remove
+            row.branches = old.branches.clone()
+            row.branches_requested = old.branches_requested
+            row.branch_error = old.branch_error
+            break
+        }
+        rows.push(move row)
+    }
+    s.repos = move rows
+    s.repos_layout = move layout
+    s.repos_truncated = truncated
+    s.repos_loaded = true
+    s.repos_loading = false
+}
+
+pub fn ProjectOptions.reconcile(mut s: ProjectOptions, mut c: Connection) {
+    if !s.open { return }
+    if c.host_id != s.host_id {
+        // The host changed: ids belong to the old owner; drop local state.
+        let generation = s.generation + 1
+        s = ProjectOptions { generation }
+        return
+    }
+    if c.epoch != s.epoch {
+        // A reconnect invalidates every in-flight token without a new owner.
+        let ops = std.mem.replace(mut s.pending_ops, [])
+        for op in ops {
+            if op.host_id == c.host_id { let _ = c.retract(op.token) }
+        }
+        s.epoch = c.epoch
+        s.repos_loading = false
+        s.mcp_loading = false
+        s.mcp_requested = false
+        s.repos_requested = false
+        s.branches_requested = false
+        s.branches = []
+        for row in mut s.repos { row.branches_requested = false }
+    }
+    if !po_sync_from_connection(mut s, c) {s.close(mut c);return}
+    if s.env_revision != c.revision {
+        po_rebuild_environments(mut s, c)
+        s.env_revision = c.revision
+    }
+    // Drain completed replies. Only the exact owner/project/generation may paint.
+    let i = 0u64
+    while i < s.pending_ops.len() {
+        let token = s.pending_ops[i].token
+        let .Some(reply) = c.receipt(token) else { i += 1; continue }
+        let .Some(op) = s.pending_ops.try_remove(i) else { break }
+        if !s.open || op.generation != s.generation || op.project_id != s.project_id || op.host_id != s.host_id || op.epoch != s.epoch {
+            continue
+        }
+        s.handle_reply(mut c, move op, move reply)
+    }
+    if !s.open || c.phase != .Live { return }
+    if !s.repos_requested && !s.repos_loading {
+        let _ = s.load_repositories(mut c, false)
+    }
+    if (s.section == .Worktrees || s.section == .Repositories) && !s.branches_requested {
+        s.load_branches(mut c)
+    }
+    if s.section == .Mcp && !s.mcp_loaded && !s.mcp_loading && !s.mcp_requested {
+        s.load_mcp(mut c)
+    }
+}
+
+priv struct ProjectRetry {
+    operation:str
+    payload:str=""
+    body:str=""
+    target:str=""
+}
+
+priv fn po_fail(mut s: ProjectOptions, kind: u8, move retry:ProjectRetry, error: str) {
+    s.error = error.clone()
+    s.retry_kind = kind
+    s.retry_operation = retry.operation.clone()
+    s.retry_payload = retry.payload.clone()
+    s.retry_body = retry.body.clone()
+    s.retry_target = retry.target.clone()
+}
+
+priv fn po_clear_retry(mut s: ProjectOptions) {
+    s.error = ""
+    s.retry_kind = 0
+    s.retry_operation = ""
+    s.retry_payload = ""
+    s.retry_body = ""
+    s.retry_target = ""
+}
+
+priv fn ProjectOptions.handle_reply(mut s: ProjectOptions, mut c: Connection, move op: ProjectOptionsPending, move reply: Receipt) {
+    match op.kind {
+        .Update => {
+            let ok=reply.ok()
+            // Match Connection's project-command fence. An acknowledgement
+            // may arrive after a newer stream event for this same project.
+            if ok && c.project_seq<=op.seq {
+                let projects:Option<Vec<Project>> = try project_list(std.json.Cursor.new(reply.data).field("projects")??std.json.Cursor.new("null"))
+                if move projects is .Some(rows) {
+                    c.workspace.projects=move rows
+                    c.workspace.index_threads()
+                    c.revision+=1
+                } else {ok=false}
+            }
+            if ok {po_clear_retry(mut s)}
+            else {po_fail(mut s, 1,ProjectRetry {operation:op.operation.clone(),payload:op.payload.clone(),body:op.body.clone()},PROJECT_OPTIONS_SAVE_ERROR)}
+            po_finish_edit(mut s, c,op,ok)
+        }
+        .Repositories => {
+            if reply.ok() {
+                let parsed = protocol.project_options_repositories(s.project_id, reply.data) catch {
+                    std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                        s.repos_loading = false
+                        s.repos_error = PROJECT_OPTIONS_REPOS_ERROR
+                        po_fail(mut s, 2, ProjectRetry {operation:op.operation.clone(), payload:op.payload.clone()}, PROJECT_OPTIONS_REPOS_ERROR)
+                        return
+                    }
+                }
+                po_clear_retry(mut s)
+                s.repos_error = ""
+                s.repos_unsupported = false
+                s.apply_repositories(move parsed)
+            } else {
+                s.repos_loading = false
+                s.repos_requested = true
+                if (reply.code == 403 && reply.error == "git_procedure_not_allowed") ||
+                    (reply.code == 404 && (reply.error == "not_found" || reply.error == "procedure_not_found" || reply.error == "request_failed")) {
+                    s.repos_unsupported = true
+                    s.repos_layout = "single"
+                    s.repos.clear()
+                    s.repos_truncated = false
+                    s.repos_error = ""
+                    po_clear_retry(mut s)
+                } else {
+                    s.repos_error = PROJECT_OPTIONS_REPOS_ERROR
+                    po_fail(mut s, 2, ProjectRetry {operation:op.operation.clone(), payload:op.payload.clone()}, PROJECT_OPTIONS_REPOS_ERROR)
+                }
+            }
+        }
+        .Repository => {
+            if reply.ok() {
+                let parsed = protocol.project_options_repositories(s.project_id, reply.data) catch {
+                    std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                        po_fail(mut s, 3, ProjectRetry {operation:op.operation.clone(), payload:op.payload.clone(), target:op.target.clone()}, PROJECT_OPTIONS_SAVE_ERROR)
+                        po_restore_repo_drafts(mut s)
+                        return
+                    }
+                }
+                po_clear_retry(mut s)
+                s.apply_repositories(move parsed)
+            } else {
+                po_fail(mut s, 3, ProjectRetry {operation:op.operation.clone(), payload:op.payload.clone(), target:op.target.clone()}, PROJECT_OPTIONS_SAVE_ERROR)
+                po_restore_repo_drafts(mut s)
+            }
+        }
+        .Branches => {
+            if !reply.ok() {
+                if op.target.is_empty() { s.branch_error = true } else {
+                    let idx = po_repo_index(s, op.target)
+                    if idx is .Some(i) { s.repos[i].branch_error = true }
+                }
+                return
+            }
+            let names = protocol.project_options_branch_names(reply.data) catch { std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                if op.target.is_empty() { s.branch_error = true } else {
+                    let idx = po_repo_index(s, op.target)
+                    if idx is .Some(i) { s.repos[i].branch_error = true }
+                }
+                return
+            } }
+            if op.target.is_empty() {
+                s.branch_error = false
+                s.branches = move names
+            } else {
+                let idx = po_repo_index(s, op.target)
+                if idx is .Some(i) {
+                    s.repos[i].branch_error = false
+                    s.repos[i].branches = move names
+                }
+            }
+        }
+        .Settings => {
+            s.mcp_loading = false
+            if reply.ok() {
+                let servers = protocol.project_options_mcp_servers(reply.data) catch { std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                    s.mcp_error = PROJECT_OPTIONS_MCP_ERROR
+                    return
+                } }
+                s.mcp_error = ""
+                s.mcp_loaded = true
+                s.mcp_present = true
+                s.mcp_servers = move servers
+            } else {
+                s.mcp_error = PROJECT_OPTIONS_MCP_ERROR
+                po_fail(mut s, 5, ProjectRetry {operation:op.operation.clone(), payload:op.payload.clone()}, PROJECT_OPTIONS_MCP_ERROR)
+            }
+        }
+    }
+}
