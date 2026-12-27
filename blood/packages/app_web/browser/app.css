@@ -8,6 +8,12 @@
   src: url("./GeistMono-Variable.woff2") format("woff2");
   font-weight: 100 900;
 }
+/* The shared terminal fallback uses the CSS family with a space. */
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+}
 html,
 body {
   background: #09090b;

@@ -1,0 +1,86 @@
+namespace ui_app
+
+priv fn terminal_blank_anchor() -> ui.Rect { ui.Rect.new(0.0,0.0,240.0,36.0) }
+
+pub fn Model.terminal_prefs_values(mut s:Model) {
+    let mode=if s.remote_session {"remote"} else {"local"}
+    let font_revision=s.terminal_prefs.font_revision
+    let changed=s.terminal_prefs.sync_values(s.prefs.local,s.connection.settings,mode,s.prefs.revision,s.prefs.pending,s.prefs.key)
+    if font_revision!=s.terminal_prefs.font_revision {
+        s.terminal_ui.agent_advance=0.0
+        s.terminal_ui.panel_advance=0.0
+    }
+    if changed {s.terminal_prefs_sync_pickers()}
+}
+
+pub fn Model.terminal_prefs_activate(mut s:Model) {
+    if s.terminal_prefs.active {
+        s.terminal_prefs_update()
+        return
+    }
+    s.terminal_prefs.active=true
+    s.terminal_prefs.synced_once=false
+    s.terminal_prefs.fonts.activate()
+    s.terminal_prefs.shells.reset()
+    s.terminal_prefs.shell_args_has_queued=false
+    s.terminal_prefs.shell_args_queued=""
+    s.terminal_ui.font_anchor=terminal_blank_anchor()
+    s.terminal_ui.synced=false
+    s.terminal_prefs_values()
+    s.terminal_prefs_update()
+}
+
+pub fn Model.terminal_prefs_leave(mut s:Model) {
+    s.terminal_prefs.release(mut s.connection)
+    s.terminal_ui.font_anchor=terminal_blank_anchor()
+}
+
+pub fn Model.terminal_prefs_configure_fonts(mut s:Model,mode:str,permission:str) {
+    let supported=mode!="unsupported"
+    let native=mode=="native"
+    let normalized=if permission=="granted" {"granted"} else if permission=="denied" {"denied"} else {"prompt"}
+    let changed=s.terminal_prefs.fonts.capabilities.supported!=supported ||
+        s.terminal_prefs.fonts.capabilities.native!=native ||
+        s.terminal_prefs.fonts.capabilities.permission!=normalized
+    s.terminal_prefs.fonts.capabilities=state.TerminalFontCapabilities {
+        supported:supported,native:native,permission:normalized
+    }
+    if changed && s.terminal_prefs.active {
+        s.terminal_prefs.fonts.leave()
+        s.terminal_prefs.fonts.activate()
+    }
+}
+
+pub fn Model.terminal_prefs_fonts_result(mut s:Model,request:u64,ok:bool,families:Vec<str>) -> bool {
+    s.terminal_prefs.fonts.complete(request,ok,families)
+}
+
+pub fn Model.terminal_prefs_fonts_failed(mut s:Model,request:u64) -> bool {
+    let empty:Vec<str>=[]
+    s.terminal_prefs.fonts.complete(request,false,empty)
+}
+
+pub fn Model.terminal_prefs_update(mut s:Model) {
+    if s.page!=.Settings || s.directory.active!="terminal" || s.directory.suspended {
+        if s.terminal_prefs.active {s.terminal_prefs_leave()}
+        return
+    }
+    s.terminal_prefs_values()
+    let should=terminal_shells_should_probe(s)
+    let scope=terminal_shells_scope(s)
+    let remote_mode=if s.remote_session {"remote"} else {"local"}
+    s.terminal_prefs.sync_shells(mut s.connection,should,remote_mode,scope)
+    if !s.prefs.pending && s.terminal_prefs.shell_args_has_queued {
+        let next=s.terminal_prefs.shell_args_queued.clone()
+        s.terminal_prefs.shell_args_has_queued=false
+        s.terminal_prefs.shell_args_queued=""
+        if next!=s.terminal_prefs.values.windows_shell_arguments &&
+            s.terminal_prefs.values.windows_fields_present &&
+            s.connection.permits("settings-write") {
+            if !s.prefs.start(mut s.connection,"windowsShellArguments",std.json.encode(next)) {
+                s.prefs.failed=true
+            }
+        }
+    }
+    s.terminal_prefs_sync_pickers()
+}

@@ -1,0 +1,245 @@
+namespace state
+
+priv fn tp_connection() -> Connection {
+    let c=Connection.new()
+    c.host_id="host-a"
+    c.label="Fixture Host"
+    c.epoch=3
+    c.nonce="device-a"
+    c.endpoint="https://example.test"
+    c.phase=.Live
+    c.scopes=protocol.ALL_SCOPES
+    c.grant.access="token"
+    move c
+}
+
+priv fn tp_shells() -> str {
+    "[{\"kind\":\"pwsh\",\"path\":\"C:\\\\Program Files\\\\WindowsApps\\\\PowerShell\\\\pwsh.exe\"},{\"kind\":\"powershell\",\"path\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\"},{\"kind\":\"cmd\",\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}]"
+}
+
+test "terminal values normalize device and host settings with strict invalid fallbacks" {
+    let local="{\"terminalPosition\":\"right\",\"autoShowTerminalPanel\":false,\"collapseTerminalComposer\":false,\"cliPickerTarget\":\"composer\",\"scrollSpeed\":10,\"terminalFontFamily\":\"Menlo\",\"agentTerminalFontSize\":20,\"terminalPanelFontSize\":8,\"unknown\":true}"
+    let host="{\"windowsShellPath\":\"C:\\\\pwsh.exe\",\"windowsInternalShellPath\":\"auto\",\"windowsShellArguments\":\"-NoProfile\"}"
+    let values=read_terminal_values(local,host,false)
+    assert values.position=="right" && !values.auto_show && !values.collapse_composer && values.cli_picker_target=="composer"
+    assert values.scroll_speed==10 && values.font_family=="Menlo" && values.agent_font_size==20 && values.panel_font_size==8
+    assert values.host_settings_present && values.windows_fields_present && values.windows_shell_path=="C:\\pwsh.exe" && values.windows_shell_arguments=="-NoProfile"
+    let bad="{\"terminalPosition\":\"left\",\"autoShowTerminalPanel\":\"yes\",\"collapseTerminalComposer\":1,\"cliPickerTarget\":\"nope\",\"scrollSpeed\":0,\"terminalFontFamily\":\"Bad\\nFont\",\"agentTerminalFontSize\":21,\"terminalPanelFontSize\":7.5}"
+    let fallback=read_terminal_values(bad,"",false)
+    assert fallback.position=="bottom" && fallback.auto_show && fallback.collapse_composer && fallback.cli_picker_target=="ask"
+    assert fallback.scroll_speed==2 && fallback.font_family.is_empty() && fallback.agent_font_size==12 && fallback.panel_font_size==12
+    assert fallback.host_settings_present && fallback.windows_fields_present && fallback.windows_shell_path=="auto"
+    let invalid_host="{\"windowsShellPath\":12,\"windowsShellArguments\":[],\"windowsInternalShellPath\":\"auto\"}"
+    let remote_bad=read_terminal_values("{}",invalid_host,true)
+    assert remote_bad.host_settings_present && !remote_bad.windows_fields_present
+    let unavailable=read_terminal_values("{}","",true)
+    assert !unavailable.host_settings_present && !unavailable.windows_fields_present
+    let older=read_terminal_values("{}","{}",true)
+    assert older.host_settings_present && !older.windows_fields_present
+    let remote=read_terminal_values("{}",host,true)
+    assert remote.host_settings_present && remote.windows_fields_present && remote.windows_shell_path=="C:\\pwsh.exe"
+    assert terminal_is_windows_host(true,"darwin","win32") && !terminal_is_windows_host(true,"win32","darwin")
+    assert terminal_is_windows_host(false,"win32","darwin") && !terminal_is_windows_host(false,"darwin","win32")
+}
+
+test "terminal font inventory lifecycle handles native, granted, gesture, denial and stale results" {
+    let f=TerminalFontState {}
+    f.capabilities.native=true
+    f.activate()
+    assert f.status==.Loading && f.loading && f.request==1 && f.active
+    assert !f.complete(0,true,["Menlo"])
+    assert f.complete(1,true,["Zulu Mono","Menlo","Menlo","","bad\nname"])
+    assert !f.loading && f.status==.Ready && f.families==["Menlo","Zulu Mono"]
+    assert f.saved_not_listed("Removed Mono") && f.saved_missing("Removed Mono")
+    assert f.saved_not_listed("menlo") && !f.saved_missing("menlo")
+    let options=f.options("menlo")
+    assert options.len()==4 && options[0].id=="default" && options[3].id=="font:menlo" && options[3].detail==TerminalFontDetail.None
+    let missing=f.options("Removed Mono")
+    assert missing[3].detail==TerminalFontDetail.Unavailable
+    let granted=TerminalFontState {}
+    granted.capabilities.permission="granted"
+    granted.activate()
+    assert granted.status==.Loading && granted.loading && granted.request==1
+    granted.leave()
+    assert !granted.loading && !granted.active && granted.families.is_empty()
+    assert !granted.complete(1,true,["Menlo"])
+    let browser=TerminalFontState {}
+    browser.activate()
+    assert browser.status==.Idle && !browser.loading && !browser.capabilities.native
+    assert browser.request_load() && browser.loading && browser.status==.Loading
+    let request=browser.request
+    assert browser.complete(request,false,[])
+    assert browser.status==.Failed && browser.families.is_empty()
+    assert browser.request_load() && browser.request!=request
+    assert browser.complete(browser.request,true,["Courier New"])
+    assert browser.status==.Ready && browser.families==["Courier New"]
+    let unsupported=TerminalFontState {}
+    unsupported.capabilities.supported=false
+    unsupported.activate()
+    assert unsupported.status==.Idle && !unsupported.request_load() && unsupported.families.is_empty()
+    assert unsupported.options("Menlo")[1].detail==TerminalFontDetail.SavedFont
+}
+
+test "terminal font picker preserves live family, rejects invalid input, handles Default labels and IME" {
+    let f=TerminalFontState {}
+    f.capabilities.permission="granted"
+    f.activate()
+    let _=f.complete(f.request,true,["Menlo","Courier New"])
+    let p=TerminalFontPickerState {}
+    p.sync("Menlo",true)
+    assert p.draft=="Menlo" && p.committed=="Menlo" && !p.hint_visible()
+    p.draft_change("Cour")
+    assert p.open && p.filter=="Cour" && p.draft=="Cour" && !p.invalid && p.hint_visible()
+    let filtered=f.filtered("Menlo","Default","Cour")
+    assert filtered.len()==1 && filtered[0].family=="Courier New"
+    let picked=p.pick(filtered[0].id)
+    assert picked is .Some("Courier New") && p.draft=="Courier New" && !p.open
+    p.draft_change("  Saved \"Mono\", Other  ")
+    assert p.commit_draft() is .Some("Saved \"Mono\", Other") && !p.open && !p.invalid
+    p.draft_change("Custom Mono")
+    p.invalid=false
+    p.cancel()
+    assert p.draft=="Menlo" && !p.open && !p.invalid
+    p.draft_change("Uncommitted")
+    assert p.commit_draft() is .Some("Uncommitted")
+    for invalid in [std.text.repeat("x",257),"bad\tname"] {
+        p.draft_change(invalid)
+        assert p.invalid
+        assert p.commit_draft() is .None && p.invalid
+    }
+    p.draft_change("  ")
+    assert !p.invalid && p.commit_draft() is .Some("")
+    p.sync("",true)
+    let default_pick=p.pick("default")
+    assert default_pick is .Some("") && p.draft=="" && p.committed==""
+    p.draft_change("Standard")
+    assert p.commit_draft() is .Some("Standard")
+    p.sync("",true)
+    p.compose("日本語")
+    assert p.composing && p.draft=="日本語" && p.open
+    // Enter during composition is ignored; Escape is handled by the action layer.
+    assert p.commit_draft() is .None && p.composing && p.draft=="日本語"
+    p.compose_commit("日本")
+    assert p.draft=="日本" && !p.composing && p.commit_draft() is .Some("日本")
+}
+
+test "terminal shell probe uses scoped Connection.call receipts and releases stale reads" {
+    let c=tp_connection()
+    let t=TerminalPrefs {}
+    t.sync_shells(mut c,true,"remote","remote:host-a")
+    let .Some(req)=c.take() else {assert false;return}
+    assert req.operation=="procedure-call" && req.path=="/api/git/call" && req.required==protocol.scope_bit("session:read")
+    assert protocol.call_name(req.body)?=="getAvailableWindowsShells"
+    assert protocol.field_json(std.json.Cursor.new(req.body),"payload")?=="{}"
+    assert t.shells.loading && t.shells.token==req.serial
+    let shell_body=tp_shells()
+    assert c.accept(req,200,"{\"result\":$shell_body}","")
+    t.sync_shells(mut c,true,"remote","remote:host-a")
+    assert !t.shells.loading && t.shells.loaded && !t.shells.failed
+    assert t.shells.shells.len()==3 && t.shells.shells[0].kind=="pwsh"
+    let control=t.shell_control("panel")
+    assert control.selected_id=="C:\\Program Files\\WindowsApps\\PowerShell\\pwsh.exe"
+    assert control.choices.len()==3 && control.choices[0].recommended && control.choices[2].kind=="cmd"
+    let internal=t.shell_control("internal")
+    assert internal.choices.len()==2 && internal.choices[1].kind=="powershell"
+    let denied=TerminalPrefs {}
+    let c2=tp_connection()
+    c2.scopes=protocol.scope_bit("session:operate")
+    denied.sync_shells(mut c2,true,"remote","remote:host-a")
+    assert denied.shells.loaded && denied.shells.failed && denied.shells.shells.is_empty() && c2.take().is_none()
+    let failing=TerminalPrefs {}
+    let c3=tp_connection()
+    failing.sync_shells(mut c3,true,"remote","remote:host-a")
+    let .Some(req3)=c3.take() else {assert false;return}
+    assert c3.accept(req3,403,"{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}","")
+    failing.sync_shells(mut c3,true,"remote","remote:host-a")
+    assert failing.shells.loaded && failing.shells.failed && failing.shells.shells.is_empty()
+    assert failing.shell_control("panel").choices.is_empty()
+}
+
+test "terminal shell probe handles late replies, epoch changes, deferral and local inventory hooks" {
+    let c=tp_connection()
+    let t=TerminalPrefs {}
+    t.sync_shells(mut c,true,"remote","remote:host-a")
+    let .Some(req)=c.take() else {assert false;return}
+    // Host/epoch authority change disposes the pending read and re-probes later.
+    c.epoch+=1
+    c.active=.None
+    t.sync_shells(mut c,true,"remote","remote:host-a")
+    assert t.shells.token!=req.serial && t.shells.loading
+    let .Some(fresh)=c.take() else {assert false;return}
+    assert fresh.operation=="procedure-call" && fresh.epoch==c.epoch
+    assert !c.accept(req,200,"{\"result\":[]}","")
+    let fresh_body=tp_shells()
+    assert c.accept(fresh,200,"{\"result\":$fresh_body}","")
+    t.sync_shells(mut c,true,"remote","remote:host-a")
+    assert t.shells.loaded && t.shells.shells.len()==3
+    // Leaving/releasing drops the inventory and releases an in-flight receipt.
+    let t2=TerminalPrefs {}
+    let c2=tp_connection()
+    t2.sync_shells(mut c2,true,"remote","remote:host-a")
+    let .Some(pending)=c2.take() else {assert false;return}
+    t2.release(mut c2)
+    assert t2.shells.token==0 && !t2.shells.loaded && !t2.shells.loading
+    let late_body=tp_shells()
+    assert c2.accept(pending,200,"{\"result\":$late_body}","")
+    assert c2.jobs.is_empty() && c2.retained==0
+    // Deferral: no probe while remote settings are unavailable or old.
+    let deferred=TerminalPrefs {}
+    let c3=tp_connection()
+    deferred.sync_shells(mut c3,false,"remote","remote:host-a")
+    assert c3.take().is_none() && !deferred.shells.loading && !deferred.shells.loaded
+    // Local inventory follows the same authoritative route, including
+    // rejection of a mismatched request and read-once semantics.
+    let local=TerminalPrefs {}
+    let c4=tp_connection()
+    local.sync_shells(mut c4,true,"local","local")
+    let .Some(request)=c4.take() else {assert false;return}
+    assert request.serial>0 && local.shells.loading && local.shells.local
+    assert protocol.call_name(request.body)?=="getAvailableWindowsShells"
+    local.sync_shells(mut c4,true,"local","local")
+    assert c4.take().is_none()
+    let bad=request.clone()
+    bad.serial+=1
+    assert !c4.accept(bad,200,"{\"result\":[]}","")
+    let rows=tp_shells()
+    assert c4.accept(request,200,"{\"result\":$rows}","")
+    local.sync_shells(mut c4,true,"local","local")
+    assert local.shells.loaded && local.shells.shells.len()==3 && !local.shells.loading && c4.receipts_idle()
+    let fail_local=TerminalPrefs {}
+    let c5=tp_connection()
+    fail_local.sync_shells(mut c5,true,"local","local")
+    let .Some(rejected)=c5.take() else {assert false;return}
+    assert c5.accept(rejected,403,"{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}","")
+    fail_local.sync_shells(mut c5,true,"local","local")
+    assert fail_local.shells.loaded && fail_local.shells.failed && fail_local.shells.shells.is_empty()
+}
+
+test "installed fonts distinguish translated default options from intentionally entered families" {
+    let inv=TerminalFontState {}
+    inv.capabilities.permission="granted"
+    inv.activate()
+    assert inv.complete(inv.request,true,["Menlo"])
+    for label in ["Standard", "По умолчанию"] {
+        let picker=TerminalFontPickerState {}
+        picker.sync("",true)
+        let items=inv.filtered("",label,"")
+        assert items.len()==2 && items[0].id=="default"
+        assert picker.pick(items[0].id) is .Some("") && picker.draft==""
+        picker.cancel()
+        assert picker.draft.is_empty() && picker.committed.is_empty()
+        picker.draft_change(label)
+        assert picker.commit_draft() is .Some(family) && family==label
+    }
+}
+
+test "a normalized single-line paste cannot turn an invalid family into a saved preference" {
+    let picker=TerminalFontPickerState {}
+    picker.sync("Existing",true)
+    picker.draft_change("bad name")
+    picker.validate_insert("bad\tname")
+    assert picker.invalid && picker.commit_draft().is_none() && picker.committed=="Existing"
+    picker.draft_change("Valid Name")
+    picker.validate_insert("Valid Name")
+    assert !picker.invalid && picker.commit_draft()==.Some("Valid Name")
+}

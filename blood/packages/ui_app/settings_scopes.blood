@@ -73,6 +73,13 @@ priv fn scoped_section_head(s: Model, mut v: ui.View<Msg>, key: str, scope: Sett
     }
 }
 
+/// Keep the reference 13rem text basis and column gap. A very narrow
+/// desktop view stacks fields too, while the rest of its chrome stays wide.
+priv fn settings_stack(s: Model, width: f32, control: f32, phone: bool) -> bool {
+    let pad = row_padding(s, phone)
+    width - pad.left - pad.right < 208.0 + control + (if phone { 12.0 } else { 16.0 })
+}
+
 priv fn scoped_setting_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str, phone:bool, stacked:bool,
     control: (mut ui.View<Msg>) -> ()) {
     let pad = row_padding(s, phone)

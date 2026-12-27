@@ -185,3 +185,36 @@ await test("modal keyboard focus wraps in both directions and returns after dism
     assert.ok(await trigger.evaluate((button) => button === document.activeElement));
   });
 });
+
+await test("a font that resolves during contract loading cannot send a frame before the semantic tree exists", async () => {
+  await openWeb(async (browser, endpoint) => {
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const hold = Promise.withResolvers();
+    const reached = page.waitForRequest("**/artwork.json", { timeout: 7500 });
+    await page.route("**/artwork.json", async (route) => {
+      await hold.promise;
+      await route.continue();
+    });
+    try {
+      await page.goto(endpoint, { waitUntil: "commit" });
+      await reached;
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))),
+        );
+      });
+      assert.deepEqual(errors, []);
+      assert.equal(await page.locator("#error").textContent(), "");
+      hold.resolve();
+      await waitForSurface(page);
+      assert.ok((await page.locator("#access button").count()) > 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      hold.resolve();
+      await page.close();
+    }
+  });
+});

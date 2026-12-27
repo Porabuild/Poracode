@@ -1,0 +1,58 @@
+namespace ui_app
+
+pub enum TerminalPrefsAction {
+    SetPosition { value:str }
+    SetAutoShow { value:bool }
+    SetCollapse { value:bool }
+    SetCliPicker { value:str }
+    SetAgentFontSize { value:u64 }
+    SetPanelFontSize { value:u64 }
+    SetScrollSpeed { value:u64 }
+    Picker { kind:str, event:hero.PickerEvent }
+    FontToggle
+    FontDraft { value:str }
+    FontComposing { text:str }
+    FontImeCommit { text:str }
+    FontBlur
+    FontPick { id:str }
+    ScrollFonts {offset:f32}
+    FontEnter
+    FontArrow { up:bool }
+    FontCancel
+    FontLoad
+    FontToggleDefault
+    ShellPick { target:str, path:str }
+    ShellArgs { value:str }
+}
+
+pub struct TerminalUi {
+    pub position:hero.PickerState
+    pub cli:hero.PickerState
+    pub agent_size:hero.PickerState
+    pub panel_size:hero.PickerState
+    pub scroll:hero.PickerState
+    pub shell:hero.PickerState
+    pub internal_shell:hero.PickerState
+    pub values_revision:u64 = 0
+    pub shell_revision:u64 = 0
+    pub locale:str = ""
+    pub synced:bool = false
+    pub device_face:bool=false
+    pub agent_advance:f32=0.0
+    pub panel_advance:f32=0.0
+    pub font_offset:f32=0.0
+    pub font_anchor:ui.Rect = ui.Rect.new(0.0,0.0,240.0,36.0)
+}
+
+priv fn terminal_empty_picker() -> hero.PickerState {
+    let items:Vec<hero.Item> = []
+    hero.PickerState.new(move items)
+}
+
+pub fn TerminalUi.new() -> TerminalUi {
+    TerminalUi {
+        position:terminal_empty_picker(),cli:terminal_empty_picker(),agent_size:terminal_empty_picker()
+        panel_size:terminal_empty_picker(),scroll:terminal_empty_picker(),shell:terminal_empty_picker()
+        internal_shell:terminal_empty_picker()
+    }
+}

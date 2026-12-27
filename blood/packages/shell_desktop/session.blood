@@ -157,7 +157,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
 }
 
 pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, std.tasks.Tasks }
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, FontInventory, std.tasks.Tasks }
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
     let options = hero.capture.Options.parse(std.os.args(), "workspace") catch { hero.capture.Error { .. } => fail .Install }
     if options.offscreen() {
@@ -166,6 +166,13 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,
             else if options.scene=="settings-mcp" && model.managed {"settings-mcp"} else {""}
         let socket = synchronize(mut model, thread, panel)?
         defer { transport_native.Socket.close(move socket) }
+        // An offscreen workspace has no device pool. Complete the same
+        // device-local inventory request before taking a terminal snapshot.
+        if panel=="settings-terminal" && model.terminal_prefs.fonts.loading {
+            let request=model.terminal_prefs.fonts.request
+            let reply=installed_families(request)
+            if !model.terminal_prefs_fonts_result(request,reply.status==200,reply.fonts) {fail .Bootstrap}
+        }
         if options.scene=="settings-appearance" {model.open_options("appearance",true)}
         if options.scene=="settings-mcp" && model.managed {
             let .Some(read)=model.server_page.take_tool_access() else {fail .IPC}

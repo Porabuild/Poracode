@@ -1,0 +1,53 @@
+namespace app_web
+
+/// No family leaves the browser. Queries are only handed to the app when
+/// the local Terminal settings page has an outstanding inventory request.
+@export("poracode_terminal_fonts_mode")
+pub fn terminal_fonts_mode(handle:u64,mode:u32) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if mode>3 {return false}
+    let access=match mode {2=>"granted",3=>"denied",_=>"prompt"}
+    s.model.terminal_prefs_configure_fonts(if mode==0 {"unsupported"} else {"browser"},access)
+    s.surface.win.invalidate()
+    true
+}
+
+@export("poracode_terminal_fonts_request")
+pub fn terminal_fonts_request(handle:u64) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let fonts=s.model.terminal_prefs.fonts
+    if !s.model.terminal_prefs.active || !fonts.active {return 0}
+    if fonts.loading {fonts.request+1} else {1u64}
+}
+
+@export("poracode_terminal_fonts_reply")
+pub fn terminal_fonts_reply(handle:u64,id:u64,ok:bool,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let f=s.model.terminal_prefs.fonts
+    if id<=1 || !f.active || !f.loading || f.request+1!=id {return false}
+    let names:Option<Vec<str>>=if ok && bytes.len()<=1048576 {
+        let data=std.text.from_utf8_slice(bytes)??""
+        try std.json.decode<Vec<str>>(data)
+    } else {.None}
+    let accepted=if names is .Some(values) && values.len()<=8192 {
+        s.model.terminal_prefs_fonts_result(id-1,true,values)
+    } else {s.model.terminal_prefs_fonts_failed(id-1)}
+    if accepted {s.surface.win.invalidate()}
+    accepted
+}
+
+/// Each measurement comes from the current browser font selection. The
+/// JS owner retires its generation on change, close or face replacement.
+@export("poracode_terminal_metric")
+pub fn terminal_metric(handle:u64,agent_size:u32,panel_size:u32,agent:f32,panel:f32) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let prefs=s.model.terminal_prefs.values
+    if prefs.agent_font_size!=agent_size.to_u64() || prefs.panel_font_size!=panel_size.to_u64() {return false}
+    if !s.model.terminal_metrics(agent,panel) {return false}
+    s.surface.win.invalidate()
+    true
+}

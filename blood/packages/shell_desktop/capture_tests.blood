@@ -3,7 +3,7 @@ namespace shell_desktop
 test "capturing a host-backed settings page requires the requested section even when Appearance was previously mounted" {
     let model=ui_app.new(.Desktop,true)
     model.page=.Settings
-    let targets=[("settings-git","git"),("settings-threads","threads"),("settings-skills","skills"),
+    let targets=[("settings-terminal","terminal"),("settings-git","git"),("settings-threads","threads"),("settings-skills","skills"),
         ("settings-mcp-import","mcpServers"),("settings-mcp","mcpServers"),("settings-profile-costs","profile"),
         ("settings-profile","profile"),("settings-profile-share","profile"),("settings-memory","memory")]
     for item in targets {

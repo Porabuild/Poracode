@@ -73,6 +73,10 @@ pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32
         return multiline(mut s, id, basis, command, anchor, caret, time_ns, data)
     }
     let ok=s.surface.edit(mut s.model, id, time_ns, basis, command, anchor, caret, data)
+    if ok && s.model.terminal_prefs.active && id==ui_app.terminal_font_input_id(s.model).bits &&
+        (command==ui.web.EDIT_TYPE || command==ui.web.EDIT_PASTE || command==ui.web.EDIT_COMMIT) {
+        s.model.terminal_prefs.picker.validate_insert(data)
+    }
     if ok && s.sel_override && s.sel_focus.bits==id {s.sel_override=false}
     ok
 }

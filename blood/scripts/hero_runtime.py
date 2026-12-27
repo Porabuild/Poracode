@@ -73,15 +73,16 @@ def render(cache, src, replace):
     src = replace(src, "ink.fillText(text, tx, 0, w)", "paintParagraph(ink, r, tx, 0, scale)")
     src = replace(src, """ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))""",
                   """ink.font = (FACES[face] ?? FACES[0]).split(' ', 1)[0] + ' ' + size + 'px ' +
-        faceStack(face === FACE.mono || face === FACE.tabularMono)""")
+        faceStack(face === FACE.mono || face === FACE.tabularMono, face)""")
     # The atlas tracks face indices. A local family change can keep those
     # indices (and every layout rectangle) unchanged.
     src = replace(src, "let overlayDirty = false, inkDirty = false",
-                  "let overlayDirty = false, inkDirty = false, lastUI = '', lastMono = ''")
+                  "let overlayDirty = false, inkDirty = false, lastUI = '', lastMono = '', lastTerminal = ''")
     return replace(src, "        passApi.text.prepare(",
-                   """        if (lastUI !== faceStack(false) || lastMono !== faceStack(true)) {
+                   """        if (lastUI !== faceStack(false) || lastMono !== faceStack(true) || lastTerminal !== faceStack(true,23)) {
           lastUI = faceStack(false)
           lastMono = faceStack(true)
+          lastTerminal = faceStack(true,23)
           passApi.text.plan.invalidate()
         }
         passApi.text.prepare(""")

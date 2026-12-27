@@ -1,0 +1,128 @@
+namespace ui_app
+
+priv fn terminal_make_picker(move items:Vec<hero.Item>, key:str) -> hero.PickerState {
+    let state=hero.PickerState.new(move items)
+    let keys:Vec<str>=[]
+    if !key.is_empty() {keys.push(key.clone())}
+    state.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(), .Single)
+    move state
+}
+
+priv fn terminal_picker_key(mut state:hero.PickerState, event:hero.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
+    let picked=state.apply(event, mut cmds)
+    let key:Option<str>=.None
+    if picked is .Some(index) {
+        if state.data.item(index) is .Some(item) {key=.Some(item.key.clone())}
+    }
+    move key
+}
+
+pub fn terminal_font_input_id(s:Model) -> ui.Id {
+    let root=ui.Id.root().child("surface").child("settings").child("detail").child("page").child("terminal")
+    let base=if s.terminal_prefs_windows() {root.child("scopes").child("device").child("client")} else {root.child("client")}
+    terminal_font_anchor_id(base).child("action")
+}
+
+pub fn terminal_font_anchor_id(base:ui.Id) -> ui.Id {
+    base.child("display").child("rows").child("font").child("control").child("picker").child("field")
+}
+
+pub fn Model.terminal_prefs_windows(s:Model) -> bool {
+    if s.remote_session {
+        if s.connection.descriptor is .Some(host) {
+            return host.platform=="win32"
+        }
+        return false
+    }
+    s.platform=="win32"
+}
+
+priv fn terminal_shells_scope(s:Model) -> str {
+    if s.remote_session {
+        let platform=if s.connection.descriptor is .Some(host) {host.platform.clone()} else {""}
+        "remote:${s.connection.host_id}:${s.connection.epoch}:$platform"
+    } else {
+        "local:${s.platform}"
+    }
+}
+
+priv fn terminal_shells_should_probe(s:Model) -> bool {
+    if !s.terminal_prefs_windows() {return false}
+    if s.remote_session {
+        let values=s.terminal_prefs.values
+        if !values.host_settings_present || !values.windows_fields_present {return false}
+    }
+    true
+}
+
+priv fn terminal_shell_label(s:Model,kind:str,version:str,recommended:bool) -> str {
+    match kind {
+        "pwsh"=>{
+            let v=if version.is_empty() {"7"} else {version}
+            if recommended {
+                s.catalog.text("PowerShell {version} (recommended)").to_owned().replace("{version}",v)
+            } else {
+                s.catalog.text("PowerShell {version}").to_owned().replace("{version}",v)
+            }
+        }
+        "powershell"=>s.catalog.text("Windows PowerShell 5.1").to_owned(),
+        "cmd"=>s.catalog.text("Command Prompt").to_owned(),
+        _=>s.catalog.text("Saved shell").to_owned()
+    }
+}
+
+priv fn terminal_picker_items(s:Model,kind:str) -> Vec<hero.Item> {
+    let items:Vec<hero.Item>=[]
+    if kind=="position" {
+        items.push(hero.Item {key:"right",label:s.catalog.text("Right").to_owned()})
+        items.push(hero.Item {key:"bottom",label:s.catalog.text("Bottom").to_owned()})
+    } else if kind=="cli" {
+        items.push(hero.Item {key:"ask",label:s.catalog.text("Ask each time").to_owned()})
+        items.push(hero.Item {key:"terminal",label:s.catalog.text("Terminal input").to_owned()})
+        items.push(hero.Item {key:"composer",label:s.catalog.text("Composer").to_owned()})
+    } else if kind=="agent_size" || kind=="panel_size" {
+        for n in protocol.TERMINAL_FONT_SIZE_MIN..=protocol.TERMINAL_FONT_SIZE_MAX {
+            items.push(hero.Item {key:"$n",label:"${n}px"})
+        }
+    } else if kind=="scroll" {
+        for n in protocol.TERMINAL_SCROLL_SPEED_MIN..=protocol.TERMINAL_SCROLL_SPEED_MAX {
+            items.push(hero.Item {key:"$n",label:"${n}x"})
+        }
+    } else if kind=="shell" || kind=="internal_shell" {
+        let target=if kind=="internal_shell" {"internal"} else {"panel"}
+        let control=s.terminal_prefs.shell_control(target)
+        for choice in control.choices {
+            let label=terminal_shell_label(s,choice.kind,choice.version,choice.recommended)
+            items.push(hero.Item {key:choice.id.clone(),label:label,detail:choice.detail.clone()})
+        }
+    }
+    move items
+}
+
+pub fn Model.terminal_prefs_sync_pickers(mut s:Model) {
+    let prefs=s.terminal_prefs
+    if s.terminal_ui.synced && s.terminal_ui.values_revision==prefs.values_revision &&
+        s.terminal_ui.shell_revision==prefs.shells.revision &&
+        s.terminal_ui.locale==s.catalog.locale {return}
+    let values=prefs.values
+    let position_items=terminal_picker_items(s,"position")
+    s.terminal_ui.position=terminal_make_picker(move position_items,values.position)
+    let cli_items=terminal_picker_items(s,"cli")
+    s.terminal_ui.cli=terminal_make_picker(move cli_items,values.cli_picker_target)
+    let agent_items=terminal_picker_items(s,"agent_size")
+    s.terminal_ui.agent_size=terminal_make_picker(move agent_items,"${values.agent_font_size}")
+    let panel_items=terminal_picker_items(s,"panel_size")
+    s.terminal_ui.panel_size=terminal_make_picker(move panel_items,"${values.panel_font_size}")
+    let scroll_items=terminal_picker_items(s,"scroll")
+    s.terminal_ui.scroll=terminal_make_picker(move scroll_items,"${values.scroll_speed}")
+    let shell_control=prefs.shell_control("panel")
+    let shell_items=terminal_picker_items(s,"shell")
+    s.terminal_ui.shell=terminal_make_picker(move shell_items,shell_control.selected_id)
+    let internal_control=prefs.shell_control("internal")
+    let internal_items=terminal_picker_items(s,"internal_shell")
+    s.terminal_ui.internal_shell=terminal_make_picker(move internal_items,internal_control.selected_id)
+    s.terminal_ui.values_revision=prefs.values_revision
+    s.terminal_ui.shell_revision=prefs.shells.revision
+    s.terminal_ui.locale=s.catalog.locale.clone()
+    s.terminal_ui.synced=true
+}

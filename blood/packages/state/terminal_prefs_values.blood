@@ -1,0 +1,75 @@
+namespace state
+
+priv fn read_str_field(row:std.json.Cursor,key:str,fallback:str) -> str {
+    let .Some(child)=row.get_field(key) catch { std.json.Bad { .. } => .None } else {return fallback.clone()}
+    match child.kind() catch { std.json.Bad { .. } => return fallback.clone() } {
+        .Str => {
+            let value=child.as_str() catch { std.json.Bad { .. } => return fallback.clone() }
+            value
+        }
+        _=>fallback.clone()
+    }
+}
+
+priv fn read_bool_field(row:std.json.Cursor,key:str,fallback:bool) -> bool {
+    let .Some(child)=row.get_field(key) catch { std.json.Bad { .. } => .None } else {return fallback}
+    match child.kind() catch { std.json.Bad { .. } => return fallback } {
+        .Bool => child.as_bool() catch { std.json.Bad { .. } => return fallback }
+        _=>fallback
+    }
+}
+
+priv fn read_int_field(row:std.json.Cursor,key:str,fallback:u64,lo:u64,hi:u64) -> u64 {
+    let .Some(child)=row.get_field(key) catch { std.json.Bad { .. } => .None } else {return fallback}
+    match child.kind() catch { std.json.Bad { .. } => return fallback } {
+        .Number=>{
+            let value=child.as_f64() catch { std.json.Bad { .. } => return fallback }
+            if !value.is_finite() || value.trunc()!=value || value<lo.to_f64() || value>hi.to_f64() {return fallback}
+            value.to_u64()
+        }
+        _=>fallback
+    }
+}
+
+priv fn has_str_field(row:std.json.Cursor,key:str) -> bool {
+    let .Some(child)=row.get_field(key) catch { std.json.Bad { .. } => .None } else {return false}
+    (child.kind() catch { std.json.Bad { .. } => return false }) is .Str
+}
+
+pub fn read_terminal_values(local_raw:str,settings_raw:str,remote:bool) -> TerminalValues {
+    let local=std.json.Cursor.new(if local_raw.is_empty() {"{}"} else {local_raw})
+    let position=read_str_field(local,"terminalPosition","bottom")
+    let target=read_str_field(local,"cliPickerTarget","ask")
+    let raw_font=read_str_field(local,"terminalFontFamily","")
+    let values=TerminalValues {
+        position:if position=="right" {"right"} else {"bottom"}
+        auto_show:read_bool_field(local,"autoShowTerminalPanel",true)
+        collapse_composer:read_bool_field(local,"collapseTerminalComposer",true)
+        cli_picker_target:if target=="terminal" || target=="composer" {target} else {"ask"}
+        scroll_speed:read_int_field(local,"scrollSpeed",2,protocol.TERMINAL_SCROLL_SPEED_MIN,protocol.TERMINAL_SCROLL_SPEED_MAX)
+        font_family:protocol.terminal_font_setting(raw_font)
+        agent_font_size:read_int_field(local,"agentTerminalFontSize",12,protocol.TERMINAL_FONT_SIZE_MIN,protocol.TERMINAL_FONT_SIZE_MAX)
+        panel_font_size:read_int_field(local,"terminalPanelFontSize",12,protocol.TERMINAL_FONT_SIZE_MIN,protocol.TERMINAL_FONT_SIZE_MAX)
+    }
+    let present=!remote || !protocol.trim_js(settings_raw).is_empty()
+    values.host_settings_present=present
+    if !present {
+        values.windows_fields_present=false
+        return move values
+    }
+    let settings=std.json.Cursor.new(if settings_raw.is_empty() {"{}"} else {settings_raw})
+    let path=read_str_field(settings,"windowsShellPath","auto")
+    let internal=read_str_field(settings,"windowsInternalShellPath","auto")
+    let args=read_str_field(settings,"windowsShellArguments","")
+    let fields_ok=!remote || (has_str_field(settings,"windowsShellPath") &&
+        has_str_field(settings,"windowsInternalShellPath") && has_str_field(settings,"windowsShellArguments"))
+    values.windows_fields_present=fields_ok
+    values.windows_shell_path=if path.is_empty() {"auto"} else {path}
+    values.windows_internal_shell_path=if internal.is_empty() {"auto"} else {internal}
+    values.windows_shell_arguments=if protocol.utf16_len(args)<=protocol.TERMINAL_SHELL_ARGUMENTS_MAX {args} else {""}
+    move values
+}
+
+pub fn terminal_is_windows_host(remote:bool,local_platform:str,remote_platform:str) -> bool {
+    if remote {remote_platform=="win32"} else {local_platform=="win32"}
+}

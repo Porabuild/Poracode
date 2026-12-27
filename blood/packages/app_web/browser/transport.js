@@ -2,6 +2,8 @@ import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
 import { dictation } from "./dictation.js";
 import { deviceSettings } from "./device-settings.js";
+import { terminalMetrics } from "./terminal-measure.js";
+import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
 const limit = 64 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -239,6 +241,20 @@ export function bridge(exports, handle, guard, reserve) {
     theme() {
       const text = readText(exports.poracode_theme, 8192);
       return text ? JSON.parse(text) : null;
+    },
+    terminalMetric(agent, panel, a, p) {
+      return guard(() => exports.poracode_terminal_metric(handle, agent, panel, a, p));
+    },
+    terminalFontsMode(mode) {
+      return guard(() => exports.poracode_terminal_fonts_mode(handle, mode));
+    },
+    terminalFontsRequest() {
+      return guard(() => exports.poracode_terminal_fonts_request(handle));
+    },
+    terminalFontsReply(id, ok, names) {
+      return transfer(encoder.encode(JSON.stringify(names)), (ptr, n) =>
+        exports.poracode_terminal_fonts_reply(handle, id, ok, ptr, n),
+      );
     },
     devicePatch() {
       return guard(() => {
@@ -600,6 +616,13 @@ export async function transport(port, redraw, options) {
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
   port.deviceZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const ink = document.createElement("canvas").getContext("2d");
+  const measures = terminalMetrics(ink, document.fonts, (agent, panel, a, p) => {
+    if (!closed && port.terminalMetric(agent, panel, a, p)) redraw();
+  });
+  const remeasure = () => {
+    if (!closed) void measures.select(port.theme(), true);
+  };
+  let watchFonts = false;
   const themeIO = jsonFiles(
     {
       job: port.themeJob,
@@ -625,7 +648,7 @@ export async function transport(port, redraw, options) {
     if (closed) return;
     const { dark, wrap, fontSize } = options.appearance();
     const changed = port.appearance(dark, wrap, fontSize, pointer.matches);
-    if (applyTheme(port, ink) || changed) redraw();
+    if (applyTheme(port, ink, measures) || changed) redraw();
   }
   const initial = options.appearance();
   port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches);
@@ -650,7 +673,8 @@ export async function transport(port, redraw, options) {
     }
   }
   const settings = deviceSettings(port, redraw, appearance, loadLanguage);
-  applyTheme(port, ink);
+  const fonts = installedFonts(port, redraw);
+  applyTheme(port, ink, measures);
   const storageKey = "poracode.browser.keybindings.v1";
   try {
     const stored = localStorage.getItem(storageKey);
@@ -751,6 +775,11 @@ export async function transport(port, redraw, options) {
   return {
     frame(frame) {
       if (closed) return;
+      if (!watchFonts) {
+        watchFonts = true;
+        document.fonts?.addEventListener?.("loadingdone", remeasure);
+      }
+      fonts.frame();
       localFiles.frame(frame);
       themeIO.frame();
       serverIO.frame();
@@ -797,6 +826,9 @@ export async function transport(port, redraw, options) {
       options.system.removeEventListener("change", appearance);
       pointer.removeEventListener("change", appearance);
       settings.close();
+      fonts.close();
+      measures.close();
+      document.fonts?.removeEventListener?.("loadingdone", remeasure);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", keydown, true);
       window.removeEventListener("paste", paste);

@@ -228,6 +228,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.fork = state.Fork {}
         s.meter = Meter {}
         s.close_profile()
+        s.terminal_prefs_leave()
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()
@@ -249,6 +250,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.links.refresh(s.directory,s.prefs,s.catalog)
         if s.media.menu {s.refresh_additions()}
         if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
+        s.terminal_prefs_update()
     }
     if s.workflow.open {
         if s.page != .Conversation { s.workflow.close(mut s.connection) }

@@ -26,11 +26,31 @@ priv struct WindowStyle {
     revision:u64=std.u64.MAX
     family:str=""
     fixed:str=""
+    terminal:str=""
+    agent_size:u64=0
+    panel_size:u64=0
     dark:Option<bool> = .None
 }
 
 priv fn sync_window_style(mut style:WindowStyle,mut window:ui.Window,mut model:ui_app.Model) -> bool needs {ui.WindowHost} {
-    if style.revision==model.appearance.revision {return false}
+    let family=model.terminal_prefs.values.font_family
+    let agent=model.terminal_prefs.values.agent_font_size
+    let panel=model.terminal_prefs.values.panel_font_size
+    let remeasure=style.terminal!=family || agent!=style.agent_size || panel!=style.panel_size
+    if style.revision==model.appearance.revision && !remeasure {return false}
+    if style.terminal!=family {
+        model.terminal_ui.device_face=safe_family(family) && window.font(ui_app.TERMINAL_FACE,family,0)
+        style.terminal=family.clone()
+    }
+    if remeasure {
+        style.agent_size=agent
+        style.panel_size=panel
+        if model.terminal_ui.device_face {
+            let a=window.measure_text("MMMMMMMMMM",agent.to_f32(),0,family)/10.0
+            let p=if agent==panel {a} else {window.measure_text("MMMMMMMMMM",panel.to_f32(),0,family)/10.0}
+            let _=model.terminal_metrics(a,p)
+        }
+    }
     let next=model.theme.is_dark()
     if style.dark!=.Some(next) {
         let _=window.set_theme(if next {.Dark} else {.Light})

@@ -2484,8 +2484,8 @@
     {
       "id": "procedure:getAvailableWindowsShells",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-preferences"]
     },
     {
       "id": "procedure:getGitDiff",
@@ -4062,8 +4062,8 @@
       "source": "src/main/browser/localFontPermissions.ts",
       "digest": "a2e751703504780ed74837aac4da1a02be74f099617e65c746a1e1421173e28e",
       "exports": ["canEnumerateLocalFonts", "registerLocalFontRenderer"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["terminal-window-effects"]
     },
     {
       "id": "shell:src/main/browser/mcp/toolRegistry.ts",
@@ -5480,7 +5480,7 @@
       "id": "view:SettingsOverlay",
       "source": "src/renderer/views/SettingsOverlay",
       "status": "partial",
-      "proofs": ["device-themes", "preference-pages", "scoped-settings"]
+      "proofs": ["device-themes", "preference-pages", "scoped-settings", "terminal-window-effects"]
     },
     {
       "id": "view:WelcomeOverlay",

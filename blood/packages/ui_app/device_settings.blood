@@ -8,6 +8,7 @@ pub fn Model.device_values(mut s:Model) {
     if !s.voice.enabled && s.voice.active() {s.voice_action(.Discard)}
     s.usage_remaining=(source.str_or("usageDisplayMode","")??"")=="remaining"
     s.appearance_values()
+    s.terminal_prefs_values()
     if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
 }
 

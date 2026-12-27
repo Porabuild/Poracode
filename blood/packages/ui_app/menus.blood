@@ -17,6 +17,13 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
         let control=ui.Id.root().child("surface").child("settings").child("detail")
             .child("page").child("pin-control").child("count")
         if scene.rect_of(control) is .Some(anchor) {s.pin_selector.anchor=anchor}
+        if s.directory.active=="terminal" && !s.directory.suspended {
+            let root=ui.Id.root().child("surface").child("settings").child("detail")
+                .child("page").child("terminal")
+            for base in [root.child("client"),root.child("scopes").child("device").child("client")] {
+                if scene.rect_of(terminal_font_anchor_id(base)) is .Some(anchor) {s.terminal_ui.font_anchor=anchor}
+            }
+        }
         if s.profile.open {
             let toolbar=ui.Id.root().child("surface").child("settings").child("detail")
                 .child("page").child("profile").child("toolbar")

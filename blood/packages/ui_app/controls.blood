@@ -130,3 +130,11 @@ priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked:
     t: hero.theme.Theme, spec: hero.Choice, move change: Msg) {
     hero.switch(mut v, key, label, checked, switch_theme(s, t), spec, move change)
 }
+
+/// Validation for an actively edited field is announced immediately.
+/// A fading label is absent from the first browser accessibility frame.
+priv fn field_alert(mut v:ui.View<Msg>, key:str, text:str, t:hero.theme.Theme) {
+    if text.is_empty() {return}
+    hero.text(mut v,key,text,t,hero.Text {size:t.font_xs,line_height:16.0,color:.Some(t.danger),width:.Fill})
+    v.describe(hero.INVALID,"")
+}

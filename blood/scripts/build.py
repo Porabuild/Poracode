@@ -58,10 +58,11 @@ def runtime(name):
         src = 'import { transport } from "./transport.js";\n' + src
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
         src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame(frame)")
-        # Locale fetch is asynchronous. Install input handlers and ResizeObserver
-        # only after the model is ready so the first frame cannot race hydration.
+        # Fonts and storage can finish during async contract/catalog loading.
+        # Apply their model changes immediately. The host's initial resize
+        # paints them once the semantic synchronizer exists.
         src = replace(src, "    const hasTabIndex =",
-                      "    remote = await transport(ui.port, () => send(), opts)\n    const hasTabIndex =")
+                      "    remote = await transport(ui.port, () => { if (sync && !tornDown) send() }, opts)\n    const hasTabIndex =")
 
         src = replace(src, "load('surface.wasm')", "load(new URL('surface.wasm', import.meta.url))")
     return src

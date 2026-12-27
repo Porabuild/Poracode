@@ -1,0 +1,78 @@
+namespace state
+
+pub fn capture_terminal_authority(c:Connection) -> TerminalAuthority {
+    TerminalAuthority {host:c.host_id.clone(),epoch:c.epoch,nonce:c.nonce.clone(),endpoint:c.endpoint.clone()}
+}
+
+pub fn terminal_authority_matches(a:TerminalAuthority,c:Connection) -> bool {
+    a.host==c.host_id && a.epoch==c.epoch && a.nonce==c.nonce && a.endpoint==c.endpoint
+}
+
+pub fn TerminalShellProbe.reset(mut s:TerminalShellProbe) {
+    s=TerminalShellProbe {revision:s.revision+1}
+}
+
+priv fn TerminalShellProbe.detach(mut s:TerminalShellProbe,mut c:Connection) {
+    if s.token!=0 && s.has_authority {
+        if terminal_authority_matches(s.authority,c) {c.release_read(s.token)}
+        else {c.retire_epoch(s.token,s.authority.epoch)}
+    }
+    s.reset()
+}
+
+pub fn TerminalPrefs.release(mut t:TerminalPrefs,mut c:Connection) {
+    t.shells.detach(mut c)
+    t.fonts.leave()
+    t.picker.cancel()
+    t.active=false
+    t.shell_args_queued=""
+    t.shell_args_has_queued=false
+}
+
+/// Local desktop and paired clients ask the selected supervisor for its
+/// available shells. A change of owner cannot cancel a reused receipt ID.
+pub fn TerminalPrefs.sync_shells(mut t:TerminalPrefs,mut c:Connection,should_probe:bool,remote_mode:str,scope:str) {
+    let owned=t.shells.has_authority && terminal_authority_matches(t.shells.authority,c)
+    if t.shells.scope!=scope || (t.shells.has_authority && !owned) {
+        t.shells.detach(mut c)
+    }
+    if !should_probe {
+        if t.shells.loaded || t.shells.loading {t.shells.detach(mut c)}
+        return
+    }
+    if t.shells.token!=0 {
+        let .Some(reply)=c.receipt(t.shells.token) else {return}
+        t.shells.token=0
+        t.shells.loading=false
+        t.shells.loaded=true
+        t.shells.shells.clear()
+        t.shells.failed=!reply.ok()
+        if reply.ok() {
+            let parsed:Option<Vec<protocol.WindowsShell>>=try protocol.windows_shells(reply.data)
+            if parsed is .Some(shells) {t.shells.shells=move shells}
+            else {t.shells.failed=true}
+        }
+        t.shells.revision+=1
+        return
+    }
+    if t.shells.loaded {return}
+    t.shells.scope=scope.clone()
+    t.shells.local=remote_mode!="remote"
+    t.shells.authority=capture_terminal_authority(c)
+    t.shells.has_authority=true
+    let token:Option<u64>=try c.call("getAvailableWindowsShells","{}")
+    if token is .Some(ticket) {
+        t.shells.token=ticket
+        t.shells.loading=true
+    } else {
+        t.shells.loaded=true
+        t.shells.failed=true
+    }
+    t.shells.revision+=1
+}
+
+pub fn TerminalPrefs.shell_control(t:TerminalPrefs,target:str) -> protocol.WindowsShellControl {
+    let internal=target=="internal"
+    let configured=if internal {t.values.windows_internal_shell_path.clone()} else {t.values.windows_shell_path.clone()}
+    protocol.windows_shell_control(configured,t.shells.shells.clone(),t.shells.loaded && !t.shells.loading,target)
+}

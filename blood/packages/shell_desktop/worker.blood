@@ -17,6 +17,8 @@ priv struct Delivery {
     wsls:bool=false
     memory_command:bool=false
     skill_command:bool=false
+    font_inventory:bool=false
+    fonts:Vec<str>=[]
     tool_access:bool=false
     server_document:bool=false
     server_write:bool=false
@@ -128,6 +130,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     let style=WindowStyle {}
     let armed = false
     let reading_notes=false
+    let font_request=0u64
     while sh.is_open() {
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
@@ -139,6 +142,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
                     }
                     scene.invalidate()
                 }
+                continue
+            }
+            if reply.font_inventory {
+                if model.terminal_prefs_fonts_result(reply.serial,reply.status==200,reply.fonts) {scene.invalidate()}
                 continue
             }
             if reply.skill_command {
@@ -231,6 +238,14 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.profile_copy_result(ok,std.sys.Clock.now()/1000000)
             scene.invalidate()
         }
+        if model.terminal_prefs.active && model.terminal_prefs.fonts.loading && jobs.len()<16 &&
+            font_request!=model.terminal_prefs.fonts.request {
+            font_request=model.terminal_prefs.fonts.request
+            if jobs.try_send(.Fonts(font_request)).is_err() {
+                let _=model.terminal_prefs_fonts_failed(font_request)
+                scene.invalidate()
+            }
+        }
         if model.managed && !model.remote_session && jobs.len()<16 &&
             model.server_page.take_tool_access() is .Some(policy) {
             let serial=policy.id
@@ -304,7 +319,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
 }
 
 pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { Wake, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
+    needs { Wake, FontInventory, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
     fails { Startup, transport_native.Failure } {
     let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard {})
     if !sh.is_open() { fail .Install }

@@ -10788,9 +10788,17 @@
         "leaves canvas font setters untouched when leading whitespace is already accepted",
         "trims leading whitespace on canvas font setters when the runtime rejects it"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-font-lifecycle"],
+        "2": ["terminal-font-lifecycle"],
+        "3": ["terminal-font-lifecycle"],
+        "4": ["terminal-font-lifecycle"],
+        "5": ["terminal-font-lifecycle"],
+        "6": ["terminal-font-lifecycle"],
+        "7": ["terminal-font-lifecycle"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/terminalInputQueue.test.ts",
@@ -31288,9 +31296,22 @@
         "reselects Default without treating its translated label as a family: %s",
         "keeps long suggestion text bounded while committing the full family name"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-typeahead"],
+        "2": ["terminal-typeahead"],
+        "3": ["terminal-typeahead"],
+        "4": ["terminal-typeahead"],
+        "5": ["terminal-typeahead"],
+        "6": ["terminal-typeahead"],
+        "7": ["terminal-typeahead"],
+        "8": ["terminal-typeahead"],
+        "9": ["terminal-typeahead"],
+        "10": ["terminal-typeahead"],
+        "11": ["terminal-typeahead"],
+        "12": ["terminal-typeahead"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.test.tsx",
@@ -31307,9 +31328,19 @@
         "recognizes typed lower-case installed names without rewriting their spelling",
         "cancels partial searches before Load installed fonts or Default can take focus"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-typeahead"],
+        "2": ["terminal-typeahead"],
+        "3": ["terminal-typeahead"],
+        "4": ["terminal-typeahead"],
+        "5": ["terminal-typeahead"],
+        "6": ["terminal-typeahead"],
+        "7": ["terminal-typeahead"],
+        "8": ["terminal-typeahead"],
+        "9": ["terminal-typeahead"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/TerminalSettings.test.tsx",
@@ -31331,9 +31362,24 @@
         "defers Windows shell probe while remote host settings are unavailable and loads once hydrated",
         "shows an upgrade hint when an older Windows host omits Windows shell settings"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-preferences"],
+        "2": ["terminal-preferences"],
+        "3": ["terminal-preferences"],
+        "4": ["terminal-preferences"],
+        "5": ["terminal-preferences"],
+        "6": ["terminal-preferences"],
+        "7": ["terminal-preferences"],
+        "8": ["terminal-preferences"],
+        "9": ["terminal-preferences"],
+        "10": ["terminal-preferences"],
+        "11": ["terminal-preferences"],
+        "12": ["terminal-preferences"],
+        "13": ["terminal-preferences"],
+        "14": ["terminal-preferences"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/ThreadSettings.test.tsx",

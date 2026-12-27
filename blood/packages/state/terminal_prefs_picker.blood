@@ -1,0 +1,139 @@
+namespace state
+
+pub fn TerminalFontPickerState.sync(mut p:TerminalFontPickerState,committed:str,force:bool) {
+    if !force && p.committed==committed {return}
+    p.committed=committed.clone()
+    p.draft=committed.clone()
+    p.open=false
+    p.filter=""
+    p.active_id=""
+    p.invalid=false
+    p.composing=false
+    p.composing_base=""
+    p.composing_text=""
+}
+
+priv fn picker_validate(mut p:TerminalFontPickerState) {
+    let candidate=protocol.terminal_font_candidate(p.draft)
+    p.invalid=!protocol.terminal_font_valid(candidate)
+}
+
+priv fn picker_filter_for(p:TerminalFontPickerState) -> str {
+    if p.draft==p.committed {""} else {protocol.terminal_font_candidate(p.draft)}
+}
+
+pub fn TerminalFontPickerState.toggle(mut p:TerminalFontPickerState,family:str) {
+    if p.open {
+        p.cancel()
+        return
+    }
+    p.open=true
+    p.filter=""
+    p.active_id=TerminalFontState.selected_id(family)
+    picker_validate(mut p)
+}
+
+pub fn TerminalFontPickerState.draft_change(mut p:TerminalFontPickerState,value:str) {
+    if p.composing {
+        p.composing=false
+        p.composing_base=""
+        p.composing_text=""
+    }
+    p.draft=value.clone()
+    p.open=true
+    p.filter=picker_filter_for(p)
+    p.active_id=""
+    picker_validate(mut p)
+}
+
+pub fn TerminalFontPickerState.compose(mut p:TerminalFontPickerState,text:str) {
+    if text.is_empty() {
+        if p.composing {
+            p.draft=p.composing_base.clone()
+            p.composing=false
+            p.composing_base=""
+            p.composing_text=""
+            p.filter=picker_filter_for(p)
+            picker_validate(mut p)
+        }
+        return
+    }
+    if !p.composing {p.composing_base=p.draft.clone()}
+    p.composing=true
+    p.composing_text=text.clone()
+    p.draft="${p.composing_base}$text"
+    p.open=true
+    p.filter=picker_filter_for(p)
+    p.active_id=""
+    picker_validate(mut p)
+}
+
+pub fn TerminalFontPickerState.compose_commit(mut p:TerminalFontPickerState,text:str) {
+    if !p.composing {return}
+    p.draft="${p.composing_base}$text"
+    p.composing=false
+    p.composing_base=""
+    p.composing_text=""
+    p.filter=picker_filter_for(p)
+    p.active_id=""
+    picker_validate(mut p)
+}
+
+pub fn TerminalFontPickerState.set_active(mut p:TerminalFontPickerState,id:str) {
+    p.active_id=id.clone()
+}
+
+pub fn TerminalFontPickerState.cancel(mut p:TerminalFontPickerState) {
+    p.draft=p.committed.clone()
+    p.open=false
+    p.filter=""
+    p.active_id=""
+    p.invalid=false
+    p.composing=false
+    p.composing_base=""
+    p.composing_text=""
+}
+
+/// Single-line field editors can convert control bytes to spaces. Retain
+/// invalidity until a subsequent edit, cancellation or explicit selection.
+pub fn TerminalFontPickerState.validate_insert(mut p:TerminalFontPickerState,bytes:[u8]) {
+    for cp in bytes {if cp<32 || cp==127 {p.invalid=true;return}}
+}
+
+pub fn TerminalFontPickerState.commit_draft(mut p:TerminalFontPickerState) -> Option<str> {
+    if p.composing || p.invalid {return .None}
+    let candidate=protocol.terminal_font_candidate(p.draft)
+    if !protocol.terminal_font_valid(candidate) {
+        p.invalid=true
+        return .None
+    }
+    p.draft=candidate.clone()
+    p.open=false
+    p.filter=""
+    p.active_id=""
+    p.invalid=false
+    p.composing=false
+    p.composing_base=""
+    p.composing_text=""
+    .Some(move candidate)
+}
+
+pub fn TerminalFontPickerState.pick(mut p:TerminalFontPickerState,id:str) -> Option<str> {
+    let family=if id=="default" {""}
+        else if id.starts_with("font:") {id[5..id.len()].clone()}
+        else {return .None}
+    if !protocol.terminal_font_valid(family) {return .None}
+    p.draft=family.clone()
+    p.open=false
+    p.filter=""
+    p.active_id=""
+    p.invalid=false
+    p.composing=false
+    p.composing_base=""
+    p.composing_text=""
+    .Some(move family)
+}
+
+pub fn TerminalFontPickerState.hint_visible(p:TerminalFontPickerState) -> bool {
+    !p.invalid && p.draft!=p.committed
+}

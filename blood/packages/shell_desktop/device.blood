@@ -2,6 +2,7 @@ namespace shell_desktop
 
 priv enum DeviceJob {
     Releases
+    Fonts {request:u64}
     ReadMarker { value:str }
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64}
@@ -42,10 +43,11 @@ priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
 }
 
 priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<transport_native.Stream>>,files:std.sync.Mutex<LocalFiles>)
-    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake } {
+    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory } {
     loop {
         let .Ok(job)=try jobs.recv() else { return }
         match job {
+            .Fonts(request)=>{let _=emit(window,out,installed_families(request))}
             .ToolAccess(job)=>{
                 let _=emit(window,out,tool_permissions(control,job))
             }

@@ -25,6 +25,14 @@ const profileScene = (scene) =>
   scene === "settings-profile-share";
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-terminal": {
+    id: "terminal",
+    label: "Terminal",
+    hint: "Fonts and scrolling",
+    devicePage: true,
+    control: "Collapse terminal composer",
+    role: "switch",
+  },
   "settings-git": {
     id: "git",
     label: "Git",
@@ -83,6 +91,8 @@ function settingsTarget(scene) {
 }
 const settingsScene = (scene) => !!settingsTarget(scene);
 const hostSection = (scene) => profileScene(scene) || !!hostSections[scene];
+// Some pages read host capabilities but live at the top level on phones.
+const desktopIndex = (scene) => hostSection(scene) && !hostSections[scene]?.devicePage;
 const serverMenu = (scene) => scene === "tools-servers" || scene === "draft-servers";
 const addMenu = (scene) => scene === "tools-add" || serverMenu(scene);
 const rich = (scene) => scene === "tools" || scene === "tools-add" || scene === "tools-servers";
@@ -486,7 +496,7 @@ async function browserCapture(client, dir, scene, resized = false) {
   };
   if (settingsScene(client.current) && !settingsScene(scene)) {
     if (compact && client.current !== "settings") await select("Return to app");
-    if (compact && hostSection(client.current)) await select("Return to app");
+    if (compact && desktopIndex(client.current)) await select("Return to app");
     await select("Return to app");
     client.current = "home";
   }
@@ -584,10 +594,10 @@ async function browserCapture(client, dir, scene, resized = false) {
     } else if (compact && client.current !== scene && client.current !== "settings") {
       await select("Return to app");
     }
-    if (compact && hostSection(scene) && !hostSection(client.current)) {
+    if (compact && desktopIndex(scene) && !desktopIndex(client.current)) {
       if (reference) await referenceThread(page, "Desktop Settings").click({ timeout: 7000 });
       else await select("Desktop Settings Agents, skills, MCP, plugins, usage, and more");
-    } else if (compact && !hostSection(scene) && hostSection(client.current))
+    } else if (compact && !desktopIndex(scene) && desktopIndex(client.current))
       await select("Return to app");
     const { label, hint, control } = settingsTarget(scene);
     const destination = reference

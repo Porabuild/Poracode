@@ -92,9 +92,12 @@ export function jsonFiles(port, redraw, filename) {
 }
 
 const boot = "poracode.web-blood.boot.v1";
-let ui = "Geist,system-ui,sans-serif",
+let tty = "GeistMono,ui-monospace,monospace",
+  ui = "Geist,system-ui,sans-serif",
   mono = "GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace";
-export function faceStack(code) {
+// Blood reserves FACE_USER + 7 (23) for terminal runs.
+export function faceStack(code, face = 0) {
+  if (face === 23) return tty;
   return code ? mono : ui;
 }
 
@@ -114,7 +117,7 @@ export function paintBoot(dark) {
 
 const measured = new WeakMap();
 
-export function applyTheme(port, ink) {
+export function applyTheme(port, ink, measures) {
   const resolved = port.theme();
   if (!resolved) return;
   const bg = "#" + (resolved.background >>> 8).toString(16).padStart(6, "0");
@@ -157,7 +160,10 @@ export function applyTheme(port, ink) {
   root.style.setProperty("--blood-mono", code);
   ui = next;
   mono = code;
+  tty = resolved.terminal || "GeistMono,ui-monospace,monospace";
+  root.style.setProperty("--blood-terminal", tty);
   if (!ink) return false;
+  void measures?.select(resolved);
   return measureFaces(port, ink, next, code);
 }
 

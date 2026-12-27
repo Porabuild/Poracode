@@ -25,7 +25,8 @@ pub fn host_field(key:str) -> bool {
         "memory" | "searchUseIgnoreFiles" | "searchExclude" | "prMergeMethod" | "prAutomationDefault" |
         "worktreeStorageMode" | "worktreeBasePath" | "wslWorktreeBasePath" |
         "hiddenModels" | "disabledAgents" | "providerOrder" | "usage" | "enabledMcpServers" |
-        "disabledBuiltInMcpServers" | "titleGenFast" | "commitGenFast" | "conflictResolverFast" => true
+        "disabledBuiltInMcpServers" | "titleGenFast" | "commitGenFast" | "conflictResolverFast" |
+        "windowsShellPath" | "windowsInternalShellPath" | "windowsShellArguments" => true
         _ => false
     }
 }
@@ -38,6 +39,7 @@ pub fn device_field(key:str) -> bool {
         "locale" | "usageDisplayMode" | "gitReviewMode" | "prCreateMode" |
         "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
         "notificationsEnabled" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
+        "terminalPosition" | "collapseTerminalComposer" | "cliPickerTarget" | "scrollSpeed" |
         "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" |
         "followUpBehavior" | "threadRemoveAction" | "openChatPullRequests" |
         "confirmThreadDelete" => true

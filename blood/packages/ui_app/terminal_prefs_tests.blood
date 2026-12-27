@@ -1,0 +1,921 @@
+namespace ui_app
+
+priv fn tp_read(name:str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn tp_settings_response(shell_path:str,internal:str,args:str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw=tp_read("native-settings")?
+    let response=protocol.field_json(std.json.Cursor.new(raw),"settingsResponse")?
+    let injected="\"settings\": {\"windowsShellPath\":${std.json.encode(shell_path)},\"windowsInternalShellPath\":${std.json.encode(internal)},\"windowsShellArguments\":${std.json.encode(args)},"
+    response.replace("\"settings\": {",injected)
+}
+
+priv fn tp_model(surface:Surface,platform:str,remote:bool,host_platform:str,settings_response:str) -> Model needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let m=new(surface,true)
+    m.platform=platform.clone()
+    m.remote_session=remote
+    let schema=std.sys.Fs.read_text("contracts/v3.schema")?
+    if !m.connection.install_contract(schema) {fail .Invalid}
+    m.connection.nonce="terminal-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?,if surface==.Desktop {"desktop"} else {"browser"})?
+    for name in ["environment","pairing-token-response","shell-snapshot"] {
+        let .Some(req)=m.connection.take() else {fail .Invalid}
+        let data=tp_read(name)?
+        if name=="environment" && !host_platform.is_empty() {
+            data=data.replace("\"platform\": \"darwin\"","\"platform\": \"$host_platform\"")
+        }
+        m.connection.answer(req.epoch,req.serial,200,data,"")?
+    }
+    let .Some(ticket)=m.connection.take() else {fail .Invalid}
+    m.connection.answer(ticket.epoch,ticket.serial,200,"{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket)=m.connection.take() else {fail .Invalid}
+    m.connection.message(socket.epoch,socket.serial,"{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents)=m.connection.take() else {fail .Invalid}
+    m.connection.answer(agents.epoch,agents.serial,200,"{\"windows\":[],\"wsl\":[]}", "")?
+    let .Some(settings)=m.connection.take() else {fail .Invalid}
+    m.connection.answer(settings.epoch,settings.serial,200,settings_response,"")?
+    m.composer.host=m.connection.host_id.clone()
+    move m
+}
+
+priv fn tp_desktop_open(surface:Surface,width:f32,height:f32) -> hero.scene.Harness<Model,Msg>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let response=tp_settings_response("auto","auto","")?
+    let model=tp_model(surface,"darwin",false,"",response)?
+    let h=hero.scene.Harness.open<Model,Msg>(move model,width,height,true)
+    h.model.open_options("terminal",true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    move h
+}
+
+test "terminal page renders panel and display sections with responsive controls" {
+    let h=provide {std.sys.Host} {tp_desktop_open(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/terminal"
+    assert h.find("$page/header/title").is_some()
+    assert h.speak("$page/header/title").contains("Terminal")
+    assert h.find("$page/client/panel/rows/position/select/field/control/action").is_some()
+    assert h.find("$page/client/panel/rows/auto-show/toggle/action").is_some()
+    assert h.find("$page/client/panel/rows/collapse/toggle/action").is_some()
+    assert h.find("$page/client/panel/rows/cli-target/select/field/control/action").is_some()
+    assert h.find("$page/client/display/rows/font/control/picker/field/action").is_some()
+    assert h.find("$page/client/display/rows/font/control/load/action").is_some()
+    assert h.find("$page/client/display/rows/agent-size/select/field/control/action").is_some()
+    assert h.find("$page/client/display/rows/panel-size/select/field/control/action").is_some()
+    assert h.find("$page/client/display/rows/scroll-speed/select/field/control/action").is_some()
+    assert h.speak("$page/client/panel/rows/auto-show/toggle/action").contains("Auto-show terminal panel")
+    assert h.speak("$page/client/display/rows/font/control/picker/field/action").contains("Terminal font face")
+    let small=provide {std.sys.Host} {tp_desktop_open(.Browser,390.0,844.0)?}
+    let sp="surface/settings/detail/page/terminal"
+    assert small.find("$sp/header/title").is_none()
+    assert small.find("$sp/client/panel/rows/position").is_none()
+    assert small.find("$sp/client/panel/rows/auto-show").is_none()
+    assert small.find("$sp/client/panel/rows/collapse/toggle/action").is_some()
+    assert small.find("$sp/client/display/rows/font/control/picker/field/action").is_some()
+}
+
+priv fn tp_open_terminal(move model:Model,width:f32,height:f32) -> hero.scene.Harness<Model,Msg> {
+    let h=hero.scene.Harness.open<Model,Msg>(move model,width,height,true)
+    h.model.open_options("terminal",true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    move h
+}
+
+priv fn tp_font_harness(surface:Surface,width:f32,height:f32,local_raw:str,mode:str,permission:str,families:Vec<str>) -> hero.scene.Harness<Model,Msg>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let response=tp_settings_response("auto","auto","")?
+    let model=tp_model(surface,"darwin",false,"",response)?
+    if !local_raw.is_empty() {model.prefs.local=local_raw.clone()}
+    model.terminal_prefs_configure_fonts(mode,permission)
+    let h=hero.scene.Harness.open<Model,Msg>(move model,width,height,true)
+    h.model.open_options("terminal",true)
+    h.redraw()
+    let request=h.model.terminal_prefs.fonts.request
+    if request!=0 && h.model.terminal_prefs.fonts.loading {
+        let _=h.model.terminal_prefs_fonts_result(request,true,families)
+    }
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    move h
+}
+
+priv fn tp_merged_patch(raw:str, change:str) -> str fails { std.json.Bad } {
+    let edit=std.json.Cursor.new(change)
+    let key=edit.field("key")?.as_str()?
+    let patch=edit.field("patch")?
+    let value=protocol.field_json(patch,key)?
+    let source=std.json.Cursor.new(raw)
+    if source.get_field(key)? is .Some(child) {
+        let old=std.text.from_utf8_slice(child.raw()?)??"null"
+        let needle="\"$key\":$old"
+        return raw.replace(needle,"\"$key\":$value")
+    }
+    let body=raw.trim_view()
+    if body=="{}" {return "{\"$key\":$value}"}
+    let end=body.len()-1
+    "${body[0..end]},\"$key\":$value}"
+}
+
+priv fn tp_commit_device(mut h:hero.scene.Harness<Model,Msg>, raw:str) -> str fails { std.json.Bad } {
+    assert h.model.prefs.pending
+    let revision=h.model.prefs.revision
+    let change=h.model.prefs.take()
+    let next=tp_merged_patch(raw,change)?
+    h.model.device_result(revision,true,next)
+    h.redraw()
+    move next
+}
+
+priv fn tp_replace_input(mut h:hero.scene.Harness<Model,Msg>, path:str, text:str) {
+    h.input(.Focus(hero.scene.id(path)))
+    h.input(.Key {key:.Char(97),mods:ui.Mods {cmd:true}})
+    h.input(.Commit {text:text.clone()})
+    h.redraw()
+}
+
+priv fn tp_click_toggle(mut h:hero.scene.Harness<Model,Msg>, path:str) {
+    assert h.click(path)
+    h.redraw()
+    let _=h.settle(60)
+    h.redraw()
+}
+
+priv fn tp_scroll(mut h:hero.scene.Harness<Model,Msg>, x:f32,dy:f32) {
+    h.input(.Wheel {x,y:400.0,dy})
+    h.redraw()
+    let _=h.settle(30)
+    h.redraw()
+}
+
+priv fn tp_choose_option(mut h:hero.scene.Harness<Model,Msg>, trigger:str, downs:u64) {
+    assert h.click(trigger)
+    h.redraw()
+    let _=h.settle(80)
+    h.redraw()
+    for _ in 0..downs {
+        h.key(.Down)
+        let _=h.settle(30)
+        h.redraw()
+    }
+    h.key(.Enter)
+    let _=h.settle(80)
+    h.redraw()
+}
+
+priv fn tp_reply_local_shells(mut h:hero.scene.Harness<Model,Msg>,rows:str) fails {protocol.Rejection,std.json.Bad} {
+    let .Some(request)=h.model.connection.take() else {assert false;return}
+    assert request.serial>0 && protocol.call_name(request.body)?=="getAvailableWindowsShells"
+    assert h.model.terminal_prefs.shells.loading && h.model.terminal_prefs.shells.local
+    assert h.model.connection.accept(request,200,"{\"result\":$rows}","")
+    h.model.terminal_prefs_update()
+    assert h.model.terminal_prefs.shells.loaded && !h.model.terminal_prefs.shells.failed
+}
+
+priv fn tp_local_shells() -> str {
+    "[{\"kind\":\"pwsh\",\"path\":\"C:\\\\Program Files\\\\WindowsApps\\\\PowerShell\\\\pwsh.exe\"},{\"kind\":\"powershell\",\"path\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\"},{\"kind\":\"cmd\",\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}]"
+}
+
+priv fn tp_remote_shells() -> str {
+    "[{\"kind\":\"pwsh\",\"path\":\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\",\"version\":\"7.5\"},{\"kind\":\"cmd\",\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}]"
+}
+
+priv fn tp_accept_write(mut h:hero.scene.Harness<Model,Msg>, shell_path:str,internal:str,args:str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let .Some(write)=h.model.connection.take() else {assert false;return ""}
+    assert write.operation=="settings-write" && write.path=="/api/settings" && write.method=="POST"
+    let response=tp_settings_response(shell_path,internal,args)?
+    assert h.model.connection.accept(write,200,response,"")
+    h.model.reconcile()
+    h.redraw()
+    move response
+}
+
+test "terminal font picker filters suggestions, commits typed families, rejects invalid input and bounds long options" {
+    let h=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"","browser","granted",["Menlo","Courier New"])?}
+    let page="surface/settings/detail/page/terminal"
+    let field="$page/client/display/rows/font/control/picker/field"
+    let toggle="$field/icon/mark/toggle"
+    let input="$field/action"
+    let menu="surface/terminal-font-menu/place/panel"
+    assert h.model.terminal_prefs.fonts.status==.Ready
+    assert h.find("$page/client/display/rows/font/control/load/action").is_none()
+    assert h.find("$field/placeholder").is_some()
+    assert h.speak(input).contains("Terminal font face")
+    let _=h
+    let h=h
+    let raw="{}"
+    assert h.click(toggle)
+    assert h.model.terminal_prefs.picker.open
+    h.redraw()
+    assert h.model.terminal_prefs.picker.open
+    let _=h.settle(60)
+    h.redraw()
+    assert h.model.terminal_prefs.picker.open
+    assert h.find(menu).is_some()
+    assert h.find("$menu/options/#0/option/action").is_some()
+    assert h.find("$menu/options/#1/option/action").is_some()
+    assert h.find("$menu/options/#2/option/action").is_some()
+    h.key(.Escape)
+    h.redraw()
+    assert !h.model.terminal_prefs.picker.open && h.find(menu).is_none()
+    tp_replace_input(mut h,input,"Cour")
+    assert h.model.terminal_prefs.picker.open && h.model.terminal_prefs.picker.filter=="Cour"
+    h.model.track_controls(h.scene)
+    h.redraw()
+    assert h.find("$menu/options/#0/option/action").is_some()
+    assert h.find("$menu/options/#1/option/action").is_none()
+    assert h.speak("$menu/options/#0/option/action").contains("Courier New")
+    assert !h.model.prefs.pending
+    assert h.click("$menu/options/#0/option/action")
+    h.redraw()
+    let after_pick_draft=h.model.terminal_prefs.picker.draft.clone()
+    assert after_pick_draft=="Courier New"
+    assert h.model.prefs.pending && h.model.prefs.key=="terminalFontFamily" && h.model.prefs.value=="\"Courier New\""
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.font_family=="Courier New"
+    assert h.speak(input).contains("Courier New")
+    tp_replace_input(mut h,input,"  Saved \"Mono\", Other  ")
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.value==std.json.encode("Saved \"Mono\", Other")
+    // The focus owner explicitly closes the suggestions on a custom
+    // Enter commit. A selection with an active descendant follows its row.
+    assert !h.model.terminal_prefs.picker.open && h.find(menu).is_none()
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.font_family=="Saved \"Mono\", Other"
+    assert h.speak(input).contains("Saved \"Mono\", Other")
+    tp_replace_input(mut h,input,std.text.repeat("x",257))
+    assert h.model.terminal_prefs.picker.invalid
+    assert h.find("$page/client/display/rows/font/control/picker/invalid").is_some()
+    assert h.speak("$page/client/display/rows/font/control/picker/invalid").contains("Enter a font family")
+    h.key(.Enter)
+    h.redraw()
+    assert !h.model.prefs.pending
+    // A native single-line field replaces tabs with spaces before
+    // delivering its edit. Also exercise the verbatim change event used
+    // by the browser and the reference combobox with the invalid input.
+    tp_replace_input(mut h,input,"bad\tname")
+    assert h.model.terminal_prefs.picker.draft=="bad name"
+    h.model.terminal_prefs.picker.draft_change("bad\tname")
+    h.redraw()
+    assert h.model.terminal_prefs.picker.invalid
+    assert h.speak("$page/client/display/rows/font/control/picker/invalid").contains("Enter a font family")
+    h.key(.Enter)
+    h.redraw()
+    assert !h.model.prefs.pending
+    tp_replace_input(mut h,input,"  ")
+    assert !h.model.terminal_prefs.picker.invalid
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="terminalFontFamily" && h.model.prefs.value=="\"\""
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.font_family.is_empty()
+    let _=raw
+    let long="Bricolage Grotesque 72pt SemiCondensed"
+    let long_h=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"","browser","granted",[long.clone()])?}
+    let long_h=long_h
+    tp_click_toggle(mut long_h,"$page/client/display/rows/font/control/picker/field/icon/mark/toggle")
+    long_h.model.track_controls(long_h.scene)
+    long_h.redraw()
+    let row="$menu/options/#1/option"
+    assert long_h.find("$row/action").is_some()
+    let label_rect=long_h.find("$row/content/text/label")
+    let panel_rect=long_h.find(menu)
+    assert label_rect is .Some(label) && panel_rect is .Some(panel)
+    let .Some(label)=label_rect else {assert false;return}
+    let .Some(panel)=panel_rect else {assert false;return}
+    assert label.x>=panel.x && label.x+label.w<=panel.x+panel.w
+    assert long_h.click("$row/action")
+    long_h.redraw()
+    assert long_h.model.prefs.pending && long_h.model.prefs.key=="terminalFontFamily" && long_h.model.prefs.value==std.json.encode(long)
+    let _=long_h
+}
+
+test "terminal font picker bounds its popup, scrolls and selects suggestions by keyboard at both viewports" {
+    let families:Vec<str>=[]
+    for i in 0..30u64 {families.push("Family ${i} Mono")}
+    let families_clone=families.clone()
+    let h=provide {std.sys.Host} {tp_font_harness(.Browser,390.0,844.0,"","browser","granted",families_clone)?}
+    let h=h
+    let page="surface/settings/detail/page/terminal"
+    let field="$page/client/display/rows/font/control/picker/field"
+    let input="$field/action"
+    let toggle="$field/icon/mark/toggle"
+    let menu="surface/terminal-font-menu/place/panel"
+    let .Some(field_box)=h.find(field) else {assert false;return}
+    assert field_box.x>=0.0 && field_box.x+field_box.w<=390.0
+    tp_click_toggle(mut h,toggle)
+    assert h.scene.focused()==hero.scene.id(input)
+    let .Some(panel)=h.find(menu) else {assert false;return}
+    assert panel.w<=field_box.w && panel.w<=390.0-16.0
+    assert panel.x>=0.0 && panel.x+panel.w<=390.0 && panel.h<=248.0 && panel.h>70.0
+    assert h.find("$menu/options").is_some()
+
+    // Wheel over the list scrolls to later families without growing the popup.
+    h.input(.Wheel {x:panel.x+panel.w*0.5,y:panel.y+panel.h*0.5,dy:600.0})
+    h.redraw()
+    let .Some(scrolled)=h.find(menu) else {assert false;return}
+    assert scrolled.h==panel.h && h.find("$menu/options/#0").is_none()
+    h.key(.Escape)
+    h.redraw()
+    assert !h.model.terminal_prefs.picker.open
+    // Keyboard selection commits the first suggestion after the selected default.
+    tp_click_toggle(mut h,toggle)
+    h.key(.Down)
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="terminalFontFamily"
+    assert h.model.prefs.value==std.json.encode("Family 0 Mono")
+    // Desktop anchor uses the same field-width popup bound.
+    let desktop=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"","browser","granted",["Menlo"])?}
+    let desktop=desktop
+    let dpage="surface/settings/detail/page/terminal"
+    let df="$dpage/client/display/rows/font/control/picker/field"
+    let .Some(dfield)=desktop.find(df) else {assert false;return}
+    tp_click_toggle(mut desktop,"$df/icon/mark/toggle")
+    let .Some(dpanel)=desktop.find(menu) else {assert false;return}
+    assert dfield.w==240.0 && dpanel.w==240.0 && dpanel.x>=0.0 && dpanel.x+dpanel.w<=1280.0
+    assert dpanel.y>=dfield.y+dfield.h
+    let _=page
+    let _=families
+}
+
+test "terminal font picker cancels partial queries, owns Escape and preserves IME composition" {
+    let h=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"Menlo\"}","browser","prompt",["Menlo","Courier New"])?}
+    let h=h
+    let page="surface/settings/detail/page/terminal"
+    let field="$page/client/display/rows/font/control/picker/field"
+    let input="$field/action"
+    let toggle="$field/icon/mark/toggle"
+    let menu="surface/terminal-font-menu/place/panel"
+    let other="$page/client/panel/rows/collapse/toggle/action"
+    assert h.model.terminal_prefs.values.font_family=="Menlo"
+    // Blur restores the committed spelling and closes the popup.
+    tp_replace_input(mut h,input,"Custom Mono")
+    assert h.model.terminal_prefs.picker.open
+    h.input(.Focus(hero.scene.id(other)))
+    h.redraw()
+    assert !h.model.terminal_prefs.picker.open && h.model.terminal_prefs.picker.draft=="Menlo"
+    assert !h.model.prefs.pending
+    // Escape inside the picker restores the value, keeps focus and leaves Settings open.
+    tp_replace_input(mut h,input,"Cour")
+    assert h.find(menu).is_some()
+    h.key(.Escape)
+    h.redraw()
+    assert h.model.terminal_prefs.picker.draft=="Menlo" && !h.model.terminal_prefs.picker.open
+    assert h.scene.focused()==hero.scene.id(input)
+    assert h.model.page==.Settings && h.model.directory.active=="terminal" && !h.model.prefs.pending
+    // Escape on an outside control still leaves Settings.
+    h.input(.Focus(hero.scene.id(other)))
+    h.redraw()
+    h.key(.Escape)
+    h.redraw()
+    assert h.model.page!=.Settings && !h.model.terminal_prefs.active
+    // IME Enter/Escape do not commit or cancel the composition until it ends.
+    let ime=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"","browser","granted",["Menlo"])?}
+    let ime=ime
+    let ime_input="$page/client/display/rows/font/control/picker/field/action"
+    ime.input(.Focus(hero.scene.id(ime_input)))
+    ime.input(.Preedit {text:"日本語",cursor_start:9u32,cursor_end:9u32})
+    ime.redraw()
+    assert ime.model.terminal_prefs.picker.composing && ime.model.terminal_prefs.picker.draft=="日本語"
+    ime.key(.Enter)
+    ime.redraw()
+    assert !ime.model.prefs.pending && ime.model.terminal_prefs.picker.composing
+    ime.key(.Escape)
+    ime.redraw()
+    assert ime.model.page==.Settings && ime.model.directory.active=="terminal"
+    assert ime.model.terminal_prefs.picker.draft=="日本語" && ime.model.terminal_prefs.picker.composing
+    ime.input(.Commit {text:"日本語",composed:true})
+    ime.redraw()
+    assert !ime.model.terminal_prefs.picker.composing && ime.model.terminal_prefs.picker.draft=="日本語"
+    ime.key(.Enter)
+    ime.redraw()
+    assert ime.model.prefs.pending && ime.model.prefs.key=="terminalFontFamily" && ime.model.prefs.value==std.json.encode("日本語")
+    // Choosing Default never treats the translated label as a family.
+    let empty=provide {std.sys.Host} {tp_font_harness(.Browser,390.0,844.0,"","browser","granted",["Menlo"])?}
+    let empty=empty
+    let epage="surface/settings/detail/page/terminal"
+    let ef="$epage/client/display/rows/font/control/picker/field"
+    let emenu="surface/terminal-font-menu/place/panel"
+    tp_click_toggle(mut empty,"$ef/icon/mark/toggle")
+    empty.model.track_controls(empty.scene)
+    empty.redraw()
+    assert empty.click("$emenu/options/#0/option/action")
+    empty.redraw()
+    assert empty.model.terminal_prefs.picker.draft.is_empty() && !empty.model.prefs.pending
+    empty.key(.Enter)
+    empty.redraw()
+    assert !empty.model.prefs.pending
+    tp_replace_input(mut empty,"$ef/action","Default")
+    empty.key(.Enter)
+    empty.redraw()
+    assert empty.model.prefs.pending && empty.model.prefs.key=="terminalFontFamily" && empty.model.prefs.value=="\"Default\""
+    let _=toggle
+}
+
+test "terminal font setting loads installed fonts, handles saved missing fonts, denial, unsupported and letter case" {
+    // Native clients enumerate automatically before the user sees an action.
+    let native=provide {std.sys.Host} {
+        let response=tp_settings_response("auto","auto","")?
+        let model=tp_model(.Desktop,"darwin",false,"",response)?
+        model.terminal_prefs_configure_fonts("native","prompt")
+        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.model.open_options("terminal",true)
+        h.redraw()
+        move h
+    }
+    let native=native
+    let page="surface/settings/detail/page/terminal"
+    let control="$page/client/display/rows/font/control"
+    assert native.model.terminal_prefs.fonts.status==.Loading && native.model.terminal_prefs.fonts.request==1
+    assert native.find("$control/load/action").is_some()
+    assert native.speak("$control/load/action").contains("Loading fonts")
+    assert ((native.flags("$control/load/action")??0u8)&ui.DISABLED)!=0
+    assert native.model.terminal_prefs_fonts_result(1,true,["Menlo","Courier New"])
+    native.redraw()
+    assert native.model.terminal_prefs.fonts.status==.Ready && native.find("$control/load/action").is_none()
+    native.model.track_controls(native.scene)
+    native.redraw()
+    tp_click_toggle(mut native,"$control/picker/field/icon/mark/toggle")
+    assert native.find("surface/terminal-font-menu/place/panel/options/#1/option/action").is_some()
+    assert native.find("surface/terminal-font-menu/place/panel/options/#2/option/action").is_some()
+    // Browser clients with granted permission also enumerate automatically.
+    let granted=provide {std.sys.Host} {
+        let response=tp_settings_response("auto","auto","")?
+        let model=tp_model(.Browser,"darwin",false,"",response)?
+        model.terminal_prefs_configure_fonts("browser","granted")
+        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.model.open_options("terminal",true)
+        h.redraw()
+        move h
+    }
+    let granted=granted
+    assert granted.model.terminal_prefs.fonts.loading && granted.model.terminal_prefs.fonts.request==1
+    assert granted.model.terminal_prefs_fonts_result(1,true,["Menlo"])
+    granted.redraw()
+    assert granted.model.terminal_prefs.fonts.status==.Ready && granted.find("$control/load/action").is_none()
+    // A browser gesture loads fonts, selection persists and Default clears it.
+    let gesture=provide {std.sys.Host} {tp_font_harness(.Browser,390.0,844.0,"","browser","prompt",[])?}
+    let gesture=gesture
+    let raw="{}"
+    assert gesture.model.terminal_prefs.fonts.request==0 && gesture.model.terminal_prefs.fonts.status==.Idle
+    assert gesture.find("$control/load/action").is_some()
+    assert ((gesture.flags("$control/load/action")??0u8)&ui.DISABLED)==0
+    assert gesture.click("$control/load/action")
+    gesture.redraw()
+    let req=gesture.model.terminal_prefs.fonts.request
+    assert req==1 && gesture.model.terminal_prefs.fonts.loading
+    assert gesture.model.terminal_prefs_fonts_result(req,true,["Menlo","Courier New"])
+    gesture.redraw()
+    gesture.model.track_controls(gesture.scene)
+    gesture.redraw()
+    tp_click_toggle(mut gesture,"$control/picker/field/icon/mark/toggle")
+    assert gesture.click("surface/terminal-font-menu/place/panel/options/#2/option/action")
+    gesture.redraw()
+    assert gesture.model.prefs.pending && gesture.model.prefs.key=="terminalFontFamily" && gesture.model.prefs.value=="\"Menlo\""
+    let next=tp_commit_device(mut gesture,raw)?
+    assert gesture.model.terminal_prefs.values.font_family=="Menlo"
+    assert std.json.Cursor.new(gesture.model.prefs.local).str_or("terminalFontFamily","")?=="Menlo"
+    gesture.model.track_controls(gesture.scene)
+    gesture.redraw()
+    tp_click_toggle(mut gesture,"$control/picker/field/icon/mark/toggle")
+    assert gesture.click("surface/terminal-font-menu/place/panel/options/#0/option/action")
+    gesture.redraw()
+    assert gesture.model.prefs.pending && gesture.model.prefs.value=="\"\""
+    tp_commit_device(mut gesture,next)?
+    assert gesture.model.terminal_prefs.values.font_family.is_empty()
+    // Missing saved family stays visible and is not cleared by enumeration.
+    let missing=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"Removed Mono\"}","browser","prompt",[])?}
+    let missing=missing
+    assert missing.model.terminal_prefs.values.font_family=="Removed Mono"
+    assert missing.click("$control/load/action")
+    missing.redraw()
+    let missing_req=missing.model.terminal_prefs.fonts.request
+    assert missing.model.terminal_prefs_fonts_result(missing_req,true,["Menlo"])
+    missing.redraw()
+    missing.model.track_controls(missing.scene)
+    missing.redraw()
+    tp_click_toggle(mut missing,"$control/picker/field/icon/mark/toggle")
+    let saved_option="surface/terminal-font-menu/place/panel/options/#2/option/action"
+    assert missing.speak(saved_option).contains("Removed Mono")
+    let detail_path="surface/terminal-font-menu/place/panel/options/#2/option/content/text/detail"
+    assert missing.find(detail_path).is_some()
+    // The hint is drawn as a decorative child and announced exactly once
+    // by the selectable option, so assistive focus stays on that option.
+    let .Some(option)=missing.scene.a11y.node(hero.scene.id(saved_option)) else {assert false;return}
+    let bytes=missing.scene.a11y.curr.name_bytes()
+    let start=option.value_at.to_u64()
+    let end=start+option.value_len.to_u64()
+    assert end<=bytes.len()
+    assert std.text.from_utf8_slice(bytes[start..end])?=="Unavailable — using default"
+    assert missing.speak(detail_path).is_empty()
+    assert missing.model.terminal_prefs.values.font_family=="Removed Mono"
+    assert missing.model.terminal_prefs.fonts.options("Removed Mono")[2].detail==state.TerminalFontDetail.Unavailable
+    missing.key(.Escape)
+    missing.redraw()
+    assert missing.model.terminal_prefs.values.font_family=="Removed Mono"
+    // Denied gesture leaves selector usable, shows status and permits retry.
+    let denied=provide {std.sys.Host} {
+        let response=tp_settings_response("auto","auto","")?
+        let model=tp_model(.Browser,"darwin",false,"",response)?
+        model.prefs.local="{\"terminalFontFamily\":\"Menlo\"}"
+        model.terminal_prefs_configure_fonts("browser","prompt")
+        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        h.model.open_options("terminal",true)
+        h.redraw()
+        move h
+    }
+    let denied=denied
+    assert denied.click("$control/load/action")
+    denied.redraw()
+    let denied_req=denied.model.terminal_prefs.fonts.request
+    assert denied.model.terminal_prefs_fonts_failed(denied_req)
+    denied.redraw()
+    assert denied.model.terminal_prefs.fonts.status==.Failed
+    assert denied.find("$control/failed").is_some()
+    assert denied.speak("$control/failed").contains("Could not access installed fonts")
+    assert denied.find("$control/load/action").is_some()
+    assert ((denied.flags("$control/load/action")??0u8)&ui.DISABLED)==0
+    denied.model.track_controls(denied.scene)
+    denied.redraw()
+    tp_click_toggle(mut denied,"$control/picker/field/icon/mark/toggle")
+    assert denied.click("surface/terminal-font-menu/place/panel/options/#0/option/action")
+    denied.redraw()
+    assert denied.model.prefs.pending && denied.model.prefs.value=="\"\""
+    // Retry after failure succeeds and shows installed families.
+    let retry=provide {std.sys.Host} {
+        let response=tp_settings_response("auto","auto","")?
+        let model=tp_model(.Browser,"darwin",false,"",response)?
+        model.terminal_prefs_configure_fonts("browser","prompt")
+        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        h.model.open_options("terminal",true)
+        h.redraw()
+        move h
+    }
+    let retry=retry
+    assert retry.click("$control/load/action")
+    retry.redraw()
+    let failed_req=retry.model.terminal_prefs.fonts.request
+    assert retry.model.terminal_prefs_fonts_failed(failed_req)
+    retry.redraw()
+    assert retry.click("$control/load/action")
+    retry.redraw()
+    let retry_req=retry.model.terminal_prefs.fonts.request
+    assert retry_req!=failed_req && retry.model.terminal_prefs.fonts.loading
+    assert retry.model.terminal_prefs_fonts_result(retry_req,true,["Menlo","Courier New"])
+    retry.redraw()
+    assert retry.model.terminal_prefs.fonts.status==.Ready && retry.find("$control/load/action").is_none()
+    retry.model.track_controls(retry.scene)
+    retry.redraw()
+    tp_click_toggle(mut retry,"$control/picker/field/icon/mark/toggle")
+    assert retry.find("surface/terminal-font-menu/place/panel/options/#2/option/action").is_some()
+    // Unsupported clients keep Default and saved fonts usable, and accept typed families.
+    let unsupported=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"Menlo\"}","unsupported","prompt",[])?}
+    let unsupported=unsupported
+    assert unsupported.find("$control/unsupported").is_some()
+    assert unsupported.speak("$control/unsupported").contains("Installed-font selection is unavailable in this client.")
+    assert unsupported.find("$control/load/action").is_none()
+    let uraw="{\"terminalFontFamily\":\"Menlo\"}"
+    tp_replace_input(mut unsupported,"$control/picker/field/action","My Local Mono")
+    unsupported.key(.Enter)
+    unsupported.redraw()
+    assert unsupported.model.prefs.pending && unsupported.model.prefs.key=="terminalFontFamily" && unsupported.model.prefs.value=="\"My Local Mono\""
+    let unext=tp_commit_device(mut unsupported,uraw)?
+    assert unsupported.model.terminal_prefs.values.font_family=="My Local Mono"
+    assert unsupported.find("$control/picker/default/action").is_some()
+    assert unsupported.click("$control/picker/default/action")
+    unsupported.redraw()
+    assert unsupported.model.prefs.pending && unsupported.model.prefs.value=="\"\""
+    tp_commit_device(mut unsupported,unext)?
+    assert unsupported.model.terminal_prefs.values.font_family.is_empty()
+    // A typed lower-case installed name is kept as typed and is never marked missing.
+    let lower=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"menlo\"}","browser","prompt",["Menlo","Courier New"])?}
+    let lower=lower
+    assert lower.model.terminal_prefs.values.font_family=="menlo"
+    assert !lower.model.terminal_prefs.fonts.loading && lower.model.terminal_prefs.fonts.families.is_empty()
+    assert lower.click("$control/load/action")
+    lower.redraw()
+    assert lower.model.terminal_prefs.fonts.loading
+    let lower_load=lower.model.terminal_prefs.fonts.request
+    assert lower.model.terminal_prefs_fonts_result(lower_load,true,["Menlo","Courier New"])
+    lower.redraw()
+    assert !lower.model.terminal_prefs.fonts.saved_missing("menlo")
+    let options=lower.model.terminal_prefs.fonts.options("menlo")
+    assert options.len()==4 && options[3].id=="font:menlo" && options[3].detail==.None
+    lower.model.track_controls(lower.scene)
+    lower.redraw()
+    tp_click_toggle(mut lower,"$control/picker/field/icon/mark/toggle")
+    assert lower.speak("surface/terminal-font-menu/place/panel/options/#3/option/action").contains("menlo")
+    assert !lower.speak("surface/terminal-font-menu/place/panel/options/#3/option/action").contains("Unavailable")
+    // Cancel partial queries before Load or Default can take focus.
+    let cancel=provide {std.sys.Host} {
+        let response=tp_settings_response("auto","auto","")?
+        let model=tp_model(.Desktop,"darwin",false,"",response)?
+        model.prefs.local="{\"terminalFontFamily\":\"Menlo\"}"
+        model.terminal_prefs_configure_fonts("browser","prompt")
+        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.model.open_options("terminal",true)
+        h.redraw()
+        h.model.track_controls(h.scene)
+        h.redraw()
+        move h
+    }
+    let cancel=cancel
+    let cfield="$control/picker/field/action"
+    let craw="{\"terminalFontFamily\":\"Menlo\"}"
+    tp_replace_input(mut cancel,cfield,"Cour")
+    assert cancel.model.terminal_prefs.picker.draft=="Cour"
+    assert cancel.click("$control/load/action")
+    cancel.redraw()
+    let load_req=cancel.model.terminal_prefs.fonts.request
+    assert cancel.model.terminal_prefs_fonts_result(load_req,true,["Menlo"])
+    cancel.redraw()
+    assert !cancel.model.prefs.pending && cancel.model.terminal_prefs.picker.draft=="Menlo"
+    tp_replace_input(mut cancel,cfield,"Cour")
+    assert cancel.find("$control/picker/default/action").is_some()
+    assert cancel.click("$control/picker/default/action")
+    cancel.redraw()
+    assert cancel.model.prefs.pending && cancel.model.prefs.key=="terminalFontFamily" && cancel.model.prefs.value=="\"\""
+    tp_commit_device(mut cancel,craw)?
+    assert cancel.model.terminal_prefs.values.font_family.is_empty()
+    let _=page
+}
+
+test "terminal device controls persist position, switches, picker target and valid numeric ranges" {
+    let response=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    let model=provide {std.sys.Host} {tp_model(.Desktop,"darwin",false,"",response)?}
+    let h=tp_open_terminal(move model,1280.0,800.0)
+    let page="surface/settings/detail/page/terminal"
+    let row="$page/client/panel/rows"
+    let raw="{}"
+    assert h.speak("$row/position/text/title").contains("Terminal position")
+    assert h.speak("$row/position/text/description").contains("Where the terminal panel appears.")
+    assert h.speak("$row/position/select/field/control/action").contains("Bottom")
+    tp_choose_option(mut h,"$row/position/select/field/control/action",1)
+    assert h.model.prefs.pending && h.model.prefs.key=="terminalPosition" && h.model.prefs.value=="\"right\""
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.position=="right"
+    assert h.speak("$row/position/select/field/control/action").contains("Right")
+    assert h.click("$row/auto-show/toggle/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="autoShowTerminalPanel" && h.model.prefs.value=="false"
+    raw=tp_commit_device(mut h,raw)?
+    assert !h.model.terminal_prefs.values.auto_show
+    assert (h.flags("$row/auto-show/toggle/action")??ui.CHECKED)&ui.CHECKED==0
+    assert h.click("$row/collapse/toggle/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="collapseTerminalComposer" && h.model.prefs.value=="false"
+    raw=tp_commit_device(mut h,raw)?
+    assert !h.model.terminal_prefs.values.collapse_composer
+    assert h.speak("$row/cli-target/text/title").contains("Browser pick target (CLI threads)")
+    assert h.speak("$row/cli-target/text/description").contains("Destination for browser picks")
+    tp_choose_option(mut h,"$row/cli-target/select/field/control/action",2)
+    assert h.model.prefs.pending && h.model.prefs.key=="cliPickerTarget" && h.model.prefs.value=="\"terminal\""
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.cli_picker_target=="terminal"
+    let display="$page/client/display/rows"
+    assert h.speak("$display/agent-size/text/title").contains("Agent terminal font size")
+    assert h.speak("$display/panel-size/text/title").contains("Terminal panel font size")
+    assert h.speak("$display/scroll-speed/text/title").contains("Terminal scroll speed")
+    tp_choose_option(mut h,"$display/agent-size/select/field/control/action",1)
+    assert h.model.prefs.pending && h.model.prefs.key=="agentTerminalFontSize" && h.model.prefs.value=="8"
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.agent_font_size==8 && h.speak("$display/agent-size/select/field/control/action").contains("8px")
+    tp_choose_option(mut h,"$display/panel-size/select/field/control/action",1)
+    assert h.model.prefs.pending && h.model.prefs.key=="terminalPanelFontSize" && h.model.prefs.value=="8"
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.panel_font_size==8 && h.speak("$display/panel-size/select/field/control/action").contains("8px")
+    tp_choose_option(mut h,"$display/scroll-speed/select/field/control/action",1)
+    assert h.model.prefs.pending && h.model.prefs.key=="scrollSpeed" && h.model.prefs.value=="1"
+    raw=tp_commit_device(mut h,raw)?
+    assert h.model.terminal_prefs.values.scroll_speed==1 && h.speak("$display/scroll-speed/select/field/control/action").contains("1x")
+    let _=raw
+    // Invalid stored values normalize to safe defaults rather than reaching controls.
+    let bad=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"agentTerminalFontSize\":99,\"terminalPanelFontSize\":3,\"scrollSpeed\":11,\"terminalPosition\":\"left\"}","browser","prompt",[])?}
+    assert bad.model.terminal_prefs.values.agent_font_size==12 && bad.model.terminal_prefs.values.panel_font_size==12
+    assert bad.model.terminal_prefs.values.scroll_speed==2 && bad.model.terminal_prefs.values.position=="bottom"
+    let _=h
+}
+
+test "terminal page separates device controls from Windows host shells and supports local inventory" {
+    let response=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    let model=provide {std.sys.Host} {tp_model(.Desktop,"win32",false,"",response)?}
+    model.connection.label="Local"
+    let h=tp_open_terminal(move model,1280.0,800.0)
+    let page="surface/settings/detail/page/terminal"
+    let shell_row="$page/scopes/host/shells/rows/shell/select/field/control/action"
+    let internal_row="$page/scopes/host/shells/rows/internal/select/field/control/action"
+    assert h.speak("$page/scopes/device/head/title-row/title").contains("THIS DEVICE")
+    assert h.speak("$page/scopes/device/head/description").contains("Applies only to this device.")
+    assert h.speak("$page/scopes/host/head/title-row/title").contains("HOST")
+    assert h.speak("$page/scopes/host/head/title-row/badge/label").contains("Local")
+    assert h.speak("$page/scopes/host/head/description").contains("Shared across sessions on this host.")
+    assert h.speak("$page/scopes/host/shells/heading").contains("WINDOWS SHELLS")
+    assert h.speak("$page/scopes/host/shells/rows/shell/text/title").contains("Terminal panel shell")
+    assert h.speak("$page/scopes/host/shells/rows/internal/text/title").contains("Internal commands and agents")
+    assert h.speak("$page/scopes/host/shells/rows/arguments/text/title").contains("Terminal shell arguments")
+    // Shell selects are disabled until the local inventory hook completes.
+    assert ((h.flags(shell_row)??0u8)&ui.DISABLED)!=0
+    let shells=tp_local_shells()
+    tp_reply_local_shells(mut h,shells)?
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    assert h.speak(shell_row).contains("PowerShell 7 (recommended)")
+    assert h.speak(internal_row).contains("PowerShell 7 (recommended)")
+    assert h.model.terminal_prefs.shell_control("panel").choices.len()==3
+    let internal_control=h.model.terminal_prefs.shell_control("internal")
+    assert internal_control.choices.len()==2 && internal_control.choices[1].kind=="powershell"
+    // Selecting the second shell persists through settings-write, never early.
+    tp_scroll(mut h,640.0,700.0)
+    tp_choose_option(mut h,shell_row,2)
+    let powershell_path="C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    assert h.model.prefs.pending && h.model.prefs.key=="windowsShellPath"
+    assert h.model.prefs.value==std.json.encode(powershell_path)
+    let _=provide {std.sys.Host} {tp_accept_write(mut h,"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","auto","")?}
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert h.model.terminal_prefs.values.windows_shell_path==powershell_path
+    assert h.speak(shell_row).contains("Windows PowerShell 5.1")
+    // Arguments input persists the exact text.
+    let args_path="$page/scopes/host/shells/rows/arguments/field/action"
+    assert h.speak(args_path).contains("Terminal shell arguments")
+    h.input(.Focus(hero.scene.id(args_path)))
+    let args="-NoProfile -File \"C:\\profile scripts\\init.ps1\""
+    h.input(.Commit {text:args.clone()})
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="windowsShellArguments" && h.model.prefs.value==std.json.encode(args)
+    let _=provide {std.sys.Host} {tp_accept_write(mut h,"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","auto",args)?}
+    assert !h.model.prefs.pending && h.model.terminal_prefs.values.windows_shell_arguments==args
+    // Separate shell choice for internal commands excludes Command Prompt.
+    tp_choose_option(mut h,internal_row,2)
+    let expected_internal="C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    assert h.model.prefs.pending && h.model.prefs.key=="windowsInternalShellPath"
+    let _=provide {std.sys.Host} {tp_accept_write(mut h,"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",expected_internal,args)?}
+    assert h.model.terminal_prefs.values.windows_internal_shell_path==expected_internal
+    assert h.model.terminal_prefs.values.windows_shell_path==powershell_path
+    // PowerShell 5.1 is not marked recommended when PowerShell 7 is absent.
+    let response2=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    let m2=provide {std.sys.Host} {tp_model(.Desktop,"win32",false,"",response2)?}
+    let h2=tp_open_terminal(move m2,1280.0,800.0)
+    let only5="[{\"kind\":\"powershell\",\"path\":\"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\"},{\"kind\":\"cmd\",\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}]"
+    tp_reply_local_shells(mut h2,only5)?
+    h2.redraw()
+    let c2=h2.model.terminal_prefs.shell_control("panel")
+    assert c2.choices.len()==2 && !c2.choices[0].recommended
+    assert h2.speak(shell_row).contains("Windows PowerShell 5.1")
+    assert !h2.speak(shell_row).contains("recommended")
+    let _=h
+}
+
+test "Windows shells handle saved overrides, case-insensitive paths and side-by-side versions" {
+    let saved_path="C:\\removed\\pwsh.exe"
+    let response=provide {std.sys.Host} {tp_settings_response(saved_path,"auto","")?}
+    let m=provide {std.sys.Host} {tp_model(.Desktop,"win32",false,"",response)?}
+    let h=tp_open_terminal(move m,1280.0,800.0)
+    let page="surface/settings/detail/page/terminal"
+    let shell_row="$page/scopes/host/shells/rows/shell/select/field/control/action"
+    assert !h.speak(shell_row).contains("Saved shell")
+    let shells=tp_local_shells()
+    tp_reply_local_shells(mut h,shells)?
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    assert h.speak(shell_row).contains("Saved shell")
+    let saved_control=h.model.terminal_prefs.shell_control("panel")
+    assert saved_control.choices.len()==4
+    let saved_choice=saved_control.choices[3]
+    assert saved_choice.kind=="saved" && saved_choice.detail==saved_path
+    tp_scroll(mut h,640.0,700.0)
+    tp_choose_option(mut h,shell_row,1)
+    let pwsh_path="C:\\Program Files\\WindowsApps\\PowerShell\\pwsh.exe"
+    assert h.model.prefs.pending && h.model.prefs.key=="windowsShellPath"
+    assert h.model.prefs.value==std.json.encode(pwsh_path)
+    let _=h
+    // A saved detected path is not missing before inventory loads and matches case-insensitively.
+    let lower_path="c:\\program files\\windowsapps\\powershell\\pwsh.exe"
+    let resp2=provide {std.sys.Host} {tp_settings_response(lower_path,"auto","")?}
+    let m2=provide {std.sys.Host} {tp_model(.Desktop,"win32",false,"",resp2)?}
+    let h2=tp_open_terminal(move m2,1280.0,800.0)
+    assert !h2.speak(shell_row).contains("Saved shell")
+    let shells2=tp_local_shells()
+    tp_reply_local_shells(mut h2,shells2)?
+    h2.redraw()
+    h2.model.track_controls(h2.scene)
+    h2.redraw()
+    assert h2.speak(shell_row).contains("PowerShell 7")
+    assert !h2.speak(shell_row).contains("Saved shell")
+    // Side-by-side PowerShell versions expose distinct labels and select the older install.
+    let versions="[{\"kind\":\"pwsh\",\"path\":\"C:\\\\Program Files\\\\PowerShell\\\\7.2\\\\pwsh.exe\",\"version\":\"7.2\"},{\"kind\":\"pwsh\",\"path\":\"C:\\\\Program Files\\\\PowerShell\\\\7.1\\\\pwsh.exe\",\"version\":\"7.1\"},{\"kind\":\"cmd\",\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}]"
+    let resp3=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    let m3=provide {std.sys.Host} {tp_model(.Desktop,"win32",false,"",resp3)?}
+    let h3=tp_open_terminal(move m3,1280.0,800.0)
+    tp_reply_local_shells(mut h3,versions)?
+    h3.redraw()
+    h3.model.track_controls(h3.scene)
+    h3.redraw()
+    assert h3.speak(shell_row).contains("PowerShell 7.2")
+    tp_scroll(mut h3,640.0,700.0)
+    tp_choose_option(mut h3,shell_row,2)
+    assert h3.model.prefs.pending && h3.model.prefs.key=="windowsShellPath"
+    assert h3.model.prefs.value==std.json.encode("C:\\Program Files\\PowerShell\\7.1\\pwsh.exe")
+    let _=h2
+}
+
+test "remote terminal settings hide Windows shells off Windows, defer probes and hydrate remote hosts" {
+    let response=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    let mac=provide {std.sys.Host} {tp_model(.Browser,"darwin",true,"darwin",response)?}
+    let h=tp_open_terminal(move mac,1280.0,800.0)
+    let page="surface/settings/detail/page/terminal"
+    let row="$page/client/panel/rows"
+    assert h.find("$row/position").is_some() && h.find("$row/auto-show").is_some()
+    assert h.find("$row/collapse/toggle/action").is_some() && h.find("$row/cli-target").is_some()
+    let display="$page/client/display/rows"
+    assert h.find("$display/agent-size").is_some() && h.find("$display/panel-size").is_some()
+    assert h.find("$display/scroll-speed").is_some()
+    assert h.find("$page/scopes/host").is_none() && h.speak("$page/scopes/device/head/title-row/title").contains("THIS DEVICE")==false
+    assert h.model.connection.take().is_none()
+    // Compact phone PWA hides desktop-only panel placement controls.
+    let compact=provide {std.sys.Host} {tp_model(.Browser,"darwin",true,"darwin",response)?}
+    compact.terminal_prefs_configure_fonts("browser","prompt")
+    let ch=hero.scene.Harness.open<Model,Msg>(move compact,390.0,844.0,true)
+    ch.model.open_options("terminal",true)
+    ch.redraw()
+    assert ch.find("$page/header/title").is_none()
+    assert ch.find("$row/position").is_none() && ch.find("$row/auto-show").is_none()
+    assert ch.find("$row/collapse/toggle/action").is_some() && ch.find("$row/cli-target").is_some()
+    assert ch.find("$display/agent-size").is_some() && ch.find("$display/font/control/picker/field/action").is_some()
+    // Remote Windows host loads shells through Connection.call and updates host settings.
+    let win=provide {std.sys.Host} {tp_model(.Desktop,"darwin",true,"win32",response)?}
+    win.connection.label="Win Box"
+    let wh=tp_open_terminal(move win,1280.0,800.0)
+    let .Some(call)=wh.model.connection.take() else {assert false;return}
+    assert call.operation=="procedure-call" && call.path=="/api/git/call"
+    assert protocol.call_name(call.body)?=="getAvailableWindowsShells"
+    let reply=tp_remote_shells()
+    assert wh.model.connection.accept(call,200,"{\"result\":$reply}","")
+    assert wh.model.connection.phase==.Live
+    wh.model.reconcile()
+    assert wh.model.terminal_prefs.shells.loaded && !wh.model.terminal_prefs.shells.loading
+    assert !wh.model.terminal_prefs.shells.failed
+    assert wh.model.terminal_prefs.shells.shells.len()==2
+    assert wh.model.terminal_ui.shell.data.len()==2
+    wh.redraw()
+    wh.model.track_controls(wh.scene)
+    wh.redraw()
+    let shell_row="$page/scopes/host/shells/rows/shell/select/field/control/action"
+    assert wh.speak(shell_row).contains("PowerShell 7.5")
+    assert wh.speak("$page/scopes/host/head/title-row/badge/label").contains("Win Box")
+    tp_scroll(mut wh,640.0,700.0)
+    wh.model.track_controls(wh.scene)
+    wh.redraw()
+    let args_path="$page/scopes/host/shells/rows/arguments/field/action"
+    wh.input(.Focus(hero.scene.id(args_path)))
+    wh.input(.Commit {text:"-NoProfile"})
+    wh.redraw()
+    assert wh.model.prefs.pending && wh.model.prefs.key=="windowsShellArguments"
+    let .Some(write)=wh.model.connection.take() else {assert false;return}
+    assert write.operation=="settings-write" && write.path=="/api/settings"
+    assert protocol.field_json(std.json.Cursor.new(write.body),"windowsShellArguments")?=="\"-NoProfile\""
+    let updated=provide {std.sys.Host} {tp_settings_response("auto","auto","-NoProfile")?}
+    assert wh.model.connection.accept(write,200,updated,"")
+    wh.model.reconcile()
+    wh.redraw()
+    assert !wh.model.prefs.pending && !wh.model.prefs.failed
+    assert wh.model.terminal_prefs.values.windows_shell_arguments=="-NoProfile"
+    // Remote settings unavailable defer the probe until hydration.
+    let deferred=provide {std.sys.Host} {tp_model(.Desktop,"darwin",true,"win32",response)?}
+    deferred.connection.settings=""
+    let dh=tp_open_terminal(move deferred,1280.0,800.0)
+    assert dh.find("$page/scopes/host/unavailable").is_some()
+    assert dh.speak("$page/scopes/host/unavailable/status").contains("Settings unavailable")
+    assert dh.find("$page/scopes/host/shells").is_none()
+    assert dh.model.connection.take().is_none()
+    let hydrated=provide {std.sys.Host} {protocol.field_json(std.json.Cursor.new(tp_settings_response("auto","auto","")?),"settings")?}
+    dh.model.connection.settings=hydrated
+    dh.model.terminal_prefs_update()
+    dh.redraw()
+    let .Some(probe)=dh.model.connection.take() else {assert false;return}
+    assert probe.operation=="procedure-call" && protocol.call_name(probe.body)?=="getAvailableWindowsShells"
+    let reply2=tp_remote_shells()
+    assert dh.model.connection.accept(probe,200,"{\"result\":$reply2}","")
+    dh.model.reconcile()
+    dh.redraw()
+    assert dh.speak(shell_row).contains("PowerShell 7.5")
+    // Older Windows hosts without Windows shell fields show the upgrade hint and never probe.
+    let older=provide {std.sys.Host} {tp_model(.Desktop,"darwin",true,"win32",response)?}
+    older.connection.settings="{}"
+    let oh=tp_open_terminal(move older,1280.0,800.0)
+    assert oh.find("$page/scopes/host/upgrade").is_some()
+    assert oh.speak("$page/scopes/host/upgrade/status").contains("Update this host to configure Windows shells remotely.")
+    assert oh.find("$page/scopes/host/shells").is_none() && oh.model.connection.take().is_none()
+    let _=h
+}

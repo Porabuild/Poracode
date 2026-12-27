@@ -16,6 +16,7 @@ pub enum OptionsAction {
 /// Only the visible section owns its pending reads and draft controls.
 priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="appearance" {s.appearance_leave()}
+    if s.directory.active=="terminal" {s.terminal_prefs_leave()}
     if s.directory.active=="profile" {s.close_profile()}
     if s.directory.active=="skills" {s.leave_skill_page()}
     if s.directory.active=="memory" {s.memory_page_leave()}
@@ -28,6 +29,7 @@ priv fn Model.enter_section(mut s:Model) {
     s.form.populate(s.connection,s.prefs,s.directory.active)
     match s.directory.active {
         "appearance"=>s.appearance_activate()
+        "terminal"=>s.terminal_prefs_activate()
         "profile"=>s.open_profile()
         "skills"=>s.skill_page_sync()
         "memory"=>s.memory_page_enter()
@@ -220,7 +222,8 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let glass=glass_enabled(s)
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        let terminal_picker_open=s.directory.active=="terminal" && s.terminal_prefs.picker.open
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
@@ -246,14 +249,15 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
             })}) { mut v =>
                 if small {options_header(s,mut v,true,false)}
                 let appearance_page=s.directory.active=="appearance"
+                let terminal_page=s.directory.active=="terminal"
                 let mcp=s.directory.active=="mcpServers"
                 let scoped_page=s.directory.active=="threads" || s.directory.active=="git"
-                let page_layout=appearance_page || s.directory.active=="profile" || mcp || scoped_page
+                let page_layout=appearance_page || s.directory.active=="profile" || mcp || scoped_page || terminal_page
                 let side_pad:f32=if small && page_layout {11.2} else if small {14.0} else {24.0}
                 let top_pad:f32=if small {if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
                 let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
                 let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
-                let gap:f32=if mcp {6.0} else if appearance_page {
+                let gap:f32=if mcp {6.0} else if appearance_page || terminal_page {
                     if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
                 } else if s.appearance.density=="compact" {12.0} else if s.appearance.density=="spacious" {18.0} else {14.0}
                 v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
@@ -268,6 +272,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if s.directory.active=="skills" && !s.directory.suspended {skill_page_modals(s,mut v)}
     if s.directory.active=="memory" && !s.directory.suspended {memory_page_dialogs(s,mut v)}
     if s.directory.active=="appearance" {appearance_modals(s,mut v)}
+    if s.directory.active=="terminal" {terminal_prefs_modals(s,mut v)}
     if s.profile.open {profile_modals(s,mut v)}
     if s.directory.active=="mcpServers" {server_page_modals(s,mut v)}
     if s.directory.active=="threads" {thread_prefs_dialogs(s,mut v)}
