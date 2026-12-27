@@ -1,0 +1,145 @@
+namespace ui_app
+
+test "desktop usage rail uses host inventory, reserves overflow and keeps the account target stable on resize" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.managed=true
+    model.connection.scopes=protocol.ALL_SCOPES
+    for i in 0..16u64 {
+        model.usage_rail.inventory.push(state.UsageIdentity {id:"id-$i",label:"Agent $i"})
+    }
+    model.reconcile()
+    assert model.usage_rail.visible && !model.usage_rail.remote
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(90)
+    let rail="surface/workspace/sidebar/quota-rail"
+    let root="$rail/strip"
+    let .Some(first)=h.find("$root/account/#0/target") else {assert false;return}
+    let .Some(second)=h.find("$root/account/#1/target") else {assert false;return}
+    assert first.w==28.0 && first.h==28.0 && second.x-first.x==38.0 && first.y==second.y
+    assert first.x==16.0 && first.y==531.0
+    assert h.find("$root/account/#6/target").is_some() && h.find("$root/account/#7/target").is_none()
+    assert h.speak("$root/overflow/target").contains("+9")
+    assert h.model.usage_rail.all[2].id=="id-2"
+    assert h.model.usage_rail.all[2].open_label=="Agent 2 usage — open usage panel"
+    // Access.speak flattens non-ASCII bytes for its diagnostic. Assert
+    // the complete UTF-8 name that is actually handed to each platform.
+    let .Some(control)=h.scene.a11y.node(hero.scene.id("$root/account/#2/target")) else {assert false;return}
+    assert control.role is .Button && control.flags==0
+    let bytes=h.scene.a11y.curr.name_bytes()
+    let at=control.label_at.to_u64()
+    assert std.text.from_utf8_slice(bytes[at..at+control.label_len.to_u64()])?=="Agent 2 usage — open usage panel"
+    assert h.find("$rail/heading/environment/action").is_none()
+    assert h.click("$root/account/#2/target")
+    h.redraw()
+    assert h.model.usage_rail.open && h.model.usage_rail.selected=="id-2"
+    assert h.find("surface/workspace/usage-panel").is_some()
+    h.key(.Escape)
+    h.redraw()
+    assert !h.model.usage_rail.open
+    let x=first.x+14.0
+    let y=first.y+14.0
+    h.input(.Down {x,y})
+    h.input(.Move {x:x+10.0,y})
+    h.input(.Up {x,y})
+    h.redraw()
+    assert !h.model.usage_rail.open && !h.model.prefs.pending
+    h.input(.Down {x,y})
+    h.input(.Move {x:x+3.0,y})
+    h.input(.Up {x:x+3.0,y})
+    h.redraw()
+    assert h.model.usage_rail.open && h.model.usage_rail.selected=="id-0"
+    h.key(.Escape)
+    h.redraw()
+    h.input(.Resize {width:390.0,height:844.0})
+    h.redraw()
+    let _=h.settle(90)
+    let .Some(top)=h.find("$rail/account/#0/target") else {assert false;return}
+    let .Some(next)=h.find("$rail/account/#1/target") else {assert false;return}
+    assert top.w==28.0 && top.h==28.0 && next.y-top.y==34.0
+    assert top.x==10.0 && top.y==426.0
+    assert h.find("$rail/account/#3/target").is_some() && h.find("$rail/account/#4/target").is_none()
+    assert h.speak("$rail/overflow/target").contains("+12")
+    assert h.click("$rail/overflow/target")
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.usage_rail.open && h.model.usage_rail.selected.is_empty()
+    assert h.find("surface/usage-accounts/place/panel").is_some()
+    h.key(.Escape)
+    h.redraw()
+    assert !h.model.usage_rail.open
+}
+
+test "desktop browser keeps a single selected host, its readings and local account list isolated" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.connection.scopes=protocol.ALL_SCOPES
+    model.connection.label="Studio"
+    model.usage_rail.inventory.push(state.UsageIdentity {id:"local",label:"Unrelated"})
+    model.reconcile()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(90)
+    let rail="surface/workspace/sidebar/quota-rail"
+    assert h.find("$rail/strip/empty").is_some()
+    assert h.speak("$rail/heading/environment/action").contains("Studio")
+    assert h.click("$rail/heading/environment/action")
+    h.redraw()
+    let _=h.settle(90)
+    assert h.speak("surface/usage-environment/place/panel/active/action").contains("Studio")
+    h.key(.Escape)
+    h.redraw()
+    h.model.connection.usage=state.Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"reading","status":"ok","fetchedAt":5,"windows":[{"id":"daily","label":"Daily","usedPercent":73.5}]}]}"#)?
+    h.model.connection.usage.epoch=h.model.connection.epoch
+    h.model.connection.usage.revision=1
+    h.model.reconcile()
+    h.redraw()
+    let _=h.settle(90)
+    assert h.model.usage_rail.all.len()==1 && h.model.usage_rail.all[0].id=="reading"
+    assert h.find("$rail/strip/account/#0/target").is_some()
+    let generation=h.model.usage_rail.generation
+    h.model.connection.scopes=0
+    h.model.usage_rail_action(.Select {generation,index:0})
+    assert !h.model.usage_rail.open
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$rail/strip/account/#0/target").is_none()
+    assert h.find("$rail/strip/empty").is_some()
+    h.input(.Resize {width:390.0,height:844.0})
+    h.redraw()
+    assert h.find(rail).is_none()
+}
+
+test "usage hover waits 150 ms, drops late timers and retires on a scope change" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.managed=true
+    model.connection.scopes=protocol.ALL_SCOPES
+    model.usage_rail.inventory=[state.UsageIdentity {id:"fixture",label:"Owner"}]
+    model.reconcile()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(90)
+    let target="surface/workspace/sidebar/quota-rail/strip/account/#0/target"
+    let .Some(box)=h.find(target) else {assert false;return}
+    let x=box.x+14.0
+    let y=box.y+14.0
+    h.input(.Move {x,y})
+    h.redraw()
+    assert h.model.usage_hint.active && !h.model.usage_hint.visible
+    let _=h.frame(149000000)
+    assert !h.model.usage_hint.visible
+    h.input(.Move {x:620.0,y:310.0})
+    h.redraw()
+    let _=h.frame(2000000)
+    assert !h.model.usage_hint.visible && !h.model.usage_hint.active
+    h.input(.Move {x,y})
+    h.redraw()
+    let _=h.frame(150000000)
+    h.redraw()
+    assert h.model.usage_hint.visible
+    assert h.find("surface/usage-hint/place/panel/account").is_some()
+    h.model.connection.scopes=0
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.usage_hint.active && !h.model.usage_hint.visible
+    assert h.model.usage_rail.all.is_empty()
+}

@@ -62,16 +62,19 @@ priv fn tone(t:hero.theme.Theme, used:f32) -> hero.core.RgbaColor {
 }
 
 priv fn ring(mut ctx:ui.canvas.Ctx, radius:f32, t:hero.theme.Theme, remaining:bool, used:f32) {
+    usage_arc(mut ctx,ui.canvas.Pt.new(9.0,9.0),radius,1.3125,t,remaining,used)
+}
+
+pub fn usage_arc(mut ctx:ui.canvas.Ctx, center:ui.canvas.Pt, radius:f32, stroke:f32, t:hero.theme.Theme, remaining:bool, used:f32) {
     let empty = remaining && used == 100.0
     let track = if empty { hero.core.with_alpha(t.danger,0.38) } else { hero.core.with_alpha(t.foreground,0.18) }
-    let center = ui.canvas.Pt.new(9.0,9.0)
-    ctx.arc(center,radius,0.0,std.f32.TAU,ui.canvas.StrokeStyle { width:1.3125,ink:hero.ink(track) })
+    ctx.arc(center,radius,0.0,std.f32.TAU,ui.canvas.StrokeStyle { width:stroke,ink:hero.ink(track) })
     if used < 0.0 || empty { return }
     let fraction = (if remaining { 100.0-used } else { used }) / 100.0
     if fraction <= 0.0 { return }
     let start = -std.f32.TAU * 0.25
     ctx.arc(center,radius,start,start+fraction*std.f32.TAU,
-        ui.canvas.StrokeStyle { width:1.3125,ink:hero.ink(tone(t,used)),caps:ui.CAP_ROUND })
+        ui.canvas.StrokeStyle { width:stroke,ink:hero.ink(tone(t,used)),caps:ui.CAP_ROUND })
 }
 
 priv fn meter_label(s:Model) -> view str from { s } {
@@ -113,7 +116,7 @@ priv fn status(code:str) -> view str {
     }
 }
 
-priv fn windows(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,account:str,width:f32) {
+pub fn windows(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,account:str,width:f32) {
     let data = s.connection.usage.find(account)
     if data is .Some(q) && q.status == "ok" && !q.windows.is_empty() {
         for i in 0..q.windows.len() {

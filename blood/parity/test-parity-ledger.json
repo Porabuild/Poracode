@@ -8695,9 +8695,11 @@
         "vertically aligns Usage and Local on desktop",
         "vertically aligns Usage with a remote host and truncates long labels"
       ],
-      "mapped": {},
+      "mapped": {
+        "2": ["usage-sidebar-layout"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/ProviderUsageRail.test.tsx",
@@ -8716,9 +8718,16 @@
         "updates rings for the selected environment and can return to local Electron usage",
         "drains rings and shows danger-tinted track when exhausted in remaining mode"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["usage-sidebar-paired"],
+        "4": ["usage-sidebar-paired"],
+        "9": ["usage-sidebar-paired"],
+        "1": ["usage-sidebar-layout"],
+        "7": ["usage-sidebar-layout"],
+        "11": ["usage-sidebar-layout"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/UsageWindowBars.test.tsx",
@@ -10213,9 +10222,13 @@
         "keeps %s in the rail: %s",
         "keeps retained usage visible when authentication cannot be refreshed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "30": ["usage-sidebar-status"],
+        "31": ["usage-sidebar-status"],
+        "1": ["usage-sidebar-layout"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/usageRailFit.test.ts",
@@ -27813,9 +27826,13 @@
         "steps down usage circles dynamically while keeping core footer pinned",
         "expands the sidebar when Show sidebar is pressed"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["usage-sidebar-layout"],
+        "4": ["usage-sidebar-layout"],
+        "5": ["usage-sidebar-layout"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.test.tsx",
@@ -27831,9 +27848,12 @@
         "excludes inactive, done, archived, detached, and disabled Home threads",
         "renders nothing when empty and caps slots directly when maxSlots is provided"
       ],
-      "mapped": {},
+      "mapped": {
+        "2": ["usage-sidebar-layout"],
+        "7": ["usage-sidebar-layout"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.test.tsx",

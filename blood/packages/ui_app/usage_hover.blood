@@ -1,0 +1,89 @@
+namespace ui_app
+
+@derive(Copy)
+pub struct UsageHover {
+    pub generation:u64=0
+    pub serial:u64=0
+    pub index:u64=0
+    pub active:bool=false
+    pub visible:bool=false
+    pub anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+}
+
+@derive(Copy)
+pub enum UsageHint {
+    Enter {generation:u64,index:u64,anchor:ui.Rect}
+    Leave {generation:u64,index:u64}
+    Show {serial:u64}
+    Dismiss
+}
+
+pub fn Model.clear_usage_hint(mut s:Model) {
+    if s.usage_hint.active {s.usage_hint=UsageHover {serial:s.usage_hint.serial+1}}
+}
+
+pub fn Model.usage_hint_action(mut s:Model,event:UsageHint,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Enter {generation,index,anchor}=>{
+            if !s.usage_rail.matches(s.connection,generation) || s.usage_press.dragging {return}
+            let serial=s.usage_hint.serial+1
+            s.usage_hint=UsageHover {generation,serial,index,anchor,active:true}
+            cmds.after(std.time.Duration {ns:150000000},.UsageHint(.Show {serial}))
+        }
+        .Show(serial)=>{
+            if s.usage_hint.active && serial==s.usage_hint.serial && !s.usage_press.dragging &&
+                s.usage_rail.matches(s.connection,s.usage_hint.generation) {
+                s.usage_hint.visible=true
+            }
+        }
+        .Leave {generation,index}=>{
+            if generation==s.usage_hint.generation && index==s.usage_hint.index {s.clear_usage_hint()}
+        }
+        .Dismiss=>s.clear_usage_hint()
+    }
+}
+
+pub fn usage_hover_target(s:Model,mut v:ui.View<Msg>,index:u64) {
+    let generation=s.usage_rail.generation
+    let active=s.usage_hint.active && s.usage_hint.index==index && generation==s.usage_hint.generation
+    hero.hover_target(mut v,active) {event=>
+        match event {
+            .Enter(rect)=>.UsageHint(.Enter {generation,index,anchor:rect})
+            .Leave=>.UsageHint(.Leave {generation,index})
+        }
+    }
+}
+
+pub fn usage_hover(s:Model,mut v:ui.View<Msg>) {
+    let hint=s.usage_hint
+    let rail=s.usage_rail
+    if !hint.visible || !rail.matches(s.connection,hint.generation) || s.usage_press.dragging ||
+        rail.chooser || s.navigation.menu!=.Closed || s.media.menu || s.composer.menu!=.Closed ||
+        s.git.dialog!=.Closed || s.add_project || s.releases.open || s.meter.detail {return}
+    let t=s.theme
+    let width=std.f32.min(v.width()-16.0,244.0)
+    let overflow=hint.index>=rail.all.len()
+    let slide=sidebar_width(v.width(),s.sidebar)==48.0
+    let from=hint.index.saturating_sub(rail.all.len())
+    let count=if overflow {rail.indices.len().saturating_sub(from)} else if s.connection.usage.find(rail.all[hint.index].id) is .Some(q) {q.windows.len()} else {0u64}
+    let ideal=if overflow {24.0+count.to_f32()*24.0} else {72.0+count.to_f32()*30.0}
+    let height=std.f32.min(std.f32.min(342.0,ideal),v.height()-16.0)
+    let spec=hero.Popover {anchor:hint.anchor,width,height,placement:if slide {.Right} else {.Top},offset:8.0,padding:10.0}
+    hero.hover_card(mut v,"usage-hint",t,spec,.UsageHint(.Dismiss)) {mut v=>
+        if overflow {
+            v.scroll("more",ui.Box {max_h:height-20.0,gap:6.0}) {mut v=>
+                for pos in from..rail.indices.len() {
+                    let row=rail.all[rail.indices[pos]]
+                    v.row_ix(pos,ui.Box {gap:8.0,align:.Center}) {mut v=>
+                        agent_mark(s,mut v,"icon",row.id,12.0,t.muted)
+                        hero.text(mut v,"name",row.label,t,hero.Text {size:12.0,width:.Fill})
+                    }
+                }
+            }
+        } else if hint.index<rail.all.len() {
+            let row=rail.all[hint.index]
+            hero.text(mut v,"account",row.label,t,hero.Text {size:12.0,width:.Fill,face:ui.FACE_MEDIUM})
+            windows(s,mut v,t,row.id,width-20.0)
+        }
+    }
+}

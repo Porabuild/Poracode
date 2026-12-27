@@ -13,6 +13,7 @@ import tempfile
 import catalogs
 import hero_runtime
 import web_controls
+import usage_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -151,6 +152,7 @@ def desktop():
     blood("build", "shell_desktop.main", "-o", str(output))
     stage_helpers(dest)
     hero_runtime.notices(CACHE, dest)
+    usage_inventory.stage(REPO, dest)
     artwork(dest)
     public_content(dest)
     shutil.copyfile(ROOT / "LUCIDE-LICENSE.txt", dest / "LUCIDE-LICENSE.txt")

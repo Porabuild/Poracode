@@ -264,8 +264,12 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_skill_page()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
-    if s.connection.phase != .Live { return }
+    if s.connection.phase != .Live {
+        s.update_usage_rail()
+        return
+    }
     if s.page == .Conversation || s.connection.usage.token != 0 { s.connection.hydrate_usage(false) }
+    s.update_usage_rail()
     s.update_meter()
     s.refresh_files()
     if s.fork.update(mut s.connection) is .Some(target) && s.page == .Conversation { s.conversation(target) }

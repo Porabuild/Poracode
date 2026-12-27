@@ -32,6 +32,9 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
     for shot in list {
         if (shot.theme != "light" && shot.theme != "dark") || !shot.file.ends_with(".png") { fail .Install }
         let copy = model.clone()
+        // The native capture attaches to the same desktop owner as Electron.
+        // Project its bundled collector list without enabling local commands.
+        copy.usage_rail.refresh(copy.connection,copy.catalog,true)
         let dark = shot.theme == "dark"
         copy.theme = ui_app.palette(dark)
         let size = hero.capture.Size { width: shot.width, height: shot.height }

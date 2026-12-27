@@ -8,6 +8,11 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
             s.import_destination_anchor=rect
         }
     }
+    if s.connection.phase==.Live && s.connection.usage.epoch!=s.connection.epoch && s.connection.usage.token==0 &&
+        s.usage_rail.visible && s.connection.permits("provider-usage") &&
+        scene.rect_of(ui.Id.root().child("surface").child("workspace").child("sidebar").child("quota-rail")).is_some() {
+        s.connection.hydrate_usage(true)
+    }
     if s.page==.Settings && !s.pin_selector.open {
         let control=ui.Id.root().child("surface").child("settings").child("detail")
             .child("page").child("pin-control").child("count")

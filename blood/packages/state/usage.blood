@@ -13,6 +13,8 @@ pub struct UsageWindow {
 pub struct Quota {
     pub account: str
     pub status: str
+    // Keep presence only. No account data or balances enter the renderer.
+    pub retained:bool=false
     pub at: u64
     pub windows: Vec<UsageWindow> = []
     pub outer: Option<u64> = .None
@@ -45,6 +47,8 @@ priv fn quota(row:std.json.Cursor, root:std.json.Cursor) -> Quota fails { std.js
     let out = Quota {
         account:protocol.required(row,"providerId")?,status:protocol.required(row,"status")?
         at:row.field("fetchedAt")?.as_u64()?
+        retained:row.get_field("cost")?.is_some() || row.get_field("tokens")?.is_some() ||
+                 row.get_field("credits")?.is_some()
     }
     let windows = row.field("windows")?
     while windows.next_elem()? is .Some(entry) {
@@ -92,6 +96,9 @@ pub fn Usage.read(data:str) -> Usage fails { std.json.Bad,protocol.Rejection } {
 
 pub fn Connection.hydrate_usage(mut s:Connection, force:bool) {
     if s.phase != .Live || !s.permits("provider-usage") || s.contract.is_none() { return }
+    if s.usage.epoch!=s.epoch && s.usage.epoch!=0 {
+        s.usage=Usage {revision:s.usage.revision+1}
+    }
     if s.usage.token != 0 {
         let .Some(reply) = s.receipt(s.usage.token) else { return }
         s.usage.token = 0

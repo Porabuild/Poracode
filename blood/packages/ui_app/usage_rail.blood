@@ -1,0 +1,186 @@
+namespace ui_app
+
+@derive(Copy)
+pub struct UsagePress {
+    pub generation:u64=0
+    pub index:u64=0
+    pub dragging:bool=false
+}
+
+@derive(Copy)
+pub enum UsageRailAction {
+    Select {generation:u64, index:u64}
+    Move {generation:u64, count:u64, source:u64, target:u64}
+    Gesture {generation:u64,index:u64,count:u64,position:u64,column:bool,event:ui.DragEvent}
+    All {generation:u64}
+    Hosts
+    Close
+}
+
+pub fn Model.update_usage_rail(mut s:Model) {
+    let owned=s.managed && !s.remote_session && s.surface==.Desktop
+    s.usage_rail.refresh(s.connection,s.catalog,owned)
+    if s.usage_hint.active && !s.usage_rail.matches(s.connection,s.usage_hint.generation) {s.clear_usage_hint()}
+}
+
+pub fn Model.usage_rail_action(mut s:Model,event:UsageRailAction) {
+    s.clear_usage_hint()
+    if !s.usage_rail.visible {return}
+    match event {
+        .Gesture {generation,index,count,position,column,event:e}=>{
+            // Blood consumes release on draggable controls. Preserve the same
+            // five-pixel threshold as the browser, even on a drag back home.
+            if e.kind==.Start {
+                s.usage_press=UsagePress {generation,index}
+                return
+            }
+            if e.kind==.Cancel || s.usage_press.generation!=generation || s.usage_press.index!=index ||
+                !s.usage_rail.matches(s.connection,generation) {
+                s.usage_press=UsagePress {}
+                return
+            }
+            let x=e.x-e.start_x
+            let y=e.y-e.start_y
+            if x*x+y*y>25.0 {s.usage_press.dragging=true}
+            if e.kind!=.End {return}
+            let drag=s.usage_press.dragging
+            s.usage_press=UsagePress {}
+            if !drag {
+                s.usage_rail_action(.Select {generation,index})
+            } else if count>1 {
+                let delta=if column {y/34.0} else {x/38.0}
+                let target=std.f32.clamp(position.to_f32()+std.f32.round(delta),0.0,(count-1).to_f32()).to_u64()
+                if target!=position {s.usage_rail_action(.Move {generation,count,source:position,target})}
+            }
+        }
+        .Close=>{
+            s.usage_rail.open=false
+            s.usage_rail.chooser=false
+            s.usage_rail.selected=""
+        }
+        .Hosts=>{
+            if s.usage_rail.remote && s.connection.phase==.Live {
+                s.usage_rail.chooser=!s.usage_rail.chooser
+            }
+        }
+        .All {generation}=>{
+            if !s.usage_rail.matches(s.connection,generation) {return}
+            s.usage_rail.open=true
+            s.usage_rail.selected=""
+        }
+        .Select {generation,index}=>{
+            if !s.usage_rail.matches(s.connection,generation) || index>=s.usage_rail.all.len() {return}
+            s.usage_rail.open=true
+            s.usage_rail.selected=s.usage_rail.all[index].id.clone()
+        }
+        .Move {generation,count,source,target}=>{
+            if !s.usage_rail.matches(s.connection,generation) || s.prefs.pending {return}
+            let .Some(order)=s.usage_rail.reordered(count,source,target) else {return}
+            let previous=protocol.field_json(std.json.Cursor.new(s.connection.settings),"usage")??""
+            let patch="{\"providerOrder\":${std.json.encode(order)}}"
+            let next:Option<str>=try state.merge(previous,patch)
+            let .Some(value)=next else {return}
+            let _=s.prefs.start(mut s.connection,"usage",value)
+        }
+    }
+}
+
+priv fn rail_circle(s:Model,mut v:ui.View<Msg>,position:u64,count:u64,column:bool) {
+    let t=s.theme
+    let generation=s.usage_rail.generation
+    let index=s.usage_rail.indices[position]
+    let item=s.usage_rail.all[index]
+    let account=s.connection.usage.find(item.id)
+    let selected=s.usage_rail.open && s.usage_rail.selected==item.id
+    v.stack_at("account",index,ui.Box {w:.Fixed(28.0),h:.Fixed(28.0)}) {mut v=>
+        let clear=ui.Color.clear()
+        v.button_box("target",item.open_label,.Fill,.Fill,v.style(ui.Style {
+            color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),radius:14.0,pad:ui.Insets.zero()
+        }),.UsageRail(.Select {generation,index}))
+        v.describe(if selected {ui.EXPANDED} else {0u8},"")
+        if !s.prefs.pending {
+            v.on_drag {e=>
+                if e.kind==.Move {
+                    let x=e.x-e.start_x
+                    let y=e.y-e.start_y
+                    if s.usage_press.dragging || x*x+y*y<=25.0 {return .None}
+                }
+                .Some(.UsageRail(.Gesture {generation,index,count,position,column,event:e}))
+            }
+        }
+        usage_hover_target(s,mut v,index)
+        v.row("rings",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.decorative()
+            v.canvas_static("meter",ui.Size {w:28.0,h:28.0}) {mut ctx=>
+                let used=if account is .Some(q) && q.outer is .Some(i) {q.windows[i].used} else {-1.0f32}
+                let center=ui.canvas.Pt.new(14.0,14.0)
+                usage_arc(mut ctx,center,11.0*(28.0/24.0),1.75*(28.0/24.0),t,s.meter.remaining,used)
+                if account is .Some(q) && q.inner is .Some(i) {
+                    usage_arc(mut ctx,center,7.5*(28.0/24.0),1.75*(28.0/24.0),t,s.meter.remaining,q.windows[i].used)
+                }
+            }
+        }
+        v.row("center",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.decorative()
+            agent_mark(s,mut v,"icon",item.id,10.0,t.muted)
+        }
+    }
+}
+
+priv fn rail_more(s:Model,mut v:ui.View<Msg>,label:str,count:u64) {
+    let t=s.theme
+    let clear=ui.Color.clear()
+    let style=ui.Style {
+        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),radius:14.0,pad:ui.Insets.zero(),
+        border:.Some(hero.ink(t.border)),border_w:1.0
+    }
+    v.stack("overflow",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0)}) {mut v=>
+        v.button_box("target",s.catalog.text("More usage providers — open usage panel"),.Fill,.Fill,v.style(style),
+            .UsageRail(.All {generation:s.usage_rail.generation}))
+        v.describe(0u8,label)
+        usage_hover_target(s,mut v,s.usage_rail.all.len()+count)
+        v.row("content",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.decorative()
+            hero.text(mut v,"count",label,t,hero.Text {size:10.0,face:ui.FACE_MEDIUM,muted:true})
+        }
+    }
+}
+
+priv fn usage_environment(s:Model,mut v:ui.View<Msg>,column:bool) {
+    let label=s.connection.label
+    action(mut v,"environment",s.catalog.text("Connections"),label,s.theme,ActionStyle {
+        height:if column {28.0} else {16.0},width:if column {28.0} else {180.0},
+        icon:.Some(.Server),glyph:12.0,size:10.0,muted:true,label:!column,inset:0.0,center:column,
+        trailing:if column {.None} else {.Some(.ChevronUp)}
+    },.UsageRail(.Hosts))
+}
+
+pub fn quota_rail(s:Model,mut v:ui.View<Msg>,budget:Option<state.RailBudget>) {
+    let rail=s.usage_rail
+    if !rail.visible {return}
+    let total=rail.indices.len()
+    let count=if budget is .Some(b) {std.num.min(total,std.num.min(4u64,b.circles))} else {state.usage_fit(state.usage_slots(317.0),total)}
+    if budget is .Some(layout) {
+        v.col("quota-rail",ui.Box {w:.Fixed(32.0),align:.Center,gap:6.0,pad:ui.Insets {top:9.0,bottom:11.0}}) {mut v=>
+            if rail.remote && layout.picker {usage_environment(s,mut v,true)}
+            for i in 0..count {rail_circle(s,mut v,i,count,true)}
+            if count<total {rail_more(s,mut v,rail.column_overflow[count],count)}
+            if total==0 {
+                compact_action(mut v,"all",s.catalog.text("Usage"),.Activity,s.theme,28.0,
+                    .UsageRail(.All {generation:rail.generation}))
+            }
+        }
+        return
+    }
+    v.col("quota-rail",ui.Box {gap:6.0,pad:ui.Insets {left:8.0,right:8.0,top:6.0,bottom:17.0}}) {mut v=>
+        v.row("heading",ui.Box {h:.Fixed(16.0),gap:8.0,align:.Center}) {mut v=>
+            hero.text(mut v,"label",rail.title,s.theme,hero.Text {size:10.0,muted:true,face:ui.FACE_SEMIBOLD})
+            if rail.remote {usage_environment(s,mut v,false)}
+        }
+        v.row("strip",ui.Box {h:.Fixed(if total==0 {16.0} else {28.0}),align:.Center,gap:10.0}) {mut v=>
+            for i in 0..count {rail_circle(s,mut v,i,count,false)}
+            if count<total {rail_more(s,mut v,rail.row_overflow,count)}
+            if total==0 {hero.text(mut v,"empty",s.catalog.text("No data yet"),s.theme,hero.Text {size:12.0,muted:true})}
+        }
+    }
+}

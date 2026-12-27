@@ -9846,5 +9846,117 @@
         ]
       }
     }
+  },
+  "usage-sidebar-status": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_rail.blood",
+      "packages/ui_app/usage_rail.blood",
+      "packages/ui_app/usage_rail_details.blood",
+      "packages/state/usage.blood",
+      "packages/ui_app/usage.blood",
+      "packages/ui_app/usage_hover.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/rail_layout.blood",
+      "scripts/usage_inventory.py",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/state/usage_rail_tests.blood#usage rail includes pending and recoverable states and retains prior readings on authentication loss"
+    ],
+    "suites": {
+      "src/renderer/components/providers/usageProviders.test.ts": {
+        "digest": "0f60d1bd25f4cd4499c05f6995e6523ff9b3a9b72ef5258b858d01bbcfc2b850",
+        "cases": [30, 31]
+      }
+    }
+  },
+  "usage-sidebar-paired": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_rail.blood",
+      "packages/ui_app/usage_rail.blood",
+      "packages/ui_app/usage_rail_details.blood",
+      "packages/state/usage.blood",
+      "packages/ui_app/usage.blood",
+      "packages/ui_app/usage_hover.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/rail_layout.blood",
+      "scripts/usage_inventory.py",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/state/usage_rail_tests.blood#usage rail includes pending and recoverable states and retains prior readings on authentication loss",
+      "packages/state/usage_rail_tests.blood#the remote rail stays scoped to its paired owner, read permissions and current connection",
+      "packages/state/usage_rail_tests.blood#usage reorder splices visible ids around hidden and overflowed accounts and ignores disabled providers",
+      "packages/ui_app/usage_rail_tests.blood#desktop usage rail uses host inventory, reserves overflow and keeps the account target stable on resize",
+      "packages/ui_app/usage_rail_tests.blood#desktop browser keeps a single selected host, its readings and local account list isolated",
+      "packages/ui_app/usage_rail_tests.blood#usage hover waits 150 ms, drops late timers and retires on a scope change"
+    ],
+    "suites": {
+      "src/renderer/components/providers/ProviderUsageRail.test.tsx": {
+        "digest": "4570ac6c74ae4bf37c7195bd884ed60da1ef9685f7ac4f868f449caf6776c146",
+        "cases": [3, 4, 9]
+      }
+    }
+  },
+  "usage-sidebar-layout": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_rail.blood",
+      "packages/ui_app/usage_rail.blood",
+      "packages/ui_app/usage_rail_details.blood",
+      "packages/state/usage.blood",
+      "packages/ui_app/usage.blood",
+      "packages/ui_app/usage_hover.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/state/rail_layout.blood",
+      "scripts/usage_inventory.py",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "packages/state/usage_rail_tests.blood#usage rail includes pending and recoverable states and retains prior readings on authentication loss",
+      "packages/state/usage_rail_tests.blood#the remote rail stays scoped to its paired owner, read permissions and current connection",
+      "packages/state/usage_rail_tests.blood#usage reorder splices visible ids around hidden and overflowed accounts and ignores disabled providers",
+      "packages/ui_app/usage_rail_tests.blood#desktop usage rail uses host inventory, reserves overflow and keeps the account target stable on resize",
+      "packages/ui_app/usage_rail_tests.blood#desktop browser keeps a single selected host, its readings and local account list isolated",
+      "packages/ui_app/usage_rail_tests.blood#usage hover waits 150 ms, drops late timers and retires on a scope change",
+      "packages/state/rail_layout_tests.blood#usage rail first paint, complete rows and overflow reserve precisely one slot for the extra accounts",
+      "packages/state/rail_layout_tests.blood#initial rail is unclipped until measurement, then reclaims space even on short windows",
+      "packages/state/rail_layout_tests.blood#the rail steps down circles, folds shortcuts and drops the environment picker as space shrinks",
+      "packages/state/rail_layout_tests.blood#active threads and bottom controls share space before scrolling becomes necessary",
+      "packages/state/rail_layout_tests.blood#every hidden shortcut stays reachable and only measured thread counts are bounded"
+    ],
+    "suites": {
+      "src/renderer/components/providers/ProviderUsageRail.chromium.test.tsx": {
+        "digest": "b6d8d44738f147495a59094c5b4ed9b31465acd295b1f7ca1bb6382a00d818ea",
+        "cases": [2]
+      },
+      "src/renderer/components/providers/ProviderUsageRail.test.tsx": {
+        "digest": "4570ac6c74ae4bf37c7195bd884ed60da1ef9685f7ac4f868f449caf6776c146",
+        "cases": [1, 7, 11]
+      },
+      "src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.test.tsx": {
+        "digest": "7775ae5f460c6b5433e758c5b1e7b2fd9ed94474fef751bbddbfb57b86020073",
+        "cases": [1, 4, 5]
+      },
+      "src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.test.tsx": {
+        "digest": "9135f0fcf9cf675ba1c39c82ef1a959ade68235cd0483a1be5b86e682def7458",
+        "cases": [2, 7]
+      },
+      "src/renderer/components/providers/usageProviders.test.ts": {
+        "digest": "0f60d1bd25f4cd4499c05f6995e6523ff9b3a9b72ef5258b858d01bbcfc2b850",
+        "cases": [1]
+      }
+    }
   }
 }

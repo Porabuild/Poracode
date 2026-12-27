@@ -118,24 +118,33 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
             icon: .Some(.Plus), glyph: 16.0, width: side, height: side, label: false, center: true
             active: s.page == .Draft || (s.surface == .Desktop && s.page == .Start)
         }, .NewThread)
-        v.scroll("threads", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+        v.scroll("threads", ui.Box { h: .Fill, w:.Fixed(32.0), align: .Center, gap:2.0,pad:ui.Insets {top:6.0} }) { mut v =>
             for i in 0..std.num.min(s.connection.workspace.threads.len(), s.navigation.visible) {
                 let row = s.connection.workspace.threads[i]
-                if row.done || row.archived { continue }
-                v.col_ix(i, ui.Box { w: .Fixed(side) }) { mut v =>
-                    compact_action(mut v, "open", row.title, .Bot, t, side, .Thread(i))
+                if row.status=="inactive" || row.done || row.archived {continue}
+                let active=s.page==.Conversation && row.id==s.connection.timeline.thread
+                v.col_ix(i, ui.Box {w:.Fixed(side)}) {mut v=>
+                    action_with_leading(mut v,"open",row.title,"",t,ActionStyle {
+                        width:side,height:side,label:false,center:true,active,inset:0.0
+                    },.Thread(i)) {mut v=>thread_mark(s,mut v,row,t)}
                 }
             }
         }
-        compact_action(mut v, "add", s.catalog.text("Add Project"), .FolderPlus, t, side, .AddProject)
         let fixed=if s.surface==.Desktop {342.0f32} else {318.0f32}
         let height=std.f32.max(0.0,v.height()-fixed).to_i64()
         let budget=state.rail_budget(state.RailInput {
             middle:.Some(height),threads:s.connection.workspace.threads.len(),items:link_count(s)
+            accounts:s.usage_rail.indices.len(),machines:s.usage_rail.visible && s.usage_rail.remote
         })
-        pinned_links(s,mut v,true,budget.count+(if budget.more {1u64} else {0u64}))
-        release_link(s,mut v,true)
+        quota_rail(s,mut v,.Some(budget))
+        v.col("middle",ui.Box {w:.Fixed(side),gap:4.0,pad:ui.Insets {bottom:23.0}}) {mut v=>
+            if s.releases.announce {release_link(s,mut v,true)}
+            pinned_links(s,mut v,true,budget.count+(if budget.more {1u64} else {0u64}))
+            if !s.releases.announce {release_link(s,mut v,true)}
+            compact_action(mut v,"add",s.catalog.text("Add Project"),.FolderPlus,t,side,.AddProject)
+        }
         compact_action(mut v, "settings", s.catalog.text("Settings"), .SlidersHorizontal, t, side, .Settings)
+        v.spacer("footer-gap",.Fixed(1.0),.Fixed(0.0))
         compact_action(mut v, "expand", s.catalog.text("Show sidebar"), .PanelLeft, t, side,
             if v.width() < 890.0 { .ExpandRail } else { .Sidebar })
     }
@@ -175,12 +184,13 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
                 ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: s.page == .Draft || (s.page == .Start && !web) }, .NewThread)
         }
         v.scroll("threads", ui.Box { h: .Fill, gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
+        quota_rail(s,mut v,.None)
         let entry = ActionStyle { muted: true, size: 14.0, glyph: 16.0 }
         action(mut v, "workspace", s.catalog.text("Switch workspace"), s.catalog.text("Work"), t,
-            ActionStyle { icon: .Some(.Briefcase), trailing: .Some(.ChevronsUpDown), width: 100.0, ..entry }, .Home)
+            ActionStyle { icon: .Some(.Briefcase), trailing: .Some(.ChevronsUpDown), ..entry }, .Home)
         let room=std.f32.max(1.0,std.f32.floor((v.height()-341.0)/36.0)).to_u64()
-        pinned_links(s,mut v,false,room)
         release_link(s,mut v,false)
+        pinned_links(s,mut v,false,room)
         action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
             ActionStyle { icon: .Some(.SlidersHorizontal), ..entry }, .Settings)
         action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), t,

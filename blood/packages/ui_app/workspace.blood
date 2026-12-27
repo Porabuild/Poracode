@@ -118,7 +118,10 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let browser_home = desktop_web && (s.page == .Start || s.page == .Home) && !s.terminal_open
         let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !desktop_web && !small))
         let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
-        let panel = if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) } else { panel_width(s, v.width(), sidebar) }
+        let usage=s.usage_rail.open
+        let panel=if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
+            else if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) }
+            else { panel_width(s, v.width(), sidebar) }
         let content = v.width() - sidebar - panel
         let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
         let bg = if small { mobile_theme(t).background } else { t.background }
@@ -142,10 +145,14 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            if s.workflow.open { workflow_view(s,mut v,panel) }
+            if s.workflow.open && !usage { workflow_view(s,mut v,panel) }
+            else if usage && panel>0.0 {usage_rail_panel(s,mut v,panel)}
             else if panel > 0.0 { git_panel(s, mut v, panel) }
         }
-        if panel == 0.0 && s.git.visible { git_overlay(s, mut v) }
+        if panel == 0.0 && s.git.visible && !usage { git_overlay(s, mut v) }
+        if usage && panel==0.0 {usage_rail_overlay(s,mut v)}
+        if s.usage_rail.chooser {usage_rail_host(s,mut v)}
+        if !small && s.usage_hint.visible {usage_hover(s,mut v)}
     }
     if small && !s.workflow.open && !s.git.visible && !s.terminal_open && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)

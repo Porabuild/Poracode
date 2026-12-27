@@ -42,6 +42,8 @@ pub enum Msg {
     PullRequests { event: PullRequestsAction }
     Automations { event:AutomationsAction }
     Meter { action:MeterAction }
+    UsageRail {event:UsageRailAction}
+    UsageHint {event:UsageHint}
     ExpandError
     HideError
     Show { menu: Menu }
@@ -120,6 +122,9 @@ pub struct Model {
     pub return_page:Page = .Start
     pub releases:state.Releases = state.Releases {}
     pub meter: Meter = Meter {}
+    pub usage_rail:state.UsageRail=state.UsageRail.new()
+    pub usage_press:UsagePress=UsagePress {}
+    pub usage_hint:UsageHover=UsageHover {}
     pub audio:state.AudioSettings=state.AudioSettings {}
     pub voice:state.Voice=state.Voice {}
     pub media:state.Media=state.Media {}
@@ -320,6 +325,8 @@ impl ui.App<Msg> for Model {
             .PullRequests(event) => s.pullreq_action(event)
             .Automations(event) => s.automations_action(event)
             .Meter(action) => s.meter_action(action)
+            .UsageRail(event)=>s.usage_rail_action(event)
+            .UsageHint(event)=>s.usage_hint_action(event,mut cmds)
             .ExpandError => {
                 s.meter.preview = false
                 s.error_expanded = !s.error_expanded
