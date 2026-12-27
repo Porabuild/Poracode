@@ -1,0 +1,85 @@
+namespace execd
+
+priv struct Rule {
+    id: str,
+    condition: str,
+    priority: i64,
+    pattern: str,
+    regex: Option<Regex>,
+    status: str = "",
+    attention: str = "",
+    hints: str = "",
+    response: str = ""
+}
+
+priv struct Rules {
+    status: Vec<Rule> = [],
+    responses: Vec<Rule> = [],
+    current: str = "inactive"
+}
+
+priv fn status_word(text: str, attention: bool) -> bool {
+    match text {
+        "working" | "needs_approval" | "needs_reply" | "error" => true,
+        "inactive" | "launching" | "idle" | "finished" => !attention,
+        "none" => attention,
+        _ => false
+    }
+}
+
+priv fn parse_hints(mut f: Fields) -> str fails { Invalid } {
+    let .Some(value) = f.data.remove("hints") else { return "" }
+    if value.is_null() { return "" }
+    let hints = fields(value)?
+    let result = ""
+    for key in ["planMode", "approvalPolicy", "model", "effort", "corroborated"] {
+        let .Some(entry) = hints.data.remove(key) else { continue }
+        if key == "planMode" || key == "corroborated" {
+            if !entry.is_bool() { fail .Rejected }
+        } else {
+            if entry.is_null() { continue }
+            let .Some(text) = entry.as_str() else { fail .Rejected }
+            if !valid_text(text, 8192, false) { fail .Rejected }
+        }
+        result.push(",\"$key\":${entry.encode()}")
+    }
+    hints.finish()?
+    result
+}
+
+priv fn rule_list(mut f: Fields, key: str, response: bool) -> Vec<Rule> fails { Invalid } {
+    let rules: Vec<Rule> = []
+    let .Some(values) = f.data.remove(key) else { return rules }
+    if !values.is_array() || values.len() > 256 { fail .Rejected }
+    for i in 0..values.len() {
+        let .Some(obj) = values.at_view(i) else { fail .Rejected }
+        let data = fields(obj)?
+        let id = data.text("id")?
+        let condition = data.text("condition")?
+        let kind = data.text("kind")?
+        let pattern = data.text("pattern")?
+        let .Some(priority) = data.take("priority")?.as_i64() else { fail .Rejected }
+        if !valid_text(id, 200, true) || !valid_text(pattern, 8192, true) || priority < -2147483648 || priority > 2147483647
+           || (condition != "always" && !status_word(condition, false)) || (kind != "regex" && kind != "substring") { fail .Rejected }
+        let regex: Option<Regex> = if kind == "regex" { .Some(compile_regex(pattern)?) } else { .None }
+        let rule = Rule { id, condition, priority, pattern, regex }
+        if response {
+            rule.response = data.text("response")?
+            if !valid_text(rule.response, 8192, true) { fail .Rejected }
+        } else {
+            rule.status = data.text("status")?
+            rule.attention = data.text("attention")?
+            if !status_word(rule.status, false) || !status_word(rule.attention, true) { fail .Rejected }
+            rule.hints = parse_hints(mut data)?
+        }
+        data.finish()?
+        rules.push(rule)
+    }
+    rules
+}
+
+priv fn parse_rules(mut f: Fields) -> Rules fails { Invalid } {
+    let status = rule_list(mut f, "statusRules", false)?
+    let responses = rule_list(mut f, "autoResponseRules", true)?
+    Rules { status, responses }
+}

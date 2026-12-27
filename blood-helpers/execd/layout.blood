@@ -1,0 +1,64 @@
+namespace execd
+
+// The on-disk tables and triggers are the versioned SQLite contract.
+// Keep DDL byte-compatible so either helper can reopen the same store.
+priv const CREATE_V4: str = r#"BEGIN EXCLUSIVE;
+                PRAGMA application_id=1346721860; PRAGMA user_version=4;
+                CREATE TABLE state(id INTEGER PRIMARY KEY CHECK(id=1), root_id TEXT NOT NULL, store_id TEXT NOT NULL,
+                  highest_epoch INTEGER NOT NULL CHECK(highest_epoch>=0), authority TEXT,
+                  highest_seq INTEGER NOT NULL CHECK(highest_seq>=0), admitted_count INTEGER NOT NULL CHECK(admitted_count>=0),
+                  saturated INTEGER NOT NULL CHECK(saturated IN (0,1)));
+                CREATE TABLE instances(id TEXT PRIMARY KEY, boot_id TEXT NOT NULL, pid INTEGER NOT NULL,
+                  creation_ticks TEXT NOT NULL, session_id TEXT NOT NULL, closed INTEGER NOT NULL CHECK(closed IN (0,1)), created_at INTEGER NOT NULL);
+                CREATE TABLE executions(generation_id TEXT COLLATE NOCASE PRIMARY KEY, operation_id TEXT COLLATE NOCASE NOT NULL UNIQUE,
+                  operation_seq INTEGER NOT NULL UNIQUE CHECK(operation_seq>0), lease_id TEXT COLLATE NOCASE NOT NULL UNIQUE,
+                  scope_key TEXT NOT NULL, claim_epoch INTEGER NOT NULL CHECK(claim_epoch>0),
+                  state TEXT NOT NULL CHECK(state IN ('starting','running','exited','retiring','retired','unresolved','not-admitted')),
+                  pid INTEGER, creation_ticks TEXT, job_name TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, cols INTEGER NOT NULL, rows INTEGER NOT NULL,
+                  exit_code INTEGER, proof INTEGER NOT NULL DEFAULT 0 CHECK(proof IN (0,1)),
+                  error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);"#
+
+priv const CREATE_TOTALS: str = r#"CREATE INDEX IF NOT EXISTS executions_scope_state ON executions(scope_key,state);
+            CREATE TEMP TABLE inventory_sizes(seq INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
+            CREATE TEMP TABLE inventory_totals(id INTEGER PRIMARY KEY, count INTEGER NOT NULL, bytes INTEGER NOT NULL);
+            INSERT INTO inventory_totals VALUES(1,0,0);
+            CREATE TEMP TRIGGER inventory_insert AFTER INSERT ON inventory_sizes BEGIN
+              UPDATE inventory_totals SET count=count+1,bytes=bytes+NEW.bytes WHERE id=1; END;
+            CREATE TEMP TRIGGER inventory_update AFTER UPDATE ON inventory_sizes BEGIN
+              UPDATE inventory_totals SET bytes=bytes+NEW.bytes-OLD.bytes WHERE id=1; END;"#
+
+priv const UPGRADE_V5: str = r#"ALTER TABLE state ADD COLUMN highest_incarnation INTEGER NOT NULL DEFAULT 0 CHECK(highest_incarnation>=0);
+            ALTER TABLE state ADD COLUMN incarnation_instance TEXT;
+            ALTER TABLE state ADD COLUMN readoption_count INTEGER NOT NULL DEFAULT 0 CHECK(readoption_count>=0);
+            CREATE TABLE readoptions(operation_id TEXT COLLATE NOCASE PRIMARY KEY,
+              operation_seq INTEGER NOT NULL UNIQUE CHECK(operation_seq>0),
+              generation_id TEXT COLLATE NOCASE NOT NULL, old_lease_id TEXT COLLATE NOCASE NOT NULL,
+              new_lease_id TEXT COLLATE NOCASE NOT NULL UNIQUE, stream_id TEXT COLLATE NOCASE NOT NULL,
+              claim_epoch INTEGER NOT NULL CHECK(claim_epoch>0));
+            PRAGMA user_version=5;"#
+
+priv const UPGRADE_V6: str = r#"CREATE TABLE recovery_meta(id INTEGER PRIMARY KEY CHECK(id=1),
+            migration_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0 AND revision<=9007199254740991),
+            fence_key TEXT, fence_revision INTEGER, receipt_key TEXT, receipt_revision INTEGER);
+            CREATE TABLE final_dispositions(generation_id TEXT COLLATE NOCASE PRIMARY KEY,
+            disposition TEXT NOT NULL CHECK(disposition IN ('unknown','pending','acknowledged','gap')),
+            from_byte INTEGER, to_byte INTEGER,
+            CHECK((disposition='pending' AND from_byte IS NOT NULL AND to_byte IS NOT NULL AND from_byte>=0 AND to_byte>=from_byte)
+              OR (disposition!='pending' AND from_byte IS NULL AND to_byte IS NULL)));
+            INSERT INTO final_dispositions SELECT generation_id,'unknown',NULL,NULL FROM executions;
+            CREATE INDEX executions_live_seq ON executions(operation_seq) WHERE state NOT IN ('retired','not-admitted');
+            CREATE INDEX readoptions_generation_seq ON readoptions(generation_id,operation_seq);
+            CREATE INDEX readoptions_old_lease ON readoptions(old_lease_id);
+            CREATE INDEX final_pending ON final_dispositions(disposition);
+            CREATE TRIGGER recovery_execution_insert AFTER INSERT ON executions BEGIN
+              INSERT INTO final_dispositions VALUES(NEW.generation_id,'unknown',NULL,NULL);
+              UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1; END;
+            CREATE TRIGGER recovery_execution_update AFTER UPDATE ON executions BEGIN
+              UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1; END;
+            CREATE TRIGGER recovery_readoption_insert AFTER INSERT ON readoptions BEGIN
+              UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1; END;
+            CREATE TRIGGER recovery_state_update AFTER UPDATE OF highest_epoch,authority,highest_seq,highest_incarnation,incarnation_instance ON state BEGIN
+              UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1; END;
+            CREATE TRIGGER recovery_final_update AFTER UPDATE ON final_dispositions BEGIN
+              UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1; END;"#
+

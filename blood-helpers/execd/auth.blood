@@ -1,0 +1,174 @@
+namespace execd
+
+priv struct Provision {
+    version: u64,
+    root: str,
+    instance: str,
+    endpoint: str,
+    key: Vec<u8>,
+    migration: str,
+    create: bool
+}
+
+@derive(Eq)
+priv struct Authority { epoch: u64 = 0, instance: str = "" }
+
+priv fn authority(mut f: Fields) -> Authority fails { Invalid } {
+    let epoch = f.positive("rootEpoch")?
+    Authority { epoch, instance: f.uuid("authorityInstanceId")? }
+}
+
+priv fn provision(bytes: [u8]) -> Provision fails { Invalid } {
+    let f = decode(bytes)?
+    let root = f.uuid("rootId")?
+    let instance = f.uuid("executorInstanceId")?
+    let endpoint = f.text("pipeEndpoint")?
+    let key = f.proof("controlKey")?
+    let version = f.number("protocolVersion")?
+    let migration = if version == INVENTORY_VERSION { f.canonical("migrationId")? }
+        else if version == VERSION { "" } else { fail .Rejected }
+    let mode = f.text("storeMode")?
+    if mode != "create" && mode != "open" { fail .Rejected }
+    if std.os.target() is .Windows {
+        if endpoint != "\\\\.\\pipe\\poracode-execd-$root-$instance" { fail .Rejected }
+    } else if endpoint.len() > 100 || !endpoint.starts_with("/") || !endpoint.ends_with(".sock") || endpoint.contains("\0") {
+        fail .Rejected
+    }
+    f.finish()?
+    Provision { root, instance, version, endpoint, key, migration, create: mode == "create" }
+}
+
+priv struct Connect {
+    root: str,
+    instance: str,
+    client: str,
+    auth: Authority,
+    incarnation: u64,
+    proof: Vec<u8>
+}
+
+priv fn connection(cfg: Provision, data: [u8]) -> Connect fails { Invalid } {
+    let f = decode(data)?
+    if f.text("type")? != "connect" || f.number("protocolVersion")? != cfg.version { fail .Rejected }
+    if cfg.version == INVENTORY_VERSION && f.canonical("migrationId")? != cfg.migration { fail .Rejected }
+    let root = f.uuid("rootId")?
+    let instance = f.uuid("executorInstanceId")?
+    let client = f.hex("clientNonce", 48)?
+    let auth = authority(mut f)?
+    let incarnation = f.positive("incarnation")?
+    let proof = f.proof("clientProof")?
+    f.finish()?
+    Connect { root, instance, client, auth, incarnation, proof }
+}
+
+priv struct Evidence {
+    store: str,
+    boot: str,
+    pid: u32,
+    ticks: str,
+    accepted: Authority = Authority {},
+    incarnation: u64 = 0,
+    highest: u64 = 0
+}
+
+priv fn service_info(cfg: Provision, e: Evidence, nonce: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if !nonce.is_empty() {
+        w.field_str("type", "server-challenge")
+        w.field_str("executorInstanceId", cfg.instance)
+        w.field_str("executorStoreId", e.store)
+        w.field_str("executorVersion", "0.5.0")
+        w.field_str("pipeEndpoint", cfg.endpoint)
+        w.field_u64("protocolVersion", cfg.version)
+        w.field_str("serverNonce", nonce)
+    } else {
+        w.field_str("executorVersion", "0.5.0")
+        w.field_u64("protocolVersion", cfg.version)
+        w.field_str("platform", wire.platform())
+        w.field_str("arch", wire.arch())
+    }
+    w.field_u64("pid", e.pid.to_u64())
+    w.field_str("creationTicks", e.ticks)
+    w.field_str("bootId", e.boot)
+    if nonce.is_empty() {
+        w.field_str("executorInstanceId", cfg.instance)
+        w.field_str("executorStoreId", e.store)
+    }
+    w.field_u64("highestAcceptedEpoch", e.accepted.epoch)
+    w.field_u64("highestAdmittedOperationSeq", e.highest)
+    w.key("capabilities")
+    w.begin_array()
+    for cap in capabilities(cfg.version) { w.str(cap) }
+    w.end_array()
+    if nonce.is_empty() {
+        w.field_u64("v", cfg.version)
+        w.field_str("rootId", cfg.root)
+        w.field_str("type", "service-ready")
+    }
+    if !cfg.migration.is_empty() { w.field_str("migrationId", cfg.migration) }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv struct Handshakes {
+    nonces: Set<str> = Set.new(),
+    epoch: u64 = 0,
+    incarnation: u64 = 0
+}
+
+priv fn challenge(mut h: Handshakes, cfg: Provision, e: Evidence) -> str needs { oscrypto.Native } fails { Invalid } {
+    let .Some(bytes) = oscrypto.random(24) else { fail .Rejected }
+    let nonce = std.enc.hex_str(bytes)
+    if !h.nonces.insert(nonce.clone()) { fail .Rejected }
+    service_info(cfg, e, nonce)
+}
+
+priv struct Denied { reason: str }
+
+priv fn transcript(cfg: Provision, request: Connect, line: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    if cfg.version == INVENTORY_VERSION {
+        bytes.push_str("execd-v6\0")
+        bytes.push_str(cfg.migration)
+        bytes.push_byte(0)
+    } else { bytes.push_str("execd-v3\0") }
+    bytes.push_str(line)
+    bytes.push_byte(0)
+    bytes.push_str(cfg.endpoint)
+    bytes.push_byte(0)
+    bytes.push_str(cfg.root)
+    bytes.push_byte(0)
+    bytes.push_u64(request.auth.epoch)
+    bytes.push_byte(0)
+    bytes.push_str(request.auth.instance)
+    bytes.push_byte(0)
+    bytes.push_u64(request.incarnation)
+    bytes.push_byte(0)
+    bytes.push_str(request.client)
+    bytes.push_byte(0)
+    bytes
+}
+
+// HMAC is provided by CommonCrypto, OpenSSL 3 or BCrypt. Bind the exact
+// challenge bytes and never accept a stale or replayed authority offer.
+priv fn authenticate(mut h: Handshakes, cfg: Provision, e: Evidence, request: Connect, line: str) -> str
+    needs { oscrypto.Native } fails { Denied } {
+    let deny = Denied { reason: "authentication" }
+    if request.root != cfg.root || request.instance != cfg.instance || !h.nonces.insert(request.client.clone()) { fail deny }
+    let bytes = transcript(cfg, request, line)
+    let .Some(expected) = oscrypto.hmac(cfg.key, bytes) else { fail deny }
+    if !oscrypto.same(expected, request.proof) { fail deny }
+    let epoch = request.auth.epoch
+    if epoch < e.accepted.epoch || (epoch == e.accepted.epoch && request.auth.instance != e.accepted.instance)
+        || epoch < h.epoch { fail Denied { reason: "stale-epoch" } }
+    if (epoch == e.accepted.epoch && request.incarnation <= e.incarnation)
+        || (epoch == h.epoch && request.incarnation <= h.incarnation) {
+        fail Denied { reason: "stale-incarnation" }
+    }
+    bytes.push_byte(1)
+    let .Some(proof) = oscrypto.hmac(cfg.key, bytes) else { fail deny }
+    h.epoch = epoch
+    h.incarnation = request.incarnation
+    std.enc.hex_str(proof)
+}

@@ -30,7 +30,7 @@ def drivers():
                 "--extern", f"poracode_relay={RUST / 'libporacode_relay.rlib'}",
                 "-L", f"dependency={deps}", "-o", rs]
         if WINDOWS:
-            args.extend(["--target", "x86_64-pc-windows-msvc"])
+            args.extend(["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"])
         # Use the pinned toolchain and the same release library as the reference CLI.
         sp.run(args, cwd=NATIVE, check=True)
         for folder in ("common", "relay-server", "crypto"):

@@ -1,0 +1,56 @@
+namespace execd
+
+priv struct Found { index: u64, line: str }
+
+priv fn best_match(rules: Vec<Rule>, current: str, text: str) -> Option<Found> {
+    if rules.is_empty() { return .None }
+    let found: Option<Found> = .None
+    let priority: i64 = -2147483649
+    let lines = text.split("\n")
+    for slot in 0..lines.len() {
+        let line = lines[slot].clone()
+        if slot + 1 < lines.len() && line.ends_with("\r") { line = line[0..line.len()-1].clone() }
+        if line.is_empty() { continue }
+        for i in 0..rules.len() {
+            if rules[i].priority <= priority || (rules[i].condition != "always" && rules[i].condition != current) { continue }
+            let matched = if rules[i].regex is .Some(compiled) { regex_matches(compiled, line) }
+                else { line.contains(rules[i].pattern) }
+            if matched {
+                priority = rules[i].priority
+                found = .Some(Found { index: i, line: line.clone() })
+            }
+        }
+    }
+    found
+}
+
+priv struct Notices { osc: str = "", status: str = "", response: str = "" }
+
+priv fn terminal_frames(mut terminal: Terminal, mut rules: Rules, data: [u8]) -> Notices {
+    let scan = scan_terminal(mut terminal, data)
+    let events = Notices {}
+    if !scan.events.is_empty() {
+        let items = std.text.join(scan.events, ",")
+        events.osc = "\"events\":[$items],\"latestTitle\":${terminal.title},\"latestCwd\":${terminal.cwd}"
+    }
+    if scan.text.is_empty() { return events }
+    if best_match(rules.status, rules.current, scan.text) is .Some(found) {
+        let id = quote(rules.status[found.index].id)
+        rules.current = rules.status[found.index].status.clone()
+        let attention = rules.status[found.index].attention.clone()
+        let hints = rules.status[found.index].hints.clone()
+        events.status = "\"ruleId\":$id,\"status\":\"${rules.current}\",\"attention\":\"$attention\",\"line\":${quote(found.line)}$hints"
+    }
+    if best_match(rules.responses, rules.current, scan.text) is .Some(found) {
+        let id = quote(rules.responses[found.index].id)
+        let reply = quote(rules.responses[found.index].response)
+        events.response = "\"ruleId\":$id,\"response\":$reply,\"line\":${quote(found.line)}"
+    }
+    events
+}
+
+priv fn optional_event(mut d: Daemon, kind: str, id: Execution, extra: str) {
+    if extra.is_empty() { return }
+    let line = envelope(d.cfg, kind, "${execution_fields(id)},$extra")
+    if (try control(line, d.binary)) is .Ok(bytes) { enqueue(mut d.current, move bytes) }
+}

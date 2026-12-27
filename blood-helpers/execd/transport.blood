@@ -1,0 +1,191 @@
+namespace execd
+
+priv extern service Channel {
+    fn listen(path: std.ffi.CStr) -> i64 = "pc_ipc_listen"
+    fn accept(listener: i64) -> i64 = "pc_ipc_accept"
+    fn stop(listener: i64) = "pc_ipc_stop"
+    fn read(handle: i64, mut out: [u8]) -> i64 = "pc_ipc_read"
+    fn write(handle: i64, bytes: [u8]) -> i64 = "pc_ipc_write"
+    fn close(handle: i64) = "pc_ipc_close"
+    fn wait(listener: i64, handles: [u8], timeout: i32) = "pc_ipc_wait"
+}
+
+priv struct Packet { bytes: std.bytes.Bytes, offset: u64 = 0 }
+priv struct Link {
+    handle: i64 = 0,
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    start: u64 = 0,
+    scan: u64 = 0,
+    queued: std.VecDeque<Packet> = std.VecDeque.new<Packet>(),
+    bytes: u64 = 0,
+    blocked: u64 = 0,
+    sent: u64 = 0,
+    written: u64 = 0,
+    failed: bool = false
+}
+
+priv struct Candidate {
+    link: Link,
+    challenge: str,
+    deadline: u64,
+    rejected: bool = false
+}
+
+priv struct Listener {
+    handle: i64,
+    handshakes: Handshakes = Handshakes {},
+    candidates: Vec<Candidate> = [],
+    scratch: Vec<u8> = Vec.filled<u8>(65536, 0)
+}
+
+priv fn listen(cfg: Provision) -> i64 needs { Channel, std.sys.Fs } {
+    if !(std.os.target() is .Windows) {
+        let dir = std.path.parent_in(.Posix, cfg.endpoint) catch { NotFound { .. } => return 0 }
+        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 0 }
+    }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(cfg.endpoint) catch { std.Malformed { .. } => return 0 }
+        Channel.listen(path)
+    }
+}
+
+priv fn dispose(mut link: Link) needs { Channel } {
+    if link.handle != 0 { Channel.close(link.handle) }
+    link = Link {}
+}
+
+priv fn enqueue(mut link: Link, move bytes: std.bytes.Bytes) {
+    if link.handle == 0 || link.failed { return }
+    // A non-reading peer must not make queued control traffic unbounded.
+    if bytes.len() + link.bytes > 67108864 { link.failed = true; return }
+    link.sent += 1
+    link.bytes += bytes.len()
+    link.queued.push_back(Packet { bytes: move bytes })
+}
+
+priv fn write_control(mut link: Link, line: str, binary: bool) {
+    let bytes = control(line, binary) catch { Invalid.Rejected => { link.failed = true; return } }
+    enqueue(mut link, move bytes)
+}
+
+priv fn flush(mut link: Link, now: u64) -> bool needs { Channel } {
+    let active = false
+    for _ in 0..64 {
+        let .Some(packet) = link.queued.pop_front() else { break }
+        let size = packet.bytes.len()
+        let sent = Channel.write(link.handle, packet.bytes.view_of()[packet.offset..size])
+        if sent < 0 { link.failed = true; break }
+        if sent == 0 {
+            link.queued.push_front(move packet)
+            if link.blocked == 0 { link.blocked = now }
+            break
+        }
+        active = true
+        link.blocked = 0
+        link.bytes -= sent.to_u64()
+        packet.offset += sent.to_u64()
+        if packet.offset < size { link.queued.push_front(move packet) }
+        else { link.written += 1 }
+    }
+    active
+}
+
+priv enum Inbound { Data(std.bytes.Bytes), Closed, Oversized, Idle }
+
+// Find a complete line without rescanning old chunks or shifting a long
+// suffix on every read. The cap includes the terminating LF.
+priv fn read_line(mut link: Link, mut scratch: Vec<u8>) -> Inbound needs { Channel } {
+    loop {
+        let n = link.input.len()
+        let lf = std.bytes.find_byte(link.input, link.scan, n, 10)
+        if lf - link.start >= MAX_FRAME { return .Oversized }
+        if lf < n {
+            let frame = std.bytes.Bytes.with_capacity(lf - link.start)
+            frame.push_bytes(link.input.view_of()[link.start..lf])
+            link.start = lf + 1
+            link.scan = link.start
+            return .Data(frame)
+        }
+        link.scan = n
+        if link.start > 0 && link.start >= n - link.start {
+            let rest = n - link.start
+            if rest > 0 { link.input.copy_within(0, link.start, rest) }
+            link.input.truncate(rest)
+            link.start = 0
+            link.scan = rest
+        }
+        let got = Channel.read(link.handle, mut scratch.slice_mut(0, scratch.len()))
+        if got == -2 { return .Idle }
+        if got <= 0 { return .Closed }
+        link.input.push_bytes(scratch[0..got.to_u64()])
+    }
+}
+
+priv fn reject(mut c: Candidate, reason: str) {
+    c.rejected = true
+    write_control(mut c.link, "{\"type\":\"connect-reject\",\"reason\":\"$reason\",\"detail\":\"Connection rejected\"}", false)
+}
+
+priv fn accept_clients(mut l: Listener, cfg: Provision, evidence: Evidence, live: bool, now: u64) -> bool
+    needs { Channel, oscrypto.Native } fails { Invalid } {
+    let any = false
+    for _ in 0..16 {
+        let handle = Channel.accept(l.handle)
+        if handle < 0 { fail .Rejected }
+        if handle == 0 { break }
+        any = true
+        let occupied = if live { 1 } else { 0 }
+        if l.candidates.len() + occupied >= 16 { Channel.close(handle); continue }
+        let line = challenge(mut l.handshakes, cfg, evidence) catch { Invalid.Rejected => {
+            Channel.close(handle)
+            continue
+        } }
+        let c = Candidate { link: Link { handle }, challenge: line.clone(), deadline: now + 10000 }
+        write_control(mut c.link, line, false)
+        l.candidates.push(move c)
+    }
+    any
+}
+
+priv fn authorize(mut c: Candidate, mut l: Listener, cfg: Provision, e: Evidence, now: u64) -> Option<Connect>
+    needs { Channel, oscrypto.Native } {
+    let _ = flush(mut c.link, now)
+    if c.link.failed || c.rejected { return .None }
+    if now >= c.deadline {
+        // The Windows pipe's overlapped write shares the expired handshake
+        // deadline, so no reply can be issued on that transport.
+        if std.os.target() is .Windows { c.link.failed = true } else { reject(mut c, "protocol") }
+        return .None
+    }
+    let incoming = read_line(mut c.link, mut l.scratch)
+    match incoming {
+        .Idle => .None,
+        .Closed | .Oversized => { reject(mut c, "protocol"); .None },
+        .Data(bytes) => {
+            let req = connection(cfg, bytes) catch { Invalid.Rejected => { reject(mut c, "protocol"); return .None } }
+            let proof = authenticate(mut l.handshakes, cfg, e, req, c.challenge) catch {
+                Denied { reason } => { reject(mut c, reason); return .None }
+            }
+            write_control(mut c.link, "{\"type\":\"connect-accept\",\"serverProof\":\"$proof\"}", false)
+            .Some(req)
+        }
+    }
+}
+
+priv fn watch(mut bytes: std.bytes.Bytes, link: Link) {
+    if link.handle == 0 { return }
+    bytes.push_u64_le(link.handle.to_u64())
+    bytes.push_byte(if link.bytes > 0 { 1 } else { 0 })
+}
+
+priv fn pause(l: Listener, link: Link, timeout: u64) needs { Channel } {
+    let handles = std.bytes.Bytes.with_capacity(17 * 9)
+    watch(mut handles, link)
+    for c in l.candidates { watch(mut handles, c.link) }
+    Channel.wait(l.handle, handles, timeout.to_i32())
+}
+
+priv fn stop_listener(move l: Listener) needs { Channel } {
+    for c in l.candidates { Channel.close(c.link.handle) }
+    Channel.stop(l.handle)
+}

@@ -1,0 +1,73 @@
+namespace execd
+
+// Native handles stay private to the executor. The child cannot start its
+// command until the executor releases the admission gate after durable writes.
+priv extern service Platform {
+    fn init() = "pc_ex_init"
+    fn close_bootstrap() = "pc_ex_close_bootstrap"
+    fn spawn(data: [u8], argc: u64, envc: u64, mode: u8, cols: u16, rows: u16, gated: u8) -> i64 = "pc_ex_spawn"
+    fn start(handle: i64) -> i32 = "pc_ex_start"
+    fn pid(handle: i64) -> u32 = "pc_ex_pid"
+    fn ticks(handle: i64) -> u64 = "pc_ex_ticks"
+    fn read(handle: i64, stderr: u8, mut out: [u8]) -> i64 = "pc_ex_read"
+    fn write(handle: i64, data: [u8]) -> i64 = "pc_ex_write"
+    fn resize(handle: i64, cols: u16, rows: u16) -> i32 = "pc_ex_resize"
+    fn signal(handle: i64, sig: i32) = "pc_ex_signal"
+    fn exited(handle: i64) -> i64 = "pc_ex_exited"
+    fn reap(handle: i64) -> i32 = "pc_ex_reap"
+    fn wait(handle: i64, stdin: i32, writing: i32, timeout: i32) = "pc_ex_wait"
+    fn stop(handle: i64, signal_number: i32) -> i32 = "pc_ex_stop"
+    fn empty(handle: i64) -> i32 = "pc_ex_empty"
+    fn reconcile(job: std.ffi.CStr, pid: u32, ticks: u64) -> i32 = "pc_ex_reconcile"
+    fn close(handle: i64) = "pc_ex_close"
+}
+
+@derive(Copy, Eq)
+priv enum Mode { Pty, Pipe, Merged, Tail }
+
+priv struct Start {
+    command: str,
+    args: Vec<str> = [],
+    cwd: str = ".",
+    env: Map<str, str> = Map.new(),
+    cols: u16 = 80,
+    rows: u16 = 24,
+    mode: Mode = .Pty
+}
+
+priv fn put_text(mut data: std.bytes.Bytes, value: str) -> bool {
+    if value.contains("\0") { return false }
+    data.push_str(value)
+    data.push_byte(0)
+    true
+}
+
+priv fn spawn(start: Start, job: str, held: bool) -> i64 needs { Platform } {
+    let bytes = std.bytes.Bytes.new()
+    if !put_text(mut bytes, job) || !put_text(mut bytes, start.cwd) || !put_text(mut bytes, start.command) { return 0 }
+    for arg in start.args { if !put_text(mut bytes, arg) { return 0 } }
+    for key in start.env.keys_view() {
+        let .Some(value) = start.env.get_view(key) else { return 0 }
+        if !put_text(mut bytes, key) || !put_text(mut bytes, value) { return 0 }
+    }
+    let mode: u8 = match start.mode { .Pty => 0, .Pipe => 1, .Merged => 2, .Tail => 3 }
+    let gate: u8 = if held { 1 } else { 0 }
+    Platform.spawn(bytes, start.args.len() + 1, start.env.len(), mode, start.cols, start.rows, gate)
+}
+
+priv struct Chunk { bytes: Vec<u8>, at: u64 = 0 }
+
+// A negative result means the child closed its input. A zero result is
+// backpressure. Partial writes keep the unconsumed suffix in the same chunk.
+priv fn write_chunk(handle: i64, mut c: Chunk) -> i64 needs { Platform } {
+    let n = Platform.write(handle, c.bytes[c.at..c.bytes.len()])
+    if n > 0 { c.at += n.to_u64() }
+    n
+}
+
+priv fn clock_ms() -> u64 needs { std.sys.Clock } { childio.milliseconds() }
+
+priv fn unix_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 1 } else { ns.to_u64() / 1000000 }
+}

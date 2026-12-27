@@ -1,0 +1,78 @@
+namespace execd
+
+priv fn word_char(regex: Regex, c: u32, unicode: bool) -> bool {
+    if c < 128 { return c == 95 || std.text.is_ascii_alnum(c.to_u8()) }
+    unicode && c < SCALAR_END && includes(regex.word, c)
+}
+
+priv fn assertion(regex: Regex, code: Code, previous: u32, current: u32) -> bool {
+    if code.op == .Start {
+        return previous == SCALAR_END || (code.value == 0 && code.flags.multiline
+            && (previous == 10 || (code.flags.crlf && previous == 13 && current != 10)))
+    }
+    if code.op == .End {
+        return current == SCALAR_END || (code.value == 0 && code.flags.multiline
+            && (if code.flags.crlf { current == 13 || (current == 10 && previous != 13) } else { current == 10 }))
+    }
+    let left = word_char(regex, previous, code.flags.unicode)
+    let right = word_char(regex, current, code.flags.unicode)
+    match code.op {
+        .Word => left != right, .NotWord => left == right, .Left => !left && right,
+        .Right => left && !right, .LeftHalf => !left, .RightHalf => !right, _ => false
+    }
+}
+
+priv fn accepts_char(regex: Regex, code: Code, c: u32) -> bool {
+    if c == SCALAR_END { return false }
+    match code.op {
+        .Dot => code.flags.dot_all || (c != 10 && (!code.flags.crlf || c != 13)),
+        .Class => includes(regex.classes[code.value], c),
+        .Literal => {
+            let actual = if code.flags.insensitive { case_key(c, code.flags.unicode) } else { c }
+            actual.to_u64() == code.value
+        },
+        _ => false
+    }
+}
+
+// One epoch per scalar, including the end sentinel. A program instruction is
+// visited at most once per epoch, even for nested empty repetitions.
+priv fn regex_matches(regex: Regex, line: str) -> bool {
+    let count = regex.program.len()
+    let active = Vec.with_capacity<u64>(count)
+    let next = Vec.with_capacity<u64>(count)
+    let seen = Vec.filled<u64>(count, 0)
+    let previous = SCALAR_END
+    let at: u64 = 0
+    loop {
+        let c = SCALAR_END
+        let width: u64 = 0
+        if at < line.len() {
+            if line.byte(at) < 128 {
+                c = line.byte(at).to_u32()
+                width = 1
+            } else {
+                let item = std.text.decode_char(line, at)
+                c = item.c.to_u64().to_u32()
+                width = item.len
+            }
+        }
+        active.push(regex.begin)
+        while !active.is_empty() {
+            let pc = active.pop() catch { NotFound { .. } => break }
+            if seen[pc] == at + 1 { continue }
+            seen[pc] = at + 1
+            let code = regex.program[pc]
+            match code.op {
+                .Match => return true,
+                .Split => { active.push(code.next); active.push(code.value) },
+                .Literal | .Class | .Dot => { if accepts_char(regex, code, c) { next.push(code.next) } },
+                _ => { if assertion(regex, code, previous, c) { active.push(code.next) } }
+            }
+        }
+        if c == SCALAR_END { return false }
+        previous = c
+        at += width
+        std.mem.swap(mut active, mut next)
+    }
+}

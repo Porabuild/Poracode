@@ -8,7 +8,7 @@ import subprocess as sp
 import tempfile
 from pathlib import Path
 
-from lab import BIN, ENTRIES, HELPERS, ROOT, executable, require
+from lab import BIN, ENTRIES, HELPERS, ROOT, WINDOWS, executable, require
 
 
 def blood(env, *args, cwd=ROOT, lint=False):
@@ -58,6 +58,9 @@ def main():
     if (ROOT / 'tls/package.blood').is_file():
         from curl_deps import prepare
         prepare()
+    if (ROOT / 'execd/package.blood').is_file():
+        from sqlite_deps import prepare
+        prepare()
     BIN.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="poracode-compiler-") as directory:
         scratch = Path(directory).resolve()
@@ -65,6 +68,9 @@ def main():
         for key in ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE"):
             path = Path(env.setdefault(key, str(scratch / key))).resolve()
             require(not path.is_relative_to(ROOT.parent), f"{key} must be outside the checkout")
+        if WINDOWS:
+            import windows_release
+            windows_release.configure(env)
         blood(env, "--version")
         if args.verify:
             blood(env, "check")
@@ -75,7 +81,10 @@ def main():
         for helper in args.helpers or HELPERS:
             if helper not in HELPERS:
                 parser.error(f"unknown helper {helper}")
-            blood(env, "build", ENTRIES[helper], "-o", executable(BIN, helper))
+            target = executable(BIN, helper)
+            blood(env, "build", ENTRIES[helper], "--release", "-o", target)
+            if WINDOWS:
+                windows_release.finish(env, helper, target)
 
 
 if __name__ == "__main__":

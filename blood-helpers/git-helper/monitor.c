@@ -1,5 +1,9 @@
 // Filesystem events only. Routing, filtering, rescan, and debounce are owned
 // by the Blood watch service. Read returns 0 (idle), -2 (rescan), or -1 (I/O).
+#ifdef _WIN32
+// Match the static CRT selected for packaged builds by windows_release.py.
+#undef _DLL
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

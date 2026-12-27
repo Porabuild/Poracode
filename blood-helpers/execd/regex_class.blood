@@ -1,0 +1,158 @@
+namespace execd
+
+// A set of scalar values is represented by alternating inclusive start and
+// exclusive end positions. Membership is a binary search. Operations on two
+// normalized sets are linear in their range counts.
+priv const SCALAR_END: u32 = 1114112
+priv struct CharSet { edges: Vec<u32> = [] }
+@derive(Copy, Eq)
+priv enum SetOp { Union, Intersect, Subtract, Xor }
+
+priv fn char_range(lo: u32, hi: u32) -> CharSet { CharSet { edges: [lo, hi + 1] } }
+
+@budget(max_heap_allocs: 0)
+priv fn includes(chars: CharSet, scalar: u32) -> bool {
+    let lo: u64 = 0
+    let hi = chars.edges.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if chars.edges[mid] <= scalar { lo = mid + 1 } else { hi = mid }
+    }
+    lo % 2 == 1
+}
+
+priv fn combine(a: CharSet, b: CharSet, op: SetOp) -> CharSet {
+    let out = CharSet {}
+    let i: u64 = 0
+    let j: u64 = 0
+    let prev = false
+    while i < a.edges.len() || j < b.edges.len() {
+        let left = if i < a.edges.len() { a.edges[i] } else { std.u32.MAX }
+        let right = if j < b.edges.len() { b.edges[j] } else { std.u32.MAX }
+        if left <= right { i += 1 }
+        if right <= left { j += 1 }
+        let x = i % 2 != 0
+        let y = j % 2 != 0
+        let next = match op {
+            .Union => x || y, .Intersect => x && y, .Subtract => x && !y, .Xor => x != y
+        }
+        if next != prev { out.edges.push(if left < right { left } else { right }); prev = next }
+    }
+    out
+}
+
+priv fn inverse(chars: CharSet) -> CharSet { combine(char_range(0, SCALAR_END-1), chars, .Subtract) }
+
+priv fn add_range(mut group: CharSet, lo: u32, hi: u32) {
+    let n = group.edges.len()
+    if n == 0 || lo > group.edges[n-1] {
+        group.edges.push(lo)
+        group.edges.push(hi+1)
+    } else if lo >= group.edges[n-2] {
+        if hi >= group.edges[n-1] { group.edges[n-1] = hi + 1 }
+    } else { group = combine(group, char_range(lo, hi), .Union) }
+}
+
+priv fn ascii_class(name: str) -> CharSet fails { Invalid } {
+    let edges: Vec<u32> = match name {
+        "alnum" => [48, 58, 65, 91, 97, 123],
+        "alpha" => [65, 91, 97, 123],
+        "ascii" => [0, 128], "blank" => [9, 10, 32, 33], "cntrl" => [0, 32, 127, 128],
+        "digit" => [48, 58], "graph" => [33, 127], "lower" => [97, 123], "print" => [32, 127],
+        "punct" => [33, 48, 58, 65, 91, 97, 123, 127],
+        "space" => [9, 14, 32, 33], "upper" => [65, 91],
+        "word" => [48, 58, 65, 91, 95, 96, 97, 123],
+        "xdigit" => [48, 58, 65, 71, 97, 103],
+        _ => fail .Rejected
+    }
+    CharSet { edges }
+}
+
+priv fn normalized_name(text: str) -> str {
+    let name = std.text.ascii_lower_str(text)
+    let begin: u64 = if name.starts_with("is") { 2 } else { 0 }
+    let buf = std.bytes.Bytes.new()
+    for i in begin..name.len() {
+        let ch = name.byte(i)
+        if ch < 128 && ch != 45 && ch != 95 && ch != 32 { buf.push_byte(ch) }
+    }
+    let key = std.text.from_utf8_lossy(buf)
+    if begin != 0 && key == "c" { "isc" } else { key }
+}
+
+priv fn property_key(text: str) -> str fails { Invalid } {
+    let parts = std.text.replace(text, ":", "=").split("=")
+    if parts.len() > 2 { fail .Rejected }
+    let key = normalized_name(parts[0])
+    if parts.len() == 1 { return key }
+    let value = normalized_name(parts[1])
+    "$key=$value"
+}
+
+priv fn leb(data: [u8], mut at: u64) -> u32 fails { Invalid } {
+    let result: u32 = 0
+    let factor: u32 = 1
+    for _ in 0..3 {
+        if at >= data.len() { fail .Rejected }
+        let byte = data[at]
+        at += 1
+        result += (byte & 127).to_u32() * factor
+        if byte < 128 { return result }
+        factor *= 128
+    }
+    fail .Rejected
+}
+
+priv fn unicode_class(key: str) -> CharSet fails { Invalid } {
+    if key.is_empty() || key.contains("|") || key.contains("\n") { fail .Rejected }
+    let pos = CLASS_DATA.find("|$key|") catch { _ => fail .Rejected }
+    let end = std.bytes.find_byte(CLASS_DATA, pos, CLASS_DATA.len(), 10)
+    let start = std.bytes.find_byte(CLASS_DATA, pos, end, 58)
+    if start == end { fail .Rejected }
+    let data = std.enc.base64_decode_vec(CLASS_DATA[start + 1..end], .Standard) catch { _ => fail .Rejected }
+    let group = CharSet {}
+    let offset: u64 = 0
+    let cp: u32 = 0
+    while offset < data.len() {
+        cp += leb(data, mut offset)?
+        group.edges.push(cp)
+        cp += leb(data, mut offset)? + 1
+        group.edges.push(cp)
+    }
+    group
+}
+
+@budget(max_heap_allocs: 0)
+priv fn case_key(scalar: u32, unicode: bool) -> u32 {
+    if scalar < 128 {
+        if scalar >= 97 && scalar <= 122 { return scalar - 32 }
+        return scalar
+    }
+    if !unicode { return scalar }
+    let lo: u64 = 0
+    let hi = SIMPLE_FOLD.len() / 2
+    while lo < hi {
+        let mid = (hi + lo) / 2
+        let cp = SIMPLE_FOLD[mid * 2]
+        if cp == scalar { return SIMPLE_FOLD[mid * 2 + 1] }
+        if cp < scalar { lo = mid + 1 } else { hi = mid }
+    }
+    scalar
+}
+
+priv fn caseless(chars: CharSet, unicode: bool) -> CharSet {
+    let keys: Set<u32> = Set.new()
+    let last = SIMPLE_FOLD.len() / 2
+    for i in 0..last {
+        let cp = SIMPLE_FOLD[2*i]
+        if !unicode && cp >= 128 { break }
+        if includes(chars, cp) { let _ = keys.insert(SIMPLE_FOLD[2*i+1]) }
+    }
+    let extra = CharSet {}
+    for i in 0..last {
+        let cp = SIMPLE_FOLD[2*i]
+        if !unicode && cp >= 128 { break }
+        if keys.contains(SIMPLE_FOLD[2*i+1]) { add_range(mut extra, cp, cp) }
+    }
+    combine(chars, extra, .Union)
+}

@@ -1,0 +1,186 @@
+namespace execd
+
+priv fn feed_child(s: Store, mut child: Running, now: u64) -> bool needs { Platform, Sqlite } fails { StoreError } {
+    let .Some(chunk) = child.input.pop_front() else { return false }
+    let count = write_chunk(child.handle, mut chunk)
+    if count < 0 {
+        begin_close(s, mut child, now)?
+    } else if chunk.at == chunk.bytes.len() {
+        child.outstanding -= chunk.bytes.len()
+    } else { child.input.push_front(move chunk) }
+    count > 0
+}
+
+priv fn handle_bytes(mut d: Daemon, mut child: Running, data: [u8]) fails { StoreError } {
+    if child.discard { return }
+    let start = child.stream.end
+    let retained = append_at(mut child.stream, start, data) catch { _ => fail .Corrupt }
+    d.streams.total += retained
+    let live = d.opened && !child.orphan && d.ending == 0
+    if !live && std.os.target() is .Windows { return }
+    let notices = terminal_frames(mut child.terminal, mut child.rules, data)
+    if !live { return }
+    optional_event(mut d, "terminal-osc", child.exec, notices.osc)
+    optional_event(mut d, "terminal-status", child.exec, notices.status)
+    let frame = output(d.cfg, d.binary, child.exec, start, data) catch { _ => fail .Corrupt }
+    enqueue(mut d.current, move frame)
+    optional_event(mut d, "terminal-auto-response", child.exec, notices.response)
+}
+
+priv fn observe(s: Store, mut child: Running, now: u64) needs { Platform, Sqlite } fails { StoreError } {
+    if child.status >= 0 { return }
+    let status = Platform.exited(child.handle)
+    if status < -1 { fail .Corrupt }
+    if status < 0 { return }
+    child.status = (status.to_u64() & 0xffffffff).to_i64()
+    let forced = child.closing != 0 && std.os.target() is .Windows
+    if child.closing == 0 {
+        child.closing = now
+        child.paused = false
+        child.failed = Platform.stop(child.handle, 15) == 0
+    }
+    if std.os.target() is .Windows && Platform.reap(child.handle) != 1 { child.failed = true }
+    // ConPTY termination is not a natural process exit. The reference
+    // reports retirement without inventing a program exit status.
+    if forced { child.exited = true }
+    else { transition(s, child.exec.generation, "exited", child.status, "")? }
+}
+
+priv fn proof_ready(mut child: Running, now: u64) -> bool needs { Platform } {
+    if child.failed || child.status < 0 || !child.eof { return false }
+    if std.os.target() is .Windows {
+        let state = Platform.empty(child.handle)
+        if state < 0 && now >= child.closing + 100 { child.failed = true }
+        return state == 1
+    }
+    let interval: u64 = if std.os.target() is .MacOs { 100 } else { 25 }
+    if now < child.checked + interval { return false }
+    child.checked = now
+    let empty = Platform.empty(child.handle)
+    if empty < 0 { child.failed = true }
+    if empty == 1 { child.checks += 1 }
+    else { child.checks = 0 }
+    child.checks >= 2 && Platform.reap(child.handle) == 1
+}
+
+priv fn complete(mut d: Daemon, mut child: Running) needs { Sqlite, Platform } fails { StoreError } {
+    let id = child.exec
+    let key = lower(id.generation)
+    Platform.close(child.handle)
+    child.handle = 0
+    child.tail.zeroize()
+    let bytes = child.stream.end - child.stream.start
+    if d.store.recovery {
+        if d.ending != 0 && bytes > 0 { gap(d.store, id.generation)? }
+        else { final_range(d.store, id.generation, child.stream.start, child.stream.end)? }
+    }
+    transition(d.store, id.generation, "retired", -1, "")?
+    if bytes != 0 && d.ending == 0 {
+        let saved = std.mem.replace(mut child.stream, Retained {})
+        d.streams.archives.insert(key, Archive { exec: id.clone(), stream: move saved })
+    } else { d.streams.total -= bytes }
+    if d.ending == 0 && d.current.handle != 0 && (!child.orphan || (d.store.recovery && d.opened)) {
+        let kind = if child.orphan { "orphan-retired" } else { "retired" }
+        event(mut d, kind, id, if d.store.recovery { "\"proof\":$PROOF" } else { "" })
+        track_completion(mut d, id, child.forced)
+    }
+}
+
+priv fn pump_one(mut d: Daemon, mut child: Running, mut scratch: Vec<u8>, now: u64) -> bool
+    needs { Sqlite, Platform } fails { StoreError } {
+    let active = read_tail(mut child, mut scratch)
+    if now >= child.until && child.closing == 0 {
+        // Windows v5 relinquishes the orphan's retention budget on expiry.
+        // V6 records the final disposition for a later inventory instead.
+        if std.os.target() is .Windows {
+            if !d.store.recovery {
+                d.streams.total -= child.stream.end - child.stream.start
+                child.stream = Retained {}
+                child.discard = true
+            } else if !d.snapshot.id.is_empty() {
+                d.store.db.exec("UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1", [])?
+            }
+        }
+        begin_close(d.store, mut child, now)?
+    }
+    if child.closing == 0 && feed_child(d.store, mut child, now)? { active = true }
+    observe(d.store, mut child, now)?
+    if child.closing != 0 {
+        if now >= child.closing + 400 && now >= child.killed + 50 {
+            if Platform.stop(child.handle, 9) == 0 { child.failed = true }
+            child.killed = now
+        }
+        if now >= child.closing + 7000 && (!(std.os.target() is .Windows) || child.forced != 0 || d.ending != 0) {
+            transition(d.store, child.exec.generation, "unresolved", -1, "retirement deadline exceeded")?
+            gap(d.store, child.exec.generation)?
+            failure(mut d, child.exec, "retirement", "retirement deadline exceeded")
+            Platform.close(child.handle)
+            child.handle = 0
+            d.fatal = true
+            return true
+        }
+    }
+    let full = child.stream.end - child.stream.start >= STREAM_LIMIT
+    let congested = !child.orphan && d.current.queued.len() >= 16
+    let deliver = !congested && d.streams.replays.is_empty()
+    if !child.eof && (child.closing != 0 || (!child.paused && !full))
+        && (deliver || d.ending != 0 || (std.os.target() is .Windows && child.forced != 0))
+        && d.streams.total + CHUNK <= ROOT_LIMIT {
+        let count = Platform.read(child.handle, 0, mut scratch.slice_mut(0, CHUNK))
+        if count > 0 {
+            active = true
+            handle_bytes(mut d, mut child, scratch[0..count.to_u64()])?
+        } else if count != -2 { child.eof = true }
+    }
+    if child.status >= 0 && child.eof {
+        if !child.exited && d.opened && !child.orphan && d.ending == 0 {
+            event(mut d, "exited", child.exec, "\"exitCode\":${child.status}")
+            child.exited = true
+        }
+        if proof_ready(mut child, now) { complete(mut d, mut child)?; return true }
+        if std.os.target() is .Windows && child.failed {
+            // Missing job notifications make proof impossible for this lifetime.
+            // Report the unresolved generation without disconnecting its owner.
+            let key = lower(child.exec.generation)
+            Platform.close(child.handle)
+            child.handle = 0
+            child.tail.zeroize()
+            let _ = d.streams.unresolved.insert(key.clone())
+            transition(d.store, key, "unresolved", -1, "retirement unconfirmed")?
+            if child.stream.end > child.stream.start && d.ending == 0 {
+                final_range(d.store, key, child.stream.start, child.stream.end)?
+                let kept = std.mem.replace(mut child.stream, Retained {})
+                d.streams.archives.insert(key, Archive { exec: child.exec.clone(), stream: move kept })
+            } else { final_range(d.store, key, 0, 0)? }
+            if d.ending == 0 && !child.orphan {
+                failure(mut d, child.exec, "retirement", "retirement unconfirmed")
+                track_completion(mut d, child.exec, now + 7000)
+            }
+            return true
+        }
+    }
+    active
+}
+
+priv fn pump_children(mut d: Daemon, now: u64) -> bool needs { Platform, Sqlite } {
+    if d.streams.active.is_empty() { return false }
+    let scratch = std.mem.replace(mut d.streams.scratch, [])
+    let keys = d.streams.active.keys()
+    let any = false
+    for key in keys {
+        let .Some(child) = d.streams.active.remove(key) else { continue }
+        try {
+            if pump_one(mut d, mut child, mut scratch, now)? { any = true }
+        } catch { StoreError.Busy | StoreError.Corrupt => {
+            if !d.fatal && d.ending == 0 && !child.orphan {
+                let reason = if child.handle == 0 { "retirement unconfirmed" } else { "retirement state unavailable" }
+                failure(mut d, child.exec, "retirement", reason)
+            }
+            d.fatal = true
+            if child.handle != 0 { Platform.close(child.handle); child.handle = 0 }
+        } }
+        if child.handle != 0 { d.streams.active.insert(key.clone(), move child) }
+    }
+    d.streams.scratch = scratch
+    any
+}

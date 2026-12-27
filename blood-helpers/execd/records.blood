@@ -1,0 +1,129 @@
+namespace execd
+
+priv const RECORD_COLUMNS: str = "operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id,exit_code"
+priv const PROOF: str = r#"{"executorConfirmed":true,"kernelEmpty":true,"resourcesJoined":true,"launchEffectsFenced":true}"#
+priv struct Record {
+    exec: Execution,
+    scope: str,
+    state: str,
+    job: str,
+    pid: u32 = 0,
+    ticks: str = "",
+    session: str = "",
+    proof: bool = false,
+    exit: i64 = -1
+}
+
+priv struct Store {
+    db: Db,
+    root: str,
+    path: str,
+    session: str,
+    evidence: Evidence,
+    saturated: bool,
+    recovery: bool
+}
+
+priv struct FinalRange { state: str, start: u64 = 0, end: u64 = 0 }
+
+priv fn optional_string(value: str) -> str { if value.is_empty() { "null" } else { quote(value) } }
+priv fn optional_number(value: i64) -> str { if value < 0 { "null" } else { "$value" } }
+
+priv fn record_json(row: Record, lease: str, start: str, end: str) -> str {
+    let exec = row.exec
+    let fields = "\"operationId\":\"${exec.operation}\",\"operationSeq\":${exec.seq},\"executionGenerationId\":\"${exec.generation}\",\"leaseId\":\"${exec.lease}\""
+    let scope = quote(row.scope)
+    let pid = if row.pid == 0 { "null" } else { "${row.pid}" }
+    let creation = optional_string(row.ticks)
+    let job = quote(row.job)
+    let code = optional_number(row.exit)
+    let proof = if row.proof { PROOF } else { "null" }
+    "{$fields,\"scopeKey\":$scope,\"state\":\"${row.state}\",\"pid\":$pid,\"creationTicks\":$creation,\"jobName\":$job,\"remainingLeaseMs\":$lease,\"exitCode\":$code,\"finalFromByte\":$start,\"finalToByte\":$end,\"proof\":$proof}"
+}
+
+priv fn inventory_bytes(row: Record) -> u64 { record_json(row, "null", "null", "null").len() }
+
+priv fn inventory_fields(e: Evidence, items: str) -> str {
+    "\"executorStoreId\":\"${e.store}\",\"highestAcceptedEpoch\":${e.accepted.epoch},\"highestAdmittedOperationSeq\":${e.highest},\"items\":[$items]"
+}
+
+priv fn accepts(e: Evidence, auth: Authority) -> bool {
+    auth.epoch > e.accepted.epoch || auth == e.accepted
+}
+
+priv fn windows_job(root: str, generation: str) -> str { "Local\\poracode-execd-$root-$generation" }
+
+priv fn job_valid(job: str, root: str, generation: str, pid: u32) -> bool {
+    if job == windows_job(root, generation) { return true }
+    let parts = job.split(":")
+    if parts.len() < 2 || parts.len() > 3 || parts[0] != "pgid" || parts[1].is_empty() { return false }
+    if parts.len() == 3 && std.text.ascii_lower_str(parts[2]) != std.text.ascii_lower_str(generation) { return false }
+    if pid != 0 { return parts[1] == "$pid" }
+    for i in 0..parts[1].len() { if !std.text.is_ascii_digit(parts[1].byte(i)) { return false } }
+    true
+}
+
+priv fn stored_row(row: Row, root: str, highest: u64) -> Record fails { StoreError } {
+    let exec = Execution { operation: row.text(0)?, seq: row.num(1)?, generation: row.text(2)?, lease: row.text(3)? }
+    let pid = if row.is_null(6) { 0 } else { row.num(6)? }
+    if pid > 4294967295 || (pid == 0 && !row.is_null(6)) { fail .Corrupt }
+    let record = Record { exec: exec.clone(), scope: row.text(4)?, state: row.text(5)?, pid: pid.to_u32(),
+        ticks: row.optional(7)?, job: row.text(8)?, proof: row.num(9)? != 0, session: row.text(10)?,
+        exit: if row.is_null(11) { -1 } else { row.num(11)?.to_i64() } }
+    if !is_uuid(exec.operation) || exec.operation != exec.generation || !is_uuid(exec.lease)
+        || exec.seq == 0 || exec.seq > highest || !valid_text(record.scope, 200, true)
+        || record.session.is_empty() || record.session.len() > 100 || !job_valid(record.job, root, exec.generation, record.pid)
+        || (record.state == "retired") != record.proof || (pid == 0) != row.is_null(7)
+        || (pid != 0 && (std.num.parse_u64(record.ticks) ?? 0) == 0) { fail .Corrupt }
+    match record.state {
+        "running" | "exited" => { if pid == 0 { fail .Corrupt } },
+        "not-admitted" => { if pid != 0 { fail .Corrupt } },
+        "starting" | "retiring" | "retired" | "unresolved" => {},
+        _ => fail .Corrupt
+    }
+    record
+}
+
+priv fn page(s: Store, after: u64, limit: u64, live: bool) -> Vec<Record> needs { Sqlite } fails { StoreError } {
+    let clause = if live { " AND state NOT IN ('retired','not-admitted')" } else { "" }
+    let sql = "SELECT $RECORD_COLUMNS FROM executions WHERE operation_seq>?1$clause ORDER BY operation_seq LIMIT ?2"
+    let rows = s.db.query(sql, [n(after), n(limit)])?
+    let records: Vec<Record> = []
+    for row in rows { records.push(stored_row(row, s.root, s.evidence.highest)?) }
+    records
+}
+
+priv fn by_generation(s: Store, id: str) -> Option<Record> needs { Sqlite } fails { StoreError } {
+    let rows = s.db.query("SELECT $RECORD_COLUMNS FROM executions WHERE generation_id=?1", [t(id)])?
+    if rows.is_empty() { return .None }
+    .Some(stored_row(rows[0], s.root, s.evidence.highest)?)
+}
+
+priv fn overlap(s: Store, id: Execution) -> Option<Record> needs { Sqlite } fails { StoreError } {
+    if s.recovery {
+        let sql = "SELECT EXISTS(SELECT 1 FROM readoptions WHERE operation_id=?1 OR operation_seq=?2 OR old_lease_id=?3)"
+        if s.db.one(sql, [t(id.operation), n(id.seq), t(id.lease)])?.num(0)? != 0 { fail .Corrupt }
+    }
+    let sql = "SELECT $RECORD_COLUMNS FROM executions WHERE operation_seq=?1 OR operation_id=?2 OR generation_id=?3 OR lease_id=?4 ORDER BY operation_seq LIMIT 2"
+    let rows = s.db.query(sql, [n(id.seq), t(id.operation), t(id.generation), t(id.lease)])?
+    if rows.len() > 1 { fail .Corrupt }
+    if rows.is_empty() { return .None }
+    .Some(stored_row(rows[0], s.root, s.evidence.highest)?)
+}
+
+priv fn scope_busy(s: Store, key: str) -> bool needs { Sqlite } fails { StoreError } {
+    s.db.one("SELECT EXISTS(SELECT 1 FROM executions WHERE scope_key=?1 AND state NOT IN ('retired','not-admitted'))", [t(key)])?.num(0)? != 0
+}
+
+priv fn disposition(s: Store, id: str) -> FinalRange needs { Sqlite } fails { StoreError } {
+    let row = s.db.one("SELECT disposition,from_byte,to_byte FROM final_dispositions WHERE generation_id=?1", [t(id)])?
+    let state = row.text(0)?
+    if state == "pending" {
+        let start = row.num(1)?
+        let end = row.num(2)?
+        if end > SAFE || start > end { fail .Corrupt }
+        return FinalRange { state, start, end }
+    }
+    if !row.is_null(1) || !row.is_null(2) || (state != "unknown" && state != "acknowledged" && state != "gap") { fail .Corrupt }
+    FinalRange { state }
+}

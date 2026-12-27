@@ -30,6 +30,17 @@ def executable(folder, helper):
     return folder / (NAMES.get(helper, "poracode-" + helper) + EXT)
 
 
+def windows_subsystem(path):
+    with path.open("rb") as stream:
+        require(stream.read(2) == b"MZ", "missing DOS header")
+        stream.seek(60)
+        stream.seek(int.from_bytes(stream.read(4), "little"))
+        header = stream.read(94)
+        require(len(header) == 94 and header[:6] == b"PE\0\0\x64\x86" and
+                header[24:26] == b"\x0b\x02", "expected x64 PE32+")
+        return int.from_bytes(header[92:94], "little")
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -39,7 +50,7 @@ def sources(helper, rust=False):
     """Fingerprint source content, including test drivers, independent of path."""
     sha = hashlib.sha256()
     base = NATIVE if rust else ROOT
-    folders = [helper, "crates"] if rust else [helper, "common"]
+    folders = [helper, "crates", "hostd"] if rust else [helper, "common"]
     if not rust and helper in ("relay-server", "execd", "mcp-relay"):
         folders.append("crypto")
     paths = [base / f for f in (["Cargo.lock", "Cargo.toml"] if rust else ["package.lock", "workspace.blood"])]
@@ -52,7 +63,7 @@ def sources(helper, rust=False):
                      if "vendor" not in p.parts and p.is_file() and p.suffix in {".rs", ".toml", ".c", ".h", ".blood", ".py"})
     if not rust:
         paths.extend(base / "scripts" / name for name in
-                     ("lab.py", "hostd.py", "differential_verify.py", "build.py",
+                     ("lab.py", "hostd.py", "differential_verify.py", "build.py", "windows_release.py",
                       "verify_" + helper.replace("-", "_") + ".py"))
         paths.append(base / "fuzz" / (helper + ".blood"))
         if helper != "credstore":
@@ -60,6 +71,12 @@ def sources(helper, rust=False):
         if helper == "mcp-relay":
             paths.extend(base / "scripts" / name for name in
                          ("curl_deps.py", "fixtures/mcp_stdio.py", "mcp_http.py", "mcp_edges.py", "tls_fixture.py", "verify_git_helper.py"))
+        if helper == "execd":
+            paths.extend(base / "scripts" / name for name in
+                         ("sqlite_deps.py", "executor.py", "executor_store.py", "executor_stress.py",
+                          "host_stack.py", "fixtures/execd_child.py", "rust_contracts.py", "original_cases.py",
+                          "verify_git_helper.py", "verify_mcp_relay.py", "fixtures/mcp_stdio.py",
+                          "verify_relay_server.py", "verify_usage_scanner.py", "ws.py"))
         if helper == "git-helper":
             paths.append(base / "scripts/git_deps.py")
         if helper == "relay-server":
@@ -146,9 +163,9 @@ def stop(child):
 
 
 @contextlib.contextmanager
-def running(argv, cwd, env):
+def running(argv, cwd, env, *, pass_fds=()):
     with sp.Popen(argv, cwd=cwd, env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE,
-                  start_new_session=not WINDOWS, bufsize=0) as child:
+                  start_new_session=not WINDOWS, bufsize=0, pass_fds=pass_fds) as child:
         try:
             yield child
         finally:
@@ -166,6 +183,8 @@ class Pair:
         require(digest(self.rust) != digest(self.blood), "identical binary supplied as both implementations")
         self.cases = {}
         self.arch = None
+        self.identity = None
+        self.inventory_identity = None
 
     def record(self, name, count=1):
         self.cases[name] = self.cases.get(name, 0) + count
@@ -178,9 +197,13 @@ class Pair:
         return left
 
     def result(self):
-        return dict(helper=self.helper, platform=SYSTEM, kernel=platform.machine(), arch=self.arch,
-                    cases=self.cases, source=sources(self.helper), reference=sources(self.helper, True),
-                    rust=digest(self.rust), blood=digest(self.blood))
+        result = dict(helper=self.helper, platform=SYSTEM, kernel=platform.machine(), arch=self.arch, hello=self.identity,
+                      cases=self.cases, source=sources(self.helper), reference=sources(self.helper, True),
+                      rust=digest(self.rust), blood=digest(self.blood), hostd=digest(executable(RUST, "hostd")))
+        if self.helper == "execd":
+            require(self.inventory_identity, "missing executor inventory identity")
+            result["inventoryHello"] = self.inventory_identity
+        return result
 
     def hello(self):
         def probe(binary):
@@ -192,12 +215,10 @@ class Pair:
                 require(obj["helper"] == NAMES[self.helper], "bad helper name")
                 return obj
         hello = self.compare("hello", probe)
+        self.identity = hello
         self.arch = hello["arch"]
         if WINDOWS:
             require(self.arch == "x64", "expected Windows x64 helper")
-            for path in (self.rust, self.blood, executable(RUST, "hostd")):
-                with path.open("rb") as stream:
-                    stream.seek(60)
-                    stream.seek(int.from_bytes(stream.read(4), "little"))
-                    require(stream.read(6) == b"PE\0\0\x64\x86", "PE machine must be x64")
+            identical("Windows PE subsystem", windows_subsystem(self.rust), windows_subsystem(self.blood))
+            windows_subsystem(executable(RUST, "hostd"))
         return hello

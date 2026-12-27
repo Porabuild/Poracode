@@ -1,5 +1,9 @@
 // An easy handle owns its request bytes, header list and received chunks.
 // The Blood event loop owns the multi handle, scheduling, and MCP sessions.
+#ifdef _WIN32
+// Match the static CRT selected for packaged builds by windows_release.py.
+#undef _DLL
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>

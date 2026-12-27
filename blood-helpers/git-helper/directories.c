@@ -1,5 +1,9 @@
 // File-system enumeration uses live directory handles. Never validate a
 // string and then reopen it by path to enumerate an attacker-swappable link.
+#ifdef _WIN32
+// Match the static CRT selected for packaged builds by windows_release.py.
+#undef _DLL
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>

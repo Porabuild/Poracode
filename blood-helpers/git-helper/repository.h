@@ -2,6 +2,10 @@
 // Blood owns the session and closes it on every request exit.
 #pragma once
 #define GIT_STATIC 1
+#ifdef _WIN32
+// Match the static CRT selected for packaged builds by windows_release.py.
+#undef _DLL
+#endif
 #include <git2.h>
 #include <stdint.h>
 #include <stdlib.h>
