@@ -14,6 +14,7 @@ priv struct Delivery {
     public_notes:bool = false
     preferences:bool = false
     learning:bool=false
+    wsls:bool=false
     tool_access:bool=false
     server_document:bool=false
     server_write:bool=false
@@ -128,6 +129,11 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     while sh.is_open() {
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if reply.wsls {
+                if model.managed && !model.remote_session && model.connection.epoch==reply.epoch &&
+                    model.wsls.receive(model.connection,reply.serial,reply.data) {scene.invalidate()}
+                continue
+            }
             if reply.tool_access {
                 if model.managed && model.server_page.tool_access_result(reply.serial,reply.status==200,reply.data) {
                     scene.invalidate()
@@ -216,6 +222,14 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             if jobs.try_send(.ToolAccess(move policy)).is_err() {
                 let _=model.server_page.tool_access_result(serial,false,"")
                 scene.invalidate()
+            }
+        }
+        if model.platform=="win32" && jobs.len()<16 {
+            let wants=model.managed && !model.remote_session && model.server_page.import.open
+            if model.wsls.pending(model.connection,wants) is .Some(id) {
+                if jobs.try_send(.WslSources {id,epoch:model.connection.epoch}).is_err() {
+                    let _=model.wsls.receive(model.connection,id,"[]")
+                }
             }
         }
         if server_documents(mut model,jobs) {scene.invalidate()}

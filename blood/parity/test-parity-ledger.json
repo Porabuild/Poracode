@@ -7725,9 +7725,23 @@
         "disables unsupported candidates and includes each visible reason in its accessible name",
         "shows a retryable discovery error and then the empty state"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["discovery-selection"],
+        "2": ["discovery-selection"],
+        "3": ["discovery-selection"],
+        "4": ["discovery-selection"],
+        "5": ["discovery-selection"],
+        "8": ["discovery-selection"],
+        "6": ["discovery-platform"],
+        "7": ["discovery-platform"],
+        "9": ["discovery-reconciliation"],
+        "10": ["discovery-reconciliation"],
+        "13": ["discovery-reconciliation"],
+        "11": ["discovery-validation"],
+        "12": ["discovery-validation"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mcp/McpServersManager.test.tsx",

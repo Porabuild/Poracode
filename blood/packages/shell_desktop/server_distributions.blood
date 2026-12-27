@@ -1,0 +1,20 @@
+namespace shell_desktop
+
+/// Discovery is always delegated through the existing desktop control
+/// channel. Never execute a shell or invoke an agent to enumerate targets.
+priv fn distributions(control:std.sync.Mutex<Option<transport_native.Stream>>,serial:u64,epoch:u64) -> Delivery
+    needs {transport_native.Network,std.sys.Clock} {
+    let rejected=Delivery {serial,epoch,status:503,wsls:true}
+    if !(std.os.target() is .Windows) {return move rejected}
+    let body="{\"id\":\"distributions-$serial\",\"type\":\"listWslDistros\",\"payload\":{}}"
+    control.with {mut socket=>
+        let .Some(channel)=socket.take() else {return rejected.clone()}
+        let result:Option<str>=try request(mut channel,"distributions-$serial","call-supervisor",body)
+        match std.mem.replace(mut socket,.Some(move channel)) {
+            .Some(stale)=>transport_native.Stream.close(move stale)
+            .None=>()
+        }
+        let .Some(response)=result else {return rejected.clone()}
+        Delivery {serial,epoch,status:200,wsls:true,data:move response}
+    }
+}

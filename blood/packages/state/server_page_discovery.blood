@@ -28,7 +28,9 @@ pub fn ServerPage.import_json_set(mut p: ServerPage, value: str) {
 pub fn ServerPage.import_source(mut p: ServerPage, mut c: Connection, source: str) {
     if !p.import.open || p.import.busy { return }
     if source != "" && !server_page_project_exists(c, source) { return }
-    if p.import.source == source { return }
+    p.import.menu=.Closed
+    if p.import.source==source && p.import.distro.is_empty() {return}
+    p.import.distro=""
     if p.import.token != 0 {
         if p.import.epoch == c.epoch { c.release_read(p.import.token) }
         p.import.token = 0
@@ -46,6 +48,7 @@ pub fn ServerPage.import_source(mut p: ServerPage, mut c: Connection, source: st
 pub fn ServerPage.import_destination(mut p: ServerPage, c: Connection, destination: str) {
     if !p.import.open || p.import.busy { return }
     if destination != "" && !server_page_project_exists(c, destination) { return }
+    p.import.menu=.Closed
     p.import.destination = destination.clone()
     let rows = p.import_candidate_rows(c)
     let kept: Vec<protocol.McpCandidatePick> = []
@@ -79,7 +82,9 @@ priv fn server_page_start_discovery(mut p: ServerPage, mut c: Connection) {
     p.import.status = "loading"
     p.import.token = 0
     p.import.epoch = 0
-    let payload = if p.import.source.is_empty() {
+    let payload = if !p.import.distro.is_empty() {
+        protocol.mcp_discovery_payload_wsl(p.import.distro)
+    } else if p.import.source.is_empty() {
         protocol.mcp_discovery_payload_user()
     } else {
         let location = server_page_project_location(c, p.import.source)

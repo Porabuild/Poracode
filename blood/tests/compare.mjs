@@ -7,6 +7,36 @@ import { writeFile } from "node:fs/promises";
 sharp.concurrency(2);
 sharp.cache(false);
 
+// A modal's scrim can cover most of a light viewport. Require the
+// indicated theme on the dialog itself, before comparing the entire PNG.
+// Normal pages keep the original full-screen majority check.
+export function assertCaptureTheme(data, { width, height }, mode, label, dialogScale = 0) {
+  let bright = 0,
+    sampled = 0;
+  assert.equal(data.length, width * height * 3);
+  assert.ok(mode === "light" || mode === "dark");
+  for (let px = 0; px < data.length; px += 3 * (dialogScale ? 97 : 1021)) {
+    if (dialogScale) {
+      const x = (px / 3) % width,
+        y = Math.floor(px / (3 * width));
+      if (
+        Math.abs(x - width / 2) >= 120 * dialogScale ||
+        Math.abs(y - height / 2) >= 60 * dialogScale
+      )
+        continue;
+    }
+    if (data[px] + data[px + 1] + data[px + 2] > 3 * 124) bright++;
+    sampled++;
+  }
+  assert.ok(sampled > 0, "Empty theme probe");
+  const message = label + " did not render " + mode;
+  if (dialogScale) {
+    assert.ok((mode === "light" ? bright : sampled - bright) >= 0.9 * sampled, message);
+  } else {
+    assert.equal(bright > sampled / 2, mode === "light", message);
+  }
+}
+
 function metrics(left, right) {
   assert.equal(left.length, right.length);
   const delta = Buffer.alloc(left.length);
@@ -70,13 +100,7 @@ export async function sheet(dir, title, captures, mode, viewport) {
     const input = await sharp(c.file).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     assert.equal(input.info.width, width, c.label + " capture width");
     assert.equal(input.info.height, height, c.label + " capture height");
-    let bright = 0,
-      sampled = 0;
-    for (let px = 0; px < input.data.length; px += 3 * 1021) {
-      if (input.data[px] + input.data[px + 1] + input.data[px + 2] > 3 * 124) bright++;
-      sampled++;
-    }
-    assert.equal(bright > sampled / 2, mode === "light", c.label + " did not render " + mode);
+    assertCaptureTheme(input.data, raw, mode, c.label, viewport.centeredDialog ? scale : 0);
     const caption = c.label + (browser ? " · " + kind : "");
     const layer = (left) => [
       { input: heading(width, caption, title + " · " + scale + "×"), left, top: 0 },

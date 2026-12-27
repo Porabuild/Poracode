@@ -11,7 +11,10 @@ pub fn server_page_modals(s: Model, mut v: ui.View<Msg>) {
     if s.server_page.editor.open { server_page_editor_modal(s, mut v) }
     if !s.server_page.builtin_modal.is_empty() { server_page_builtin_tools_modal(s, mut v) }
     if s.server_page.crossagent_modal { server_page_crossagent_modal(s, mut v) }
-    if s.server_page.import.open { server_page_import_modal(s, mut v) }
+    if s.server_page.import.open {
+        server_page_import_modal(s,mut v)
+        if s.server_page.import.menu!=.Closed {server_scope_picker(s,mut v)}
+    }
     if s.server_page.oauth_flow.active { server_page_oauth_modal(s, mut v) }
     if !s.server_page.tools_modal_server.is_empty() { server_page_tools_modal(s, mut v) }
 }

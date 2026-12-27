@@ -23,7 +23,13 @@ const profileScene = (scene) =>
   scene === "settings-profile" ||
   scene === "settings-profile-costs" ||
   scene === "settings-profile-share";
+const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-mcp-import": {
+    id: "mcpServers",
+    label: "MCP Servers",
+    control: "Import MCP servers",
+  },
   "settings-mcp": {
     id: "mcpServers",
     label: "MCP Servers",
@@ -722,8 +728,16 @@ async function referenceCapture(dir, viewport, mode, scene) {
         .first()
         .waitFor({ timeout: 7000 });
       if (profileScene(scene)) await waitProfile(electron, scene, true);
-      if (scene === "settings-mcp")
+      if (scene === "settings-mcp" || scene === "settings-mcp-import")
         await button(electron, "Crossagent routing and ranking").waitFor({ timeout: 7000 });
+      if (scene === "settings-mcp-import") {
+        await button(electron, "Import MCP servers").click({ timeout: 7000 });
+        const refresh = button(electron, "Refresh MCP server sources");
+        await refresh.waitFor({ timeout: 7000 });
+        await electron
+          .getByRole("checkbox", { name: "Select all MCP servers", exact: true })
+          .waitFor({ state: "attached", timeout: 7000 });
+      }
       if (scene === "settings-profile-share") {
         await button(electron, "Share").click({ timeout: 7000 });
         await button(electron, "Copy image").waitFor({ timeout: 7000 });
@@ -806,6 +820,13 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await electron.evaluate(() => {
         window.__poracodeDev.stores.panel.getState().setGitHubActionsContext(null);
       });
+    if (scene === "settings-mcp-import") {
+      const picker = button(electron, "Refresh MCP server sources");
+      if (await picker.isVisible()) {
+        await electron.keyboard.press("Escape");
+        await picker.waitFor({ state: "detached", timeout: 7000 });
+      }
+    }
     if (scene === "settings-profile-share" && (await button(electron, "Copy image").isVisible())) {
       await electron.keyboard.press("Escape");
       await button(electron, "Copy image").waitFor({ state: "detached", timeout: 7000 });
@@ -883,7 +904,7 @@ async function main() {
     const groups = [
       {
         items: selected.filter(
-          (scene) => !utilityScenes.includes(scene) && scene !== "settings-profile-share",
+          (scene) => !utilityScenes.includes(scene) && !desktopOnly.has(scene),
         ),
         settings: {},
       },
@@ -901,13 +922,12 @@ async function main() {
         })),
     ];
     for (const mode of themes.split(",")) {
-      // Share depends on a local desktop clipboard and is hidden on
-      // paired browsers. The browser test checks its absence there.
-      if (selected.includes("settings-profile-share")) {
-        const scene = "settings-profile-share";
+      // Share uses the local clipboard and discovery reads desktop-only
+      // configuration. The paired browser tests exercise its file picker.
+      for (const scene of selected.filter((item) => desktopOnly.has(item))) {
         for (const size of dimensions.split(",")) {
           const [width, height] = size.split("x").map(Number);
-          const viewport = { width, height };
+          const viewport = { width, height, centeredDialog: scene === "settings-mcp-import" };
           const dir = join(root, scene, mode, size);
           const captures = [
             await referenceCapture(dir, viewport, mode, scene),

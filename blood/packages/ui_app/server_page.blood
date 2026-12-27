@@ -44,6 +44,8 @@ pub enum ServerPageAction {
     EditorCancel
     ImportOpen
     ImportCancel
+    ImportMenu {menu:state.ImportMenu}
+    ImportWsl {distro:str}
     ImportMode { mode: str }
     ImportJson { value: str }
     ImportSource { source: str }
@@ -202,7 +204,20 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
         .ImportOpen=>if paired {s.server_page.start_document(false,.Browser)} else {
             s.server_page.open_import(mut s.connection)
         }
-        .ImportCancel => s.server_page.import_cancel(mut s.connection)
+        .ImportCancel => {
+            if s.server_page.import.menu!=.Closed {s.server_page.import.menu=.Closed}
+            else {s.server_page.import_cancel(mut s.connection)}
+        }
+        .ImportMenu {menu}=>{
+            if !s.server_page.import.open || s.server_page.import.busy {return}
+            if menu==.Destination && s.server_page.import_selected_count(s.connection)==0 {return}
+            s.server_page.import.menu=menu
+        }
+        .ImportWsl {distro}=>{
+            if s.platform=="win32" && s.managed && !paired {
+                s.server_page.pick_distro(mut s.connection,s.wsls,distro)
+            }
+        }
         .ImportMode { mode } => s.server_page.import_mode(mode)
         .ImportJson { value } => s.server_page.import_json_set(value)
         .ImportSource { source } => s.server_page.import_source(mut s.connection, source)

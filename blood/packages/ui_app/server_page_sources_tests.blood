@@ -1,0 +1,264 @@
+namespace ui_app
+
+priv fn source_sample(id:str,name:str,reason:str) -> str {
+    let extra=if reason.is_empty() {""} else {",\"unsupportedReason\":\"$reason\""}
+    "{\"id\":\"$id\",\"name\":\"$name\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}$extra}"
+}
+
+priv fn source_group(key:str,label:str,rows:str) -> str {
+    "{\"providerId\":\"$key\",\"providerLabel\":\"$label\",\"sourcePath\":\"/data/$key\",\"servers\":[$rows]}"
+}
+
+priv fn source_mixed(h:hero.scene.Harness<Model,Msg>,path:str) -> bool {
+    let .Some(node)=h.scene.a11y.node(hero.scene.id(path)) else {return false}
+    let bytes=h.scene.a11y.curr.name_bytes()
+    let start=node.value_at.to_u64()
+    let end=start+node.value_len.to_u64()
+    if end>bytes.len() || node.flags&ui.CHECKED!=0 {return false}
+    (std.text.from_utf8_slice(bytes[start..end])??"")=="mixed"
+}
+
+test "MCP import presents grouped checkboxes with mixed states, accessible labels and split destination" {
+    let model=provide {std.sys.Host} {server_page_test_empty(.Desktop)?}
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.click("surface/settings/detail/page/mcp-servers/sections/manager/toolbar/import/action")
+    h.redraw()
+    let root="surface/server-page-import/place/panel"
+    assert h.find("$root/scanning").is_some()
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    let one=source_sample("1","one","")
+    let two=source_sample("2","two","")
+    let three=source_sample("3","three","")
+    let first=source_group("first","First","$one,$two")
+    let second=source_group("second","Second",three)
+    assert h.model.connection.accept(req,200,"{\"result\":{\"groups\":[$first,$second]}}","")
+    h.model.update_server_page()
+    h.redraw()
+    let _=h.settle(90)
+    let submit="$root/actions/destination/submit/action"
+    let chooser="$root/actions/destination/choose/action"
+    let all="$root/selection/select-all/action"
+    let group="$root/groups/#0"
+    let check="$group/group/pick-all/action"
+    assert h.speak(submit).contains("Import to Global") && h.speak(chooser).contains("Choose import destination")
+    assert (h.flags(submit)??0u8)&ui.DISABLED!=0 && (h.flags(chooser)??0u8)&ui.DISABLED!=0
+    assert h.speak("$root/selection/count").contains("0/3 selected")
+    assert h.speak("$root/actions/found").contains("Found 3 importable MCP servers")
+    assert h.speak("$group/group/expand/action").contains("Show MCP servers from First")
+    assert h.speak(all).contains("Select all MCP servers") && h.speak(check).contains("Select all MCP servers from First")
+    assert h.click("$group/group/expand/action")
+    h.redraw()
+    let _=h.settle(60)
+    let pick="$group/#0/pick/action"
+    assert h.speak(pick).contains("Select one from First") && h.click(pick)
+    h.redraw()
+    assert source_mixed(h,check) && source_mixed(h,all)
+    assert (h.flags(submit)??ui.DISABLED)&ui.DISABLED==0 && (h.flags(chooser)??ui.DISABLED)&ui.DISABLED==0
+    assert h.click(check)
+    h.redraw()
+    assert (h.flags(check)??0u8)&ui.CHECKED!=0 && source_mixed(h,all)
+    assert h.speak("$root/selection/count").contains("2/3 selected") && h.click(all)
+    h.redraw()
+    assert (h.flags(all)??0u8)&ui.CHECKED!=0 && h.speak("$root/selection/count").contains("3/3 selected")
+    assert h.click(pick)
+    h.redraw()
+    assert source_mixed(h,check) && source_mixed(h,all) && h.speak("$root/selection/count").contains("2/3 selected")
+    h.model.track_controls(h.scene)
+    assert h.click(chooser)
+    h.redraw()
+    let _=h.settle(90)
+    let project="surface/server-source/place/panel/choices/project/#0/option/action"
+    assert h.speak(project).contains("Fixture Project") && h.click(project)
+    h.redraw()
+    assert h.speak(submit).contains("Import to Fixture Project")
+    assert h.model.server_page.import.source.is_empty() && h.model.connection.take().is_none()
+}
+
+test "MCP import clearly marks existing, reserved, repeated and unsupported candidates unavailable" {
+    let server=r#"{"id":"configured","name":"configured","description":"","enabled":false,"timeoutMs":30000,"transport":{"type":"stdio","command":"node","args":[],"env":{}}}"#
+    let m=provide {std.sys.Host} {server_page_test_loaded(.Desktop,"{\"servers\":[$server]}")?}
+    m.server_page_action(.ImportOpen)
+    let .Some(req)=m.connection.take() else {assert false;return}
+    assert protocol.call_name(req.body)?=="discoverExternalMcpServers"
+    let rows=source_sample("1","Configured","authentication")
+    rows.push(",${source_sample("2","browser","sensitive-values")}")
+    rows.push(",${source_sample("3","new-name","")}")
+    rows.push(",${source_sample("4","new-NAME","")}")
+    rows.push(",${source_sample("5","login","authentication")}")
+    rows.push(",${source_sample("6","tools","tool-restrictions")}")
+    rows.push(",${source_sample("7","private","sensitive-values")}")
+    let group=source_group("test","Example",rows)
+    assert m.connection.accept(req,200,"{\"result\":{\"groups\":[$group]}}","")
+    m.update_server_page()
+    assert m.server_page.import.status=="success" && m.server_page.import.groups.len()==1
+    m.server_page_action(.ImportToggleGroup {provider_id:"test"})
+    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,900.0,true)
+    h.redraw()
+    let _=h.settle(90)
+    let root="surface/server-page-import/place/panel"
+    let names=["Configured from Example: Already configured","browser from Example: Managed by Poracode",
+        "Select new-name from Example","new-NAME from Example: Duplicate server name in scan",
+        "login from Example: Authentication setup cannot be imported","tools from Example: Tool restrictions cannot be imported",
+        "private from Example: Contains sensitive values; add manually"]
+    for i in 0..names.len() {
+        let path="$root/groups/#0/#$i/pick/action"
+        assert h.speak(path).split(", ")[0]==names[i]
+        let .Some(flags)=h.flags(path) else {assert false;return}
+        assert (flags&ui.DISABLED!=0)==(i!=2)
+        let reason_path="$root/groups/#0/#$i/reason"
+        if i==2 {assert h.find(reason_path).is_none()}
+        else {assert h.speak(reason_path).contains(names[i].split(": ")[1])}
+    }
+    assert h.click("$root/selection/select-all/action")
+    h.redraw()
+    assert h.speak("$root/selection/count").contains("1/1 selected") && h.model.server_page.import.picks.len()==1
+    assert h.model.server_page.import.picks[0].candidate_id=="3"
+}
+
+test "MCP import lists WSL only for a managed Windows owner and retries an empty source without duplicate readers" {
+    for platform in ["win32","linux"] {
+        let model=provide {std.sys.Host} {server_page_test_empty(.Desktop)?}
+        model.platform=platform.clone()
+        model.managed=true
+        model.server_page_action(.ImportOpen)
+        if platform=="win32" {
+            let .Some(list)=model.wsls.pending(model.connection,true) else {assert false;return}
+            assert model.wsls.receive(model.connection,list,"[\"Ubuntu\"]")
+            assert model.wsls.pending(model.connection,true).is_none()
+        }
+        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        h.redraw()
+        let _=h.settle(90)
+        let root="surface/server-page-import/place/panel"
+        let source="$root/scope/source/action"
+        assert (h.flags("$root/scope/refresh/action")??0u8)&ui.DISABLED!=0
+        assert h.speak(source).contains("MCP server source scope")
+        let .Some(scan)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(scan.body)?=="discoverExternalMcpServers"
+        assert h.model.connection.accept(scan,500,"{\"code\":\"offline\"}","")
+        h.model.update_server_page()
+        h.redraw()
+        let _=h.settle(90)
+        let .Some(plugins)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(plugins.body)?=="listPlugins"
+        assert h.model.connection.accept(plugins,200,"{\"result\":{\"plugins\":[]}}","")
+        h.model.update_server_page()
+        assert h.find("$root/scan-error").is_some() && h.click("$root/retry/action")
+        h.redraw()
+        let .Some(retry)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(retry.body)?=="discoverExternalMcpServers"
+        assert h.model.connection.accept(retry,200,"{\"result\":{\"groups\":[]}}","")
+        h.model.update_server_page()
+        h.redraw()
+        let _=h.settle(90)
+        assert h.speak("$root/empty").contains("No MCP servers found in this scope.")
+        assert h.speak("$root/actions/found").contains("Found 0 importable MCP servers")
+        assert h.find("$root/scan-error").is_none()
+        h.model.track_controls(h.scene)
+        assert h.model.import_source_anchor.w>0.0 && h.click(source)
+        h.redraw()
+        let _=h.settle(90)
+        let base="surface/server-source/place/panel/choices"
+        let wsl="$base/wsl/#0/option/action"
+        assert (h.flags("$base/option/action")??0u8)&ui.SELECTED!=0
+        if platform=="win32" {
+            assert h.speak("$base/option/action").contains("Windows")
+            assert h.speak(wsl).contains("Ubuntu") && h.click(wsl)
+            h.redraw()
+            let .Some(request)=h.model.connection.take() else {assert false;return}
+            assert protocol.field_json(std.json.Cursor.new(request.body),"payload")?==protocol.mcp_discovery_payload_wsl("Ubuntu")
+            assert h.model.server_page.import.distro=="Ubuntu" && h.model.server_page.import.destination.is_empty()
+            assert h.speak(source).contains("WSL (Ubuntu)")
+        } else {
+            assert h.speak("$base/option/action").contains("Global") && h.find(wsl).is_none()
+            assert h.model.wsls.serial==0
+        }
+        assert h.model.connection.take().is_none()
+    }
+}
+
+test "MCP import uses a file chooser instead of enumerating distributions on paired desktop and mobile" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {server_page_test_empty(surface)?}
+        model.remote_session=true
+        model.platform="win32"
+        model.server_page_action(.ImportOpen)
+        assert !model.server_page.import.open && model.server_page.document.choosing
+        assert model.connection.take().is_none() && model.wsls.serial==0
+    }
+}
+
+test "MCP discovery clicks preserve canonical server fields and route one import to Global or a second project" {
+    for scoped in [false,true] {
+        let model=provide {std.sys.Host} {server_page_test_empty(.Desktop)?}
+        let other=model.connection.workspace.projects[0].clone()
+        other.id="second"
+        other.name="Other project"
+        other.path="C:\\repo"
+        other.location=r#"{"kind":"windows","path":"C:\\repo"}"#
+        model.connection.workspace.projects.push(move other)
+        model.server_page_action(.ImportOpen)
+        let .Some(request)=model.connection.take() else {assert false;return}
+        assert protocol.call_name(request.body)?=="discoverExternalMcpServers"
+        assert std.json.Cursor.new(request.body).field("payload")?.field("sourceScope")?.as_str()?=="user"
+        let group=source_group("first","First",source_sample("discovery:sample","sample",""))
+            .replace("/data/first","/very/long/configuration/source/path/inside/a/disposable/project/directory/with/many/segments/and/settings.json")
+        assert model.connection.accept(request,200,"{\"result\":{\"groups\":[$group]}}","")
+        model.update_server_page()
+        let width:f32=if scoped {390.0} else {1280.0}
+        let h=hero.scene.Harness.open<Model,Msg>(move model,width,800.0,true)
+        h.redraw()
+        let _=h.settle(90)
+        let root="surface/server-page-import/place/panel"
+        let list="$root/groups/#0"
+        let .Some(box)=h.find("$list/group/path") else {assert false;return}
+        let .Some(expand)=h.find("$list/group/expand/action") else {assert false;return}
+        let .Some(content)=h.find("$root/groups") else {assert false;return}
+        assert box.h==16.0 && box.w>0.0 && box.x+box.w<=expand.x
+        assert expand.x+expand.w<=width-32.0 && content.h==288.0
+        assert h.speak("$list/group/label").contains("First")
+        assert h.speak("$list/group/count").contains("1 MCP server")
+        assert h.speak("$root/actions/found").contains("Found 1 importable MCP server")
+        assert h.click("$list/group/expand/action")
+        h.redraw()
+        let _=h.settle(90)
+        assert h.click("$list/#0/pick/action")
+        h.redraw()
+        h.model.track_controls(h.scene)
+        if scoped {
+            assert h.click("$root/actions/destination/choose/action")
+            h.redraw()
+            let _=h.settle(90)
+            let option="surface/server-source/place/panel/choices/project/#1/option/action"
+            assert h.speak(option).contains("Other project") && h.click(option)
+            h.redraw()
+            let _=h.settle(90)
+        }
+        let submit="$root/actions/destination/submit/action"
+        assert h.speak(submit).contains(if scoped {"Import to Other project"} else {"Import to Global"})
+        assert h.model.connection.take().is_none() && h.click(submit)
+        h.redraw()
+        assert !h.model.server_page.import.open && h.model.server_page.import.busy
+        let .Some(read)=h.model.connection.take() else {assert false;return}
+        assert read.method=="GET" && read.path==(if scoped {"/api/projects/second/settings"} else {"/api/settings/mcp-servers"})
+        assert h.model.connection.accept(read,200,if scoped {"{}"} else {"{\"servers\":[]}"},"")
+        h.model.update_server_page()
+        let .Some(write)=h.model.connection.take() else {assert false;return}
+        assert write.operation=="mcp-settings-command" && write.method=="POST"
+        let doc=std.json.Cursor.new(write.body)
+        assert doc.field("kind")?.as_str()?=="upsert"
+        let scope=doc.field("scope")?
+        if scoped {assert scope.field("kind")?.as_str()?=="project" && scope.field("projectId")?.as_str()?=="second"}
+        else {assert scope.field("kind")?.as_str()?=="global" && scope.get_field("projectId")?.is_none()}
+        let server=doc.field("server")?
+        assert server.field("name")?.as_str()?=="sample" && server.field("id")?.as_str()?.starts_with("mcp-per-device-")
+        assert !write.body.contains("discovery:sample")
+        assert server.field("enabled")?.as_bool()? && server.field("timeoutMs")?.as_u64()?==30000
+        assert server.field("transport")?.field("command")?.as_str()?=="node"
+        assert server.field("transport")?.field("type")?.as_str()?=="stdio"
+        assert protocol.field_json(server.field("transport")?,"args")?=="[]"
+        assert protocol.field_json(server.field("transport")?,"env")?=="{}"
+        assert h.model.connection.take().is_none()
+    }
+}

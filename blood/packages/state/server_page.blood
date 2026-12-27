@@ -106,6 +106,8 @@ pub struct ServerEditorState {
 }
 
 pub struct ServerImportState {
+    pub distro:str=""
+    pub menu:ImportMenu=.Closed
     pub open: bool = false
     pub mode: str = "discover"
     pub source: str = ""

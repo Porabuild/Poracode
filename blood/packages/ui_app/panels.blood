@@ -11,6 +11,19 @@ pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.
     compact_layer(s, mut v, key, title, t, spec, false, move dismiss, body)
 }
 
+/// A modal with actions beside its localized heading uses the same
+/// panel, dismissal, focus and keyboard handling as other dialogs.
+pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,
+    move close:Msg,tools:(mut ui.View<Msg>)->()) {
+    v.row(key,ui.Box {align:.Center,gap:8.0}) {mut v=>
+        hero.text(mut v,"heading",title,t,hero.Text {size:16.0,line_height:24.0,face:ui.FACE_MEDIUM,width:.Fill})
+        tools(mut v)
+        v.row("dismiss",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0),align:.Center,justify:.Center}) {mut v=>
+            hero.close_button(mut v,"close",s.catalog.text("Close"),t,move close)
+        }
+    }
+}
+
 pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
     spec: hero.Panel, sheet: bool, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
     let edge: f32 = if sheet { 12.0 } else { 0.0 }

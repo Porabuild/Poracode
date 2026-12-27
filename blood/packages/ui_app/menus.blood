@@ -1,6 +1,13 @@
 namespace ui_app
 
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
+    if s.server_page.import.open {
+        let root=ui.Id.root().child("surface").child("server-page-import").child("place").child("panel")
+        if scene.rect_of(root.child("scope").child("source").child("action")) is .Some(rect) {s.import_source_anchor=rect}
+        if scene.rect_of(root.child("actions").child("destination").child("choose").child("action")) is .Some(rect) {
+            s.import_destination_anchor=rect
+        }
+    }
     if s.page==.Settings && !s.pin_selector.open {
         let control=ui.Id.root().child("surface").child("settings").child("detail")
             .child("page").child("pin-control").child("count")

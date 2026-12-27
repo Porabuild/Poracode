@@ -43,6 +43,8 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             match shot.scene {
                 "settings-profile" | "settings-profile-costs" | "settings-profile-share"=>if !copy.profile.open {fail .Bootstrap}
                 "settings-mcp"=>if !copy.server_page.loaded {fail .Bootstrap}
+                "settings-mcp-import"=>if !copy.server_page.import.open || copy.server_page.import.status!="success" ||
+                    copy.server_page.import.groups.is_empty() {fail .Bootstrap}
                 "gh-actions"=>if !copy.gh_actions.open {fail .Bootstrap}
                 "project-mcp"=>if !copy.server_page.project_scope || !copy.server_page.loaded {fail .Bootstrap}
                 "project-settings"=>if !copy.project_options.open {fail .Bootstrap}
@@ -56,7 +58,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             }
         }
         let profile=shot.scene=="settings-profile" || shot.scene=="settings-profile-costs" || shot.scene=="settings-profile-share"
-        if shot.scene=="settings" || shot.scene=="settings-appearance" || shot.scene=="whats-new" || profile || shot.scene=="settings-mcp" {
+        if shot.scene=="settings" || shot.scene=="settings-appearance" || shot.scene=="whats-new" || profile || shot.scene=="settings-mcp" || shot.scene=="settings-mcp-import" {
             // The paired capture is a second client of the Electron-owned
             // desktop. Include the same machine-specific destinations.
             copy.managed=true
@@ -79,7 +81,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                     let .Some(png)=image_bytes else {fail .Install}
                     std.sys.Fs.write_atomic("${shot.file}.card.png",png.view_of()) catch {std.sys.IoError {..}=>fail .Install}
                 }
-            } else if shot.scene=="settings-mcp" {copy.page=.Settings}
+            } else if shot.scene=="settings-mcp" || shot.scene=="settings-mcp-import" {copy.page=.Settings}
             else if shot.scene=="whats-new" {copy.release_action(.Open)}
             else {copy.open_options(if shot.scene=="settings" {"general"} else {"appearance"},false)}
         }

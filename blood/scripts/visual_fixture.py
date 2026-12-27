@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import time
@@ -12,11 +13,40 @@ SCRIPTS = REPO / ".agents/skills/interactive-testing/scripts"
 FIXTURES = REPO / "protocol/remote/v3/fixtures"
 
 
+def discovery_source() -> str:
+    return (REPO / "native/hostd/src/native_supervisor/mcp/discovery.rs").read_text()
+
+
+def seed_discovery(home: Path):
+    # Use one of the owner's own JSON source declarations. The session owns
+    # a fresh mock HOME, with no external service credentials or executable.
+    declarations = discovery_source().split("const USER_SOURCES_FIRST:", 1)[1]
+    source = re.search(r'json_source\("[^"]+", "[^"]+", &\["(\.[a-z0-9-]+\.json)"\]\)', declarations)
+    if not source:
+        raise ValueError("No compatible managed discovery fixture source")
+    with (home / source[1]).open("x", encoding="utf-8") as file:
+        json.dump({"mcpServers": {
+            name: {"command": "fixture-only", "args": [], "disabled": True}
+            for name in ("Workspace", "Reports")
+        }}, file)
+
+
+def discovery_environment(env: dict[str, str]):
+    # Drop every ambient user-source override recognized by the owner.
+    # Otherwise a provider-specific config path could escape mock HOME.
+    keys = set(re.findall(r'(?:moved_by: Some\(\(|set\(env, )"([A-Z_0-9]+)"', discovery_source()))
+    if not keys:
+        raise ValueError("Missing discovery override declarations")
+    return {k: v for k, v in env.items() if k not in keys}
+
+
 def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=False):
     # This function only operates on a fresh directory made by this run.
     root.mkdir(exist_ok=False)
     for name in ("project", "home", "local-app-data", "roaming-app-data", "artifacts"):
         (root / name).mkdir()
+    if servers:
+        seed_discovery(root / "home")
     project = root / "project"
     data = root / "data"
     (project / "hello.txt").write_text("fixture data\n", encoding="utf-8")
@@ -95,7 +125,7 @@ def launch(root: Path, env: dict[str,str], log: Path):
     with log.open("w") as stream:
         return subprocess.Popen(["node", str(SCRIPTS / "run-poracode-smoke.mjs"), "--launch-only",
                                  "--new", "--mode", "mock", "--root", str(root), "--reuse-fixture"],
-                                cwd=REPO, env=env, stdin=subprocess.DEVNULL,
+                                cwd=REPO, env=discovery_environment(env), stdin=subprocess.DEVNULL,
                                 stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
 
 

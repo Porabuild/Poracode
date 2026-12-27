@@ -1,0 +1,117 @@
+namespace ui_app
+
+priv fn server_global_source(s:Model) -> view str from {s} {
+    if s.platform=="win32" && s.managed && !s.remote_session && !s.wsls.names.is_empty() {
+        return s.catalog.text("Global (Windows)")
+    }
+    s.catalog.text("Global")
+}
+
+priv fn server_source_name(s:Model) -> str {
+    let source=s.server_page.import
+    if !source.distro.is_empty() {return s.catalog.text("WSL ({distro})").to_owned().replace("{distro}",source.distro)}
+    if source.source.is_empty() {return server_global_source(s).to_owned()}
+    state.ServerPage.project_label(s.connection,source.source)
+}
+
+priv fn source_action(s:Model,mut v:ui.View<Msg>,name:str,scope:str,which:state.ImportMenu) {
+    let source=s.server_page.import
+    let selected=if which==.Source {source.source==scope && source.distro.is_empty()} else {source.destination==scope}
+    let event=if which==.Source {ServerPageAction.ImportSource {source:scope.clone()}}
+        else {ServerPageAction.ImportDestination {destination:scope.clone()}}
+    let label=if which==.Source && scope.is_empty() && s.platform=="win32" && s.managed && !s.remote_session && !s.wsls.names.is_empty() {
+        s.catalog.text("Windows").to_owned()
+    } else {name.clone()}
+    action(mut v,"option",name,label,s.theme,ActionStyle {
+        height:34.0,size:13.0,active:selected,toggle:.Some(selected),trailing:if selected {.Some(.Check)} else {.None}
+    },.ServerPage(move event))
+}
+
+pub fn server_scope_picker(s:Model,mut v:ui.View<Msg>) {
+    let imp=s.server_page.import
+    let source=imp.menu==.Source
+    let windows=source && s.platform=="win32" && s.managed && !s.remote_session
+    let scope=if source {s.import_source_anchor} else {s.import_destination_anchor}
+    let count=s.connection.workspace.projects.len()+1+(if windows {s.wsls.names.len()} else {0u64})
+    let height=std.f32.min(v.height()*0.6,std.f32.min(322.0,count.to_f32()*34.0+12.0))
+    let label=if source {server_global_source(s)} else {s.catalog.text("Global")}
+    hero.popover(mut v,"server-source",s.theme,hero.Popover {
+        width:std.f32.min(v.width()-24.0,296.0),height,padding:6.0,anchor:scope,
+        placement:if source {.BottomEnd} else {.TopEnd},offset:5.0
+    },Msg.ServerPage(.ImportMenu {menu:.Closed})) {mut v=>
+        v.scroll("choices",ui.Box {max_h:height-12.0}) {mut v=>
+            source_action(s,mut v,label,"",imp.menu)
+            if windows {
+                for i in 0..s.wsls.names.len() {
+                    let distro=s.wsls.names[i]
+                    let text=s.catalog.text("WSL ({distro})").to_owned().replace("{distro}",distro)
+                    let selected=distro==imp.distro
+                    v.row_at("wsl",i,ui.Box {}) {mut v=>
+                        action(mut v,"option",text,text,s.theme,ActionStyle {
+                            height:34.0,size:13.0,active:selected,toggle:.Some(selected),trailing:if selected {.Some(.Check)} else {.None}
+                        },.ServerPage(.ImportWsl {distro:distro.clone()}))
+                    }
+                }
+            }
+            for i in 0..s.connection.workspace.projects.len() {
+                let row=s.connection.workspace.projects[i]
+                if row.id=="__lightcode_home__" {continue}
+                v.row_at("project",i,ui.Box {}) {mut v=> source_action(s,mut v,row.name,row.id,imp.menu)}
+            }
+        }
+    }
+}
+
+priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let p=s.server_page
+    let imp=p.import
+    let source=server_source_name(s)
+    let available_width=std.f32.clamp(v.width()-288.0,72.0,196.0)
+    let natural=std.f32.max(82.0,v.measure_text(source,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+44.0)
+    modal_toolbar(s,mut v,"scope",s.catalog.text("Import external agent MCP servers"),t,.ServerPage(.ImportCancel)) {mut v=>
+        action(mut v,"source",s.catalog.text("MCP server source scope"),source,t,ActionStyle {
+            height:32.0,width:std.f32.min(available_width,natural),size:12.0,muted:true,
+            trailing:.Some(.ChevronDown),disabled:imp.busy
+        },.ServerPage(.ImportMenu {menu:.Source}))
+        hero.button(mut v,"refresh",s.catalog.text("Refresh MCP server sources"),t,
+            hero.Button {variant:.Ghost,size:.Sm,icon:.Some(.RefreshCw),icon_only:true,disabled:imp.busy || imp.status=="loading"},
+            .ServerPage(.ImportRefresh))
+    }
+    if imp.status!="success" {return}
+    let rows=p.import_candidate_rows(s.connection)
+    let available=rows.filter {row=>row.reason.is_empty()}.len()
+    if rows.is_empty() {return}
+    let selected=p.import_selected_count(s.connection)
+    let all=available>0 && selected==available
+    let amount=state.profile_render(s.catalog,"{0}/{1} selected",[("0","$selected"),("1","$available")])
+    v.row("selection",ui.Box {gap:12.0,align:.Center,pad:ui.Insets.xy(4.0,0.0)}) {mut v=>
+        hero.checkbox(mut v,"select-all",s.catalog.text("Select all MCP servers"),all,t,
+            hero.Choice {compact:true,mixed:selected>0 && !all,disabled:imp.busy || available==0},.ServerPage(.ImportAll {select:!all}))
+        hero.text(mut v,"label",s.catalog.text("Select all"),t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,line_height:20.0})
+        hero.text(mut v,"count",amount,t,hero.Text {size:12.0,muted:true,width:.Fill,align:.Right})
+    }
+}
+
+priv fn server_import_footer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let imp=s.server_page.import
+    let name=if imp.destination.is_empty() {s.catalog.text("Import to Global").to_owned()}
+        else {s.catalog.text("Import to {destinationProjectName}").to_owned()
+            .replace("{destinationProjectName}",state.ServerPage.project_label(s.connection,imp.destination))}
+    let rows=s.server_page.import_candidate_rows(s.connection)
+    let found=rows.filter {row=>row.reason.is_empty()}.len()
+    let disabled=imp.busy || s.server_page.import_selected_count(s.connection)==0
+    let note=state.profile_render(s.catalog,"Found {0, plural, one {# importable MCP server} other {# importable MCP servers}}",[("0","$found")])
+    let stacked=v.width()<584.0
+    let pane=if stacked {v.open_col("actions",ui.Box {gap:8.0,align:.Start})}
+        else {v.open_row("actions",ui.Box {gap:8.0,align:.Center})}
+    if imp.status=="success" {
+        hero.text(mut v,"found",note,t,hero.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
+    } else if !stacked {v.spacer("empty",.Fill,.Hug)}
+    hero.button_group(mut v,"destination",.Horizontal) {mut v=>
+        hero.button(mut v,"submit",name,t,hero.Button {variant:.Tertiary,size:.Sm,disabled},.ServerPage(.ImportSubmit))
+        hero.button(mut v,"choose",s.catalog.text("Choose import destination"),t,
+            hero.Button {variant:.Tertiary,size:.Sm,disabled,icon_only:true,icon:.Some(.ChevronDown)},
+            .ServerPage(.ImportMenu {menu:.Destination}))
+    }
+    v.end(pane)
+}

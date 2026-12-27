@@ -11,6 +11,7 @@ priv enum DeviceJob {
     ReadTheme {ticket:u64,path:str}
     WriteTheme {ticket:u64,path:str,data:str}
     Learning {job:state.LearningJob}
+    WslSources {id:u64,epoch:u64}
 }
 
 priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
@@ -64,6 +65,9 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
                 if picture.is_some() {
                     let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,picture:move picture})
                 }
+            }
+            .WslSources {id,epoch}=>{
+                if !jobs.is_closed() {let _=emit(window,out,distributions(control,id,epoch))}
             }
             .Learning(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,read_learning(control,job))}

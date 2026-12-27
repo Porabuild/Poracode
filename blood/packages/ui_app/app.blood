@@ -100,6 +100,9 @@ pub struct Model {
     pub appearance:state.Appearance=state.Appearance {}
     pub appearance_ui:AppearanceUi
     pub profile:Profile = Profile {}
+    pub import_source_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub import_destination_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub wsls:state.WslSources=state.WslSources.new()
     pub server_page:state.ServerPage=state.ServerPage {}
     pub platform:str="linux"
     pub remote_session:bool=false
