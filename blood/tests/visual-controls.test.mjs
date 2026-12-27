@@ -96,3 +96,37 @@ await test("the reference retains partially exposed controls and raw evidence be
     "Return to app",
   ]);
 });
+
+await test("HeroUI native inputs use the visible switch and range bounds without exporting form values", async (t) => {
+  const root = new URL("../../tmp/blood/", import.meta.url);
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(new URL("wrapped-controls-", root));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 2,
+  });
+  await page.setContent(`<style>
+    *{margin:0;padding:0;border:0}
+    .hidden-input {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+    label,[data-slot=slider-track]{position:absolute;display:block;left:300px;top:80px;width:40px;height:20px}
+    [data-slot=slider-track]{top:120px;width:220px}
+  </style>
+  <label data-slot="switch-content"><span class="hidden-input">
+    <input role="switch" type="checkbox" aria-label="Colorful project badges" value="sensitive-value">
+  </span></label>
+  <div data-slot="slider" role="group" aria-label="Contrast"><div data-slot="slider-track">
+    <div data-slot="slider-thumb"><div class="hidden-input"><input type="range" value="99"></div></div>
+  </div></div>
+  <label data-slot="switch-content" style="top:830px"><span class="hidden-input"><input role="switch" type="checkbox" aria-label="Hidden"></span></label>`);
+  await captureControls(page, join(dir, "visible.png"), true);
+  const raw = await readFile(join(dir, "visible.raw.json"), "utf8");
+  assert.ok(!raw.includes("sensitive-value") && !raw.includes('"99"'));
+  const painted = JSON.parse(await readFile(join(dir, "visible.json"), "utf8"));
+  assert.deepEqual(painted, [
+    { role: "switch", label: "Colorful project badges", text: "", x: 300, y: 80, w: 40, h: 20 },
+    { role: "slider", label: "Contrast", text: "", x: 300, y: 120, w: 220, h: 20 },
+  ]);
+});

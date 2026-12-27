@@ -57,7 +57,24 @@ export async function captureControls(page, image, reference) {
         ),
       ),
     ];
-    const clips = await intersections(elements);
+    // A native input in an accessible 1px wrapper controls its visible
+    // HeroUI label or track. Use that surface for clipping and occlusion
+    // while keeping the original input geometry in the raw evidence.
+    const painted = new Map();
+    if (react)
+      for (const el of elements) {
+        if (!(el instanceof HTMLInputElement)) continue;
+        const wrapper = el.parentElement;
+        if (!wrapper || getComputedStyle(wrapper).clipPath !== "inset(50%)") continue;
+        const target =
+          el.role === "switch"
+            ? el.closest('label[data-slot="switch-content"]')
+            : el.type === "range"
+              ? el.closest('[data-slot="slider-track"]')
+              : null;
+        if (target && visible(target)) painted.set(el, target);
+      }
+    const clips = await intersections([...new Set([...elements, ...painted.values()])]);
     // An opaque utility page can cover an entire mounted workspace.
     // IntersectionObserver only reports clipping. Require the same opaque
     // element ahead of the target at every sample and across its full bounds.
@@ -123,7 +140,7 @@ export async function captureControls(page, image, reference) {
         el.getAttribute("role") ??
         {
           BUTTON: "button",
-          INPUT: el.type === "checkbox" ? "checkbox" : "textbox",
+          INPUT: el.type === "range" ? "slider" : el.type === "checkbox" ? "checkbox" : "textbox",
           SELECT: "combobox",
           A: "link",
         }[el.tagName] ??
@@ -144,10 +161,16 @@ export async function captureControls(page, image, reference) {
       const heading = ids.map((id) => document.getElementById(id)?.textContent).join(" ");
       // Never capture field values, link targets, or hidden attributes.
       const label =
-        read(heading) || read(el.ariaLabel) || text || read(el.placeholder) || read(el.title);
+        read(heading) ||
+        read(el.ariaLabel) ||
+        (role === "slider" ? read(el.closest('[data-slot="slider"]')?.ariaLabel) : "") ||
+        text ||
+        read(el.placeholder) ||
+        read(el.title);
       raw.push({ role, label, text, ...rectOf(rect) });
-      const box = clips.get(el);
-      if (!isOnscreen(box) || (react && covered(el, box))) continue;
+      const target = painted.get(el) ?? el;
+      const box = clips.get(target);
+      if (!isOnscreen(box) || (react && covered(target, box))) continue;
       // A HeroUI tooltip can contribute a second, nameless role=button
       // around the same native button. Preserve it in the raw export.
       const child =
