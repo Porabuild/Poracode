@@ -253,6 +253,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.project_options.reconcile(mut s.connection)
     s.update_automations()
     s.update_pullreq()
+    s.update_server_page()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
     if s.connection.phase != .Live { return }

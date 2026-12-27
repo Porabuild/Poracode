@@ -1,0 +1,157 @@
+namespace protocol
+
+pub fn mcp_parse_arguments(value: str) -> Vec<str> {
+    let args: Vec<str> = []
+    let chars: Vec<std.text.Char> = []
+    for ch in value.chars() { chars.push(ch) }
+    let current = ""
+    let quote = 0u32
+    let token_started = false
+    let index = 0u64
+    while index < chars.len() {
+        let ch = chars[index]
+        if quote == 34 && ch == 92 {
+            if index + 1 >= chars.len() {
+                current.push("\\")
+                index += 1
+                continue
+            }
+            let escaped = chars[index + 1]
+            if escaped == 34 || escaped == 92 {
+                std.text.push_scalar(mut current, escaped)
+                index += 2
+                continue
+            }
+            current.push("\\")
+            index += 1
+            continue
+        }
+        if quote != 0 {
+            if ch == quote { quote = 0 }
+            else { std.text.push_scalar(mut current, ch) }
+            index += 1
+            continue
+        }
+        if ch == 34 || ch == 39 {
+            if ch == 34 { quote = 34u32 } else { quote = 39u32 }
+            token_started = true
+            index += 1
+            continue
+        }
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            if token_started {
+                args.push(current.clone())
+                current = ""
+                token_started = false
+            }
+            index += 1
+            continue
+        }
+        std.text.push_scalar(mut current, ch)
+        token_started = true
+        index += 1
+    }
+    if token_started { args.push(move current) }
+    move args
+}
+
+pub fn mcp_transport_summary(transport: McpTransport) -> str {
+    if transport.kind == "stdio" {
+        let out = transport.command.clone()
+        for arg in transport.args {
+            out.push(" ")
+            out.push(arg)
+        }
+        return move out
+    }
+    transport.url.clone()
+}
+
+pub fn mcp_default_form(id: str) -> McpForm {
+    McpForm { id: id.clone() }
+}
+
+pub fn mcp_server_to_form(server: McpServer) -> McpForm {
+    let transport = server.transport
+    let stdio = transport.kind == "stdio"
+    McpForm {
+        id: server.id.clone(), name: server.name.clone(), description: server.description.clone()
+        enabled: server.enabled, timeout_text: "${server.timeout_ms}", kind: transport.kind.clone()
+        command: if stdio { transport.command.clone() } else { "" }
+        args_text: if stdio { mcp_args_text(transport.args) } else { "" }
+        env_text: if stdio { mcp_record_text(transport.env, "=") } else { "" }
+        url: if stdio { "" } else { transport.url.clone() }
+        headers_text: if stdio { "" } else { mcp_record_text(transport.headers, ": ") }
+    }
+}
+
+pub fn mcp_form_to_server(form: McpForm, previous: Option<McpServer>) -> McpServer {
+    let previous_cwd = ""
+    let previous_timeout = MCP_DEFAULT_TIMEOUT
+    let previous_tools: Vec<str> = []
+    if previous is .Some(old) {
+        if old.transport.kind == "stdio" && form.kind == "stdio" { previous_cwd = old.transport.cwd.clone() }
+        previous_timeout = old.timeout_ms
+        previous_tools.append_cloned(old.disabled_tools)
+    }
+    let timeout = std.num.parse_u64(trim_js(form.timeout_text)) ?? previous_timeout
+    if timeout == 0 { timeout = previous_timeout }
+    let transport = if form.kind == "stdio" {
+        let env: Vec<McpPair> = mcp_parse_record_lines(form.env_text, "=") ?? []
+        McpTransport {
+            kind: "stdio", command: trim_js(form.command), args: mcp_parse_arguments(form.args_text)
+            env: move env, cwd: move previous_cwd
+        }
+    } else {
+        let headers: Vec<McpPair> = mcp_parse_record_lines(form.headers_text, ": ") ?? []
+        McpTransport {
+            kind: if form.kind == "sse" { "sse" } else { "http" }
+            url: trim_js(form.url), headers: move headers
+        }
+    }
+    McpServer {
+        id: form.id.clone(), name: trim_js(form.name), description: trim_js(form.description)
+        enabled: form.enabled, timeout_ms: timeout, disabled_tools: move previous_tools, transport
+    }
+}
+
+priv fn mcp_name_in(names: Vec<str>, value: str) -> bool {
+    let lowered = std.text.lower(trim_js(value))
+    for item in names {
+        if std.text.lower(trim_js(item)) == lowered { return true }
+    }
+    false
+}
+
+pub fn mcp_validate_form(form: McpForm, existing: Vec<str>, previous_name: str) -> McpFormErrors {
+    let errors = McpFormErrors {}
+    let name = trim_js(form.name)
+    let normalized = std.text.lower(name)
+    if name.is_empty() { errors.name = "name-required" }
+    else if !mcp_name_pattern(name) { errors.name = "name-invalid" }
+    else if mcp_reserved_name(name) { errors.name = "name-reserved" }
+    else if normalized != std.text.lower(trim_js(previous_name)) && mcp_name_in(existing, name) {
+        errors.name = "name-duplicate"
+    }
+    if form.kind == "stdio" {
+        if trim_js(form.command).is_empty() { errors.command = "command-required" }
+        if !mcp_record_lines_valid(form.env_text, "=") { errors.env = "env-invalid" }
+    } else {
+        let url = trim_js(form.url)
+        if url.is_empty() { errors.url = "url-required" }
+        else if !mcp_valid_url(url) { errors.url = "url-invalid" }
+        if !mcp_record_lines_valid(form.headers_text, ": ") { errors.headers = "headers-invalid" }
+    }
+    let timeout_text = trim_js(form.timeout_text)
+    let timeout_ok = if timeout_text.is_empty() { false } else {
+        let digits = for i in 0..timeout_text.len() {
+            let b = timeout_text.byte(i)
+            if b < 48 || b > 57 { break false }
+        } else { true }
+        digits && (std.num.parse_u64(timeout_text) ?? 0u64) > 0
+    }
+    if !timeout_ok { errors.timeout = "timeout-invalid" }
+    errors.valid = errors.name.is_empty() && errors.command.is_empty() && errors.url.is_empty() &&
+        errors.env.is_empty() && errors.headers.is_empty() && errors.timeout.is_empty()
+    move errors
+}

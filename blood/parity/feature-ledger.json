@@ -243,7 +243,7 @@
       "id": "component:mcp",
       "source": "src/renderer/components/mcp",
       "status": "partial",
-      "proofs": ["composer-server-scope", "composer-tool-workflows"]
+      "proofs": ["composer-server-scope", "composer-tool-workflows", "server-page-manager"]
     },
     {
       "id": "component:media",
@@ -1444,21 +1444,21 @@
       "method": "POST",
       "path": "/api/settings/mcp-servers/command",
       "status": "partial",
-      "proofs": ["composer-server-scope"]
+      "proofs": ["composer-server-scope", "server-page-manager"]
     },
     {
       "id": "http:mcp-settings-operation",
       "method": "POST",
       "path": "/api/settings/mcp-servers/operation",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["server-page-probe"]
     },
     {
       "id": "http:mcp-settings-read",
       "method": "GET",
       "path": "/api/settings/mcp-servers",
       "status": "partial",
-      "proofs": ["composer-server-scope"]
+      "proofs": ["composer-server-scope", "server-page-manager"]
     },
     {
       "id": "http:memory-catalog",
@@ -2190,8 +2190,8 @@
     {
       "id": "procedure:discoverExternalMcpServers",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["server-page-discovery"]
     },
     {
       "id": "procedure:editQueuedThreadFollowUp",

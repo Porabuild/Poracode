@@ -2,9 +2,9 @@ namespace shell_desktop
 
 /// Only a user gesture can create an import or export request. Never pass a
 /// picker path to ui_app, the network worker or the remote settings owner.
-priv fn choose_theme(save:bool) -> Option<str> needs {Installation} {
+priv fn choose_document(kind:u32) -> Option<str> needs {Installation} {
     let path=Vec.filled<u8>(131072,0)
-    let n=Installation.theme_path(mut path,if save {1} else {0}).to_u64()
+    let n=Installation.json_path(mut path,kind).to_u64()
     if n==0 {return .Some("")}
     if n<2 || n>path.len() || path[n-1]!=0 {return .None}
     let decoded=std.text.from_utf8_slice(path[0..n-1])??""
@@ -16,14 +16,14 @@ priv fn theme_io(mut model:ui_app.Model,jobs:std.sync.Channel<DeviceJob>) -> boo
     if model.page!=.Settings || model.directory.active!="appearance" {return false}
     let ticket=model.appearance.take_import()
     if ticket!=0 {
-        let .Some(path)=choose_theme(false) else {return model.appearance_import_failed(ticket)}
+        let .Some(path)=choose_document(0) else {return model.appearance_import_failed(ticket)}
         if path.is_empty() {return model.appearance_import_cancelled(ticket)}
         if jobs.try_send(.ReadTheme {ticket,path}).is_err() {return model.appearance_import_failed(ticket)}
         return true
     }
     if model.appearance.export_waiting {
         let data=model.appearance_take_export()
-        let .Some(path)=choose_theme(true) else {model.appearance.export_failed=true;return true}
+        let .Some(path)=choose_document(1) else {model.appearance.export_failed=true;return true}
         if path.is_empty() {return false}
         let ticket=model.appearance.export_serial
         if jobs.try_send(.WriteTheme {ticket,path,data}).is_err() {model.appearance.export_failed=true}

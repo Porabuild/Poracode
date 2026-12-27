@@ -1,0 +1,138 @@
+namespace state
+
+pub fn ServerPage.start_probe(mut p: ServerPage, mut c: Connection, scope: str, server_id: str) -> bool {
+    let .Some(server) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
+    let .Some(index) = p.probe_index(scope, server_id) else { return false }
+    if !server.enabled { p.probes[index].status = "disabled"; return false }
+    if p.jobs.len() >= 32 { return false }
+    let body = protocol.mcp_operation_probe(server_page_scope(scope), server_id)
+    let token_opt: Option<u64> = try c.request_json("mcp-settings-operation", Command { body: move body })
+    let .Some(token) = token_opt else {
+        p.probes[index].status = "unavailable"
+        p.probes[index].error_code = "probe-unavailable"
+        p.probes[index].tool_count = 0
+        p.probes[index].tools = []
+        p.revision += 1
+        return false
+    }
+    p.probes[index].status = "checking"
+    p.probes[index].tool_count = 0
+    p.probes[index].tools = []
+    p.probes[index].error_code = ""
+    p.jobs.push(ServerOpJob {
+        token: token, epoch: p.epoch, kind: "probe", scope: scope.clone(), server_id: server_id.clone()
+        probe_serial: p.probes[index].serial, fingerprint: p.probes[index].fingerprint.clone()
+    })
+    p.revision += 1
+    true
+}
+
+pub fn ServerPage.oauth_begin(mut p: ServerPage, mut c: Connection, scope: str, server_id: str) -> bool {
+    if p.oauth_busy || p.oauth_flow.active { return false }
+    let .Some(server) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
+    if server.transport.kind == "stdio" { return false }
+    if p.jobs.len() >= 32 { return false }
+    let body = protocol.mcp_operation_oauth_begin(server_page_scope(scope), server_id)
+    let token_opt: Option<u64> = try c.request_json("mcp-settings-operation", Command { body: move body })
+    let .Some(token) = token_opt else {
+        p.oauth_error = "save-failed"
+        return false
+    }
+    p.oauth_busy = true
+    p.oauth_error = ""
+    p.oauth_serial += 1
+    p.jobs.push(ServerOpJob {
+        token: token, epoch: p.epoch, kind: "oauth-begin", scope: scope.clone(), server_id: server_id.clone()
+        server_name: server.name.clone(), oauth_generation: p.oauth_serial
+    })
+    p.revision += 1
+    true
+}
+
+pub fn ServerPage.request_authorization(mut p:ServerPage) {
+    if !p.oauth_flow.active || p.oauth_flow.pending || p.oauth_busy {return}
+    p.oauth_flow.launch=true
+    p.oauth_flow.error=""
+}
+
+/// The redirect can be consumed only once per user gesture and only on
+/// the live session for which the owner created the sign-in flow.
+pub fn ServerPage.take_authorization(mut p:ServerPage,c:Connection) -> str {
+    if !std.mem.replace(mut p.oauth_flow.launch,false) {return ""}
+    if !p.active || !p.oauth_flow.active || p.oauth_flow.pending || p.oauth_busy ||
+       p.epoch!=c.epoch || p.host!=c.host_id || p.client!=c.nonce || c.phase!=.Live ||
+       !c.permits("mcp-settings-operation") {return ""}
+    let url=p.oauth_flow.authorization_url
+    if !protocol.mcp_oauth_redirect_valid(url) {return ""}
+    url.clone()
+}
+
+pub fn ServerPage.oauth_callback_set(mut p: ServerPage, value: str) {
+    if !p.oauth_flow.active || p.oauth_flow.pending || protocol.utf16_len(value)>8192 {return}
+    p.oauth_flow.callback = value.clone()
+    p.oauth_flow.error = ""
+}
+
+pub fn ServerPage.oauth_complete(mut p: ServerPage, mut c: Connection) -> bool {
+    if !p.oauth_flow.active || p.oauth_flow.pending || p.oauth_busy { return false }
+    let callback = protocol.trim_js(p.oauth_flow.callback)
+    if callback.is_empty() || protocol.utf16_len(callback) > 8192 { return false }
+    return server_page_oauth_finish(mut p, mut c, "oauth-complete", callback, "oauth-complete")
+}
+
+pub fn ServerPage.oauth_wait(mut p: ServerPage, mut c: Connection) -> bool {
+    if !p.oauth_flow.active || p.oauth_flow.pending || p.oauth_busy { return false }
+    return server_page_oauth_finish(mut p, mut c, "oauth-wait", "", "oauth-wait")
+}
+
+priv fn server_page_oauth_finish(mut p: ServerPage, mut c: Connection, operation: str, callback: str, kind: str) -> bool {
+    if p.jobs.len() >= 32 { return false }
+    let flow = p.oauth_flow.clone()
+    let body = if kind == "oauth-complete" {
+        protocol.mcp_operation_oauth_complete(server_page_scope(flow.scope), flow.server_id, flow.flow_id, callback)
+    } else {
+        protocol.mcp_operation_oauth_wait(server_page_scope(flow.scope), flow.flow_id)
+    }
+    let token_opt: Option<u64> = try c.request_json("mcp-settings-operation", Command { body: move body })
+    let .Some(token) = token_opt else { p.oauth_flow.error = "save-failed"; return false }
+    p.oauth_busy = true
+    p.oauth_flow.pending = true
+    p.oauth_flow.launch=false
+    p.oauth_flow.error = ""
+    p.oauth_serial += 1
+    p.jobs.push(ServerOpJob {
+        token: token, epoch: p.epoch, kind: kind.clone(), scope: flow.scope.clone(), server_id: flow.server_id.clone()
+        server_name: flow.server_name.clone(), flow_id: flow.flow_id.clone(), oauth_generation: p.oauth_serial
+    })
+    p.revision += 1
+    let _ = operation
+    true
+}
+
+pub fn ServerPage.oauth_sign_out(mut p: ServerPage, mut c: Connection, scope: str, server_id: str) -> bool {
+    if p.oauth_busy || p.oauth_flow.active { return false }
+    let .Some(server) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
+    if server.transport.kind == "stdio" { return false }
+    if p.jobs.len() >= 32 { return false }
+    let body = protocol.mcp_operation_oauth_clear(server_page_scope(scope), server_id)
+    let token_opt: Option<u64> = try c.request_json("mcp-settings-operation", Command { body: move body })
+    let .Some(token) = token_opt else { p.oauth_error = "save-failed"; return false }
+    p.oauth_busy = true
+    p.oauth_error = ""
+    p.oauth_serial += 1
+    p.jobs.push(ServerOpJob {
+        token: token, epoch: p.epoch, kind: "oauth-clear", scope: scope.clone(), server_id: server_id.clone()
+        server_name: server.name.clone(), oauth_generation: p.oauth_serial
+    })
+    p.revision += 1
+    true
+}
+
+pub fn ServerPage.close_oauth_flow(mut p: ServerPage) {
+    if p.oauth_flow.pending || p.oauth_busy { return }
+    p.oauth_flow = ServerOauthFlow {}
+    p.oauth_serial += 1
+    p.revision += 1
+}
+
+// Discovery and import

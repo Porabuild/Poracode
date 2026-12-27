@@ -14,6 +14,9 @@ priv struct Delivery {
     public_notes:bool = false
     preferences:bool = false
     learning:bool=false
+    tool_access:bool=false
+    server_document:bool=false
+    server_write:bool=false
     theme_import:bool=false
     theme_export:bool=false
     picture:Option<image.Image> = .None
@@ -125,6 +128,16 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     while sh.is_open() {
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if reply.tool_access {
+                if model.managed && model.server_page.tool_access_result(reply.serial,reply.status==200,reply.data) {
+                    scene.invalidate()
+                }
+                continue
+            }
+            if reply.server_document {
+                if server_document_result(mut model,reply) {scene.invalidate()}
+                continue
+            }
             if reply.theme_import || reply.theme_export {
                 if theme_result(mut model,reply) {scene.invalidate()}
                 continue
@@ -175,6 +188,11 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             message_times(mut model)
             scene.invalidate()
         }
+        let sign_in=model.server_page.take_authorization(model.connection)
+        if !sign_in.is_empty() && Installation.open_authorization(sign_in)==0 {
+            model.server_page.oauth_flow.error=model.catalog.text("Connection failed.").to_owned()
+            scene.invalidate()
+        }
         let external=model.take_external_url()
         if !external.is_empty() && Installation.open_https(external)==0 {
             if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
@@ -192,6 +210,15 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.profile_copy_result(ok,std.sys.Clock.now()/1000000)
             scene.invalidate()
         }
+        if model.managed && !model.remote_session && jobs.len()<16 &&
+            model.server_page.take_tool_access() is .Some(policy) {
+            let serial=policy.id
+            if jobs.try_send(.ToolAccess(move policy)).is_err() {
+                let _=model.server_page.tool_access_result(serial,false,"")
+                scene.invalidate()
+            }
+        }
+        if server_documents(mut model,jobs) {scene.invalidate()}
         if theme_io(mut model,jobs) {scene.invalidate()}
         if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}
         if model.managed && jobs.len()<16 && model.additions.learning.take(model.connection) is .Some(job) {

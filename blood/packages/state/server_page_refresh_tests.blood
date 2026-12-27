@@ -1,0 +1,130 @@
+namespace state
+
+test "MCP edits merge a new owner definition and change exactly the selected tool" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let id=c.workspace.projects[0].id.clone()
+    let location=c.workspace.projects[0].location.clone()
+    let old=sp_stdio("services","Services",true)
+    let other=sp_stdio("archive","Archive",false)
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([old]),"{}",false)
+    assert p.toggle_tool(mut c,"","services","edit",false)
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="mcp-settings-read" && read.method=="GET"
+    let updated=r#"{"id":"services","name":"Renamed","description":"fresh","enabled":false,"timeoutMs":60000,"disabledTools":["view"],"transport":{"type":"stdio","command":"new","env":{"SECRET":"«redacted»"},"args":["x"]}}"#
+    assert c.accept(read,200,sp_servers([other.clone(),updated]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.global.len()==2 && p.global[0].name=="Archive" && p.global[1].name=="Renamed"
+    let .Some(write)=c.take() else {assert false;return}
+    let command=std.json.Cursor.new(write.body)
+    assert command.field("kind")?.as_str()?=="upsert"
+    let server=command.field("server")?
+    assert server.field("name")?.as_str()?=="Renamed" && !server.field("enabled")?.as_bool()?
+    assert server.field("description")?.as_str()?=="fresh" && server.field("timeoutMs")?.as_u64()?==60000
+    assert server.field("transport")?.field("env")?.field("SECRET")?.as_str()?=="«redacted»"
+    assert server.field("transport")?.field("command")?.as_str()?=="new"
+    assert server.field("disabledTools")?.decode<Vec<str>>()?==["view","edit"]
+    assert c.accept(write,200,sp_servers([other.clone(),std.text.from_utf8_slice(server.raw()?)??""]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.write_error.is_empty() && p.global.len()==2 && p.global[1].disabled_tools==["view","edit"]
+    p.open_edit(c,"",p.global[1].clone())
+    p.editor_set("name","MyEdit")
+    assert p.save_editor(mut c)
+    let .Some(check)=c.take() else {assert false;return}
+    assert check.operation=="mcp-settings-read"
+    assert c.accept(check,200,sp_servers([other,sp_stdio("services","Concurrent",false)]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.editor.open && p.editor.form.name=="MyEdit" && p.editor.error=="conflict"
+    assert p.global[1].name=="Concurrent" && c.take().is_none()
+}
+
+test "MCP absent rows and refused fresh reads revert pending intent without issuing a command" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let id=c.workspace.projects[0].id.clone()
+    let location=c.workspace.projects[0].location.clone()
+    let old=sp_stdio("local","Local",true)
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([old,sp_stdio("two","Second",false)]),"{}",false)
+    assert p.toggle_server(mut c,"","local",false)
+    assert !p.display_enabled("",p.global[0]) && p.global[0].enabled
+    let .Some(read)=c.take() else {assert false;return}
+    assert c.accept(read,503,"{\"code\":\"offline\"}","")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert !p.write.active && !p.write_error.is_empty() && p.display_enabled("",p.global[0])
+    assert c.take().is_none()
+    assert p.toggle_server(mut c,"","local",false)
+    let .Some(check)=c.take() else {assert false;return}
+    assert c.accept(check,200,sp_servers([sp_stdio("two","Second",false)]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.write_error=="missing" && p.global.len()==1 && p.global[0].id=="two"
+    assert !p.remove_server(mut c,"","local") && c.take().is_none()
+    assert p.remove_server(mut c,"","two")
+    let .Some(latest)=c.take() else {assert false;return}
+    assert c.accept(latest,200,sp_servers([]),"")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.write_error=="missing" && p.global.is_empty() && !p.write.active
+    assert c.take().is_none()
+}
+
+test "MCP project toggle compares the complete public snapshot and reloads a conflicting change" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let id=c.workspace.projects[0].id.clone()
+    let location=c.workspace.projects[0].location.clone()
+    let old=sp_stdio("local","Local",false)
+    sp_load(mut p,mut c,id.clone(),location.clone(),sp_servers([]),"{\"mcpServers\":[$old]}",false)
+    assert p.toggle_server(mut c,id,"local",true)
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="project-settings" && read.path=="/api/projects/$id/settings"
+    let latest=r#"{"id":"local","name":"Renamed","description":"","enabled":false,"timeoutMs":45000,"disabledTools":[],"transport":{"type":"stdio","command":"node","env":{"KEY":"«redacted»"},"args":[]}}"#
+    assert c.accept(read,200,"{\"mcpServers\":[$latest]}","")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    let .Some(write)=c.take() else {assert false;return}
+    assert write.operation=="mcp-settings-command"
+    let data=std.json.Cursor.new(write.body)
+    assert data.field("kind")?.as_str()?=="compare-and-set-project"
+    assert data.field("scope")?.field("projectId")?.as_str()?==id && data.field("serverId")?.as_str()?=="local"
+    assert same_json(data.field("expected")?,latest)?
+    assert same_json(data.field("desired")?,latest.replace("\"enabled\":false","\"enabled\":true"))?
+    assert c.accept(write,409,"{\"code\":\"mcp_project_edit_conflict\"}","")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert !p.write.active && p.write_error=="conflict" && !p.project_servers[0].enabled
+    let .Some(refresh)=c.take() else {assert false;return}
+    assert refresh.operation=="project-settings"
+    assert c.accept(refresh,200,"{\"mcpServers\":[]}","")
+    p.update(mut c,true,id.clone(),location.clone(),.Browser)
+    assert p.project_servers.is_empty() && c.take().is_none()
+}
+
+test "MCP discovery requests release storage on filter changes, cancellation and settings exit" {
+    let c=provide {std.sys.Host} {sp_connection()?}
+    let p=ServerPage {}
+    let scope=c.workspace.projects[0].id.clone()
+    let location=c.workspace.projects[0].location.clone()
+    sp_load(mut p,mut c,scope.clone(),location.clone(),sp_servers([]),"{}",false)
+    for operation in ["refresh","source","cancel","leave"] {
+        p.open_import(mut c)
+        let .Some(stale)=c.take() else {assert false;return}
+        let old=p.import.token
+        assert old!=0
+        p.open_import(mut c)
+        assert p.import.token==old && c.take().is_none()
+        if operation=="refresh" {p.import_refresh(mut c)}
+        else if operation=="source" {p.import_source(mut c,scope)}
+        else if operation=="cancel" {p.import_cancel(mut c)}
+        else {p.leave(mut c)}
+        assert p.import.token!=old
+        assert c.accept(stale,200,r#"{"result":{"groups":[]}}"#,"")
+        assert c.receipt(old).is_none()
+        if operation=="refresh" || operation=="source" {
+            let .Some(live)=c.take() else {assert false;return}
+            assert p.import.status=="loading" && p.import.open
+            assert c.accept(live,200,r#"{"result":{"groups":[]}}"#,"")
+            p.update(mut c,true,scope,location,.Browser)
+            assert p.import.status=="success" && p.import.groups.is_empty()
+            p.import_cancel(mut c)
+        }
+        assert !p.import.open && c.take().is_none()
+    }
+    assert !p.active
+}

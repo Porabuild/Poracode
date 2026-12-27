@@ -252,7 +252,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     if s.project_options.data.is_none() { return }
     let small = compact(s.surface, v.width())
     let options=s.project_options
-    if options.picker.is_empty() && !options.icon_open && !options.action_icon_open && !options.add_repo_open &&
+    if !server_overlay(s) && options.picker.is_empty() && !options.icon_open && !options.action_icon_open && !options.add_repo_open &&
         !options.relocate_open && !(options.repos.any {row=>row.confirm_remove}) {
         v.key(.Escape,ui.Mods {},if small && options.compact_section {Msg.ProjectOptions(.Back)} else {Msg.ProjectOptions(.Close)})
     }

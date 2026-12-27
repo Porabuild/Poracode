@@ -1,0 +1,60 @@
+namespace protocol
+
+priv fn mcp_private_option(raw:str) -> bool {
+    if !raw.starts_with("-") {return false}
+    let name=std.text.ascii_lower_str(raw)
+    for token in ["key","token","secret","password","auth","credential"] {
+        if name.contains(token) {return true}
+    }
+    false
+}
+
+priv fn mcp_public_url(raw:str) -> str {
+    let end=raw.find("#")??raw.len()
+    let url=raw[0..end].clone()
+    let base=url.find("?")??url.len()
+    if !mcp_valid_url(url[0..base]) {return "«redacted»"}
+    if base==url.len() {return url.clone()}
+    let result=url[0..base].clone()
+    let separator="?"
+    let query=url[base+1..url.len()].clone()
+    for pair in query.split("&") {
+        if pair.is_empty() {continue}
+        let at=pair.find("=")??pair.len()
+        result.push(separator)
+        result.push(pair[0..at])
+        result.push("=«redacted»")
+        separator="&"
+    }
+    move result
+}
+
+/// A paired client may see a transport from an older host. Apply the
+/// export policy again on-device before crossing the download boundary.
+pub fn mcp_safe_export(server:McpServer) -> McpServer {
+    let safe=server.clone()
+    if safe.transport.kind=="stdio" {
+        for pair in mut safe.transport.env {pair.value="«redacted»"}
+        let value=false
+        for item in mut safe.transport.args {
+            if value {item="«redacted»";value=false;continue}
+            let eq=item.find("=")??item.len()
+            if !mcp_private_option(item[0..eq]) {continue}
+            if eq==item.len() {value=true;continue}
+            item="${item[0..eq]}=«redacted»"
+        }
+    } else {
+        for pair in mut safe.transport.headers {pair.value="«redacted»"}
+        safe.transport.url=mcp_public_url(safe.transport.url)
+    }
+    move safe
+}
+
+pub fn mcp_export_json(servers:Vec<McpServer>,paired:bool) -> str {
+    let list:Vec<McpServer>=[]
+    if paired {
+        for item in servers {list.push(mcp_safe_export(item))}
+    }
+    let raw=if paired {mcp_serialize_json(list)} else {mcp_serialize_json(servers)}
+    "$raw\n"
+}

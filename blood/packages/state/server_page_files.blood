@@ -1,0 +1,61 @@
+namespace state
+
+/// The shell and browser receive file jobs only after a local button press.
+/// Receipts from an earlier screen or host cannot target a later selection.
+pub struct ServerDocument {
+    pub serial:u64=0
+    pub choosing:bool=false
+    pub awaiting:bool=false
+    pub download:str=""
+}
+
+pub fn ServerPage.clear_document(mut p:ServerPage) {
+    p.document=ServerDocument {serial:p.document.serial+1}
+}
+
+pub fn ServerPage.start_document(mut p:ServerPage,exporting:bool,surface:ServerPageSurface) {
+    if !p.active || !p.loaded || p.write.active || p.import.busy || p.document.awaiting {return}
+    p.clear_document()
+    p.write_error=""
+    if !exporting {p.document.choosing=true;return}
+    if p.project_scope {
+        if !p.project_loaded || p.project_servers.is_empty() {return}
+        p.document.download=protocol.mcp_export_json(p.project_servers,surface==.Browser)
+    } else {
+        if p.global.is_empty() {return}
+        p.document.download=protocol.mcp_export_json(p.global,surface==.Browser)
+    }
+}
+
+pub fn ServerPage.take_document(mut p:ServerPage) -> u64 {
+    if !p.active {return 0}
+    if !p.document.download.is_empty() {return 1}
+    if !p.document.choosing {return 0}
+    p.document.choosing=false
+    p.document.awaiting=true
+    p.document.serial*2
+}
+
+pub fn ServerPage.import_document(mut p:ServerPage,mut c:Connection,id:u64,status:u32,raw:str) -> bool {
+    if !p.active || !p.document.awaiting || p.document.serial!=id || p.host!=c.host_id ||
+        p.epoch!=c.epoch || p.client!=c.nonce {return false}
+    p.document.awaiting=false
+    if status==0 {return true}
+    if status!=1 || raw.is_empty() || raw.len()>protocol.MCP_MAX_JSON {p.write_error="invalid-server";return true}
+    let parsed=protocol.mcp_parse_json(raw,p.next_id)
+    if !parsed.ok || parsed.servers.is_empty() {p.write_error="invalid-server";return true}
+    for item in parsed.servers {
+        if protocol.mcp_redacted(item) {p.write_error="redacted";return true}
+    }
+    p.import=ServerImportState {
+        destination:if p.project_scope {p.project_id.clone()} else {""},mode:"json"
+    }
+    let pending:Vec<protocol.McpServer>=[]
+    for item in parsed.servers {
+        let server=item.clone()
+        server.enabled=false
+        pending.push(move server)
+    }
+    if !server_page_start_import_read(mut p,mut c,pending,false) {p.write_error=p.import.import_error.clone()}
+    true
+}

@@ -1,0 +1,153 @@
+namespace ui_app
+
+priv fn server_page_small_text(small: bool) -> f32 { if small { 11.0 } else { 12.0 } }
+priv fn server_page_small_line(small: bool) -> f32 { if small { 15.0 } else { 16.0 } }
+priv fn server_page_body_text(small: bool) -> f32 { if small { 13.0 } else { 14.0 } }
+priv fn server_page_body_line(small: bool) -> f32 { if small { 16.0 } else { 20.0 } }
+priv fn server_page_hairline(t: hero.theme.Theme, alpha: f32) -> hero.core.RgbaColor {
+    hero.core.with_alpha(t.foreground, alpha)
+}
+priv fn server_page_badge_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
+    if t.is_dark() { hero.core.mix_oklab(t.surface, t.background, 0.6) }
+    else { hero.core.mix_oklab(t.surface, t.overlay, 0.6) }
+}
+priv fn server_page_surface(t: hero.theme.Theme) -> ui.Style {
+    ui.Style {
+        bg: .Some(hero.ink(t.surface)), radius: 8.0, border_w: 1.0
+        border: .Some(hero.ink(server_page_hairline(t, 0.03))), clip_children: true
+    }
+}
+
+priv fn server_page_badge(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme) {
+    let face = ui.Font { size_pt: 10.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed(18.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0)
+        style: v.style(ui.Style {
+            bg: .Some(hero.ink(server_page_badge_bg(t))), radius: 6.0
+            border: .Some(hero.ink(server_page_hairline(t, 0.09))), border_w: 1.0
+        })
+    }) { mut v =>
+        v.text_box("label", label, .Hug, .Hug, v.style(ui.Style { font: face, color: .Some(hero.ink(t.muted)) }))
+    }
+}
+
+priv fn server_page_circle(mut v: ui.View<Msg>, key: str, icon: hero.theme.IconName, t: hero.theme.Theme, id: str) {
+    v.row(key, ui.Box {
+        w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center
+        style: v.style(ui.Style {
+            radius: 16.0, border_w: 1.0, border: .Some(hero.ink(server_page_hairline(t, 0.09)))
+        })
+    }) { mut v =>
+        v.decorative()
+        if id == "chrome" {
+            server_page_chrome_glyph(mut v, "icon", 16.0, t.muted)
+        } else {
+            hero.hero_icon(mut v, "icon", icon, 16.0, t.muted, "")
+        }
+    }
+}
+
+priv fn server_page_chrome_glyph(mut v: ui.View<Msg>, key: str, side: f32, tint: hero.core.RgbaColor) {
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut ctx =>
+        let k = side / 24.0
+        let pen = ui.canvas.StrokeStyle { width: 2.0 * k, ink: hero.ink(tint), caps: ui.CAP_ROUND }
+        let x = 2.0
+        let y = 4.0
+        let w = 20.0
+        let h = 16.0
+        let r = 2.0
+        ctx.line(ui.canvas.Pt.new((x + r) * k, y * k), ui.canvas.Pt.new((x + w - r) * k, y * k), pen)
+        ctx.cubic_bezier(ui.canvas.Pt.new((x + w - r) * k, y * k), ui.canvas.Pt.new((x + w - r * 0.45) * k, y * k), ui.canvas.Pt.new((x + w) * k, (y + r * 0.45) * k), ui.canvas.Pt.new((x + w) * k, (y + r) * k), pen)
+        ctx.line(ui.canvas.Pt.new((x + w) * k, (y + r) * k), ui.canvas.Pt.new((x + w) * k, (y + h - r) * k), pen)
+        ctx.cubic_bezier(ui.canvas.Pt.new((x + w) * k, (y + h - r) * k), ui.canvas.Pt.new((x + w) * k, (y + h - r * 0.45) * k), ui.canvas.Pt.new((x + w - r * 0.45) * k, (y + h) * k), ui.canvas.Pt.new((x + w - r) * k, (y + h) * k), pen)
+        ctx.line(ui.canvas.Pt.new((x + w - r) * k, (y + h) * k), ui.canvas.Pt.new((x + r) * k, (y + h) * k), pen)
+        ctx.cubic_bezier(ui.canvas.Pt.new((x + r) * k, (y + h) * k), ui.canvas.Pt.new((x + r * 0.45) * k, (y + h) * k), ui.canvas.Pt.new(x * k, (y + h - r * 0.45) * k), ui.canvas.Pt.new(x * k, (y + h - r) * k), pen)
+        ctx.line(ui.canvas.Pt.new(x * k, (y + h - r) * k), ui.canvas.Pt.new(x * k, (y + r) * k), pen)
+        ctx.cubic_bezier(ui.canvas.Pt.new(x * k, (y + r) * k), ui.canvas.Pt.new(x * k, (y + r * 0.45) * k), ui.canvas.Pt.new((x + r * 0.45) * k, y * k), ui.canvas.Pt.new((x + r) * k, y * k), pen)
+        ctx.line(ui.canvas.Pt.new(10.0 * k, y * k), ui.canvas.Pt.new(10.0 * k, 8.0 * k), pen)
+        ctx.line(ui.canvas.Pt.new(x * k, 8.0 * k), ui.canvas.Pt.new((x + w) * k, 8.0 * k), pen)
+        ctx.line(ui.canvas.Pt.new(6.0 * k, y * k), ui.canvas.Pt.new(6.0 * k, 8.0 * k), pen)
+    }
+}
+
+priv fn server_page_pill_button(mut v: ui.View<Msg>, key:str,name:str,label:str,t:hero.theme.Theme,small:bool,disabled:bool,move msg:Msg) {
+    let face = ui.Font { size_pt: t.font_xs, face: ui.FACE_MEDIUM, explicit_face: true }
+    let text_w = v.measure_text(label, face)
+    let h:f32=if small {44.0} else if v.width()<768.0 {36.0} else {32.0}
+    let w=std.f32.max(131.0,text_w+44.0)
+    let bg = t.default
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(hero.ink(bg)), pad:ui.Insets.zero(),radius:5.0
+        hover_bg: .Some(hero.ink(if disabled { bg } else { t.hover(.Default) }))
+        pressed_bg: .Some(hero.ink(if disabled { bg } else { t.pressed(.Default) }))
+        transition: .Curve(ui.motion.SNAP.enter)
+    }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.button_box("action", name, .Fill, .Fill, v.style(style), move msg)
+        if disabled { v.describe(ui.DISABLED, label) }
+        v.row("content", ui.Box {
+            h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
+            style: v.style(ui.Style { opacity: if disabled { 0.58 } else { 1.0 } })
+        }) { mut v =>
+            v.decorative()
+            v.text_box("value",label,.Fill,.Fixed(16.0), v.style(ui.Style {
+                font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+            }))
+            hero.hero_icon(mut v, "end", .ChevronDown, 14.0, t.muted, "")
+        }
+    }
+}
+
+priv fn server_page_ghost_icon(mut v: ui.View<Msg>, key: str, label: str, icon: hero.theme.IconName, t: hero.theme.Theme, tint: hero.core.RgbaColor, disabled: bool, move msg: Msg) {
+    let owner = v.scope_id().child(key).child("action")
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 16.0
+        hover_bg: .Some(hero.ink(if disabled { hero.core.rgba32(0x00000000) } else { t.default }))
+        pressed_bg: .Some(hero.ink(if disabled { hero.core.rgba32(0x00000000) } else { t.default }))
+        focus_for: owner, transition: .Curve(ui.motion.SNAP.enter)
+    }
+    v.stack(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+        v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if disabled { 0.58 } else { 1.0 } }) }) { mut v =>
+            v.decorative()
+            hero.hero_icon(mut v, "icon", icon, 14.0, tint, "")
+        }
+    }
+}
+
+priv fn server_page_text_button(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, small: bool, move msg: Msg) {
+    let face = ui.Font { size_pt: server_page_small_text(small), face: ui.FACE_REGULAR, explicit_face: true }
+    let width = v.measure_text(label, face) + 2.0
+    let owner = v.scope_id().child(key).child("action")
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 0.0
+        hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), focus_for: owner
+    }
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(server_page_small_line(small)) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
+        v.row("content", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.text_box("value", label, .Hug, .Hug, v.style(ui.Style { font: face, color: .Some(hero.ink(t.muted)), text_trim: .Cap }))
+        }
+    }
+}
+
+priv fn server_page_tool_label(count: u64) -> str {
+    if count == 1 { return "1 tool" }
+    "${count} tools".clone()
+}
+
+priv fn server_page_action_row(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, selected: bool, move msg: Msg) {
+    action(mut v, key, label, label, t, ActionStyle {
+        height: 32.0, size: 13.0, active: selected, inset: 10.0
+    }, move msg)
+}
+
+priv fn server_page_field_error(s: Model, mut v: ui.View<Msg>, key: str, code: str) {
+    if code.is_empty() { return }
+    let message = s.server_page.error_message(s.catalog, code)
+    hero.field_error(mut v, key, message, s.theme)
+}
+
+// Content

@@ -1,0 +1,218 @@
+// MCP Servers settings page, editors, import and OAuth modals.
+namespace ui_app
+
+pub enum ServerPageAction {
+    Search { value: str }
+    Retry
+    Refresh
+    Add
+    Edit { scope: str, server_id: str }
+    Delete { scope: str, server_id: str }
+    Toggle { scope: str, server_id: str, enabled: bool }
+    ToggleTool { scope: str, server_id: str, tool: str, enabled: bool }
+    Probe { scope: str, server_id: str }
+    ChooseProject { id: str }
+    ToggleProjectMenu
+    OpenTools { scope: str, server_id: str }
+    OpenBuiltinTools { id: str }
+    OpenCrossagent
+    BuiltinToggle { id: str, enabled: bool }
+    BuiltinTool { id: str, tool: str, enabled: bool }
+    OpenCrews
+    CloseModal
+    OAuthBegin { scope: str, server_id: str }
+    OAuthSignOut { scope: str, server_id: str }
+    OAuthCallback { value: str }
+    OAuthOpen
+    OAuthComplete
+    OAuthClose
+    EditorName { value: str }
+    EditorDescription { value: str }
+    EditorType { value: str }
+    EditorTimeout { value: str }
+    EditorCommand { value: str }
+    EditorArgs { value: str }
+    EditorEnv { value: str }
+    EditorUrl { value: str }
+    EditorHeaders { value: str }
+    EditorJson { value: str }
+    EditorMode { mode: str }
+    EditorScopeMenu
+    EditorScope { scope: str }
+    EditorEnvToggle
+    EditorSave
+    EditorCancel
+    ImportOpen
+    ImportCancel
+    ImportMode { mode: str }
+    ImportJson { value: str }
+    ImportSource { source: str }
+    ImportDestination { destination: str }
+    ImportRefresh
+    ImportToggleGroup { provider_id: str }
+    ImportPick { provider_id: str, candidate_id: str }
+    ImportProvider { provider_id: str, select: bool }
+    ImportAll { select: bool }
+    ImportSubmit
+    Export
+}
+
+fn server_project_view(s:Model) -> bool {
+    s.project_options.open && s.project_options.section==.Mcp && s.project_options.compact_section
+}
+
+fn server_settings_view(s:Model) -> bool {
+    s.page==.Settings && s.directory.active=="mcpServers" && !s.directory.suspended
+}
+
+priv fn server_page_project_id(s: Model) -> str {
+    if server_project_view(s) {return s.project_options.project_id.clone()}
+    // Paired global settings only configure this host's global list.
+    // Entering a project's own view adds its workspace to the same manager.
+    if appearance_remote(s) {return ""}
+    let chosen = s.selected_project.clone()
+    if !chosen.is_empty() && chosen != "__lightcode_home__" {
+        for item in s.connection.workspace.projects {
+            if item.id == chosen { return chosen }
+        }
+    }
+    for item in s.connection.workspace.projects {
+        if item.id != "__lightcode_home__" { return item.id.clone() }
+    }
+    ""
+}
+
+priv fn server_page_project_location(s: Model, id: str) -> str {
+    for item in s.connection.workspace.projects {
+        if item.id == id { return item.location.clone() }
+    }
+    ""
+}
+
+pub fn Model.server_page_open(mut s: Model) {
+    let id = server_page_project_id(s)
+    let location = server_page_project_location(s, id)
+    s.server_page.activate(id, location)
+}
+
+pub fn Model.server_page_leave(mut s: Model) {
+    s.server_page.leave(mut s.connection)
+}
+
+pub fn Model.update_server_page(mut s: Model) {
+    let project=server_project_view(s)
+    let active=server_settings_view(s) || project
+    if !active {
+        if s.server_page.active {s.server_page_leave()}
+        return
+    }
+    let id=server_page_project_id(s)
+    let location=server_page_project_location(s,id)
+    if project {
+        if s.server_page.active && (s.connection.phase!=.Live || s.server_page.epoch!=s.connection.epoch ||
+            s.server_page.client!=s.connection.nonce || s.server_page.host!=s.connection.host_id ||
+            s.server_page.project_id!=id) {s.server_page_leave()}
+        if s.project_options.epoch!=s.connection.epoch || s.project_options.host_id!=s.connection.host_id ||
+           !s.project_options.mcp_loaded || s.project_options.mcp_loading {return}
+        if !s.server_page.project_scope || s.server_page.project_id!=id || !s.server_page.active ||
+            s.server_page.host!=s.connection.host_id || s.server_page.client!=s.connection.nonce || s.server_page.epoch!=s.connection.epoch {
+            if s.server_page.active {s.server_page_leave()}
+            if !s.server_page.enter_project(s.connection,id,location,s.project_options.mcp_servers) {
+                s.project_options.mcp_error=state.PROJECT_OPTIONS_MCP_ERROR
+                return
+            }
+        }
+    }
+    let surface = if !appearance_remote(s) { state.ServerPageSurface.Desktop } else { state.ServerPageSurface.Browser }
+    s.server_page.update(mut s.connection,active,id,location,surface)
+    if s.managed && !appearance_remote(s) {
+        s.server_page.plugin_owners(mut s.connection)
+        s.server_page.read_tool_access()
+    }
+}
+
+pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
+    if (!server_settings_view(s) && !server_project_view(s)) || !s.server_page.active || s.server_page.host!=s.connection.host_id || s.server_page.client!=s.connection.nonce || s.server_page.epoch!=s.connection.epoch {return}
+    let paired=appearance_remote(s)
+    match action {
+        .Search { value } => s.server_page.set_query(value)
+        .Retry => s.server_page.retry(true, server_page_project_id(s))
+        .Refresh => {
+            s.server_page.retry(true, server_page_project_id(s))
+            s.update_server_page()
+        }
+        .Add => s.server_page.open_add(s.connection)
+        .Edit { scope, server_id } => {
+            if s.server_page.server_by_id(s.connection, scope, server_id) is .Some(server) {
+                s.server_page.open_edit(s.connection, scope, server)
+            }
+        }
+        .Delete { scope, server_id } => { let _ = s.server_page.remove_server(mut s.connection, scope, server_id) }
+        .Toggle { scope, server_id, enabled } => { let _ = s.server_page.toggle_server(mut s.connection, scope, server_id, enabled) }
+        .ToggleTool { scope, server_id, tool, enabled } => { let _ = s.server_page.toggle_tool(mut s.connection, scope, server_id, tool, enabled) }
+        .Probe { scope, server_id } => { let _ = s.server_page.start_probe(mut s.connection, scope, server_id) }
+        .ChooseProject { id } => {
+            if !server_settings_view(s) || !s.server_page.project_menu || id=="__lightcode_home__" ||
+                !(s.connection.workspace.projects.any {project=>project.id==id}) {return}
+            s.options_action(.Close)
+            s.project_options.open(mut s.connection,id)
+            s.project_options.open_section(mut s.connection,.Mcp)
+        }
+        .ToggleProjectMenu => s.server_page.project_menu = !s.server_page.project_menu
+        .OpenTools { scope, server_id } => {
+            if s.server_page.server_by_id(s.connection, scope, server_id) is .Some(server) {
+                s.server_page.open_tools_modal(scope, server.name, server_id)
+            }
+        }
+        .OpenBuiltinTools { id } => s.server_page.open_builtin_modal(id)
+        .OpenCrossagent => s.server_page.open_crossagent_modal()
+        .BuiltinToggle { id, enabled } => {
+            let _ = s.server_page.toggle_builtin(mut s.prefs, mut s.connection, id, enabled)
+        }
+        .BuiltinTool {id,tool,enabled}=>if s.managed && !appearance_remote(s) {
+            let _=s.server_page.toggle_builtin_tool(id,tool,enabled)
+        }
+        .OpenCrews => {
+            s.server_page.close_modal()
+            s.open_options("crews", false)
+        }
+        .CloseModal => s.server_page.close_modal()
+        .OAuthBegin { scope, server_id } => { let _ = s.server_page.oauth_begin(mut s.connection, scope, server_id) }
+        .OAuthSignOut { scope, server_id } => { let _ = s.server_page.oauth_sign_out(mut s.connection, scope, server_id) }
+        .OAuthCallback { value } => s.server_page.oauth_callback_set(value)
+        .OAuthOpen => s.server_page.request_authorization()
+        .OAuthComplete => { let _ = s.server_page.oauth_complete(mut s.connection) }
+        .OAuthClose => s.server_page.close_oauth_flow()
+        .EditorName { value } => s.server_page.editor_set("name", value)
+        .EditorDescription { value } => s.server_page.editor_set("description", value)
+        .EditorType { value } => s.server_page.editor_set("type", value)
+        .EditorTimeout { value } => s.server_page.editor_set("timeout", value)
+        .EditorCommand { value } => s.server_page.editor_set("command", value)
+        .EditorArgs { value } => s.server_page.editor_set("args", value)
+        .EditorEnv { value } => s.server_page.editor_set("env", value)
+        .EditorUrl { value } => s.server_page.editor_set("url", value)
+        .EditorHeaders { value } => s.server_page.editor_set("headers", value)
+        .EditorJson { value } => s.server_page.editor_set("json", value)
+        .EditorMode { mode } => s.server_page.editor_mode(mode)
+        .EditorScopeMenu => s.server_page.editor_toggle_scope_menu()
+        .EditorScope { scope } => s.server_page.editor_scope(s.connection, scope)
+        .EditorEnvToggle => s.server_page.editor_toggle_env()
+        .EditorSave => { let _ = s.server_page.save_editor(mut s.connection) }
+        .EditorCancel => s.server_page.editor_cancel()
+        .ImportOpen=>if paired {s.server_page.start_document(false,.Browser)} else {
+            s.server_page.open_import(mut s.connection)
+        }
+        .ImportCancel => s.server_page.import_cancel(mut s.connection)
+        .ImportMode { mode } => s.server_page.import_mode(mode)
+        .ImportJson { value } => s.server_page.import_json_set(value)
+        .ImportSource { source } => s.server_page.import_source(mut s.connection, source)
+        .ImportDestination { destination } => s.server_page.import_destination(s.connection, destination)
+        .ImportRefresh => s.server_page.import_refresh(mut s.connection)
+        .ImportToggleGroup { provider_id } => s.server_page.import_toggle_group(provider_id)
+        .ImportPick { provider_id, candidate_id } => s.server_page.import_toggle_pick(s.connection, provider_id, candidate_id)
+        .ImportProvider { provider_id, select } => s.server_page.import_toggle_provider(s.connection, provider_id, select)
+        .ImportAll { select } => s.server_page.import_toggle_all(s.connection, select)
+        .ImportSubmit => { let _ = s.server_page.import_submit(mut s.connection) }
+        .Export=>s.server_page.start_document(true,if paired {.Browser} else {.Desktop})
+    }
+}

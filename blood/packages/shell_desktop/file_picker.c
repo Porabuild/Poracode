@@ -142,13 +142,19 @@ uint32_t pc_pick_files(uint8_t *out, size_t cap) {
 
 // Save dialogs own overwrite confirmation. The chooser never changes the
 // process's current working directory, and returns exactly one path.
-uint32_t pc_theme_path(uint8_t *out, size_t cap, uint32_t save) {
+uint32_t pc_json_path(uint8_t *out, size_t cap, uint32_t kind) {
+    if (kind > 2) return UINT32_MAX;
+    const int save = kind != 0;
+#if !defined(_WIN32)
+    const char *filename = kind == 2 ? "poracode-mcp-servers.json" : "poracode-theme.json";
+#endif
     if (!cap || cap > INT32_MAX) return UINT32_MAX;
     size_t written = 0;
 #if defined(_WIN32)
     wchar_t *path = calloc(32768, sizeof(wchar_t));
     if (!path) return UINT32_MAX;
-    if (save) memcpy(path, L"poracode-theme.json", sizeof(L"poracode-theme.json"));
+    if (kind == 2) memcpy(path, L"poracode-mcp-servers.json", sizeof(L"poracode-mcp-servers.json"));
+    else if (save) memcpy(path, L"poracode-theme.json", sizeof(L"poracode-theme.json"));
     OPENFILENAMEW dialog = {0};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetActiveWindow();
@@ -170,7 +176,7 @@ uint32_t pc_theme_path(uint8_t *out, size_t cap, uint32_t save) {
     int ok = panel != nil;
     if (save) {
         id name = ((id (*)(id, SEL, const char *))objc_msgSend)(
-            (id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "poracode-theme.json");
+            (id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), filename);
         ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setNameFieldStringValue:"), name);
     } else {
         flag(panel, "setCanChooseFiles:", YES);
@@ -201,7 +207,7 @@ uint32_t pc_theme_path(uint8_t *out, size_t cap, uint32_t save) {
     void *dialog = create(NULL, NULL, save ? 1 : 0, NULL, NULL);
     if (!dialog) return UINT32_MAX;
     if (save) {
-        set_name(dialog, "poracode-theme.json");
+        set_name(dialog, filename);
         confirm(dialog, 1);
     }
     int ok = 1;

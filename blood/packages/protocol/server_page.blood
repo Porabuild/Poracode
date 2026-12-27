@@ -1,0 +1,140 @@
+// Pure MCP server configuration, form, import and operation wire helpers.
+// This module never talks to a host or renders credentials.
+namespace protocol
+
+pub const MCP_DEFAULT_TIMEOUT: u64 = 30000
+pub const MCP_MAX_SERVERS: u64 = 2048
+pub const MCP_MAX_TEXT: u64 = 65536
+pub const MCP_MAX_JSON: u64 = 1048576
+
+@derive(Eq)
+pub struct McpPair {
+    pub key: str
+    pub value: str
+}
+
+@derive(Eq)
+pub struct McpTransport {
+    pub kind: str = "stdio"
+    pub command: str = ""
+    pub args: Vec<str> = []
+    pub env: Vec<McpPair> = []
+    pub cwd: str = ""
+    pub url: str = ""
+    pub headers: Vec<McpPair> = []
+}
+
+@derive(Eq)
+pub struct McpServer {
+    pub id: str = ""
+    pub name: str = ""
+    pub description: str = ""
+    pub enabled: bool = true
+    pub timeout_ms: u64 = MCP_DEFAULT_TIMEOUT
+    pub disabled_tools: Vec<str> = []
+    pub transport: McpTransport = McpTransport {}
+}
+
+@derive(Eq)
+pub struct McpScope {
+    pub project_id: str = ""
+}
+
+@derive(Eq)
+pub struct McpForm {
+    pub id: str = ""
+    pub name: str = ""
+    pub description: str = ""
+    pub enabled: bool = true
+    pub timeout_text: str = "30000"
+    pub kind: str = "stdio"
+    pub command: str = ""
+    pub args_text: str = ""
+    pub env_text: str = ""
+    pub url: str = ""
+    pub headers_text: str = ""
+}
+
+pub struct McpFormErrors {
+    pub valid: bool = true
+    pub name: str = ""
+    pub command: str = ""
+    pub url: str = ""
+    pub env: str = ""
+    pub headers: str = ""
+    pub timeout: str = ""
+}
+
+pub struct McpJsonParse {
+    pub ok: bool = false
+    pub error: str = ""
+    pub servers: Vec<McpServer> = []
+}
+
+pub struct McpProbeResult {
+    pub status: str = "idle"
+    pub tool_count: u64 = 0
+    pub tools: Vec<str> = []
+    pub error_code: str = ""
+    pub error_message: str = ""
+    pub runtime: str = ""
+    pub project_scoped: bool = false
+}
+
+pub struct McpOauthBegin {
+    pub status: str = ""
+    pub flow_id: str = ""
+    pub authorization_url: str = ""
+    pub message: str = ""
+}
+
+pub struct McpOauthOutcome {
+    pub status: str = ""
+    pub message: str = ""
+}
+
+@derive(Eq)
+pub struct McpCandidate {
+    pub id: str = ""
+    pub name: str = ""
+    pub enabled: bool = true
+    pub timeout_ms: u64 = MCP_DEFAULT_TIMEOUT
+    pub transport: McpTransport = McpTransport {}
+    pub unsupported: str = ""
+}
+
+@derive(Eq)
+pub struct McpGroup {
+    pub provider_id: str = ""
+    pub provider_label: str = ""
+    pub source_path: str = ""
+    pub servers: Vec<McpCandidate> = []
+}
+
+@derive(Eq)
+pub struct McpCandidatePick {
+    pub provider_id: str = ""
+    pub candidate_id: str = ""
+}
+
+@derive(Eq)
+pub struct McpCandidateRow {
+    pub provider_id: str = ""
+    pub provider_label: str = ""
+    pub candidate: McpCandidate = McpCandidate {}
+    pub reason: str = ""
+}
+
+@derive(Eq,std.Json)
+pub struct McpBuiltIn {
+    pub id: str = ""
+    pub name: str = ""
+    pub label: str = ""
+    pub tools: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct McpUrl {
+    pub scheme: str = ""
+    pub host: str = ""
+}

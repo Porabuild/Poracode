@@ -23,8 +23,35 @@ const profileScene = (scene) =>
   scene === "settings-profile" ||
   scene === "settings-profile-costs" ||
   scene === "settings-profile-share";
-const settingsScene = (scene) =>
-  scene === "settings" || scene === "settings-appearance" || profileScene(scene);
+const hostSections = {
+  "settings-mcp": {
+    id: "mcpServers",
+    label: "MCP Servers",
+    hint: "Configured MCP servers",
+    control: "Add MCP server",
+  },
+};
+function settingsTarget(scene) {
+  if (profileScene(scene))
+    return { id: "profile", label: "Profile", hint: "Identity and usage stats" };
+  if (scene === "settings-appearance")
+    return {
+      id: "appearance",
+      label: "Appearance",
+      hint: "Theme and chat font size",
+      control: "System",
+    };
+  if (scene === "settings")
+    return {
+      id: "general",
+      label: "General",
+      hint: "Language, home scope, and shortcuts",
+      control: "Language",
+    };
+  return hostSections[scene];
+}
+const settingsScene = (scene) => !!settingsTarget(scene);
+const hostSection = (scene) => profileScene(scene) || !!hostSections[scene];
 const serverMenu = (scene) => scene === "tools-servers" || scene === "draft-servers";
 const addMenu = (scene) => scene === "tools-add" || serverMenu(scene);
 const rich = (scene) => scene === "tools" || scene === "tools-add" || scene === "tools-servers";
@@ -32,7 +59,14 @@ const threadName = (scene) =>
   scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
 const onThread = (scene) =>
   rich(scene) || ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
-const utilityScenes = ["gh-actions", "project-settings", "automations", "pull-requests"];
+const projectScene = (scene) => scene === "project-settings" || scene === "project-mcp";
+const utilityScenes = [
+  "gh-actions",
+  "project-settings",
+  "project-mcp",
+  "automations",
+  "pull-requests",
+];
 const gitPane = (scene) => scene === "git" || scene === "diff";
 let profile;
 const buttons = {
@@ -66,11 +100,13 @@ async function nativeCapture(thread, selected) {
   );
   const env = isolated(profile);
   const plans = [];
-  if (selected.some(onThread) || selected.includes("project-settings"))
+  if (selected.some(onThread) || selected.some(projectScene))
     env.PORACODE_CAPTURE_THREAD_ID = thread;
   const pane = selected.find((name) => utilityScenes.includes(name));
   if (pane) env.PORACODE_CAPTURE_PANE = pane;
   if (selected.some(profileScene)) env.PORACODE_CAPTURE_PANE = "settings-profile";
+  const section = selected.find((scene) => hostSections[scene]);
+  if (section) env.PORACODE_CAPTURE_PANE = section;
   if (selected.includes("workflow")) env.PORACODE_CAPTURE_PANE = "workflow";
   if (selected.some(gitPane))
     env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
@@ -281,7 +317,7 @@ async function browserCapture(client, dir, scene, resized = false) {
   };
   if (settingsScene(client.current) && !settingsScene(scene)) {
     if (compact && client.current !== "settings") await select("Return to app");
-    if (compact && profileScene(client.current)) await select("Return to app");
+    if (compact && hostSection(client.current)) await select("Return to app");
     await select("Return to app");
     client.current = "home";
   }
@@ -319,7 +355,7 @@ async function browserCapture(client, dir, scene, resized = false) {
     if (reference) await referenceThread(page, "Automations").click({ timeout: 7000 });
     else await select("Automations");
     await readyAutomations(page, reference);
-  } else if (scene === "project-settings") {
+  } else if (projectScene(scene)) {
     // Home has no active project in React. Open the same seeded project
     // through its thread on both clients before invoking its commands.
     const loaded = page.waitForResponse(
@@ -342,7 +378,11 @@ async function browserCapture(client, dir, scene, resized = false) {
         .first()
         .click({ timeout: 7000 });
     } else await select("Open Project Settings");
-    if (compact) {
+    if (scene === "project-mcp") {
+      if (reference) await referenceThread(page, "MCP Servers").click({ timeout: 7000 });
+      else await select("MCP Servers");
+      await button(page, "Edit Documents").waitFor({ timeout: 7000 });
+    } else if (compact) {
       await referenceThread(page, "General").waitFor({ timeout: 7000 });
       await referenceThread(page, "Worktrees").waitFor({ timeout: 7000 });
     } else {
@@ -367,37 +407,29 @@ async function browserCapture(client, dir, scene, resized = false) {
     } else if (compact && client.current !== scene && client.current !== "settings") {
       await select("Return to app");
     }
-    if (compact && profileScene(scene) && !profileScene(client.current)) {
+    if (compact && hostSection(scene) && !hostSection(client.current)) {
       if (reference) await referenceThread(page, "Desktop Settings").click({ timeout: 7000 });
       else await select("Desktop Settings Agents, skills, MCP, plugins, usage, and more");
-    } else if (compact && !profileScene(scene) && profileScene(client.current))
+    } else if (compact && !hostSection(scene) && hostSection(client.current))
       await select("Return to app");
-    const label = profileScene(scene)
-      ? "Profile"
-      : scene === "settings-appearance"
-        ? "Appearance"
-        : "General";
+    const { label, hint, control } = settingsTarget(scene);
     const destination = reference
       ? referenceThread(page, label)
-      : button(
-          page,
-          compact
-            ? profileScene(scene)
-              ? "Profile Identity and usage stats"
-              : label === "Appearance"
-                ? "Appearance Theme and chat font size"
-                : "General Language, home scope, and shortcuts"
-            : label,
-        );
+      : button(page, compact ? [label, hint].join(" ") : label);
     await destination.waitFor({ timeout: 7000 });
     if (!compact || scene !== "settings") {
       if (reference) await destination.click({ timeout: 7000 });
       else await press(page, destination);
       if (profileScene(scene)) await waitProfile(page, scene, reference);
+      else if (reference && scene === "settings-mcp")
+        await page
+          .getByRole("textbox", { name: "Search MCP servers", exact: true })
+          .first()
+          .waitFor({ timeout: 7000 });
       else {
         const body = reference
           ? page.locator('[data-settings-scroll-area="true"]').first()
-          : button(page, scene === "settings-appearance" ? "System" : "Language");
+          : button(page, control);
         await body.waitFor({ timeout: 7000 });
       }
     }
@@ -663,11 +695,17 @@ async function referenceCapture(dir, viewport, mode, scene) {
     } else if (scene === "automations") {
       await electron.evaluate(() => window.__poracodeDev.stores.app.getState().openSchedules());
       await readyAutomations(electron, true);
-    } else if (scene === "project-settings") {
-      await electron.evaluate(() =>
-        window.__poracodeDev.stores.panel.getState().openProjectSettings("smoke-project"),
+    } else if (projectScene(scene)) {
+      await electron.evaluate(
+        (section) =>
+          window.__poracodeDev.stores.panel
+            .getState()
+            .openProjectSettings("smoke-project", section),
+        scene === "project-mcp" ? "mcp" : "general",
       );
-      await referenceThread(electron, "Project icon").waitFor({ timeout: 7000 });
+      if (scene === "project-mcp")
+        await button(electron, "Edit Documents").waitFor({ timeout: 7000 });
+      else await referenceThread(electron, "Project icon").waitFor({ timeout: 7000 });
     } else if (scene === "gh-actions") {
       await electron.evaluate(() => {
         const { app } = window.__poracodeDev.stores;
@@ -677,17 +715,15 @@ async function referenceCapture(dir, viewport, mode, scene) {
     } else if (settingsScene(scene)) {
       await electron.evaluate(
         (section) => window.__poracodeDev.stores.panel.getState().openSettingsSection(section),
-        profileScene(scene)
-          ? "profile"
-          : scene === "settings-appearance"
-            ? "appearance"
-            : "general",
+        settingsTarget(scene).id,
       );
       await electron
         .locator('[data-settings-scroll-area="true"]')
         .first()
         .waitFor({ timeout: 7000 });
       if (profileScene(scene)) await waitProfile(electron, scene, true);
+      if (scene === "settings-mcp")
+        await button(electron, "Crossagent routing and ranking").waitFor({ timeout: 7000 });
       if (scene === "settings-profile-share") {
         await button(electron, "Share").click({ timeout: 7000 });
         await button(electron, "Copy image").waitFor({ timeout: 7000 });
@@ -762,7 +798,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await electron.evaluate(() =>
         window.__poracodeDev.stores.panel.getState().closeAutomationsOverlay(),
       );
-    if (scene === "project-settings")
+    if (projectScene(scene))
       await electron.evaluate(() =>
         window.__poracodeDev.stores.panel.getState().closeProjectSettings(),
       );
@@ -825,11 +861,13 @@ async function main() {
       assert.equal(seeded, true, "The mock owner must accept the sample identity");
       await nativeCapture("", selected.filter(profileScene));
     }
+    for (const scene of selected.filter((item) => hostSections[item]))
+      await nativeCapture("", [scene]);
     const regular = selected.filter(
-      (x) => !rich(x) && x !== "workflow" && !profileScene(x) && !utilityScenes.includes(x),
+      (x) => !rich(x) && x !== "workflow" && !hostSection(x) && !utilityScenes.includes(x),
     );
     for (const scene of selected.filter((item) => utilityScenes.includes(item)))
-      await nativeCapture(scene === "project-settings" ? thread : "", [scene]);
+      await nativeCapture(projectScene(scene) ? thread : "", [scene]);
     if (selected.includes("workflow")) await nativeCapture("sample-workflow", ["workflow"]);
     if (regular.length) await nativeCapture(thread, regular);
     if (selected.some(rich)) {

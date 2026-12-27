@@ -7776,9 +7776,26 @@
         "keeps a masked source when the owner route is %s",
         "probes User servers without a project location and Workspace servers with one"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "24": ["server-page-authority"],
+        "26": ["server-page-authority"],
+        "27": ["server-page-authority"],
+        "29": ["server-page-authority"],
+        "1": ["server-page-local"],
+        "3": ["server-page-local"],
+        "4": ["server-page-local"],
+        "5": ["server-page-local"],
+        "14": ["server-page-editor"],
+        "15": ["server-page-editor"],
+        "32": ["server-page-editor"],
+        "36": ["server-page-editor"],
+        "38": ["server-page-editor"],
+        "7": ["server-page-checks"],
+        "8": ["server-page-checks"],
+        "12": ["server-page-checks"]
+      },
+      "verifiedCases": 16,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/mcp/RemoteMcpServersManager.test.tsx",
@@ -7792,9 +7809,15 @@
         "imports a JSON file into the paired host with new definitions disabled",
         "sends the OAuth callback to the selected host and refreshes authorization status"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["server-page-remote"],
+        "2": ["server-page-remote"],
+        "4": ["server-page-remote"],
+        "5": ["server-page-remote"],
+        "6": ["server-page-remote"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/mcp/mcpFormUtils.test.ts",
@@ -7809,9 +7832,17 @@
         "round-trips exported server configuration",
         "rejects reserved names and invalid entries"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["server-page-forms"],
+        "2": ["server-page-forms"],
+        "3": ["server-page-forms"],
+        "4": ["server-page-forms"],
+        "5": ["server-page-forms"],
+        "6": ["server-page-forms"],
+        "7": ["server-page-forms"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mcp/mcpServersMutation.test.ts",
@@ -7833,9 +7864,16 @@
         "applyOptimistic layers overlapping edits and restores the authoritative base if both undo",
         "saveServers commits the store list once hydrated"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["server-page-authority"],
+        "2": ["server-page-authority"],
+        "3": ["server-page-authority"],
+        "4": ["server-page-authority"],
+        "5": ["server-page-authority"],
+        "6": ["server-page-authority"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/media/ImageFileView.test.tsx",
@@ -21031,9 +21069,11 @@
         "swallows a failed read so the surface keeps its Global list",
         "skips a missing project"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["server-page-catalog"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/projectStateSync.test.ts",
@@ -29757,18 +29797,22 @@
       "domain": "src/renderer/views/SettingsOverlay",
       "digest": "4155c38f539a0b2b086f384d3c3bd410b544207e35c7fbc18d0eed6540391c70",
       "cases": ["opens Crews settings from the Crossagents row"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["server-page-crews"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/McpServersSettings.projects.test.tsx",
       "domain": "src/renderer/views/SettingsOverlay",
       "digest": "cd277f9820f45a531e6d7aeec06cf4d1680d51b095fe43095ce6247f1c1f06e4",
       "cases": ["closes Settings and opens the chosen project's MCP settings"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["server-page-projects"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.test.tsx",

@@ -118,6 +118,26 @@ def exercise_preferences(folder, env, root):
     print("PASS  managed setting commits through the owner and survives restart")
 
 
+def exercise_server_tools(folder, env, root):
+    script = folder / "mcp.json"
+    script.write_text(json.dumps({"events": [
+        {"t": 0.01, "type": "activate",
+         "key": "surface/settings/detail/page/mcp-servers/sections/manager/builtins/list/builtin-row/#0/body/tools-row/tools/action"},
+        {"t": 0.06, "type": "activate",
+         "key": "surface/server-page-builtin/place/panel/tools/#0/toggle/action"},
+    ]}))
+    for disabled in (True, False):
+        result = subprocess.run(
+            [APP, "--scene", "settings-mcp", "--size", "1280x1000",
+             "--frames", "8", "--script", script, "--snap", folder / "mcp-test.png"],
+            cwd=folder, env=env, capture_output=True, timeout=50)
+        assert result.returncode == 0, result.stderr[:250]
+        stored = read_record(root / "settings.json")
+        assert ("api" in stored.get("disabledBuiltInMcpTools", {}).get("browser", [])) is disabled
+        assert stored["codeWordWrap"] is False
+    print("PASS  desktop MCP permissions survive restart and retain unrelated preferences")
+
+
 def exercise(folder, window):
     namespace = folder / "Desktop Ω"
     root = Path(str(namespace) + ".host-v1")
@@ -141,6 +161,7 @@ def exercise(folder, window):
     assert state.read_bytes() == provenance
     print("PASS  composer reads memory status on the private managed control connection")
     exercise_preferences(folder, env, root)
+    exercise_server_tools(folder, env, root)
     if window:
         exercise_loss(folder, env, record)
         run(folder, env)

@@ -1,0 +1,142 @@
+namespace state
+
+pub fn ServerPage.leave(mut p: ServerPage, mut c: Connection) {
+    if p.host!=c.host_id || p.client!=c.nonce || p.epoch!=c.epoch {
+        server_page_reset_authority(mut p,c)
+        return
+    }
+    if p.plugin_read!=0 {c.release_read(p.plugin_read)}
+    p.plugin_read=0
+    p.plugin_requested=false
+    p.owners.clear()
+    if p.read_token != 0 && p.read_epoch == c.epoch { c.release_read(p.read_token) }
+    if p.project_token != 0 && p.project_epoch == c.epoch { c.release_read(p.project_token) }
+    if p.import.token!=0 && p.import.epoch==c.epoch {c.release_read(p.import.token)}
+    if p.import.read_token != 0 && p.import.read_epoch == c.epoch { c.release_read(p.import.read_token) }
+    if p.write.active && p.write.token != 0 && p.write.epoch == c.epoch { c.release_read(p.write.token) }
+    for job in p.jobs {
+        if job.active && job.token != 0 && job.epoch == c.epoch { c.release_read(job.token) }
+    }
+    p.read_token = 0
+    p.read_epoch = 0
+    p.project_token = 0
+    p.project_epoch = 0
+    p.import.read_token = 0
+    p.import.read_epoch = 0
+    server_page_clear_transient(mut p)
+    p.active=false
+    p.project_scope=false
+    p.wants_read = false
+    p.project_wants_read = false
+    p.loading = false
+    p.project_loading = false
+    p.loaded = false
+    p.project_loaded = false
+    p.failed = false
+    p.missing_route_message=""
+    p.error = ""
+    p.project_failed = false
+    p.project_error = ""
+    p.global = []
+    p.project_servers = []
+    p.probes = []
+    p.oauth_scopes = []
+    p.synced_global = 0
+    p.synced_project = 0
+    p.synced_project_id = ""
+    p.revision += 1
+    p.project_revision += 1
+}
+
+priv fn server_page_reset_authority(mut p: ServerPage, c: Connection) {
+    p.attached = true
+    p.host = c.host_id.clone()
+    p.client=c.nonce.clone()
+    p.plugin_read=0
+    p.plugin_requested=false
+    p.owners.clear()
+    p.epoch = c.epoch
+    p.active=false
+    p.project_scope=false
+    server_page_clear_route_tokens(mut p)
+    server_page_clear_transient(mut p)
+    p.loaded = false
+    p.failed = false
+    p.missing_route_message=""
+    p.error = ""
+    p.global = []
+    p.project_id = ""
+    p.project_location = ""
+    p.project_servers = []
+    p.project_loaded = false
+    p.project_failed = false
+    p.project_error = ""
+    p.project_wants_read = false
+    p.probes = []
+    p.oauth_scopes = []
+    p.oauth_flow = ServerOauthFlow {}
+    p.oauth_busy = false
+    p.oauth_error = ""
+    p.oauth_serial += 1
+    p.probe_serial += 1
+    p.settings_source = ""
+    p.settings_model = 0
+    p.builtin_disabled = []
+    p.builtin_tools_host = []
+    p.synced_global = 0
+    p.synced_project = 0
+    p.synced_project_id = ""
+    p.synced_auto = false
+    p.revision += 1
+    p.project_revision += 1
+}
+
+priv fn server_page_error_code(code: str) -> str {
+    match code {
+        "mcp_duplicate_name" => "duplicate-name"
+        "settings_conflict" | "mcp_project_edit_conflict" | "mcp_move_conflict" |
+        "mcp_redaction_without_existing_secret" => "conflict"
+        "mcp_server_not_found" | "mcp_project_not_found" => "missing"
+        "permission-denied" | "forbidden" | "scopes" | "forbidden_setting_key" => "permission-denied"
+        "not_found" => "read-not-found"
+        _ => if code.is_empty() { "save-failed" } else { code.clone() }
+    }
+}
+
+priv fn server_page_read_error(code: str) -> str {
+    if code.is_empty() { return "load-failed" }
+    if code == "not_found" { return "read-not-found" }
+    if code == "permission-denied" || code == "forbidden" { return "permission-denied" }
+    code.clone()
+}
+
+pub fn ServerPage.error_message(p: ServerPage, c: Catalog, code: str) -> str {
+    match code {
+        "read-not-found" => if p.missing_route_message.is_empty() {c.text("Connection failed.").to_owned()}
+            else {p.missing_route_message.clone()}
+        "duplicate-name" => c.text("An MCP server with this name already exists.").to_owned()
+        "conflict" => c.text("Provider settings changed. Reload before saving.").to_owned()
+        "save-before-move" => c.text("Save your edits before moving this MCP server.").to_owned()
+        "project-missing" => c.text("Project not found.").to_owned()
+        "redacted" => c.text("Replace redacted values in the file before importing.").to_owned()
+        "invalid-json" => c.text("Enter valid JSON.").to_owned()
+        "invalid-shape" => c.text("Enter one MCP server configuration.").to_owned()
+        "invalid-server" => c.text("The MCP server configuration is invalid or uses a reserved name.").to_owned()
+        "name-required" => c.text("Name is required.").to_owned()
+        "name-invalid" => c.text("Use letters, numbers, dots, dashes, or underscores without spaces.").to_owned()
+        "name-reserved" => c.text("This name is reserved by a built-in MCP server.").to_owned()
+        "name-duplicate" => c.text("An MCP server with this name already exists.").to_owned()
+        "command-required" => c.text("Command is required.").to_owned()
+        "url-required" => c.text("URL is required.").to_owned()
+        "url-invalid" => c.text("Enter a valid HTTP or HTTPS URL.").to_owned()
+        "env-invalid" => c.text("One KEY=VALUE pair per line").to_owned()
+        "headers-invalid" => c.text("One Header: value pair per line").to_owned()
+        "timeout-invalid" => c.text("Timeout must be a positive whole number.").to_owned()
+        "missing" => c.text("Provider settings changed. Reload before saving.").to_owned()
+        "permission-denied" => c.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned()
+        "note-scope" => c.text("Project not found.").to_owned()
+        "discover-error" => c.text("Couldn't scan MCP server configurations.").to_owned()
+        "import-failed" => c.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned()
+        _ => c.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned()
+    }
+}

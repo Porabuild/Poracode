@@ -51,8 +51,7 @@ pub fn ProjectOptions.reconcile(mut s: ProjectOptions, mut c: Connection) {
         }
         s.epoch = c.epoch
         s.repos_loading = false
-        s.mcp_loading = false
-        s.mcp_requested = false
+        s.forget_mcp(mut c)
         s.repos_requested = false
         s.branches_requested = false
         s.branches = []
@@ -81,7 +80,7 @@ pub fn ProjectOptions.reconcile(mut s: ProjectOptions, mut c: Connection) {
     if (s.section == .Worktrees || s.section == .Repositories) && !s.branches_requested {
         s.load_branches(mut c)
     }
-    if s.section == .Mcp && !s.mcp_loaded && !s.mcp_loading && !s.mcp_requested {
+    if s.section == .Mcp && s.compact_section && !s.mcp_loaded && !s.mcp_loading && !s.mcp_requested {
         s.load_mcp(mut c)
     }
 }

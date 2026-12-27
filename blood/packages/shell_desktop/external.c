@@ -15,18 +15,58 @@
 #include <dlfcn.h>
 #endif
 
-uint32_t pc_open_https(const uint8_t *input, size_t count) {
-    if (!input || count <= 8 || count > 2048 || memcmp(input, "https://", 8)) return 0;
-    for (size_t i = 8; i < count; ++i) {
+enum { AUTH_LINK_MAX = 16384 };
+
+static int ascii_prefix(const uint8_t *input, size_t count, const char *prefix) {
+    for (size_t i = 0; prefix[i]; ++i) {
+        if (i >= count) return 0;
+        uint8_t c = input[i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != (uint8_t)prefix[i]) return 0;
+    }
+    return 1;
+}
+
+// OAuth permits cleartext only at the three literal loopback hosts.
+// Check the boundary again before crossing into the platform URL handler.
+static int authorization_allowed(const uint8_t *input, size_t count) {
+    if (!input || count <= 8 || count > AUTH_LINK_MAX) return 0;
+    int tls = ascii_prefix(input, count, "https://");
+    if (!tls && !ascii_prefix(input, count, "http://")) return 0;
+    const size_t start = tls ? 8 : 7;
+    size_t end = start;
+    for (; end < count && input[end] != '/' && input[end] != '?'; ++end) {
+        if (input[end] == '@' || input[end] == '#' || input[end] == '%') return 0;
+    }
+    if (start == end) return 0;
+    if (tls) return 1;
+    const char *allowed[] = { "localhost", "127.0.0.1", "[::1]" };
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(*allowed); ++i) {
+        if (!ascii_prefix(input + start, end - start, allowed[i])) continue;
+        size_t at = start + strlen(allowed[i]);
+        if (at == end) return 1;
+        if (input[at++] != ':' || at == end || end - at > 5) return 0;
+        unsigned port = 0;
+        for (; at < end; ++at) {
+            if (input[at] < '0' || input[at] > '9') return 0;
+            port = 10 * port + (input[at] - '0');
+        }
+        return port <= 65535;
+    }
+    return 0;
+}
+
+static uint32_t open_link(const uint8_t *input, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
         uint8_t c = input[i];
         if (c <= 32 || c == 127 || c == '\\' || c == '"' || c == '<' || c == '>') return 0;
     }
-    char link[2049];
+    char link[AUTH_LINK_MAX + 1];
     memcpy(link, input, count);
     link[count] = 0;
 #if defined(_WIN32)
-    wchar_t uri[2049];
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, link, -1, uri, 2049)) return 0;
+    wchar_t uri[AUTH_LINK_MAX + 1];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, link, -1, uri, AUTH_LINK_MAX + 1)) return 0;
     return (INT_PTR)ShellExecuteW(GetActiveWindow(), L"open", uri, NULL, NULL, SW_SHOWNORMAL) > 32;
 #elif defined(__APPLE__)
     id string = ((id (*)(id, SEL, const char *))objc_msgSend)(
@@ -47,4 +87,13 @@ uint32_t pc_open_https(const uint8_t *input, size_t count) {
     dlclose(lib);
     return opened != 0;
 #endif
+}
+
+uint32_t pc_open_https(const uint8_t *input, size_t count) {
+    if (!input || count <= 8 || count > 2048 || memcmp(input, "https://", 8)) return 0;
+    return open_link(input, count);
+}
+
+uint32_t pc_open_authorization(const uint8_t *input, size_t count) {
+    return authorization_allowed(input, count) ? open_link(input, count) : 0;
 }

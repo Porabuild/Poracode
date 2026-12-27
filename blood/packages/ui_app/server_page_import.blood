@@ -1,0 +1,185 @@
+namespace ui_app
+
+priv fn server_page_import_modal(s: Model, mut v: ui.View<Msg>) {
+    let p = s.server_page
+    let imp = p.import
+    let t = s.theme
+    let small = compact(s.surface, v.width())
+    let width = if small { v.width() } else { 720.0 }
+    modal(s, mut v, "server-page-import", s.catalog.text("Import external agent MCP servers").to_owned(), t,
+        hero.Panel { width: width, padding: 20.0, gap: 12.0 }, .ServerPage(.ImportCancel)) { mut v =>
+        v.row("modes", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            hero.toggle_button(mut v, "discover-mode", s.catalog.text("Discover"), imp.mode == "discover", t,
+                hero.Button { variant: .Secondary, size: .Sm }, .ServerPage(.ImportMode { mode: "discover" }))
+            hero.toggle_button(mut v, "json-mode", s.catalog.text("JSON"), imp.mode == "json", t,
+                hero.Button { variant: .Secondary, size: .Sm }, .ServerPage(.ImportMode { mode: "json" }))
+        }
+        let projects = state.ServerPage.project_rows(s.connection)
+        v.col("destinations", ui.Box { gap: 6.0 }) { mut v =>
+            hero.text(mut v, "source-label", s.catalog.text("MCP server source scope"), t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+            v.row("sources", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                hero.toggle_button(mut v, "source-global", s.catalog.text("Global"), imp.source.is_empty(), t,
+                    hero.Button { variant: .Secondary, size: .Sm, disabled: imp.busy }, .ServerPage(.ImportSource { source: "" }))
+                for i in 0..projects.len() {
+                    let item = projects[i]
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        hero.toggle_button(mut v, "source-project", item.name.clone(), imp.source == item.id, t,
+                            hero.Button { variant: .Secondary, size: .Sm, disabled: imp.busy }, .ServerPage(.ImportSource { source: item.id.clone() }))
+                    }
+                }
+            }
+            hero.text(mut v, "dest-label", s.catalog.text("Import destination"), t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+            v.row("dests", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                hero.toggle_button(mut v, "dest-global", s.catalog.text("Global"), imp.destination.is_empty(), t,
+                    hero.Button { variant: .Secondary, size: .Sm, disabled: imp.busy }, .ServerPage(.ImportDestination { destination: "" }))
+                for i in 0..projects.len() {
+                    let item = projects[i]
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        hero.toggle_button(mut v, "dest-project", item.name.clone(), imp.destination == item.id, t,
+                            hero.Button { variant: .Secondary, size: .Sm, disabled: imp.busy }, .ServerPage(.ImportDestination { destination: item.id.clone() }))
+                    }
+                }
+            }
+        }
+        if imp.mode == "json" {
+            hero.field(mut v, "json-field", s.catalog.text("Full configuration"), false, t) { mut v =>
+                hero.input(mut v, "json", s.catalog.text("MCP server JSON configuration"), imp.json_text, t,
+                    hero.Input { invalid: !imp.json_error.is_empty() }) { move value => .ServerPage(.ImportJson { value: move value }) }
+            }
+            server_page_field_error(s, mut v, "json-error", imp.json_error.clone())
+            hero.text(mut v, "json-hint", s.catalog.text("Paste either a named server object or an object wrapped in an mcpServers key."), t,
+                hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        } else {
+            v.row("discovery-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                hero.button(mut v, "refresh", s.catalog.text("Refresh MCP server sources"), t,
+                    hero.Button { variant: .Tertiary, size: .Sm, icon: .Some(.RefreshCw), icon_only: true, disabled: imp.busy }, .ServerPage(.ImportRefresh))
+                if imp.status == "success" {
+                    let rows = p.import_candidate_rows(s.connection)
+                    let importable = rows.filter { row => row.reason.is_empty() }.len()
+                    let selected = p.import_selected_count(s.connection)
+                    hero.text(mut v, "found", "Found $importable importable MCP servers", t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                    let all_selected = importable > 0 && selected == importable
+                    hero.button(mut v, "select-all", s.catalog.text("Select all"), t,
+                        hero.Button { variant: .Ghost, size: .Sm, disabled: imp.busy || importable == 0 }, .ServerPage(.ImportAll { select: !all_selected }))
+                }
+            }
+            if imp.status == "loading" || imp.status == "idle" {
+                hero.text(mut v, "scanning", s.catalog.text("Scanning provider configurations…"), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            } else if imp.status == "error" {
+                hero.field_error(mut v, "scan-error", p.error_message(s.catalog, "discover-error"), t)
+                hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary, size: .Sm }, .ServerPage(.ImportRefresh))
+            } else {
+                let rows = p.import_candidate_rows(s.connection)
+                if rows.is_empty() {
+                    hero.text(mut v, "empty", s.catalog.text("No MCP servers found in this scope."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                } else {
+                    v.scroll("groups", ui.Box { max_h: 280.0, gap: 8.0 }) { mut v =>
+                        for i in 0..imp.groups.len() {
+                            let group = imp.groups[i]
+                            let group_rows = rows.filter { row => row.provider_id == group.provider_id }
+                            if group_rows.is_empty() { continue }
+                            let expanded = p.import.expanded.contains(group.provider_id.clone())
+                            let importable_rows = group_rows.filter { row => row.reason.is_empty() }
+                            let selected_count = 0u64
+                            for row in importable_rows {
+                                for pick in imp.picks {
+                                    if pick.provider_id == group.provider_id && pick.candidate_id == row.candidate.id { selected_count += 1; break }
+                                }
+                            }
+                            let group_selected = importable_rows.len() > 0 && selected_count == importable_rows.len()
+                            v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
+                                v.row("group", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                    hero.checkbox(mut v, "pick-all", s.catalog.text("Select all MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()),
+                                        group_selected, t, hero.Choice { compact: true, disabled: imp.busy || importable_rows.len() == 0 },
+                                        .ServerPage(.ImportProvider { provider_id: group.provider_id.clone(), select: !group_selected }))
+                                    hero.text(mut v, "label", group.provider_label.clone(), t, hero.Text { size: 13.0, line_height: 18.0, face: ui.FACE_MEDIUM })
+                                    hero.text(mut v, "path", group.source_path.clone(), t, hero.Text { size: 11.0, line_height: 16.0, muted: true, face: ui.FACE_MONO, width: .Fill })
+                                    hero.text(mut v, "count", "${group_rows.len()} MCP servers", t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+                                    let show_label = if expanded { s.catalog.text("Hide MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()) }
+                                        else { s.catalog.text("Show MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()) }
+                                    server_page_ghost_icon(mut v, "expand", show_label, if expanded { .ChevronDown } else { .ChevronRight }, t, t.muted, false,
+                                        .ServerPage(.ImportToggleGroup { provider_id: group.provider_id.clone() }))
+                                }
+                                if expanded {
+                                    for j in 0..group_rows.len() {
+                                        let row = group_rows[j]
+                                        let reason = row.reason.clone()
+                                        let selected = for pick in p.import.picks {
+                                            if pick.provider_id == row.provider_id && pick.candidate_id == row.candidate.id { break true }
+                                        } else { false }
+                                        let reason_text = server_page_import_reason(s, reason)
+                                        let name = row.candidate.name.clone()
+                                        let label = if reason_text.is_empty() { "Select $name from ${row.provider_label}".clone() }
+                                            else { "$name from ${row.provider_label}: $reason_text".clone() }
+                                        v.row_ix(j, ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 20.0, top: 2.0, bottom: 2.0 } }) { mut v =>
+                                            hero.checkbox(mut v, "pick", label, selected, t, hero.Choice { compact: true, disabled: imp.busy || !reason.is_empty() },
+                                                .ServerPage(.ImportPick { provider_id: row.provider_id.clone(), candidate_id: row.candidate.id.clone() }))
+                                            hero.text(mut v, "name", name, t, hero.Text { size: 13.0, line_height: 18.0, width: .Fill })
+                                            if !reason_text.is_empty() {
+                                                hero.text(mut v, "reason", reason_text, t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !imp.import_error.is_empty() {
+            hero.field_error(mut v, "import-error", p.error_message(s.catalog, imp.import_error), t)
+        }
+        v.row("actions", ui.Box { gap: 8.0, align: .Center, justify: .End }) { mut v =>
+            let dest_name = if imp.destination.is_empty() { s.catalog.text("Global").to_owned() }
+                else { state.ServerPage.project_label(s.connection, imp.destination.clone()) }
+            let dest_label = s.catalog.text("Import to {destinationProjectName}").to_owned().replace("{destinationProjectName}", dest_name)
+            let selected = p.import_selected_count(s.connection) > 0
+            let enabled = if imp.mode == "json" { !protocol.trim_js(imp.json_text).is_empty() } else { selected }
+            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.ImportCancel))
+            hero.button(mut v, "submit", dest_label, t, hero.Button { variant: .Primary, size: .Sm, disabled: !enabled || imp.busy }, .ServerPage(.ImportSubmit))
+        }
+    }
+}
+
+priv fn server_page_import_reason(s: Model, reason: str) -> str {
+    match reason {
+        "reserved" => s.catalog.text("Managed by Poracode").to_owned()
+        "existing" => s.catalog.text("Already configured").to_owned()
+        "duplicate" => s.catalog.text("Duplicate server name in scan").to_owned()
+        "authentication" => s.catalog.text("Authentication setup cannot be imported").to_owned()
+        "tool-restrictions" => s.catalog.text("Tool restrictions cannot be imported").to_owned()
+        "sensitive-values" => s.catalog.text("Contains sensitive values; add manually").to_owned()
+        _ => ""
+    }
+}
+
+pub fn server_callback_field(id:u64) -> bool {
+    id==ui.Id.root().child("surface").child("server-page-oauth").child("place").child("panel")
+        .child("callback-field").child("callback").child("edit").bits
+}
+
+priv fn server_page_oauth_modal(s: Model, mut v: ui.View<Msg>) {
+    let p = s.server_page
+    let t = s.theme
+    let flow = p.oauth_flow
+    let title = s.catalog.text("Sign in to {0}").to_owned().replace("{0}", flow.server_name)
+    modal(s, mut v, "server-page-oauth", title, t, hero.Panel { width: 448.0, padding: 20.0, gap: 12.0, close_button:!flow.pending, dismiss_outside:!flow.pending }, .ServerPage(.OAuthClose)) { mut v =>
+        hero.text(mut v, "instructions", s.catalog.text("After authorizing, copy the full URL from the browser address bar and paste it here, even if the page fails to load."), t,
+            hero.Text { size: 13.0, line_height: 20.0, muted: true, width: .Fill })
+        hero.button(mut v,"open",s.catalog.text("Open in browser"),t,
+            hero.Button {variant:if s.surface==.Browser {.Ghost} else {.Tertiary},size:.Sm,disabled:flow.pending},.ServerPage(.OAuthOpen))
+        hero.field(mut v, "callback-field", s.catalog.text("Callback URL"), false, t) { mut v =>
+            hero.input(mut v, "callback", s.catalog.text("Callback URL"), flow.callback, t,
+                hero.Input { disabled: flow.pending }) { move value => .ServerPage(.OAuthCallback { value: move value }) }
+        }
+        if !flow.error.is_empty() {
+            hero.field_error(mut v, "error", if flow.error=="save-failed" {p.error_message(s.catalog,flow.error)} else {flow.error.clone()}, t)
+        }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: flow.pending }, .ServerPage(.OAuthClose))
+            hero.button(mut v, "continue", s.catalog.text("Continue"), t,
+                hero.Button { size: .Sm, disabled: flow.callback.trim_view().is_empty(), pending: flow.pending }, .ServerPage(.OAuthComplete))
+        }
+    }
+}

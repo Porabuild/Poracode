@@ -1,0 +1,279 @@
+namespace protocol
+
+test "MCP form arguments parse quoted, escaped, empty and Windows path values and round-trip" {
+    let expected: Vec<str> = ["-y", "path with spaces", "single quoted", "plain"]
+    assert mcp_parse_arguments("-y \"path with spaces\" 'single quoted' plain") == expected
+    let expected_win: Vec<str> = ["C:\\Program Files\\server"]
+    assert mcp_parse_arguments("\"C:\\Program Files\\server\"") == expected_win
+    let server = McpServer {
+        id: "memory-id", name: "memory", description: "Memory tools", timeout_ms: 45000
+        transport: McpTransport {
+            kind: "stdio", command: "npx"
+            args: ["-y", "@modelcontextprotocol/server-memory", "path with spaces"]
+            env: [McpPair { key: "API_KEY", value: "value" }]
+            cwd: "C:\\repo"
+        }
+    }
+    let export=mcp_parse_json(mcp_serialize_json([server.clone()]),87)
+    assert export.ok && export.servers.len()==1
+    assert export.servers[0]==McpServer {id:"server-87-0",..server.clone()}
+    let named=McpServer {name:"mcpServers",id:"wrapper-id",..server.clone()}
+    let round=mcp_parse_json(mcp_serialize_json([named.clone()]),91)
+    assert round.ok && round.servers.len()==1 && round.servers[0]==McpServer {id:"server-91-0",..named}
+    let state = mcp_server_to_form(server)
+    assert mcp_form_to_server(state, .Some(server.clone())) == server
+    let tricky_transport = McpTransport {
+        kind: "stdio", command: "npx", args: ["", "say \"hello\"", "C:\\tools\\server"]
+        env: [McpPair { key: "API_KEY", value: "value" }], cwd: "C:\\repo"
+    }
+    let tricky = McpServer { id: "memory-id", name: "memory", transport: tricky_transport.clone() }
+    let with_metadata=McpServer {transport:tricky_transport.clone(),..server.clone()}
+    assert mcp_form_to_server(mcp_server_to_form(with_metadata),.Some(with_metadata.clone()))==with_metadata
+    let tricky_state = mcp_server_to_form(tricky)
+    assert mcp_form_to_server(tricky_state, .Some(tricky)) == McpServer {
+        id: "memory-id", name: "memory", transport: tricky_transport.clone()
+    }
+    assert mcp_parse_arguments(mcp_args_text(tricky_transport.args)) == tricky_transport.args
+    for seed in 0..64 {
+        let arg = "part $seed with space"
+        let args: Vec<str> = [move arg, "plain-$seed".clone(), "\"quoted-$seed\"".clone()]
+        assert mcp_parse_arguments(mcp_args_text(args)) == args
+    }
+    let expected_quote: Vec<str> = ["unterminated", "quote stays"]
+    assert mcp_parse_arguments("unterminated \"quote stays") == expected_quote
+}
+
+test "MCP form validation rejects duplicate, reserved, malformed records, invalid URLs and timeouts" {
+    let form = mcp_default_form("id")
+    form.name = "Memory"
+    form.command = "node"
+    let duplicate = mcp_validate_form(form, ["memory"], "")
+    assert !duplicate.valid && duplicate.name == "name-duplicate"
+    form.name = "browser"
+    let reserved = mcp_validate_form(form, [], "")
+    assert reserved.name == "name-reserved"
+    form.name = "bad name"
+    assert mcp_validate_form(form, [], "").name == "name-invalid"
+    form.name = ""
+    assert mcp_validate_form(form, [], "").name == "name-required"
+    form.name = "memory"
+    form.env_text = "API_KEY value"
+    let env = mcp_validate_form(form, [], "")
+    assert env.env == "env-invalid" && !env.valid
+    form.env_text = "API_KEY=value"
+    form.kind = "http"
+    form.url = "ftp://example.com/mcp"
+    let bad_url = mcp_validate_form(form, [], "memory")
+    assert bad_url.valid == false && bad_url.url == "url-invalid"
+    form.url = ""
+    assert mcp_validate_form(form, [], "memory").url == "url-required"
+    form.url = "https://example.com/mcp?version=1"
+    form.headers_text = "Authorization Bearer"
+    assert mcp_validate_form(form, [], "memory").headers == "headers-invalid"
+    form.headers_text = "Authorization: Bearer token"
+    form.timeout_text = "0"
+    assert mcp_validate_form(form, [], "memory").timeout == "timeout-invalid"
+    form.timeout_text = "abc"
+    assert mcp_validate_form(form, [], "memory").timeout == "timeout-invalid"
+    form.timeout_text = "30000"
+    assert mcp_validate_form(form, [], "memory").valid
+    assert mcp_valid_name("custom.server") && !mcp_valid_name("PoRaCoDe") && !mcp_valid_name("computer_use")
+    assert mcp_valid_url("https://example.test/mcp?version=1")
+    assert !mcp_valid_url("https://user:password@example.test/mcp")
+    assert !mcp_valid_url("https://example.test/mcp#token=secret")
+    assert !mcp_valid_url("http:// example.test")
+}
+
+test "MCP JSON import parses top-level and mcpServers-wrapped configurations and exports round-trip" {
+    let top = mcp_parse_json("{\"memory\":{\"command\":\"npx\",\"args\":[\"-y\",\"server-memory\"]}}", 7)
+    assert top.ok && top.servers.len() == 1
+    let first = top.servers[0]
+    assert first.description.is_empty() && first.enabled
+    assert first.id == "server-7-0" && first.name == "memory" && first.timeout_ms == 30000
+    assert first.transport.kind == "stdio" && first.transport.command == "npx"
+    let first_args: Vec<str> = ["-y", "server-memory"]
+    assert first.transport.args == first_args && first.transport.env.is_empty()
+    let wrapped = mcp_parse_json("{\"mcpServers\":{\"remote\":{\"type\":\"http\",\"url\":\"https://example.com/mcp\",\"headers\":{\"Authorization\":\"Bearer token\"}}}}", 8)
+    assert wrapped.ok && wrapped.servers.len() == 1 && wrapped.servers[0].transport.kind == "http"
+    assert wrapped.servers[0].transport.url == "https://example.com/mcp"
+    assert wrapped.servers[0].transport.headers.len()==1
+    assert wrapped.servers[0].transport.headers[0].value=="Bearer token"
+    assert wrapped.servers[0].transport.headers[0].key == "Authorization"
+    let server = McpServer {
+        id: "memory-id", name: "memory", description: "Memory tools", enabled: false
+        timeout_ms: 45000
+        transport: McpTransport {
+            kind: "stdio", command: "npx", args: ["", "say \"hello\"", "C:\\tools\\server"]
+            env: [McpPair { key: "API_KEY", value: "value" }], cwd: "C:\\repo"
+        }
+    }
+    let exported = mcp_serialize_json([server.clone()])
+    let reparsed = mcp_parse_json(exported, 9)
+    assert reparsed.ok && reparsed.servers.len() == 1
+    let copy = reparsed.servers[0]
+    assert copy.id == "server-9-0" && copy.name == "memory" && copy.description == "Memory tools"
+    assert !copy.enabled && copy.timeout_ms == 45000
+    assert copy.transport.command == "npx" && copy.transport.cwd == "C:\\repo"
+    assert copy.transport.args == server.transport.args && copy.transport.env == server.transport.env
+    let wrapper_named = McpServer { id: "wrapper-id", name: "mcpServers", transport: server.transport.clone() }
+    let wrapper_parsed = mcp_parse_json(mcp_serialize_json([wrapper_named.clone()]), 10)
+    assert wrapper_parsed.ok && wrapper_parsed.servers.len() == 1 && wrapper_parsed.servers[0].name == "mcpServers"
+    assert wrapper_parsed.servers[0].id=="server-10-0"
+    assert wrapper_parsed.servers[0].transport==wrapper_named.transport
+    assert mcp_parse_json("{\"browser\":{\"command\":\"node\"}}", 1).error == "invalid-server"
+    assert mcp_parse_json("{not-json", 1).error == "invalid-json"
+    assert mcp_parse_json("{\"broken\":{\"command\":\"node\",\"args\":\"--flag\"}}", 1).error == "invalid-server"
+    assert mcp_parse_json("{\"broken\":{\"type\":\"http\",\"url\":\"https://example.com\",\"headers\":[]}}", 1).error == "invalid-server"
+    assert mcp_parse_json("{\"broken\":{\"type\":\"http\",\"url\":\"   \"}}", 1).error == "invalid-server"
+    assert mcp_parse_json("{\"Memory\":{\"command\":\"node\"},\"memory\":{\"command\":\"node\"}}", 1).error == "invalid-server"
+    assert mcp_parse_json("{}", 1).error == "invalid-shape"
+    assert mcp_parse_json("[]", 1).error == "invalid-shape"
+    let legacy = mcp_parse_json("{\"legacy\":{\"disabled\":true,\"timeout\":1200,\"serverUrl\":\"http://127.0.0.1:9/mcp\"}}", 2)
+    assert legacy.ok && !legacy.servers[0].enabled && legacy.servers[0].timeout_ms == 1200
+    assert legacy.servers[0].transport.kind == "http" && legacy.servers[0].transport.url == "http://127.0.0.1:9/mcp"
+    let current = McpServer { id: "a", name: "Existing" }
+    let incoming: Vec<McpServer> = [
+        McpServer { id: "b", name: "existing" },
+        McpServer { id: "c", name: "new-one" },
+        McpServer { id: "d", name: "NEW-ONE" },
+        McpServer { id: "e", name: "browser" }
+    ]
+    let added = mcp_import_new([current], incoming)
+    assert added.len() == 1 && added[0].name == "new-one"
+    for seed in 0..32u64 {
+        let a = "tag-$seed".clone()
+        let b = "beta $seed".clone()
+        let text = mcp_args_text([a.clone(), b.clone(), "\"x$seed\"".clone()])
+        let expected_loop: Vec<str> = [a, b, "\"x$seed\"".clone()]
+        assert mcp_parse_arguments(text) == expected_loop
+    }
+}
+
+test "MCP discovery candidates classify reserved, existing, unsupported and duplicate names in order" {
+    let group = McpGroup {
+        provider_id: "p1", provider_label: "Provider One", source_path: "/tmp/config"
+        servers: [
+            McpCandidate { id: "c1", name: "browser" },
+            McpCandidate { id: "c2", name: "Existing-One" },
+            McpCandidate { id: "c3", name: "fresh", timeout_ms: 1234 },
+            McpCandidate { id: "c4", name: "fresh" },
+            McpCandidate { id: "c5", name: "auth", unsupported: "authentication" },
+            McpCandidate { id: "c6", name: "locked", unsupported: "tool-restrictions" },
+            McpCandidate { id: "c7", name: "secret", unsupported: "sensitive-values" }
+        ]
+    }
+    let rows = mcp_candidate_rows([group], ["existing-one"])
+    assert rows.len() == 7
+    assert rows[0].reason == "reserved" && rows[1].reason == "existing"
+    assert rows[2].reason == "" && rows[3].reason == "duplicate"
+    assert rows[4].reason == "authentication" && rows[5].reason == "tool-restrictions" && rows[6].reason == "sensitive-values"
+    let picks: Vec<McpCandidatePick> = [McpCandidatePick { provider_id: "p1", candidate_id: "c3" }]
+    let selected = mcp_selected_servers(rows, picks, 42)
+    assert selected.len() == 1 && selected[0].name == "fresh" && selected[0].timeout_ms == 1234
+    assert selected[0].id == "mcp-42-0"
+    let parsed = mcp_parse_discovery("{\"groups\":[{\"providerId\":\"p1\",\"providerLabel\":\"One\",\"sourcePath\":\"/x\",\"servers\":[{\"id\":\"a\",\"name\":\"alpha\",\"enabled\":true,\"timeoutMs\":100,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}},\"unsupportedReason\":\"authentication\"}]}]}")?
+    assert parsed.len() == 1 && parsed[0].servers.len() == 1 && parsed[0].servers[0].unsupported == "authentication"
+    let odd: Option<Vec<McpGroup>> = try mcp_parse_discovery("{\"groups\":[{\"providerId\":\"p\",\"providerLabel\":\"P\",\"sourcePath\":\"/x\",\"servers\":[{\"id\":\"a\",\"name\":\"alpha\",\"enabled\":true,\"timeoutMs\":100,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}},\"unsupportedReason\":\"weird\"}]}]}")
+    assert odd.is_none()
+    for seed in 0..32u64 {
+        let candidates: Vec<McpCandidate> = []
+        for i in 0..4u64 {
+            let name = if i >= 2 { "dup" } else { "item-$seed-$i" }
+            candidates.push(McpCandidate { id: "c$i".clone(), name: move name })
+        }
+        let source = McpGroup { provider_id: "seed", provider_label: "Seed", source_path: "/s", servers: move candidates }
+        let classified = mcp_candidate_rows([source], ["item-$seed-0".clone()])
+        assert classified[0].reason == "existing" && classified[1].reason == ""
+        assert classified[2].reason == "" && classified[3].reason == "duplicate"
+    }
+}
+
+test "MCP probe and OAuth wire responses preserve auth-required and reject mismatched kinds" {
+    let available = mcp_parse_probe("{\"kind\":\"probe\",\"result\":{\"status\":\"available\",\"toolCount\":2,\"tools\":[\"read\",\"write\"],\"latencyMs\":4,\"environment\":{\"runtime\":\"host\",\"projectScoped\":true}}}")?
+    assert available.status == "connected" && available.tool_count == 2 && available.tools.len() == 2 && available.project_scoped
+    let required = mcp_parse_probe("{\"kind\":\"probe\",\"result\":{\"status\":\"auth-required\",\"toolCount\":0,\"latencyMs\":8,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false},\"error\":{\"code\":\"auth-required\",\"message\":\"Sign in first\"}}}")?
+    assert required.status == "auth-required" && required.tool_count == 0 && required.tools.is_empty()
+    let failed = mcp_parse_probe("{\"kind\":\"probe\",\"result\":{\"status\":\"unavailable\",\"toolCount\":0,\"latencyMs\":30000,\"environment\":{\"runtime\":\"host\",\"projectScoped\":false},\"error\":{\"code\":\"auth-required\",\"message\":\"No\"}}}")?
+    assert failed.status == "unavailable" && failed.error_code == "connection-failed"
+    assert try { let _ = mcp_parse_probe("{\"kind\":\"oauth-status\",\"result\":{}}")?; false } catch { Rejection.Invalid => true, _ => ? }
+    let ids = mcp_parse_oauth_status("{\"kind\":\"oauth-status\",\"authenticatedServerIds\":[\"a\",\"b\"]}")?
+    let expected_ids: Vec<str> = ["a", "b"]
+    assert ids == expected_ids
+    let begin = mcp_parse_oauth_begin("{\"kind\":\"oauth-begin\",\"result\":{\"status\":\"redirect\",\"flowId\":\"flow\",\"authorizationUrl\":\"https://login.example.test/\"}}")?
+    assert begin.status == "redirect" && begin.flow_id == "flow" && mcp_oauth_redirect_valid(begin.authorization_url)
+    assert mcp_oauth_redirect_valid("http://127.0.0.1:49150/callback")
+    assert mcp_oauth_redirect_valid("http://localhost/callback")
+    assert !mcp_oauth_redirect_valid("http://login.example.test/")
+    assert mcp_oauth_redirect_valid("http://[::1]:49150/callback")
+    for url in ["http://localhost.example.test","http://127.0.0.1:65536","http://[::1]:65536",
+        "https://login.example.test\\@other.test/","https://login.example.test\n","https://%40example.test",
+        "http://localhost@other.test/","javascript:window.close()","file:///tmp/x","data:text/plain,foo"] {
+        assert !mcp_oauth_redirect_valid(url)
+    }
+    assert !mcp_oauth_redirect_valid("https://user:pass@login.example.test/")
+    let already = mcp_parse_oauth_begin("{\"kind\":\"oauth-begin\",\"result\":{\"status\":\"authorized\"}}")?
+    assert already.status == "authorized"
+    let outcome = mcp_parse_oauth_outcome("{\"kind\":\"oauth-complete\",\"result\":{\"status\":\"error\",\"message\":\"Denied\"}}", "oauth-complete")?
+    assert outcome.status == "error" && outcome.message == "Denied"
+    assert try { let _ = mcp_parse_oauth_outcome("{\"kind\":\"oauth-wait\",\"result\":{\"status\":\"authorized\"}}", "oauth-complete")?; false } catch { Rejection.Invalid => true, _ => ? }
+    mcp_parse_oauth_clear("{\"kind\":\"oauth-clear\"}")?
+}
+
+test "MCP definitions, commands and operations cover scopes, transports and redaction" {
+    let read = mcp_read_servers("{\"servers\":[{\"id\":\"s1\",\"name\":\"docs\",\"description\":\"Docs\",\"enabled\":false,\"timeoutMs\":45000,\"disabledTools\":[\"write\"],\"transport\":{\"type\":\"sse\",\"url\":\"https://example.test/mcp\",\"headers\":{\"Authorization\":\"Bearer token\"}}}]}")?
+    assert read.len() == 1 && read[0].id == "s1" && !read[0].enabled && read[0].timeout_ms == 45000
+    let read_tools: Vec<str> = ["write"]
+    assert read[0].disabled_tools == read_tools && read[0].transport.kind == "sse"
+    assert mcp_redacted(read[0].clone()) == false
+    assert mcp_redacted(McpServer { id: "x", name: "x", transport: McpTransport { kind: "http", url: "https://example.test/mcp", headers: [McpPair { key: "X", value: "«redacted»" }] } })
+    let empty_project = mcp_project_servers("{}")?
+    assert empty_project.is_empty()
+    let empty_list = mcp_project_servers("{\"mcpServers\":[]}")?
+    assert empty_list.is_empty()
+    let project = mcp_project_servers("{\"mcpServers\":[{\"id\":\"p1\",\"name\":\"locale\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[\"a\"],\"env\":{\"K\":\"V\"},\"cwd\":\"/repo\"}}]}")?
+    assert project.len() == 1 && project[0].transport.cwd == "/repo" && project[0].transport.env[0].value == "V"
+    assert try { let _ = mcp_read_servers("{\"servers\":[{\"id\":\"s\",\"name\":\"browser\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[],\"env\":{}}}]}")?; false } catch { Rejection.Invalid => true, _ => ? }
+    assert try { let _ = mcp_read_servers("{\"servers\":[{\"id\":\"s\",\"name\":\"doc\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"http\",\"url\":\"https://user:pass@example.test/mcp\",\"headers\":{}}}]}")?; false } catch { Rejection.Invalid => true, _ => ? }
+    let server = McpServer { id: "s1", name: "docs", transport: McpTransport { kind: "stdio", command: "node", args: ["a"] } }
+    let global = McpScope {}
+    let scoped = McpScope { project_id: "project-a" }
+    assert same_json(std.json.Cursor.new(mcp_command_upsert(global, server)), std.json.Cursor.new("{\"kind\":\"upsert\",\"scope\":{\"kind\":\"global\"},\"server\":{\"id\":\"s1\",\"name\":\"docs\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[\"a\"],\"env\":{}}}}"))?
+    assert same_json(std.json.Cursor.new(mcp_command_remove(scoped, "s1")), std.json.Cursor.new("{\"kind\":\"remove\",\"scope\":{\"kind\":\"project\",\"projectId\":\"project-a\"},\"serverId\":\"s1\"}"))?
+    assert same_json(std.json.Cursor.new(mcp_command_move(scoped, global, "s1")), std.json.Cursor.new("{\"kind\":\"move\",\"source\":{\"kind\":\"project\",\"projectId\":\"project-a\"},\"destination\":{\"kind\":\"global\"},\"serverId\":\"s1\"}"))?
+    assert same_json(std.json.Cursor.new(mcp_command_conditional(scoped, "s1", .Some(server.clone()), .None)), std.json.Cursor.new("{\"kind\":\"compare-and-set-project\",\"scope\":{\"kind\":\"project\",\"projectId\":\"project-a\"},\"serverId\":\"s1\",\"expected\":{\"id\":\"s1\",\"name\":\"docs\",\"description\":\"\",\"enabled\":true,\"timeoutMs\":30000,\"transport\":{\"type\":\"stdio\",\"command\":\"node\",\"args\":[\"a\"],\"env\":{}}},\"desired\":null}"))?
+    assert same_json(std.json.Cursor.new(mcp_operation_probe(scoped, "s1")), std.json.Cursor.new("{\"kind\":\"probe\",\"scope\":{\"kind\":\"project\",\"projectId\":\"project-a\"},\"serverId\":\"s1\"}"))?
+    assert same_json(std.json.Cursor.new(mcp_operation_oauth_status(global)), std.json.Cursor.new("{\"kind\":\"oauth-status\",\"scope\":{\"kind\":\"global\"}}"))?
+    assert same_json(std.json.Cursor.new(mcp_operation_oauth_begin(global, "s1")), std.json.Cursor.new("{\"kind\":\"oauth-begin\",\"scope\":{\"kind\":\"global\"},\"serverId\":\"s1\"}"))?
+    assert same_json(std.json.Cursor.new(mcp_operation_oauth_wait(global, "flow")), std.json.Cursor.new("{\"kind\":\"oauth-wait\",\"scope\":{\"kind\":\"global\"},\"flowId\":\"flow\"}"))?
+    assert same_json(std.json.Cursor.new(mcp_operation_oauth_complete(global, "s1", "flow", "http://127.0.0.1/cb")), std.json.Cursor.new("{\"kind\":\"oauth-complete\",\"scope\":{\"kind\":\"global\"},\"serverId\":\"s1\",\"flowId\":\"flow\",\"callbackUrl\":\"http://127.0.0.1/cb\"}"))?
+    assert same_json(std.json.Cursor.new(mcp_operation_oauth_clear(global, "s1")), std.json.Cursor.new("{\"kind\":\"oauth-clear\",\"scope\":{\"kind\":\"global\"},\"serverId\":\"s1\"}"))?
+    assert mcp_discovery_payload_workspace("{\"kind\":\"posix\",\"path\":\"/repo\"}").contains("\"sourceScope\":\"workspace\"")
+    assert mcp_discovery_payload_workspace("").is_empty()
+}
+
+test "MCP built-in catalog keeps exact tool counts, names and disabled maps" {
+    let builtins = mcp_built_ins()
+    assert builtins.len() == 5
+    let counts = [47u64, 13, 39, 18, 163]
+    let ids = ["browser", "crossagents", "chrome", "computer-use", "app-controls"]
+    let names = ["browser", "crossagents", "chrome", "computer_use", "poracode"]
+    let labels = ["Browser", "Crossagents", "Chrome", "Computer Use", "Poracode"]
+    for i in 0..5 {
+        assert builtins[i].id == ids[i] && builtins[i].name == names[i] && builtins[i].label == labels[i]
+        assert builtins[i].tools.len() == counts[i]
+        let unique = Set.new<str>()
+        for tool in builtins[i].tools { assert unique.insert(tool.clone()) }
+    }
+    assert mcp_builtin_disabled("{\"disabledBuiltInMcpServers\":{\"browser\":true}}", "browser")
+    assert !mcp_builtin_disabled("{\"disabledBuiltInMcpServers\":{\"browser\":true}}", "chrome")
+    let patch = mcp_builtin_disabled_patch("{\"disabledBuiltInMcpServers\":{\"chrome\":true}}", "browser", true)
+    let parsed = std.json.Cursor.new(patch)
+    assert parsed.field("chrome")?.as_bool()? && parsed.field("browser")?.as_bool()?
+    let settings_before = "{\"disabledBuiltInMcpServers\":$patch}"
+    let removed = mcp_builtin_disabled_patch(settings_before, "browser", false)
+    assert removed.contains("chrome") && !removed.contains("browser")
+    assert mcp_builtin_disabled_patch("bad", "browser", true) == "{\"browser\":true}"
+    let expected_builtin_tools: Vec<str> = ["click", "type"]
+    assert mcp_builtin_tools_disabled("{\"disabledBuiltInMcpTools\":{\"browser\":[\"click\",\"type\"]}}", "browser") == expected_builtin_tools
+    assert mcp_builtin_tools_disabled("{}", "browser").is_empty()
+}

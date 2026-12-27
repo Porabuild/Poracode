@@ -17,6 +17,7 @@ pub enum OptionsAction {
 priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="appearance" {s.appearance_leave()}
     if s.directory.active=="profile" {s.close_profile()}
+    if s.directory.active=="mcpServers" {s.server_page_leave()}
 }
 
 priv fn Model.enter_section(mut s:Model) {
@@ -24,9 +25,28 @@ priv fn Model.enter_section(mut s:Model) {
     match s.directory.active {
         "appearance"=>s.appearance_activate()
         "profile"=>s.open_profile()
+        "mcpServers"=>{s.server_page_open();s.update_server_page()}
         "changelog"=>s.releases.acknowledge(false)
         _=>()
     }
+}
+
+/// Resizing the compact index to a split pane remounts its last section.
+/// Returning to the phone index must still release that section's reads.
+pub fn Model.resume_wide_settings(mut s:Model,scene:ui.Scene<Msg>) -> bool {
+    if s.project_options.open && !s.project_options.compact_section && s.project_options.section==.Mcp {
+        let detail=ui.Id.root().child("surface").child("project-options").child("shell").child("content")
+        if scene.rect_of(detail).is_some() {
+            s.update_project_options(.Section(.Mcp))
+            return true
+        }
+    }
+    if s.page!=.Settings || !s.directory.suspended {return false}
+    let detail=ui.Id.root().child("surface").child("settings").child("detail")
+    if scene.rect_of(detail).is_none() {return false}
+    s.directory.suspended=false
+    s.enter_section()
+    true
 }
 
 pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
@@ -67,7 +87,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
             else {
                 s.leave_section()
                 if !s.directory.back() {s.page=s.return_page}
-                else {s.directory.active="general";s.form.populate(s.connection,s.prefs,"general")}
+                else {s.directory.suspended=true}
             }
         }
         .Close=>{s.leave_section();s.page=s.return_page;s.form.pick=.None}
@@ -192,7 +212,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let glass=glass_enabled(s)
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
@@ -217,16 +237,17 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
             })}) { mut v =>
                 if small {options_header(s,mut v,true,false)}
                 let appearance_page=s.directory.active=="appearance"
-                let page_layout=appearance_page || s.directory.active=="profile"
+                let mcp=s.directory.active=="mcpServers"
+                let page_layout=appearance_page || s.directory.active=="profile" || mcp
                 let side_pad:f32=if small && page_layout {11.2} else if small {14.0} else {24.0}
-                let top_pad:f32=if small {if page_layout {8.0} else {4.0}} else {16.0}
+                let top_pad:f32=if small {if mcp {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
                 let bottom_pad:f32=if page_layout {if small {72.0} else {32.0}} else {side_pad}
                 let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
-                let gap:f32=if appearance_page {
+                let gap:f32=if mcp {6.0} else if appearance_page {
                     if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
                 } else if s.appearance.density=="compact" {12.0} else if s.appearance.density=="spacious" {18.0} else {14.0}
                 v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
-                    if !small && !page_layout {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})}
+                    if !small && (!page_layout || mcp) {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp {28.0} else {0.0}})}
                     settings_content(s,mut v,width-2.0*side_pad)
                 }
             }
@@ -236,4 +257,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     else if s.pin_selector.open {sidebar_selector(s,mut v)}
     if s.directory.active=="appearance" {appearance_modals(s,mut v)}
     if s.profile.open {profile_modals(s,mut v)}
+    if s.directory.active=="mcpServers" {server_page_modals(s,mut v)}
 }

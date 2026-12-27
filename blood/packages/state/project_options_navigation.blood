@@ -28,8 +28,26 @@ priv fn ProjectOptions.release_pending(mut s: ProjectOptions, mut c: Connection)
     }
 }
 
+/// Scoped settings are private to the visible project and current pairing.
+/// A later visit must not reuse a list captured before an edit or reconnect.
+pub fn ProjectOptions.forget_mcp(mut s:ProjectOptions,mut c:Connection) {
+    let i=0u64
+    while i<s.pending_ops.len() {
+        if s.pending_ops[i].kind!=.Settings {i+=1;continue}
+        let .Some(op)=s.pending_ops.try_remove(i) else {break}
+        if op.host_id==c.host_id && op.epoch==c.epoch {c.release_read(op.token)}
+    }
+    s.mcp_loaded=false
+    s.mcp_loading=false
+    s.mcp_requested=false
+    s.mcp_present=false
+    s.mcp_servers="[]"
+    s.mcp_error=""
+}
+
 pub fn ProjectOptions.open_section(mut s: ProjectOptions, mut c: Connection, section: ProjectOptionsSection) {
     if !s.open { return }
+    if s.section==.Mcp && section!=.Mcp {s.forget_mcp(mut c)}
     s.section = section
     s.compact_section = true
     s.icon_open = false

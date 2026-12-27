@@ -19,6 +19,7 @@ def window(source, replace):
         rtl: field && !!(bits & 64),
         radioGroup: field ? 0 : (bits >> 7) & 3,
         familyInput: field && !!(bits & 4096),
+        callbackInput: field && !!(bits & 16384),
         expandable: !field && !!(bits & 8192),
         choiceOption: !field && !!(bits & 2048),
         rangeKind: field ? 0 : (bits >> 9) & 3,
@@ -44,6 +45,13 @@ def host(source, replace):
                      "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable))")
     source = replace(source, "        const desc = isPlainButton", """
         if(c.expandable || c.familyInput)b.ariaExpanded=String(!!(c.flags & A11Y_FLAG.expanded))
+        if(c.callbackInput){
+          b.type='url'
+          b.spellcheck=false
+          b.autocapitalize='off'
+          b.autocomplete='off'
+          b.maxLength=8192
+        }
         if(c.familyInput){
           b.role='combobox'
           b.setAttribute('aria-controls','family-options')
@@ -120,6 +128,11 @@ def host(source, replace):
     const names = document.createElement('div')
     names.className = 'semantic-text'
     surface.append(names)
+    const errors = document.createElement('div')
+    errors.className = 'semantic-text'
+    errors.setAttribute('role','alert')
+    errors.setAttribute('aria-atomic','true')
+    surface.append(errors)
     const radioGroups = [1,2].map(()=>{
       const node=document.createElement('div')
       node.setAttribute('role','radiogroup')
@@ -167,5 +180,8 @@ def host(source, replace):
         list.ariaLabel=name
         list.setAttribute('aria-owns',ids.join(' '))
       }
-      const content = frame.labels.map(label => label.name || label.value).join('\\n')
+      const problem = frame.labels.filter(label => label.invalid).map(label => label.name || label.value).join('\\n')
+      if (problem !== errors.textContent) errors.textContent = problem
+      errors.hidden = !problem
+      const content = frame.labels.filter(label => !label.invalid).map(label => label.name || label.value).join('\\n')
       if (content !== names.textContent) names.textContent = content""")

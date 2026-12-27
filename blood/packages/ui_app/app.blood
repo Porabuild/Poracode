@@ -70,6 +70,7 @@ pub enum Msg {
     Settings
     Appearance {action:AppearanceAction}
     Profile { event:ProfileAction }
+    ServerPage {event:ServerPageAction}
     ProfileTab { group:ProfileGroup, nav:hero.Navigation }
     ProfileBreakdown {event:hero.PickerEvent}
 }
@@ -99,6 +100,7 @@ pub struct Model {
     pub appearance:state.Appearance=state.Appearance {}
     pub appearance_ui:AppearanceUi
     pub profile:Profile = Profile {}
+    pub server_page:state.ServerPage=state.ServerPage {}
     pub platform:str="linux"
     pub remote_session:bool=false
     pub native_material:bool=false
@@ -292,6 +294,7 @@ impl ui.App<Msg> for Model {
                     s.profile_action(.Breakdown {key:move key})
                 }
             }
+            .ServerPage(event)=>s.server_page_action(event)
             .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)
             .Profile(event)=>if s.profile.open && s.page==.Settings && s.directory.active=="profile" {
                 s.profile_action(event)

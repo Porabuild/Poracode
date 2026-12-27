@@ -1,4 +1,4 @@
-import { themeFiles, applyTheme } from "./themes.js";
+import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
 import { dictation } from "./dictation.js";
 import { deviceSettings } from "./device-settings.js";
@@ -182,21 +182,47 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_device_zone(handle, ptr, n),
       );
     },
-    externalUrl() {
+    externalUrl(signIn = false) {
       return guard(() => {
-        const ptr = reserve(2048);
-        const size = exports.poracode_external_url(handle, ptr, 2048) >>> 0;
-        if (!size || size > 2048) return "";
+        const urlCapacity = signIn ? 16384 : 2048;
+        const ptr = reserve(urlCapacity);
+        const read = signIn
+          ? exports.poracode_servers_authorization
+          : exports.poracode_external_url;
+        const size = read(handle, ptr, urlCapacity) >>> 0;
+        if (!size || size > urlCapacity) return "";
         const data = new Uint8Array(exports.memory.buffer, ptr, size);
         try {
           const url = new URL(decoder.decode(data));
-          return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+          const loopback =
+            signIn &&
+            url.protocol === "http:" &&
+            ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+          return (url.protocol === "https:" || loopback) && !url.username && !url.password
+            ? url.href
+            : "";
         } catch {
           return "";
         } finally {
           data.fill(0);
         }
       });
+    },
+    serverDocument() {
+      return guard(() => exports.poracode_servers_job(handle));
+    },
+    serverLimit() {
+      return guard(() => exports.poracode_servers_limit()) >>> 0;
+    },
+    serverImport(id, status, bytes) {
+      return transfer(bytes, (ptr, n) =>
+        exports.poracode_servers_import(handle, id, status, ptr, n),
+      );
+    },
+    serverExport() {
+      const count = guard(() => exports.poracode_servers_export(handle, 0, 0)) >>> 0;
+      if (!count || count > limit) return "";
+      return readText(exports.poracode_servers_export, count);
     },
     themeJob() {
       return guard(() => exports.poracode_theme_job(handle));
@@ -557,7 +583,26 @@ export async function transport(port, redraw, options) {
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
   port.deviceZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const ink = document.createElement("canvas").getContext("2d");
-  const themeIO = themeFiles(port, redraw);
+  const themeIO = jsonFiles(
+    {
+      job: port.themeJob,
+      limit: port.themeLimit,
+      receive: port.themeImport,
+      exportFile: port.themeExport,
+    },
+    redraw,
+    "poracode-theme.json",
+  );
+  const serverIO = jsonFiles(
+    {
+      job: port.serverDocument,
+      limit: port.serverLimit,
+      receive: port.serverImport,
+      exportFile: port.serverExport,
+    },
+    redraw,
+    "poracode-mcp-servers.json",
+  );
   const pointer = matchMedia("(pointer: coarse)");
   function appearance() {
     if (closed) return;
@@ -692,9 +737,10 @@ export async function transport(port, redraw, options) {
       if (closed) return;
       localFiles.frame(frame);
       themeIO.frame();
+      serverIO.frame();
       scheduleRead();
       updates.frame();
-      const link = port.externalUrl();
+      const link = port.externalUrl(true) || port.externalUrl();
       if (link) window.open(link, "_blank", "noopener,noreferrer");
       const patch = port.devicePatch();
       if (patch) settings.commit(patch);
@@ -729,6 +775,7 @@ export async function transport(port, redraw, options) {
       voice.close();
       localFiles.close();
       themeIO.close();
+      serverIO.close();
       updates.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);

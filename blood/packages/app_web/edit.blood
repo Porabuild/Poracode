@@ -43,6 +43,9 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             for input in mut s.surface.controls {
                 if input.id==entry.id.bits {
                     project_field_style(mut input,style,decl.font[i].align)
+                    if s.model.server_page.oauth_flow.active && ui_app.server_callback_field(input.id) {
+                        input.reserved=input.reserved | 16384u16
+                    }
                     break
                 }
             }

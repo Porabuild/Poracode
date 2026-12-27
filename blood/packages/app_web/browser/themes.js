@@ -1,11 +1,11 @@
 // File bytes stay on this device. The owner never learns picker paths or
 // draft contents, and generation checks remain in the shared Blood model.
-export function themeFiles(port, redraw) {
+export function jsonFiles(port, redraw, filename) {
   let chooser,
     closed = false;
-  const limit = port.themeLimit();
+  const limit = port.limit();
   const finish = (id, status, bytes = new Uint8Array()) => {
-    if (!closed && port.themeImport(id, status, bytes)) redraw();
+    if (!closed && port.receive(id, status, bytes)) redraw();
   };
   function dismiss() {
     if (!chooser) return;
@@ -62,13 +62,13 @@ export function themeFiles(port, redraw) {
     }
   }
   function save() {
-    const doc = port.themeExport(limit);
+    const doc = port.exportFile(limit);
     if (!doc) return;
     const blob = new Blob([doc], { type: "application/json" });
     const link = document.createElement("a");
     const url = URL.createObjectURL(blob);
     link.href = url;
-    link.download = "poracode-theme.json";
+    link.download = filename;
     try {
       document.body.append(link);
       link.click();
@@ -80,7 +80,7 @@ export function themeFiles(port, redraw) {
   return {
     frame() {
       if (closed) return;
-      const job = port.themeJob();
+      const job = port.job();
       if (job === 1n) save();
       else if (job > 1n) choose(job / 2n);
     },

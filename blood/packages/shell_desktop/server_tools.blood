@@ -1,0 +1,35 @@
+namespace shell_desktop
+
+priv fn server_permissions(mut channel:transport_native.Stream,job:state.ToolAccessJob) -> Delivery
+    needs {transport_native.Network,std.sys.Clock}
+    fails { Startup,transport_native.Failure,std.Malformed,std.json.Bad,protocol.Rejection } {
+    let source=snapshot(mut channel,"tool-read-${job.id}")?
+    let change=if job.server.is_empty() {""} else {state.tool_access_transaction(job,source)?}
+    let committed=change.is_empty()
+    if !change.is_empty() {
+        let body="{\"name\":\"settingsTransactionMutate\",\"payload\":$change}"
+        let reply=request(mut channel,"tool-write-${job.id}","call-service",body)?
+        committed=std.json.Cursor.new(reply).field("status")?.as_str()?=="committed"
+    }
+    let fresh=if change.is_empty() {move source} else {snapshot(mut channel,"tool-readback-${job.id}")?}
+    let safe=state.tool_access_document(fresh)?
+    if !job.server.is_empty() {
+        let disabled=protocol.mcp_builtin_tools_disabled(safe,job.server)
+        committed=committed && (disabled.contains(job.tool)!=job.enabled)
+    }
+    Delivery {epoch:0,serial:job.id,tool_access:true,status:if committed {200} else {409},data:move safe}
+}
+
+priv fn tool_permissions(control:std.sync.Mutex<Option<transport_native.Stream>>,job:state.ToolAccessJob) -> Delivery
+    needs {transport_native.Network,std.sys.Clock} {
+    let rejected=Delivery {epoch:0,serial:job.id,status:503,tool_access:true}
+    control.with {mut socket=>
+        let .Some(channel)=socket.take() else {return rejected.clone()}
+        let result:Option<Delivery>=try server_permissions(mut channel,job)
+        match std.mem.replace(mut socket,.Some(move channel)) {
+            .Some(stale)=>transport_native.Stream.close(move stale)
+            .None=>()
+        }
+        result??rejected.clone()
+    }
+}

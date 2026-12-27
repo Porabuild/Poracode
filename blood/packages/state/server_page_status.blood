@@ -1,0 +1,267 @@
+namespace state
+
+priv fn server_page_cancel_probe_jobs(mut p: ServerPage, mut c: Connection, scope: str, server_id: str) {
+    for i in 0..p.jobs.len() {
+        if p.jobs[i].active && p.jobs[i].kind == "probe" && p.jobs[i].scope == scope && p.jobs[i].server_id == server_id {
+            if p.jobs[i].epoch == c.epoch { c.release_read(p.jobs[i].token) }
+            p.jobs[i].active = false
+        }
+    }
+    let kept: Vec<ServerOpJob> = []
+    for job in p.jobs {
+        if job.active { kept.push(job.clone()) }
+    }
+    p.jobs = move kept
+}
+
+priv fn server_page_has_probe_job(p: ServerPage, scope: str, server_id: str) -> bool {
+    for job in p.jobs {
+        if job.active && job.kind == "probe" && job.scope == scope && job.server_id == server_id { return true }
+    }
+    false
+}
+
+priv fn server_page_sync_probes(mut p: ServerPage, mut c: Connection, auto_probe: bool) {
+    let refs: Vec<ServerRow> = []
+    for item in p.global { refs.push(ServerRow { scope: "", server: item.clone() }) }
+    if !p.project_id.is_empty() {
+        for item in p.project_servers { refs.push(ServerRow { scope: p.project_id.clone(), server: item.clone() }) }
+    }
+    // Drop probes for vanished rows.
+    let removed_scopes: Vec<ServerRow> = []
+    let kept: Vec<ServerProbeState> = []
+    for probe in p.probes {
+        let present = for ref in refs {
+            if ref.scope == probe.scope && ref.server.id == probe.server_id { break true }
+        } else { false }
+        if present { kept.push(probe.clone()) }
+        else { removed_scopes.push(ServerRow { scope: probe.scope.clone(), server: protocol.McpServer { id: probe.server_id.clone() } }) }
+    }
+    p.probes = move kept
+    for gone in removed_scopes {
+        server_page_cancel_probe_jobs(mut p, mut c, gone.scope, gone.server.id)
+    }
+    for ref in refs {
+        let fingerprint = protocol.mcp_server_json(ref.server)
+        let updated = false
+        if p.probe_index(ref.scope, ref.server.id) is .Some(index) {
+            if p.probes[index].fingerprint != fingerprint {
+                server_page_cancel_probe_jobs(mut p, mut c, ref.scope, ref.server.id)
+                p.probe_serial += 1
+                p.probes[index].fingerprint = fingerprint.clone()
+                p.probes[index].serial = p.probe_serial
+                p.probes[index].tool_count = 0
+                p.probes[index].tools = []
+                p.probes[index].error_code = ""
+                if !ref.server.enabled { p.probes[index].status = "disabled" }
+                else if auto_probe && !server_page_has_probe_job(p, ref.scope, ref.server.id) {
+                    p.probes[index].status = "checking"
+                    p.probes[index].fingerprint = fingerprint.clone()
+                    let scope = ref.scope.clone()
+                    let server_id = ref.server.id.clone()
+                    let serial = p.probes[index].serial
+                    if !server_page_start_probe_for(mut p, mut c, scope, server_id, fingerprint, serial) {
+                        // status set by helper on refusal
+                    }
+                } else { p.probes[index].status = "idle" }
+                updated = true
+            } else if !ref.server.enabled && p.probes[index].status != "disabled" {
+                server_page_cancel_probe_jobs(mut p, mut c, ref.scope, ref.server.id)
+                p.probes[index].status = "disabled"
+                p.probes[index].tool_count = 0
+                p.probes[index].tools = []
+                p.probes[index].error_code = ""
+                updated = true
+            } else if auto_probe && ref.server.enabled && p.probes[index].status == "idle" &&
+                !server_page_has_probe_job(p, ref.scope, ref.server.id) {
+                let serial = p.probes[index].serial
+                let scope = ref.scope.clone()
+                let server_id = ref.server.id.clone()
+                p.probes[index].status = "checking"
+                if !server_page_start_probe_for(mut p, mut c, scope, server_id, fingerprint, serial) {
+                    // status set by helper on refusal
+                }
+                updated = true
+            }
+        } else {
+            p.probe_serial += 1
+            let status = if !ref.server.enabled { "disabled" }
+                else if auto_probe { "checking" } else { "idle" }
+            p.probes.push(ServerProbeState {
+                scope: ref.scope.clone(), server_id: ref.server.id.clone(), fingerprint: fingerprint.clone()
+                status: move status, serial: p.probe_serial
+            })
+            if auto_probe && ref.server.enabled {
+                let index = p.probes.len() - 1
+                let serial = p.probes[index].serial
+                let scope = ref.scope.clone()
+                let server_id = ref.server.id.clone()
+                if !server_page_start_probe_for(mut p, mut c, scope, server_id, fingerprint, serial) {
+                    // status set by helper on refusal
+                }
+            }
+            updated = true
+        }
+        if updated { p.revision += 1 }
+    }
+}
+
+priv fn server_page_start_probe_for(mut p: ServerPage, mut c: Connection, scope: str, server_id: str, fingerprint: str, serial: u64) -> bool {
+    if p.jobs.len() >= 32 {
+        if p.probe_index(scope, server_id) is .Some(index) {
+            p.probes[index].status = "unavailable"
+            p.probes[index].error_code = "probe-unavailable"
+        }
+        return false
+    }
+    let body = protocol.mcp_operation_probe(server_page_scope(scope), server_id)
+    let token_opt: Option<u64> = try c.request_json("mcp-settings-operation", Command { body: move body })
+    let .Some(token) = token_opt else {
+        if p.probe_index(scope, server_id) is .Some(index) {
+            p.probes[index].status = "unavailable"
+            p.probes[index].error_code = "probe-unavailable"
+        }
+        return false
+    }
+    p.jobs.push(ServerOpJob {
+        token: token, epoch: p.epoch, kind: "probe", scope: scope.clone(), server_id: server_id.clone()
+        probe_serial: serial, fingerprint: fingerprint.clone()
+    })
+    true
+}
+
+priv fn server_page_oauth_scope_index(p: ServerPage, scope: str) -> Option<u64> {
+    for i in 0..p.oauth_scopes.len() {
+        if p.oauth_scopes[i].scope == scope { return .Some(i) }
+    }
+    .None
+}
+
+priv fn server_page_oauth_fingerprint(servers: Vec<protocol.McpServer>) -> (str, bool) {
+    let needs = false
+    let text = ""
+    for item in servers {
+        if item.transport.kind == "stdio" { continue }
+        needs = true
+        text.push(item.id)
+        text.push("|")
+        text.push(item.transport.url)
+        text.push("\n")
+    }
+    (move text, needs)
+}
+
+priv fn server_page_sync_oauth(mut p: ServerPage, mut c: Connection) {
+    let (global_fp, global_needs) = server_page_oauth_fingerprint(p.global)
+    let (project_fp, project_needs) = server_page_oauth_fingerprint(p.project_servers)
+    server_page_prepare_oauth_scope(mut p, mut c, "", global_fp, global_needs)
+    if !p.project_id.is_empty() {
+        server_page_prepare_oauth_scope(mut p, mut c, p.project_id.clone(), project_fp, project_needs)
+    }
+    let removed: Vec<str> = []
+    let kept: Vec<ServerOauthScopeState> = []
+    for item in p.oauth_scopes {
+        let active = (item.scope == "" && global_needs) || (!p.project_id.is_empty() && item.scope == p.project_id && project_needs)
+        if active { kept.push(item.clone()) }
+        else { removed.push(item.scope.clone()) }
+    }
+    p.oauth_scopes = move kept
+    for scope in removed { server_page_cancel_status_jobs(mut p, mut c, scope) }
+}
+
+priv fn server_page_cancel_status_jobs(mut p: ServerPage, mut c: Connection, scope: str) {
+    for i in 0..p.jobs.len() {
+        if p.jobs[i].active && p.jobs[i].kind == "oauth-status" && p.jobs[i].scope == scope {
+            if p.jobs[i].epoch == c.epoch { c.release_read(p.jobs[i].token) }
+            p.jobs[i].active = false
+        }
+    }
+    let kept_jobs: Vec<ServerOpJob> = []
+    for job in p.jobs {
+        if job.active { kept_jobs.push(job.clone()) }
+    }
+    p.jobs = move kept_jobs
+}
+
+priv fn server_page_prepare_oauth_scope(mut p: ServerPage, mut c: Connection, scope: str, fingerprint: str, needs: bool) {
+    if !needs {
+        return
+    }
+    let .Some(index) = server_page_oauth_scope_index(p, scope) else {
+        p.oauth_scopes.push(ServerOauthScopeState {
+            scope: scope.clone(), fingerprint: fingerprint.clone(), loaded: false, generation: 1
+        })
+        server_page_request_oauth_status(mut p, mut c, scope, fingerprint, 1)
+        return
+    }
+    if p.oauth_scopes[index].fingerprint != fingerprint {
+        server_page_cancel_status_jobs(mut p, mut c, scope)
+        p.oauth_scopes[index].fingerprint = fingerprint.clone()
+        p.oauth_scopes[index].loaded = false
+        p.oauth_scopes[index].authenticated = []
+        p.oauth_scopes[index].generation += 1
+        let generation = p.oauth_scopes[index].generation
+        server_page_request_oauth_status(mut p, mut c, scope, fingerprint, generation)
+        return
+    }
+    if !p.oauth_scopes[index].loaded && !server_page_has_status_job(p, scope) {
+        let generation = p.oauth_scopes[index].generation
+        server_page_request_oauth_status(mut p, mut c, scope, fingerprint, generation)
+    }
+}
+
+priv fn server_page_has_status_job(p: ServerPage, scope: str) -> bool {
+    for job in p.jobs {
+        if job.active && job.kind == "oauth-status" && job.scope == scope { return true }
+    }
+    false
+}
+
+priv fn server_page_request_oauth_status(mut p: ServerPage, mut c: Connection, scope: str, fingerprint: str, generation: u64) {
+    if p.jobs.len() >= 32 { return }
+    if c.phase != .Live || !c.permits("mcp-settings-operation") { return }
+    let body = protocol.mcp_operation_oauth_status(server_page_scope(scope))
+    let token_opt: Option<u64> = try c.request_json("mcp-settings-operation", Command { body: move body })
+    let .Some(token) = token_opt else { return }
+    p.jobs.push(ServerOpJob {
+        token: token, epoch: p.epoch, kind: "oauth-status", scope: scope.clone(), fingerprint: fingerprint.clone()
+        scope_generation: generation
+    })
+}
+
+priv fn server_page_refresh_oauth(mut p: ServerPage, mut c: Connection, scope: str) {
+    let .Some(index) = server_page_oauth_scope_index(p, scope) else {
+        // Status is requested on the next sync if a non-stdio server exists.
+        server_page_sync_oauth(mut p, mut c)
+        return
+    }
+    server_page_cancel_status_jobs(mut p, mut c, scope)
+    p.oauth_scopes[index].generation += 1
+    p.oauth_scopes[index].loaded = false
+    let generation = p.oauth_scopes[index].generation
+    let fingerprint = p.oauth_scopes[index].fingerprint.clone()
+    server_page_request_oauth_status(mut p, mut c, scope, fingerprint, generation)
+    p.revision += 1
+}
+
+priv fn server_page_reprobe(mut p: ServerPage, mut c: Connection, scope: str, server_id: str) {
+    let .Some(index) = p.probe_index(scope, server_id) else { return }
+    let .Some(server) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return }
+    server_page_cancel_probe_jobs(mut p, mut c, scope, server_id)
+    p.probe_serial += 1
+    p.probes[index].serial = p.probe_serial
+    p.probes[index].tool_count = 0
+    p.probes[index].tools = []
+    p.probes[index].error_code = ""
+    if !server.enabled {
+        p.probes[index].status = "disabled"
+        p.revision += 1
+        return
+    }
+    let fingerprint = protocol.mcp_server_json(server)
+    p.probes[index].fingerprint = fingerprint.clone()
+    p.probes[index].status = "checking"
+    let serial = p.probes[index].serial
+    server_page_start_probe_for(mut p, mut c, scope, server_id, fingerprint, serial)
+    p.revision += 1
+}

@@ -76,22 +76,43 @@ const MESSAGE_TIMES = Object.fromEntries(
   [...locales, "en-GB"].map((locale) => [locale, patterns(locale)]),
 );
 
-// Evaluate just the renderer's platform-independent palette definitions.
-// The source uses extensionless TypeScript imports, so bundle this pure
-// graph in memory and leave the renderer and its browser storage unopened.
-const [themeModule] = buildSync({
-  entryPoints: [
-    fileURLToPath(new URL("../../src/renderer/theme/themePresets.ts", import.meta.url)),
-  ],
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  write: false,
-}).outputFiles;
-const { THEME_SPECS, DEFAULT_THEME_ID } = await import(
-  "data:text/javascript;base64," + Buffer.from(themeModule.contents).toString("base64")
+// Bundle only pure renderer/shared data in memory. Keep the entrypoints
+// separate from any renderer startup, browser storage or desktop bridge.
+async function dataModule(path) {
+  const [outputFile] = buildSync({
+    entryPoints: [fileURLToPath(new URL(path, import.meta.url))],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    write: false,
+  }).outputFiles;
+  return import(
+    "data:text/javascript;base64," + Buffer.from(outputFile.contents).toString("base64")
+  );
+}
+const { THEME_SPECS, DEFAULT_THEME_ID } = await dataModule(
+  "../../src/renderer/theme/themePresets.ts",
 );
+const { BUILT_IN_MCP_SERVER_IDS, BUILT_IN_MCP_SERVER_NAMES, BUILT_IN_MCP_SERVER_TOOL_NAMES } =
+  await dataModule("../../src/shared/contracts/mcpServer.ts");
+const mcpLabels = {
+  browser: "Browser",
+  crossagents: "Crossagents",
+  chrome: "Chrome",
+  "computer-use": "Computer Use",
+  "app-controls": "Poracode",
+};
+const BUILT_IN_MCP_CATALOG = BUILT_IN_MCP_SERVER_IDS.map((id) => {
+  if (!mcpLabels[id]) throw Error("Missing built-in MCP label for " + id);
+  return {
+    id,
+    name: BUILT_IN_MCP_SERVER_NAMES[id],
+    label: mcpLabels[id],
+    tools: BUILT_IN_MCP_SERVER_TOOL_NAMES[id],
+  };
+});
 const declarations = {
+  BUILT_IN_MCP_CATALOG,
   THEME_SPECS,
   DISCOVERABLE_FEATURE_IDS,
   AI_LANGUAGE_VALUES,

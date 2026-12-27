@@ -5,6 +5,9 @@ priv enum DeviceJob {
     ReadMarker { value:str }
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64}
+    ToolAccess {job:state.ToolAccessJob}
+    ReadServers {ticket:u64,path:str}
+    WriteServers {ticket:u64,path:str,data:str}
     ReadTheme {ticket:u64,path:str}
     WriteTheme {ticket:u64,path:str,data:str}
     Learning {job:state.LearningJob}
@@ -40,6 +43,15 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
     loop {
         let .Ok(job)=try jobs.recv() else { return }
         match job {
+            .ToolAccess(job)=>{
+                let _=emit(window,out,tool_permissions(control,job))
+            }
+            .ReadServers {ticket,path}=>{
+                let _=emit(window,out,load_servers(path,ticket))
+            }
+            .WriteServers {ticket,path,data}=>{
+                let _=emit(window,out,store_servers(path,ticket,data))
+            }
             .ReadTheme {ticket,path}=>{
                 if !jobs.is_closed() {let _=emit(window,out,load_theme(path,ticket))}
             }

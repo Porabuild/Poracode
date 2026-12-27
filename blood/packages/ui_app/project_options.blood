@@ -82,7 +82,10 @@ pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
         .Open => s.open_project_options()
         .Close => s.project_options.close(mut s.connection)
         .Section { section } => s.project_options.open_section(mut s.connection, section)
-        .Back => s.project_options.back()
+        .Back => {
+            if s.project_options.section==.Mcp {s.project_options.forget_mcp(mut s.connection)}
+            s.project_options.back()
+        }
         .ToggleSidebar => s.project_options.toggle_sidebar()
         .SelectEnvironment { project_id } => s.project_options.switch_project(mut s.connection, project_id)
         .EditName { value } => s.project_options.edit_name(value)
@@ -176,4 +179,5 @@ pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
         .PickPicker { value } => { let _ = s.project_options.pick_picker_value(mut s.connection, value) }
         .Retry => { let _ = s.project_options.retry(mut s.connection) }
     }
+    s.update_server_page()
 }

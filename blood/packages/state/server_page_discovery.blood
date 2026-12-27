@@ -1,0 +1,165 @@
+namespace state
+
+pub fn ServerPage.open_import(mut p: ServerPage, mut c: Connection) {
+    if p.write.active || p.import.busy || p.import.open || !p.active || c.phase!=.Live ||
+        p.epoch!=c.epoch || p.host!=c.host_id || p.client!=c.nonce {return}
+    let scope=if p.project_scope {p.project_id.clone()} else {""}
+    p.import = ServerImportState {
+        open: true, mode: "discover", source: scope.clone(), destination: move scope, status: "idle"
+    }
+    server_page_start_discovery(mut p, mut c)
+}
+
+pub fn ServerPage.import_mode(mut p: ServerPage, mode: str) {
+    if !p.import.open { return }
+    if mode == "discover" || mode == "json" {
+        p.import.mode = mode.clone()
+        p.import.import_error = ""
+        p.import.json_error = ""
+    }
+}
+
+pub fn ServerPage.import_json_set(mut p: ServerPage, value: str) {
+    p.import.json_text = value.clone()
+    p.import.json_error = ""
+    p.import.import_error = ""
+}
+
+pub fn ServerPage.import_source(mut p: ServerPage, mut c: Connection, source: str) {
+    if !p.import.open || p.import.busy { return }
+    if source != "" && !server_page_project_exists(c, source) { return }
+    if p.import.source == source { return }
+    if p.import.token != 0 {
+        if p.import.epoch == c.epoch { c.release_read(p.import.token) }
+        p.import.token = 0
+        p.import.epoch = 0
+    }
+    p.import.source = source.clone()
+    p.import.groups = []
+    p.import.picks = []
+    p.import.expanded = []
+    p.import.status = "idle"
+    p.import.error = ""
+    server_page_start_discovery(mut p, mut c)
+}
+
+pub fn ServerPage.import_destination(mut p: ServerPage, c: Connection, destination: str) {
+    if !p.import.open || p.import.busy { return }
+    if destination != "" && !server_page_project_exists(c, destination) { return }
+    p.import.destination = destination.clone()
+    let rows = p.import_candidate_rows(c)
+    let kept: Vec<protocol.McpCandidatePick> = []
+    for pick in p.import.picks {
+        for row in rows {
+            if row.reason.is_empty() && row.provider_id == pick.provider_id && row.candidate.id == pick.candidate_id {
+                kept.push(pick.clone())
+                break
+            }
+        }
+    }
+    p.import.picks = move kept
+}
+
+pub fn ServerPage.import_refresh(mut p: ServerPage, mut c: Connection) {
+    if !p.import.open || p.import.busy { return }
+    if p.import.token != 0 {
+        if p.import.epoch == c.epoch { c.release_read(p.import.token) }
+        p.import.token = 0
+        p.import.epoch = 0
+    }
+    p.import.groups = []
+    p.import.picks = []
+    p.import.expanded = []
+    p.import.status = "idle"
+    p.import.error = ""
+    server_page_start_discovery(mut p, mut c)
+}
+
+priv fn server_page_start_discovery(mut p: ServerPage, mut c: Connection) {
+    p.import.status = "loading"
+    p.import.token = 0
+    p.import.epoch = 0
+    let payload = if p.import.source.is_empty() {
+        protocol.mcp_discovery_payload_user()
+    } else {
+        let location = server_page_project_location(c, p.import.source)
+        protocol.mcp_discovery_payload_workspace(location)
+    }
+    if payload.is_empty() || !c.can_call("discoverExternalMcpServers") {
+        p.import.status = "error"
+        p.import.error = "discover-error"
+        return
+    }
+    let token_opt: Option<u64> = try c.call("discoverExternalMcpServers", payload)
+    let .Some(token) = token_opt else {
+        p.import.status = "error"
+        p.import.error = "discover-error"
+        return
+    }
+    p.import.token = token
+    p.import.epoch = c.epoch
+}
+
+priv fn server_page_project_location(c: Connection, id: str) -> str {
+    for item in c.workspace.projects {
+        if item.id == id { return item.location.clone() }
+    }
+    ""
+}
+
+pub fn ServerPage.import_toggle_group(mut p: ServerPage, provider_id: str) {
+    let next: Vec<str> = []
+    let found = false
+    for item in p.import.expanded {
+        if item == provider_id { found = true } else { next.push(item.clone()) }
+    }
+    if !found { next.push(provider_id.clone()) }
+    p.import.expanded = move next
+}
+
+pub fn ServerPage.import_toggle_pick(mut p: ServerPage, c: Connection, provider_id: str, candidate_id: str) {
+    let rows = p.import_candidate_rows(c)
+    let allowed = for row in rows {
+        if row.reason.is_empty() && row.provider_id == provider_id && row.candidate.id == candidate_id { break true }
+    } else { false }
+    if !allowed { return }
+    let next: Vec<protocol.McpCandidatePick> = []
+    let existed = false
+    for pick in p.import.picks {
+        if pick.provider_id == provider_id && pick.candidate_id == candidate_id { existed = true; continue }
+        next.push(pick.clone())
+    }
+    if !existed { next.push(protocol.McpCandidatePick { provider_id: provider_id.clone(), candidate_id: candidate_id.clone() }) }
+    p.import.picks = move next
+}
+
+pub fn ServerPage.import_toggle_provider(mut p: ServerPage, c: Connection, provider_id: str, select: bool) {
+    let rows = p.import_candidate_rows(c)
+    let next: Vec<protocol.McpCandidatePick> = []
+    for pick in p.import.picks {
+        if pick.provider_id != provider_id { next.push(pick.clone()) }
+    }
+    if select {
+        for row in rows {
+            if row.provider_id == provider_id && row.reason.is_empty() {
+                next.push(protocol.McpCandidatePick { provider_id: provider_id.clone(), candidate_id: row.candidate.id.clone() })
+            }
+        }
+    }
+    p.import.picks = move next
+}
+
+pub fn ServerPage.import_toggle_all(mut p: ServerPage, c: Connection, select: bool) {
+    if !select {
+        p.import.picks = []
+        return
+    }
+    let rows = p.import_candidate_rows(c)
+    let next: Vec<protocol.McpCandidatePick> = []
+    for row in rows {
+        if row.reason.is_empty() {
+            next.push(protocol.McpCandidatePick { provider_id: row.provider_id.clone(), candidate_id: row.candidate.id.clone() })
+        }
+    }
+    p.import.picks = move next
+}

@@ -1,0 +1,115 @@
+namespace state
+
+pub fn ServerPage.toggle_server(mut p: ServerPage, mut c: Connection, scope: str, server_id: str, enabled: bool) -> bool {
+    if p.write.active || p.write_error.len() > 1024 { return false }
+    let .Some(server) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
+    if server.enabled == enabled { return true }
+    server_page_start_write(mut p, mut c, ServerWriteIntent {
+        kind: "upsert", scope: scope.clone(), server_id: server_id.clone()
+    }, false, false, true, enabled, false, [], "")
+}
+
+pub fn ServerPage.remove_server(mut p: ServerPage, mut c: Connection, scope: str, server_id: str) -> bool {
+    if p.write.active { return false }
+    let .Some(_) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
+    server_page_start_write(mut p, mut c, ServerWriteIntent {
+        kind: "remove", scope: scope.clone(), server_id: server_id.clone()
+    }, false, false, false, false, false, [], "")
+}
+
+pub fn ServerPage.toggle_tool(mut p: ServerPage, mut c: Connection, scope: str, server_id: str, tool: str, enabled: bool) -> bool {
+    if p.write.active { return false }
+    let .Some(server) = server_page_find(server_page_existing_for(p, c, scope), server_id) else { return false }
+    let tools: Vec<str> = []
+    for item in server.disabled_tools {
+        if enabled && item == tool { continue }
+        if !tools.contains(item.clone()) { tools.push(item.clone()) }
+    }
+    if !enabled && !tools.contains(tool.clone()) { tools.push(tool.clone()) }
+    server_page_start_write(mut p, mut c, ServerWriteIntent {
+        kind: "upsert", scope: scope.clone(), server_id: server_id.clone()
+        tool:tool.clone(),enable_tool:enabled
+    }, false, false, false, false, true, tools, "")
+}
+
+priv fn server_page_find(list: Vec<protocol.McpServer>, id: str) -> Option<protocol.McpServer> {
+    for item in list {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn server_page_start_write(mut p: ServerPage, mut c: Connection, intent: ServerWriteIntent,
+    is_editor: bool, is_import: bool, has_toggle: bool, requested_enabled: bool,
+    has_tools: bool, requested_tools: Vec<str>, body: str) -> bool {
+    if p.write.active { return false }
+    if !p.active || c.phase != .Live || c.host_id != p.host || c.epoch != p.epoch || c.nonce!=p.client || !c.permits("mcp-settings-command") {
+        p.write_error = "permission-denied"
+        return false
+    }
+    if p.jobs.len() >= 32 { p.write_error = "save-failed"; return false }
+    let checking=has_toggle || has_tools || intent.kind=="remove" ||
+        (is_editor && intent.kind=="upsert" && p.editor.original.is_some())
+    let token_opt:Option<u64>=if checking {try start_server_refresh(mut c,intent.scope)}
+        else {try c.request_json("mcp-settings-command", Command {body:body.clone()})}
+    let .Some(token) = token_opt else { p.write_error = "permission-denied"; return false }
+    p.write = ServerWriteState {
+        checking,tool:intent.tool.clone(),enable_tool:intent.enable_tool,
+        edit_body:if checking && is_editor {body.clone()} else {""},
+        active: true, token: token, epoch: p.epoch, host: p.host.clone(), kind: intent.kind.clone(), scope: intent.scope.clone()
+        source_scope: intent.source_scope.clone(), server_id: intent.server_id.clone(), editor_key: intent.editor_key.clone()
+        is_editor: is_editor, is_import: is_import, has_toggle: has_toggle, requested_enabled: requested_enabled
+        has_tools: has_tools, requested_tools: requested_tools.clone()
+    }
+    p.write_error = ""
+    p.notice = ""
+    true
+}
+
+pub fn ServerPage.toggle_builtin(mut p: ServerPage, mut prefs: Preferences, mut c: Connection, id: str, enabled: bool) -> bool {
+    if !p.plugin_title(id).is_empty() || p.project_scope || c.phase!=.Live || c.host_id!=p.host || p.epoch!=c.epoch || p.client!=c.nonce || !c.permits("settings-write") || prefs.pending {
+        p.write_error = "permission-denied"
+        return false
+    }
+    let disabled = !enabled
+    if protocol.mcp_builtin_disabled(c.settings, id) == disabled { return true }
+    let value = protocol.mcp_builtin_disabled_patch(c.settings, id, disabled)
+    if !prefs.start(mut c, "disabledBuiltInMcpServers", value) {
+        p.write_error = "permission-denied"
+        return false
+    }
+    p.write_error = ""
+    true
+}
+
+pub fn ServerPage.open_builtin_modal(mut p: ServerPage, id: str) {
+    p.builtin_modal = id.clone()
+    p.crossagent_modal = false
+    p.tools_modal_server = ""
+    p.tools_modal_scope = ""
+}
+
+pub fn ServerPage.open_crossagent_modal(mut p: ServerPage) {
+    p.builtin_modal = ""
+    p.crossagent_modal = true
+    p.tools_modal_server = ""
+    p.tools_modal_scope = ""
+}
+
+pub fn ServerPage.open_tools_modal(mut p: ServerPage, scope: str, server_name: str, server_id: str) {
+    p.tools_modal_server = server_id.clone()
+    p.tools_modal_scope = scope.clone()
+    p.builtin_modal = ""
+    let _ = server_name
+}
+
+pub fn ServerPage.close_modal(mut p: ServerPage) {
+    p.builtin_modal = ""
+    p.crossagent_modal = false
+    p.tools_modal_server = ""
+    p.tools_modal_scope = ""
+    p.editor.scope_open = false
+    p.project_menu = false
+}
+
+// OAuth and probes

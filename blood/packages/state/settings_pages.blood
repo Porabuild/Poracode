@@ -19,6 +19,7 @@ pub struct Directory {
     pub language:str = ""
     pub active:str = "general"
     pub detail:bool = false
+    pub suspended:bool=false
     pub direct:bool = false
     pub limit:u64 = 4
     pub generation:u64 = 0
@@ -89,6 +90,7 @@ pub fn Directory.select(mut d:Directory,id:str,direct:bool) -> bool {
     d.query=""
     d.active=id.clone()
     d.detail=true
+    d.suspended=false
     d.direct=direct
     d.limit=4
     true

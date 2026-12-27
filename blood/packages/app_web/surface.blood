@@ -29,6 +29,10 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     let expanding = !s.model.composer.expanded
     let drafting = s.model.page != .Draft
     let h = s.surface.step(mut s.model, now_ns, kind, mods, a, b)
+    if s.model.resume_wide_settings(s.surface.win) {
+        s.surface.win.invalidate()
+        h=s.surface.step(mut s.model,now_ns,0,0,0,0)
+    }
     if !s.model.composer.expanded && s.model.page==.Conversation &&
         s.surface.win.focused()==ui_app.compact_editor() && s.model.can_edit() {
         s.model.composer.expanded=true

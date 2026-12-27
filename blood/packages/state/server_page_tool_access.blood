@@ -1,0 +1,99 @@
+namespace state
+
+/// Built-in tool access is owned by the managed desktop's settings service.
+/// The regular remote settings route deliberately does not accept this key.
+pub struct ToolAccessJob {
+    pub id:u64
+    pub server:str=""
+    pub tool:str=""
+    pub enabled:bool=false
+}
+
+pub struct ToolAccess {
+    pub serial:u64=0
+    pub available:bool=false
+    pub requested:bool=false
+    pub in_flight:bool=false
+    pub job:Option<ToolAccessJob>=.None
+    pub values:Vec<ServerBuiltinTools>=[]
+}
+
+pub fn ServerPage.clear_tool_access(mut p:ServerPage) {
+    p.access=ToolAccess {serial:p.access.serial+1}
+}
+
+pub fn ServerPage.read_tool_access(mut p:ServerPage) {
+    if !p.active || p.project_scope || p.access.requested {return}
+    p.access.requested=true
+    p.access.serial+=1
+    p.access.job=.Some(ToolAccessJob {id:p.access.serial})
+}
+
+pub fn ServerPage.toggle_builtin_tool(mut p:ServerPage,id:str,tool:str,enabled:bool) -> bool {
+    if !p.active || p.project_scope || !p.access.available || p.access.in_flight || p.access.job.is_some() {return false}
+    let .Some(server)=p.builtin_value(id) else {return false}
+    if !server.tools.contains(tool) {return false}
+    if p.builtin_tools(id).contains(tool)!=enabled {return true}
+    p.access.serial+=1
+    p.access.job=.Some(ToolAccessJob {id:p.access.serial,server:id.clone(),tool:tool.clone(),enabled})
+    p.write_error=""
+    true
+}
+
+pub fn ServerPage.take_tool_access(mut p:ServerPage) -> Option<ToolAccessJob> {
+    if !p.active || p.access.in_flight {return .None}
+    let job=p.access.job.take()?
+    p.access.in_flight=true
+    .Some(move job)
+}
+
+pub fn ServerPage.tool_access_result(mut p:ServerPage,id:u64,ok:bool,raw:str) -> bool {
+    if !p.active || !p.access.in_flight || id!=p.access.serial {return false}
+    p.access.in_flight=false
+    if !raw.is_empty() {
+        let rules:Vec<ServerBuiltinTools>=[]
+        for row in p.builtins {
+            rules.push(ServerBuiltinTools {id:row.id.clone(),tools:protocol.mcp_builtin_tools_disabled(raw,row.id)})
+        }
+        p.access.values=move rules
+        p.access.available=true
+    }
+    if !ok {p.write_error=if raw.is_empty() {"save-failed"} else {"conflict"}}
+    p.revision+=1
+    true
+}
+
+/// Extract only tool names from the private owner snapshot.
+pub fn tool_access_document(snapshot:str) -> str fails {std.json.Bad,protocol.Rejection} {
+    let source=std.json.Cursor.new(snapshot)
+    let settings=source.field("settings")?
+    let map=protocol.field_json(settings,"disabledBuiltInMcpTools")?
+    if map.is_empty() {return "{}"}
+    if !(std.json.Cursor.new(map).kind()? is .Object) {fail .Invalid}
+    "{\"disabledBuiltInMcpTools\":$map}"
+}
+
+/// Only one server entry is edited. Unrelated tools retain their current
+/// owner values, and the per-entry revision rejects races after this read.
+pub fn tool_access_transaction(job:ToolAccessJob,snapshot:str) -> str fails {std.json.Bad,protocol.Rejection} {
+    let known=protocol.mcp_built_ins()
+    if !(known.any {entry=>entry.id==job.server && entry.tools.contains(job.tool)}) {fail .Invalid}
+    let source=std.json.Cursor.new(snapshot)
+    let authority=protocol.required(source,"authorityId")?
+    let server=std.json.encode(job.server)
+    let key="[\"entry\",\"disabledBuiltInMcpTools\",$server]"
+    let revision=std.json.encode(source.field("revisions")?.str_or(key,"missing")?)
+    let values:Vec<str>=[]
+    if source.field("settings")?.opt_field("disabledBuiltInMcpTools")? is .Some(map) {
+        if map.get_field(job.server)? is .Some(current) {
+            values=current.decode<Vec<str>>()?
+        }
+    }
+    if values.contains(job.tool)!=job.enabled {return ""}
+    if job.enabled {values.retain {name=>name!=job.tool}}
+    else {values.push(job.tool.clone())}
+    let subject="{\"kind\":\"entry\",\"field\":\"disabledBuiltInMcpTools\",\"key\":$server}"
+    let edit=if values.is_empty() {"\"operation\":\"delete\""}
+        else {"\"operation\":\"set\",\"value\":${std.json.encode(values)}"}
+    "{\"version\":1,\"authorityId\":${std.json.encode(authority)},\"edits\":[{\"subject\":$subject,\"expectedRevision\":$revision,$edit}]}"
+}
