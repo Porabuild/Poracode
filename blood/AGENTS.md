@@ -1,6 +1,12 @@
 - Check Blood Desktop against Electron's resizable native layout, Blood Web at ≥768 CSS px against the desktop React PWA, and Blood Web at <768 CSS px against the mobile React PWA, including live transitions across the breakpoint.
+- Keep the desktop file editor in the center pane and preserve the selected right panel and its visibility across file opens, tab changes and close. Check both against the running reference.
 - Regenerate shared defaults, schedule zones and Unicode ranges via `node blood/scripts/<defaults|zone-data|case-ranges>.mjs --write` when their source data changes, then run the parity check.
 - Use native `ui-diff` with both control trees, DPR, previous summary and `--fail-on missing` for every pair, then inspect boxes and crops, including split sheets.
 - Check geometry and reachability independently of the diff. If both clients share a defect, fix the in-scope clients and keep any approved reference correction in its own commit.
 - Publish full-resolution PNG comparison pairs with native pixel dimensions, using real 3× browser captures below 768 CSS px and 2× desktop captures. Split large reviews by section.
 - Upgrade all five BloodHeroUI packages together, review and regenerate the pinned Wasm adapter via `python3 blood/scripts/hero_runtime.py --write`, and exercise both WebGPU and Canvas 2D with the shared control tree.
+- Before implementing or delegating a substantial component, check Blood and BloodHeroUI first. Put only reusable capabilities they lack in `libs/<name>/`, leaving small helpers and host, protocol and application rules in `packages/`.
+- Give each library a documented, guarded `core/` package with `caps: []`, no UI or app imports, and native C and Wasm export support. Add a separate `ui/` package using the core, Blood UI and BloodHeroUI for widgets. Neither package may depend on `packages/*`. Use workspace dependencies and include a README.
+- Use only the approved library names `poradiff`, `miramath`, `poracron`, `poraintl`, `strumdown`, `poradrag`, `koralist`, `poraedit`, `novatext`, `taktnum`, `vidalens`, `maskaglob` (core only), `kodaqr` and `poraicons`. Track each package and future extraction in `HANDOVER.md`.
+- Treat full-screen visual evidence and native UI diff crops for control groups as independent histories. A large changed region can conceal missing icons and field alignment.
+- Trace visual discrepancies to the shared component first. Fix shared causes once and verify affected callers across desktop, desktop PWA and compact PWA, retaining intentional platform differences.
