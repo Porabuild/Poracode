@@ -137,12 +137,19 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
             accounts:s.usage_rail.indices.len(),machines:s.usage_rail.visible && s.usage_rail.remote
         })
         quota_rail(s,mut v,.Some(budget))
-        v.col("middle",ui.Box {w:.Fixed(side),gap:4.0,pad:ui.Insets {bottom:23.0}}) {mut v=>
-            if s.releases.announce {release_link(s,mut v,true)}
-            pinned_links(s,mut v,true,budget.count+(if budget.more {1u64} else {0u64}))
-            if !s.releases.announce {release_link(s,mut v,true)}
-            compact_action(mut v,"add",s.catalog.text("Add Project"),.FolderPlus,t,side,.AddProject)
+        // Preserve the link's keyed path as the rail folds. Each shortcut
+        // keeps its own 32pt hit area on the 36pt pitch.
+        if s.releases.announce {
+            release_link(s,mut v,true)
+            v.spacer("news-gap",.Fixed(1.0),.Fixed(0.0))
         }
+        pinned_links(s,mut v,true,budget.count+(if budget.more {1u64} else {0u64}))
+        if !s.releases.announce && s.releases.visible() {
+            release_link(s,mut v,true)
+            v.spacer("news-gap",.Fixed(1.0),.Fixed(0.0))
+        }
+        compact_action(mut v,"add",s.catalog.text("Add Project"),.FolderPlus,t,side,.AddProject)
+        v.spacer("footer-inset",.Fixed(1.0),.Fixed(21.0))
         compact_action(mut v, "settings", s.catalog.text("Settings"), .SlidersHorizontal, t, side, .Settings)
         v.spacer("footer-gap",.Fixed(1.0),.Fixed(0.0))
         compact_action(mut v, "expand", s.catalog.text("Show sidebar"), .PanelLeft, t, side,
