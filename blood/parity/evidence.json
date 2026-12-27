@@ -4426,5 +4426,136 @@
         "cases": [3, 5, 6, 7]
       }
     }
+  },
+  "canvas-marks-imagecanvashistory-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/canvas_marks_history.blood",
+      "packages/state/canvas_marks.blood"
+    ],
+    "checks": [
+      "packages/state/canvas_marks_tests.blood#undoes and redoes marks in order",
+      "packages/state/canvas_marks_tests.blood#forgets undone changes once something new is drawn",
+      "packages/state/canvas_marks_tests.blood#leaves an empty history alone",
+      "packages/state/canvas_marks_tests.blood#undoes adding, editing and deleting a prompt without touching the marks",
+      "packages/state/canvas_marks_tests.blood#records nothing for an unchanged prompt or an unknown area",
+      "packages/state/canvas_marks_tests.blood#covers whole pixels, in any drag direction, inside the image",
+      "packages/state/canvas_marks_tests.blood#finds the smallest area under a point"
+    ],
+    "suites": {
+      "src/renderer/components/composer/imageCanvasHistory.test.ts": {
+        "digest": "1fc22db50883e7fe9350cb2ca3e36479f2fcc33570d97f4bca6fbe6f3e7ff22f",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "canvas-marks-imagecanvasmarks-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/canvas_marks.blood"],
+    "checks": [
+      "packages/state/canvas_marks_tests.blood#wraps at the image's right edge",
+      "packages/state/canvas_marks_tests.blood#breaks a word that is wider than the image and keeps typed line breaks",
+      "packages/state/canvas_marks_tests.blood#moves text placed in the bottom right corner back inside the image"
+    ],
+    "suites": {
+      "src/renderer/components/composer/imageCanvasMarks.test.ts": {
+        "digest": "f349b87eec3dbef95a085bd468b5dc8a0510c2254e422fa9b64a295f3a88fbbe",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "canvas-marks-lightboxdismissmath-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/canvas_marks_dismiss.blood",
+      "packages/state/canvas_marks_math.blood"
+    ],
+    "checks": [
+      "packages/state/canvas_marks_tests.blood#matches the shared spec",
+      "packages/state/canvas_marks_tests.blood#accepts a finger and a pen but never a mouse",
+      "packages/state/canvas_marks_tests.blood#claims only a drag that is strictly more vertical than horizontal",
+      "packages/state/canvas_marks_tests.blood#follows the finger one to one downward",
+      "packages/state/canvas_marks_tests.blood#stretches a quarter as far upward",
+      "packages/state/canvas_marks_tests.blood#caps the upward stretch at 48px",
+      "packages/state/canvas_marks_tests.blood#treats unreadable input as no drag",
+      "packages/state/canvas_marks_tests.blood#reaches 1 after half the viewport height",
+      "packages/state/canvas_marks_tests.blood#clamps to the 0 to 1 range",
+      "packages/state/canvas_marks_tests.blood#is zero without a measurable height or offset",
+      "packages/state/canvas_marks_tests.blood#is the resting look at progress 0",
+      "packages/state/canvas_marks_tests.blood#shrinks 7.5%, fades the backdrop 35% and drops the chrome to nothing at 0.5",
+      "packages/state/canvas_marks_tests.blood#shrinks 15% and leaves 30% of the backdrop at progress 1",
+      "packages/state/canvas_marks_tests.blood#fades the chrome three times as fast as progress, reaching 0 at a third",
+      "packages/state/canvas_marks_tests.blood#clamps progress outside 0 to 1",
+      "packages/state/canvas_marks_tests.blood#commits at exactly 15% of the height, with no speed",
+      "packages/state/canvas_marks_tests.blood#commits a flick of at least 0.5 px/ms from 24px",
+      "packages/state/canvas_marks_tests.blood#does not commit a flick that is too short or too slow",
+      "packages/state/canvas_marks_tests.blood#never commits an upward or upward-flung release",
+      "packages/state/canvas_marks_tests.blood#does not commit without a measurable height"
+    ],
+    "suites": {
+      "src/renderer/components/composer/lightboxDismissMath.test.ts": {
+        "digest": "53b3630c226b24e954ab1c7f5c7c600b399ae0c1a903aaa266c3dff0ae4016cd",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "canvas-marks-lightboxpagermath-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/canvas_marks_pager.blood",
+      "packages/state/canvas_marks_math.blood"
+    ],
+    "checks": [
+      "packages/state/canvas_marks_tests.blood#follows the finger at first and always trails it",
+      "packages/state/canvas_marks_tests.blood#does not move without a measurable width",
+      "packages/state/canvas_marks_tests.blood#recovers the drag behind every reachable displayed offset",
+      "packages/state/canvas_marks_tests.blood#is the inverse the other way round too, with the sign of the offset",
+      "packages/state/canvas_marks_tests.blood#stays finite at and past the band's limit, and has no inverse without a width",
+      "packages/state/canvas_marks_tests.blood#follows the finger up to the neighbor's resting position when one exists",
+      "packages/state/canvas_marks_tests.blood#rubber-bands when nothing lies in the drag direction",
+      "packages/state/canvas_marks_tests.blood#commits from a quarter of the width",
+      "packages/state/canvas_marks_tests.blood#commits a flick only when it is fast, long enough and agrees with the drag",
+      "packages/state/canvas_marks_tests.blood#never commits without a measurable width",
+      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160–320 ms",
+      "packages/state/canvas_marks_tests.blood#measures over the samples of the last 100 ms",
+      "packages/state/canvas_marks_tests.blood#ignores samples older than the window",
+      "packages/state/canvas_marks_tests.blood#has no velocity from a single sample or a zero time span",
+      "packages/state/canvas_marks_tests.blood#drops samples that can no longer count but keeps the newest",
+      "packages/state/canvas_marks_tests.blood#keys each entry by its stable identity and numbers repeats by occurrence",
+      "packages/state/canvas_marks_tests.blood#keeps identities that look like another entry's suffixed key distinct and stable",
+      "packages/state/canvas_marks_tests.blood#reads a computed matrix, a matrix3d and an authored translation",
+      "packages/state/canvas_marks_tests.blood#treats none, empty and unreadable values as no translation"
+    ],
+    "suites": {
+      "src/renderer/components/composer/lightboxPagerMath.test.ts": {
+        "digest": "386e667e7fae49205db80538bb5ce77134f2cd5c11e21ba3f03288dc9c46769d",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      }
+    }
+  },
+  "canvas-marks-useimagelightboxzoom-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/canvas_marks_zoom.blood",
+      "packages/state/canvas_marks_math.blood"
+    ],
+    "checks": [
+      "packages/state/canvas_marks_tests.blood#keeps the base ceiling for images with no more detail than the fitted size",
+      "packages/state/canvas_marks_tests.blood#lets one image pixel span two CSS pixels at the ceiling",
+      "packages/state/canvas_marks_tests.blood#uses the axis with the most detail",
+      "packages/state/canvas_marks_tests.blood#never exceeds the absolute ceiling",
+      "packages/state/canvas_marks_tests.blood#falls back to the base ceiling for %s"
+    ],
+    "suites": {
+      "src/renderer/components/composer/useImageLightboxZoom.test.ts": {
+        "digest": "b07b3d1531df1d9ed76fdbdeac0ffb0b417f09eabee50cee797cb5bb4e01c3f3",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
   }
 }

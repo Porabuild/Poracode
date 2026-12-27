@@ -1,0 +1,184 @@
+namespace state
+
+/// Minimum lightbox zoom: the fitted image.
+pub const MIN_SCALE: f64 = 1.0
+/// Zoom ceiling for images carrying no more detail than the fitted size.
+pub const BASE_MAX_SCALE: f64 = 4.0
+/// Hard zoom ceiling regardless of how large the original is.
+pub const ABSOLUTE_MAX_SCALE: f64 = 32.0
+/// At the adaptive ceiling one image pixel spans this many CSS pixels.
+pub const NATIVE_DETAIL_FACTOR: f64 = 2.0
+
+priv fn canvas_marks_zoom_steps() -> [f64; 11] {
+    [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0]
+}
+
+/// Highest useful zoom for an image: the scale at which one image pixel spans
+/// `NATIVE_DETAIL_FACTOR` CSS pixels, bounded to
+/// [BASE_MAX_SCALE, ABSOLUTE_MAX_SCALE]. `layout_width` and `layout_height`
+/// are the untransformed box, so the result does not depend on current zoom.
+/// Unmeasurable input keeps the base ceiling.
+pub fn lightbox_max_scale(
+    natural_width: f64,
+    natural_height: f64,
+    layout_width: f64,
+    layout_height: f64,
+) -> f64 {
+    for value in [natural_width, natural_height, layout_width, layout_height] {
+        if !value.is_finite() || value <= 0.0 { return BASE_MAX_SCALE }
+    }
+    let detail = NATIVE_DETAIL_FACTOR *
+        canvas_marks_js_max(natural_width / layout_width, natural_height / layout_height)
+    canvas_marks_js_min(ABSOLUTE_MAX_SCALE, canvas_marks_js_max(BASE_MAX_SCALE, detail))
+}
+
+/// Current zoom, pan, and measured ceiling of the lightbox stage.
+@derive(Copy, Eq)
+pub struct CanvasZoomState {
+    /// Fraction of the original displayed at the fitted minimum zoom.
+    pub fit: f64 = 1.0
+    pub scale: f64 = 1.0
+    pub pan: CanvasPoint = CanvasPoint {}
+    pub animate: bool = true
+    /// Measured per image and layout; see `lightbox_max_scale`.
+    pub max_scale: f64 = 4.0
+}
+
+/// Clamps a scale to [MIN_SCALE, max_scale].
+pub fn canvas_zoom_clamp_scale(scale: f64, max_scale: f64) -> f64 {
+    canvas_marks_js_min(max_scale, canvas_marks_js_max(MIN_SCALE, scale))
+}
+
+/// Next toolbar zoom-in scale, stopping at a fit-derived pixel scale below the
+/// measured ceiling and otherwise stepping along the toolbar ladder.
+pub fn canvas_zoom_in_scale(scale: f64, max_scale: f64, fit: f64) -> f64 {
+    let steps = canvas_marks_zoom_steps()
+    let step = max_scale
+    for candidate in steps {
+        if candidate > scale + 0.001 {
+            step = canvas_marks_js_min(candidate, max_scale)
+            break
+        }
+    }
+    let next = if fit > 0.0 && scale < 1.0 / fit - 0.001 {
+        canvas_marks_js_min(step, 1.0 / fit)
+    } else { step }
+    canvas_zoom_clamp_scale(next, max_scale)
+}
+
+/// Previous toolbar zoom-out scale, stopping at a fit-derived pixel scale
+/// above the minimum and otherwise stepping down the toolbar ladder.
+pub fn canvas_zoom_out_scale(scale: f64, max_scale: f64, fit: f64) -> f64 {
+    let steps = canvas_marks_zoom_steps()
+    let step = MIN_SCALE
+    let i = steps.len()
+    while i > 0 {
+        i -= 1
+        if steps[i] < scale - 0.001 {
+            step = canvas_marks_js_max(steps[i], MIN_SCALE)
+            break
+        }
+    }
+    let next = if fit > 0.0 && scale > 1.0 / fit + 0.001 {
+        canvas_marks_js_max(step, 1.0 / fit)
+    } else { step }
+    canvas_zoom_clamp_scale(next, max_scale)
+}
+
+/// Clamps a pan so a zoomed image never pulls away from the stage beyond its
+/// own overflow. At or below fit scale pan is always centered.
+pub fn canvas_zoom_clamp_pan(
+    pan: CanvasPoint,
+    scale: f64,
+    stage_width: f64,
+    stage_height: f64,
+    image_width: f64,
+    image_height: f64,
+) -> CanvasPoint {
+    if scale <= MIN_SCALE { return CanvasPoint {} }
+    let max_x = canvas_marks_js_max(0.0, (image_width * scale - stage_width) / 2.0)
+    let max_y = canvas_marks_js_max(0.0, (image_height * scale - stage_height) / 2.0)
+    CanvasPoint {
+        x: canvas_marks_clamp(pan.x, -max_x, max_x),
+        y: canvas_marks_clamp(pan.y, -max_y, max_y),
+    }
+}
+
+/// Zooms while keeping `old_anchor` under `new_anchor`, then clamps the pan
+/// to the stage bounds. A continuous gesture passes equal anchors.
+pub fn canvas_zoomed_state(
+    previous: CanvasZoomState,
+    requested_scale: f64,
+    old_anchor: CanvasPoint,
+    new_anchor: CanvasPoint,
+    animate: bool,
+    stage_width: f64,
+    stage_height: f64,
+    image_width: f64,
+    image_height: f64,
+) -> CanvasZoomState {
+    let scale = canvas_zoom_clamp_scale(requested_scale, previous.max_scale)
+    let ratio = scale / previous.scale
+    let pan = CanvasPoint {
+        x: new_anchor.x - (old_anchor.x - previous.pan.x) * ratio,
+        y: new_anchor.y - (old_anchor.y - previous.pan.y) * ratio,
+    }
+    let clamped = canvas_zoom_clamp_pan(pan, scale, stage_width, stage_height, image_width, image_height)
+    CanvasZoomState {
+        fit: previous.fit,
+        scale,
+        pan: clamped,
+        animate,
+        max_scale: previous.max_scale,
+    }
+}
+
+/// Rendered natural and untransformed layout dimensions of the stage image.
+@derive(Copy, Eq)
+pub struct CanvasImageMetrics {
+    pub natural_width: f64 = 0.0
+    pub natural_height: f64 = 0.0
+    pub layout_width: f64 = 0.0
+    pub layout_height: f64 = 0.0
+}
+
+/// Re-measures the zoom ceiling and fit from rendered dimensions, pulling the
+/// scale and pan back inside the new bounds. With `preserve_pixels` the
+/// chosen pixel scale survives a resize; an unchanged measurement returns
+/// `previous` unchanged.
+pub fn canvas_measured_zoom_state(
+    previous: CanvasZoomState,
+    stage_width: f64,
+    stage_height: f64,
+    image: Option<CanvasImageMetrics>,
+    preserve_pixels: bool,
+) -> CanvasZoomState {
+    let max_scale = if image is .Some(metrics) {
+        lightbox_max_scale(metrics.natural_width, metrics.natural_height, metrics.layout_width, metrics.layout_height)
+    } else { previous.max_scale }
+    let measurable = if image is .Some(metrics) {
+        metrics.natural_width != 0.0 && !metrics.natural_width.is_nan() &&
+            metrics.layout_width != 0.0 && !metrics.layout_width.is_nan()
+    } else { false }
+    let fit = if image is .Some(metrics) && measurable {
+        let ratio = if metrics.layout_height == stage_height &&
+            metrics.natural_height != 0.0 && !metrics.natural_height.is_nan() {
+            metrics.layout_height / metrics.natural_height
+        } else { metrics.layout_width / metrics.natural_width }
+        canvas_marks_js_min(1.0, ratio)
+    } else { 1.0 }
+    let scale = if !preserve_pixels || previous.scale == MIN_SCALE {
+        canvas_marks_js_min(previous.scale, max_scale)
+    } else {
+        let pixels = if fit == 0.0 { previous.scale * previous.fit } else { (previous.scale * previous.fit) / fit }
+        canvas_zoom_clamp_scale(pixels, max_scale)
+    }
+    let pan = if image is .Some(metrics) {
+        canvas_zoom_clamp_pan(previous.pan, scale, stage_width, stage_height, metrics.layout_width, metrics.layout_height)
+    } else { CanvasPoint {} }
+    if fit == previous.fit && max_scale == previous.max_scale && scale == previous.scale &&
+        pan.x == previous.pan.x && pan.y == previous.pan.y {
+        return previous
+    }
+    CanvasZoomState { fit, scale, pan, animate: previous.animate, max_scale }
+}

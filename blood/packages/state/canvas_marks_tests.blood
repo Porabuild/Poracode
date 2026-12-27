@@ -1,0 +1,624 @@
+namespace state
+
+priv fn canvas_test_mark(color: str) -> CanvasMark {
+    .Pen { color: color.clone(), width: 4.0, points: [CanvasPoint { x: 0.0, y: 0.0 }] }
+}
+
+priv fn canvas_test_area(id: str, prompt: str, size: f64) -> CanvasArea {
+    CanvasArea {
+        id: id.clone(),
+        prompt: prompt.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: size,
+        height: size,
+    }
+}
+
+priv fn canvas_test_measure(text: str) -> f64 {
+    text.len().to_f64() * 10.0
+}
+
+priv fn canvas_test_close(actual: f64, expected: f64, digits: u64) -> bool {
+    let limit: f64 = 0.5
+    let i = 0u64
+    while i < digits {
+        limit /= 10.0
+        i += 1
+    }
+    std.f64.abs(actual - expected) < limit
+}
+
+priv fn canvas_test_slide(src: str) -> CanvasLightboxSlide {
+    CanvasLightboxSlide { src: src.clone() }
+}
+
+test "undoes and redoes marks in order" {
+    let history = empty_canvas_history()
+    assert canvas_history_add_mark(mut history, canvas_test_mark("a"))
+    assert canvas_history_add_mark(mut history, canvas_test_mark("b"))
+    let drawn = history.clone()
+    let undone = drawn.clone()
+    assert canvas_history_undo(mut undone)
+    assert undone.marks.len() == 1 && undone.marks[0] == canvas_test_mark("a")
+    assert canvas_history_redo(mut undone)
+    assert undone == drawn
+}
+
+test "forgets undone changes once something new is drawn" {
+    let history = empty_canvas_history()
+    assert canvas_history_add_mark(mut history, canvas_test_mark("a"))
+    assert canvas_history_undo(mut history)
+    assert canvas_history_add_mark(mut history, canvas_test_mark("b"))
+    let next = history.clone()
+    assert history.future.is_empty()
+    assert !canvas_history_redo(mut history)
+    assert history == next
+}
+
+test "leaves an empty history alone" {
+    let history = empty_canvas_history()
+    let empty = empty_canvas_history()
+    assert !canvas_history_undo(mut history)
+    assert history == empty
+    assert !canvas_history_redo(mut history)
+    assert history == empty
+}
+
+test "undoes adding, editing and deleting a prompt without touching the marks" {
+    let drawn = empty_canvas_history()
+    assert canvas_history_add_mark(mut drawn, canvas_test_mark("a"))
+    let drawn_marks = drawn.marks.clone()
+    let drawn_marks_revision = drawn.marks_revision
+    let history = drawn.clone()
+    assert canvas_history_save_area(mut history, canvas_test_area("one", "one", 10.0))
+    assert canvas_history_save_area(mut history, canvas_test_area("one", "changed", 10.0))
+    assert canvas_history_remove_area(mut history, "one")
+    assert history.areas.is_empty()
+    // The mark revision is unchanged so the picture does not repaint.
+    assert history.marks_revision == drawn_marks_revision
+    assert history.marks == drawn_marks
+    assert canvas_history_undo(mut history)
+    assert history.areas == [canvas_test_area("one", "changed", 10.0)]
+    assert history.marks_revision == drawn_marks_revision && history.marks == drawn_marks
+    assert canvas_history_undo(mut history)
+    assert history.areas == [canvas_test_area("one", "one", 10.0)]
+    assert canvas_history_redo(mut history)
+    assert history.areas == [canvas_test_area("one", "changed", 10.0)]
+    assert canvas_history_redo(mut history)
+    assert history.areas.is_empty()
+    assert history.marks_revision == drawn_marks_revision && history.marks == drawn_marks
+}
+
+test "records nothing for an unchanged prompt or an unknown area" {
+    let history = empty_canvas_history()
+    assert canvas_history_save_area(mut history, canvas_test_area("one", "one", 10.0))
+    let saved = history.clone()
+    assert !canvas_history_save_area(mut history, canvas_test_area("one", "one", 10.0))
+    assert history == saved
+    assert !canvas_history_remove_area(mut history, "two")
+    assert history == saved
+}
+
+test "covers whole pixels, in any drag direction, inside the image" {
+    let image = CanvasImageSize { width: 100.0, height: 80.0 }
+    assert canvas_area_bounds(
+        CanvasPoint { x: 60.2, y: 40.7 },
+        CanvasPoint { x: 20.9, y: 10.1 },
+        image,
+    ) == .Some(CanvasRect { x: 20.0, y: 10.0, width: 41.0, height: 31.0 })
+    assert canvas_area_bounds(
+        CanvasPoint { x: 90.0, y: 70.0 },
+        CanvasPoint { x: 150.0, y: 150.0 },
+        image,
+    ) == .Some(CanvasRect { x: 90.0, y: 70.0, width: 10.0, height: 10.0 })
+    assert canvas_area_bounds(
+        CanvasPoint { x: 120.0, y: 10.0 },
+        CanvasPoint { x: 150.0, y: 20.0 },
+        image,
+    ).is_none()
+}
+
+test "finds the smallest area under a point" {
+    let areas: Vec<CanvasArea> = [
+        canvas_test_area("small", "s", 10.0),
+        canvas_test_area("large", "l", 50.0),
+    ]
+    let .Some(small) = canvas_area_at(areas, CanvasPoint { x: 5.0, y: 5.0 }) else {
+        assert false
+        return
+    }
+    assert small.id == "small"
+    let .Some(large) = canvas_area_at(areas, CanvasPoint { x: 30.0, y: 30.0 }) else {
+        assert false
+        return
+    }
+    assert large.id == "large"
+    assert canvas_area_at(areas, CanvasPoint { x: 60.0, y: 60.0 }).is_none()
+}
+
+test "ignores geometry-only prompt edits and keeps the first smallest area on edges" {
+    let history = empty_canvas_history()
+    assert canvas_history_save_area(mut history, canvas_test_area("one", "keep", 10.0))
+    let saved = history.clone()
+    let moved = CanvasArea {
+        id: "one",
+        prompt: "keep",
+        x: 20.0,
+        y: 30.0,
+        width: 40.0,
+        height: 50.0,
+    }
+    assert !canvas_history_save_area(mut history, move moved)
+    assert history == saved
+    let areas: Vec<CanvasArea> = [
+        canvas_test_area("first", "a", 20.0),
+        canvas_test_area("second", "b", 20.0),
+    ]
+    let .Some(hit) = canvas_area_at(areas, CanvasPoint { x: 20.0, y: 20.0 }) else {
+        assert false
+        return
+    }
+    assert hit.id == "first"
+}
+
+test "wraps at the image's right edge" {
+    let layout = canvas_layout_text(
+        "hello brave world",
+        CanvasPoint { x: 80.0, y: 0.0 },
+        10.0,
+        CanvasImageSize { width: 200.0, height: 100.0 },
+        canvas_test_measure,
+    )
+    assert layout.x == 80.0 && layout.y == 0.0 && layout.width == 120.0
+    assert layout.lines == ["hello brave ", "world"]
+}
+
+test "breaks a word that is wider than the image and keeps typed line breaks" {
+    let long = std.text.repeat("a", 25)
+    let layout = canvas_layout_text(
+        "${long}\n\nb",
+        CanvasPoint { x: 0.0, y: 0.0 },
+        10.0,
+        CanvasImageSize { width: 200.0, height: 100.0 },
+        canvas_test_measure,
+    )
+    let twenty = std.text.repeat("a", 20)
+    let five = std.text.repeat("a", 5)
+    assert layout.lines == ["$twenty", "$five", "", "b"]
+}
+
+test "moves text placed in the bottom right corner back inside the image" {
+    let layout = canvas_layout_text(
+        "one\ntwo",
+        CanvasPoint { x: 199.0, y: 99.0 },
+        10.0,
+        CanvasImageSize { width: 200.0, height: 100.0 },
+        canvas_test_measure,
+    )
+    assert layout.x == 140.0 && layout.y == 75.0 && layout.width == 60.0
+}
+
+test "matches the shared spec" {
+    assert DISMISS_CLOSE_MS == 200
+    assert DISMISS_CLOSE_EASING == "cubic-bezier(0.22, 0.61, 0.36, 1)"
+    assert DISMISS_SNAP_BACK_MS == 220
+    assert DISMISS_SNAP_BACK_EASING == "cubic-bezier(0.25, 1, 0.5, 1)"
+}
+
+test "accepts a finger and a pen but never a mouse" {
+    assert is_dismiss_pointer_type("touch")
+    assert is_dismiss_pointer_type("pen")
+    assert !is_dismiss_pointer_type("mouse")
+    assert !is_dismiss_pointer_type("")
+}
+
+test "claims only a drag that is strictly more vertical than horizontal" {
+    assert is_vertical_drag(3.0, 12.0)
+    assert is_vertical_drag(-3.0, -12.0)
+    assert !is_vertical_drag(12.0, 3.0)
+    // A tie stays with the horizontal pager.
+    assert !is_vertical_drag(8.0, 8.0)
+    assert !is_vertical_drag(-8.0, 8.0)
+    assert !is_vertical_drag(0.0, 0.0)
+}
+
+test "follows the finger one to one downward" {
+    assert dismiss_offset(0.0) == 0.0
+    assert dismiss_offset(1.0) == 1.0
+    assert dismiss_offset(240.0) == 240.0
+    assert dismiss_offset(5000.0) == 5000.0
+}
+
+test "stretches a quarter as far upward" {
+    assert dismiss_offset(-1.0) == -0.25
+    assert dismiss_offset(-100.0) == -25.0
+    assert dismiss_offset(-192.0) == -48.0
+}
+
+test "caps the upward stretch at 48px" {
+    assert dismiss_offset(-193.0) == -48.0
+    assert dismiss_offset(-1000.0) == -48.0
+    assert dismiss_offset(-1000000000.0) == -48.0
+}
+
+test "treats unreadable input as no drag" {
+    assert dismiss_offset(std.f64.NAN) == 0.0
+    assert dismiss_offset(std.f64.INFINITY) == 0.0
+    assert dismiss_offset(std.f64.NEG_INFINITY) == 0.0
+}
+
+test "reaches 1 after half the viewport height" {
+    assert dismiss_progress(0.0, 800.0) == 0.0
+    assert dismiss_progress(100.0, 800.0) == 0.25
+    assert dismiss_progress(200.0, 800.0) == 0.5
+    assert dismiss_progress(400.0, 800.0) == 1.0
+}
+
+test "clamps to the 0 to 1 range" {
+    assert dismiss_progress(401.0, 800.0) == 1.0
+    assert dismiss_progress(10000.0, 800.0) == 1.0
+    // An upward stretch is no progress.
+    assert dismiss_progress(-48.0, 800.0) == 0.0
+}
+
+test "is zero without a measurable height or offset" {
+    assert dismiss_progress(100.0, 0.0) == 0.0
+    assert dismiss_progress(100.0, -5.0) == 0.0
+    assert dismiss_progress(100.0, std.f64.NAN) == 0.0
+    assert dismiss_progress(std.f64.NAN, 800.0) == 0.0
+}
+
+test "is the resting look at progress 0" {
+    let visuals = dismiss_visuals(0.0)
+    assert visuals == DismissVisuals { scale: 1.0, backdrop_opacity: 1.0, chrome_opacity: 1.0 }
+}
+
+test "shrinks 7.5%, fades the backdrop 35% and drops the chrome to nothing at 0.5" {
+    let visuals = dismiss_visuals(0.5)
+    assert canvas_test_close(visuals.scale, 0.925, 10)
+    assert canvas_test_close(visuals.backdrop_opacity, 0.65, 10)
+    assert visuals.chrome_opacity == 0.0
+}
+
+test "shrinks 15% and leaves 30% of the backdrop at progress 1" {
+    let visuals = dismiss_visuals(1.0)
+    assert canvas_test_close(visuals.scale, 0.85, 10)
+    assert canvas_test_close(visuals.backdrop_opacity, 0.3, 10)
+    assert visuals.chrome_opacity == 0.0
+}
+
+test "fades the chrome three times as fast as progress, reaching 0 at a third" {
+    assert canvas_test_close(dismiss_visuals(0.1).chrome_opacity, 0.7, 10)
+    assert canvas_test_close(dismiss_visuals(1.0 / 3.0).chrome_opacity, 0.0, 10)
+    assert dismiss_visuals(0.34).chrome_opacity == 0.0
+}
+
+test "clamps progress outside 0 to 1" {
+    assert dismiss_visuals(-1.0) == dismiss_visuals(0.0)
+    assert dismiss_visuals(2.0) == dismiss_visuals(1.0)
+}
+
+test "commits at exactly 15% of the height, with no speed" {
+    assert should_commit_dismiss(120.0, 0.0, 800.0)
+    assert !should_commit_dismiss(119.99, 0.0, 800.0)
+    assert should_commit_dismiss(500.0, 0.0, 800.0)
+}
+
+test "commits a flick of at least 0.5 px/ms from 24px" {
+    assert should_commit_dismiss(24.0, 0.5, 800.0)
+    assert should_commit_dismiss(40.0, 2.0, 800.0)
+}
+
+test "does not commit a flick that is too short or too slow" {
+    assert !should_commit_dismiss(23.0, 0.5, 800.0)
+    assert !should_commit_dismiss(23.99, 5.0, 800.0)
+    assert !should_commit_dismiss(24.0, 0.49, 800.0)
+    assert !should_commit_dismiss(60.0, 0.0, 800.0)
+}
+
+test "never commits an upward or upward-flung release" {
+    assert !should_commit_dismiss(-48.0, 3.0, 800.0)
+    assert !should_commit_dismiss(0.0, 3.0, 800.0)
+    assert !should_commit_dismiss(40.0, -3.0, 800.0)
+}
+
+test "does not commit without a measurable height" {
+    assert !should_commit_dismiss(500.0, 3.0, 0.0)
+    assert !should_commit_dismiss(500.0, 3.0, -1.0)
+    assert !should_commit_dismiss(500.0, 3.0, std.f64.NAN)
+}
+
+test "follows the finger at first and always trails it" {
+    assert rubber_band_offset(0.0, 400.0) == 0.0
+    assert canvas_test_close(rubber_band_offset(200.0, 400.0), 86.27, 1)
+    assert canvas_test_close(rubber_band_offset(-200.0, 400.0), -86.27, 1)
+    assert rubber_band_offset(40.0, 400.0) < 40.0
+    assert rubber_band_offset(10000.0, 400.0) < 400.0
+}
+
+test "does not move without a measurable width" {
+    assert rubber_band_offset(100.0, 0.0) == 0.0
+}
+
+test "recovers the drag behind every reachable displayed offset" {
+    let steps = 100u64
+    for width in [320.0f64, 400.0, 1024.0] {
+        for step in 0..steps {
+            let shown = width * step.to_f64() / 100.0
+            assert canvas_test_close(
+                rubber_band_offset(inverse_rubber_band_offset(shown, width), width),
+                shown,
+                6,
+            )
+            assert canvas_test_close(
+                rubber_band_offset(inverse_rubber_band_offset(-shown, width), width),
+                -shown,
+                6,
+            )
+        }
+    }
+}
+
+test "is the inverse the other way round too, with the sign of the offset" {
+    for dx in [1.0f64, 10.0, 200.0, 5000.0, -1.0, -10.0, -200.0, -5000.0] {
+        assert canvas_test_close(
+            inverse_rubber_band_offset(rubber_band_offset(dx, 400.0), 400.0),
+            dx,
+            4,
+        )
+    }
+    assert inverse_rubber_band_offset(0.0, 400.0) == 0.0
+}
+
+test "stays finite at and past the band's limit, and has no inverse without a width" {
+    assert inverse_rubber_band_offset(400.0, 400.0).is_finite()
+    assert inverse_rubber_band_offset(-900.0, 400.0).is_finite()
+    assert inverse_rubber_band_offset(50.0, 0.0) == 0.0
+}
+
+test "follows the finger up to the neighbor's resting position when one exists" {
+    assert drag_offset(-100.0, 400.0, true) == -100.0
+    assert drag_offset(-5000.0, 400.0, true) == -(400.0 + PAGER_GAP_PX)
+    assert drag_offset(5000.0, 400.0, true) == 400.0 + PAGER_GAP_PX
+}
+
+test "rubber-bands when nothing lies in the drag direction" {
+    assert drag_offset(200.0, 400.0, false) == rubber_band_offset(200.0, 400.0)
+}
+
+test "commits from a quarter of the width" {
+    assert should_commit_swipe(-100.0, 0.0, 400.0)
+    assert !should_commit_swipe(99.0, 0.0, 400.0)
+}
+
+test "commits a flick only when it is fast, long enough and agrees with the drag" {
+    assert should_commit_swipe(-20.0, -0.5, 400.0)
+    assert !should_commit_swipe(-20.0, -0.44, 400.0)
+    assert !should_commit_swipe(-15.0, -2.0, 400.0)
+    assert !should_commit_swipe(-20.0, 0.9, 400.0)
+}
+
+test "never commits without a measurable width" {
+    assert !should_commit_swipe(-500.0, -3.0, 0.0)
+}
+
+test "scales with distance over speed and clamps to 160–320 ms" {
+    assert commit_duration_ms(300.0, 0.3) == 250.0
+    assert commit_duration_ms(100.0, 5.0) == 160.0
+    assert commit_duration_ms(416.0, 0.0) == 320.0
+    assert commit_duration_ms(396.0, -0.667) == 320.0
+}
+
+test "measures over the samples of the last 100 ms" {
+    let samples: Vec<VelocitySample> = [
+        VelocitySample { t: 1000.0, x: 300.0 },
+        VelocitySample { t: 1060.0, x: 280.0 },
+    ]
+    assert canvas_test_close(release_velocity(samples, 1100.0, 260.0), -0.4, 5)
+}
+
+test "ignores samples older than the window" {
+    let samples: Vec<VelocitySample> = [
+        VelocitySample { t: 1000.0, x: 300.0 },
+        VelocitySample { t: 1500.0, x: 200.0 },
+    ]
+    assert release_velocity(samples, 1580.0, 200.0) == 0.0
+}
+
+test "has no velocity from a single sample or a zero time span" {
+    let none: Vec<VelocitySample> = []
+    assert release_velocity(none, 1000.0, 100.0) == 0.0
+    let one: Vec<VelocitySample> = [VelocitySample { t: 1000.0, x: 300.0 }]
+    assert release_velocity(one, 1000.0, 100.0) == 0.0
+}
+
+test "drops samples that can no longer count but keeps the newest" {
+    let samples: Vec<VelocitySample> = []
+    record_velocity_sample(mut samples, 1000.0, 10.0)
+    record_velocity_sample(mut samples, 1050.0, 20.0)
+    record_velocity_sample(mut samples, 1200.0, 30.0)
+    assert samples == [VelocitySample { t: 1200.0, x: 30.0 }]
+}
+
+test "keys each entry by its stable identity and numbers repeats by occurrence" {
+    let slides: Vec<CanvasLightboxSlide> = [
+        canvas_test_slide("a"),
+        CanvasLightboxSlide { src: "b", preview_src: .Some("card-b") },
+        canvas_test_slide("a"),
+        CanvasLightboxSlide { src: "c", resource_key: .Some("r") },
+        canvas_test_slide("a"),
+    ]
+    let keys = canvas_lightbox_slide_keys(slides)
+    assert keys == ["0:a", "0:card-b", "1:a", "0:r", "2:a"]
+    let unique = Set.new<str>()
+    for key in keys { assert unique.insert(key.clone()) }
+    assert unique.len() == keys.len()
+}
+
+test "keeps identities that look like another entry's suffixed key distinct and stable" {
+    let base: Vec<CanvasLightboxSlide> = [
+        canvas_test_slide("a"),
+        canvas_test_slide("a"),
+        canvas_test_slide("a#1"),
+    ]
+    let keys = canvas_lightbox_slide_keys(base)
+    assert keys == ["0:a", "1:a", "0:a#1"]
+    let unique = Set.new<str>()
+    for key in keys { assert unique.insert(key.clone()) }
+    assert unique.len() == 3
+    // The same gallery always yields the same keys; a longer one only appends.
+    let again: Vec<CanvasLightboxSlide> = [
+        canvas_test_slide("a"),
+        canvas_test_slide("a"),
+        canvas_test_slide("a#1"),
+    ]
+    assert canvas_lightbox_slide_keys(again) == keys
+    let longer: Vec<CanvasLightboxSlide> = [
+        canvas_test_slide("a"),
+        canvas_test_slide("a"),
+        canvas_test_slide("a#1"),
+        canvas_test_slide("a"),
+    ]
+    assert canvas_lightbox_slide_keys(longer) == ["0:a", "1:a", "0:a#1", "2:a"]
+}
+
+test "reads a computed matrix, a matrix3d and an authored translation" {
+    assert parse_translate_x("matrix(1, 0, 0, 1, -250.5, 0)") == -250.5
+    assert parse_translate_x("matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 123, 0, 0, 1)") == 123.0
+    assert parse_translate_x("translate3d(-100px, 0px, 0px)") == -100.0
+    assert parse_translate_x("translateX(42px)") == 42.0
+}
+
+test "treats none, empty and unreadable values as no translation" {
+    assert parse_translate_x("none") == 0.0
+    assert parse_translate_x("") == 0.0
+    assert parse_translate_x("rotate(10deg)") == 0.0
+    assert parse_translate_x("matrix(1, 0, 0, 1)") == 0.0
+    assert parse_translate_x("matrix(a, b, c, d, e, f)") == 0.0
+}
+
+test "round-trips exact matrix and authored translate values" {
+    assert parse_translate_x(" matrix(1, 0, 0, 1, -0.25, 0) ") == -0.25
+    assert parse_translate_x("matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,123.5,0,0,1)") == 123.5
+    assert parse_translate_x("translate3d(12.5px, 0px, 0px)") == 12.5
+    assert parse_translate_x("translateX(-.5px)") == -0.5
+    assert parse_translate_x("translateX(1.)") == 1.0
+    assert parse_translate_x("translateX(1.2.3)") == 0.0
+    assert parse_translate_x("matrix(1, 0, 0, 1, 1.2.3, 0)") == 1.2
+    assert parse_translate_x("matrix(1, 0, 0, 1, 12px, 0)") == 12.0
+}
+
+test "uses video path identity and lighter image keys without collision" {
+    let slides: Vec<CanvasLightboxSlide> = [
+        CanvasLightboxSlide { src: "v", is_video: true, video_path: .Some("path/v") },
+        CanvasLightboxSlide { src: "v", is_video: true },
+        CanvasLightboxSlide { src: "p", preview_src: .Some("preview"), resource_key: .Some("key") },
+        CanvasLightboxSlide { src: "p", preview_src: .Some("preview") },
+    ]
+    assert canvas_lightbox_slide_keys(slides) == ["0:path/v", "0:v", "0:key", "0:preview"]
+}
+
+test "keeps the base ceiling for images with no more detail than the fitted size" {
+    assert lightbox_max_scale(400.0, 300.0, 400.0, 300.0) == BASE_MAX_SCALE
+    assert lightbox_max_scale(800.0, 600.0, 1000.0, 750.0) == BASE_MAX_SCALE
+    // 2 * 1.5 = 3 is below the base ceiling.
+    assert lightbox_max_scale(1500.0, 1000.0, 1000.0, 667.0) == BASE_MAX_SCALE
+}
+
+test "lets one image pixel span two CSS pixels at the ceiling" {
+    assert lightbox_max_scale(8000.0, 4000.0, 1000.0, 500.0) == 16.0
+    assert lightbox_max_scale(8000.0, 4000.0, 1000.0, 500.0) ==
+        NATIVE_DETAIL_FACTOR * (8000.0 / 1000.0)
+}
+
+test "uses the axis with the most detail" {
+    assert lightbox_max_scale(4000.0, 8000.0, 500.0, 1000.0) == 16.0
+    assert lightbox_max_scale(2000.0, 8000.0, 1000.0, 1000.0) == 16.0
+}
+
+test "never exceeds the absolute ceiling" {
+    assert lightbox_max_scale(100000.0, 50000.0, 1000.0, 500.0) == ABSOLUTE_MAX_SCALE
+    assert ABSOLUTE_MAX_SCALE == 32.0
+}
+
+test "falls back to the base ceiling for %s" {
+    for (nw, nh, lw, lh) in [
+        (0.0f64, 0.0f64, 1000.0f64, 500.0f64),
+        (8000.0f64, 4000.0f64, 0.0f64, 0.0f64),
+        (8000.0f64, 4000.0f64, 1000.0f64, 0.0f64),
+        (std.f64.NAN, 4000.0f64, 1000.0f64, 500.0f64),
+        (8000.0f64, 4000.0f64, std.f64.INFINITY, 500.0f64),
+        (8000.0f64, -4000.0f64, 1000.0f64, 500.0f64),
+    ] {
+        assert lightbox_max_scale(nw, nh, lw, lh) == BASE_MAX_SCALE
+    }
+}
+
+test "zoom ladder, anchor zoom and pan clamping stay inside the measured bounds" {
+    let initial = CanvasZoomState {}
+    assert initial.scale == MIN_SCALE && initial.max_scale == BASE_MAX_SCALE
+    assert canvas_zoom_in_scale(1.0, 4.0, 1.0) == 1.5
+    assert canvas_zoom_in_scale(3.0, 4.0, 1.0) == 4.0
+    assert canvas_zoom_out_scale(1.5, 4.0, 1.0) == 1.0
+    assert canvas_zoom_out_scale(4.0, 4.0, 1.0) == 3.0
+    let zoomed = canvas_zoomed_state(
+        initial,
+        2.0,
+        CanvasPoint { x: 50.0, y: 0.0 },
+        CanvasPoint { x: 50.0, y: 0.0 },
+        true,
+        400.0,
+        300.0,
+        400.0,
+        300.0,
+    )
+    assert zoomed.scale == 2.0 && zoomed.pan.x == -50.0 && zoomed.pan.y == 0.0
+    let metrics = CanvasImageMetrics {
+        natural_width: 8000.0,
+        natural_height: 4000.0,
+        layout_width: 1000.0,
+        layout_height: 500.0,
+    }
+    let measured = canvas_measured_zoom_state(initial, 400.0, 300.0, .Some(metrics), true)
+    assert measured.max_scale == 16.0 && measured.fit == 0.125 && measured.scale == 1.0
+    let same = canvas_measured_zoom_state(measured, 400.0, 300.0, .Some(metrics), true)
+    assert same == measured
+    assert canvas_image_point(140.0, 90.0, 40.0, 30.0, 2.0) == CanvasPoint { x: 50.0, y: 30.0 }
+}
+
+@budget(max_heap_allocs:0)
+priv fn canvas_repeat(mut h:CanvasHistory) {
+    for _ in 0..8 {
+        assert canvas_history_undo(mut h)
+        assert canvas_history_redo(mut h)
+    }
+}
+
+test "undo moves stroke storage and a divergent branch invalidates the redraw key" {
+    let h=empty_canvas_history()
+    for _ in 0..20 {assert canvas_history_add_mark(mut h,canvas_test_mark("pen"))}
+    let before=h.marks_revision
+    assert canvas_history_undo(mut h) && canvas_history_redo(mut h)
+    let count=std.perf.heap_allocs()
+    canvas_repeat(mut h)
+    assert std.perf.heap_allocs()==count
+    assert h.marks_revision==before
+    assert canvas_history_undo(mut h)
+    assert canvas_history_add_mark(mut h,canvas_test_mark("changed"))
+    assert h.marks_revision!=before && h.future.is_empty()
+    assert h.marks[19]==canvas_test_mark("changed")
+}
+
+test "undo restores the exact order when a middle comment was deleted and its neighbor edited" {
+    let h=empty_canvas_history()
+    for id in ["one","two","three"] {assert canvas_history_save_area(mut h,canvas_test_area(id,id,12.0))}
+    let saved=h.areas.clone()
+    assert canvas_history_remove_area(mut h,"two")
+    assert canvas_history_save_area(mut h,canvas_test_area("three","new",20.0))
+    let edited=h.clone()
+    assert canvas_history_undo(mut h) && canvas_history_undo(mut h)
+    assert h.areas==saved
+    assert canvas_history_redo(mut h) && canvas_history_redo(mut h)
+    assert h==edited
+}

@@ -1,0 +1,275 @@
+namespace state
+
+/// Gap between neighboring lightbox slides, in CSS pixels.
+pub const PAGER_GAP_PX: f64 = 16.0
+/// Snap-back animation duration after an uncommitted swipe.
+pub const SNAP_BACK_MS: u64 = 220
+/// Easing curve for a committed swipe page transition.
+pub const COMMIT_EASING: str = "cubic-bezier(0.22, 0.61, 0.36, 1)"
+/// Easing curve for snapping back to the open page.
+pub const SNAP_BACK_EASING: str = "cubic-bezier(0.25, 1, 0.5, 1)"
+
+/// One horizontal pointer sample: event timestamp in milliseconds and pointer
+/// x position in CSS pixels.
+@derive(Copy, Eq)
+pub struct VelocitySample {
+    pub t: f64 = 0.0
+    pub x: f64 = 0.0
+}
+
+/// Append a pointer sample and drop samples that can no longer count towards
+/// a release, always keeping the newest one.
+pub fn record_velocity_sample(mut samples: Vec<VelocitySample>, t: f64, x: f64) {
+    samples.push(VelocitySample { t, x })
+    let oldest = t - 100.0
+    let count = samples.len()
+    let stale = 0u64
+    while stale < count - 1 && samples[stale].t < oldest { stale += 1 }
+    if stale > 0 {
+        let keep = count - stale
+        for i in 0..keep {
+            samples[i] = VelocitySample { t: samples[i + stale].t, x: samples[i + stale].x }
+        }
+        samples.truncate(keep)
+    }
+}
+
+/// Horizontal release velocity in px/ms over the pointer samples from the
+/// last 100 ms before the release. A rested finger, a single sample, or a
+/// zero time span has no velocity.
+pub fn release_velocity(samples: Vec<VelocitySample>, release_time: f64, release_x: f64) -> f64 {
+    let threshold = release_time - 100.0
+    let found = false
+    let first_t = 0.0
+    let first_x = 0.0
+    let count = 0u64
+    for sample in samples {
+        if sample.t >= threshold {
+            if !found {
+                found = true
+                first_t = sample.t
+                first_x = sample.x
+            }
+            count += 1
+        }
+    }
+    // The release point is appended after the recorded samples.
+    if release_time >= threshold {
+        if !found {
+            found = true
+            first_t = release_time
+            first_x = release_x
+        }
+        count += 1
+        if count < 2 { return 0.0 }
+        let elapsed = release_time - first_t
+        return if elapsed > 0.0 { (release_x - first_x) / elapsed } else { 0.0 }
+    }
+    0.0
+}
+
+/// Diminishing-returns offset for a drag with nothing to reveal in that
+/// direction. Without a measurable width the offset is zero.
+pub fn rubber_band_offset(dx: f64, width: f64) -> f64 {
+    if !(width > 0.0) || dx == 0.0 { return 0.0 }
+    let sign = canvas_marks_sign(dx)
+    sign * width * (1.0 - 1.0 / ((std.f64.abs(dx) * 0.55) / width + 1.0))
+}
+
+/// The exact drag distance whose rubber-band offset is `offset`. It stays
+/// finite at or past the band's limit by capping the displayed offset.
+pub fn inverse_rubber_band_offset(offset: f64, width: f64) -> f64 {
+    if !(width > 0.0) || offset == 0.0 { return 0.0 }
+    let shown = canvas_marks_js_min(std.f64.abs(offset), width * 0.9999)
+    let sign = canvas_marks_sign(offset)
+    (sign * ((width / 0.55) * shown)) / (width - shown)
+}
+
+/// Displayed track offset for a drag of `dx`: follows the finger up to the
+/// neighbor's resting position, or rubber-bands when no neighbor exists.
+pub fn drag_offset(dx: f64, width: f64, has_neighbor: bool) -> f64 {
+    if !has_neighbor { return rubber_band_offset(dx, width) }
+    let limit = width + PAGER_GAP_PX
+    canvas_marks_js_min(limit, canvas_marks_js_max(-limit, dx))
+}
+
+/// Whether releasing a drag of `dx` at velocity `vx` moves to the neighbor:
+/// a quarter of the width, or a fast enough flick that is long enough and
+/// agrees with the drag direction. A tie at zero sign does not commit.
+pub fn should_commit_swipe(dx: f64, vx: f64, width: f64) -> bool {
+    if !(width > 0.0) { return false }
+    if std.f64.abs(dx) >= 0.25 * width { return true }
+    std.f64.abs(vx) >= 0.45 && std.f64.abs(dx) >= 16.0 &&
+        canvas_marks_sign(vx) == canvas_marks_sign(dx)
+}
+
+/// Duration of the commit animation covering `remaining` px at release speed
+/// `vx`, using a 1.2 px/ms floor and clamping to 160-320 ms.
+pub fn commit_duration_ms(remaining: f64, vx: f64) -> f64 {
+    let duration = remaining / canvas_marks_js_max(std.f64.abs(vx), 1.2)
+    canvas_marks_js_min(320.0, canvas_marks_js_max(160.0, duration))
+}
+
+/// Parses a JavaScript-style numeric prefix for a computed matrix entry.
+priv fn canvas_marks_parse_float_prefix(text: str) -> f64 {
+    let len = text.len()
+    let i = 0u64
+    while i < len {
+        let step = std.text.decode_char(text, i)
+        if !canvas_marks_is_space(step.c) { break }
+        i += step.len
+    }
+    if i >= len { return std.f64.NAN }
+    let negative = false
+    let first = text.byte(i)
+    if first == 45 {
+        negative = true
+        i += 1
+    } else if first == 43 {
+        i += 1
+    }
+    if i >= len { return std.f64.NAN }
+    let head = text[i..len].clone()
+    if head.starts_with("Infinity") {
+        return if negative { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+    }
+    if head.starts_with("NaN") { return std.f64.NAN }
+    let start = i
+    let digits = 0u64
+    while i < len && canvas_marks_is_digit(text.byte(i)) {
+        digits += 1
+        i += 1
+    }
+    if i < len && text.byte(i) == 46 {
+        i += 1
+        while i < len && canvas_marks_is_digit(text.byte(i)) {
+            digits += 1
+            i += 1
+        }
+    }
+    if digits == 0 { return std.f64.NAN }
+    if i < len && (text.byte(i) == 101 || text.byte(i) == 69) {
+        let j = i + 1
+        if j < len && (text.byte(j) == 43 || text.byte(j) == 45) { j += 1 }
+        let exponent_start = j
+        while j < len && canvas_marks_is_digit(text.byte(j)) { j += 1 }
+        if j > exponent_start { i = j }
+    }
+    let mantissa = text[start..i].clone()
+    let magnitude = std.num.parse_f64(mantissa) ?? std.f64.NAN
+    if negative { -magnitude } else { magnitude }
+}
+
+/// Parses a decimal token captured by the translate pattern `-?[\d.]+`.
+priv fn canvas_marks_decimal_token(token: str) -> f64 {
+    if token.is_empty() { return std.f64.NAN }
+    let negative = token.byte(0) == 45
+    let start = if negative { 1u64 } else { 0u64 }
+    if start >= token.len() { return std.f64.NAN }
+    let dots = 0u64
+    let digits = 0u64
+    for i in start..token.len() {
+        let b = token.byte(i)
+        if b == 46 { dots += 1 }
+        else if canvas_marks_is_digit(b) { digits += 1 }
+        else { return std.f64.NAN }
+    }
+    if dots > 1 || digits == 0 { return std.f64.NAN }
+    let normalized = ""
+    if token.byte(start) == 46 { normalized.push("0") }
+    normalized.push(token[start..token.len()])
+    if token.byte(token.len() - 1) == 46 { normalized.push("0") }
+    let magnitude = std.num.parse_f64(normalized) ?? std.f64.NAN
+    if negative { -magnitude } else { magnitude }
+}
+
+priv fn canvas_marks_matrix_x(entries: Vec<str>, at: u64) -> f64 {
+    if at >= entries.len() { return 0.0 }
+    let parsed = canvas_marks_parse_float_prefix(entries[at])
+    if parsed.is_finite() { parsed } else { 0.0 }
+}
+
+/// Horizontal translation, in px, of a CSS `transform` value: the 5th entry
+/// of a computed `matrix(...)`, the 13th of `matrix3d(...)`, or the first
+/// number of an authored `translate`/`translate3d`/`translateX`. `none`,
+/// empty, and unreadable values are zero.
+pub fn parse_translate_x(transform: str) -> f64 {
+    let value = transform.trim()
+    if value.is_empty() || value == "none" { return 0.0 }
+    if value.starts_with("matrix3d(") && value.ends_with(")") && value.len() >= 10 {
+        let inner = value[9..value.len() - 1].clone()
+        if !inner.contains(")") {
+            let entries = inner.split(",")
+            return canvas_marks_matrix_x(entries, 12)
+        }
+        return 0.0
+    }
+    if value.starts_with("matrix(") && value.ends_with(")") && value.len() >= 8 {
+        let inner = value[7..value.len() - 1].clone()
+        if !inner.contains(")") {
+            let entries = inner.split(",")
+            return canvas_marks_matrix_x(entries, 4)
+        }
+        return 0.0
+    }
+    let prefix_len = 0u64
+    if value.starts_with("translate3d(") { prefix_len = 12 }
+    else if value.starts_with("translateX(") { prefix_len = 11 }
+    else if value.starts_with("translate(") { prefix_len = 10 }
+    if prefix_len == 0 { return 0.0 }
+    let i = prefix_len
+    while i < value.len() {
+        let step = std.text.decode_char(value, i)
+        if !canvas_marks_is_space(step.c) { break }
+        i += step.len
+    }
+    let number_start = i
+    if i < value.len() && value.byte(i) == 45 { i += 1 }
+    let digits_start = i
+    while i < value.len() {
+        let b = value.byte(i)
+        if canvas_marks_is_digit(b) || b == 46 { i += 1 } else { break }
+    }
+    if i == digits_start { return 0.0 }
+    let token = value[number_start..i].clone()
+    let parsed = canvas_marks_decimal_token(token)
+    if parsed.is_finite() { parsed } else { 0.0 }
+}
+
+/// Identity inputs for one lightbox slide. `is_video` selects the video stage
+/// key, and optional keys follow the renderer nullish-coalescing order.
+@derive(Eq)
+pub struct CanvasLightboxSlide {
+    pub src: str
+    pub is_video: bool = false
+    pub preview_src: Option<str> = .None
+    pub video_path: Option<str> = .None
+    pub resource_key: Option<str> = .None
+}
+
+/// Stable stage identity of a lightbox slide: the cache coordinate, else the
+/// video path or opener preview, else the source.
+pub fn canvas_lightbox_stage_key(image: CanvasLightboxSlide) -> str {
+    if image.is_video {
+        if image.video_path is .Some(path) { return path.clone() }
+        return image.src.clone()
+    }
+    if image.resource_key is .Some(key) { return key.clone() }
+    if image.preview_src is .Some(preview) { return preview.clone() }
+    image.src.clone()
+}
+
+/// React keys for every gallery entry: `${occurrence}:${identity}`, where the
+/// occurrence counts earlier entries with the same stable identity. Keys are
+/// unique and only append when the gallery grows.
+pub fn canvas_lightbox_slide_keys(images: Vec<CanvasLightboxSlide>) -> Vec<str> {
+    let seen = Map.new<str, u64>()
+    let keys: Vec<str> = []
+    for image in images {
+        let identity = canvas_lightbox_stage_key(image)
+        let occurrence = seen.get(identity) ?? 0u64
+        seen.insert(identity.clone(), occurrence + 1)
+        keys.push("${occurrence}:$identity")
+    }
+    move keys
+}

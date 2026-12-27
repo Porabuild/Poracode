@@ -1,0 +1,68 @@
+namespace state
+
+/// Close animation duration for a committed swipe-down dismissal.
+pub const DISMISS_CLOSE_MS: u64 = 200
+/// Easing curve for a committed swipe-down dismissal.
+pub const DISMISS_CLOSE_EASING: str = "cubic-bezier(0.22, 0.61, 0.36, 1)"
+/// Snap-back animation duration after a cancelled or uncommitted dismissal.
+pub const DISMISS_SNAP_BACK_MS: u64 = 220
+/// Easing curve for snapping back from an uncommitted dismissal.
+pub const DISMISS_SNAP_BACK_EASING: str = "cubic-bezier(0.25, 1, 0.5, 1)"
+
+/// Pointer kinds a finger-like swipe down can dismiss with; a mouse never does.
+pub fn is_dismiss_pointer_type(pointer_type: str) -> bool {
+    pointer_type == "touch" || pointer_type == "pen"
+}
+
+/// Whether a gesture just past the swipe slop is clearly more vertical than
+/// horizontal. A tie belongs to the horizontal pager.
+pub fn is_vertical_drag(dx: f64, dy: f64) -> bool {
+    std.f64.abs(dy) > std.f64.abs(dx)
+}
+
+/// Displayed vertical offset for a raw drag: it follows the finger downward
+/// one-to-one and stretches upward at a quarter rate capped at 48 px.
+/// Non-finite input is treated as no drag.
+pub fn dismiss_offset(raw_dy: f64) -> f64 {
+    if !raw_dy.is_finite() { return 0.0 }
+    if raw_dy >= 0.0 { return raw_dy }
+    canvas_marks_js_max(raw_dy * 0.25, -48.0)
+}
+
+/// Share, 0 to 1, of the way to a full dismissal that `offset` represents in
+/// a viewport `height` tall. Unmeasurable input is zero progress.
+pub fn dismiss_progress(offset: f64, height: f64) -> f64 {
+    if !(height > 0.0) || !offset.is_finite() { return 0.0 }
+    canvas_marks_clamp(offset / (0.5 * height), 0.0, 1.0)
+}
+
+/// Visual look of a dismissal drag at a given progress.
+@derive(Copy, Eq)
+pub struct DismissVisuals {
+    /// Scale of the image or track.
+    pub scale: f64 = 1.0
+    /// Multiplier of the backdrop's opacity.
+    pub backdrop_opacity: f64 = 1.0
+    /// Opacity of the toolbar, counter, buttons, strip, and status chrome.
+    pub chrome_opacity: f64 = 1.0
+}
+
+/// The clamped resting-to-dismissed look at `progress`: the image shrinks
+/// 15%, the backdrop fades 70%, and chrome fades three times faster.
+pub fn dismiss_visuals(progress: f64) -> DismissVisuals {
+    let p = canvas_marks_clamp(progress, 0.0, 1.0)
+    DismissVisuals {
+        scale: 1.0 - 0.15 * p,
+        backdrop_opacity: 1.0 - 0.7 * p,
+        chrome_opacity: canvas_marks_clamp(1.0 - 3.0 * p, 0.0, 1.0),
+    }
+}
+
+/// Whether releasing at `offset` and downward speed `velocity_px_per_ms`
+/// closes the lightbox: at 15% of the height, or a >=0.5 px/ms flick from at
+/// least 24 px. Without a measurable height nothing commits.
+pub fn should_commit_dismiss(offset: f64, velocity_px_per_ms: f64, height: f64) -> bool {
+    if !(height > 0.0) { return false }
+    if offset >= 0.15 * height { return true }
+    velocity_px_per_ms >= 0.5 && offset >= 24.0
+}
