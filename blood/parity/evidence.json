@@ -5091,5 +5091,695 @@
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
       }
     }
+  },
+  "side-chat-sidechatactions-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_panel.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#side chat actions respect availability, drafts, detached owners and pending opens"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatActions.test.ts": {
+        "digest": "8c94af42a7ab9c582d001d614890d7843c4a8de90d04c268fc81dd78c0496e3f",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "side-chat-sidechatactions-5": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_panel.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#side chat actions reopen retained drafts, start fresh for another source and guard auxiliary children",
+      "packages/state/side_chat_tests.blood#reopens the same-source entry without replacing its draft or child"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatActions.test.ts": {
+        "digest": "8c94af42a7ab9c582d001d614890d7843c4a8de90d04c268fc81dd78c0496e3f",
+        "cases": [5]
+      }
+    }
+  },
+  "side-chat-sidechatactions-6": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_panel.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#side chat actions reopen retained drafts, start fresh for another source and guard auxiliary children"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatActions.test.ts": {
+        "digest": "8c94af42a7ab9c582d001d614890d7843c4a8de90d04c268fc81dd78c0496e3f",
+        "cases": [6, 7, 8]
+      }
+    }
+  },
+  "side-chat-sidechatactions-9": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_panel.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#side chat open checks owning host capability and refuses old hosts before opening",
+      "packages/state/side_chat_tests.blood#a stale side panel acknowledgement cannot clear a new question or disclose it to another client"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatActions.test.ts": {
+        "digest": "8c94af42a7ab9c582d001d614890d7843c4a8de90d04c268fc81dd78c0496e3f",
+        "cases": [9, 11, 12]
+      }
+    }
+  },
+  "side-chat-sidechatactions-10": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_panel.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#side chat open checks owning host capability and refuses old hosts before opening",
+      "packages/state/side_chat_tests.blood#a stale side panel acknowledgement cannot clear a new question or disclose it to another client"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatActions.test.ts": {
+        "digest": "8c94af42a7ab9c582d001d614890d7843c4a8de90d04c268fc81dd78c0496e3f",
+        "cases": [10]
+      }
+    }
+  },
+  "side-chat-sidechatcontext-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_context.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#walks authoritative history and preserves the original request beyond the visible tail",
+      "packages/state/side_chat_tests.blood#side chat context requires the bounded echo and live read permission"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatContext.test.ts": {
+        "digest": "534ac521f566ed30e28f05de81f6326f42e1055d07c604eb99d300cf3b47b51a",
+        "cases": [1]
+      }
+    }
+  },
+  "side-chat-sidechatcontext-2": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_context.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#keeps failed tool output and recent rows under a bounded budget"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatContext.test.ts": {
+        "digest": "534ac521f566ed30e28f05de81f6326f42e1055d07c604eb99d300cf3b47b51a",
+        "cases": [2]
+      }
+    }
+  },
+  "side-chat-sidechatcontext-3": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_context.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#refuses a broken cursor or lost connection rather than claiming complete context",
+      "packages/state/side_chat_tests.blood#side chat context requires the bounded echo and live read permission",
+      "packages/state/side_chat_tests.blood#side snapshot retry remains bound to its connection and cancellation drops private rows"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatContext.test.ts": {
+        "digest": "534ac521f566ed30e28f05de81f6326f42e1055d07c604eb99d300cf3b47b51a",
+        "cases": [3]
+      }
+    }
+  },
+  "side-chat-sidechatcontext-4": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_context.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/protocol/side_chat_tests.blood#includes normalized tool results without large images or ANSI control sequences"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatContext.test.ts": {
+        "digest": "534ac521f566ed30e28f05de81f6326f42e1055d07c604eb99d300cf3b47b51a",
+        "cases": [4]
+      }
+    }
+  },
+  "side-chat-sidechatlaunchinput-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_launch.blood"
+    ],
+    "checks": [
+      "packages/protocol/side_chat_tests.blood#side chat launch input paints only the question and bounds transcript snapshots",
+      "packages/state/side_chat_tests.blood#a rejected side question cannot be retried on another owner or accepted as a different launch"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatLaunchInput.test.ts": {
+        "digest": "ad2e53b974ca70f009479d3407bb05f7a73f6599d4d944440af1fdd9cfec6784",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "side-chat-sidechatpanelstore-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_panel.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#side chat ownership accepts old events and delivers selected quotes to both renderers"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatPanelStore.test.ts": {
+        "digest": "65a99e5fe41f8688d414d425342a6a3a4916dc7ca5295d8fe6ab82ea805967e3",
+        "cases": [1]
+      }
+    }
+  },
+  "side-chat-sidechatpanelstore-2": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_panel.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#side chat panel preserves drafts, hide/show and native bound ownership",
+      "packages/state/side_chat_tests.blood#side chat ownership closes disposed threads and replays hidden panel state"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatPanelStore.test.ts": {
+        "digest": "65a99e5fe41f8688d414d425342a6a3a4916dc7ca5295d8fe6ab82ea805967e3",
+        "cases": [2, 3]
+      }
+    }
+  },
+  "side-chat-sidechatturncontext-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_context.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#reads a fresh parent snapshot for every message rather than reusing the opening context"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatTurnContext.test.ts": {
+        "digest": "cfd81712d5968b11b84ff3fbbb6951d8d4d6002a1d52bc44b7b07716c8bbd6d3",
+        "cases": [1]
+      }
+    }
+  },
+  "side-chat-sidechatturncontext-2": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_context.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#refuses the send when the latest snapshot cannot be read"
+    ],
+    "suites": {
+      "src/renderer/components/thread/SideChat/sideChatTurnContext.test.ts": {
+        "digest": "cfd81712d5968b11b84ff3fbbb6951d8d4d6002a1d52bc44b7b07716c8bbd6d3",
+        "cases": [2]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#keeps attachments in the parent draft when opening an empty side composer"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [1]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-2": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#opens an empty side composer for bare /btw without sending or steering"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [2]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-3": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#routes side chat before denial, queue, steer and ordinary input"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [3]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-4": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#keeps side routing with nonleading skill chips and attachments"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [4]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-5": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#does not clear the parent composer when the side chat window cannot open"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [5]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-6": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#preserves a new draft typed while the context read is pending"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [6]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-7": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#retains uncertain side-chat submissions and preserves failed ones when the parent editor changed"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [7]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-8": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#keeps a fresh hidden snapshot with each queued message"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [8]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-9": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#keeps a locally rejected context capture retryable after preservation finishes"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [9]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-10": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#retains the draft and does not send when required context rejects"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [10]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-11": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#clears the composer and paints the optimistic user message before slow context capture finishes, and rolls back if context rejects"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [11]
+      }
+    }
+  },
+  "side-chat-threadcomposersubmit-sidechat-12": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/side_chat_composer.blood",
+      "packages/state/side_chat_outbox.blood",
+      "packages/state/side_chat_actions.blood",
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood",
+      "packages/state/side_chat_composer_dispatch.blood",
+      "packages/state/side_chat_composer_results.blood",
+      "packages/state/side_chat_context.blood",
+      "packages/state/side_chat_launch.blood",
+      "packages/state/side_chat_panel.blood"
+    ],
+    "checks": [
+      "packages/state/side_chat_tests.blood#clears the parent composer immediately when /btw opens the side chat without waiting for launch completion"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts": {
+        "digest": "157c6b30bdb1f7d524a1abd1704498788cff1a6e05abbd4a5427c094a8cc46d3",
+        "cases": [12]
+      }
+    }
+  },
+  "side-chat-threadslashcommands-sidechat-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/side_chat.blood",
+      "packages/protocol/side_chat_bootstrap.blood",
+      "packages/protocol/side_chat_commands.blood",
+      "packages/protocol/side_chat_history.blood",
+      "packages/protocol/side_chat_segments.blood",
+      "packages/protocol/side_chat_text.blood"
+    ],
+    "checks": [
+      "packages/protocol/side_chat_tests.blood#side chat slash commands exist without provider registration and preserve exact tokens"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadSlashCommands.sideChat.test.ts": {
+        "digest": "fe77125ec2d989fe600c6d451d6e285ee4e75d0924bbb58d16613274ce204989",
+        "cases": [1, 2, 3]
+      }
+    }
   }
 }

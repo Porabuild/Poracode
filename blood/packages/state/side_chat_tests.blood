@@ -1,0 +1,923 @@
+namespace state
+
+priv const SIDE_CHAT_ENV_OK: str = r#"{"protocolVersion":17,"capabilities":{"conversationSnapshots":{"versions":[1]}}}"#
+
+priv fn side_chat_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = c.take() else { fail .Invalid }
+    c.answer(discover.epoch, discover.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = c.take() else { fail .Invalid }
+    c.answer(grant.epoch, grant.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = c.take() else { fail .Invalid }
+    c.answer(shell.epoch, shell.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "side-chat"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "access-secret"
+    c.grant.refresh = "refresh-secret"
+    c.wall_ms = 2000000000000i64
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(schema)?)
+    let row = c.workspace.threads[0].clone()
+    row.id = "parent"
+    row.title = "Parent"
+    row.provider = "neutral-gui"
+    row.presentation = "gui"
+    row.config = "{\"model\":\"default\"}"
+    row.status = "working"
+    row.attention = "working"
+    row.raw = ""
+    c.workspace.threads[0] = row
+    move c
+}
+
+test "side chat panel preserves drafts, hide/show and native bound ownership" {
+    let entry = protocol.side_chat_bootstrap_parse(r#"{"id":"entry","prompt":"","title":"Side chat","context":null,"source":{"id":"parent"}}"#)?
+    let s = SideChatState {}
+    side_chat_apply_panel(mut s, .Some(entry.clone()), .None, .None)
+    assert s.panel_open && s.right_panel_tab == "sideChat"
+    side_chat_update_draft(mut s, "entry", "Unsent question", .None, .None, "")
+    assert s.entry is .Some(e) && e.prompt == "Unsent question"
+    side_chat_close_all_panels(mut s)
+    assert !s.panel_open
+    side_chat_set_right_panel_tab(mut s, "sideChat")
+    let .Some(current) = s.entry.clone() else { assert false; return }
+    assert s.panel_open && current.prompt == "Unsent question"
+    let replacement = protocol.side_chat_bootstrap_parse(r#"{"id":"new","prompt":"new draft","title":"Side chat","context":null,"source":{"id":"parent"}}"#)?
+    side_chat_apply_panel(mut s, .Some(replacement), .None, .None)
+    side_chat_update_draft(mut s, "entry", "stale draft", .None, .None, "")
+    let .Some(updated) = s.entry.clone() else { assert false; return }
+    assert updated.prompt == "new draft"
+    let bound = protocol.side_chat_bootstrap_parse(r#"{"id":"entry","prompt":"","title":"Side chat","context":null,"source":{"id":"parent"},"existingThreadId":"child"}"#)?
+    side_chat_apply_panel(mut s, .Some(bound), .None, .None)
+    assert side_chat_auxiliary_has(s, "child")
+    side_chat_close_all_panels(mut s)
+    let hidden = protocol.side_chat_bootstrap_parse(r#"{"id":"entry","prompt":"question","title":"Side chat","context":null,"source":{"id":"parent"},"existingThreadId":"child"}"#)?
+    side_chat_apply_panel(mut s, .Some(hidden), .None, .None)
+    let .Some(hidden_entry) = s.entry.clone() else { assert false; return }
+    assert !s.panel_open && side_chat_auxiliary_has(s, "child") && hidden_entry.prompt == "question"
+    side_chat_apply_panel(mut s, .None, .None, .None)
+    assert !s.panel_open && !side_chat_auxiliary_has(s, "child") && s.entry.is_none()
+}
+
+test "side chat ownership accepts old events and delivers selected quotes to both renderers" {
+    for main in [true, false] {
+        let s = SideChatState {}
+        let first = protocol.side_chat_ownership_parse(r#"{"threadIds":[]}"#)?
+        side_chat_apply_ownership(mut s, first, main)
+        assert side_chat_inbox_items(s, "side-chat:entry").is_empty()
+        let second = protocol.side_chat_ownership_parse(r#"{"threadIds":[],"composerInput":{"composerId":"side-chat:entry","text":"quote"}}"#)?
+        side_chat_apply_ownership(mut s, second, main)
+        assert side_chat_inbox_items(s, "side-chat:entry").len() == 1
+        assert protocol.side_chat_segments_json(side_chat_inbox_items(s, "side-chat:entry")[0]) ==
+            "[{\"kind\":\"text\",\"content\":\"quote\",\"selection\":true}]"
+    }
+}
+
+test "side chat actions respect availability, drafts, detached owners and pending opens" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    assert !side_chat_available(a, "parent", "terminal")
+    assert side_chat_available(a, "parent", "gui")
+    side_chat_retain_auxiliary(mut a.panels, "parent")
+    assert !side_chat_available(a, "parent", "gui")
+    side_chat_release_auxiliary(mut a.panels, "parent")
+    assert side_chat_available(a, "parent", "gui")
+    assert side_chat_add_selection(mut a, mut c, "parent", "quoted text", SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.len() == 1
+    let opened = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert opened.field("prompt")?.as_str()? == "quoted text"
+    assert opened.field("autoStart")?.as_bool()? == false
+    let opened_segments = protocol.side_chat_segments_parse(protocol.field_json(opened, "segments")?)?
+    assert opened_segments.len() == 1 && opened_segments[0].kind == "text"
+    assert opened_segments[0].content == "quoted text" && opened_segments[0].selection
+    assert opened.field("title")?.as_str()? == "Side chat: Parent"
+    assert opened.field("context")?.kind()? is .Null
+    assert opened.field("source")?.field("id")?.as_str()? == "parent"
+    side_chat_clear_effects(mut a)
+    let entry = protocol.side_chat_bootstrap_parse(r#"{"id":"draft","source":{"id":"parent"},"prompt":"unsent","title":"Side chat","context":null}"#)?
+    side_chat_apply_panel(mut a.panels, .Some(entry.clone()), .None, .None)
+    assert side_chat_add_selection(mut a, mut c, "parent", "quote", SIDE_CHAT_ENV_OK)
+    assert a.effects.bind_thread.len() == 1
+    assert a.effects.bind_thread[0] == "{\"id\":\"draft\",\"prompt\":\"unsent\"}"
+    let bind = std.json.Cursor.new(a.effects.bind_thread[0].clone())
+    assert bind.field("id")?.as_str()? == "draft" && bind.field("prompt")?.as_str()? == "unsent"
+    assert bind.get_field("segments")?.is_none() && bind.get_field("source")?.is_none()
+    assert a.effects.open_panel.len() == 1
+    let open = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert open.field("id")?.as_str()? == "draft" && open.field("prompt")?.as_str()? == "unsent"
+    assert open.field("appendText")?.as_str()? == "quote" && open.field("autoStart")?.as_bool()? == false
+    let .Some(current) = a.panels.entry.clone() else { assert false; return }
+    assert current.prompt == "unsent"
+    side_chat_clear_effects(mut a)
+    let child = protocol.side_chat_bootstrap_parse(r#"{"id":"draft","source":{"id":"parent"},"prompt":"unsent","title":"Side chat","context":null,"existingThreadId":"child"}"#)?
+    side_chat_apply_panel(mut a.panels, .Some(child.clone()), .None, .None)
+    assert side_chat_add_selection(mut a, mut c, "parent", "quote", SIDE_CHAT_ENV_OK)
+    assert a.effects.bind_thread.is_empty() && a.effects.open_panel.len() == 1
+    let child_open = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert child_open.field("prompt")?.as_str()? == "unsent"
+    assert child_open.field("appendText")?.as_str()? == "quote"
+    assert child_open.field("autoStart")?.as_bool()? == false
+    assert child_open.field("existingThreadId")?.as_str()? == "child"
+    let .Some(unchanged) = a.panels.entry.clone() else { assert false; return }
+    assert unchanged.prompt == "unsent"
+    side_chat_clear_effects(mut a)
+    let detached = protocol.side_chat_bootstrap_parse(r#"{"id":"detached","source":{"id":"parent"},"prompt":"stale main copy","title":"Side chat","context":null,"existingThreadId":"child"}"#)?
+    let detached_ids: Vec<str> = ["detached"]
+    side_chat_apply_panel(mut a.panels, .Some(detached), .None, .Some(detached_ids))
+    assert side_chat_add_selection(mut a, mut c, "parent", "quote", SIDE_CHAT_ENV_OK)
+    assert a.effects.open_window.len() == 1 && a.effects.open_panel.is_empty() && a.effects.bind_thread.is_empty()
+    let win = std.json.Cursor.new(a.effects.open_window[0].clone())
+    assert win.field("id")?.as_str()? == "detached"
+    assert win.field("prompt")?.as_str()? == "stale main copy" && win.field("appendText")?.as_str()? == "quote"
+    assert win.field("autoStart")?.as_bool()? == false
+    let .Some(stale) = a.panels.entry.clone() else { assert false; return }
+    assert stale.prompt == "stale main copy"
+}
+
+test "side chat open checks owning host capability and refuses old hosts before opening" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    assert side_chat_open_begin(mut a, c, "parent", "Why?", Vec.new<protocol.SideChatSegment>(), false, SideChatOpenOptions {})
+    assert a.effects.open_panel.is_empty()
+    assert side_chat_open_pending_stage(a, "parent") == "capability"
+    assert !side_chat_open_capability(mut a, c, "parent", r#"{"protocolVersion":17,"capabilities":{}}"#)
+    assert a.last_error.contains("Update the remote host")
+    assert a.effects.open_panel.is_empty() && a.capability_checks == 1 && c.take().is_none()
+    assert a.probes.len() == 1 && a.probes[0].host == c.host_id && a.probes[0].source == "parent" && !a.probes[0].supported
+    side_chat_clear_effects(mut a)
+    assert side_chat_open(mut a, mut c, "parent", "", Vec.new<protocol.SideChatSegment>(), false, SideChatOpenOptions {}, SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.len() == 1
+    let row = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert row.field("prompt")?.as_str()? == "" && row.field("autoStart")?.as_bool()? == false
+    assert row.field("context")?.kind()? is .Null
+    assert a.capability_checks == 2 && a.probes.len() == 1 && a.probes[0].supported
+    // Duplicate opens while the surface is pending do not create another panel.
+    side_chat_clear_effects(mut a)
+    assert side_chat_open_begin(mut a, c, "parent", "first", Vec.new<protocol.SideChatSegment>(), false, SideChatOpenOptions {})
+    assert !side_chat_open_begin(mut a, c, "parent", "next", Vec.new<protocol.SideChatSegment>(), false, SideChatOpenOptions {})
+    assert side_chat_open_pending_stage(a, "parent") == "surface"
+    assert a.effects.open_panel.len() == 1 && c.take().is_none()
+    assert side_chat_open_settle(mut a,c,side_chat_open_ticket(a,"parent"),true)
+}
+
+priv fn side_chat_user(id: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"user_message\",\"state\":\"completed\",\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]},\"streams\":{}}"
+}
+
+priv fn side_chat_command(id: str, command: str, exit_code: i64, output: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"command_execution\",\"state\":\"completed\",\"payload\":{\"command\":${std.json.encode(command)},\"exitCode\":$exit_code,\"status\":\"failed\"},\"streams\":{\"command_output\":${std.json.encode(output)}}}"
+}
+
+priv fn side_chat_page(items: Vec<str>, next: Option<u64>, reads: str) -> str {
+    let out = "{\"items\":["
+    let first = true
+    for item in items {
+        if !first { out.push(",") }
+        first = false
+        out.push(item)
+    }
+    out.push("],\"nextCursor\":")
+    match next {
+        .Some(cursor) => out.push("$cursor")
+        .None => out.push("null")
+    }
+    if !reads.is_empty() { out.push(",\"reads\":${std.json.encode(reads)}") }
+    out.push("}")
+    move out
+}
+
+test "side chat actions reopen retained drafts, start fresh for another source and guard auxiliary children" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let entry = protocol.side_chat_bootstrap_parse(r#"{"id":"draft","source":{"id":"parent"},"prompt":"unsent draft","title":"Side chat","context":null,"segments":[{"kind":"text","content":"unsent draft","selection":true}]}"#)?
+    side_chat_apply_panel(mut a.panels, .Some(entry.clone()), .None, .None)
+    side_chat_clear_effects(mut a)
+    assert side_chat_show(mut a, mut c, "parent", SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.is_empty() && a.effects.open_window.is_empty()
+    assert a.effects.reopen_tabs == ["sideChat"]
+    assert a.panels.right_panel_tab == "sideChat" && a.panels.panel_open
+    let .Some(kept) = a.panels.entry.clone() else { assert false; return }
+    assert kept.id == "draft" && kept.prompt == "unsent draft" && kept.has_segments
+    assert c.take().is_none() && a.capability_checks == 0
+    // Detached entries reopen their own window without replacing the draft.
+    let detached_ids: Vec<str> = ["draft"]
+    side_chat_apply_panel(mut a.panels, .Some(entry.clone()), .None, .Some(detached_ids))
+    side_chat_clear_effects(mut a)
+    assert side_chat_show(mut a, mut c, "parent", SIDE_CHAT_ENV_OK)
+    assert a.effects.open_window.len() == 1 && a.effects.open_panel.is_empty()
+    let win = std.json.Cursor.new(a.effects.open_window[0].clone())
+    assert win.field("prompt")?.as_str()? == "unsent draft" && win.field("autoStart")?.as_bool()? == false
+    // A different source starts a fresh empty panel.
+    let other = protocol.side_chat_bootstrap_parse(r#"{"id":"other","source":{"id":"another-parent"},"prompt":"another draft","title":"Side chat","context":null}"#)?
+    let other_panels: Vec<protocol.SideChatBootstrap> = [other.clone()]
+    side_chat_apply_panel(mut a.panels, .Some(other), .Some(other_panels), .None)
+    side_chat_clear_effects(mut a)
+    assert side_chat_show(mut a, mut c, "parent", SIDE_CHAT_ENV_OK)
+    assert a.effects.reopen_tabs.is_empty() && a.effects.open_panel.len() == 1
+    let fresh = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert fresh.field("prompt")?.as_str()? == "" && fresh.field("autoStart")?.as_bool()? == false
+    assert fresh.field("context")?.kind()? is .Null && fresh.field("source")?.field("id")?.as_str()? == "parent"
+    // Bare /btw starts a fresh empty panel even when a same-source draft is retained.
+    let retained = protocol.side_chat_bootstrap_parse(r#"{"id":"draft","source":{"id":"parent"},"prompt":"retained draft","title":"Side chat","context":null}"#)?
+    side_chat_apply_panel(mut a.panels, .Some(retained), .None, .None)
+    side_chat_clear_effects(mut a)
+    let empty: Vec<protocol.SideChatSegment> = []
+    assert side_chat_open(mut a, mut c, "parent", "", empty, false, SideChatOpenOptions {}, SIDE_CHAT_ENV_OK)
+    assert a.effects.reopen_tabs.is_empty() && a.effects.open_panel.len() == 1
+    let bare = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert bare.field("prompt")?.as_str()? == "" && bare.field("autoStart")?.as_bool()? == false
+    // An auxiliary child can never open or replace a conversation.
+    side_chat_retain_auxiliary(mut a.panels, "parent")
+    side_chat_clear_effects(mut a)
+    let no_segments: Vec<protocol.SideChatSegment> = []
+    let checks_before = a.capability_checks
+    assert !side_chat_open(mut a, mut c, "parent", "nested question", no_segments, false, SideChatOpenOptions {}, SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.is_empty() && c.take().is_none() && a.capability_checks == checks_before
+    assert !side_chat_add_selection(mut a, mut c, "parent", "quote", SIDE_CHAT_ENV_OK)
+}
+
+test "reopens the same-source entry without replacing its draft or child" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let entry = protocol.side_chat_bootstrap_parse(r#"{"id":"draft","source":{"id":"parent"},"prompt":"unsent draft","title":"Side chat","context":null,"existingThreadId":"child"}"#)?
+    side_chat_apply_panel(mut a.panels, .Some(entry.clone()), .None, .None)
+    side_chat_clear_effects(mut a)
+    assert side_chat_show(mut a, mut c, "parent", SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.is_empty() && a.effects.open_window.is_empty()
+    assert a.effects.reopen_tabs == ["sideChat"]
+    let .Some(kept) = a.panels.entry.clone() else { assert false; return }
+    assert kept.id == "draft" && kept.prompt == "unsent draft" && kept.existing_thread_id == "child"
+    assert side_chat_auxiliary_has(a.panels, "child")
+    assert c.take().is_none() && a.capability_checks == 0
+}
+
+test "walks authoritative history and preserves the original request beyond the visible tail" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let ctx = SideChatContext.new()
+    assert side_chat_context_start(mut ctx, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-history-items" && first.method == "GET"
+    assert first.path == "/api/threads/parent/history/items?reads=bounded-v1&limit=500&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert !first.path.contains("beforePosition") && !first.path.contains("notices")
+    assert c.accept(first, 200, side_chat_page([side_chat_user("recent", "recent question")], .Some(5), protocol.SIDE_CHAT_READS), "")
+    assert side_chat_context_update(mut ctx, mut c)
+    assert !ctx.done && ctx.page == 1 && ctx.before == .Some(5) && ctx.proof
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "thread-history-items"
+    assert second.path == "/api/threads/parent/history/items?reads=bounded-v1&limit=500&beforePosition=5&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert !second.path.contains("notices")
+    assert c.accept(second, 200, side_chat_page([side_chat_user("original", "original marker-42")], .None, protocol.SIDE_CHAT_READS), "")
+    assert side_chat_context_update(mut ctx, mut c)
+    assert ctx.done && !ctx.failed && ctx.token == 0
+    let .Some(result) = ctx.result.clone() else { assert false; return }
+    let original = result.summary.find("original marker-42") ?? 999999u64
+    let recent = result.summary.find("recent question") ?? 0u64
+    assert original < recent
+    assert result.source_provider == "neutral-gui" && result.source_session_id == "parent"
+    assert result.content_kind == "transcript" && result.extracted_at.ends_with("Z")
+    assert result.worktree_path.is_empty()
+    assert side_chat_context_update(mut ctx, mut c) == false
+    assert c.take().is_none()
+}
+
+test "keeps failed tool output and recent rows under a bounded budget" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let ctx = SideChatContext.new()
+    assert side_chat_context_start(mut ctx, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},10000)
+    let .Some(req) = c.take() else { assert false; return }
+    let items: Vec<str> = []
+    items.push(side_chat_user("original", "original ask"))
+    for index in 0..20u64 {
+        items.push(side_chat_user("long-$index", std.text.repeat("x", 2000u64)))
+    }
+    items.push(side_chat_command("failed", "pnpm build", 1i64, "error: missing module"))
+    assert c.accept(req, 200, side_chat_page(items, .None, protocol.SIDE_CHAT_READS), "")
+    assert side_chat_context_update(mut ctx, mut c)
+    assert ctx.done && !ctx.failed
+    let .Some(result) = ctx.result.clone() else { assert false; return }
+    assert result.summary.contains("original ask")
+    assert result.summary.contains("error: missing module")
+    assert result.summary.contains("exit 1")
+    assert result.summary.contains("[earlier turns omitted]")
+    assert protocol.utf16_len(result.summary) <= 10000
+}
+
+test "refuses a broken cursor or lost connection rather than claiming complete context" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let ctx = SideChatContext.new()
+    assert side_chat_context_start(mut ctx, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, side_chat_page([side_chat_user("one", "ask")], .Some(5), protocol.SIDE_CHAT_READS), "")
+    assert side_chat_context_update(mut ctx, mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.path.contains("beforePosition=5")
+    assert c.accept(second, 200, side_chat_page([side_chat_user("two", "ask")], .Some(5), protocol.SIDE_CHAT_READS), "")
+    assert side_chat_context_update(mut ctx, mut c)
+    assert ctx.failed && !ctx.done && ctx.result.is_none()
+    assert ctx.error=="Side chat history cursor did not advance" && c.take().is_none()
+    let lost = SideChatContext.new()
+    assert side_chat_context_start(mut lost, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    let .Some(pending) = c.take() else { assert false; return }
+    c.disconnect()
+    assert side_chat_context_update(mut lost, mut c)
+    assert lost.failed && lost.result.is_none() && lost.error.contains("connection changed")
+    assert !c.accept(pending, 200, side_chat_page([], .None, protocol.SIDE_CHAT_READS), "")
+    assert c.jobs.is_empty()
+}
+
+test "side chat context retries after failure and releases only the owning connection" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let ctx = SideChatContext.new()
+    assert side_chat_context_start(mut ctx, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 503, r#"{"error":{"code":"host_busy","message":"Try again later."}}"#, "")
+    assert side_chat_context_update(mut ctx, mut c)
+    assert ctx.failed && ctx.error == "Try again later."
+    assert side_chat_context_retry(mut ctx, mut c)
+    let .Some(retry) = c.take() else { assert false; return }
+    side_chat_context_cancel(mut ctx, mut c)
+    assert ctx.cancelled
+    assert c.accept(retry, 200, side_chat_page([], .None, protocol.SIDE_CHAT_READS), "")
+    assert c.take().is_none() && c.jobs.is_empty()
+}
+
+test "reads a fresh parent snapshot for every message rather than reusing the opening context" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let t = SideChatTurnContext.new()
+    assert side_chat_turn_begin(mut t, mut c, SideChatParent {source_id:"parent",config:"{\"model\":\"default\"}",provider:"neutral-gui",session_id:"parent"})
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-history-items"
+    assert t.parent_config == "{\"model\":\"default\"}" && t.budget == 50000
+    assert c.accept(first, 200, side_chat_page([side_chat_user("one", "first answer")], .None, protocol.SIDE_CHAT_READS), "")
+    assert side_chat_turn_update(mut t, mut c)
+    assert t.completed && t.error.is_empty()
+    let .Some(result) = t.result.clone() else { assert false; return }
+    assert result.contains("first answer")
+    c.workspace.threads[0].config = "{\"model\":\"alternate\",\"contextSize\":\"32k\"}"
+    let second_turn = SideChatTurnContext.new()
+    assert side_chat_turn_begin(mut second_turn, mut c, SideChatParent {source_id:"parent",config:"{\"model\":\"default\"}",provider:"neutral-gui",session_id:"parent"})
+    assert second_turn.parent_config.contains("alternate") && second_turn.budget == 44800
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "thread-history-items"
+    assert c.accept(second, 200, side_chat_page([side_chat_user("two", "new main-chat answer")], .None, protocol.SIDE_CHAT_READS), "")
+    assert side_chat_turn_update(mut second_turn, mut c)
+    let .Some(updated) = second_turn.result.clone() else { assert false; return }
+    assert updated.contains("new main-chat answer") && !updated.contains("first answer")
+    assert second_turn.completed && second_turn.error.is_empty()
+}
+
+test "refuses the send when the latest snapshot cannot be read" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let t = SideChatTurnContext.new()
+    assert side_chat_turn_begin(mut t, mut c, SideChatParent {source_id:"parent",config:"{\"model\":\"default\"}",provider:"neutral-gui",session_id:"parent"})
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 503, r#"{"error":{"code":"host_busy","message":"disconnected"}}"#, "")
+    assert side_chat_turn_update(mut t, mut c)
+    assert t.completed && t.result.is_none()
+    assert t.error.contains("Could not read the thread context for side chat")
+    assert c.take().is_none()
+    let forbidden = provide { std.sys.Host } { side_chat_connection()? }
+    forbidden.scopes = protocol.scope_bit("session:operate")
+    let denied = SideChatTurnContext.new()
+    assert !side_chat_turn_begin(mut denied, mut forbidden, SideChatParent {source_id:"parent",config:"{\"model\":\"default\"}",provider:"neutral-gui",session_id:"parent"})
+    assert denied.completed && denied.error.contains("Could not read the thread context for side chat")
+    assert forbidden.take().is_none()
+}
+
+test "side chat launch generates typed payloads and isolates credentials" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let project = c.workspace.projects[0].location.clone()
+    let segments: Vec<protocol.SideChatSegment> = [protocol.side_chat_attachment("/fixture/image.png", "image/png"), protocol.side_chat_selection("quoted")]
+    let launch = protocol.side_chat_launch_input("Why?", segments, "private marker")
+    let payload=protocol.side_chat_start_payload(protocol.SideChatLaunchOptions {
+        project_location_json:move project,worktree_path:"/fixture/tree",thread_id:"child-side",agent_kind:"neutral-gui",
+        config_json:"{\"model\":\"default\"}",has_segments:true,user_message_item_id:"user-side-1"
+    },launch)
+    let l = SideChatLaunchState.new()
+    assert side_chat_launch_start(mut l, mut c, payload)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.bearer == "access-secret"
+    assert protocol.call_name(req.body)? == "startThread"
+    assert !req.body.contains("access-secret") && !req.body.contains("refresh-secret")
+    let sent = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(req.body), "payload")?)
+    assert sent.field("threadId")?.as_str()? == "child-side"
+    assert sent.field("projectLocation")?.field("path")?.as_str()? == "/fixture/tree"
+    assert sent.field("presentationMode")?.as_str()? == "gui"
+    assert sent.field("prompt")?.as_str()? == "Why?"
+    assert sent.field("segments")?.index(1)?.field("content")?.as_str()? == "quoted"
+    assert sent.field("clientContext")?.field("conversationSnapshot")?.field("text")?.as_str()? == "private marker"
+    assert l.host == c.host_id && l.epoch == c.epoch && l.client == c.nonce && l.token != 0
+    assert c.accept(req, 200, "{\"result\":{\"threadId\":\"child-side\"}}", "")
+    assert side_chat_launch_update(mut l, mut c) == "succeeded"
+    assert l.thread_id == "child-side" && !l.uncertain && l.token == 0 && c.retained == 0
+}
+
+test "side chat launch handles permissions, definite failure, retry and uncertain reconciliation" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let project = c.workspace.projects[0].location.clone()
+    let launch = protocol.side_chat_launch_input("Why?", Vec.new<protocol.SideChatSegment>(), "")
+    let payload=protocol.side_chat_start_payload(protocol.SideChatLaunchOptions {
+        project_location_json:move project,worktree_path:"",thread_id:"child-side",agent_kind:"neutral-gui",
+        config_json:"{\"model\":\"default\"}",has_segments:false,user_message_item_id:"user-side-1"
+    },launch)
+    c.scopes = protocol.scope_bit("session:read")
+    let denied = SideChatLaunchState.new()
+    assert !side_chat_launch_start(mut denied, mut c, payload)
+    assert denied.status == "failed" && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    let l = SideChatLaunchState.new()
+    assert side_chat_launch_start(mut l, mut c, payload)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 400, r#"{"error":{"code":"invalid_launch","message":"bad config"}}"#, "")
+    assert side_chat_launch_update(mut l, mut c) == "failed"
+    assert !l.uncertain && l.retries == 1 && l.error == "bad config"
+    assert side_chat_launch_retry(mut l, mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.command == first.command && second.body == first.body
+    assert c.accept(second, 500, r#"{"error":{"code":"host_failure","message":"worker failed"}}"#, "")
+    assert side_chat_launch_update(mut l, mut c) == "uncertain"
+    assert l.uncertain && !side_chat_launch_retry(mut l, mut c) && c.take().is_none()
+    c.epoch += 1
+    assert !side_chat_launch_reconcile(mut l, c, true, "child-side")
+    c.epoch -= 1
+    assert side_chat_launch_reconcile(mut l, c, true, "child-side")
+    assert l.status == "succeeded" && l.thread_id == "child-side" && !l.uncertain
+}
+
+test "side chat launch cancellation and stale epochs never touch another generation" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let project = c.workspace.projects[0].location.clone()
+    let launch = protocol.side_chat_launch_input("Why?", Vec.new<protocol.SideChatSegment>(), "")
+    let payload=protocol.side_chat_start_payload(protocol.SideChatLaunchOptions {
+        project_location_json:move project,worktree_path:"",thread_id:"child-side",agent_kind:"neutral-gui",
+        config_json:"{\"model\":\"default\"}",has_segments:false,user_message_item_id:"user-side-1"
+    },launch)
+    let l = SideChatLaunchState.new()
+    assert side_chat_launch_start(mut l, mut c, payload)
+    assert l.token != 0 && !c.queue.is_empty()
+    side_chat_launch_cancel(mut l, mut c)
+    assert l.status == "cancelled" && c.take().is_none() && c.jobs.is_empty()
+    let stale = SideChatLaunchState.new()
+    assert side_chat_launch_start(mut stale, mut c, payload)
+    let token = stale.token
+    c.epoch += 1
+    assert side_chat_launch_update(mut stale, mut c) == "failed"
+    assert stale.uncertain && stale.token == 0 && stale.error.contains("Connection changed")
+    assert !side_chat_launch_reconcile(mut stale, c, true, "child-side")
+    // The stale cancel does not retract anything on the changed generation.
+    side_chat_launch_cancel(mut stale, mut c)
+    assert stale.status == "cancelled" && token != 0
+}
+
+test "side chat outbox preserves terminal and uncertain submission states" {
+    let outbox = SideChatOutbox.new()
+    let id = side_chat_outbox_preserve(mut outbox, "parent", "side-chat", Vec.new<protocol.SideChatSegment>(), Vec.new<protocol.SideChatSegment>(), Vec.new<protocol.SideChatAttachment>(), "{}")
+    assert side_chat_outbox_claim(mut outbox, id) && !side_chat_outbox_claim(mut outbox, id)
+    assert side_chat_outbox_update(mut outbox, id, "uncertain")
+    assert !side_chat_outbox_update(mut outbox, id, "failed")
+    assert side_chat_outbox_update(mut outbox, id, "accepted")
+    assert !side_chat_outbox_update(mut outbox, id, "uncertain")
+    assert side_chat_outbox_accept(mut outbox, id)
+    assert side_chat_outbox_list(outbox).is_empty()
+}
+
+priv fn side_chat_texts(values: Vec<str>) -> Vec<protocol.SideChatSegment> {
+    let segments: Vec<protocol.SideChatSegment> = []
+    for value in values { segments.push(protocol.side_chat_text(value)) }
+    move segments
+}
+
+test "keeps attachments in the parent draft when opening an empty side composer" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    let attachment = protocol.SideChatAttachment { id: "file", path: "/fixture/note.txt", name: "note.txt", is_image: false }
+    let attachments: Vec<protocol.SideChatAttachment> = [attachment]
+    let attachment_segments: Vec<protocol.SideChatSegment> = [protocol.side_chat_attachment("/fixture/note.txt", "")]
+    side_chat_composer_set_attachments(mut comp, attachments, attachment_segments)
+    let segments = side_chat_texts(["/btw"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.len() == 1
+    let payload = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert payload.field("prompt")?.as_str()? == "" && payload.field("autoStart")?.as_bool()? == false
+    assert payload.get_field("segments")?.is_none()
+    assert comp.effects.attachment_clears == 0 && comp.effects.mention_clears == 1
+    assert comp.effects.saved_drafts.len() == 1
+    let saved = comp.effects.saved_drafts[0].clone()
+    assert saved.thread == "parent" && saved.segments.is_empty()
+    assert saved.attachments.len() == 1 && saved.attachments[0].id == "file"
+    assert saved.attachments[0].path == "/fixture/note.txt" && saved.attachments[0].name == "note.txt"
+    assert !saved.attachments[0].is_image && comp.draft_attachments.len() == 1
+    assert payload.field("source")?.field("id")?.as_str()? == "parent"
+    assert comp.effects.cleared_drafts.is_empty() && c.take().is_none()
+}
+
+test "opens an empty side composer for bare /btw without sending or steering" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    let segments = side_chat_texts(["/btw"])
+    side_chat_composer_set_draft(mut comp, segments)
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.len() == 1
+    let payload = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert payload.field("prompt")?.as_str()? == "" && payload.field("autoStart")?.as_bool()? == false
+    assert comp.effects.optimistic_events.is_empty() && comp.effects.runtime_updates.is_empty()
+    assert comp.effects.saved_drafts.is_empty() && comp.effects.denied.is_empty()
+    assert comp.outbox.records.is_empty() && c.take().is_none()
+    assert comp.effects.cleared_drafts.len() == 1
+}
+
+test "routes side chat before denial, queue, steer and ordinary input" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    comp.active_request = "approval"
+    comp.approval_deny_option = "deny"
+    comp.follow_up_behavior = "queue"
+    comp.uses_pending_steer_path = true
+    let segments = side_chat_texts(["/btw why?"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.len() == 1
+    let payload = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert payload.field("prompt")?.as_str()? == "why?"
+    assert payload.field("autoStart")?.as_bool()? == true
+    let question_segments = protocol.side_chat_segments_parse(protocol.field_json(payload, "segments")?)?
+    assert question_segments.len() == 1 && question_segments[0].kind == "text" && question_segments[0].content == "why?"
+    assert payload.field("source")?.field("id")?.as_str()? == "parent"
+    let submission_id = payload.field("id")?.as_str()?
+    let .Some(record) = side_chat_outbox_find(comp.outbox, submission_id) else { assert false; return }
+    assert record.intent == "side-chat" && record.state == "dispatching"
+    side_chat_composer_settle_submission(mut comp, submission_id, "accepted")
+    assert side_chat_composer_open_complete(mut comp,mut a,c,side_chat_open_ticket(a,"parent"),true)
+    assert comp.effects.mention_clears == 1 && comp.effects.denied.is_empty()
+    assert comp.effects.optimistic_events.is_empty() && comp.is_submitting == false
+    assert comp.outbox.records.is_empty() && c.take().is_none()
+}
+
+test "keeps side routing with nonleading skill chips and attachments" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    let attachment_segments: Vec<protocol.SideChatSegment> = [protocol.side_chat_attachment("/fixture/diagram.png", "image/png")]
+    side_chat_composer_set_attachments(mut comp, Vec.new<protocol.SideChatAttachment>(), attachment_segments)
+    let skill = protocol.SideChatSegment {
+        kind: "skill", name: "explain", invocation: "/explain", provider: "neutral-gui",
+        scope: "project", skill_path: "/fixture/SKILL.md"
+    }
+    let segments: Vec<protocol.SideChatSegment> = [protocol.side_chat_text("/btw explain "), skill]
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.len() == 1
+    let payload = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    assert payload.field("prompt")?.as_str()? == "explain /explain"
+    let sent = payload.field("segments")?
+    assert sent.index(0)?.field("kind")?.as_str()? == "attachment"
+    assert sent.index(0)?.field("path")?.as_str()? == "/fixture/diagram.png"
+    assert sent.index(0)?.field("mimeType")?.as_str()? == "image/png"
+    assert sent.index(1)?.field("kind")?.as_str()? == "text"
+    assert sent.index(1)?.field("content")?.as_str()? == "explain "
+    assert sent.index(2)?.field("kind")?.as_str()? == "skill"
+    assert sent.index(2)?.field("invocation")?.as_str()? == "/explain"
+    assert sent.index(2)?.field("provider")?.as_str()? == "neutral-gui"
+    assert sent.index(2)?.field("scope")?.as_str()? == "project"
+    assert sent.index(2)?.field("path")?.as_str()? == "/fixture/SKILL.md"
+    assert comp.effects.denied.is_empty() && c.take().is_none()
+}
+
+test "does not clear the parent composer when the side chat window cannot open" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    let segments = side_chat_texts(["/btw question"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    assert a.effects.open_panel.len() == 1
+    assert !side_chat_composer_open_complete(mut comp,mut a,c,side_chat_open_ticket(a,"parent"),false)
+    assert comp.effects.mention_clears == 0 && comp.effects.attachment_clears == 0
+    assert comp.effects.cleared_drafts.is_empty() && comp.draft_segments.is_empty()
+    assert comp.outbox.records.is_empty() && comp.is_submitting == false
+}
+
+test "preserves a new draft typed while the context read is pending" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    let segments = side_chat_texts(["/btw question"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    let payload = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    let submission_id = payload.field("id")?.as_str()?
+    side_chat_composer_set_draft(mut comp, side_chat_texts(["next main question"]))
+    side_chat_composer_settle_submission(mut comp, submission_id, "accepted")
+    assert side_chat_composer_open_complete(mut comp,mut a,c,side_chat_open_ticket(a,"parent"),true)
+    assert comp.effects.mention_clears == 0 && comp.effects.attachment_clears == 0
+    assert protocol.side_chat_segments_json(comp.draft_segments).contains("next main question")
+    assert comp.outbox.records.is_empty() && comp.is_submitting == false
+}
+
+test "retains uncertain side-chat submissions and preserves failed ones when the parent editor changed" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    let segments = side_chat_texts(["/btw uncertain question"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    let first_payload = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    let first_id = first_payload.field("id")?.as_str()?
+    side_chat_composer_settle_submission(mut comp, first_id, "uncertain")
+    assert side_chat_composer_open_complete(mut comp,mut a,c,side_chat_open_ticket(a,"parent"),true)
+    let .Some(record) = side_chat_outbox_find(comp.outbox, first_id) else { assert false; return }
+    assert record.state == "uncertain" && comp.is_submitting == false
+    assert side_chat_outbox_list(comp.outbox).len() == 1
+    let a2 = SideChatActions {}
+    let second = SideChatComposer.new("parent")
+    let failed_segments = side_chat_texts(["/btw failed after edit"])
+    assert side_chat_composer_submit(mut second, mut a2, mut c, failed_segments, SIDE_CHAT_ENV_OK)
+    let payload = std.json.Cursor.new(a2.effects.open_panel[0].clone())
+    let second_id = payload.field("id")?.as_str()?
+    side_chat_composer_set_draft(mut second, side_chat_texts(["edited parent prompt"]))
+    side_chat_composer_settle_submission(mut second, second_id, "failed")
+    assert !side_chat_composer_open_complete(mut second,mut a2,c,side_chat_open_ticket(a2,"parent"),false)
+    let .Some(failed) = side_chat_outbox_find(second.outbox, second_id) else { assert false; return }
+    assert failed.state == "failed" && second.is_submitting == false
+}
+
+test "clears the parent composer immediately when /btw opens the side chat without waiting for launch completion" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    let segments = side_chat_texts(["/btw fast open"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    let payload = std.json.Cursor.new(a.effects.open_panel[0].clone())
+    let first_id = payload.field("id")?.as_str()?
+    let .Some(record) = side_chat_outbox_find(comp.outbox, first_id) else { assert false; return }
+    assert record.state == "dispatching"
+    assert side_chat_composer_open_complete(mut comp,mut a,c,side_chat_open_ticket(a,"parent"),true)
+    assert comp.effects.mention_clears == 1 && comp.is_submitting == false
+    let .Some(pending_record) = side_chat_outbox_find(comp.outbox, first_id) else { assert false; return }
+    assert pending_record.state == "dispatching"
+    side_chat_composer_settle_submission(mut comp, first_id, "accepted")
+    assert comp.outbox.records.is_empty() && comp.is_submitting == false
+    let a2 = SideChatActions {}
+    let failed = SideChatComposer.new("parent")
+    let failed_segments = side_chat_texts(["/btw child fails"])
+    assert side_chat_composer_submit(mut failed, mut a2, mut c, failed_segments, SIDE_CHAT_ENV_OK)
+    let second_payload = std.json.Cursor.new(a2.effects.open_panel[0].clone())
+    let second_id = second_payload.field("id")?.as_str()?
+    assert side_chat_composer_open_complete(mut failed,mut a2,c,side_chat_open_ticket(a2,"parent"),true)
+    assert failed.effects.mention_clears == 1 && failed.is_submitting == false
+    side_chat_composer_settle_submission(mut failed, second_id, "failed")
+    assert side_chat_outbox_find(failed.outbox, second_id).is_none()
+    assert failed.is_submitting == false
+}
+
+test "keeps a fresh hidden snapshot with each queued message" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    comp.uses_pending_steer_path = true
+    comp.follow_up_behavior = "queue"
+    comp.capture_context = true
+    comp.active_request = ""
+    let segments = side_chat_texts(["follow-up question"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    let .Some(ctx_req) = c.take() else { assert false; return }
+    assert ctx_req.operation == "thread-history-items"
+    assert c.accept(ctx_req, 200, side_chat_page([side_chat_user("u", "new parent answer")], .None, protocol.SIDE_CHAT_READS), "")
+    assert side_chat_composer_update(mut comp, mut c)
+    let .Some(queue_req) = c.take() else { assert false; return }
+    assert queue_req.operation == "procedure-call"
+    let sent = std.json.Cursor.new(queue_req.body)
+    assert protocol.call_name(queue_req.body)? == "queueThreadFollowUp"
+    let payload = sent.field("payload")?
+    assert payload.field("threadId")?.as_str()? == "parent"
+    assert payload.field("prompt")?.as_str()? == "follow-up question"
+    assert payload.field("clientContext")?.field("conversationSnapshot")?.field("text")?.as_str()?.contains("new parent answer")
+    assert payload.get_field("contextSummary")?.is_none()
+    assert c.accept(queue_req, 200, "{}", "")
+    assert side_chat_composer_update(mut comp, mut c)
+    assert comp.outbox.records.is_empty() && comp.is_submitting == false && c.take().is_none()
+}
+
+test "keeps a locally rejected context capture retryable after preservation finishes" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    comp.uses_pending_steer_path = true
+    comp.follow_up_behavior = "queue"
+    comp.capture_context = true
+    comp.active_request = ""
+    let segments = side_chat_texts(["retry after context recovers"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    let .Some(rejected) = c.take() else { assert false; return }
+    assert c.accept(rejected, 503, r#"{"error":{"code":"host_busy","message":"context unavailable"}}"#, "")
+    assert side_chat_composer_update(mut comp, mut c)
+    assert c.take().is_none() && comp.outbox.records.is_empty() && comp.is_submitting == false
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    let .Some(ctx_req) = c.take() else { assert false; return }
+    assert c.accept(ctx_req, 200, side_chat_page([side_chat_user("u", "context recovered")], .None, protocol.SIDE_CHAT_READS), "")
+    assert side_chat_composer_update(mut comp, mut c)
+    let .Some(queue_req) = c.take() else { assert false; return }
+    assert queue_req.operation == "procedure-call" && protocol.call_name(queue_req.body)? == "queueThreadFollowUp"
+    let payload = std.json.Cursor.new(queue_req.body).field("payload")?
+    assert payload.field("prompt")?.as_str()? == "retry after context recovers"
+    assert payload.field("clientContext")?.field("conversationSnapshot")?.field("text")?.as_str()?.contains("context recovered")
+    assert c.accept(queue_req, 200, "{}", "")
+    assert side_chat_composer_update(mut comp, mut c)
+    assert c.take().is_none()
+}
+
+test "retains the draft and does not send when required context rejects" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    comp.uses_pending_steer_path = true
+    comp.follow_up_behavior = "steer"
+    comp.capture_context = true
+    comp.active_request = "approval"
+    comp.approval_deny_option = "deny"
+    let segments = side_chat_texts(["follow-up question"])
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    let .Some(ctx_req) = c.take() else { assert false; return }
+    assert c.accept(ctx_req, 503, r#"{"error":{"code":"host_busy","message":"latest context unavailable"}}"#, "")
+    assert side_chat_composer_update(mut comp, mut c)
+    assert c.take().is_none()
+    assert comp.effects.denied.is_empty() && comp.effects.optimistic_events.is_empty()
+    assert comp.effects.saved_drafts.len() == 1
+    let saved = comp.effects.saved_drafts[0].clone()
+    assert saved.thread == "parent"
+    assert protocol.side_chat_segments_json(saved.segments) == "[{\"kind\":\"text\",\"content\":\"follow-up question\"}]"
+    assert comp.outbox.records.is_empty() && comp.is_submitting == false
+}
+
+test "clears the composer and paints the optimistic user message before slow context capture finishes, and rolls back if context rejects" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    let a = SideChatActions {}
+    let comp = SideChatComposer.new("parent")
+    comp.uses_pending_steer_path = false
+    comp.capture_context = true
+    comp.active_request = ""
+    let segments = side_chat_texts(["side follow-up"])
+    side_chat_composer_set_draft(mut comp, segments)
+    assert side_chat_composer_submit(mut comp, mut a, mut c, segments, SIDE_CHAT_ENV_OK)
+    assert comp.effects.mention_clears == 1 && comp.effects.attachment_clears == 1
+    assert comp.draft_segments.is_empty() && comp.effects.optimistic_events.len() >= 2
+    assert comp.effects.optimistic_events[0].kind == "item.started" && comp.effects.optimistic_events[0].item_type == "user_message"
+    assert comp.effects.optimistic_events[0].item_id.starts_with("user-")
+    assert comp.effects.optimistic_events[0].json.contains("\"type\":\"item.started\"")
+    assert comp.effects.optimistic_events[0].json.contains("\"itemType\":\"user_message\"")
+    assert comp.effects.runtime_updates.len() == 1 && comp.effects.runtime_updates[0].status == "working"
+    assert comp.effects.runtime_updates[0].attention == "working"
+    let .Some(ctx_req) = c.take() else { assert false; return }
+    assert ctx_req.operation == "thread-history-items" && c.take().is_none()
+    assert c.accept(ctx_req, 200, side_chat_page([side_chat_user("u", "parent snapshot")], .None, protocol.SIDE_CHAT_READS), "")
+    assert side_chat_composer_update(mut comp, mut c)
+    let .Some(send_req) = c.take() else { assert false; return }
+    assert send_req.operation == "thread-send" && send_req.path == "/api/threads/parent/send"
+    let sent = std.json.Cursor.new(send_req.body)
+    assert sent.field("prompt")?.as_str()? == "side follow-up"
+    assert sent.field("clientContext")?.field("conversationSnapshot")?.field("text")?.as_str()?.contains("parent snapshot")
+    assert comp.effects.removed_items.is_empty()
+    assert c.accept(send_req, 200, "{\"ok\":true}", "")
+    assert side_chat_composer_update(mut comp, mut c)
+    assert comp.effects.removed_items.is_empty() && comp.is_submitting == false && comp.outbox.records.is_empty()
+    assert c.take().is_none()
+    let a2 = SideChatActions {}
+    let failing = SideChatComposer.new("parent")
+    failing.uses_pending_steer_path = false
+    failing.capture_context = true
+    failing.active_request = ""
+    let failing_segments = side_chat_texts(["will fail context"])
+    side_chat_composer_set_draft(mut failing, failing_segments)
+    assert side_chat_composer_submit(mut failing, mut a2, mut c, failing_segments, SIDE_CHAT_ENV_OK)
+    let .Some(fail_ctx) = c.take() else { assert false; return }
+    assert c.accept(fail_ctx, 503, r#"{"error":{"code":"host_busy","message":"snapshot failed"}}"#, "")
+    assert side_chat_composer_update(mut failing, mut c)
+    assert failing.effects.removed_items.len() == 1
+    assert failing.effects.removed_items[0].thread == "parent"
+    assert failing.effects.removed_items[0].item_id.starts_with("user-")
+    assert failing.effects.restored.len() == 1
+    assert protocol.side_chat_segments_json(failing.effects.restored[0].segments.clone()) == protocol.side_chat_segments_json(failing_segments)
+    assert protocol.side_chat_segments_json(failing.draft_segments).contains("will fail context")
+    assert failing.outbox.records.is_empty() && failing.is_submitting == false && c.take().is_none()
+}
+
+test "side chat context requires the bounded echo and live read permission" {
+    let c = provide { std.sys.Host } { side_chat_connection()? }
+    c.scopes = protocol.scope_bit("session:operate")
+    let denied = SideChatContext.new()
+    assert !side_chat_context_start(mut denied, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    assert denied.failed && denied.error.contains("permission") && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    let ctx = SideChatContext.new()
+    assert side_chat_context_start(mut ctx, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, side_chat_page([side_chat_user("one", "ask")], .Some(3), protocol.SIDE_CHAT_READS), "")
+    assert side_chat_context_update(mut ctx, mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 200, side_chat_page([side_chat_user("two", "older")], .None, ""), "")
+    assert side_chat_context_update(mut ctx, mut c)
+    assert ctx.failed && ctx.result.is_none() && ctx.error.contains("bounded")
+    let legacy = SideChatContext.new()
+    assert side_chat_context_start(mut legacy, mut c, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    let .Some(old) = c.take() else { assert false; return }
+    assert c.accept(old, 200, side_chat_page([side_chat_user("old", "legacy")], .None, ""), "")
+    assert side_chat_context_update(mut legacy, mut c)
+    assert legacy.failed && legacy.error.contains("requires bounded conversation history")
+    let unplugged = Connection.new()
+    let offline = SideChatContext.new()
+    assert !side_chat_context_start(mut offline, mut unplugged, SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    assert offline.failed && offline.error == "History connection unavailable for side chat snapshot"
+}
+
+test "side chat ownership closes disposed threads and replays hidden panel state" {
+    let s = SideChatState {}
+    let event = protocol.side_chat_ownership_parse(r#"{"threadIds":["child"],"hiddenThreadIds":["hidden"],"disposing":[{"id":"old-thread"}],"closedThreadId":"old-thread"}"#)?
+    side_chat_apply_ownership(mut s, event, true)
+    assert side_chat_auxiliary_has(s, "child") && s.native_hidden == ["hidden"]
+    assert side_chat_next_disposal(s) == .Some("old-thread")
+    assert side_chat_take_closed(mut s) == ""
+    side_chat_disposal_complete(mut s, "old-thread")
+    assert side_chat_next_disposal(s).is_none()
+    let closed = protocol.side_chat_ownership_parse(r#"{"threadIds":[],"closedThreadId":"closed-child"}"#)?
+    side_chat_apply_ownership(mut s, closed, true)
+    assert side_chat_take_closed(mut s) == "closed-child"
+    assert side_chat_take_closed(mut s) == ""
+    let entry = protocol.side_chat_bootstrap_parse(r#"{"id":"entry","source":{"id":"parent"},"prompt":"question","title":"Side chat","context":null}"#)?
+    let replay = protocol.side_chat_ownership_parse(r#"{"threadIds":["child"],"panel":{"id":"entry","source":{"id":"parent"},"prompt":"question","title":"Side chat","context":null},"detachedIds":[]}"#)?
+    side_chat_apply_ownership(mut s, replay, true)
+    assert side_chat_auxiliary_has(s, "child")
+    assert s.native_hidden == ["child", "hidden"]
+    let .Some(shown) = s.entry.clone() else { assert false; return }
+    assert shown.prompt == "question" && s.right_panel_tab == "sideChat"
+    let hidden_again = protocol.side_chat_ownership_parse(r#"{"threadIds":["child"]}"#)?
+    side_chat_apply_ownership(mut s, hidden_again, false)
+    assert side_chat_auxiliary_has(s, "child") && s.entry is .Some(_)
+    let _ = entry
+}
+
+test "a rejected side question cannot be retried on another owner or accepted as a different launch" {
+    let c=provide {std.sys.Host} {side_chat_connection()?}
+    let source=c.workspace.projects[0].location.clone()
+    let content=protocol.side_chat_launch_input("Private question",[],"private transcript")
+    let payload=protocol.side_chat_start_payload(protocol.SideChatLaunchOptions {
+        project_location_json:move source,thread_id:"child-side",agent_kind:"neutral-gui",config_json:"{\"model\":\"default\"}"
+    },content)
+    let l=SideChatLaunchState.new()
+    assert side_chat_launch_start(mut l,mut c,payload)
+    let .Some(req)=c.take() else {assert false;return}
+    assert c.accept(req,400,r#"{"error":{"code":"invalid_launch","message":"bad config"}}"#,"")
+    assert side_chat_launch_update(mut l,mut c)=="failed"
+    let host=c.host_id.clone()
+    c.host_id="another-owner"
+    assert !side_chat_launch_retry(mut l,mut c) && c.take().is_none()
+    c.host_id=move host
+    c.epoch+=1
+    assert !side_chat_launch_retry(mut l,mut c) && c.take().is_none()
+    c.epoch-=1
+    assert side_chat_launch_retry(mut l,mut c)
+    let .Some(retry)=c.take() else {assert false;return}
+    assert c.accept(retry,200,r#"{"result":{"threadId":"unrelated"}}"#,"")
+    assert side_chat_launch_update(mut l,mut c)=="uncertain" && l.uncertain
+    assert !side_chat_launch_reconcile(mut l,c,true,"unrelated")
+    assert !side_chat_launch_start(mut l,mut c,payload)
+    assert !side_chat_launch_retry(mut l,mut c) && c.take().is_none()
+    assert side_chat_launch_reconcile(mut l,c,true,"child-side")
+    assert l.status=="succeeded" && l.payload.is_empty()
+}
+
+test "side snapshot retry remains bound to its connection and cancellation drops private rows" {
+    let c=provide {std.sys.Host} {side_chat_connection()?}
+    let ctx=SideChatContext.new()
+    assert side_chat_context_start(mut ctx,mut c,SideChatParent {source_id:"parent",provider:"neutral-gui",session_id:"parent"},50000)
+    let .Some(req)=c.take() else {assert false;return}
+    assert c.accept(req,200,side_chat_page([side_chat_user("one","private turn")],.Some(5),protocol.SIDE_CHAT_READS),"")
+    assert side_chat_context_update(mut ctx,mut c) && !ctx.rows.is_empty()
+    side_chat_context_cancel(mut ctx,mut c)
+    assert ctx.rows.is_empty() && ctx.first_user_text.is_empty() && ctx.result.is_none()
+    c.nonce="other-client"
+    assert !side_chat_context_retry(mut ctx,mut c)
+    assert c.take().is_none()
+}
+
+test "a stale side panel acknowledgement cannot clear a new question or disclose it to another client" {
+    let c=provide {std.sys.Host} {side_chat_connection()?}
+    let a=SideChatActions {}
+    let comp=SideChatComposer.new("parent")
+    let question=side_chat_texts(["/btw private"])
+    side_chat_composer_set_draft(mut comp,question)
+    assert side_chat_composer_submit(mut comp,mut a,mut c,question,SIDE_CHAT_ENV_OK)
+    let ticket=side_chat_open_ticket(a,"parent")
+    assert ticket!=0 && !a.effects.open_panel.is_empty()
+    assert !side_chat_composer_open_complete(mut comp,mut a,c,ticket+1,true)
+    assert comp.pending.is_some() && !comp.draft_segments.is_empty()
+    c.nonce="replacement"
+    assert side_chat_bind(mut a,c)
+    assert a.effects.open_panel.is_empty() && a.probes.is_empty() && a.opening.is_empty()
+    assert !side_chat_composer_open_complete(mut comp,mut a,c,ticket,true)
+    assert comp.pending.is_none() && !comp.draft_segments.is_empty()
+    assert a.panels.entry.is_none() && comp.effects.mention_clears==0
+}

@@ -1,0 +1,270 @@
+namespace protocol
+
+// ---- prompt segments ----
+
+pub struct SideChatSegment {
+    pub kind: str
+    pub content: str = ""
+    pub path: str = ""
+    pub mime_type: str = ""
+    pub has_mime: bool = false
+    pub selection: bool = false
+    pub name: str = ""
+    pub invocation: str = ""
+    pub provider: str = ""
+    pub scope: str = ""
+    pub skill_path: str = ""
+    pub plugin_id: str = ""
+    pub plugin_name: str = ""
+    pub id: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub line_number: u64 = 0
+    pub side: str = ""
+    pub staged: bool = false
+    pub body: str = ""
+}
+
+pub fn side_chat_text(content: str) -> SideChatSegment {
+    SideChatSegment { kind: "text", content: content.clone() }
+}
+
+pub fn side_chat_selection(content: str) -> SideChatSegment {
+    SideChatSegment { kind: "text", content: content.clone(), selection: true }
+}
+
+pub fn side_chat_attachment(path: str, mime: str) -> SideChatSegment {
+    SideChatSegment { kind: "attachment", path: path.clone(), mime_type: mime.clone(), has_mime: !mime.is_empty() }
+}
+
+pub fn side_chat_segment_json(seg: SideChatSegment) -> str {
+    match seg.kind {
+        "text" => {
+            let extra = if seg.selection { ",\"selection\":true" } else { "" }
+            "{\"kind\":\"text\",\"content\":${std.json.encode(seg.content)}$extra}"
+        }
+        "attachment" => {
+            let mime = if seg.has_mime || !seg.mime_type.is_empty() { ",\"mimeType\":${std.json.encode(seg.mime_type)}" } else { "" }
+            "{\"kind\":\"attachment\",\"path\":${std.json.encode(seg.path)}$mime}"
+        }
+        "file" => "{\"kind\":\"file\",\"path\":${std.json.encode(seg.path)}}"
+        "skill" => {
+            let out = "{\"kind\":\"skill\",\"name\":${std.json.encode(seg.name)}"
+            if !seg.skill_path.is_empty() { out.push(",\"path\":${std.json.encode(seg.skill_path)}") }
+            out.push(",\"invocation\":${std.json.encode(seg.invocation)},\"provider\":${std.json.encode(seg.provider)},\"scope\":${std.json.encode(seg.scope)}")
+            if !seg.plugin_id.is_empty() { out.push(",\"pluginId\":${std.json.encode(seg.plugin_id)}") }
+            if !seg.plugin_name.is_empty() { out.push(",\"pluginName\":${std.json.encode(seg.plugin_name)}") }
+            out.push("}")
+            move out
+        }
+        "mcp" => "{\"kind\":\"mcp\",\"id\":${std.json.encode(seg.id)},\"name\":${std.json.encode(seg.name)}}"
+        "thread" => "{\"kind\":\"thread\",\"threadId\":${std.json.encode(seg.thread_id)},\"title\":${std.json.encode(seg.title)}}"
+        "diff_comment" => {
+            let staged = if seg.staged { "true" } else { "false" }
+            "{\"kind\":\"diff_comment\",\"path\":${std.json.encode(seg.path)},\"lineNumber\":${seg.line_number},\"side\":${std.json.encode(seg.side)},\"staged\":$staged,\"body\":${std.json.encode(seg.body)}}"
+        }
+        _ => "{\"kind\":${std.json.encode(seg.kind)}}"
+    }
+}
+
+pub fn side_chat_segments_json(segments: Vec<SideChatSegment>) -> str {
+    let out = "["
+    let first = true
+    for seg in segments {
+        if !first { out.push(",") }
+        first = false
+        out.push(side_chat_segment_json(seg))
+    }
+    out.push("]")
+    move out
+}
+
+pub fn side_chat_segment_parse(row: std.json.Cursor) -> SideChatSegment fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = required(row, "kind")?
+    let seg = SideChatSegment { kind: move kind }
+    match seg.kind {
+        "text" => {
+            seg.content = row.field("content")?.as_str()?
+            if row.get_field("selection")? is .Some(flag) {
+                if !(flag.kind()? is .Bool) { fail .Invalid }
+                seg.selection = flag.as_bool()?
+            }
+        }
+        "attachment" => {
+            seg.path = row.field("path")?.as_str()?
+            if row.get_field("mimeType")? is .Some(mime) {
+                seg.mime_type = mime.as_str()?
+                seg.has_mime = true
+            }
+        }
+        "file" => seg.path = row.field("path")?.as_str()?
+        "skill" => {
+            seg.name = required(row, "name")?
+            seg.invocation = required(row, "invocation")?
+            seg.provider = required(row, "provider")?
+            seg.scope = required(row, "scope")?
+            if seg.scope != "global" && seg.scope != "project" { fail .Invalid }
+            if row.get_field("path")? is .Some(value) { seg.skill_path = value.as_str()? }
+            if row.get_field("pluginId")? is .Some(value) { seg.plugin_id = value.as_str()? }
+            if row.get_field("pluginName")? is .Some(value) { seg.plugin_name = value.as_str()? }
+        }
+        "mcp" => {
+            seg.id = required(row, "id")?
+            seg.name = required(row, "name")?
+        }
+        "thread" => {
+            seg.thread_id = required(row, "threadId")?
+            seg.title = row.field("title")?.as_str()?
+        }
+        "diff_comment" => {
+            seg.path = required(row, "path")?
+            seg.line_number = row.field("lineNumber")?.as_u64()?
+            seg.side = row.field("side")?.as_str()?
+            if seg.side != "old" && seg.side != "new" { fail .Invalid }
+            seg.staged = row.field("staged")?.as_bool()?
+            seg.body = required(row, "body")?
+        }
+        _ => fail .Invalid
+    }
+    move seg
+}
+
+pub fn side_chat_segments_parse(text: str) -> Vec<SideChatSegment> fails { std.json.Bad, Rejection } {
+    let list = std.json.Cursor.new(text)
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<SideChatSegment> = []
+    while list.next_elem()? is .Some(row) {
+        if out.len() >= 4096 { fail .Limit }
+        out.push(side_chat_segment_parse(row)?)
+    }
+    move out
+}
+
+priv fn side_chat_diff_target(seg: SideChatSegment) -> str {
+    let side = if seg.side == "old" { "-" } else { "+" }
+    "${seg.path}:$side${seg.line_number}"
+}
+
+fn side_chat_segment_inline(seg: SideChatSegment) -> str {
+    let kind = seg.kind.clone()
+    match kind {
+        "file" | "attachment" => "@${seg.path}"
+        "skill" => seg.invocation.clone()
+        "diff_comment" => {
+            let state = if seg.staged { "staged" } else { "unstaged" }
+            "Review comment on ${side_chat_diff_target(seg)} ($state):\n${trim_js(seg.body)}"
+        }
+        "mcp" => "@${seg.name}"
+        "thread" => {
+            let label = if seg.title.is_empty() { seg.thread_id.clone() } else { seg.title.clone() }
+            "@$label"
+        }
+        "text" => seg.content.clone()
+        _ => ""
+    }
+}
+
+/// Flattened text used for command lookup: attachments are display-only.
+pub fn side_chat_flatten(segments: Vec<SideChatSegment>) -> str {
+    let raw = ""
+    for seg in segments {
+        if seg.kind == "attachment" { continue }
+        raw.push(side_chat_segment_inline(seg))
+    }
+    trim_js(raw)
+}
+
+pub fn side_chat_has_sendable(flat: str, segments: Vec<SideChatSegment>) -> bool {
+    if !trim_js(flat).is_empty() { return true }
+    segments.any { seg => seg.kind == "attachment" }
+}
+
+pub struct SideChatRoute {
+    pub prompt: str = ""
+    pub question_segments: Vec<SideChatSegment> = []
+}
+
+/// Applies the `/btw` local action over the first non-empty segment, keeping
+/// non-leading skill chips and attachments intact.
+pub fn side_chat_route_segments(segments: Vec<SideChatSegment>, presentation: str, supports: bool) -> Option<SideChatRoute> {
+    if segments.is_empty() { return .None }
+    let leading = segments.len()
+    for i in 0..segments.len() {
+        let seg = segments[i]
+        if seg.kind != "text" || !trim_js(seg.content).is_empty() {
+            leading = i
+            break
+        }
+    }
+    if leading >= segments.len() || segments[leading].kind != "text" { return .None }
+    let flat = side_chat_flatten(segments)
+    let .Some(prompt) = side_chat_command_prompt(flat, presentation, supports) else { return .None }
+    let next: Vec<SideChatSegment> = []
+    for i in 0..segments.len() {
+        let seg = segments[i].clone()
+        if i == leading {
+            let .Some(end) = side_chat_prefix_end(seg.content) else { return .None }
+            seg.content = seg.content[end..seg.content.len()].clone()
+        }
+        next.push(seg)
+    }
+    .Some(SideChatRoute { prompt: move prompt, question_segments: move next })
+}
+
+// ---- launch input snapshot ----
+
+pub struct SideChatLaunchInput {
+    pub prompt: str
+    pub segments: Vec<SideChatSegment> = []
+    pub has_context: bool = false
+    pub client_context: str = ""
+}
+
+pub fn side_chat_client_context(transcript: str) -> str {
+    if transcript.is_empty() { return "" }
+    let marker_len = utf16_len(SIDE_CHAT_OMIT_MARKER)
+    let limit = SIDE_CHAT_SNAPSHOT_MAX
+    let text = if utf16_len(transcript) > limit {
+        let available = limit - marker_len
+        let head_units = available / 2
+        let tail_units = available - head_units
+        let head = side_chat_slice_units(transcript, 0, head_units)
+        let total = utf16_len(transcript)
+        let tail = side_chat_slice_units(transcript, total - tail_units, total)
+        "$head$SIDE_CHAT_OMIT_MARKER$tail"
+    } else { transcript.clone() }
+    "{\"conversationSnapshot\":{\"text\":${std.json.encode(text)}}}"
+}
+
+/// Keeps only the user's question on the painted message and carries bounded
+/// parent context privately for the provider.
+pub fn side_chat_launch_input(question: str, segments: Vec<SideChatSegment>, transcript: str) -> SideChatLaunchInput {
+    let context = side_chat_client_context(transcript)
+    SideChatLaunchInput {
+        prompt: question.clone(), segments: segments.clone(), has_context: !context.is_empty(), client_context: move context
+    }
+}
+
+// ---- host capability ----
+
+pub fn side_chat_host_supports_checked(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return false }
+    let .Some(caps) = row.get_field("capabilities")? else { return false }
+    if !(caps.kind()? is .Object) { return false }
+    let .Some(snapshots) = caps.get_field("conversationSnapshots")? else { return false }
+    if !(snapshots.kind()? is .Object) { return false }
+    let .Some(versions) = snapshots.get_field("versions")? else { return false }
+    if !(versions.kind()? is .Array) { return false }
+    let list = versions
+    while list.next_elem()? is .Some(version) {
+        if version.kind()? is .Number && version.as_u64()? == 1 { return true }
+    }
+    false
+}
+
+pub fn side_chat_host_supports(text: str) -> bool {
+    if text.is_empty() { return false }
+    let supported: Option<bool> = try side_chat_host_supports_checked(std.json.Cursor.new(text))
+    supported ?? false
+}

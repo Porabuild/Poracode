@@ -1,0 +1,167 @@
+namespace state
+
+priv fn side_chat_composer_dispatch(mut comp: SideChatComposer, mut c: Connection, client_context: str) {
+    let .Some(pending) = comp.pending.clone() else { return }
+    let config = side_chat_composer_config(comp, c)
+    let has_segments = !pending.outgoing.is_empty()
+    let thread = pending.thread.clone()
+    let prompt = pending.prompt.clone()
+    let outgoing = pending.outgoing.clone()
+    let id = pending.submission_id.clone()
+    let _ = side_chat_outbox_claim(mut comp.outbox, id)
+    let token: Option<u64> = .None
+    let operation = ""
+    if pending.route == "queue" {
+        let payload = protocol.side_chat_queue_payload(thread, config, prompt, outgoing, has_segments, client_context)
+        token = try c.call("queueThreadFollowUp", payload)
+        operation = "queueThreadFollowUp"
+    } else if pending.route == "steer" {
+        let payload = protocol.side_chat_steer_payload(config, prompt, outgoing, has_segments, client_context)
+        let path = "/api/threads/${protocol.encode_param(thread)}/steer/set"
+        token = try c.request_json("thread-steer-set", Command { path: move path, body: payload })
+        operation = "thread-steer-set"
+    } else {
+        let payload = protocol.side_chat_send_payload(config, prompt, outgoing, has_segments, client_context, pending.optimistic_item_id)
+        let path = "/api/threads/${protocol.encode_param(thread)}/send"
+        token = try c.request_json("thread-send", Command { path: move path, body: payload })
+        operation = "thread-send"
+    }
+    match token {
+        .Some(ticket) => {
+            pending.token = ticket
+            pending.host = c.host_id.clone()
+            pending.epoch = c.epoch
+            pending.client = c.nonce.clone()
+            pending.host_operation = operation
+            pending.stage = "await-host"
+            comp.pending = .Some(pending)
+        }
+        .None => {
+            side_chat_composer_host_failure(mut comp, id, pending.clone(), false)
+        }
+    }
+}
+
+/// Starts a side-chat side question or an ordinary/queued/steered send.
+/// Host context reads and follow-ups are issued through the Connection.
+pub fn side_chat_composer_submit(mut comp: SideChatComposer, mut a: SideChatActions, mut c: Connection,
+    segments: Vec<protocol.SideChatSegment>, capability_json: str) -> bool {
+    let outgoing: Vec<protocol.SideChatSegment> = []
+    for item in comp.attachment_segments.clone() { outgoing.push(item.clone()) }
+    for item in segments.clone() { outgoing.push(item.clone()) }
+    let flat = protocol.side_chat_flatten(outgoing)
+    let route = protocol.side_chat_route_segments(segments, comp.presentation_mode, comp.supports_side_chat)
+    if route is .Some(action) {
+        if !action.prompt.is_empty() && comp.has_pending_uploads { return false }
+        let draft_at_submit = comp.draft_segments.clone()
+        let attachments_at_submit = comp.draft_attachments.clone()
+        if action.prompt.is_empty() {
+            let options = SideChatOpenOptions {}
+            if !side_chat_open_begin(mut a, c, comp.thread.clone(), "", Vec.new<protocol.SideChatSegment>(), false, options) { return false }
+            if side_chat_open_pending_stage(a, comp.thread.clone()) == "capability" {
+                if !side_chat_open_capability(mut a, c, comp.thread.clone(), capability_json) { return false }
+            }
+            let opened = side_chat_open_settle(mut a,c,side_chat_open_ticket(a,comp.thread),true)
+            if !opened { return false }
+            if comp.current_session && side_chat_composer_same_segments(comp.draft_segments.clone(), draft_at_submit) &&
+                side_chat_composer_same_attachments(comp.draft_attachments.clone(), attachments_at_submit) {
+                comp.effects.mention_clears += 1
+                comp.draft_segments = []
+                if !comp.draft_attachments.is_empty() {
+                    comp.effects.saved_drafts.push(SideChatSavedDraft {
+                        thread: comp.thread.clone(), segments: [],
+                        attachments: comp.draft_attachments.clone()
+                    })
+                } else {
+                    comp.effects.cleared_drafts.push(comp.thread.clone())
+                }
+            }
+            comp.is_submitting = false
+            return true
+        }
+        let seq = comp.next_seq
+        comp.next_seq += 1
+        let config = side_chat_composer_config(comp, c)
+        let wire: Vec<protocol.SideChatSegment> = []
+        for item in comp.attachment_segments.clone() { wire.push(item.clone()) }
+        for item in action.question_segments.clone() { wire.push(item.clone()) }
+        let submission_id = side_chat_outbox_preserve(mut comp.outbox, comp.thread.clone(), "side-chat", wire.clone(), segments.clone(), comp.draft_attachments.clone(), config)
+        let _ = side_chat_outbox_claim(mut comp.outbox, submission_id.clone())
+        let options = SideChatOpenOptions { client_submission_id: submission_id.clone() }
+        let pending = SideChatPendingSubmit {
+            seq, route: "side-chat", thread: comp.thread.clone(), prompt: action.prompt.clone(),
+            flat: protocol.side_chat_flatten(segments), typed_segments: segments.clone(),
+            outgoing: wire.clone(), draft_at_submit: draft_at_submit.clone(),
+            attachments_at_submit: attachments_at_submit.clone(), submission_id: submission_id.clone(),
+            stage: "await-open"
+        }
+        comp.is_submitting = true
+        if !side_chat_open_begin(mut a, c, comp.thread.clone(), action.prompt, wire, true, options) {
+            let same = comp.current_session && side_chat_composer_same_segments(comp.draft_segments.clone(), draft_at_submit) &&
+                side_chat_composer_same_attachments(comp.draft_attachments.clone(), attachments_at_submit)
+            if same { let _ = side_chat_outbox_retire_failed(mut comp.outbox, submission_id) }
+            else { let _ = side_chat_outbox_update(mut comp.outbox, submission_id, "failed") }
+            comp.is_submitting = false
+            return false
+        }
+        if side_chat_open_pending_stage(a, comp.thread.clone()) == "capability" {
+            if !side_chat_open_capability(mut a, c, comp.thread.clone(), capability_json) {
+                let same = comp.current_session && side_chat_composer_same_segments(comp.draft_segments.clone(), draft_at_submit) &&
+                    side_chat_composer_same_attachments(comp.draft_attachments.clone(), attachments_at_submit)
+                if same { let _ = side_chat_outbox_retire_failed(mut comp.outbox, submission_id) }
+                else { let _ = side_chat_outbox_update(mut comp.outbox, submission_id, "failed") }
+                comp.is_submitting = false
+                return false
+            }
+        }
+        pending.open_ticket=side_chat_open_ticket(a,comp.thread)
+        pending.stage = "await-open"
+        comp.pending = .Some(pending)
+        return true
+    }
+    if !protocol.side_chat_has_sendable(flat, outgoing) || !comp.can_submit { return false }
+    if comp.has_pending_uploads { return false }
+    let intent = if comp.uses_pending_steer_path {
+        if comp.follow_up_behavior == "queue" { "queue" } else { "steer" }
+    } else { "send" }
+    let seq = comp.next_seq
+    comp.next_seq += 1
+    let config = side_chat_composer_config(comp, c)
+    let submission_id = side_chat_outbox_preserve(mut comp.outbox, comp.thread.clone(), intent.clone(), outgoing.clone(), segments.clone(), comp.draft_attachments.clone(), config)
+    let (before_status, before_attention) = side_chat_composer_before_runtime(c, comp.thread.clone())
+    let pending = SideChatPendingSubmit {
+        seq, route: intent, thread: comp.thread.clone(), prompt: flat.clone(), flat: flat.clone(),
+        typed_segments: segments.clone(), outgoing: outgoing.clone(), draft_at_submit: comp.draft_segments.clone(),
+        attachments_at_submit: comp.draft_attachments.clone(), submission_id: submission_id.clone(),
+        before_status, before_attention, stage: "dispatch"
+    }
+    comp.is_submitting = true
+    if comp.current_session && side_chat_composer_same_submitted(comp, pending) {
+        side_chat_composer_clear_local(mut comp)
+        pending.cleared_before_send_settled = true
+    }
+    comp.pending = .Some(pending)
+    if !comp.uses_pending_steer_path { side_chat_composer_paint_optimistic(mut comp, seq) }
+    if !comp.capture_context {
+        let .Some(pending) = comp.pending.clone() else { return false }
+        if pending.route == "send" || pending.route == "queue" || pending.route == "steer" {
+            side_chat_composer_dispatch(mut comp, mut c, "")
+        }
+        return true
+    }
+    let fallback_config = side_chat_composer_config(comp, c)
+    let provider = side_chat_composer_source_provider(c, comp.thread.clone())
+    let session = side_chat_composer_source_session(c, comp.thread.clone())
+    let worktree = side_chat_composer_source_worktree(c, comp.thread.clone())
+    let started = side_chat_turn_begin(mut comp.turn,mut c,SideChatParent {
+        source_id:comp.thread.clone(),config:move fallback_config,provider,session_id:session,worktree_path:worktree
+    })
+    if !started {
+        side_chat_composer_context_failure(mut comp)
+        return false
+    }
+    let .Some(staged) = comp.pending.clone() else { return false }
+    staged.stage = "await-context"
+    comp.pending = .Some(staged)
+    true
+}

@@ -1,0 +1,170 @@
+/// Explicit side-chat child launch runner. Payloads are built with
+/// protocol.side_chat_start_payload; this state owns the receipt, host epoch
+/// and credential-session binding plus failure/retry/reconcile transitions.
+namespace state
+
+pub struct SideChatLaunchState {
+    pub status: str = "idle"
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub token: u64 = 0
+    pub payload: str = ""
+    pub requested_thread: str = ""
+    pub thread_id: str = ""
+    pub error: str = ""
+    pub uncertain: bool = false
+    pub retries: u64 = 0
+}
+
+pub fn SideChatLaunchState.new() -> SideChatLaunchState { SideChatLaunchState {} }
+
+priv fn side_chat_launch_identity(payload: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(payload)
+    side_chat_launch_thread_field(row)?
+}
+
+priv fn side_chat_launch_thread_field(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return "" }
+    let .Some(value) = row.get_field("threadId")? else { return "" }
+    if value.kind()? is .Str { return value.as_str()? }
+    ""
+}
+
+priv fn side_chat_launch_reply(data: str) -> Option<str> {
+    let parsed: Option<str> = try side_chat_launch_reply_checked(data)
+    parsed
+}
+
+priv fn side_chat_launch_reply_checked(data: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    protocol.required(row, "threadId")?
+}
+
+priv fn side_chat_launch_issue(mut l: SideChatLaunchState, mut c: Connection, payload: str) -> bool {
+    if !c.can_call("startThread") || c.contract.is_none() {
+        l.status = "failed"
+        l.error = "startThread unavailable"
+        l.uncertain = false
+        return false
+    }
+    let ticket: Option<u64> = try c.call("startThread", payload)
+    let .Some(token) = ticket else {
+        l.status = "failed"
+        l.error = "startThread rejected"
+        l.uncertain = false
+        return false
+    }
+    l.host = c.host_id.clone()
+    l.epoch = c.epoch
+    l.client = c.nonce.clone()
+    l.token = token
+    l.payload = payload.clone()
+    l.requested_thread = side_chat_launch_identity(payload) ?? ""
+    l.status = "requested"
+    l.uncertain = false
+    l.error = ""
+    l.retries += 1
+    true
+}
+
+pub fn side_chat_launch_start(mut l: SideChatLaunchState, mut c: Connection, payload: str) -> bool {
+    if l.status == "requested" || l.uncertain || payload.is_empty() { return false }
+    l = SideChatLaunchState {}
+    side_chat_launch_issue(mut l, mut c, payload)
+}
+
+pub fn side_chat_launch_update(mut l: SideChatLaunchState, mut c: Connection) -> str {
+    if l.status != "requested" { return l.status.clone() }
+    if l.host != c.host_id || l.epoch != c.epoch || l.client != c.nonce {
+        // Never consume or retract a token on a different connection generation.
+        l.token = 0
+        l.status = "failed"
+        l.uncertain = true
+        l.payload=""
+        l.error = "Connection changed during side chat launch"
+        return l.status.clone()
+    }
+    let .Some(reply) = c.receipt(l.token) else {
+        if c.phase == .Disconnected || c.phase == .Refused {
+            l.token = 0
+            l.status = "failed"
+            l.uncertain = true
+            l.payload=""
+            l.error = "Connection lost during side chat launch"
+        }
+        return l.status.clone()
+    }
+    l.token = 0
+    if !reply.ok() {
+        let explanation = reply.explanation().to_owned()
+        l.error = "Side chat launch failed"
+        if !explanation.is_empty() { l.error = explanation.clone() }
+        if reply.possibly_applied() {
+            l.status = "uncertain"
+            l.uncertain = true
+        } else {
+            l.status = "failed"
+            l.uncertain = false
+        }
+        return l.status.clone()
+    }
+    let parsed = side_chat_launch_reply(reply.data)
+    let .Some(thread_id) = parsed else {
+        l.status="uncertain"
+        l.uncertain=true
+        l.error="Invalid side chat launch response"
+        return l.status.clone()
+    }
+    if !l.requested_thread.is_empty() && l.requested_thread != thread_id {
+        l.status="uncertain"
+        l.uncertain=true
+        l.error="Side chat launch identity mismatch"
+        return l.status.clone()
+    }
+    l.status = "succeeded"
+    l.payload=""
+    l.thread_id = thread_id
+    l.uncertain = false
+    l.error = ""
+    l.status.clone()
+}
+
+pub fn side_chat_launch_retry(mut l: SideChatLaunchState, mut c: Connection) -> bool {
+    if l.status != "failed" || l.uncertain || l.payload.is_empty() { return false }
+    if l.host!=c.host_id || l.epoch!=c.epoch || l.client!=c.nonce {return false}
+    side_chat_launch_issue(mut l, mut c, l.payload.clone())
+}
+
+pub fn side_chat_launch_cancel(mut l: SideChatLaunchState, mut c: Connection) {
+    if l.token != 0 && l.host == c.host_id && l.epoch == c.epoch && l.client == c.nonce {
+        let _ = c.retract(l.token)
+    }
+    l.token = 0
+    l.status = "cancelled"
+    l.payload=""
+    l.uncertain = false
+}
+
+pub fn side_chat_launch_reconcile(mut l: SideChatLaunchState, c: Connection, found: bool, thread_id: str) -> bool {
+    if l.status != "uncertain" { return false }
+    if l.host != c.host_id || l.epoch != c.epoch || l.client != c.nonce { return false }
+    if found {
+        if thread_id.is_empty() || (!l.requested_thread.is_empty() && thread_id!=l.requested_thread) {return false}
+        l.payload=""
+        l.status = "succeeded"
+        l.thread_id = thread_id.clone()
+        l.uncertain = false
+        l.error = ""
+        return true
+    }
+    l.status = "failed"
+    l.uncertain = false
+    l.error = "Side chat launch was not applied"
+    true
+}
+
+pub fn side_chat_launch_reset(mut l: SideChatLaunchState) {
+    l = SideChatLaunchState {}
+}

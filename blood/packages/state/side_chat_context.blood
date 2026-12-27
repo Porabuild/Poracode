@@ -1,0 +1,331 @@
+/// Independent bounded history snapshot reader for side chat. Each reader owns
+/// its own receipts and cancels cleanly without disturbing the parent timeline.
+namespace state
+
+pub struct SideChatContextRow {
+    pub id: str
+    pub text: str
+}
+
+pub struct SideChatContextResult {
+    pub summary: str
+    pub source_provider: str
+    pub source_session_id: str
+    pub worktree_path: str = ""
+    pub extracted_at: str
+    pub content_kind: str = "transcript"
+}
+
+pub fn SideChatContextResult.json(r: SideChatContextResult) -> str {
+    let out = "{\"summary\":${std.json.encode(r.summary)},\"sourceProvider\":${std.json.encode(r.source_provider)},\"sourceSessionId\":${std.json.encode(r.source_session_id)}"
+    if !r.worktree_path.is_empty() { out.push(",\"worktreePath\":${std.json.encode(r.worktree_path)}") }
+    out.push(",\"extractedAt\":${std.json.encode(r.extracted_at)},\"contentKind\":${std.json.encode(r.content_kind)}}")
+    move out
+}
+
+pub struct SideChatContext {
+    pub active: bool = false
+    pub done: bool = false
+    pub failed: bool = false
+    pub cancelled: bool = false
+    pub error: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub source: str = ""
+    pub provider: str = ""
+    pub session_id: str = ""
+    pub worktree_path: str = ""
+    pub max_chars: u64 = 0
+    pub budget: u64 = 0
+    pub token: u64 = 0
+    pub page: u64 = 0
+    pub before: Option<u64> = .None
+    pub proof: bool = false
+    pub omitted: bool = false
+    pub used: u64 = 0
+    pub rows: Vec<SideChatContextRow> = []
+    pub first_user_id: str = ""
+    pub first_user_text: str = ""
+    pub has_first_user: bool = false
+    pub result: Option<SideChatContextResult> = .None
+}
+
+pub fn SideChatContext.new() -> SideChatContext { SideChatContext {} }
+
+pub fn side_chat_context_bound(c: Connection, ctx: SideChatContext) -> bool {
+    ctx.host == c.host_id && ctx.epoch == c.epoch && ctx.client == c.nonce
+}
+
+priv fn side_chat_context_issue(mut ctx: SideChatContext, mut c: Connection, before: Option<u64>) -> bool {
+    let path = protocol.side_chat_history_path(ctx.source, before)
+    let issued: Option<u64> = try c.request_json("thread-history-items", Command { path: move path })
+    let .Some(ticket) = issued else {
+        ctx.failed = true
+        ctx.error = "Side chat context read failed"
+        return false
+    }
+    ctx.token = ticket
+    ctx.active = true
+    true
+}
+
+pub struct SideChatParent {
+    pub source_id:str
+    pub provider:str
+    pub session_id:str
+    pub worktree_path:str=""
+    pub config:str="{}"
+}
+
+/// Starts a fresh bounded history walk for the source thread.
+pub fn side_chat_context_start(mut ctx: SideChatContext, mut c:Connection, parent:SideChatParent,max_chars:u64) -> bool {
+    if ctx.active {side_chat_context_cancel(mut ctx,mut c)}
+    let header_len = protocol.utf16_len(protocol.SIDE_CHAT_CONTEXT_HEADER)
+    let gap_len = protocol.utf16_len(protocol.SIDE_CHAT_CONTEXT_GAP)
+    let budget = if max_chars > header_len + protocol.SIDE_CHAT_ROW_MAX + gap_len {
+        max_chars - header_len - protocol.SIDE_CHAT_ROW_MAX - gap_len
+    } else { 0u64 }
+    ctx = SideChatContext {
+        source:parent.source_id.clone(),provider:parent.provider.clone(),session_id:parent.session_id.clone(),
+        worktree_path:parent.worktree_path.clone(),max_chars,budget,
+        host: c.host_id.clone(), epoch: c.epoch, client: c.nonce.clone()
+    }
+    if c.phase != .Live || c.host_id.is_empty() || c.contract.is_none() {
+        ctx.failed = true
+        ctx.error = "History connection unavailable for side chat snapshot"
+        return false
+    }
+    if !c.permits("thread-history-items") {
+        ctx.failed = true
+        ctx.error = "Side chat context permission denied"
+        return false
+    }
+    side_chat_context_issue(mut ctx, mut c, .None)
+}
+
+/// Advances the walk after each host page. Returns true when the state changed.
+pub fn side_chat_context_update(mut ctx: SideChatContext, mut c: Connection) -> bool {
+    if !ctx.active || ctx.done || ctx.failed { return false }
+    if !side_chat_context_bound(c, ctx) {
+        side_chat_drop_snapshot(mut ctx)
+        ctx.token = 0
+        ctx.active = false
+        ctx.failed = true
+        ctx.error = "History connection changed during side chat snapshot"
+        return true
+    }
+    if ctx.token == 0 { return false }
+    let .Some(reply) = c.receipt(ctx.token) else { return false }
+    ctx.token = 0
+    if !reply.ok() {
+        ctx.active = false
+        ctx.failed = true
+        let explanation = reply.explanation().to_owned()
+        ctx.error = "Side chat context read failed"
+        if !explanation.is_empty() { ctx.error = explanation.clone() }
+        return true
+    }
+    let strict = ctx.proof
+    let parsed: Option<protocol.SideChatHistoryPage> = try protocol.side_chat_history_page(reply.data, strict)
+    let .Some(page) = parsed else {
+        ctx.active = false
+        ctx.failed = true
+        ctx.error = if !ctx.proof { "Side chat requires bounded conversation history" } else { "Side chat history bounded proof missing" }
+        return true
+    }
+    if !page.has_reads {
+        ctx.active = false
+        ctx.failed = true
+        ctx.error = "Side chat requires bounded conversation history"
+        return true
+    }
+    ctx.proof = true
+    let count = page.items.len()
+    let position = count
+    while position > 0 {
+        position -= 1
+        let item = page.items[position].clone()
+        if ctx.omitted && item.kind != "user_message" { continue }
+        let formatted = protocol.side_chat_format_context_item(item)
+        let .Some(text) = formatted else { continue }
+        if item.kind == "user_message" {
+            ctx.first_user_id = item.id.clone()
+            ctx.first_user_text = text.clone()
+            ctx.has_first_user = true
+        }
+        let cost = protocol.utf16_len(text) + 2
+        if ctx.used + cost <= ctx.budget && !ctx.omitted {
+            // Pages arrive newest first. Reverse once at publication instead
+            // of copying every prior row on each insertion.
+            ctx.rows.push(SideChatContextRow {id:item.id.clone(),text:move text})
+            ctx.used += cost
+        } else {
+            ctx.omitted = true
+        }
+    }
+    if !page.has_next {
+        let parts: Vec<str> = []
+        if ctx.has_first_user && !ctx.first_user_text.is_empty() { parts.push(ctx.first_user_text.clone()) }
+        if ctx.omitted { parts.push(protocol.SIDE_CHAT_CONTEXT_GAP_TEXT.clone()) }
+        while ctx.rows.try_pop() is .Some(row) {
+            if ctx.has_first_user && row.id == ctx.first_user_id {continue}
+            if !row.text.is_empty() {parts.push(row.text.clone())}
+        }
+        ctx.first_user_text=""
+        ctx.first_user_id=""
+        let body = std.text.join(parts, "\n\n")
+        if body.is_empty() {
+            ctx.result = .None
+        } else {
+            let session = if ctx.session_id.is_empty() { ctx.source.clone() } else { ctx.session_id.clone() }
+            ctx.result = .Some(SideChatContextResult {
+                summary: "${protocol.SIDE_CHAT_CONTEXT_HEADER}$body", source_provider: ctx.provider.clone(),
+                source_session_id: session, worktree_path: ctx.worktree_path.clone(),
+                extracted_at: protocol.iso_from_ms(c.wall_ms), content_kind: "transcript"
+            })
+        }
+        ctx.done = true
+        ctx.active = false
+        return true
+    }
+    if ctx.before is .Some(previous) {
+        if page.next_cursor >= previous {
+            ctx.active = false
+            ctx.failed = true
+            ctx.error = "Side chat history cursor did not advance"
+            return true
+        }
+    }
+    ctx.before = .Some(page.next_cursor)
+    ctx.page += 1
+    if ctx.page >= protocol.SIDE_CHAT_PAGE_MAX {
+        ctx.active = false
+        ctx.failed = true
+        ctx.error = "Side chat context exceeds the bounded history page limit"
+        return true
+    }
+    side_chat_context_issue(mut ctx, mut c, .Some(page.next_cursor))
+}
+
+priv fn side_chat_drop_snapshot(mut ctx:SideChatContext) {
+    ctx.rows.clear()
+    ctx.result=.None
+    ctx.first_user_text=""
+    ctx.first_user_id=""
+    ctx.has_first_user=false
+    ctx.done=false
+}
+
+/// Releases an in-flight page request. Never touches a different connection
+/// generation or credential session.
+pub fn side_chat_context_cancel(mut ctx: SideChatContext, mut c: Connection) {
+    if ctx.token != 0 && side_chat_context_bound(c, ctx) { let _ = c.retract(ctx.token) }
+    ctx.token = 0
+    ctx.active = false
+    ctx.cancelled = true
+    side_chat_drop_snapshot(mut ctx)
+}
+
+pub fn side_chat_context_retry(mut ctx: SideChatContext, mut c: Connection) -> bool {
+    if (!ctx.failed && !ctx.cancelled) || !side_chat_context_bound(c,ctx) {return false}
+    let parent=SideChatParent {source_id:ctx.source.clone(),provider:ctx.provider.clone(),session_id:ctx.session_id.clone(),worktree_path:ctx.worktree_path.clone()}
+    side_chat_context_start(mut ctx,mut c,parent,ctx.max_chars)
+}
+
+pub fn side_chat_turn_client_context(ctx: SideChatContext) -> str {
+    let .Some(result) = ctx.result else { return "" }
+    "{\"conversationSnapshot\":{\"text\":${std.json.encode(result.summary)}}}"
+}
+
+pub struct SideChatTurnContext {
+    pub active: bool = false
+    pub completed: bool = false
+    pub source: str = ""
+    pub parent_config: str = ""
+    pub parent_provider: str = ""
+    pub parent_session: str = ""
+    pub parent_worktree: str = ""
+    pub budget: u64 = 0
+    pub context: SideChatContext = SideChatContext {}
+    pub result: Option<str> = .None
+    pub error: str = ""
+}
+
+pub fn SideChatTurnContext.new() -> SideChatTurnContext { SideChatTurnContext {} }
+
+priv fn side_chat_thread_session(row: Thread) -> str {
+    let source = protocol.SideChatSource { id: row.id.clone(), raw: row.raw.clone() }
+    protocol.side_chat_source_session_id(source)
+}
+
+priv fn side_chat_config_context_size(config: str) -> str fails { std.json.Bad } {
+    let source = protocol.SideChatSource { id: "", config: config.clone() }
+    let row = std.json.Cursor.new(source.config)
+    side_chat_config_size_checked(row)?
+}
+
+priv fn side_chat_config_size_checked(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return "" }
+    let .Some(value) = row.get_field("contextSize")? else { return "" }
+    if value.kind()? is .Str { return value.as_str()? }
+    ""
+}
+
+/// Captures a fresh parent snapshot for one side-chat message. Opening context
+/// is never reused across messages.
+pub fn side_chat_turn_begin(mut t: SideChatTurnContext, mut c:Connection, move parent:SideChatParent) -> bool {
+    let SideChatParent {source_id,config,provider,session_id:session,worktree_path:worktree}=move parent
+    for row in c.workspace.threads {
+        if row.id != source_id { continue }
+        config = row.config.clone()
+        provider = row.provider.clone()
+        session = side_chat_thread_session(row)
+        worktree = row.worktree.clone()
+        break
+    }
+    let size = side_chat_config_context_size(config) ?? ""
+    let budget = protocol.side_chat_turn_budget(size)
+    t = SideChatTurnContext {
+        active: true, source: source_id.clone(), parent_config: config, parent_provider: provider.clone(),
+        parent_session: session.clone(), parent_worktree: worktree.clone(), budget,
+        context: SideChatContext {}
+    }
+    let started = side_chat_context_start(mut t.context,mut c,SideChatParent {source_id,provider,session_id:session,worktree_path:worktree},budget)
+    if !started {
+        t.active = false
+        t.completed = true
+        t.error = "Could not read the thread context for side chat. Try again."
+        return false
+    }
+    t.active = true
+    true
+}
+
+pub fn side_chat_turn_update(mut t: SideChatTurnContext, mut c: Connection) -> bool {
+    if !t.active || t.completed { return false }
+    let changed = side_chat_context_update(mut t.context, mut c)
+    if !changed { return false }
+    if t.context.failed {
+        t.active = false
+        t.completed = true
+        t.result = .None
+        t.error = "Could not read the thread context for side chat. Try again."
+        return true
+    }
+    if t.context.done {
+        t.active = false
+        t.completed = true
+        let context = side_chat_turn_client_context(t.context)
+        if context.is_empty() { t.result = .None } else { t.result = .Some(move context) }
+        t.error = ""
+        return true
+    }
+    false
+}
+
+pub fn side_chat_turn_cancel(mut t: SideChatTurnContext, mut c: Connection) {
+    side_chat_context_cancel(mut t.context, mut c)
+    t.result=.None
+    t.active = false
+}

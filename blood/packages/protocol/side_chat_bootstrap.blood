@@ -1,0 +1,263 @@
+namespace protocol
+
+// ---- sources, bootstrap, bindings and ownership events ----
+
+pub struct SideChatSource {
+    pub id: str
+    pub title: str = ""
+    pub provider: str = ""
+    pub presentation: str = "gui"
+    pub config: str = "{}"
+    pub project_id: str = ""
+    pub workspace_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub remote_server_id: str = ""
+    pub raw: str = ""
+}
+
+pub fn side_chat_source_parse(text: str) -> SideChatSource fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    SideChatSource {
+        id: required(row, "id")?, title: row.str_or("title", "")?,
+        provider: row.str_or("agentKind", "")?, presentation: row.str_or("presentationMode", "gui")?,
+        config: field_json(row, "config")?, project_id: row.str_or("projectId", "")?,
+        workspace_id: row.str_or("workspaceId", "")?, worktree_path: row.str_or("worktreePath", "")?,
+        worktree_branch: row.str_or("worktreeBranch", "")?, remote_server_id: row.str_or("remoteServerId", "")?,
+        raw: text.clone()
+    }
+}
+
+pub fn side_chat_source_json(source: SideChatSource) -> str {
+    if !source.raw.is_empty() { return source.raw.clone() }
+    let out = "{\"id\":${std.json.encode(source.id)}"
+    if !source.title.is_empty() { out.push(",\"title\":${std.json.encode(source.title)}") }
+    if !source.provider.is_empty() { out.push(",\"agentKind\":${std.json.encode(source.provider)}") }
+    if !source.presentation.is_empty() { out.push(",\"presentationMode\":${std.json.encode(source.presentation)}") }
+    if !source.config.is_empty() { out.push(",\"config\":${source.config}") }
+    if !source.project_id.is_empty() { out.push(",\"projectId\":${std.json.encode(source.project_id)}") }
+    if !source.workspace_id.is_empty() { out.push(",\"workspaceId\":${std.json.encode(source.workspace_id)}") }
+    if !source.worktree_path.is_empty() { out.push(",\"worktreePath\":${std.json.encode(source.worktree_path)}") }
+    if !source.worktree_branch.is_empty() { out.push(",\"worktreeBranch\":${std.json.encode(source.worktree_branch)}") }
+    if !source.remote_server_id.is_empty() { out.push(",\"remoteServerId\":${std.json.encode(source.remote_server_id)}") }
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_source_session_id(source: SideChatSource) -> str {
+    if !source.raw.is_empty() {
+        let row = std.json.Cursor.new(source.raw)
+        let session: Option<str> = try side_chat_session_from_row(row)
+        if session is .Some(id) { if !id.is_empty() { return id } }
+    }
+    source.id.clone()
+}
+
+priv fn side_chat_session_from_row(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(ref_row) = row.get_field("sessionRef")? else { return "" }
+    if !(ref_row.kind()? is .Object) { return "" }
+    if ref_row.get_field("providerSessionId")? is .Some(id) { return id.as_str()? }
+    ""
+}
+
+pub fn side_chat_source_selection_config(source: SideChatSource) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(source.config)
+    if !(row.kind()? is .Object) { return source.config.clone() }
+    let mode = row.str_or("mode", "")?
+    if mode != "plan" { return source.config.clone() }
+    let out = "{"
+    let first = true
+    let fields = std.json.Cursor.new(source.config)
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !first { out.push(",") }
+        first = false
+        if key == "mode" {
+            out.push("\"mode\":\"agent\"")
+        } else {
+            out.push("${std.json.encode(key)}:${std.text.from_utf8_slice(field.value.raw()?) ?? ""}")
+        }
+    }
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_default_selection(source: SideChatSource) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(side_chat_source_json(source))
+    let kind = row.str_or("agentKind", "")?
+    let out = "{\"agentKind\":${std.json.encode(kind)},\"config\":${side_chat_source_selection_config(source)?}"
+    if row.get_field("agentInstanceId")? is .Some(instance) {
+        let id = instance.as_str()?
+        if !id.is_empty() { out.push(",\"agentInstanceId\":${std.json.encode(id)}") }
+    }
+    out.push("}")
+    move out
+}
+
+pub struct SideChatBootstrap {
+    pub id: str = ""
+    pub source: SideChatSource
+    pub context: str = "null"
+    pub prompt: str = ""
+    pub segments: Vec<SideChatSegment> = []
+    pub has_segments: bool = false
+    pub title: str = ""
+    pub existing_thread_id: str = ""
+    pub auto_start: Option<bool> = .None
+    pub selection: str = ""
+    pub has_selection: bool = false
+    pub append_text: str = ""
+    pub has_append: bool = false
+}
+
+pub fn side_chat_bootstrap_parse_row(row: std.json.Cursor) -> SideChatBootstrap fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let source = side_chat_source_parse(std.text.from_utf8_slice(row.field("source")?.raw()?) ?? "")?
+    let entry = SideChatBootstrap {
+        source: move source, prompt: row.str_or("prompt", "")?, title: row.str_or("title", "")?
+        context: field_json(row, "context")?,
+        id: row.str_or("id", "")?, existing_thread_id: row.str_or("existingThreadId", "")?
+        append_text: row.str_or("appendText", "")?, has_append: row.get_field("appendText")?.is_some()
+    }
+    if entry.context.is_empty() { entry.context = "null" }
+    if row.get_field("segments")? is .Some(list) {
+        entry.has_segments = true
+        entry.segments = side_chat_segments_parse(std.text.from_utf8_slice(list.raw()?) ?? "")?
+    }
+    if row.get_field("autoStart")? is .Some(flag) {
+        if !(flag.kind()? is .Bool) { fail .Invalid }
+        entry.auto_start = .Some(flag.as_bool()?)
+    }
+    if row.get_field("selection")? is .Some(sel) {
+        entry.has_selection = true
+        entry.selection = std.text.from_utf8_slice(sel.raw()?) ?? ""
+    }
+    move entry
+}
+
+pub fn side_chat_bootstrap_parse(text: str) -> SideChatBootstrap fails { std.json.Bad, Rejection } {
+    side_chat_bootstrap_parse_row(std.json.Cursor.new(text))?
+}
+
+pub fn side_chat_bootstrap_json(entry: SideChatBootstrap) -> str {
+    let out = "{"
+    if !entry.id.is_empty() { out.push("\"id\":${std.json.encode(entry.id)},") }
+    out.push("\"source\":${side_chat_source_json(entry.source)}")
+    out.push(",\"context\":${entry.context}")
+    out.push(",\"prompt\":${std.json.encode(entry.prompt)}")
+    if entry.has_segments { out.push(",\"segments\":${side_chat_segments_json(entry.segments)}") }
+    out.push(",\"title\":${std.json.encode(entry.title)}")
+    if !entry.existing_thread_id.is_empty() { out.push(",\"existingThreadId\":${std.json.encode(entry.existing_thread_id)}") }
+    if entry.auto_start is .Some(flag) { out.push(",\"autoStart\":$flag") }
+    if entry.has_selection && !entry.selection.is_empty() { out.push(",\"selection\":${entry.selection}") }
+    if entry.has_append || !entry.append_text.is_empty() {
+        out.push(",\"appendText\":${std.json.encode(entry.append_text)}")
+    }
+    out.push("}")
+    move out
+}
+
+/// Window ownership binding: only draft ownership fields, never a host grant.
+pub fn side_chat_binding_json(entry: SideChatBootstrap) -> str {
+    let out = "{"
+    if !entry.id.is_empty() { out.push("\"id\":${std.json.encode(entry.id)},") }
+    out.push("\"prompt\":${std.json.encode(entry.prompt)}")
+    if entry.has_segments { out.push(",\"segments\":${side_chat_segments_json(entry.segments)}") }
+    if entry.has_selection && !entry.selection.is_empty() { out.push(",\"selection\":${entry.selection}") }
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_thread_binding_json(entry:SideChatBootstrap,thread_id:str,thread_json:str) -> str {
+    let owned=side_chat_binding_json(entry)
+    let out=owned[0..owned.len()-1].clone()
+    if !thread_id.is_empty() {out.push(",\"threadId\":${std.json.encode(thread_id)}")}
+    if !thread_json.is_empty() {out.push(",\"thread\":$thread_json")}
+    out.push("}")
+    move out
+}
+
+pub struct SideChatComposerInput {
+    pub composer_id: str
+    pub text: str
+}
+
+pub struct SideChatOwnershipEvent {
+    pub thread_ids: Vec<str> = []
+    pub hidden_thread_ids: Vec<str> = []
+    pub has_hidden: bool = false
+    pub closed_thread_id: str = ""
+    pub has_closed: bool = false
+    pub panel: Option<SideChatBootstrap> = .None
+    pub has_panel: bool = false
+    pub panels: Vec<SideChatBootstrap> = []
+    pub has_panels: bool = false
+    pub detached_ids: Vec<str> = []
+    pub has_detached: bool = false
+    pub disposing_ids: Vec<str> = []
+    pub disposing: Vec<str> = []
+    pub composer_input: Option<SideChatComposerInput> = .None
+}
+
+priv fn side_chat_string_list(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(list) = row.get_field(key)? else { return move out }
+    if !(list.kind()? is .Array) { return move out }
+    while list.next_elem()? is .Some(item) {
+        if item.kind()? is .Str { out.push(item.as_str()?) }
+    }
+    move out
+}
+
+pub fn side_chat_ownership_parse(text: str) -> SideChatOwnershipEvent fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let event = SideChatOwnershipEvent {
+        thread_ids: side_chat_string_list(row, "threadIds")?
+    }
+    if row.get_field("hiddenThreadIds")? is .Some(list) {
+        event.has_hidden = true
+        event.hidden_thread_ids = side_chat_string_list(row, "hiddenThreadIds")?
+    }
+    if row.get_field("closedThreadId")? is .Some(closed) {
+        if !(closed.kind()? is .Null) {
+            event.has_closed = true
+            event.closed_thread_id = closed.as_str()?
+        }
+    }
+    if row.get_field("panel")? is .Some(panel) {
+        event.has_panel = true
+        if !(panel.kind()? is .Null) {
+            event.panel = .Some(side_chat_bootstrap_parse_row(panel)?)
+        }
+    }
+    if row.get_field("panels")? is .Some(bound) {
+        event.has_panels = true
+        let list = bound
+        while list.next_elem()? is .Some(entry) {
+            event.panels.push(side_chat_bootstrap_parse_row(entry)?)
+        }
+    }
+    if row.get_field("detachedIds")? is .Some(list) {
+        event.has_detached = true
+        event.detached_ids = side_chat_string_list(row, "detachedIds")?
+    }
+    if row.get_field("disposing")? is .Some(bound) {
+        let list = bound
+        while list.next_elem()? is .Some(entry) {
+            event.disposing.push(std.text.from_utf8_slice(entry.raw()?) ?? "")
+            if entry.get_field("id")? is .Some(id) {
+                if id.kind()? is .Str { event.disposing_ids.push(id.as_str()?) }
+            }
+        }
+    }
+    if row.get_field("composerInput")? is .Some(input) {
+        if !(input.kind()? is .Null) {
+            event.composer_input = .Some(SideChatComposerInput {
+                composer_id: required(input, "composerId")?, text: input.field("text")?.as_str()?
+            })
+        }
+    }
+    move event
+}

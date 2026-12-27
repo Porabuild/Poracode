@@ -14474,9 +14474,22 @@
         "supports an advertised host and preserves a bare-command empty prompt",
         "does not create duplicate panels while an earlier open is pending"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["side-chat-sidechatactions-1"],
+        "2": ["side-chat-sidechatactions-1"],
+        "3": ["side-chat-sidechatactions-1"],
+        "4": ["side-chat-sidechatactions-1"],
+        "5": ["side-chat-sidechatactions-5"],
+        "6": ["side-chat-sidechatactions-6"],
+        "7": ["side-chat-sidechatactions-6"],
+        "8": ["side-chat-sidechatactions-6"],
+        "9": ["side-chat-sidechatactions-9"],
+        "11": ["side-chat-sidechatactions-9"],
+        "12": ["side-chat-sidechatactions-9"],
+        "10": ["side-chat-sidechatactions-10"]
+      },
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/SideChat/sideChatContext.test.ts",
@@ -14488,9 +14501,14 @@
         "refuses a broken cursor or lost connection rather than claiming complete context",
         "includes normalized tool results without large images or ANSI control sequences"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["side-chat-sidechatcontext-1"],
+        "2": ["side-chat-sidechatcontext-2"],
+        "3": ["side-chat-sidechatcontext-3"],
+        "4": ["side-chat-sidechatcontext-4"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/SideChat/sideChatLaunchInput.test.ts",
@@ -14500,9 +14518,12 @@
         "paints only the question and preserves user attachments",
         "bounds large snapshots and preserves the original request and recent context"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["side-chat-sidechatlaunchinput-1"],
+        "2": ["side-chat-sidechatlaunchinput-1"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/SideChat/sideChatPanelStore.test.ts",
@@ -14513,9 +14534,13 @@
         "preserves an initial draft through hide/show and ignores edits from replaced panels",
         "retains native bound ownership when hidden without a bind update reopening the panel"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["side-chat-sidechatpanelstore-1"],
+        "2": ["side-chat-sidechatpanelstore-2"],
+        "3": ["side-chat-sidechatpanelstore-2"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/SideChat/sideChatTurnContext.test.ts",
@@ -14525,9 +14550,12 @@
         "reads a fresh parent snapshot for every message rather than reusing the opening context",
         "refuses the send when the latest snapshot cannot be read"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["side-chat-sidechatturncontext-1"],
+        "2": ["side-chat-sidechatturncontext-2"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/SideChat/useSideChatDraftControls.test.tsx",
@@ -16565,9 +16593,22 @@
         "clears the composer and paints the optimistic user message before slow context capture finishes, and rolls back if context rejects",
         "clears the parent composer immediately when /btw opens the side chat without waiting for launch completion"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["side-chat-threadcomposersubmit-sidechat-1"],
+        "2": ["side-chat-threadcomposersubmit-sidechat-2"],
+        "3": ["side-chat-threadcomposersubmit-sidechat-3"],
+        "4": ["side-chat-threadcomposersubmit-sidechat-4"],
+        "5": ["side-chat-threadcomposersubmit-sidechat-5"],
+        "6": ["side-chat-threadcomposersubmit-sidechat-6"],
+        "7": ["side-chat-threadcomposersubmit-sidechat-7"],
+        "8": ["side-chat-threadcomposersubmit-sidechat-8"],
+        "9": ["side-chat-threadcomposersubmit-sidechat-9"],
+        "10": ["side-chat-threadcomposersubmit-sidechat-10"],
+        "11": ["side-chat-threadcomposersubmit-sidechat-11"],
+        "12": ["side-chat-threadcomposersubmit-sidechat-12"]
+      },
+      "verifiedCases": 8,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/threadContextUsage.test.ts",
@@ -16825,9 +16866,13 @@
         "reserves exact command tokens and leaves longer names alone",
         "requires an existing GUI side-chat surface and never intercepts terminal input"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["side-chat-threadslashcommands-sidechat-1"],
+        "2": ["side-chat-threadslashcommands-sidechat-1"],
+        "3": ["side-chat-threadslashcommands-sidechat-1"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadTodoState.test.ts",

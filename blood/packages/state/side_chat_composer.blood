@@ -1,0 +1,269 @@
+/// Composer side-question routing, per-message context capture, optimistic
+/// rollback and queued follow-up payloads. Host requests use real Connection
+/// receipts; UI refs are represented as explicit effects for the client shell.
+namespace state
+
+pub struct SideChatSavedDraft {
+    pub thread: str
+    pub segments: Vec<protocol.SideChatSegment> = []
+    pub attachments: Vec<protocol.SideChatAttachment> = []
+}
+
+pub struct SideChatOptimisticEvent {
+    pub thread: str
+    pub kind: str
+    pub item_id: str = ""
+    pub item_type: str = ""
+    pub payload_json: str = ""
+    pub json: str = ""
+}
+
+pub struct SideChatRuntimeUpdate {
+    pub thread: str
+    pub status: str
+    pub attention: str
+}
+
+pub struct SideChatRemovedItem {
+    pub thread: str
+    pub item_id: str
+}
+
+pub struct SideChatRestore {
+    pub thread: str
+    pub segments: Vec<protocol.SideChatSegment> = []
+}
+
+pub struct SideChatComposerEffects {
+    pub mention_clears: u64 = 0
+    pub attachment_clears: u64 = 0
+    pub saved_drafts: Vec<SideChatSavedDraft> = []
+    pub cleared_drafts: Vec<str> = []
+    pub optimistic_events: Vec<SideChatOptimisticEvent> = []
+    pub runtime_updates: Vec<SideChatRuntimeUpdate> = []
+    pub removed_items: Vec<SideChatRemovedItem> = []
+    pub denied: Vec<str> = []
+    pub restored: Vec<SideChatRestore> = []
+}
+
+pub struct SideChatPendingSubmit {
+    pub seq: u64 = 0
+    pub route: str = ""
+    pub thread: str = ""
+    pub prompt: str = ""
+    pub flat: str = ""
+    pub typed_segments: Vec<protocol.SideChatSegment> = []
+    pub outgoing: Vec<protocol.SideChatSegment> = []
+    pub draft_at_submit: Vec<protocol.SideChatSegment> = []
+    pub attachments_at_submit: Vec<protocol.SideChatAttachment> = []
+    pub submission_id: str = ""
+    pub stage: str = ""
+    pub cleared_before_send_settled: bool = false
+    pub cleared_parent_early: bool = false
+    pub side_surface_opened: bool = false
+    pub open_ticket:u64=0
+    pub optimistic_item_id: str = ""
+    pub optimistic_painted: bool = false
+    pub before_status: str = "idle"
+    pub before_attention: str = "none"
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub token: u64 = 0
+    pub host_operation: str = ""
+}
+
+pub struct SideChatComposer {
+    pub thread: str = ""
+    pub presentation_mode: str = "gui"
+    pub supports_side_chat: bool = true
+    pub can_submit: bool = true
+    pub uses_pending_steer_path: bool = false
+    pub follow_up_behavior: str = "steer"
+    pub has_pending_uploads: bool = false
+    pub capture_context: bool = false
+    pub current_session: bool = true
+    pub active_request: str = ""
+    pub approval_deny_option: str = ""
+    pub config: str = ""
+    pub draft_segments: Vec<protocol.SideChatSegment> = []
+    pub draft_attachments: Vec<protocol.SideChatAttachment> = []
+    pub attachment_segments: Vec<protocol.SideChatSegment> = []
+    pub effects: SideChatComposerEffects = SideChatComposerEffects {}
+    pub outbox: SideChatOutbox = SideChatOutbox {}
+    pub pending: Option<SideChatPendingSubmit> = .None
+    pub turn: SideChatTurnContext = SideChatTurnContext {}
+    pub next_seq: u64 = 1
+    pub is_submitting: bool = false
+}
+
+pub fn SideChatComposer.new(thread: str) -> SideChatComposer {
+    SideChatComposer { thread: thread.clone() }
+}
+
+pub fn side_chat_composer_set_draft(mut comp: SideChatComposer, segments: Vec<protocol.SideChatSegment>) {
+    comp.draft_segments = segments.clone()
+}
+
+pub fn side_chat_composer_set_attachments(mut comp: SideChatComposer,
+    attachments: Vec<protocol.SideChatAttachment>, segments: Vec<protocol.SideChatSegment>) {
+    comp.draft_attachments = attachments.clone()
+    comp.attachment_segments = segments.clone()
+}
+
+priv fn side_chat_composer_same_segments(a: Vec<protocol.SideChatSegment>, b: Vec<protocol.SideChatSegment>) -> bool {
+    protocol.side_chat_segments_json(a) == protocol.side_chat_segments_json(b)
+}
+
+priv fn side_chat_composer_same_attachments(a: Vec<protocol.SideChatAttachment>, b: Vec<protocol.SideChatAttachment>) -> bool {
+    protocol.side_chat_attachments_json(a) == protocol.side_chat_attachments_json(b)
+}
+
+priv fn side_chat_composer_same_editor(comp: SideChatComposer, pending: SideChatPendingSubmit) -> bool {
+    side_chat_composer_same_segments(comp.draft_segments, pending.draft_at_submit) &&
+        side_chat_composer_same_attachments(comp.draft_attachments, pending.attachments_at_submit)
+}
+
+priv fn side_chat_composer_same_submitted(comp: SideChatComposer, pending: SideChatPendingSubmit) -> bool {
+    side_chat_composer_same_segments(comp.draft_segments, pending.typed_segments) &&
+        side_chat_composer_same_attachments(comp.draft_attachments, pending.attachments_at_submit)
+}
+
+priv fn side_chat_composer_config(comp: SideChatComposer, c: Connection) -> str {
+    if !comp.config.is_empty() { return comp.config.clone() }
+    for row in c.workspace.threads {
+        if row.id == comp.thread && !row.config.is_empty() { return row.config.clone() }
+    }
+    "{}"
+}
+
+priv fn side_chat_composer_source_provider(c: Connection, thread: str) -> str {
+    for row in c.workspace.threads {
+        if row.id == thread { return row.provider.clone() }
+    }
+    ""
+}
+
+priv fn side_chat_composer_source_session(c: Connection, thread: str) -> str {
+    for row in c.workspace.threads {
+        if row.id == thread {
+            let source = protocol.SideChatSource { id: row.id.clone(), raw: row.raw.clone() }
+            return protocol.side_chat_source_session_id(source)
+        }
+    }
+    thread.clone()
+}
+
+priv fn side_chat_composer_source_worktree(c: Connection, thread: str) -> str {
+    for row in c.workspace.threads {
+        if row.id == thread { return row.worktree.clone() }
+    }
+    ""
+}
+
+priv fn side_chat_composer_before_runtime(c: Connection, thread: str) -> (str, str) {
+    for row in c.workspace.threads {
+        if row.id == thread { return (row.status.clone(), row.attention.clone()) }
+    }
+    ("idle", "none")
+}
+
+priv fn side_chat_composer_clear_local(mut comp: SideChatComposer) {
+    comp.effects.mention_clears += 1
+    comp.effects.attachment_clears += 1
+    comp.draft_segments = []
+    comp.draft_attachments = []
+}
+
+priv fn side_chat_composer_save_draft(mut comp: SideChatComposer, pending: SideChatPendingSubmit) {
+    comp.effects.saved_drafts.push(SideChatSavedDraft {
+        thread: pending.thread.clone(), segments: pending.typed_segments.clone(),
+        attachments: pending.attachments_at_submit.clone()
+    })
+}
+
+priv fn side_chat_composer_restore(mut comp: SideChatComposer, pending: SideChatPendingSubmit) {
+    comp.draft_segments = pending.typed_segments.clone()
+    comp.draft_attachments = pending.attachments_at_submit.clone()
+    comp.effects.restored.push(SideChatRestore {
+        thread: pending.thread.clone(), segments: pending.typed_segments.clone()
+    })
+}
+
+priv fn side_chat_composer_paint_optimistic(mut comp: SideChatComposer, seq: u64) {
+    let .Some(pending) = comp.pending.clone() else { return }
+    let item_id = "user-side-$seq"
+    let content = protocol.side_chat_segments_json(pending.outgoing)
+    let payload = "{\"content\":[],\"segments\":$content,\"clientInputDelivery\":\"pending\"}"
+    let started = "{\"type\":\"item.started\",\"threadId\":${std.json.encode(pending.thread)},\"itemId\":${std.json.encode(item_id)},\"itemType\":\"user_message\",\"payload\":$payload}"
+    let completed = "{\"type\":\"item.completed\",\"threadId\":${std.json.encode(pending.thread)},\"itemId\":${std.json.encode(item_id)}}"
+    comp.effects.optimistic_events.push(SideChatOptimisticEvent {
+        thread: pending.thread.clone(), kind: "item.started", item_id: item_id.clone(),
+        item_type: "user_message", payload_json: payload, json: started
+    })
+    comp.effects.optimistic_events.push(SideChatOptimisticEvent {
+        thread: pending.thread.clone(), kind: "item.completed", item_id: item_id.clone(),
+        json: completed
+    })
+    comp.effects.runtime_updates.push(SideChatRuntimeUpdate {
+        thread: pending.thread.clone(), status: "working", attention: "working"
+    })
+    pending.optimistic_item_id = item_id
+    pending.optimistic_painted = true
+    comp.pending = .Some(pending)
+}
+
+priv fn side_chat_composer_rollback_optimistic(mut comp: SideChatComposer, pending: SideChatPendingSubmit) {
+    if pending.optimistic_painted && !pending.optimistic_item_id.is_empty() {
+        comp.effects.removed_items.push(SideChatRemovedItem {
+            thread: pending.thread.clone(), item_id: pending.optimistic_item_id.clone()
+        })
+        comp.effects.runtime_updates.push(SideChatRuntimeUpdate {
+            thread: pending.thread.clone(), status: pending.before_status.clone(), attention: pending.before_attention.clone()
+        })
+    }
+}
+
+priv fn side_chat_composer_finish(mut comp: SideChatComposer) {
+    comp.pending = .None
+    comp.is_submitting = false
+}
+
+priv fn side_chat_composer_accept_record(mut comp: SideChatComposer, id: str, thread: str) {
+    let _ = side_chat_outbox_accept(mut comp.outbox, id)
+    comp.effects.cleared_drafts.push(thread.clone())
+}
+
+/// Retains the draft and finishes a failed send without duplicating effects.
+priv fn side_chat_composer_host_failure(mut comp: SideChatComposer, id: str, pending: SideChatPendingSubmit, uncertain: bool) {
+    if uncertain {
+        let _ = side_chat_outbox_update(mut comp.outbox, id, "uncertain")
+        side_chat_composer_finish(mut comp)
+        return
+    }
+    let _ = side_chat_outbox_update(mut comp.outbox, id, "failed")
+    let _ = side_chat_outbox_retire_failed(mut comp.outbox, id)
+    if pending.route == "send" {
+        side_chat_composer_rollback_optimistic(mut comp, pending)
+    }
+    side_chat_composer_save_draft(mut comp, pending)
+    if pending.cleared_before_send_settled {
+        let empty_draft = comp.draft_segments.is_empty() && comp.draft_attachments.is_empty()
+        if empty_draft { side_chat_composer_restore(mut comp, pending) }
+    }
+    side_chat_composer_finish(mut comp)
+}
+
+priv fn side_chat_composer_context_failure(mut comp: SideChatComposer) {
+    let .Some(pending) = comp.pending.clone() else { return }
+    let _ = side_chat_outbox_update(mut comp.outbox, pending.submission_id, "failed")
+    let _ = side_chat_outbox_retire_failed(mut comp.outbox, pending.submission_id)
+    if pending.route == "send" {
+        side_chat_composer_rollback_optimistic(mut comp, pending)
+        if pending.cleared_before_send_settled { side_chat_composer_restore(mut comp, pending) }
+    } else {
+        side_chat_composer_save_draft(mut comp, pending)
+        if pending.cleared_before_send_settled { side_chat_composer_restore(mut comp, pending) }
+    }
+    side_chat_composer_finish(mut comp)
+}

@@ -1,0 +1,152 @@
+namespace protocol
+
+// ---- typed transport payloads ----
+
+pub fn side_chat_build_worktree_location(original_json: str, worktree_path: str) -> str {
+    let row = std.json.Cursor.new(original_json)
+    let kind = row.opt_str("kind") catch { std.json.Bad { .. } => return original_json.clone() } ?? ""
+    let remote = row.opt_str("remoteServerId") catch { std.json.Bad { .. } => return original_json.clone() } ?? ""
+    let suffix = if remote.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote)}" }
+    if kind == "wsl" {
+        let distro = row.opt_str("distro") catch { std.json.Bad { .. } => return original_json.clone() } ?? ""
+        // Trim leading slashes, then convert path separators for the UNC path.
+        let lead = 0u64
+        while lead < worktree_path.len() && worktree_path.byte(lead) == 47 { lead += 1 }
+        let body = worktree_path[lead..worktree_path.len()].clone().replace("/", "\\")
+        let unc = "\\\\wsl.localhost\\$distro\\$body"
+        return "{\"kind\":\"wsl\",\"distro\":${std.json.encode(distro)},\"linuxPath\":${std.json.encode(worktree_path)},\"uncPath\":${std.json.encode(unc)}$suffix}"
+    }
+    if kind == "posix" || kind == "windows" {
+        return "{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(worktree_path)}$suffix}"
+    }
+    original_json.clone()
+}
+
+pub fn side_chat_resolve_project_location(original_json: str, worktree_path: str) -> str {
+    if worktree_path.is_empty() { return original_json.clone() }
+    side_chat_build_worktree_location(original_json, worktree_path)
+}
+
+priv fn side_chat_optional_string_field(mut out: str, key: str, value: str) {
+    if !value.is_empty() { out.push(",\"$key\":${std.json.encode(value)}") }
+}
+
+pub struct SideChatLaunchOptions {
+    pub project_location_json:str
+    pub worktree_path:str=""
+    pub thread_id:str
+    pub agent_kind:str
+    pub config_json:str
+    pub user_message_item_id:str=""
+    pub has_segments:bool=false
+}
+
+pub fn side_chat_start_payload(options:SideChatLaunchOptions,launch:SideChatLaunchInput) -> str {
+    let location = side_chat_resolve_project_location(options.project_location_json, options.worktree_path)
+    let out = "{\"projectLocation\":$location,\"agentKind\":${std.json.encode(options.agent_kind)},\"config\":${options.config_json},\"presentationMode\":\"gui\",\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(launch.prompt)}"
+    side_chat_optional_string_field(mut out, "threadId", options.thread_id)
+    if options.has_segments { out.push(",\"segments\":${side_chat_segments_json(launch.segments)}") }
+    if !launch.client_context.is_empty() { out.push(",\"clientContext\":${launch.client_context}") }
+    side_chat_optional_string_field(mut out, "userMessageItemId", options.user_message_item_id)
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_queue_payload(thread_id: str, config_json: str, prompt: str, segments: Vec<SideChatSegment>,
+    has_segments: bool, client_context_json: str) -> str {
+    let out = "{\"threadId\":${std.json.encode(thread_id)},\"config\":$config_json,\"prompt\":${std.json.encode(prompt)}"
+    if has_segments { out.push(",\"segments\":${side_chat_segments_json(segments)}") }
+    if !client_context_json.is_empty() { out.push(",\"clientContext\":$client_context_json") }
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_steer_payload(config_json: str, prompt: str, segments: Vec<SideChatSegment>,
+    has_segments: bool, client_context_json: str) -> str {
+    let out = "{\"config\":$config_json,\"prompt\":${std.json.encode(prompt)}"
+    if has_segments { out.push(",\"segments\":${side_chat_segments_json(segments)}") }
+    if !client_context_json.is_empty() { out.push(",\"clientContext\":$client_context_json") }
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_send_payload(config_json: str, prompt: str, segments: Vec<SideChatSegment>,
+    has_segments: bool, client_context_json: str, user_message_item_id: str) -> str {
+    let out = "{\"config\":$config_json,\"prompt\":${std.json.encode(prompt)}"
+    if has_segments { out.push(",\"segments\":${side_chat_segments_json(segments)}") }
+    if !client_context_json.is_empty() { out.push(",\"clientContext\":$client_context_json") }
+    side_chat_optional_string_field(mut out, "userMessageItemId", user_message_item_id)
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_context_window_tokens(raw: str) -> Option<u64> {
+    let cleaned = trim_js(raw)
+    let text = ""
+    for cp in cleaned.chars() { if cp != 44 { text.push_char(cp) } }
+    let text = trim_js(text)
+    if text.is_empty() { return .None }
+    let n = text.len()
+    let i = 0u64
+    while i < n && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+    if i == 0 { return .None }
+    if i < n && text.byte(i) == 46 {
+        i += 1
+        let start = i
+        while i < n && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+        if i == start { return .None }
+    }
+    let number_end = i
+    while i < n && (text.byte(i) == 32 || text.byte(i) == 9) { i += 1 }
+    let suffix = if i < n { text.byte(i) } else { 0u8 }
+    if i < n { i += 1 }
+    if i != n { return .None }
+    let factor = if suffix == 107 || suffix == 75 { 1000.0 } else if suffix == 109 || suffix == 77 { 1000000.0 } else if suffix == 0 { 1.0 } else { return .None }
+    let amount = std.num.parse_f64(text[0..number_end].clone()) catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(amount) || amount <= 0.0 { return .None }
+    let rounded = std.f64.floor(amount * factor + 0.5)
+    if rounded < 1000.0 || rounded > 10000000.0 { return .None }
+    .Some(rounded.to_u64())
+}
+
+pub fn side_chat_handoff_budget(context_size: str) -> u64 {
+    let tokens = side_chat_context_window_tokens(context_size)
+    let .Some(value) = tokens else { return 400000 }
+    std.num.min(4000000u64, value * 7 / 5)
+}
+
+pub fn side_chat_turn_budget(context_size: str) -> u64 {
+    std.num.min(SIDE_CHAT_SNAPSHOT_MAX, side_chat_handoff_budget(context_size))
+}
+
+pub struct SideChatAttachment {
+    pub id: str
+    pub path: str
+    pub name: str
+    pub is_image: bool = false
+    pub mime_type: str = ""
+    pub has_mime: bool = false
+    pub selector: bool = false
+    pub source_url: str = ""
+}
+
+pub fn side_chat_attachment_json(item: SideChatAttachment) -> str {
+    let out = "{\"id\":${std.json.encode(item.id)},\"path\":${std.json.encode(item.path)},\"name\":${std.json.encode(item.name)},\"isImage\":${item.is_image}"
+    if item.has_mime || !item.mime_type.is_empty() { out.push(",\"mimeType\":${std.json.encode(item.mime_type)}") }
+    if item.selector { out.push(",\"selector\":true") }
+    if !item.source_url.is_empty() { out.push(",\"sourceUrl\":${std.json.encode(item.source_url)}") }
+    out.push("}")
+    move out
+}
+
+pub fn side_chat_attachments_json(items: Vec<SideChatAttachment>) -> str {
+    let out = "["
+    let first = true
+    for item in items {
+        if !first { out.push(",") }
+        first = false
+        out.push(side_chat_attachment_json(item))
+    }
+    out.push("]")
+    move out
+}
