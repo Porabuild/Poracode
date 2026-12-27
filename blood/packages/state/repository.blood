@@ -184,11 +184,17 @@ pub fn Repository.update(mut repo: Repository, mut s: Connection) {
         if repo.owner == repo.bound {
             repo.status = result.code
             if result.ok() {
+                repo.failure=""
                 let saved: Option<()> = try publish(mut repo, result)
                 if saved.is_none() { repo.failure = "invalid-result"; return }
             } else {
-                repo.failure = result.error.clone()
-                repo.dirty = false
+                repo.dirty = result.possibly_applied() && result.name!="getGitStatus" &&
+                    result.name!="gitProjectSnapshot" && result.name!="getGitDiff" && result.name!="generateCommitMessage"
+                // The event loop sleeps on idle. Queue the read immediately
+                // and retain the original failure until the reply arrives.
+                if repo.dirty {let _=repo.refresh(mut s)}
+                repo.failure=result.error.clone()
+                repo.status=result.code
                 return
             }
         }

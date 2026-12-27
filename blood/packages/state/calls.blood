@@ -13,9 +13,38 @@ pub struct Receipt {
     pub completed: bool = false
     pub data: str = ""
     pub error: str = ""
+    pub message:str=""
+    pub error_bytes:u64=0
 }
 
 pub fn Receipt.ok(r: Receipt) -> bool { r.completed && r.code == 200 && r.error.is_empty() }
+
+pub fn Receipt.explanation(r:Receipt) -> view str from {r} {
+    if r.message.is_empty() {return r.error}
+    r.message
+}
+
+/// Only callers handling a write can interpret an ambiguous delivery.
+/// A decode rejection on a 2xx may still follow a committed operation.
+pub fn Receipt.possibly_applied(r:Receipt) -> bool {
+    if !r.completed || r.ok() {return false}
+    let code=match r.error {
+        "invalid-result" | "invalid-response" | "invalid-envelope"=>"invalid_response"
+        "over-budget"=>"response_too_large"
+        _=>r.error
+    }
+    protocol.uncertain_mutation(r.code,code,.Dispatched)
+}
+
+priv fn record_failure(mut job:Receipt,mut retained:u64,body:str) {
+    let reply=protocol.host_failure(job.code,body)
+    let bytes=reply.code.len()+reply.message.len()
+    if bytes>protocol.DECODE_LIMIT-retained {job.error="over-budget";return}
+    job.error=reply.code.clone()
+    job.message=reply.message.clone()
+    job.error_bytes=bytes
+    retained+=bytes
+}
 
 pub fn Connection.can_call(s: Connection, name: str) -> bool {
     let .Some(spec) = protocol.procedure(name) else { return false }
@@ -41,7 +70,7 @@ pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64
 pub fn Connection.receipt(mut s: Connection, token: u64) -> Option<Receipt> {
     for i in 0..s.jobs.len() {
         if s.jobs[i].token == token && s.jobs[i].completed {
-            s.retained -= s.jobs[i].data.len()
+            s.retained -= s.jobs[i].data.len()+s.jobs[i].error_bytes
             return s.jobs.try_remove(i)
         }
     }
@@ -65,8 +94,7 @@ pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data:
         job.code = code
         job.completed = true
         if code != 200 {
-            let error = std.json.Cursor.new(data)
-            job.error = error.str_or("code", "host-error") ?? "host-error"
+            record_failure(mut job,mut s.retained,data)
             return
         }
         let value = if s.contract is .Some(graph) {

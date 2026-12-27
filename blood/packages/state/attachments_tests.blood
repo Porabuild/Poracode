@@ -289,3 +289,29 @@ test "socket loss retires already handed out bytes and retracts unsent chunks be
     let .Some(reconnect)=c.take() else {assert false;return}
     assert reconnect.operation=="websocket-ticket" && c.jobs.is_empty() && reconnect.epoch>issued.epoch
 }
+
+test "the real nested busy response retries a parallel range and never retries a different host error" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.advance(1000)
+    let t=Transfer {}
+    assert provide {std.sys.Host} {with_file(mut c,mut t,"[2]",2)?}
+    let .Some(first)=c.take() else {assert false;return}
+    let .Some(next)=c.take() else {assert false;return}
+    let busy=r#"{"error":{"code":"attachment_upload_busy","message":"The upload is busy."}}"#
+    assert c.accept(first,429,busy,"")
+    t.update(mut c)
+    assert t.deadline()==1050 && c.take().is_none()
+    c.advance(1050)
+    t.update(mut c)
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.operation=="attachment-upload-chunk" && retry.path==first.path
+    let wrong=r#"{"code":"attachment_upload_busy","error":{"code":"too_many_requests","message":"Other limit."}}"#
+    assert c.accept(next,429,wrong,"")
+    t.update(mut c)
+    assert t.phase==.Failed && t.deadline()==0
+    assert c.accept(retry,0,"","")
+    let .Some(cancel)=c.take() else {assert false;return}
+    assert cancel.operation=="attachment-upload-cancel"
+    assert c.accept(cancel,200,"{}","")
+    assert c.jobs.is_empty() && c.take().is_none()
+}

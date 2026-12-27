@@ -195,3 +195,47 @@ await test("an image paste remains on the device when removed, and picking in a 
     assert.deepEqual(posts, []);
   });
 });
+
+await test("a typed 429 retries only the refused range, then sends one copy of the complete file", async () => {
+  await withUploads(async ({ page, button, submit, stored, upload, posts }) => {
+    const size = 20 * 1024 * 1024 + 57;
+    const offsets = [];
+    let refused = false;
+    await page.route("**/api/files/attachment-uploads/*/chunk?*", async (route) => {
+      const part = new URL(route.request().url());
+      const offset = Number(part.searchParams.get("offset"));
+      offsets.push(offset);
+      if (refused || offset !== 0) return route.continue();
+      refused = true;
+      return route.fulfill({
+        status: 429,
+        json: { error: { code: "attachment_upload_busy", message: "Busy" } },
+      });
+    });
+    await page.evaluate((n) => {
+      const dataTransfer = new DataTransfer();
+      const bytes = new Uint8Array(n);
+      bytes.fill(183, 0, 4194304);
+      bytes[n - 1] = 91;
+      dataTransfer.items.add(new File([bytes], "retry.dat", { type: "application/octet-stream" }));
+      document
+        .getElementById("surface")
+        .dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+    }, size);
+    await button("Remove").waitFor();
+    assert.equal(upload.length, 0);
+    await submit();
+    assert.equal(refused, true);
+    assert.deepEqual(
+      offsets.sort((a, b) => a - b),
+      [0, 0, 4194304, 8388608, 12582912, 16777216, 20971520],
+    );
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].segments.length, 1);
+    const actual = await stored(posts[0].segments[0].path);
+    assert.equal(actual.length, size);
+    assert.ok(actual.subarray(0, 4194304).every((n) => n === 183));
+    assert.ok(actual.subarray(4194304, size - 1).every((n) => n === 0));
+    assert.equal(actual[size - 1], 91);
+  }, 1280);
+});
