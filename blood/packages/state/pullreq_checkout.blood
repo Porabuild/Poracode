@@ -27,7 +27,7 @@ pub fn ReviewCheckout.release(mut op:ReviewCheckout,mut c:Connection) {
 }
 
 priv fn review_current(p:PullRequests,c:Connection) -> bool {
-    if !p.open || !p.selected || p.host!=c.host_id || p.epoch!=c.epoch || c.phase!=.Live {return false}
+    if !p.open || !p.selected || !pr_current_owner(p,c) || c.phase!=.Live {return false}
     for project in c.workspace.projects {
         if project.id==p.detail_project {return project.location==p.detail_location && !protocol.parse_project_disabled(project.raw)}
     }

@@ -29,7 +29,7 @@ priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u6
                     v.text_box("title", pr.title, .Fill, .Fixed(18.0), v.style(ui.Style {
                         font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
                     }))
-                    hero.text(mut v, "age", short_date(pr.updated_at), t, hero.Text { size: 10.0, muted: true })
+                    hero.text(mut v, "age", state.relative_time(pr.updated_at,s.connection.wall_ms), t, hero.Text { size: 10.0, muted: true })
                 }
                 v.row("second", ui.Box { h: .Fixed(18.0), align: .Center, gap: 5.0 }) { mut v =>
                     if entry.summary.author is .Some(author) {

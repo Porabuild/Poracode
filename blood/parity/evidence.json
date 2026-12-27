@@ -10974,5 +10974,1378 @@
       "packages/state/review_send_tests.blood#review-only starts and followups send typed content and preserve the submitted prompt through a rejection",
       "tests/review-comments.test.mjs#keeps comment chips local through cancel"
     ]
+  },
+  "review-scoped-workspace": {
+    "complete": true,
+    "features": [
+      "procedure:forgeGetPrDetails",
+      "procedure:forgeGetPrFiles",
+      "procedure:forgeGetPrDiff",
+      "procedure:forgeGetPrReviewComments"
+    ],
+    "implementation": [
+      "packages/protocol/pullreq_details.blood",
+      "packages/protocol/pullreq_responses.blood",
+      "packages/state/pullreq_selection.blood",
+      "packages/state/pullreq_receipts.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/pr_activity_timeline.blood"
+    ],
+    "checks": [
+      "tests/pr-content.test.mjs#a populated PR at ",
+      "packages/state/pullreq_tests.blood#pullreq selection loads details/files/diff/threads/stack and discards stale generations",
+      "packages/state/pr_activity_views_tests.blood#pr activity thread replies update comment reactions and clear ones the host omitted",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline links target a host-scoped commit",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a failed scoped commit read",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a deep old-line target"
+    ]
+  },
+  "review-scoped-commit": {
+    "complete": true,
+    "features": ["procedure:forgeGetPrCommitDiff"],
+    "implementation": [
+      "packages/protocol/pullreq_details.blood",
+      "packages/protocol/pullreq_responses.blood",
+      "packages/state/pullreq_selection.blood",
+      "packages/state/pullreq_receipts.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/pr_activity_timeline.blood"
+    ],
+    "checks": [
+      "tests/pr-content.test.mjs#a populated PR at ",
+      "packages/state/pullreq_tests.blood#pullreq selection loads details/files/diff/threads/stack and discards stale generations",
+      "packages/state/pr_activity_views_tests.blood#pr activity thread replies update comment reactions and clear ones the host omitted",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline links target a host-scoped commit",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a failed scoped commit read",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a deep old-line target"
+    ]
+  },
+  "review-pending-pr-actions": {
+    "complete": false,
+    "features": [
+      "procedure:forgeSubmitPrReviewDraft",
+      "procedure:forgeGetPrReviewGuide",
+      "procedure:forgeWritePrReviewGuide",
+      "procedure:forgeGetPrViewedFiles",
+      "procedure:forgeSetPrFileViewed"
+    ],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_actions_tests.blood#review guide hashes displayed diffs purely and hides excerpts unless the displayed diff matches",
+      "packages/protocol/pr_actions_tests.blood#review guide navigates stops, finish, ask contexts and writer selection",
+      "packages/protocol/pr_actions_tests.blood#review guide writer resolves model effort fast fallbacks and canonical selections",
+      "packages/protocol/pr_actions_tests.blood#viewed marks keep reviewed fingerprints and scope identity per source",
+      "packages/protocol/pr_actions_tests.blood#viewed marks ignore malformed or older stores and drop the oldest scopes past the cap",
+      "packages/protocol/pr_actions_tests.blood#viewed result decoding and scoped payloads preserve storage and ownership",
+      "packages/protocol/pr_actions_tests.blood#review policy gates triggers, decisions, bodies and details readiness",
+      "packages/protocol/pr_actions_tests.blood#draft review payloads, jumps and comment gates follow the composer contract",
+      "packages/protocol/pr_actions_tests.blood#draft preview rows jump to their anchor and comment controls gate drafting",
+      "packages/protocol/pr_actions_tests.blood#place comments anchors threads by host side and drafts by their own side",
+      "packages/protocol/pr_actions_tests.blood#place comments uses the old line for old-side threads and new side for unknown sides",
+      "packages/protocol/pr_actions_tests.blood#place comments lists threads whose anchored side does not show the line",
+      "packages/protocol/pr_actions_tests.blood#place comments lists hidden comments, unanchored threads and drafts from another head",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts add, edit and delete drafts per review",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts ignore no-op edits, removals and outdated sweeps",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts tell current drafts from outdated ones and remove only outdated",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts remove the drafts a submission carried",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts keep drafts from another source for the same review number",
+      "packages/state/pr_actions_drafts_tests.blood#review text drafts persist per review field until cleared",
+      "packages/state/pr_actions_guide_tests.blood#review guide uses the review desktop writer and preserves the remote review input",
+      "packages/state/pr_actions_guide_tests.blood#review guide navigates stops, opens files and offers finish on the last stop",
+      "packages/state/pr_actions_guide_tests.blood#review guide asks about the current stop, a suggested question and the exact excerpt",
+      "packages/state/pr_actions_guide_tests.blood#review guide hides stale and newer guide excerpts while retaining text and rewrite",
+      "packages/state/pr_actions_guide_tests.blood#review guide starts one scoped writer with the selected model and preserves the request after leaving",
+      "packages/state/pr_actions_guide_tests.blood#review guide waits until the selected review is ready and never offers an unqualified writer",
+      "packages/state/pr_actions_guide_tests.blood#review guide keeps cached navigation read-only without permitting a rewrite",
+      "packages/state/pr_actions_guide_tests.blood#review guide polls only while generating and not disabled or read-only",
+      "packages/state/pr_actions_guide_tests.blood#review guide fences late replies across epochs and clears host results on switch",
+      "packages/state/pr_actions_review_tests.blood#offers a review on open and draft reviews and hides it on closed and merged",
+      "packages/state/pr_actions_review_tests.blood#hides the review for the author and disables it while read-only",
+      "packages/state/pr_actions_review_tests.blood#review decision choices stay in composer order and respect source capabilities",
+      "packages/state/pr_actions_review_tests.blood#plain review submits through the legacy call when nothing is drafted",
+      "packages/state/pr_actions_review_tests.blood#review submit readiness requires a body for comments and change requests but not approvals",
+      "packages/state/pr_actions_review_tests.blood#counts the drafts and submits them with the decision, the head and every comment",
+      "packages/state/pr_actions_review_tests.blood#lets a drafted review be a bare comment without a summary",
+      "packages/state/pr_actions_review_tests.blood#keeps every draft and says why when the host refuses the submission",
+      "packages/state/pr_actions_review_tests.blood#does not send drafts from another head and can discard them",
+      "packages/state/pr_actions_review_tests.blood#ignores drafts and uses the plain review on a host without draft reviews",
+      "packages/state/pr_actions_review_tests.blood#refuses more than one hundred line comments",
+      "packages/state/pr_actions_review_tests.blood#review trigger counts current drafts and removes them after submission",
+      "packages/state/pr_actions_review_tests.blood#review summary text survives closing the composer and clears only after success",
+      "packages/state/pr_actions_review_tests.blood#review submission fences host, epoch and permission changes without losing drafts",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks use server state and expose patch changes without optimistic success",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks do not let a held old read overwrite a replacement review",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks keep an old write on its source without blocking the replacement review",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks honor forge viewed and dismissed states and refresh again",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks keep failed writes unread and report their error once",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks fence epochs, release reads on dispose and refuse writes without scope",
+      "packages/state/pr_actions_viewed_tests.blood#viewed marks stay local without host input and absorb ready patch fingerprints"
+    ]
+  },
+  "review-pending-pr-activity": {
+    "complete": false,
+    "features": [
+      "procedure:forgeEditPrComment",
+      "procedure:forgeListPrLabelCandidates",
+      "procedure:forgeListPrReviewerCandidates",
+      "procedure:forgeRequestPrReviewers",
+      "procedure:forgeSetPrLabels",
+      "procedure:forgeSetPrReaction"
+    ],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity reaction model matches renderer toggle chips and rollback policy",
+      "packages/protocol/pr_activity_tests.blood#pr activity label policy matches net diff merged options and optimistic apply",
+      "packages/protocol/pr_activity_tests.blood#pr activity reviewer policy tracks latest submitted state and requested changes",
+      "packages/protocol/pr_activity_tests.blood#pr activity conversation activity orders filters and navigates threads",
+      "packages/protocol/pr_activity_tests.blood#pr activity timeline model merges all sources chronologically and stably",
+      "packages/protocol/pr_activity_tests.blood#pr activity event phrasing covers every known kind and shortens commit refs",
+      "packages/protocol/pr_activity_tests.blood#pr activity wire decoders preserve extras reactions capabilities and truncation",
+      "packages/protocol/pr_activity_tests.blood#pr activity payload builders encode scoped fields and reject invalid limits",
+      "packages/state/pr_activity_tests.blood#pr activity reactions add remove and roll back with real forge calls",
+      "packages/state/pr_activity_tests.blood#pr activity reaction failures keep fresh reload counts and reject unsupported or read-only toggles",
+      "packages/state/pr_activity_tests.blood#pr activity reactions target comments and hide controls without scoped support",
+      "packages/state/pr_activity_tests.blood#pr activity label picker snapshots candidates filters and applies only net changes",
+      "packages/state/pr_activity_tests.blood#pr activity label mutations restore on refusal and keep host changes while editing",
+      "packages/state/pr_activity_tests.blood#pr activity label picker keeps its draft while busy and supports discard filter and truncation",
+      "packages/state/pr_activity_tests.blood#pr activity label failures stale candidate replies and capability gates",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer rows and requested reviewer removal apply optimistically and roll back",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer picker debounces searches filters choices and sends team requests",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer capability gates stale searches failure retry and cleanup",
+      "packages/state/pr_activity_tests.blood#pr activity empty description reactions still offer the add picker and add optimistically",
+      "packages/state/pr_activity_tests.blood#pr activity denied scopes fail cleanly and selection changes release pending effects",
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor keeps drafts across tabs and shows empty state",
+      "packages/state/pr_activity_views_tests.blood#pr activity description save reads live text guards the opened body and writes the live title",
+      "packages/state/pr_activity_views_tests.blood#pr activity description save guards the opened body stays on refusal and cancel discards the draft",
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor is hidden without edit capability or while read-only",
+      "packages/state/pr_activity_views_tests.blood#pr activity compact description draft keeps the saved card and guards the opened body",
+      "packages/state/pr_activity_views_tests.blood#pr activity comment editing restricts to own comments sends host payload and reloads",
+      "packages/state/pr_activity_views_tests.blood#pr activity comment editing fails retries and disables while read-only or without capability",
+      "packages/state/pr_activity_views_tests.blood#pr activity reaction holds survive an older reload while toggling and clear after acceptance",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary reports size counts readiness removal queue copy and read-only writes",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary shows merge queue removal notices and awaiting-checks copy",
+      "packages/state/pr_activity_views_tests.blood#pr activity stack isolation keeps the chain and opens layers in their own row",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary phases and read-only gating cover loading empty and writes",
+      "packages/state/pr_activity_views_tests.blood#pr activity conversation view orders filters threads and empty messages",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline view uses captured reviewer payloads filters and navigates commits and threads",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline adds synthetic opened and merged events from wire metadata",
+      "packages/state/pr_activity_views_tests.blood#pr activity thread replies update comment reactions and clear ones the host omitted",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline empty state and loading phase match the view boundary",
+      "packages/state/pr_activity_views_tests.blood#the description, conversation and inline comment each own their first heart without changing other subjects",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline phrases every lifecycle event and displays commits, reviews, comments and old-side markers in order",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline filters preserve stable ordering and distinct empty states",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline links target a host-scoped commit, old-side thread and unanchored summary",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a deep old-line target is visible on the first frame in either layout and manual scrolling wins",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a failed scoped commit read retries once and releases the token when the view changes",
+      "packages/ui_app/pr_activity_timeline_tests.blood#the source action opens the selected link once and rejects changed identity or untrusted URLs"
+    ]
+  },
+  "pr-flow-useprwatchagentsync": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_agents_tests.blood#does not re-push an unchanged resolution on re-render",
+      "packages/state/pr_flow_agents_tests.blood#pushes again once the configured helper changes",
+      "packages/state/pr_flow_agents_tests.blood#pushes the current helper agent for every project",
+      "packages/state/pr_flow_agents_tests.blood#retries a transient sync failure without waiting for settings to change",
+      "packages/state/pr_flow_agents_tests.blood#retries only the project whose sync failed",
+      "packages/state/pr_flow_agents_tests.blood#serializes a newer helper behind an older in-flight sync",
+      "packages/state/pr_flow_agents_tests.blood#stays quiet until shared settings are hydrated",
+      "packages/state/pr_flow_agents_tests.blood#stays quiet while the app is still hydrating"
+    ],
+    "suites": {
+      "src/renderer/hooks/usePrWatchAgentSync.test.tsx": {
+        "digest": "80d9783c0aeac8445b24b7f8ba72cbd63a768ec5bbc44a91a61cc39b3e818bc4",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "pr-flow-prwatchstatussync": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_sync_tests.blood#flips a stale open snapshot to the observed merged state",
+      "packages/state/pr_flow_sync_tests.blood#keeps a newer PR cached for the same worktree",
+      "packages/state/pr_flow_sync_tests.blood#leaves the project row alone on another branch",
+      "packages/state/pr_flow_sync_tests.blood#reaches worktree threads on the head branch when the watch has no worktree path",
+      "packages/state/pr_flow_sync_tests.blood#updates a terminal summary without replacing cached details",
+      "packages/state/pr_flow_sync_tests.blood#updates the project row when the head branch is checked out"
+    ],
+    "suites": {
+      "src/renderer/state/prWatchStatusSync.test.ts": {
+        "digest": "6ac7b66e31d77c72f8bb80af33efe8d6cd4fc4c3bcfa57f354e6d1a5910704da",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "pr-flow-createprmodal": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_create_tests.blood#closes only once the pull request exists ($created)",
+      "packages/state/pr_flow_create_tests.blood#disables PR controls while another phase owns the panel",
+      "packages/state/pr_flow_create_tests.blood#keeps the create button captioned when idle",
+      "packages/state/pr_flow_create_tests.blood#labels the create button with the active phase"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.test.tsx": {
+        "digest": "746e9b32165db54792b3a4684c93ad4ea859aecff0bb91210976a03d86466d53",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "pr-flow-linkprmodal": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_create_tests.blood#accepts a leading #, submits on Enter, supports GitLab/Bitbucket URLs, and shows empty search copy"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.test.tsx": {
+        "digest": "7f73c25310d2680eaa5572860aeea47d317f193ab24d4e183c0538a76f4ade3f",
+        "cases": [1]
+      }
+    }
+  },
+  "pr-flow-prchecksindicator": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_create_tests.blood#fetches GitHub workflow runs to estimate end time when local history is empty",
+      "packages/state/pr_flow_create_tests.blood#limits popup list height and orders failed, running, pending, passed, and skipped checks",
+      "packages/state/pr_flow_create_tests.blood#opens on hover and stays open when pointer moves into popup content",
+      "packages/state/pr_flow_create_tests.blood#renders circular progress without inline count and excludes skipped checks from incomplete count",
+      "packages/state/pr_flow_create_tests.blood#shows estimated completion time from previous check history and updates on tick"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.test.tsx": {
+        "digest": "d39a3dabe4d2e045424fbedc2a07b398cb54070557a6955ec67c166df5cc6089",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "pr-flow-prsection": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_summary_tests.blood#applies a branch protection bypass to the current layer only",
+      "packages/state/pr_flow_summary_tests.blood#asks for a restack once the layer below has merged",
+      "packages/state/pr_flow_summary_tests.blood#blocks merging when approval is required and merge-state data is missing",
+      "packages/state/pr_flow_summary_tests.blood#drops the bypass once nothing blocks the merge",
+      "packages/state/pr_flow_summary_tests.blood#explains a stack blocked by a lower draft",
+      "packages/state/pr_flow_summary_tests.blood#falls back to Draft in the PR link when a draft PR has an empty title",
+      "packages/state/pr_flow_summary_tests.blood#keeps checks pending when a review is also required while CI is running",
+      "packages/state/pr_flow_summary_tests.blood#keeps marking a draft ready reachable while its stack needs a restack",
+      "packages/state/pr_flow_summary_tests.blood#keeps the branch-update reason when approval and a behind branch are both present",
+      "packages/state/pr_flow_summary_tests.blood#lists the layers newest first above the base branch",
+      "packages/state/pr_flow_summary_tests.blood#merges one layer alone from the menu",
+      "packages/state/pr_flow_summary_tests.blood#merges through the current layer and leaves the layers above it alone",
+      "packages/state/pr_flow_summary_tests.blood#moves the next step into the row menu while the footer is busy with another step",
+      "packages/state/pr_flow_summary_tests.blood#offers the branch update first when the base moved ahead",
+      "packages/state/pr_flow_summary_tests.blood#queues a stack whose checks are still running only when the branch has a queue",
+      "packages/state/pr_flow_summary_tests.blood#reloads the stack together with the pull request",
+      "packages/state/pr_flow_summary_tests.blood#renders only the status dot on the PR title row without duplicating the blocked label",
+      "packages/state/pr_flow_summary_tests.blood#requests details once when the compact PR data has no details",
+      "packages/state/pr_flow_summary_tests.blood#shows a danger status for requested changes when merge-state data is missing",
+      "packages/state/pr_flow_summary_tests.blood#shows a danger status when merge conflicts must be resolved",
+      "packages/state/pr_flow_summary_tests.blood#shows awaiting review instead of a danger status when only approval is missing",
+      "packages/state/pr_flow_summary_tests.blood#shows no footer step while queued and keeps removal in the row menu",
+      "packages/state/pr_flow_summary_tests.blood#shows pending checks instead of a danger status when GitHub blocks a running check",
+      "packages/state/pr_flow_summary_tests.blood#shows target branch, diff totals, and passed checks",
+      "packages/state/pr_flow_summary_tests.blood#treats a pull request into a shared branch as unstacked",
+      "packages/state/pr_flow_summary_tests.blood#uses the selected merge method for the primary merge action"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.test.tsx": {
+        "digest": "e08b364fe1d393964e245c8bd0bf956076ee09773caf0ca3099d84888c7b8855",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26
+        ]
+      }
+    }
+  },
+  "pr-flow-prstatusindicator": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_status_tests.blood#keeps a click-opened dialog open when the pointer leaves the trigger",
+      "packages/state/pr_flow_status_tests.blood#omits the details section and divider when no extra detail applies",
+      "packages/state/pr_flow_status_tests.blood#opens as a non-focus-stealing region on hover and closes after pointer leave",
+      "packages/state/pr_flow_status_tests.blood#renders a single status trigger with only the dot and places details in the popover",
+      "packages/state/pr_flow_status_tests.blood#shows merge queue position, state, and ETA inside the popover",
+      "packages/state/pr_flow_status_tests.blood#shows merge queue removal reasons, review decisions, and stack blockers in the popover",
+      "packages/state/pr_flow_status_tests.blood#shows soft-block guidance for pending checks and awaiting review instead of the generic reason"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.test.tsx": {
+        "digest": "4fe2ec829f94952fd9bde4f2cf6b2bbd951476be9b51bd51e2eefca753a2a13b",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "pr-flow-prwatchcontrols": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_watch_tests.blood#caps the automation slider when the host cannot guard an automatic merge",
+      "packages/state/pr_flow_watch_tests.blood#describes an unavailable configured helper without assuming it is disconnected",
+      "packages/state/pr_flow_watch_tests.blood#does not re-arm an unsupported future scope",
+      "packages/state/pr_flow_watch_tests.blood#enables watching with the AI Helpers conflict resolver model",
+      "packages/state/pr_flow_watch_tests.blood#explains the explicit resume needed after conflicting duplicate watches",
+      "packages/state/pr_flow_watch_tests.blood#explains why automation is holding off instead of looking watched",
+      "packages/state/pr_flow_watch_tests.blood#falls back to the watch's stored agent when resolution is transiently empty",
+      "packages/state/pr_flow_watch_tests.blood#indicates the selected automation mode on the trigger icon and label",
+      "packages/state/pr_flow_watch_tests.blood#pauses a legacy watch until an explicit re-arm pins its public source scope",
+      "packages/state/pr_flow_watch_tests.blood#re-resolves the current helper agent when the mode changes",
+      "packages/state/pr_flow_watch_tests.blood#refreshes the visible PR while Poracode is watching it",
+      "packages/state/pr_flow_watch_tests.blood#sends canonical controls from the automation slider without utility intent",
+      "packages/state/pr_flow_watch_tests.blood#shows a fresh launch error instead of a stale block",
+      "packages/state/pr_flow_watch_tests.blood#shows a newly created PR's automation immediately while reconciling it",
+      "packages/state/pr_flow_watch_tests.blood#shows the remote connection error when an automation action fails",
+      "packages/state/pr_flow_watch_tests.blood#watches and fixes blockers before auto-merging"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrWatchControls.test.tsx": {
+        "digest": "6212f1c304dabfd7659ade68878c74f1ad66e7048b200c690a3d6e0cd42f2eec",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "pr-flow-threadprlistsection": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_threads_tests.blood#collapses by default and expands to a scrollable rounded panel of all linked PRs",
+      "packages/state/pr_flow_threads_tests.blood#deduplicates collapsed queue label when primary matches activePrNumber and exposes Link PR button",
+      "packages/state/pr_flow_threads_tests.blood#exposes draft ready, close, convert to draft, update branch, and reopen actions by PR state",
+      "packages/state/pr_flow_threads_tests.blood#handles closed draft PRs, blocks cross-repo PR controls, and opens the menu via Shift+F10",
+      "packages/state/pr_flow_threads_tests.blood#invokes enqueue, dequeue, and unlink actions from the right-click context menu after expanding"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.test.tsx": {
+        "digest": "5a4a00f67071a15e28a7f1c104e65fc49c4d871ee0071b1a18beb7cad60ef44e",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "pr-flow-useprpanelstack": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_flow_checks.blood",
+      "packages/protocol/pr_flow_create.blood",
+      "packages/protocol/pr_flow_link.blood",
+      "packages/protocol/pr_flow_panel.blood",
+      "packages/protocol/pr_flow_stack.blood",
+      "packages/protocol/pr_flow_thread_pr.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/protocol/pr_flow_watch_agent.blood",
+      "packages/state/pr_flow_checks.blood",
+      "packages/state/pr_flow_create.blood",
+      "packages/state/pr_flow_hover.blood",
+      "packages/state/pr_flow_link.blood",
+      "packages/state/pr_flow_panel.blood",
+      "packages/state/pr_flow_stack.blood",
+      "packages/state/pr_flow_status.blood",
+      "packages/state/pr_flow_thread_pr.blood",
+      "packages/state/pr_flow_watch.blood",
+      "packages/state/pr_flow_watch_agent_sync.blood",
+      "packages/state/pr_flow_watch_status.blood"
+    ],
+    "checks": [
+      "packages/state/pr_flow_stack_tests.blood#asks only hosts that report stacks",
+      "packages/state/pr_flow_stack_tests.blood#keeps the last stack when a later read fails",
+      "packages/state/pr_flow_stack_tests.blood#reads once per state and again after a refresh, a push or a retarget"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelStack.test.ts": {
+        "digest": "bf4584ecb9b311a3889a7b5def0316c07717675b7118f4cbbc8a4aeb0deebf0a",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pr-actions-prreviewguidetab": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_actions_tests.blood#review guide hashes displayed diffs purely and hides excerpts unless the displayed diff matches",
+      "packages/protocol/pr_actions_tests.blood#review guide navigates stops, finish, ask contexts and writer selection",
+      "packages/protocol/pr_actions_tests.blood#review guide writer resolves model effort fast fallbacks and canonical selections",
+      "packages/state/pr_actions_guide_tests.blood#review guide asks about the current stop, a suggested question and the exact excerpt",
+      "packages/state/pr_actions_guide_tests.blood#review guide hides stale and newer guide excerpts while retaining text and rewrite",
+      "packages/state/pr_actions_guide_tests.blood#review guide keeps cached navigation read-only without permitting a rewrite",
+      "packages/state/pr_actions_guide_tests.blood#review guide navigates stops, opens files and offers finish on the last stop",
+      "packages/state/pr_actions_guide_tests.blood#review guide starts one scoped writer with the selected model and preserves the request after leaving",
+      "packages/state/pr_actions_guide_tests.blood#review guide uses the review desktop writer and preserves the remote review input",
+      "packages/state/pr_actions_guide_tests.blood#review guide waits until the selected review is ready and never offers an unqualified writer"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.test.tsx": {
+        "digest": "b10e472eaa60d63332f5f31e9cf95fe4849f9c06397e3b1e79ad51551af469c6",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "pr-actions-submitreviewpopover": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_actions_tests.blood#draft preview rows jump to their anchor and comment controls gate drafting",
+      "packages/protocol/pr_actions_tests.blood#draft review payloads, jumps and comment gates follow the composer contract",
+      "packages/protocol/pr_actions_tests.blood#review policy gates triggers, decisions, bodies and details readiness",
+      "packages/state/pr_actions_review_tests.blood#counts the drafts and submits them with the decision, the head and every comment",
+      "packages/state/pr_actions_review_tests.blood#does not send drafts from another head and can discard them",
+      "packages/state/pr_actions_review_tests.blood#hides the review for the author and disables it while read-only",
+      "packages/state/pr_actions_review_tests.blood#ignores drafts and uses the plain review on a host without draft reviews",
+      "packages/state/pr_actions_review_tests.blood#keeps every draft and says why when the host refuses the submission",
+      "packages/state/pr_actions_review_tests.blood#lets a drafted review be a bare comment without a summary",
+      "packages/state/pr_actions_review_tests.blood#offers a review on open and draft reviews and hides it on closed and merged",
+      "packages/state/pr_actions_review_tests.blood#plain review submits through the legacy call when nothing is drafted",
+      "packages/state/pr_actions_review_tests.blood#refuses more than one hundred line comments",
+      "packages/state/pr_actions_review_tests.blood#review submit readiness requires a body for comments and change requests but not approvals",
+      "packages/state/pr_actions_review_tests.blood#review trigger counts current drafts and removes them after submission"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.test.tsx": {
+        "digest": "b14c9c1da0cc9a0c64172f0ef2f1372eefad89109f77e7b886eb042c0169379c",
+        "cases": [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "pr-actions-prviewedfiles": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_actions_tests.blood#viewed marks ignore malformed or older stores and drop the oldest scopes past the cap",
+      "packages/protocol/pr_actions_tests.blood#viewed marks keep reviewed fingerprints and scope identity per source"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/viewed/prViewedFiles.test.ts": {
+        "digest": "ad037b6869824325e89bf647cfffd8bac80c1d72b152ff8b8fa02d8242700a7d",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pr-actions-usesyncedprviewedfiles": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_actions_tests.blood#viewed result decoding and scoped payloads preserve storage and ownership",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks do not let a held old read overwrite a replacement review",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks honor forge viewed and dismissed states and refresh again",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks keep an old write on its source without blocking the replacement review",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks keep failed writes unread and report their error once",
+      "packages/state/pr_actions_viewed_tests.blood#synced viewed marks use server state and expose patch changes without optimistic success"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/viewed/useSyncedPrViewedFiles.test.tsx": {
+        "digest": "d7e517534a020ffa1ae70dcc214b2ccfd54dbf149956cc913655ef8b79b3a3b1",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "pr-actions-prreviewdraftstore": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/state/pr_actions_drafts_tests.blood#review drafts add, edit and delete drafts per review",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts ignore no-op edits, removals and outdated sweeps",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts keep drafts from another source for the same review number",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts remove the drafts a submission carried",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts tell current drafts from outdated ones and remove only outdated"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/changes/prReviewDraftStore.test.ts": {
+        "digest": "15fd97d71eaf3880fbb8f6169861d03e8e8e6777f0be3baba8528fa877b0c0b2",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "pr-actions-placecomments": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_actions_tests.blood#place comments anchors threads by host side and drafts by their own side",
+      "packages/protocol/pr_actions_tests.blood#place comments lists hidden comments, unanchored threads and drafts from another head",
+      "packages/protocol/pr_actions_tests.blood#place comments lists threads whose anchored side does not show the line",
+      "packages/protocol/pr_actions_tests.blood#place comments uses the old line for old-side threads and new side for unknown sides"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/changes/placeComments.test.ts": {
+        "digest": "4859e08833cd003b331dfa4069566568ab0d5d361a82b700e1d293febb2dba20",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "pr-actions-changestab-drafts": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_actions.blood",
+      "packages/protocol/pr_actions_guide.blood",
+      "packages/protocol/pr_actions_place.blood",
+      "packages/protocol/pr_actions_viewed.blood",
+      "packages/state/pr_actions_drafts.blood",
+      "packages/state/pr_actions_guide.blood",
+      "packages/state/pr_actions_review.blood",
+      "packages/state/pr_actions_viewed.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_actions_tests.blood#draft preview rows jump to their anchor and comment controls gate drafting",
+      "packages/protocol/pr_actions_tests.blood#place comments anchors threads by host side and drafts by their own side",
+      "packages/protocol/pr_actions_tests.blood#place comments lists hidden comments, unanchored threads and drafts from another head",
+      "packages/protocol/pr_actions_tests.blood#place comments lists threads whose anchored side does not show the line",
+      "packages/state/pr_actions_drafts_tests.blood#review drafts add, edit and delete drafts per review"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/changes/ChangesTab.drafts.test.tsx": {
+        "digest": "fe0d4ab184bce34966fad54452a140217839c6c7abff1ad3df9bac8f85150ff3",
+        "cases": [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "pr-activity-prreactions": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity reaction model matches renderer toggle chips and rollback policy",
+      "packages/state/pr_activity_tests.blood#pr activity empty description reactions still offer the add picker and add optimistically"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/parts/PrReactions.test.tsx": {
+        "digest": "aaf80622cdcb9a5829f6f660ef8b27195950918cc6abbd29c91294162bcda92e",
+        "cases": [3]
+      }
+    }
+  },
+  "pr-activity-activityfeed": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity conversation activity orders filters and navigates threads",
+      "packages/state/pr_activity_views_tests.blood#pr activity comment editing fails retries and disables while read-only or without capability",
+      "packages/state/pr_activity_views_tests.blood#pr activity comment editing restricts to own comments sends host payload and reloads",
+      "packages/state/pr_activity_views_tests.blood#pr activity conversation view orders filters threads and empty messages"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.test.tsx": {
+        "digest": "31c49176a352e624f575bdc8cea69da15e8499e948f079ef42889e683f77761c",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "pr-activity-descriptioncard-compact": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/state/pr_activity_views_tests.blood#pr activity compact description draft keeps the saved card and guards the opened body",
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor keeps drafts across tabs and shows empty state"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.compact.test.tsx": {
+        "digest": "6ec1d562b7fd6698c9ffb1e962373280466bdd1ff43b306fcc154476ea568faf",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "pr-activity-descriptioncard": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor is hidden without edit capability or while read-only",
+      "packages/state/pr_activity_views_tests.blood#pr activity description editor keeps drafts across tabs and shows empty state",
+      "packages/state/pr_activity_views_tests.blood#pr activity description save guards the opened body stays on refusal and cancel discards the draft",
+      "packages/state/pr_activity_views_tests.blood#pr activity description save reads live text guards the opened body and writes the live title"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.test.tsx": {
+        "digest": "825c334f66c97c3a604a72f124fa6925d682239f77d2494e2a4d4946190f60fa",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "pr-activity-labelpicker": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/state/pr_activity_tests.blood#pr activity label picker keeps its draft while busy and supports discard filter and truncation"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/LabelPicker.test.tsx": {
+        "digest": "bcc74f25449c619cef8f47aa1d36f50435cad9801a9ca5f98811fa20bccc016f",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pr-activity-raillabels": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity label policy matches net diff merged options and optimistic apply",
+      "packages/state/pr_activity_tests.blood#pr activity label failures stale candidate replies and capability gates",
+      "packages/state/pr_activity_tests.blood#pr activity label mutations restore on refusal and keep host changes while editing",
+      "packages/state/pr_activity_tests.blood#pr activity label picker keeps its draft while busy and supports discard filter and truncation",
+      "packages/state/pr_activity_tests.blood#pr activity label picker snapshots candidates filters and applies only net changes",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary phases and read-only gating cover loading empty and writes"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/RailLabels.test.tsx": {
+        "digest": "8f0a90ded2e3acf3487445d9bbed31c8041a475b294fc4da75eb12a133b091dd",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "pr-activity-railreviewers": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity reviewer policy tracks latest submitted state and requested changes",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer capability gates stale searches failure retry and cleanup",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer picker debounces searches filters choices and sends team requests",
+      "packages/state/pr_activity_tests.blood#pr activity reviewer rows and requested reviewer removal apply optimistically and roll back"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/RailReviewers.test.tsx": {
+        "digest": "929de1112851f466d36afe4129767271ff139b771c0e8344ddcc0940e3fb93a2",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "pr-activity-subjectreactions": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity reaction model matches renderer toggle chips and rollback policy",
+      "packages/state/pr_activity_tests.blood#pr activity empty description reactions still offer the add picker and add optimistically",
+      "packages/state/pr_activity_tests.blood#pr activity reaction failures keep fresh reload counts and reject unsupported or read-only toggles",
+      "packages/state/pr_activity_tests.blood#pr activity reactions add remove and roll back with real forge calls",
+      "packages/state/pr_activity_tests.blood#pr activity reactions target comments and hide controls without scoped support",
+      "packages/state/pr_activity_views_tests.blood#pr activity reaction holds survive an older reload while toggling and clear after acceptance"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/SubjectReactions.test.tsx": {
+        "digest": "e73f4649e0bbc99daf74463fc2d8081e4aa512c357b2ae358faf995da5a29ad9",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "pr-activity-summarytab": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/state/pr_activity_views_tests.blood#pr activity stack isolation keeps the chain and opens layers in their own row",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary phases and read-only gating cover loading empty and writes",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary reports size counts readiness removal queue copy and read-only writes",
+      "packages/state/pr_activity_views_tests.blood#pr activity summary shows merge queue removal notices and awaiting-checks copy"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/SummaryTab.test.tsx": {
+        "digest": "fab1de1230619478534bec307e3e0f90c7d1c940840f693b3c45acf600bd008c",
+        "cases": [2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "pr-activity-activitymodel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity conversation activity orders filters and navigates threads",
+      "packages/state/pr_activity_views_tests.blood#pr activity conversation view orders filters threads and empty messages"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/activityModel.test.ts": {
+        "digest": "afe6e0248b14d8f97c9b0d10dce0b724bc94722f6ec32ac286256f7d0fcb775b",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "pr-activity-labelmodel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity label policy matches net diff merged options and optimistic apply"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/labelModel.test.ts": {
+        "digest": "a07b95aad40996f67aaeff9c32c2be7aaeab719423323937df95c46997cbe81b",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "pr-activity-reactionmodel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity reaction model matches renderer toggle chips and rollback policy",
+      "packages/state/pr_activity_tests.blood#pr activity reactions target comments and hide controls without scoped support",
+      "packages/state/pr_activity_views_tests.blood#pr activity thread replies update comment reactions and clear ones the host omitted",
+      "packages/state/pr_activity_views_tests.blood#the description, conversation and inline comment each own their first heart without changing other subjects"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/reactionModel.test.ts": {
+        "digest": "f2b7269fd6b76a34a17c741d634f201e7323614738c5181ed5ad2908926ec4e1",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "pr-activity-reviewermodel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity reviewer policy tracks latest submitted state and requested changes"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/summary/reviewerModel.test.ts": {
+        "digest": "fd876c1ffe24605608235be4fd4837d6fee6ef8e8b4423fc30563e28e4eb4922",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pr-activity-timelinetab": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity conversation activity orders filters and navigates threads",
+      "packages/protocol/pr_activity_tests.blood#pr activity event phrasing covers every known kind and shortens commit refs",
+      "packages/protocol/pr_activity_tests.blood#pr activity timeline model merges all sources chronologically and stably",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline adds synthetic opened and merged events from wire metadata",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline empty state and loading phase match the view boundary",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline view uses captured reviewer payloads filters and navigates commits and threads",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a deep old-line target is visible on the first frame in either layout and manual scrolling wins",
+      "packages/ui_app/pr_activity_timeline_tests.blood#a failed scoped commit read retries once and releases the token when the view changes",
+      "packages/ui_app/pr_activity_timeline_tests.blood#the source action opens the selected link once and rejects changed identity or untrusted URLs",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline filters preserve stable ordering and distinct empty states",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline links target a host-scoped commit, old-side thread and unanchored summary",
+      "packages/ui_app/pr_activity_timeline_tests.blood#timeline phrases every lifecycle event and displays commits, reviews, comments and old-side markers in order",
+      "tests/pr-content.test.mjs#a populated PR at "
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.test.tsx": {
+        "digest": "df63764988342a3d8d55102ce2c68d1a1135f8870519b2aca4214278fe71feb8",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "pr-activity-prtimelinemodel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_activity_decode.blood",
+      "packages/protocol/pr_activity_models.blood",
+      "packages/protocol/pr_activity_requests.blood",
+      "packages/protocol/pr_activity_types.blood",
+      "packages/state/pr_activity.blood",
+      "packages/state/pr_activity_capture.blood",
+      "packages/state/pr_activity_editors.blood",
+      "packages/state/pr_activity_focus.blood",
+      "packages/state/pr_activity_labels.blood",
+      "packages/state/pr_activity_reactions.blood",
+      "packages/state/pr_activity_reviewers.blood",
+      "packages/state/pr_activity_rows.blood",
+      "packages/state/pr_activity_summary.blood",
+      "packages/ui_app/pr_activity_timeline.blood",
+      "packages/ui_app/pullreq.blood",
+      "packages/ui_app/pullreq_detail.blood",
+      "packages/ui_app/review_sections.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/pr_activity_tests.blood#pr activity event phrasing covers every known kind and shortens commit refs",
+      "packages/protocol/pr_activity_tests.blood#pr activity timeline model merges all sources chronologically and stably",
+      "packages/protocol/pr_activity_tests.blood#pr activity wire decoders preserve extras reactions capabilities and truncation",
+      "packages/state/pr_activity_views_tests.blood#pr activity timeline adds synthetic opened and merged events from wire metadata"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/timeline/prTimelineModel.test.ts": {
+        "digest": "18a77f2c01aad62930d2038cc828028d96d7a544c7dd86d7e07a62c0c9e97eaf",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
   }
 }

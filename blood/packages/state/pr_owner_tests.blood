@@ -1,0 +1,145 @@
+namespace state
+
+test "closing a review keeps a new receipt alive across host, client, endpoint and epoch reuse" {
+    for changed in 0..4 {
+        let c=provide {std.sys.Host} {prf_test_conn()?}
+        let link=PrFlowLinkState {}
+        link.open(mut c,PrFlowLinkOpenRequest {
+            thread_id:"thread-1",project_id:"p",location:prf_loc(),repository:"owner/repo",linked_numbers:[]
+        })
+        let .Some(list)=c.take() else {assert false;return}
+        let next=provide {std.sys.Host} {prf_test_conn()?}
+        if changed==0 {next.epoch+=1}
+        if changed==1 {next.host_id="another-owner"}
+        if changed==2 {next.nonce="second-client"}
+        if changed==3 {next.endpoint="https://example.test/tunnels/b"}
+        let ticket=next.request_json("pr-watch-read",Command {path:"/api/pr-watches?projectId=q&prNumber=1"})?
+        assert ticket==list.serial
+        link.close(mut next)
+        let .Some(request)=next.take() else {assert false;return}
+        assert request.operation=="pr-watch-read"
+        assert next.accept(request,200,r#"{"watch":null}"#,"")
+        assert next.receipt(ticket) is .Some(kept) && kept.ok()
+        assert next.receipts_idle()
+    }
+}
+
+test "checks expiry never removes a newly paired review's list with the same serial" {
+    let c=provide {std.sys.Host} {prf_test_conn()?}
+    let eta=PrFlowChecksEta {}
+    let checks:Vec<protocol.Check>=[protocol.Check {name:"Lint",state:"QUEUED",conclusion:"",workflow_name:"CI"}]
+    assert eta.sync(mut c,"project-1",prf_loc(),false,"github","","",checks,1234567)
+    let .Some(request)=c.take() else {assert false;return}
+    let next=provide {std.sys.Host} {prf_test_conn()?}
+    next.epoch+=1
+    let token=next.request_json("pr-watch-read",Command {path:"/api/pr-watches?projectId=q&prNumber=2"})?
+    assert token==request.serial
+    eta.close(mut next)
+    let .Some(read)=next.take() else {assert false;return}
+    assert read.operation=="pr-watch-read"
+    assert next.accept(read,200,r#"{"watch":null}"#,"")
+    assert next.receipt(token) is .Some(kept) && kept.ok()
+    assert next.receipts_idle()
+}
+
+test "dropping previous review activity preserves an unrelated candidate token reused after pairing" {
+    let c=provide {std.sys.Host} {pa_t_connection()?}
+    let p=PullRequests.new()
+    let a=PrActivityState.new()
+    let source=pa_t_full_source()
+    let row=pa_t_row_json(42,"Review","topic",source,"MERGEABLE","CLEAN","","","")
+    let detail=pa_t_reply(42,"Review","Body",PaTDetails {source:source.clone()})
+    assert pa_t_load(mut c,mut p,mut a,row,detail,pa_t_threads_reply(""))
+    assert a.open_label_picker(mut p,mut c)
+    let .Some(labels)=pa_t_next_named(mut c,"forgeListPrLabelCandidates") else {assert false;return}
+    let next=provide {std.sys.Host} {prf_test_conn()?}
+    next.host_id=c.host_id.clone()
+    next.epoch=c.epoch+1
+    next.next_id=labels.serial-1
+    let token=next.request_json("pr-watch-read",Command {path:"/api/pr-watches?projectId=q&prNumber=1"})?
+    assert token==labels.serial
+    a.release(mut next)
+    let .Some(current)=next.take() else {assert false;return}
+    assert current.operation=="pr-watch-read"
+    assert next.accept(current,200,r#"{"watch":null}"#,"")
+    assert next.receipt(token) is .Some(kept) && kept.ok()
+    assert next.receipts_idle()
+}
+
+test "a prior PR screen cannot retract the first query of a new pairing or reuse its cached list" {
+    for different in 0..3 {
+        let c=provide {std.sys.Host} {pa_t_connection()?}
+        let p=open_default(mut c)
+        let .Some(list)=c.take() else {assert false;return}
+        let next=provide {std.sys.Host} {prf_test_conn()?}
+        next.host_id=c.host_id.clone()
+        next.nonce=c.nonce.clone()
+        next.endpoint=c.endpoint.clone()
+        next.epoch=c.epoch
+        if different==0 {next.epoch+=1}
+        if different==1 {next.nonce="second-client"}
+        if different==2 {next.endpoint="https://example.test/tunnels/new"}
+        next.next_id=list.serial-1
+        let token=next.request_json("pr-watch-read",Command {path:"/api/pr-watches?projectId=q&prNumber=1"})?
+        assert token==list.serial
+        p.close(mut next)
+        assert !p.open && !p.selected
+        let .Some(read)=next.take() else {assert false;return}
+        assert read.operation=="pr-watch-read"
+        assert next.accept(read,200,r#"{"watch":null}"#,"")
+        assert next.receipt(token) is .Some(kept) && kept.ok() && next.receipts_idle()
+    }
+}
+
+test "a pending helper sync cannot consume a new connection's receipt or replay stale settings" {
+    let c=provide {std.sys.Host} {prf_test_conn()?}
+    let watcher=PrFlowWatchAgentSyncState {}
+    let projects:Vec<PrFlowAgentSyncProject>=[prf_sync_project("project-1",[prf_agent("helper-a",["model-a"])])]
+    prf_sync_configure(mut watcher,mut c,projects,prf_settings("helper-a","model-a"),0)
+    let .Some(sync)=c.take() else {assert false;return}
+    let next=provide {std.sys.Host} {prf_test_conn()?}
+    next.epoch+=1
+    let token=next.request_json("pr-watch-read",Command {path:"/api/pr-watches?projectId=q&prNumber=1"})?
+    assert token==sync.serial
+    watcher.update(mut next)
+    let .Some(read)=next.take() else {assert false;return}
+    assert read.operation=="pr-watch-read" && next.accept(read,200,r#"{"watch":null}"#,"")
+    watcher.tick(mut next,5001)
+    assert next.receipt(token) is .Some(kept) && kept.ok() && next.receipts_idle()
+    assert watcher.entries.is_empty() && !watcher.enabled && !watcher.hydrated
+    assert watcher.projects.is_empty() && next.take().is_none()
+}
+
+test "re-pairing with identical host, epoch and serial keeps guide, viewed and submission replies isolated" {
+    for changed in 0..2 {
+        let c=provide {std.sys.Host} {pr_actions_guide_t_connection()?}
+        let guide=PrGuide.new(.Some(pr_actions_guide_t_input(7)))
+        assert guide.refresh(mut c)
+        let .Some(original)=c.take() else {assert false;return}
+        let viewed_owner=provide {std.sys.Host} {pr_actions_viewed_t_connection()?}
+        let viewed=PrViewedSync.new("scope",.Some(pr_actions_viewed_t_input(pr_actions_viewed_t_source(),7)),.None)
+        assert viewed.refresh(mut viewed_owner)
+        let .Some(query)=viewed_owner.take() else {assert false;return}
+        let submission=provide {std.sys.Host} {pr_actions_review_t_connection()?}
+        let review=pr_actions_review_t_actions(mut submission,true)
+        assert review.open_panel() && review.set_body(.Some("Do not lose this draft"))
+        assert review.submit(mut submission)
+        let .Some(post)=submission.take() else {assert false;return}
+        let next=provide {std.sys.Host} {pr_actions_guide_t_connection()?}
+        if changed==0 {next.nonce="second-client"}
+        else {next.endpoint="https://example.test/tunnels/b"}
+        let token=next.request_json("pr-watch-read",Command {path:"/api/pr-watches?projectId=q&prNumber=1"})?
+        assert token==original.serial && token==query.serial && token==post.serial
+        let .Some(read)=next.take() else {assert false;return}
+        assert next.accept(read,200,r#"{"watch":null}"#,"")
+        assert !guide.update(mut next) && guide.input.is_none()
+        assert !guide.refresh(mut next)
+        assert !viewed.update(mut next) && !viewed.active(next)
+        assert !viewed.refresh(mut next)
+        assert review.update(mut next) && review.submitted==0 && !review.submitting
+        review.bind(mut next)
+        assert !review.submit(mut next)
+        assert next.receipt(token) is .Some(kept) && kept.ok()
+        assert next.take().is_none() && next.receipts_idle()
+    }
+}

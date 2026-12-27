@@ -85,6 +85,14 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 "project-mcp"=>if !copy.server_page.project_scope || !copy.server_page.loaded {fail .Bootstrap}
                 "project-settings"=>if !copy.project_options.open {fail .Bootstrap}
                 "pull-requests"=>if !copy.pullreq.open {fail .Bootstrap}
+                "pr-summary" | "pr-timeline" | "pr-changes"=>{
+                    let review=copy.pullreq
+                    if !review.open || !review.selected || review.detail_number!=7 ||
+                        review.details.is_none() || review.loading_detail ||
+                        (shot.scene=="pr-summary" && review.tab!=.Summary) ||
+                        (shot.scene=="pr-changes" && (review.tab!=.Changes || review.patch.doc.lines.is_empty())) ||
+                        (shot.scene=="pr-timeline" && (review.tab!=.Timeline || copy.pr_events.rows.is_empty())) {fail .Bootstrap}
+                }
                 "automations"=>if !copy.automations.open {fail .Bootstrap}
                 "thread" | "thread-open" | "tools" | "tools-add" | "tools-servers" | "workflow"=>()
                 _=>{

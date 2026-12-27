@@ -1,0 +1,298 @@
+/// Persistent description editor, guarded description save (read live details,
+/// verify the body the editor opened with, then write with the live title) and
+/// own-comment editing. Drafts live outside the tab so switching tabs keeps
+/// typing; writes fence on the selected review, host epoch and source.
+namespace state
+
+// ---- Description editor ----
+
+/// Empty-description copy.
+pub fn pr_activity_description_empty_message() -> str { "No description provided" }
+
+/// Current description editor draft when editing.
+pub fn PrActivityState.description_draft(a: PrActivityState, p: PullRequests) -> Option<str> {
+    a.draft(pr_activity_draft_key(p), "description")
+}
+
+/// Description snapshot the open editor started from.
+pub fn PrActivityState.description_started_from(a: PrActivityState, p: PullRequests) -> Option<str> {
+    a.draft(pr_activity_draft_key(p), "description-base")
+}
+
+/// Whether the description editor has an active draft.
+pub fn PrActivityState.description_editing(a: PrActivityState, p: PullRequests) -> bool {
+    a.description_draft(p).is_some()
+}
+
+/// Saved description text shown on the card (trimmed).
+pub fn PrActivityState.description_text(a: PrActivityState, p: PullRequests) -> str {
+    if p.details is .Some(details) { return protocol.trim_js(details.body) }
+    ""
+}
+
+/// Whether the saved description has non-whitespace text.
+pub fn PrActivityState.description_has_text(a: PrActivityState, p: PullRequests) -> bool {
+    !a.description_text(p).is_empty()
+}
+
+/// Whether the description editor may be offered.
+pub fn PrActivityState.description_can_edit(a: PrActivityState, p: PullRequests) -> bool {
+    if p.read_only() || p.details is .None { return false }
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    source.capabilities.edit
+}
+
+/// Whether the description Save control is enabled.
+pub fn PrActivityState.description_save_enabled(a: PrActivityState, p: PullRequests) -> bool {
+    a.description_editing(p) && !a.description_saving && a.description_can_edit(p)
+}
+
+/// Open the description editor seeded from the current body.
+pub fn PrActivityState.begin_description_edit(mut a: PrActivityState, p: PullRequests) -> bool {
+    if !a.description_can_edit(p) || a.description_editing(p) || a.description_saving { return false }
+    let .Some(details) = p.details else { return false }
+    let key = pr_activity_draft_key(p)
+    let body = details.body.clone()
+    a.set_draft(key, "description-base", .Some(body.clone()))
+    a.set_draft(key, "description", .Some(body))
+    a.revision += 1
+    true
+}
+
+/// Update the description draft while editing.
+pub fn PrActivityState.set_description_draft(mut a: PrActivityState, p: PullRequests, value: str) -> bool {
+    if !a.description_editing(p) { return false }
+    let key = pr_activity_draft_key(p)
+    a.set_draft(key, "description", .Some(value.clone()))
+    a.revision += 1
+    true
+}
+
+/// Discard the description draft without writing.
+pub fn PrActivityState.cancel_description_edit(mut a: PrActivityState, p: PullRequests) -> bool {
+    if a.description_saving || !a.description_editing(p) { return false }
+    let key = pr_activity_draft_key(p)
+    a.set_draft(key, "description", .None)
+    a.revision += 1
+    true
+}
+
+/// Start a guarded description save (live read then host edit).
+pub fn PrActivityState.save_description(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) -> bool {
+    if !a.description_save_enabled(p) { return false }
+    let .Some(draft) = a.description_draft(p) else { return false }
+    let expected = a.description_started_from(p) ?? ""
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    let operation = protocol.read_operation(.Some(source.clone()), "details")
+    let payload: Option<str> = try protocol.read_payload(.Some(source.clone()), p.detail_location, p.detail_number)
+    let .Some(body) = payload else { a.set_error("Invalid request"); return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else { a.set_error("Permission denied"); return false }
+    let context = pa_state_context_of(p)
+    a.description_pending = .Some(PrActivityDescriptionPending {
+        token, context, phase: "read", body: draft, expected, source: .Some(source)
+    })
+    a.description_saving = true
+    a.description_phase = "read"
+    a.revision += 1
+    true
+}
+
+priv fn pa_state_source_matches(source: Option<protocol.Source>, values_source: Option<protocol.Source>) -> bool {
+    if values_source is .None { return true }
+    protocol.source_identity(values_source) == protocol.source_identity(source)
+}
+
+priv fn pa_state_apply_description_success(mut a: PrActivityState, mut p: PullRequests,
+    active: PrActivityDescriptionPending) {
+    if p.details is .Some(details) {
+        if details.number == active.context.pr_number {
+            let copy = details.clone()
+            copy.title = active.title.clone()
+            copy.body = active.body.clone()
+            p.details = .Some(copy)
+        }
+    }
+    if p.pr is .Some(pr) {
+        if pr.number == active.context.pr_number {
+            let copy = pr.clone()
+            copy.title = active.title.clone()
+            p.pr = .Some(copy)
+        }
+    }
+    if p.row_overrides.get_view(p.detail_pr_key) is .Some(current) {
+        if current.number == active.context.pr_number {
+            let copy = current.to_owned()
+            copy.title = active.title.clone()
+            p.row_overrides.insert(p.detail_pr_key.clone(), copy)
+        }
+    }
+    let key = pr_activity_draft_key(p)
+    a.set_draft(key, "description", .None)
+    a.description_saving = false
+    a.description_phase = ""
+    a.revision += 1
+}
+
+priv fn pr_activity_process_description_receipts(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) {
+    if a.description_pending is .None { return }
+    let pending_option = std.mem.replace(mut a.description_pending, .None)
+    let .Some(active) = pending_option else { return }
+    let .Some(result) = pa_state_take_receipt(mut c, active.token) else {
+        a.description_pending = .Some(active)
+        return
+    }
+    if !pa_state_context_current(a, p, c, active.context) {
+        a.description_saving = false
+        a.description_phase = ""
+        a.revision += 1
+        return
+    }
+    if active.phase == "read" {
+        if !result.ok() {
+            a.description_saving = false
+            a.description_phase = ""
+            a.error = failure_text(result.error)
+            a.revision += 1
+            return
+        }
+        let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(result.data)
+        let .Some(values) = parsed else {
+            a.description_saving = false
+            a.description_phase = ""
+            a.error = "Invalid response"
+            a.revision += 1
+            return
+        }
+        if values.details.number != active.context.pr_number ||
+            !pa_state_source_matches(active.source, values.details.source) {
+            a.description_saving = false
+            a.description_phase = ""
+            a.error = "Invalid response"
+            a.revision += 1
+            return
+        }
+        if values.details.body != active.expected {
+            a.description_saving = false
+            a.description_phase = ""
+            a.error = "The description changed since you started editing. Reload and reapply your edit."
+            a.revision += 1
+            return
+        }
+        let title = values.details.title.clone()
+        let payload: Option<str> = try protocol.edit_payload(active.source, active.context.location,
+            active.context.pr_number, title, active.body)
+        let .Some(edit_body) = payload else {
+            a.description_saving = false
+            a.description_phase = ""
+            a.error = "Invalid edit"
+            a.revision += 1
+            return
+        }
+        let ticket: Option<u64> = try c.call("forgeEditPr", edit_body)
+        let .Some(token) = ticket else {
+            a.description_saving = false
+            a.description_phase = ""
+            a.error = "Permission denied"
+            a.revision += 1
+            return
+        }
+        a.description_pending = .Some(PrActivityDescriptionPending {
+            token, context: active.context.clone(), phase: "write", body: active.body.clone()
+            expected: active.expected.clone(), title, source: active.source.clone()
+        })
+        a.description_phase = "write"
+        a.revision += 1
+        return
+    }
+    if !result.ok() {
+        a.description_saving = false
+        a.description_phase = ""
+        a.error = failure_text(result.error)
+        a.revision += 1
+        return
+    }
+    pa_state_apply_description_success(mut a, mut p, active)
+    let _ = p.reload_detail(mut c)
+}
+
+// ---- Comment editing ----
+
+/// Whether the viewer may edit this comment through its capability and author.
+pub fn PrActivityState.comment_can_edit(a: PrActivityState, p: PullRequests, comment: protocol.Comment,
+    thread_id: str) -> bool {
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    let .Some(account) = source.account else { return false }
+    let kind = if thread_id.is_empty() { "conversation" } else { "inline" }
+    if !a.extras.comment_editing.contains(kind) { return false }
+    std.text.lower(comment.author.login) == std.text.lower(account.login)
+}
+
+/// Whether comment edit controls are disabled by read-only/loading state.
+pub fn PrActivityState.comment_edit_disabled(a: PrActivityState, p: PullRequests) -> bool {
+    p.read_only() || p.loading_detail
+}
+
+/// Whether this comment already has a save in flight.
+pub fn PrActivityState.comment_edit_in_flight(a: PrActivityState, comment_id: str) -> bool {
+    for patch in a.comment_patches {
+        if patch.comment_id == comment_id { return true }
+    }
+    false
+}
+
+/// Queue a guarded comment edit through forgeEditPrComment.
+pub fn PrActivityState.edit_comment(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    comment: protocol.Comment, thread_id: str, body: str, expected_body: str) -> bool {
+    if !pr_activity_review_current(p, c) || !pa_state_context_current(a, p, c, pa_state_context_of(p)) {
+        return false
+    }
+    if a.comment_edit_disabled(p) { return false }
+    if p.details is .None { return false }
+    if !a.comment_can_edit(p, comment, thread_id) { return false }
+    if protocol.trim_js(body).is_empty() || a.comment_edit_in_flight(comment.id) { return false }
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    let edit = protocol.PrActivityCommentEdit {
+        comment_id: comment.id.clone(), thread_id: thread_id.clone(), body: body.clone(), expected_body: expected_body.clone()
+    }
+    let payload: Option<str> = try protocol.pr_activity_edit_comment_payload(
+        .Some(source), p.detail_location, p.detail_number, edit)
+    let .Some(wire) = payload else { a.set_error("Invalid request"); return false }
+    let ticket: Option<u64> = try c.call("forgeEditPrComment", wire)
+    let .Some(token) = ticket else { a.set_error("Permission denied"); return false }
+    let context = pa_state_context_of(p)
+    a.comment_patches.push(PrActivityCommentPatch {
+        token, context, comment_id: comment.id.clone(), thread_id: thread_id.clone(), body: body.clone(), expected: expected_body.clone()
+    })
+    a.revision += 1
+    true
+}
+
+priv fn pr_activity_process_comment_receipts(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) {
+    if a.comment_patches.is_empty() { return }
+    let i = 0u64
+    let reload = false
+    while i < a.comment_patches.len() {
+        let token = a.comment_patches[i].token
+        if pa_state_take_receipt(mut c, token) is .Some(result) {
+            let .Some(active) = a.comment_patches.try_remove(i) else { break }
+            if !pa_state_context_current(a, p, c, active.context) { continue }
+            if result.ok() {
+                a.notice = "Comment updated"
+                reload = true
+                a.revision += 1
+            } else {
+                a.error = failure_text(result.error)
+                a.revision += 1
+            }
+        } else { i += 1 }
+    }
+    if reload { let _ = p.reload_detail(mut c) }
+}
+
+/// A small accessor for the active description error message that keeps the
+/// UI copy centralized with the guard that produced it.
+pub fn pr_activity_description_conflict_message() -> str {
+    "The description changed since you started editing. Reload and reapply your edit."
+}

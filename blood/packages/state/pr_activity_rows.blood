@@ -1,0 +1,156 @@
+namespace state
+
+/// Precomputed presentation for one position in the selected review.
+/// Navigation retains the full commit ID and original diff side.
+pub struct ReviewEventRow {
+    pub kind:str
+    pub title:str=""
+    pub initials:str=""
+    pub opened:bool=false
+    pub subtitle:str=""
+    pub body:str=""
+    pub date:str=""
+    pub label:str=""
+    pub nav:protocol.PrActivityNav=protocol.PrActivityNav {}
+    pub old:bool=false
+    pub resolved:bool=false
+    pub outdated:bool=false
+}
+
+pub struct ReviewEventList {
+    pub rows:Vec<ReviewEventRow>=[]
+    pub empty:str=""
+    pub revision:u64=0
+    pub shown:u64=80
+    priv selection:u64=0
+    priv generation:u64=0
+    priv version:u64=0
+    priv activity:u64=0
+    priv locale:str=""
+}
+
+pub fn ReviewEventList.new()->ReviewEventList {ReviewEventList {}}
+
+pub fn ReviewEventList.reset(mut list:ReviewEventList) {list=ReviewEventList {revision:list.revision+1}}
+
+priv fn actor_caption(cat:Catalog,key:str,actor:str)->str {
+    let name=if actor.is_empty() {cat.text("Someone").to_owned()} else {actor.clone()}
+    cat.text(key).to_owned().replace("<0/>",name)
+}
+
+priv fn review_event_text(cat:Catalog,e:protocol.PrActivityTimelineEvent)->str {
+    let actor=if e.actor is .Some(who) {who.login.clone()} else {""}
+    let pair=!e.from_ref.is_empty() && !e.to_ref.is_empty()
+    let msg=match e.kind {
+        "opened"=>"<0/> opened this"
+        "closed"=>"<0/> closed this"
+        "reopened"=>"<0/> reopened this"
+        "merged"=>"<0/> merged this"
+        "queued"=>"<0/> added this to the merge queue"
+        "dequeued"=>if e.text.is_empty() {"<0/> removed this from the merge queue"} else {"<0/> removed this from the merge queue ({0})"}
+        "ready"=>"<0/> marked this as ready for review"
+        "draft"=>"<0/> marked this as a draft"
+        "labeled"=>"<0/> labeled <1/>"
+        "unlabeled"=>"<0/> removed the label <1/>"
+        "review-requested"=>"<0/> requested review from <1>{reviewer}</1>"
+        "review-request-removed"=>"<0/> removed the review request for <1>{reviewer}</1>"
+        "force-pushed"=>if pair {"<0/> force-pushed <1>{from}</1> → <2>{to}</2>"} else {"<0/> force-pushed"}
+        "base-changed"=>if pair {"<0/> changed the base branch from <1>{fromRef}</1> to <2>{toRef}</2>"} else {"<0/> changed the base branch"}
+        "renamed"=>if pair {"<0/> renamed this from “{fromRef}” to “{toRef}”"} else {"<0/> renamed this"}
+        "system"=>return e.text.clone()
+        _=>return ""
+    }
+    let text=actor_caption(cat,msg,actor)
+    if e.kind=="dequeued" {return text.replace("{0}",e.text.replace("-"," ").replace("_"," "))}
+    if e.kind=="labeled" || e.kind=="unlabeled" {
+        if e.label is .Some(label) {return text.replace("<1/>",label.name)}
+        return ""
+    }
+    if e.reviewer is .Some(reviewer) && (e.kind=="review-requested" || e.kind=="review-request-removed") {
+        let name=if reviewer.name.is_empty() {reviewer.login} else {reviewer.name}
+        return text.replace("<1>{reviewer}</1>",name)
+    }
+    if pair {
+        if e.kind=="force-pushed" {
+            return text.replace("<1>{from}</1>",protocol.pa_short_ref(e.from_ref))
+                .replace("<2>{to}</2>",protocol.pa_short_ref(e.to_ref))
+        }
+        if e.kind=="base-changed" {return text.replace("<1>{fromRef}</1>",e.from_ref).replace("<2>{toRef}</2>",e.to_ref)}
+        if e.kind=="renamed" {return text.replace("{fromRef}",e.from_ref).replace("{toRef}",e.to_ref)}
+    }
+    move text
+}
+
+priv fn review_event_entry(e:protocol.PrActivityTimelineEntry,cat:Catalog,wall_ms:i64)->ReviewEventRow {
+    let row=ReviewEventRow {kind:e.type_name()}
+    if e.valid_time() && wall_ms>0 {
+        row.date=relative(std.num.max(0i64,wall_ms.saturating_sub(e.time())).to_u64()/1000)
+    }
+    let actor=match e {
+        .Event {event,..}=>if event.actor is .Some(user) {user.login.clone()} else {""}
+        .Commit {commit,..}=>if commit.author is .Some(user) {user.login.clone()} else {""}
+        .Comment {comment,..}=>comment.author.login.clone()
+        .Review {review,..}=>review.author.login.clone()
+        .Thread {first,..}=>first.author.login.clone()
+    }
+    if !actor.is_empty() {row.initials=profile_initials(actor)}
+    match e {
+        .Event {event,..}=>{row.opened=event.kind=="opened";row.title=review_event_text(cat,event)}
+        .Commit {commit,..}=>{
+            let actor=if commit.author is .Some(person) {person.login.clone()} else {""}
+            row.title=actor_caption(cat,"<0/> committed",actor)
+            row.subtitle=protocol.pr_activity_commit_sha(commit)
+            row.label=cat.text("Show changes of commit {sha}").to_owned().replace("{sha}",row.subtitle)
+            row.body=protocol.pr_activity_commit_headline(commit)
+            row.nav=protocol.pr_activity_commit_nav(commit)
+        }
+        .Review {review,..}=>{
+            row.title=actor_caption(cat,"<0/> reviewed",review.author.login)
+            let key=protocol.pr_activity_timeline_review_state_label(review.state)
+            row.subtitle=cat.text(key).to_owned()
+            row.body=protocol.pr_activity_timeline_excerpt(review.body)
+            row.label=cat.text("Open review by {0}").to_owned().replace("{0}",review.author.login)
+        }
+        .Comment {comment,..}=>{
+            row.title=actor_caption(cat,"<0/> commented",comment.author.login)
+            row.body=protocol.pr_activity_timeline_excerpt(comment.body)
+            row.label=cat.text("Open comment by {0}").to_owned().replace("{0}",comment.author.login)
+        }
+        .Thread {thread,first,..}=>{
+            let location=protocol.pr_activity_thread_location(thread)
+            if location.is_empty() {
+                row.title=actor_caption(cat,"<0/> started a review thread",first.author.login)
+                row.label=cat.text("Open thread in summary").to_owned()
+            } else {
+                row.title=actor_caption(cat,"<0/> commented on <1>{location}</1>",first.author.login).replace("<1>{location}</1>",location)
+                row.label=cat.text("Open {location} in changes").to_owned().replace("{location}",location)
+            }
+            row.nav=protocol.pr_activity_thread_nav(thread)
+            row.body=protocol.pr_activity_timeline_excerpt(first.body)
+            row.old=protocol.pr_activity_thread_old_side(thread.side)
+            row.resolved=thread.resolved
+            row.outdated=thread.outdated
+        }
+    }
+    move row
+}
+
+/// Rebuild on navigation, accepted host data, filter or locale changes.
+/// Never sort or decode activity on a paint-only frame.
+pub fn ReviewEventList.refresh(mut list:ReviewEventList,p:PullRequests,a:PrActivityState,cat:Catalog,wall_ms:i64) {
+    if !p.open || !p.selected || p.tab!=.Timeline || p.details.is_none() {
+        if !list.locale.is_empty() {list=ReviewEventList {revision:list.revision+1}}
+        return
+    }
+    if list.selection==p.selection && list.generation==p.detail_generation &&
+        list.version==p.revision && list.activity==a.revision && list.locale==cat.locale {return}
+    let all=a.timeline_all(p)
+    let selected=protocol.pr_activity_filter_timeline(all.view_of(),a.timeline_filter)
+    let ordered=protocol.pr_activity_order_timeline(selected.view_of(),a.timeline_order)
+    let rows:Vec<ReviewEventRow>=[]
+    for item in ordered {rows.push(review_event_entry(item,cat,wall_ms))}
+    let empty=if !rows.is_empty() {""} else {cat.text(protocol.pr_activity_timeline_empty_message(!all.is_empty())).to_owned()}
+    list=ReviewEventList {rows:move rows,empty:move empty,selection:p.selection,generation:p.detail_generation,
+        version:p.revision,activity:a.revision,locale:cat.locale.clone(),revision:list.revision+1,
+        shown:if list.selection==p.selection && list.activity==a.revision {list.shown} else {80}}
+}

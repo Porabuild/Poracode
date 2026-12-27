@@ -90,7 +90,7 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
     let width = v.width()
     let height = v.height()
     v.row("pullreq", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
-        let has_menu=p.host_menu || p.filter_menu || p.sort_menu || p.checkout_menu || p.state_menu || p.more_menu || p.merge_menu
+        let has_menu=p.timeline_menu || p.host_menu || p.filter_menu || p.sort_menu || p.checkout_menu || p.state_menu || p.more_menu || p.merge_menu
         if !has_menu && !p.editing_title && !p.editing_body && !p.review_open && p.merge_method.is_empty() {
             let escape=if small && p.search_open && !p.selected {PullRequestsAction.CloseSearch}
                 else if small && p.selected {PullRequestsAction.Back} else {PullRequestsAction.Close}
@@ -110,6 +110,7 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
                 .PullRequests(.CloseMenu))
         }
     }
+    if p.timeline_menu {timeline_menu(s,mut v,t,small,width)}
     if p.filter_menu { filter_menu(s, mut v, t, small, width) }
     if p.sort_menu { sort_menu(s, mut v, t, small, width) }
     if p.state_menu { state_menu(s, mut v, t, small, width) }

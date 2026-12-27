@@ -1,0 +1,284 @@
+/// Portable review-activity value types shared by the wire decoders, pure
+/// models, state effects and the eventual UI adapter. All values are inert
+/// application data: no provider names, host RPCs or UI imports live here.
+namespace protocol
+
+/// One counted reaction on a description or comment. `content` is the host
+/// vocabulary name; clients render only the names they know how to present.
+@derive(Eq)
+pub struct PrActivityReaction {
+    pub content: str
+    pub count: u64 = 0
+    pub viewer_reacted: bool = false
+}
+
+/// The net names to add and remove when a label editor closes.
+pub struct PrActivityLabelDelta {
+    pub add: Vec<str> = []
+    pub remove: Vec<str> = []
+}
+
+/// Bounded label candidates returned by the host. `truncated` means more
+/// labels exist than the host returned in this read.
+pub struct PrActivityLabelCandidates {
+    pub labels: Vec<Label> = []
+    pub truncated: bool = false
+}
+
+/// A requested reviewer or reviewer candidate. `id` is the host's opaque
+/// request identity and `team` marks a group request.
+@derive(Eq)
+pub struct PrActivityReviewer {
+    pub id: str
+    pub login: str
+    pub name: str = ""
+    pub avatar_url: str = ""
+    pub team: bool = false
+}
+
+/// Bounded reviewer candidates returned by the host.
+pub struct PrActivityReviewerCandidates {
+    pub reviewers: Vec<PrActivityReviewer> = []
+    pub truncated: bool = false
+}
+
+/// One row in the reviewers rail: requested reviewers first, then people who
+/// have reviewed. Only `requested` rows can be removed.
+pub struct PrActivityReviewerRow {
+    pub login: str
+    pub avatar_url: str = ""
+    pub requested: Option<PrActivityReviewer> = .None
+    pub state: str = ""
+}
+
+/// Each person's latest submitted review state.
+pub struct PrActivityReviewerState {
+    pub login: str
+    pub avatar_url: str = ""
+    pub state: str
+    pub submitted_at: str = ""
+    pub id: str = ""
+}
+
+/// Reactions stored for one comment id. `present` distinguishes a host that
+/// sent an empty `reactions` array from one that omitted the field.
+pub struct PrActivityCommentReactions {
+    pub id: str
+    pub reactions: Vec<PrActivityReaction> = []
+    pub present: bool = false
+}
+
+/// Full lifecycle event payload including the reviewer of a review request.
+pub struct PrActivityTimelineEvent {
+    pub id: str
+    pub kind: str
+    pub created_at: str
+    pub actor: Option<Author> = .None
+    pub label: Option<Label> = .None
+    pub reviewer: Option<PrActivityReviewer> = .None
+    pub text: str = ""
+    pub from_ref: str = ""
+    pub to_ref: str = ""
+}
+
+/// Merge-queue removal metadata from a details reply.
+pub struct PrActivityQueueRemoval {
+    pub id: str = ""
+    pub reason: str = ""
+    pub removed_at: str = ""
+}
+
+/// Fields the base `Details` projection does not retain: reactions, full
+/// timeline payloads, merged-by author, comment-editing capability and queue
+/// removal metadata. Presence flags preserve absent-vs-empty distinctions.
+pub struct PrActivityDetailExtras {
+    pub reactions: Vec<PrActivityReaction> = []
+    pub reactions_present: bool = false
+    pub comment_reactions: Vec<PrActivityCommentReactions> = []
+    pub timeline: Vec<PrActivityTimelineEvent> = []
+    pub timeline_present: bool = false
+    pub merged_by: Option<Author> = .None
+    pub comment_editing: Vec<str> = []
+    pub requested_reviewers: Vec<PrActivityReviewer> = []
+    pub requested_reviewers_present: bool = false
+    pub labels_present: bool = false
+    pub merge_queue_removal: Option<PrActivityQueueRemoval> = .None
+    pub merge_queue_removed: bool = false
+    pub merge_queue_removal_reason: str = ""
+    pub in_merge_queue: Option<bool> = .None
+    pub queue: Option<MergeQueue> = .None
+    pub queue_enabled: Option<bool> = .None
+}
+
+/// The source arrays of a review timeline, decoupled from the base `Details`
+/// type so callers can supply full reviewer payloads and `mergedBy`.
+pub struct PrActivityTimelineSource {
+    pub created_at: str = ""
+    pub author: Option<Author> = .None
+    pub merged_at: str = ""
+    pub merged_by: Option<Author> = .None
+    pub timeline: Vec<PrActivityTimelineEvent> = []
+    pub commits: Vec<Commit> = []
+    pub reviews: Vec<Review> = []
+    pub comments: Vec<Comment> = []
+    pub threads: Vec<ReviewThread> = []
+}
+
+@derive(Copy, Eq)
+pub enum PrActivityEntryKind { Comment, Review, Thread }
+
+/// One conversation entry: a comment, a review summary or a review thread.
+pub enum PrActivityActivityEntry {
+    Comment { at: str, comment: Comment }
+    Review { at: str, review: Review }
+    Thread { at: str, thread: ReviewThread }
+}
+
+/// One entry on the unified review timeline. `id` carries the type prefix and
+/// `valid_time` is false for missing or unparseable timestamps.
+pub enum PrActivityTimelineEntry {
+    Event { id: str, at: str, time: i64, valid_time: bool, event: PrActivityTimelineEvent }
+    Commit { id: str, at: str, time: i64, valid_time: bool, commit: Commit }
+    Review { id: str, at: str, time: i64, valid_time: bool, review: Review }
+    Comment { id: str, at: str, time: i64, valid_time: bool, comment: Comment }
+    Thread { id: str, at: str, time: i64, valid_time: bool, thread: ReviewThread, first: Comment }
+}
+
+/// The editable body fields of one comment edit request.
+pub struct PrActivityCommentEdit {
+    pub comment_id: str
+    pub thread_id: str = ""
+    pub body: str
+    pub expected_body: str = ""
+}
+
+/// A navigation intent produced by activity or timeline controls. The detail
+/// pane applies it to its tab, commit scope and focused file state.
+pub struct PrActivityNav {
+    pub tab: str = "summary"
+    pub commit: str = ""
+    pub file: str = ""
+    pub line: Option<u64> = .None
+    pub side: str = ""
+}
+
+/// Entry kind of a conversation entry.
+pub fn PrActivityActivityEntry.kind(entry: PrActivityActivityEntry) -> PrActivityEntryKind {
+    match entry {
+        .Comment { .. } => .Comment
+        .Review { .. } => .Review
+        .Thread { .. } => .Thread
+    }
+}
+
+/// Timestamp string of a conversation entry.
+pub fn PrActivityActivityEntry.at(entry: PrActivityActivityEntry) -> str {
+    match entry {
+        .Comment { at, .. } => at.clone()
+        .Review { at, .. } => at.clone()
+        .Thread { at, .. } => at.clone()
+    }
+}
+
+/// Prefixed unique timeline entry id.
+pub fn PrActivityTimelineEntry.id(entry: PrActivityTimelineEntry) -> str {
+    match entry {
+        .Event { id, .. } => id.clone()
+        .Commit { id, .. } => id.clone()
+        .Review { id, .. } => id.clone()
+        .Comment { id, .. } => id.clone()
+        .Thread { id, .. } => id.clone()
+    }
+}
+
+/// Source timestamp string of a timeline entry.
+pub fn PrActivityTimelineEntry.at(entry: PrActivityTimelineEntry) -> str {
+    match entry {
+        .Event { at, .. } => at.clone()
+        .Commit { at, .. } => at.clone()
+        .Review { at, .. } => at.clone()
+        .Comment { at, .. } => at.clone()
+        .Thread { at, .. } => at.clone()
+    }
+}
+
+/// Parsed epoch milliseconds (0 when invalid).
+pub fn PrActivityTimelineEntry.time(entry: PrActivityTimelineEntry) -> i64 {
+    match entry {
+        .Event { time, .. } => time
+        .Commit { time, .. } => time
+        .Review { time, .. } => time
+        .Comment { time, .. } => time
+        .Thread { time, .. } => time
+    }
+}
+
+/// Whether the entry had a valid parsed timestamp.
+pub fn PrActivityTimelineEntry.valid_time(entry: PrActivityTimelineEntry) -> bool {
+    match entry {
+        .Event { valid_time, .. } => valid_time
+        .Commit { valid_time, .. } => valid_time
+        .Review { valid_time, .. } => valid_time
+        .Comment { valid_time, .. } => valid_time
+        .Thread { valid_time, .. } => valid_time
+    }
+}
+
+/// Timeline entry type name (event/commit/review/comment/thread).
+pub fn PrActivityTimelineEntry.type_name(entry: PrActivityTimelineEntry) -> str {
+    match entry {
+        .Event { .. } => "event"
+        .Commit { .. } => "commit"
+        .Review { .. } => "review"
+        .Comment { .. } => "comment"
+        .Thread { .. } => "thread"
+    }
+}
+
+/// Borrow the lifecycle event payload when this entry is an event.
+pub fn PrActivityTimelineEntry.event(entry: PrActivityTimelineEntry) -> Option<PrActivityTimelineEvent> {
+    match entry {
+        .Event { event, .. } => .Some(event.clone())
+        _ => .None
+    }
+}
+
+/// Clone the commit payload when this entry is a commit.
+pub fn PrActivityTimelineEntry.commit(entry: PrActivityTimelineEntry) -> Option<Commit> {
+    match entry {
+        .Commit { commit, .. } => .Some(commit.clone())
+        _ => .None
+    }
+}
+
+/// Clone the review payload when this entry is a review.
+pub fn PrActivityTimelineEntry.review(entry: PrActivityTimelineEntry) -> Option<Review> {
+    match entry {
+        .Review { review, .. } => .Some(review.clone())
+        _ => .None
+    }
+}
+
+/// Clone the comment payload when this entry is a comment.
+pub fn PrActivityTimelineEntry.comment(entry: PrActivityTimelineEntry) -> Option<Comment> {
+    match entry {
+        .Comment { comment, .. } => .Some(comment.clone())
+        _ => .None
+    }
+}
+
+/// Clone the thread payload when this entry is a thread.
+pub fn PrActivityTimelineEntry.thread(entry: PrActivityTimelineEntry) -> Option<ReviewThread> {
+    match entry {
+        .Thread { thread, .. } => .Some(thread.clone())
+        _ => .None
+    }
+}
+
+/// Clone the first comment when this entry is a thread.
+pub fn PrActivityTimelineEntry.first_comment(entry: PrActivityTimelineEntry) -> Option<Comment> {
+    match entry {
+        .Thread { first, .. } => .Some(first.clone())
+        _ => .None
+    }
+}

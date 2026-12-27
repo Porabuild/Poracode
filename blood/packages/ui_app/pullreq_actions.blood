@@ -1,12 +1,15 @@
 namespace ui_app
 
 priv fn checkout_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
-    let _ = width
+    let tight=width<530.0
     let availability = s.pullreq.checkout_availability(s.connection)
     let label = s.catalog.text("Check out")
+    let button_width=61.0+advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})
     let blocked = !availability.open_existing.enabled && !availability.new_worktree.enabled && !availability.in_repository.enabled
     action(mut v, "checkout", label, label, t, ActionStyle {
-        icon: .Some(.GitBranch), trailing: .Some(.ChevronDown), height: 28.0, size: 11.5, muted: true
+        icon:.Some(.GitBranch),trailing:if tight {.None} else {.Some(.ChevronDown)},
+        height:32.0,width:if tight {32.0} else {std.f32.clamp(button_width,116.0,180.0)},
+        label:!tight,center:true,glyph:14.0,size:12.0,muted:true
         disabled: s.pullreq.busy() || s.pullreq.read_only() || blocked
     }, .PullRequests(.OpenMenu { menu: "checkout" }))
 }
@@ -57,21 +60,6 @@ pub fn pullreq_tab_count(s: Model) -> u64 {
         return count + details.threads.len()
     }
     0
-}
-
-priv fn detail_tabs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let p = s.pullreq
-    v.row("tabs", ui.Box { h: .Fixed(if small { 42.0 } else { 38.0 }), align: .Center, gap: 4.0 }) { mut v =>
-        let tabs = [("summary", "Summary", protocol.PrTab.Summary), ("timeline", "Timeline", protocol.PrTab.Timeline), ("changes", "Changes", protocol.PrTab.Changes)]
-        for (tab_key, tab_label, tab) in tabs {
-            let active = p.tab == tab
-            let label = s.catalog.text(tab_label)
-            action(mut v, tab_key, label, label, t, ActionStyle {
-                height: if small { 36.0 } else { 30.0 }, center: true, width: if small { 96.0 } else { 104.0 }
-                muted: !active, active, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, size: 12.5
-            }, .PullRequests(.Tab { tab }))
-        }
-    }
 }
 
 priv fn review_message(s:Model,key:str) -> str {

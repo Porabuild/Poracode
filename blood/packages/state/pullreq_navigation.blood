@@ -5,11 +5,13 @@ namespace state
 pub fn PullRequests.open_on(mut p: PullRequests, mut c: Connection, selected_project: str) -> bool {
     if c.phase != .Live || c.host_id.is_empty() { return false }
     release_all(mut p, mut c)
-    let keep_cache = p.cache.clone()
+    let keep_cache = if p.client==c.nonce && p.endpoint==c.endpoint {std.mem.replace(mut p.cache,[])} else {[]}
     let preferred = p.preferred_merge.clone()
     p = PullRequests { cache: keep_cache, preferred_merge: preferred }
     p.open = true
     p.host = c.host_id.clone()
+    p.client = c.nonce.clone()
+    p.endpoint = c.endpoint.clone()
     p.epoch = c.epoch
     p.revision += 1
     let chosen = ""
@@ -36,9 +38,9 @@ pub fn PullRequests.open_on(mut p: PullRequests, mut c: Connection, selected_pro
 /// in the bounded cache so a reopen paints first, then refetches.
 pub fn PullRequests.close(mut p: PullRequests, mut c: Connection) {
     release_all(mut p, mut c)
-    let keep_cache = p.cache.clone()
+    let keep_cache = if p.client==c.nonce && p.endpoint==c.endpoint {std.mem.replace(mut p.cache,[])} else {[]}
     let preferred = p.preferred_merge.clone()
-    p = PullRequests { cache: move keep_cache, preferred_merge: preferred }
+    p = PullRequests {cache:move keep_cache,client:c.nonce.clone(),endpoint:c.endpoint.clone(),preferred_merge:preferred}
     p.revision += 1
 }
 

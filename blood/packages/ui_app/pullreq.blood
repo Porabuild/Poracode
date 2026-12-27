@@ -19,6 +19,13 @@ pub enum PullRequestsAction {
     Query { value: str }
     SubmitSearch
     ToggleSearch
+    TimelineFilter {filter:str}
+    TimelineOrder
+    TimelineEvent {revision:u64,index:u64}
+    TimelineMore
+    ClearFocus
+    RetryFocus {generation:u64}
+    ScrollFocus {generation:u64,selection:u64,top:f32,column:u64}
     ExpandChecks
     Reveal {section:state.ReviewSection,generation:u64}
     PatchLayout {generation:u64,layout:poradiff.Layout}
@@ -55,6 +62,7 @@ pub enum PullRequestsAction {
     CommentDraft { value: str }
     SubmitComment
     RetryWithAdmin
+    OpenSource {generation:u64}
     CopyLink
     CopyNumber
     DismissNotice
@@ -71,12 +79,14 @@ pub fn Model.open_pullreq(mut s: Model) {
 }
 
 pub fn Model.close_pullreq(mut s: Model) {
+    s.pr_events.reset()
+    s.pr_activity.release(mut s.connection)
     s.pullreq.close(mut s.connection)
 }
 
 pub fn Model.update_pullreq(mut s: Model) {
-    s.pullreq.update(mut s.connection)
-
+    state.pr_activity_update(mut s.pullreq,mut s.pr_activity,mut s.connection)
+    s.pr_events.refresh(s.pullreq,s.pr_activity,s.catalog,s.connection.wall_ms)
 }
 
 pub fn Model.select_pullreq(mut s: Model, key: str) -> bool {
@@ -99,6 +109,7 @@ priv fn matching_worktree(s: Model, key: str) -> str {
 }
 
 pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
+    defer {s.pr_events.refresh(s.pullreq,s.pr_activity,s.catalog,s.connection.wall_ms)}
     let t = s.theme
     match event {
         .Close => s.close_pullreq()
@@ -155,7 +166,22 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             s.pullreq.close_menus()
             if s.select_pullreq(key) {s.pullreq.sidebar_open=false}
         }
+        .TimelineFilter(filter)=>{
+            if s.pullreq.tab!=.Timeline || !s.pullreq.timeline_menu {return}
+            if filter!="all" && filter!="events" && filter!="commits" && filter!="reviews" {return}
+            s.pr_activity.set_timeline_filter(filter)
+            s.pullreq.close_menus()
+        }
+        .TimelineOrder=>if s.pullreq.tab==.Timeline {s.pr_activity.toggle_timeline_order()}
+        .TimelineEvent {revision,index}=>{
+            let _=s.pullreq.visit_event(mut s.connection,s.pr_events,revision,index)
+        }
+        .TimelineMore=>s.pr_events.shown=s.pr_events.shown.saturating_add(80)
+        .ClearFocus=>s.pullreq.clear_review_focus(mut s.connection)
+        .RetryFocus {generation}=>s.pullreq.retry_review_focus(mut s.connection,generation)
+        .ScrollFocus {generation,selection,top,column}=>s.pullreq.scroll_focus(s.connection,generation,selection,top,column)
         .Tab {tab} => {
+            s.pullreq.close_menus()
             s.pullreq.tab=tab
             s.pullreq.checks_expanded=false
             s.pullreq.update_checks(s.connection)
@@ -165,6 +191,7 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             if s.pullreq.open && s.pullreq.selected && s.pullreq.tab==.Changes &&
                 s.pullreq.detail_generation==generation {
                 s.pullreq.patch.mode=.Some(layout)
+                if s.pullreq.focus.active() {s.pullreq.focus.patch.mode=.Some(layout)}
                 s.pullreq.revision+=1
             }
         }
@@ -188,14 +215,13 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
                 s.gh_actions.open(mut s.connection,project,id)
                 s.gh_title=std.text.upper(s.catalog.text("GitHub Actions").to_owned())
             } else {
-                s.pullreq.link=target.clone()
-                s.pullreq.link_generation=generation
-                s.pullreq.link_index=index
+                s.pullreq.open_check(s.connection,index,generation,target)
             }
         }
         .OpenMenu { menu } => {
             s.pullreq.close_menus()
             match menu {
+                "timeline"=>if s.pullreq.tab==.Timeline {s.pullreq.timeline_menu=true}
                 "host" => s.pullreq.host_menu=true
                 "filter" => s.pullreq.filter_menu = true
                 "sort" => s.pullreq.sort_menu = true
@@ -268,6 +294,10 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
         .CommentDraft { value } => s.pullreq.set_comment_draft(value)
         .SubmitComment => { let _ = s.pullreq.request_comment(mut s.connection) }
         .RetryWithAdmin => { let _ = s.pullreq.retry_with_admin(mut s.connection) }
+        .OpenSource {generation}=>{
+            s.pullreq.close_menus()
+            let _=s.pullreq.open_source(s.connection,generation)
+        }
         .CopyLink => {
             s.pullreq.close_menus()
             if s.pullreq.pr is .Some(pr) && !pr.url.is_empty() {

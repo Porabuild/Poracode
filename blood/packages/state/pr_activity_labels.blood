@@ -1,0 +1,255 @@
+/// Label editor and rail mutation controller. The picker snapshots the labels
+/// the review had when it opened, filters host candidates merged with the
+/// current labels, keeps its draft open while the review is busy, and only
+/// sends the net add/remove change when it can close. Rail mutations apply
+/// optimistically, reload after acceptance and restore the previous labels on
+/// refusal or permission denial.
+namespace state
+
+/// Current labels stored on the review.
+pub fn PrActivityState.label_current(a: PrActivityState, p: PullRequests) -> Vec<protocol.Label> {
+    let out: Vec<protocol.Label> = []
+    let .Some(details) = p.details else { return [] }
+    for label in details.labels { out.push(label.clone()) }
+    move out
+}
+
+/// Whether the account supports label editing.
+pub fn PrActivityState.label_can_edit(a: PrActivityState, p: PullRequests) -> bool {
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    source.capabilities.labels
+}
+
+/// Whether the labels rail section should render.
+pub fn PrActivityState.label_visible(a: PrActivityState, p: PullRequests) -> bool {
+    if a.label_can_edit(p) { return true }
+    !a.label_current(p).is_empty()
+}
+
+/// Whether the label editor is disabled by read-only or pending work.
+pub fn PrActivityState.label_picker_disabled(a: PrActivityState, p: PullRequests) -> bool {
+    p.read_only() || a.label_pending
+}
+
+/// Whether a draft option is selected in the open label picker.
+pub fn PrActivityState.label_selected(a: PrActivityState, name: str) -> bool {
+    a.label_selected.contains(name)
+}
+
+/// Merged, filtered label options for the open picker. The review's own labels
+/// are retained even when a truncated candidate read omitted them.
+pub fn PrActivityState.label_options(a: PrActivityState, p: PullRequests) -> Vec<protocol.Label> {
+    let current = a.label_current(p)
+    let candidates: Vec<protocol.Label> = []
+    if a.label_loaded_done {
+        for label in a.label_loaded { candidates.push(label.clone()) }
+    }
+    let merged = protocol.pr_activity_merge_label_options(candidates.view_of(), current.view_of())
+    protocol.pr_activity_filter_label_options(merged.view_of(), a.label_filter)
+}
+
+/// Update the label picker filter text.
+pub fn PrActivityState.set_label_filter(mut a: PrActivityState, value: str) {
+    a.label_filter = value.clone()
+    a.revision += 1
+}
+
+/// Toggle one label name in the picker draft.
+pub fn PrActivityState.toggle_label_draft(mut a: PrActivityState, name: str) -> bool {
+    if !a.label_open { return false }
+    let found = -1i64
+    for i in 0..a.label_selected.len() {
+        if a.label_selected[i] == name { found = i.to_i64(); break }
+    }
+    if found >= 0 {
+        let _ = a.label_selected.try_remove(found.to_u64())
+    } else {
+        a.label_selected.push(name.clone())
+    }
+    a.revision += 1
+    true
+}
+
+priv fn pa_state_release_label_candidate(mut a: PrActivityState, mut c: Connection) {
+    if a.label_candidate_token != 0 {
+        release_activity_request(a,mut c,a.label_candidate_token)
+        a.label_candidate_token = 0
+    }
+    a.label_candidate_generation = 0
+    a.label_open_generation += 1
+}
+
+/// Open the label picker and fetch host candidates.
+pub fn PrActivityState.open_label_picker(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) -> bool {
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    if a.label_open || p.read_only() || a.label_pending || !a.label_can_edit(p) { return false }
+    let .Some(details) = p.details else { return false }
+    pa_state_release_label_candidate(mut a, mut c)
+    a.label_started_with.clear()
+    a.label_selected.clear()
+    for label in details.labels {
+        a.label_started_with.push(label.clone())
+        if !a.label_selected.contains(label.name) { a.label_selected.push(label.name.clone()) }
+    }
+    a.label_refused = false
+    a.label_filter = ""
+    a.label_failed = false
+    a.label_loaded_done = false
+    a.label_loaded.clear()
+    a.label_truncated = false
+    a.label_open = true
+    let generation = a.label_open_generation
+    a.revision += 1
+    let .Some(source) = pr_activity_scoped_source(p) else { return true }
+    let payload: Option<str> = try protocol.pr_activity_label_candidates_payload(
+        .Some(source), p.detail_location, p.detail_number)
+    let .Some(body) = payload else {
+        a.label_failed = true
+        a.error = "Invalid request"
+        a.revision += 1
+        return true
+    }
+    let ticket: Option<u64> = try c.call("forgeListPrLabelCandidates", body)
+    if ticket is .Some(token) {
+        a.label_candidate_token = token
+        a.label_candidate_generation = generation
+    } else {
+        a.label_failed = true
+        a.error = "Permission denied"
+        a.revision += 1
+    }
+    true
+}
+
+/// Close the label picker without applying the draft.
+pub fn PrActivityState.discard_label_draft(mut a: PrActivityState, mut c: Connection) {
+    pa_state_release_label_candidate(mut a, mut c)
+    a.label_open = false
+    a.label_refused = false
+    a.revision += 1
+}
+
+/// Close the picker, applying the net change relative to the snapshot taken at
+/// open. While the review is read-only or a label mutation is in flight, a
+/// non-empty draft keeps the picker open and shows the busy notice instead of
+/// closing or sending.
+pub fn PrActivityState.close_label_picker(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) -> bool {
+    if !a.label_open { return false }
+    let delta = protocol.pr_activity_net_label_change(a.label_started_with.view_of(), a.label_selected.view_of())
+    if delta.add.len() > 0 || delta.remove.len() > 0 {
+        if a.label_picker_disabled(p) {
+            a.label_refused = true
+            a.revision += 1
+            return false
+        }
+        let _ = a.apply_labels(mut p, mut c, delta.add, delta.remove)
+    }
+    pa_state_release_label_candidate(mut a, mut c)
+    a.label_open = false
+    a.label_refused = false
+    a.revision += 1
+    true
+}
+
+priv fn pa_state_labels_equal(left: [protocol.Label], right: [protocol.Label]) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].name != right[i].name || left[i].color != right[i].color ||
+            left[i].description != right[i].description { return false }
+    }
+    true
+}
+
+/// Send a net label change through `forgeSetPrLabels`. The optimistic labels
+/// appear immediately; acceptance reloads the review while keeping them until
+/// the authoritative copy arrives, and refusal restores the snapshot.
+pub fn PrActivityState.apply_labels(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    add: Vec<str>, remove: Vec<str>) -> bool {
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    if p.read_only() || a.label_pending || !a.label_can_edit(p) { return false }
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    let .Some(details) = p.details else { return false }
+    let payload: Option<str> = try protocol.pr_activity_set_labels_payload(
+        .Some(source), p.detail_location, p.detail_number, add.view_of(), remove.view_of())
+    let .Some(body) = payload else { a.set_error("Invalid request"); return false }
+    let before: Vec<protocol.Label> = []
+    for label in details.labels { before.push(label.clone()) }
+    let before_present = a.extras.labels_present
+    let optimistic = protocol.pr_activity_apply_label_change(before.view_of(), add.view_of(), remove.view_of())
+    let ticket: Option<u64> = try c.call("forgeSetPrLabels", body)
+    let .Some(token) = ticket else { a.set_error("Permission denied"); return false }
+    let context = pa_state_context_of(p)
+    a.label_patch = .Some(PrActivityLabelPatch {
+        token, context, before_labels: before.clone(), before_present,
+        optimistic: optimistic.clone()
+    })
+    a.label_pending = true
+    let copy = details.clone()
+    copy.labels = optimistic.clone()
+    p.details = .Some(copy)
+    a.extras.labels_present = true
+    a.revision += 1
+    true
+}
+
+priv fn pa_state_restore_labels(mut a: PrActivityState, mut p: PullRequests,
+    patch: PrActivityLabelPatch) {
+    let .Some(details) = p.details else { return }
+    let current: Vec<protocol.Label> = []
+    for label in details.labels { current.push(label.clone()) }
+    let unchanged = pa_state_labels_equal(current.view_of(), patch.optimistic.view_of())
+    if unchanged || patch.before_present {
+        let copy = details.clone()
+        copy.labels = patch.before_labels.clone()
+        p.details = .Some(copy)
+        a.extras.labels_present = patch.before_present
+    }
+}
+
+priv fn pr_activity_process_label_receipts(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) {
+    if a.label_candidate_token != 0 {
+        let token = a.label_candidate_token
+        if pa_state_take_receipt(mut c, token) is .Some(result) {
+            let generation = a.label_candidate_generation
+            a.label_candidate_token = 0
+            a.label_candidate_generation = 0
+            if a.label_open && generation == a.label_open_generation &&
+                pa_state_context_current(a, p, c, pa_state_context_of(p)) {
+                if result.ok() {
+                    let parsed: Option<protocol.PrActivityLabelCandidates> = try protocol.pr_activity_decode_label_candidates(result.data)
+                    if parsed is .Some(candidates) {
+                        a.label_loaded = candidates.labels
+                        a.label_truncated = candidates.truncated
+                        a.label_loaded_done = true
+                        a.label_failed = false
+                    } else {
+                        a.label_loaded_done = false
+                        a.label_failed = true
+                        a.error = "Invalid response"
+                    }
+                } else {
+                    a.label_loaded_done = false
+                    a.label_failed = true
+                    a.error = failure_text(result.error)
+                }
+                a.revision += 1
+            }
+        }
+    }
+    if a.label_patch is .Some(patch) {
+        let token = patch.token
+        if pa_state_take_receipt(mut c, token) is .Some(result) {
+            let .Some(active) = std.mem.replace(mut a.label_patch, .None) else { return }
+            a.label_pending = false
+            if !pa_state_context_current(a, p, c, active.context) { return }
+            if result.ok() {
+                let _ = p.reload_detail(mut c)
+                a.revision += 1
+                return
+            }
+            pa_state_restore_labels(mut a, mut p, active)
+            a.error = failure_text(result.error)
+            a.revision += 1
+        }
+    }
+}

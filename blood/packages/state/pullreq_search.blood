@@ -72,6 +72,6 @@ priv fn detail_identity(p: PullRequests) -> str {
 }
 
 priv fn reload_detail_pending(mut p: PullRequests, mut c: Connection) {
-    for item in p.detail_pending { let _ = c.retract(item.token) }
+    for item in p.detail_pending { pr_release_token(p,mut c,item.token) }
     p.detail_pending.clear()
 }

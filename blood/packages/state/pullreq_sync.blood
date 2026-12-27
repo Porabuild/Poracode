@@ -3,14 +3,14 @@ namespace state
 /// Process every completed receipt for the current host epoch. Generated state
 /// publishes only when it still matches the active generation and selection.
 pub fn PullRequests.update(mut p: PullRequests, mut c: Connection) {
-    if p.host != c.host_id || p.epoch != c.epoch {
-        if p.open && p.host == c.host_id && !p.host.is_empty() {
+    if !pr_current_owner(p,c) {
+        if p.open && pr_matches_owner(p,c) && !p.host.is_empty() {
             if c.phase!=.Live {p.check_due=0;return}
             release_all(mut p, mut c)
             let project = p.project.clone()
             let preferred = p.preferred_merge.clone()
             p = PullRequests {
-                open: true, host: c.host_id.clone(), epoch: c.epoch, project
+                open: true, host: c.host_id.clone(), epoch: c.epoch,client:c.nonce.clone(), endpoint:c.endpoint.clone(),project
                 preferred_merge: preferred
             }
             p.revision += 1
@@ -67,6 +67,7 @@ pub fn PullRequests.update(mut p: PullRequests, mut c: Connection) {
             complete_action(mut p, mut c, action, result)
         }
     }
+    update_review_focus(mut p,mut c)
     p.update_checkout(mut c)
     p.update_checks(c)
 }
@@ -150,7 +151,8 @@ pub fn PullRequests.set_review_body(mut p: PullRequests, value: str) {
 }
 
 pub fn PullRequests.close_menus(mut p: PullRequests) {
-    if !p.host_menu && !p.filter_menu && !p.sort_menu && !p.checkout_menu && !p.state_menu && !p.more_menu && !p.merge_menu && !p.review_menu { return }
+    if !p.host_menu && !p.filter_menu && !p.sort_menu && !p.checkout_menu && !p.state_menu && !p.more_menu && !p.merge_menu && !p.review_menu && !p.timeline_menu { return }
+    p.timeline_menu=false
     p.host_menu=false
     p.filter_menu = false
     p.sort_menu = false

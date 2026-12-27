@@ -41,6 +41,7 @@ pub enum Msg {
     GitHubActions { event:GitHubActionsAction }
     ProjectOptions { event: ProjectOptionsAction }
     PullRequests { event: PullRequestsAction }
+    ReviewNavigate {tab:protocol.PrTab,focus:ui.Id}
     Automations { event:AutomationsAction }
     Meter { action:MeterAction }
     UsageRail {event:UsageRailAction}
@@ -142,6 +143,8 @@ pub struct Model {
     pub voice_job:state.VoiceJob=state.VoiceJob.new()
     pub workflow:state.Workflow = state.Workflow.new()
     pub pullreq:state.PullRequests=state.PullRequests.new()
+    pub pr_activity:state.PrActivityState=state.PrActivityState.new()
+    pub pr_events:state.ReviewEventList=state.ReviewEventList.new()
     pub automations:Automations = Automations {}
     pub device_zone:str="UTC"
     pub gh_title:str=""
@@ -338,6 +341,10 @@ impl ui.App<Msg> for Model {
             .GitHubActions(event) => s.update_gh_actions(event)
             .ProjectOptions(event) => s.update_project_options(event)
             .PullRequests(event) => s.pullreq_action(event)
+            .ReviewNavigate {tab,focus}=>if s.pullreq.open && s.pullreq.selected && review_section_control(focus) {
+                s.pullreq_action(.Tab(tab))
+                cmds.focus(focus)
+            }
             .Automations(event) => s.automations_action(event)
             .Meter(action) => s.meter_action(action)
             .UsageRail(event)=>s.usage_rail_action(event)

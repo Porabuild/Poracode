@@ -1,0 +1,118 @@
+namespace ui_app
+
+priv fn timeline_filter_title(kind:str)->str {
+    match kind {
+        "commits"=>"Commits"
+        "reviews"=>"Reviews & comments"
+        "events"=>"Events"
+        _=>"All"
+    }
+}
+
+priv fn timeline_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,width:f32) {
+    let title=s.catalog.text("Filter timeline")
+    menu_surface(s,mut v,"review-filters",title,t,small,width,if small {264.0} else {164.0},true) {mut v=>
+        for kind in ["all","events","commits","reviews"] {
+            let key=timeline_filter_title(kind)
+            menu_choice(s,mut v,kind,s.catalog.text(key),t,small,s.pr_activity.timeline_filter==kind,false,
+                .PullRequests(.TimelineFilter(kind.clone())))
+        }
+    }
+}
+
+priv fn timeline_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+    let key=timeline_filter_title(s.pr_activity.timeline_filter)
+    let label=s.catalog.text(key)
+    let sort=if s.pr_activity.timeline_order=="oldest" {"Oldest first"} else {"Newest first"}
+    let face=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+    let side=if s.surface==.Desktop && v.width()<768.0 {36.0f32} else {32.0f32}
+    let spec=ActionStyle {height:if small {44.0} else {side},glyph:14.0,center:true,size:12.0,
+        face:ui.FACE_MEDIUM,gap:6.0,inset:6.0}
+    v.row("timeline-controls",ui.Box {justify:.End,gap:4.0,align:.Center}) {mut v=>
+        action(mut v,"filter",s.catalog.text("Filter timeline"),label,t,
+            ActionStyle {icon:.Some(.Funnel),width:advance(s,mut v,label,face)+46.0,..spec},.PullRequests(.OpenMenu("timeline")))
+        action(mut v,"order",s.catalog.text("Change order"),s.catalog.text(sort),t,
+            ActionStyle {icon:.Some(.ArrowUpDown),width:advance(s,mut v,s.catalog.text(sort),face)+40.0,..spec},.PullRequests(.TimelineOrder))
+    }
+}
+
+priv fn timeline_glyph(kind:str)->hero.theme.IconName {
+    match kind {
+        "comment" | "thread"=>.MessageSquare
+        "commit"=>.GitCommitHorizontal
+        "review"=>.CircleCheck
+        _=>.GitPullRequest
+    }
+}
+
+priv fn event_meta(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.theme.Theme) {
+    v.row("meta",ui.Box {align:.Center,gap:8.0}) {mut v=>
+        v.col("dot",ui.Box {w:.Fixed(24.0),h:.Fixed(24.0),align:.Center,justify:.Center,
+            style:v.style(ui.Style {bg:.Some(hero.ink(t.overlay)),border:.Some(hero.ink(t.border)),border_w:1.0,radius:12.0})}) {mut v=>
+            hero.hero_icon(mut v,"symbol",timeline_glyph(item.kind),14.0,if item.opened {t.success} else {t.muted},"")
+        }
+        if !item.initials.is_empty() {
+            hero.text(mut v,"avatar",item.initials,t,hero.Text {size:10.0,face:ui.FACE_SEMIBOLD,width:.Fixed(16.0),align:.Center})
+        }
+        let other=!item.subtitle.is_empty() || item.old || item.resolved || item.outdated
+        let span=if other {ui.Sizing.Fill} else {ui.Sizing.Hug}
+        hero.text(mut v,"title",item.title,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:span,line_height:20.0})
+        if item.kind!="commit" && !item.subtitle.is_empty() {
+            hero.text(mut v,"verdict",item.subtitle,t,hero.Text {size:11.0,muted:true})
+        }
+        if item.old {hero.text(mut v,"side",s.catalog.text("Old side"),t,hero.Text {size:11.0,muted:true})}
+        if item.resolved {hero.text(mut v,"resolved",s.catalog.text("Resolved"),t,hero.Text {size:11.0,color:.Some(t.success)})}
+        if item.outdated {hero.text(mut v,"outdated",s.catalog.text("Outdated"),t,hero.Text {size:11.0,muted:true})}
+        if !item.date.is_empty() {hero.text(mut v,"date",item.date,t,hero.Text {size:12.0,muted:true})}
+    }
+}
+
+priv fn event_card(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.theme.Theme,
+    small:bool,index:u64) {
+    event_meta(s,mut v,item,t)
+    if item.label.is_empty() || item.body.is_empty() {return}
+    let height=34.0f32
+    let _=small
+    let token=v.style(ui.Style {
+        bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default)),
+        pressed_bg:.Some(hero.ink(t.surface_secondary)),color:.Some(ui.Color.clear()),radius:8.0,pad:ui.Insets.zero()
+    })
+    let link=Msg.PullRequests(.TimelineEvent {revision:s.pr_events.revision,index})
+    v.stack("open",ui.Box {h:.Fixed(height),pad:ui.Insets {left:36.0}}) {mut v=>
+        v.button_box("action",item.label,.Fill,.Fill,token,move link)
+        v.describe(0,item.body)
+        v.row("excerpt",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
+            v.text_box(if item.kind=="commit" {"headline"} else {"body"},item.body,.Fill,.Fixed(height-10.0),v.style(ui.Style {
+                color:.Some(hero.ink(t.foreground)),font:ui.Font {size_pt:12.0,line_height:17.0}
+            }))
+            if item.kind=="commit" {hero.text(mut v,"sha",item.subtitle,t,hero.Text {size:11.0,face:ui.FACE_MONO,muted:true})}
+        }
+    }
+}
+
+priv fn timeline_tab(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+    let list=s.pr_events
+    timeline_controls(s,mut v,t,small)
+    if !list.empty.is_empty() {
+        hero.text(mut v,"empty",list.empty,t,hero.Text {width:.Fill,muted:true,size:13.0,align:.Center})
+        return
+    }
+    let count=std.num.min(list.shown,list.rows.len())
+    let commits=0u64
+    for i in 0..count {
+        let item=list.rows[i]
+        let box=ui.Box {gap:2.0,pad:ui.Insets {bottom:8.0}}
+        if item.kind=="commit" {
+            v.col_at("commits",commits,box) {mut v=>
+                event_card(s,mut v,item,t,small,i)
+            }
+            commits+=1
+        } else {
+            v.col_at("activity",i,box) {mut v=>event_card(s,mut v,item,t,small,i)}
+        }
+    }
+    if count<list.rows.len() {
+        hero.button(mut v,"more",s.catalog.text("Show more"),t,
+            hero.Button {variant:.Ghost,full_width:true},.PullRequests(.TimelineMore))
+    }
+}

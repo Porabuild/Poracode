@@ -73,13 +73,6 @@ priv fn gh_ui_empty(mut v: ui.View<Msg>, key: str, icon: hero.theme.IconName, ti
     }
 }
 
-priv fn gh_ui_loader(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme) {
-    v.row(key, ui.Box { h: .Fixed(64.0), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-        hero.spinner(mut v, "spinner", label, t, .Default, 16.0)
-        hero.text(mut v, "label", label, t, hero.Text { size: 12.0, muted: true })
-    }
-}
-
 priv fn gh_ui_host(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,phone:bool) {
     if s.surface!=.Browser {return}
     let background=if phone {hero.ink(t.surface)} else {ui.Color.clear()}

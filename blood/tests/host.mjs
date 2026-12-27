@@ -101,7 +101,7 @@ export async function standalone(exercise, options = {}) {
         }),
       );
     }
-    if (options.seedTools || options.seedWorkflow || options.seedCatalog) {
+    if (options.seedTools || options.seedWorkflow || options.seedCatalog || options.seedReview) {
       execFileSync(
         "python3",
         [
@@ -124,6 +124,24 @@ export async function standalone(exercise, options = {}) {
         ],
         { cwd: repo, env },
       );
+    }
+    if (options.seedReview) {
+      const fixture = execFileSync(
+        "python3",
+        [
+          "-c",
+          [
+            "from blood.scripts.visual_fixture import seed_review",
+            "from pathlib import Path",
+            "import os,sys,json",
+            "home=Path(sys.argv[1])",
+            "print(json.dumps(seed_review(home,home/'sample/project',os.environ)))",
+          ].join("\n"),
+          dir,
+        ],
+        { cwd: repo, env, encoding: "utf8" },
+      );
+      Object.assign(env, JSON.parse(fixture));
     }
     const args = [
       "--serve",

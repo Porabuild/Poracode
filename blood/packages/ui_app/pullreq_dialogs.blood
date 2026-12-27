@@ -10,6 +10,27 @@ priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         else { s.catalog.text(match method { "merge" => "Merge commit", "rebase" => "Rebase and merge", _ => "Squash and merge" }).to_owned() }
     let panel = hero.Panel { header_icon: .Some(.GitMerge), padding: 16.0, gap: 10.0, close_button: false }
     modal(s, mut v, "pullreq-merge", title, t, panel, Msg.PullRequests(.DismissMerge)) { mut v =>
+        if small {
+            if ready.uses_queue && ready.can_bypass {
+                action(mut v,"queue",s.catalog.text("Add to merge queue"),s.catalog.text("Add to merge queue"),t,
+                    ActionStyle {height:44.0,active:enqueue,toggle:.Some(enqueue),disabled:p.enqueue_disabled()},
+                    .PullRequests(.AskEnqueue))
+            }
+            if !ready.uses_queue || ready.can_bypass {
+                for candidate in protocol.merge_methods() {
+                    if !ready.merge_methods.contains(candidate) {continue}
+                    let label=s.catalog.text(match candidate {
+                        "merge"=>"Merge commit"
+                        "rebase"=>"Rebase and merge"
+                        _=>"Squash and merge"
+                    })
+                    let checked=!enqueue && method==candidate
+                    action(mut v,"method-$candidate",label,label,t,
+                        ActionStyle {height:44.0,active:checked,toggle:.Some(checked),disabled:p.busy() || p.read_only()},
+                        .PullRequests(.Merge(candidate.clone())))
+                }
+            }
+        }
         let body_text = if enqueue {
             s.catalog.text("Adds this pull request to the merge queue so checks run against the latest base branch before merging.")
         } else {
@@ -43,7 +64,6 @@ priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             }, .PullRequests(.ConfirmMerge))
         }
     }
-    let _ = small
 }
 
 priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {

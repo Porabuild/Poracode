@@ -18216,9 +18216,18 @@
         "retries a transient sync failure without waiting for settings to change",
         "retries only the project whose sync failed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-flow-useprwatchagentsync"],
+        "2": ["pr-flow-useprwatchagentsync"],
+        "3": ["pr-flow-useprwatchagentsync"],
+        "4": ["pr-flow-useprwatchagentsync"],
+        "5": ["pr-flow-useprwatchagentsync"],
+        "6": ["pr-flow-useprwatchagentsync"],
+        "7": ["pr-flow-useprwatchagentsync"],
+        "8": ["pr-flow-useprwatchagentsync"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hooks/usePrWriteActions.test.tsx",
@@ -21564,9 +21573,16 @@
         "leaves the project row alone on another branch",
         "keeps a newer PR cached for the same worktree"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-flow-prwatchstatussync"],
+        "2": ["pr-flow-prwatchstatussync"],
+        "3": ["pr-flow-prwatchstatussync"],
+        "4": ["pr-flow-prwatchstatussync"],
+        "5": ["pr-flow-prwatchstatussync"],
+        "6": ["pr-flow-prwatchstatussync"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectGroups/projectGroupStore.test.ts",
@@ -26497,9 +26513,14 @@
         "keeps the create button captioned when idle",
         "disables PR controls while another phase owns the panel"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-flow-createprmodal"],
+        "2": ["pr-flow-createprmodal"],
+        "3": ["pr-flow-createprmodal"],
+        "4": ["pr-flow-createprmodal"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.test.tsx",
@@ -26508,9 +26529,11 @@
       "cases": [
         "accepts a leading #, submits on Enter, supports GitLab/Bitbucket URLs, and shows empty search copy"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-flow-linkprmodal"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PanelMenu.test.tsx",
@@ -26536,9 +26559,15 @@
         "shows estimated completion time from previous check history and updates on tick",
         "fetches GitHub workflow runs to estimate end time when local history is empty"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-flow-prchecksindicator"],
+        "2": ["pr-flow-prchecksindicator"],
+        "3": ["pr-flow-prchecksindicator"],
+        "4": ["pr-flow-prchecksindicator"],
+        "5": ["pr-flow-prchecksindicator"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.test.tsx",
@@ -26572,9 +26601,36 @@
         "treats a pull request into a shared branch as unstacked",
         "reloads the stack together with the pull request"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-flow-prsection"],
+        "2": ["pr-flow-prsection"],
+        "3": ["pr-flow-prsection"],
+        "4": ["pr-flow-prsection"],
+        "5": ["pr-flow-prsection"],
+        "6": ["pr-flow-prsection"],
+        "7": ["pr-flow-prsection"],
+        "8": ["pr-flow-prsection"],
+        "9": ["pr-flow-prsection"],
+        "10": ["pr-flow-prsection"],
+        "11": ["pr-flow-prsection"],
+        "12": ["pr-flow-prsection"],
+        "13": ["pr-flow-prsection"],
+        "14": ["pr-flow-prsection"],
+        "15": ["pr-flow-prsection"],
+        "16": ["pr-flow-prsection"],
+        "17": ["pr-flow-prsection"],
+        "18": ["pr-flow-prsection"],
+        "19": ["pr-flow-prsection"],
+        "20": ["pr-flow-prsection"],
+        "21": ["pr-flow-prsection"],
+        "22": ["pr-flow-prsection"],
+        "23": ["pr-flow-prsection"],
+        "24": ["pr-flow-prsection"],
+        "25": ["pr-flow-prsection"],
+        "26": ["pr-flow-prsection"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.test.tsx",
@@ -26589,9 +26645,17 @@
         "omits the details section and divider when no extra detail applies",
         "shows merge queue removal reasons, review decisions, and stack blockers in the popover"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-flow-prstatusindicator"],
+        "2": ["pr-flow-prstatusindicator"],
+        "3": ["pr-flow-prstatusindicator"],
+        "4": ["pr-flow-prstatusindicator"],
+        "5": ["pr-flow-prstatusindicator"],
+        "6": ["pr-flow-prstatusindicator"],
+        "7": ["pr-flow-prstatusindicator"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrWatchControls.test.tsx",
@@ -26615,9 +26679,26 @@
         "falls back to the watch's stored agent when resolution is transiently empty",
         "re-resolves the current helper agent when the mode changes"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-flow-prwatchcontrols"],
+        "2": ["pr-flow-prwatchcontrols"],
+        "3": ["pr-flow-prwatchcontrols"],
+        "4": ["pr-flow-prwatchcontrols"],
+        "5": ["pr-flow-prwatchcontrols"],
+        "6": ["pr-flow-prwatchcontrols"],
+        "7": ["pr-flow-prwatchcontrols"],
+        "8": ["pr-flow-prwatchcontrols"],
+        "9": ["pr-flow-prwatchcontrols"],
+        "10": ["pr-flow-prwatchcontrols"],
+        "11": ["pr-flow-prwatchcontrols"],
+        "12": ["pr-flow-prwatchcontrols"],
+        "13": ["pr-flow-prwatchcontrols"],
+        "14": ["pr-flow-prwatchcontrols"],
+        "15": ["pr-flow-prwatchcontrols"],
+        "16": ["pr-flow-prwatchcontrols"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.test.tsx",
@@ -26647,9 +26728,15 @@
         "exposes draft ready, close, convert to draft, update branch, and reopen actions by PR state",
         "handles closed draft PRs, blocks cross-repo PR controls, and opens the menu via Shift+F10"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-flow-threadprlistsection"],
+        "2": ["pr-flow-threadprlistsection"],
+        "3": ["pr-flow-threadprlistsection"],
+        "4": ["pr-flow-threadprlistsection"],
+        "5": ["pr-flow-threadprlistsection"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.test.ts",
@@ -26750,9 +26837,13 @@
         "reads once per state and again after a refresh, a push or a retarget",
         "keeps the last stack when a later read fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-flow-useprpanelstack"],
+        "2": ["pr-flow-useprpanelstack"],
+        "3": ["pr-flow-useprpanelstack"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.chromium.test.tsx",
@@ -29121,9 +29212,21 @@
         "sends an old-side review thread to the agent chat as the old side",
         "hides the agent action when the chat is unavailable"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-actions-changestab-drafts"],
+        "2": ["pr-actions-changestab-drafts"],
+        "4": ["pr-actions-changestab-drafts"],
+        "5": ["pr-actions-changestab-drafts"],
+        "6": ["pr-actions-changestab-drafts"],
+        "7": ["pr-actions-changestab-drafts"],
+        "8": ["pr-actions-changestab-drafts"],
+        "9": ["pr-actions-changestab-drafts"],
+        "10": ["pr-actions-changestab-drafts"],
+        "11": ["pr-actions-changestab-drafts"],
+        "12": ["pr-actions-changestab-drafts"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/ChangesTab.responsive.test.tsx",
@@ -29203,9 +29306,15 @@
         "lists a thread whose line is only visible on the other side",
         "lists comments whose line is not shown, and drafts from another head"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-actions-placecomments"],
+        "2": ["pr-actions-placecomments"],
+        "3": ["pr-actions-placecomments"],
+        "4": ["pr-actions-placecomments"],
+        "5": ["pr-actions-placecomments"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/prReviewDraftStore.test.ts",
@@ -29218,9 +29327,15 @@
         "removes the drafts a submission carried",
         "keeps drafts from another source for the same review number"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-actions-prreviewdraftstore"],
+        "2": ["pr-actions-prreviewdraftstore"],
+        "3": ["pr-actions-prreviewdraftstore"],
+        "4": ["pr-actions-prreviewdraftstore"],
+        "5": ["pr-actions-prreviewdraftstore"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/unifiedPatch.test.ts",
@@ -29674,9 +29789,19 @@
         "waits until the selected review is ready and never offers an unqualified writer",
         "keeps cached guide navigation available without permitting a rewrite"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-actions-prreviewguidetab"],
+        "2": ["pr-actions-prreviewguidetab"],
+        "3": ["pr-actions-prreviewguidetab"],
+        "4": ["pr-actions-prreviewguidetab"],
+        "5": ["pr-actions-prreviewguidetab"],
+        "6": ["pr-actions-prreviewguidetab"],
+        "7": ["pr-actions-prreviewguidetab"],
+        "8": ["pr-actions-prreviewguidetab"],
+        "9": ["pr-actions-prreviewguidetab"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/list/PrListHeaderControls.test.tsx",
@@ -29848,9 +29973,11 @@
         "uses touch-sized cells in the compact layout",
         "toggles the picked reaction and closes the picker"
       ],
-      "mapped": {},
+      "mapped": {
+        "3": ["pr-activity-prreactions"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.test.tsx",
@@ -29872,9 +29999,23 @@
         "is hidden for the author's own review and disabled while read-only",
         "shows how many drafts the review will carry on its trigger"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-actions-submitreviewpopover"],
+        "2": ["pr-actions-submitreviewpopover"],
+        "3": ["pr-actions-submitreviewpopover"],
+        "5": ["pr-actions-submitreviewpopover"],
+        "6": ["pr-actions-submitreviewpopover"],
+        "7": ["pr-actions-submitreviewpopover"],
+        "8": ["pr-actions-submitreviewpopover"],
+        "9": ["pr-actions-submitreviewpopover"],
+        "10": ["pr-actions-submitreviewpopover"],
+        "11": ["pr-actions-submitreviewpopover"],
+        "12": ["pr-actions-submitreviewpopover"],
+        "13": ["pr-actions-submitreviewpopover"],
+        "14": ["pr-actions-submitreviewpopover"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.test.tsx",
@@ -29892,9 +30033,17 @@
         "cannot post while the review is read-only",
         "does not post an empty comment"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-activity-activityfeed"],
+        "2": ["pr-activity-activityfeed"],
+        "3": ["pr-activity-activityfeed"],
+        "4": ["pr-activity-activityfeed"],
+        "5": ["pr-activity-activityfeed"],
+        "6": ["pr-activity-activityfeed"],
+        "7": ["pr-activity-activityfeed"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.compact.test.tsx",
@@ -29904,9 +30053,12 @@
         "edits in a bottom sheet and leaves the card in place behind it",
         "cancels without saving"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-activity-descriptioncard-compact"],
+        "2": ["pr-activity-descriptioncard-compact"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.test.tsx",
@@ -29921,9 +30073,17 @@
         "offers no editor without the edit capability",
         "offers no editor while the review is read-only"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-activity-descriptioncard"],
+        "2": ["pr-activity-descriptioncard"],
+        "3": ["pr-activity-descriptioncard"],
+        "4": ["pr-activity-descriptioncard"],
+        "5": ["pr-activity-descriptioncard"],
+        "6": ["pr-activity-descriptioncard"],
+        "7": ["pr-activity-descriptioncard"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/LabelPicker.test.tsx",
@@ -29934,9 +30094,13 @@
         "lets the viewer discard a draft that cannot be saved",
         "closes without a notice when nothing was changed, even if the review is busy"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-activity-labelpicker"],
+        "2": ["pr-activity-labelpicker"],
+        "3": ["pr-activity-labelpicker"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/RailChecks.test.tsx",
@@ -29978,9 +30142,21 @@
         "hides the whole section without the capability or any label",
         "disables the editor while the review is read-only"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-activity-raillabels"],
+        "2": ["pr-activity-raillabels"],
+        "3": ["pr-activity-raillabels"],
+        "4": ["pr-activity-raillabels"],
+        "5": ["pr-activity-raillabels"],
+        "6": ["pr-activity-raillabels"],
+        "7": ["pr-activity-raillabels"],
+        "8": ["pr-activity-raillabels"],
+        "9": ["pr-activity-raillabels"],
+        "10": ["pr-activity-raillabels"],
+        "11": ["pr-activity-raillabels"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/RailReviewers.test.tsx",
@@ -29998,9 +30174,20 @@
         "hides add and remove without the reviewRequests capability",
         "disables add and remove while the review is read-only"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-activity-railreviewers"],
+        "2": ["pr-activity-railreviewers"],
+        "3": ["pr-activity-railreviewers"],
+        "4": ["pr-activity-railreviewers"],
+        "5": ["pr-activity-railreviewers"],
+        "6": ["pr-activity-railreviewers"],
+        "7": ["pr-activity-railreviewers"],
+        "8": ["pr-activity-railreviewers"],
+        "9": ["pr-activity-railreviewers"],
+        "10": ["pr-activity-railreviewers"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/SubjectReactions.test.tsx",
@@ -30024,9 +30211,26 @@
         "hides the control when the host supports no reactions",
         "disables every reaction while the review is read-only"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["pr-activity-subjectreactions"],
+        "2": ["pr-activity-subjectreactions"],
+        "3": ["pr-activity-subjectreactions"],
+        "4": ["pr-activity-subjectreactions"],
+        "5": ["pr-activity-subjectreactions"],
+        "6": ["pr-activity-subjectreactions"],
+        "7": ["pr-activity-subjectreactions"],
+        "8": ["pr-activity-subjectreactions"],
+        "9": ["pr-activity-subjectreactions"],
+        "10": ["pr-activity-subjectreactions"],
+        "11": ["pr-activity-subjectreactions"],
+        "12": ["pr-activity-subjectreactions"],
+        "13": ["pr-activity-subjectreactions"],
+        "14": ["pr-activity-subjectreactions"],
+        "15": ["pr-activity-subjectreactions"],
+        "16": ["pr-activity-subjectreactions"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/SummaryTab.test.tsx",
@@ -30043,9 +30247,18 @@
         "says so when the content is ready but there is no review",
         "disables every write while the review is read-only"
       ],
-      "mapped": {},
+      "mapped": {
+        "2": ["pr-activity-summarytab"],
+        "3": ["pr-activity-summarytab"],
+        "4": ["pr-activity-summarytab"],
+        "5": ["pr-activity-summarytab"],
+        "6": ["pr-activity-summarytab"],
+        "7": ["pr-activity-summarytab"],
+        "8": ["pr-activity-summarytab"],
+        "9": ["pr-activity-summarytab"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/activityModel.test.ts",
@@ -30057,9 +30270,14 @@
         "keeps only comments oldest first",
         "keeps only reviews oldest first"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-activity-activitymodel"],
+        "2": ["pr-activity-activitymodel"],
+        "3": ["pr-activity-activitymodel"],
+        "4": ["pr-activity-activitymodel"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/labelModel.test.ts",
@@ -30071,9 +30289,14 @@
         "keeps the review's own labels when a truncated read omits them",
         "removes, then appends new names without duplicating a label that stays"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-activity-labelmodel"],
+        "2": ["pr-activity-labelmodel"],
+        "3": ["pr-activity-labelmodel"],
+        "4": ["pr-activity-labelmodel"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/reactionModel.test.ts",
@@ -30090,9 +30313,19 @@
         "finds a conversation comment by id",
         "finds an inline comment by id"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-activity-reactionmodel"],
+        "2": ["pr-activity-reactionmodel"],
+        "3": ["pr-activity-reactionmodel"],
+        "4": ["pr-activity-reactionmodel"],
+        "5": ["pr-activity-reactionmodel"],
+        "6": ["pr-activity-reactionmodel"],
+        "7": ["pr-activity-reactionmodel"],
+        "8": ["pr-activity-reactionmodel"],
+        "9": ["pr-activity-reactionmodel"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/reviewerModel.test.ts",
@@ -30103,9 +30336,13 @@
         "lists requested reviewers, then other reviewers, never the author",
         "withdraws by request id and appends a new request once"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-activity-reviewermodel"],
+        "2": ["pr-activity-reviewermodel"],
+        "3": ["pr-activity-reviewermodel"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.test.tsx",
@@ -30122,9 +30359,19 @@
         "marks an old-side thread and opens its old line in Changes",
         "opens the file of a thread and the summary for the others"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-activity-timelinetab"],
+        "2": ["pr-activity-timelinetab"],
+        "3": ["pr-activity-timelinetab"],
+        "4": ["pr-activity-timelinetab"],
+        "5": ["pr-activity-timelinetab"],
+        "6": ["pr-activity-timelinetab"],
+        "7": ["pr-activity-timelinetab"],
+        "8": ["pr-activity-timelinetab"],
+        "9": ["pr-activity-timelinetab"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/timeline/prTimelineModel.test.ts",
@@ -30146,9 +30393,24 @@
         "filters by group",
         "reverses dated entries for newest first and keeps undated ones last"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-activity-prtimelinemodel"],
+        "2": ["pr-activity-prtimelinemodel"],
+        "3": ["pr-activity-prtimelinemodel"],
+        "4": ["pr-activity-prtimelinemodel"],
+        "5": ["pr-activity-prtimelinemodel"],
+        "6": ["pr-activity-prtimelinemodel"],
+        "7": ["pr-activity-prtimelinemodel"],
+        "8": ["pr-activity-prtimelinemodel"],
+        "9": ["pr-activity-prtimelinemodel"],
+        "10": ["pr-activity-prtimelinemodel"],
+        "11": ["pr-activity-prtimelinemodel"],
+        "12": ["pr-activity-prtimelinemodel"],
+        "13": ["pr-activity-prtimelinemodel"],
+        "14": ["pr-activity-prtimelinemodel"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/viewed/prViewedFiles.test.ts",
@@ -30159,9 +30421,13 @@
         "treats a changed patch as unread-until-reread and keeps an identical patch viewed",
         "ignores an older or malformed store and drops the oldest scopes past the cap"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-actions-prviewedfiles"],
+        "2": ["pr-actions-prviewedfiles"],
+        "3": ["pr-actions-prviewedfiles"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/viewed/useSyncedPrViewedFiles.test.tsx",
@@ -30174,9 +30440,15 @@
         "uses GitHub's viewed and dismissed states and refreshes them on focus",
         "keeps failed writes unread and reports their error once without another account call"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pr-actions-usesyncedprviewedfiles"],
+        "2": ["pr-actions-usesyncedprviewedfiles"],
+        "3": ["pr-actions-usesyncedprviewedfiles"],
+        "4": ["pr-actions-usesyncedprviewedfiles"],
+        "5": ["pr-actions-usesyncedprviewedfiles"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsView/PullRequestsView.test.tsx",

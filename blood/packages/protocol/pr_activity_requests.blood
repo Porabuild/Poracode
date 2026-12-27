@@ -1,0 +1,120 @@
+/// Request payload builders for the account-scoped `forge*` procedures used by
+/// review reactions, labels, reviewer requests and comment editing. Builders
+/// reject out-of-schema values locally so malformed writes never reach a host.
+namespace protocol
+
+priv fn pa_valid_number(number: u64) -> bool {
+    number > 0 && number <= 9007199254740991
+}
+
+priv fn pa_scoped_fields(source: Option<Source>) -> str fails { Rejection } {
+    let .Some(src) = source else { fail .Invalid }
+    if src.repository.is_empty() { fail .Invalid }
+    let .Some(account) = src.account else { fail .Invalid }
+    if account.forge.is_empty() || account.host.is_empty() || account.login.is_empty() { fail .Invalid }
+    scope_fields(source)?
+}
+
+priv fn pa_require_location(location: str) -> str fails { Rejection } {
+    if location.is_empty() { fail .Invalid }
+    location.clone()
+}
+
+priv fn pa_name_list(values: [str]) -> str fails { Rejection } {
+    let out = "["
+    for i in 0..values.len() {
+        let value = values[i]
+        if value.is_empty() || value.len() > 255 { fail .Invalid }
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(value))
+    }
+    out.push("]")
+    move out
+}
+
+priv fn pa_reviewer_ref(reviewer: PrActivityReviewer) -> str fails { Rejection } {
+    if reviewer.id.is_empty() || reviewer.id.len() > 512 { fail .Invalid }
+    let out = "{\"id\":${std.json.encode(reviewer.id)}"
+    if reviewer.team { out.push(",\"team\":true") }
+    out.push("}")
+    move out
+}
+
+priv fn pa_reviewer_ref_list(values: [PrActivityReviewer]) -> str fails { Rejection } {
+    if values.len() > 25 { fail .Limit }
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(pa_reviewer_ref(values[i].clone())?)
+    }
+    out.push("]")
+    move out
+}
+
+/// Build the scoped label-candidate read payload.
+pub fn pr_activity_label_candidates_payload(source: Option<Source>, location: str, number: u64) -> str fails { Rejection } {
+    if !pa_valid_number(number) { fail .Invalid }
+    let place = pa_require_location(location)?
+    let scope = pa_scoped_fields(source)?
+    "{\"projectLocation\":$place,\"prNumber\":$number$scope}"
+}
+
+/// Build the scoped reviewer-candidate search payload.
+pub fn pr_activity_reviewer_candidates_payload(source: Option<Source>, location: str, number: u64,
+    query: str) -> str fails { Rejection } {
+    if !pa_valid_number(number) || query.len() > 200 { fail .Invalid }
+    let place = pa_require_location(location)?
+    let scope = pa_scoped_fields(source)?
+    let out = "{\"projectLocation\":$place,\"prNumber\":$number"
+    if !query.is_empty() { out.push(",\"query\":${std.json.encode(query)}") }
+    out.push("$scope}")
+    move out
+}
+
+/// Build the scoped net label-change payload.
+pub fn pr_activity_set_labels_payload(source: Option<Source>, location: str, number: u64,
+    add: [str], remove: [str]) -> str fails { Rejection } {
+    if !pa_valid_number(number) || add.len() > 50 || remove.len() > 50 { fail .Invalid }
+    let place = pa_require_location(location)?
+    let adds = pa_name_list(add)?
+    let removes = pa_name_list(remove)?
+    let scope = pa_scoped_fields(source)?
+    "{\"projectLocation\":$place,\"prNumber\":$number,\"add\":$adds,\"remove\":$removes$scope}"
+}
+
+/// Build the scoped reviewer add/remove payload.
+pub fn pr_activity_request_reviewers_payload(source: Option<Source>, location: str, number: u64,
+    add: [PrActivityReviewer], remove: [PrActivityReviewer]) -> str fails { Rejection } {
+    if !pa_valid_number(number) { fail .Invalid }
+    let place = pa_require_location(location)?
+    let adds = pa_reviewer_ref_list(add)?
+    let removes = pa_reviewer_ref_list(remove)?
+    let scope = pa_scoped_fields(source)?
+    "{\"projectLocation\":$place,\"prNumber\":$number,\"add\":$adds,\"remove\":$removes$scope}"
+}
+
+/// Build the scoped reaction toggle payload.
+pub fn pr_activity_reaction_payload(source: Option<Source>, location: str, number: u64,
+    subject_id: str, content: str, reacted: bool) -> str fails { Rejection } {
+    if !pa_valid_number(number) || content.is_empty() || content.len() > 64 ||
+        subject_id.len() > 256 { fail .Invalid }
+    let place = pa_require_location(location)?
+    let scope = pa_scoped_fields(source)?
+    let out = "{\"projectLocation\":$place,\"prNumber\":$number,\"content\":${std.json.encode(content)},\"reacted\":$reacted"
+    if !subject_id.is_empty() { out.push(",\"subjectId\":${std.json.encode(subject_id)}") }
+    out.push("$scope}")
+    move out
+}
+
+/// Build the scoped comment-edit payload.
+pub fn pr_activity_edit_comment_payload(source: Option<Source>, location: str, number: u64,
+    edit: PrActivityCommentEdit) -> str fails { Rejection } {
+    if !pa_valid_number(number) || edit.comment_id.is_empty() || edit.comment_id.len() > 256 ||
+        edit.thread_id.len() > 256 || edit.body.is_empty() { fail .Invalid }
+    let place = pa_require_location(location)?
+    let scope = pa_scoped_fields(source)?
+    let out = "{\"projectLocation\":$place,\"prNumber\":$number,\"commentId\":${std.json.encode(edit.comment_id)},\"body\":${std.json.encode(edit.body)},\"expectedBody\":${std.json.encode(edit.expected_body)}"
+    if !edit.thread_id.is_empty() { out.push(",\"threadId\":${std.json.encode(edit.thread_id)}") }
+    out.push("$scope}")
+    move out
+}

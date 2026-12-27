@@ -14,9 +14,9 @@ Align the Rust and TypeScript definitions through the shared contract review bef
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      187 of 813 |     122 |     504 |
-| Reference suites                       |    127 of 1,510 |      71 |   1,312 |
-| Individual test declarations           | 1,560 of 14,739 |         |         |
+| Feature inventory                      |      192 of 813 |     129 |     492 |
+| Reference suites                       |    140 of 1,510 |      90 |   1,280 |
+| Individual test declarations           | 1,638 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -49,6 +49,8 @@ Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
 
+- A populated PR now exercises a real isolated Rust owner against a read-only offline forge. The 308 guarded checks passed, including work against an old-side line beyond the first diff page, account and endpoint changes, and receipt reuse. The five paired PR and review-comment tests passed. After adding loading-image semantics and tab navigation, all three PR browser checks passed on 1440 and 390. All 78 React reference tests in 13 suites passed with retries disabled. The 36 full-screen comparisons in `pr-visual-c` and `pr-visual-d` remain red. See `tmp/pr-shots/blood-review-pr/review.md` and the per-surface native CLI output under `tmp/pr-shots/blood/pr-{summary,timeline,changes}/{dark,light}/`. Summary and Changes still need reviewer, label, reaction and viewed-file controls, and the header still needs Ask, Guide and automation. Keep the intentional `poradiff` presentation while completing the missing interactions.
+- To reproduce, run `python3 blood/scripts/build.py all` and `node --test --test-concurrency=1 blood/tests/{pr-content,pull-requests,review-comments}.test.mjs` through the shared gate. Run `python3 blood/scripts/visual_parity.py --scene pr-summary pr-timeline pr-changes --size 390x844 1280x800 1440x900 --theme dark light`. The script seeds only a fresh fixture. An existing session must already have the offline CLI configured.
 - Git comments now enter the matching draft or worktree inbox as structured segments. The editor uses a variable-height slot in `poradiff`. The browser field forwards its localized hint separately from its accessible name. The 93 guarded cases in `tmp/blood/review-final-a.log` and 23 browser tests passed. After the final shared form and disabled-state correction, 14 guarded cases and 5 paired Git tests passed again. The two new browser tests verify a rejected start against a real mock-mode owner and confirm that exactly one request carries both comments and the original text. The 12 React reference cases and all seven CLI helper regressions passed. The updated Mac executable is 17,875,285 bytes and Wasm is 12,143,564 bytes.
 - From the root, run `bun run vitest run --maxWorkers=3 --retry=0 src/renderer/views/GitReviewOverlay/parts/{DiffAnnotationView,VirtualizedUnifiedDiff}.test.tsx src/renderer/state/composerInputInbox.test.ts` and `node --test --test-concurrency=1 blood/tests/{repository-browser,review-comments,ui-diff}.test.mjs`. From `blood/`, run `blood test --guard packages/ui_app/{review_note*,commit_panel,patch_view}_tests.blood`. Compare `python3 blood/scripts/visual_parity.py --scene diff diff-comment --theme dark light --size 390x844 1280x800 1440x900` against a single isolated owner. The 12 annotation crops have zero missing or extra controls and zero missing pixel regions. Eleven passed the missing gate. Light Electron at 390px clips the left side of the placeholder. Blood keeps it visible, producing one extra region. Full frames still fail on surrounding controls. See `tmp/pr-shots/blood-review-note/{dark-390x844.png,dark-390x844-focus.png,review.md}` and `tmp/blood/{review-final-b,review-region-check,review-note-reference}.log`.
 

@@ -5,22 +5,34 @@ priv fn compact_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width
     compact_header(s, mut v, t, true)
     notice_area(s, mut v, t)
     v.scroll("content", ui.Box {
-        h: .Fill, gap: 6.0
-        pad: ui.Insets { left: 14.0, right: 14.0, top: 4.0, bottom: 96.0 }
+        h: .Fill, gap: 8.0
+        pad: ui.Insets { left: 11.2, right: 11.2, top: 10.0, bottom: 24.0 }
     }) { mut v =>
         detail_content(s, mut v, t, true)
     }
-    v.row("compact-bar", ui.Box {
-        h: .Fixed(64.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 12.0 }
-    }) { mut v =>
-        if can_review(s) {
-            let label = s.catalog.text("Review changes")
-            hero.button(mut v, "review", label, t, hero.Button {
-                size: .Sm, variant: .Tertiary, disabled: p.read_only() || p.busy()
-            }, .PullRequests(.ToggleReview))
-        }
-        v.spacer("gap", .Fill, .Hug)
-        merge_control(s, mut v, t, true)
+    v.row("compact-bar",ui.Box {h:.Fixed(56.0),align:.Center,justify:.Center,gap:10.0,
+        pad:ui.Insets {left:11.2,right:11.2,bottom:12.0}}) {mut v=>
+        v.spacer("leading",.Fixed(44.0),.Hug)
+        detail_tabs(s,mut v,t,true)
+        let glass=utility_glass(t)
+        if p.tab==.Changes {
+            if can_review(s) {
+                utility_circle(mut v,"review",s.catalog.text("Review changes"),.MessageSquare,t,glass,false,
+                    .PullRequests(.ToggleReview),p.read_only() || p.busy(),16.0)
+            } else {v.spacer("trailing",.Fixed(44.0),.Hug)}
+        } else if p.pr is .Some(pr) && pr.state=="open" {
+            let ready=p.readiness()
+            if ready.is_in_merge_queue && ready.supports_merge_queue {
+                utility_circle(mut v,"dequeue",s.catalog.text("Remove from merge queue"),.CircleDot,t,glass,false,
+                    .PullRequests(.Dequeue),p.busy() || p.read_only(),16.0)
+            } else if ready.uses_queue {
+                utility_circle(mut v,"enqueue",s.catalog.text("Add to merge queue"),.CircleDot,t,glass,false,
+                    .PullRequests(.AskEnqueue),p.enqueue_disabled() && p.merge_trigger_disabled(),16.0)
+            } else {
+                utility_circle(mut v,"merge",s.catalog.text("Merge"),.GitMerge,t,glass,false,
+                    .PullRequests(.Merge(ready.preferred.clone())),p.merge_trigger_disabled(),16.0)
+            }
+        } else {v.spacer("trailing",.Fixed(44.0),.Hug)}
     }
     let _ = width
 }
@@ -38,7 +50,7 @@ priv fn can_review(s: Model) -> bool {
 priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
     let p = s.pullreq
     if p.details is .None && p.load_error.is_empty() {
-        hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
+        utility_loader(mut v,"loading",s.catalog.text("Loading"),t,false)
         return
     }
     if !p.load_error.is_empty() && p.details is .None {
@@ -63,12 +75,7 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
                     }
                 }
             }
-            let author = if details.author is .Some(value) { value.login.clone() } else { "" }
-            let meta = if author.is_empty() { "${details.head_branch} → ${details.base_branch}" }
-                else { "$author · ${details.head_branch} → ${details.base_branch}" }
-            hero.text(mut v, "meta", meta, t, hero.Text { size: 11.5, muted: true, width: .Fill })
-            let stats = "+${details.additions} −${details.deletions} · ${details.changed_files} files"
-            hero.text(mut v, "stats", stats, t, hero.Text { size: 11.5, muted: true, width: .Fill })
+            review_metadata(s,mut v,details,t,small)
             if p.read_only() {
                 hero.text(mut v, "readonly", s.catalog.text(if p.loading_detail { "Loading…" } else { "Showing the last loaded version. Read-only until it refreshes." }), t,
                     hero.Text { size: 11.0, muted: true, width: .Fill })
@@ -87,8 +94,7 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
                 }
             }
         }
-        detail_tabs(s, mut v, t, small)
-        if p.loading_detail { hero.text(mut v, "refreshing", s.catalog.text("Loading…"), t, hero.Text { size: 11.0, muted: true }) }
+        if !small {detail_tabs(s,mut v,t,false)}
         match p.tab {
             .Summary => summary_tab(s, mut v, t, small)
             .Timeline => timeline_tab(s, mut v, t, small)

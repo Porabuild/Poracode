@@ -1,0 +1,462 @@
+/// Review activity controller state and lifecycle. One controller follows the
+/// selected review of a `PullRequests` owner: it captures activity-only details
+/// that the shared projection drops, drives real account-scoped host effects
+/// for reactions, labels, reviewers, description editing and comment editing,
+/// and keeps drafts and mutation state fenced to the owning host epoch and
+/// selection. Views remain pure consumers of this state.
+namespace state
+
+@derive(Eq)
+pub struct PrActivityDraft {
+    pub key: str
+    pub field: str
+    pub value: str
+}
+
+priv struct PrActivityContext {
+    host: str = ""
+    epoch: u64 = 0
+    selection: u64 = 0
+    cache_key: str = ""
+    project: str = ""
+    location: str = ""
+    pr_number: u64 = 0
+    source_identity: str = ""
+}
+
+priv struct PrActivityReactionState {
+    subject_id: str = ""
+    reactions: Vec<protocol.PrActivityReaction> = []
+    present: bool = false
+}
+
+priv struct PrActivityReactionHold {
+    subject_id: str = ""
+    content: str = ""
+    reacted: bool = false
+    settled: bool = false
+}
+
+priv struct PrActivityReactionPending {
+    token: u64 = 0
+    context: PrActivityContext = PrActivityContext {}
+    subject_id: str = ""
+    content: str = ""
+    reacted: bool = false
+    before: Vec<protocol.PrActivityReaction> = []
+    optimistic: Vec<protocol.PrActivityReaction> = []
+}
+
+priv struct PrActivityLabelPatch {
+    token: u64 = 0
+    context: PrActivityContext = PrActivityContext {}
+    before_labels: Vec<protocol.Label> = []
+    before_present: bool = false
+    without_labels: bool = false
+    optimistic: Vec<protocol.Label> = []
+}
+
+priv struct PrActivityReviewerPatch {
+    token: u64 = 0
+    context: PrActivityContext = PrActivityContext {}
+    before_rich: Vec<protocol.PrActivityReviewer> = []
+    before_detail: Vec<protocol.Reviewer> = []
+    before_present: bool = false
+    optimistic_rich: Vec<protocol.PrActivityReviewer> = []
+    close_picker_on_success: bool = false
+}
+
+priv struct PrActivityDescriptionPending {
+    token: u64 = 0
+    context: PrActivityContext = PrActivityContext {}
+    phase: str = "read"
+    body: str = ""
+    expected: str = ""
+    title: str = ""
+    source: Option<protocol.Source> = .None
+}
+
+priv struct PrActivityCommentPatch {
+    token: u64 = 0
+    context: PrActivityContext = PrActivityContext {}
+    comment_id: str = ""
+    thread_id: str = ""
+    body: str = ""
+    expected: str = ""
+}
+
+priv struct PrActivityCapture {
+    kind: str = ""
+    token: u64 = 0
+    generation: u64 = 0
+    cache_key: str = ""
+    source_identity: str = ""
+    extras: Option<protocol.PrActivityDetailExtras> = .None
+    thread_reactions: Vec<protocol.PrActivityCommentReactions> = []
+}
+
+/// Mutable state for one pull-request activity consumer. Network tokens and
+/// snapshots are private; views read the public status fields and query
+/// methods, and drive changes through the action methods.
+pub struct PrActivityState {
+    pub bound: bool = false
+    pub client:str=""
+    pub endpoint:str=""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub selection: u64 = 0
+    pub cache_key: str = ""
+    pub project: str = ""
+    pub location: str = ""
+    pub pr_number: u64 = 0
+    pub source_identity: str = ""
+    pub detail_generation: u64 = 0
+    pub revision: u64 = 0
+    pub error: str = ""
+    pub notice: str = ""
+    pub extras: protocol.PrActivityDetailExtras = protocol.PrActivityDetailExtras {}
+    pub extras_generation: u64 = 0
+    pub extras_cache_key: str = ""
+
+    pub label_open: bool = false
+    pub label_started_with: Vec<protocol.Label> = []
+    pub label_selected: Vec<str> = []
+    pub label_loaded: Vec<protocol.Label> = []
+    pub label_loaded_done: bool = false
+    pub label_truncated: bool = false
+    pub label_failed: bool = false
+    pub label_refused: bool = false
+    pub label_filter: str = ""
+    pub label_pending: bool = false
+
+    pub reviewer_picker_open: bool = false
+    pub reviewer_query: str = ""
+    pub reviewer_candidates: Vec<protocol.PrActivityReviewer> = []
+    pub reviewer_result_query: str = ""
+    pub reviewer_result_loaded: bool = false
+    pub reviewer_truncated: bool = false
+    pub reviewer_pending: bool = false
+
+    pub drafts: Vec<PrActivityDraft> = []
+    pub draft_revision: u64 = 0
+    pub description_saving: bool = false
+    pub description_phase: str = ""
+
+    pub activity_filter: str = "all"
+    pub activity_order: str = "oldest"
+    pub timeline_filter: str = "all"
+    pub timeline_order: str = "oldest"
+
+    priv reaction_states: Vec<PrActivityReactionState> = []
+    priv reaction_holds: Vec<PrActivityReactionHold> = []
+    priv reaction_pending: Vec<PrActivityReactionPending> = []
+    priv label_candidate_token: u64 = 0
+    priv label_candidate_generation: u64 = 0
+    priv label_open_generation: u64 = 0
+    priv label_patch: Option<PrActivityLabelPatch> = .None
+    priv reviewer_candidate_token: u64 = 0
+    priv reviewer_candidate_generation: u64 = 0
+    priv reviewer_candidate_query: str = ""
+    priv reviewer_open_generation: u64 = 0
+    priv reviewer_search_due: i64 = 0
+    priv reviewer_patch: Option<PrActivityReviewerPatch> = .None
+    priv description_pending: Option<PrActivityDescriptionPending> = .None
+    priv comment_patches: Vec<PrActivityCommentPatch> = []
+    priv captures: Vec<PrActivityCapture> = []
+}
+
+/// Create an unbound activity controller.
+pub fn PrActivityState.new() -> PrActivityState { PrActivityState {} }
+
+/// Return and clear the latest error message for a toast.
+pub fn PrActivityState.take_error(mut a: PrActivityState) -> str {
+    let out = a.error.clone()
+    a.error = ""
+    move out
+}
+
+/// Return and clear the latest success notice for a toast.
+pub fn PrActivityState.take_notice(mut a: PrActivityState) -> str {
+    let out = a.notice.clone()
+    a.notice = ""
+    move out
+}
+
+// ---- Durable text drafts ----
+
+/// Draft storage key matching the renderer's source-qualified review key.
+pub fn pr_activity_draft_key(p: PullRequests) -> str {
+    let identity = protocol.source_identity(p.detail_source)
+    if identity.is_empty() { p.detail_cache_key.clone() }
+    else { "${p.detail_cache_key}@$identity" }
+}
+
+/// Read one durable draft field for a review key.
+pub fn PrActivityState.draft(a: PrActivityState, key: str, field: str) -> Option<str> {
+    for item in a.drafts {
+        if item.key == key && item.field == field { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+/// Set or clear one durable draft field for a review key.
+pub fn PrActivityState.set_draft(mut a: PrActivityState, key: str, field: str, value: Option<str>) {
+    let found = -1i64
+    for i in 0..a.drafts.len() {
+        if a.drafts[i].key == key && a.drafts[i].field == field { found = i.to_i64(); break }
+    }
+    if value is .Some(found_text) {
+        let text = found_text.clone()
+        if found >= 0 {
+            a.drafts[found.to_u64()].value = text
+        } else {
+            a.drafts.push(PrActivityDraft { key: key.clone(), field: field.clone(), value: text })
+        }
+    } else if found >= 0 {
+        let _ = a.drafts.try_remove(found.to_u64())
+    }
+    a.draft_revision += 1
+}
+
+// ---- Identity, scope and authority ----
+
+/// The account-pinned detail source. Every scoped forge effect requires it.
+pub fn pr_activity_scoped_source(p: PullRequests) -> Option<protocol.Source> {
+    let .Some(source) = p.detail_source.clone() else { return .None }
+    if source.repository.is_empty() || source.account is .None { return .None }
+    .Some(source)
+}
+
+priv fn pa_state_context_of(p: PullRequests) -> PrActivityContext {
+    PrActivityContext {
+        host: p.host.clone(), epoch: p.epoch, selection: p.selection
+        cache_key: p.detail_cache_key.clone(), project: p.detail_project.clone()
+        location: p.detail_location.clone(), pr_number: p.detail_number
+        source_identity: protocol.source_identity(p.detail_source)
+    }
+}
+
+priv fn pa_state_context_matches_state(a: PrActivityState, context: PrActivityContext) -> bool {
+    a.host == context.host && a.epoch == context.epoch && a.selection == context.selection &&
+        a.cache_key == context.cache_key && a.project == context.project &&
+        a.location == context.location && a.pr_number == context.pr_number &&
+        a.source_identity == context.source_identity
+}
+
+/// Whether a pending operation still belongs to the selected live review.
+priv fn pa_state_context_current(a: PrActivityState, p: PullRequests, c: Connection, context: PrActivityContext) -> bool {
+    if !p.open || !p.selected || !pr_current_owner(p,c) || c.phase != .Live { return false }
+    if !a.bound || a.client!=c.nonce || a.endpoint!=c.endpoint || a.epoch!=c.epoch || a.host!=c.host_id { return false }
+    if p.selection != context.selection || p.detail_cache_key != context.cache_key ||
+        p.detail_project != context.project || p.detail_location != context.location ||
+        p.detail_number != context.pr_number { return false }
+    protocol.source_identity(p.detail_source) == context.source_identity
+}
+
+/// Reference-compatible "is this still the review on screen" check used by
+/// description and comment writes.
+pub fn pr_activity_review_current(p: PullRequests, c: Connection) -> bool {
+    if !p.open || !p.selected || !pr_current_owner(p,c) || c.phase != .Live { return false }
+    let .Some(pr) = p.pr else { return false }
+    if pr.number != p.detail_number || pr.number == 0 { return false }
+    if pr.source is .Some(found) {
+        let source = found.clone()
+        if protocol.source_identity(.Some(source)) != protocol.source_identity(p.detail_source) { return false }
+    }
+    true
+}
+
+priv fn pa_state_reset_review(mut a: PrActivityState) {
+    a.extras = protocol.PrActivityDetailExtras {}
+    a.extras_generation = 0
+    a.extras_cache_key = ""
+    a.reaction_states.clear()
+    a.reaction_holds.clear()
+    a.reaction_pending.clear()
+    a.label_open = false
+    a.label_started_with.clear()
+    a.label_selected.clear()
+    a.label_loaded.clear()
+    a.label_loaded_done = false
+    a.label_truncated = false
+    a.label_failed = false
+    a.label_refused = false
+    a.label_filter = ""
+    a.label_pending = false
+    a.label_candidate_token = 0
+    a.label_candidate_generation = 0
+    a.label_open_generation += 1
+    a.label_patch = .None
+    a.reviewer_picker_open = false
+    a.reviewer_query = ""
+    a.reviewer_candidates.clear()
+    a.reviewer_result_query = ""
+    a.reviewer_result_loaded = false
+    a.reviewer_truncated = false
+    a.reviewer_pending = false
+    a.reviewer_candidate_token = 0
+    a.reviewer_candidate_generation = 0
+    a.reviewer_candidate_query = ""
+    a.reviewer_open_generation += 1
+    a.reviewer_search_due = 0
+    a.reviewer_patch = .None
+    a.description_saving = false
+    a.description_phase = ""
+    a.description_pending = .None
+    a.comment_patches.clear()
+    a.captures.clear()
+    a.activity_filter = "all"
+    a.activity_order = "oldest"
+    a.timeline_filter = "all"
+    a.timeline_order = "oldest"
+    a.error = ""
+    a.notice = ""
+}
+
+priv fn release_activity_request(a:PrActivityState,mut c:Connection,token:u64) {
+    pr_retire(mut c,token,a.host,a.epoch,a.client,a.endpoint)
+}
+
+priv fn pa_state_release_tokens(mut a: PrActivityState, mut c: Connection) {
+    if a.label_candidate_token != 0 {
+        release_activity_request(a,mut c,a.label_candidate_token)
+        a.label_candidate_token = 0
+    }
+    if a.label_patch is .Some(patch) {
+        if patch.token != 0 { release_activity_request(a,mut c,patch.token) }
+        a.label_patch = .None
+    }
+    if a.reviewer_candidate_token != 0 {
+        release_activity_request(a,mut c,a.reviewer_candidate_token)
+        a.reviewer_candidate_token = 0
+    }
+    if a.reviewer_patch is .Some(patch) {
+        if patch.token != 0 { release_activity_request(a,mut c,patch.token) }
+        a.reviewer_patch = .None
+    }
+    for pending in a.reaction_pending {
+        if pending.token != 0 { release_activity_request(a,mut c,pending.token) }
+    }
+    a.reaction_pending.clear()
+    if a.description_pending is .Some(pending) {
+        if pending.token != 0 { release_activity_request(a,mut c,pending.token) }
+        a.description_pending = .None
+    }
+    for patch in a.comment_patches {
+        if patch.token != 0 { release_activity_request(a,mut c,patch.token) }
+    }
+    a.comment_patches.clear()
+}
+
+/// Drop network waiters and per-review state while keeping typed drafts.
+pub fn PrActivityState.release(mut a: PrActivityState, mut c: Connection) {
+    pa_state_release_tokens(mut a, mut c)
+    if a.bound || !a.host.is_empty() {
+        pa_state_reset_review(mut a)
+        a.bound = false
+        a.host = ""
+        a.client = ""
+        a.endpoint = ""
+        a.epoch = 0
+        a.selection = 0
+        a.cache_key = ""
+        a.project = ""
+        a.location = ""
+        a.pr_number = 0
+        a.source_identity = ""
+        a.detail_generation = 0
+        a.revision += 1
+    }
+}
+
+/// Align the controller with the selected review and release work that belongs
+/// to a previous host epoch or selection. Called before and after the owner's
+/// receipt pass.
+pub fn PrActivityState.bind(mut a: PrActivityState, p: PullRequests, mut c: Connection) {
+    let active = p.open && p.selected && pr_current_owner(p,c)
+    if !active && !a.bound && a.host.is_empty() {return}
+    let context = pa_state_context_of(p)
+    if a.bound && (!active || a.client!=c.nonce || a.endpoint!=c.endpoint || !pa_state_context_matches_state(a, context)) {
+        pa_state_release_tokens(mut a, mut c)
+        pa_state_reset_review(mut a)
+        a.bound = false
+        a.revision += 1
+    }
+    if active && !a.bound {
+        a.bound = true
+        a.client = c.nonce.clone()
+        a.endpoint = c.endpoint.clone()
+        a.host = context.host.clone()
+        a.epoch = context.epoch
+        a.selection = context.selection
+        a.cache_key = context.cache_key.clone()
+        a.project = context.project.clone()
+        a.location = context.location.clone()
+        a.pr_number = context.pr_number
+        a.source_identity = context.source_identity.clone()
+        a.detail_generation = p.detail_generation
+        a.revision += 1
+    } else if active {
+        a.detail_generation = p.detail_generation
+    } else if !a.host.is_empty() || a.epoch != 0 || a.selection != 0 || !a.cache_key.is_empty() {
+        pa_state_release_tokens(mut a, mut c)
+        a.bound = false
+        a.host = ""
+        a.client = ""
+        a.endpoint = ""
+        a.epoch = 0
+        a.selection = 0
+        a.cache_key = ""
+        a.project = ""
+        a.location = ""
+        a.pr_number = 0
+        a.source_identity = ""
+        a.detail_generation = 0
+        a.revision += 1
+    }
+}
+
+/// Drive one owner update pass. Captures activity-only detail/thread fields
+/// before `PullRequests.update` consumes their receipts, advances the owner,
+/// applies the captured extras and then resolves this controller's receipts.
+pub fn pr_activity_update(mut p: PullRequests, mut a: PrActivityState, mut c: Connection) {
+    a.bind(p, mut c)
+    pr_activity_capture_pending(mut a, p, c)
+    p.update(mut c)
+    a.bind(p, mut c)
+    pr_activity_apply_captures(mut a, mut p, mut c)
+    pr_activity_process_receipts(mut a, mut p, mut c)
+    pr_activity_clear_settled_holds(mut a, p.loading_detail)
+}
+
+// ---- Shared helpers for effect modules ----
+
+priv fn pa_state_error_rate_limit(mut a: PrActivityState) {
+    a.error = "Too many pending requests"
+}
+
+/// Record an error message and bump revision.
+pub fn PrActivityState.set_error(mut a: PrActivityState, message: str) {
+    a.error = message.clone()
+    a.revision += 1
+}
+
+/// Record a success notice and bump revision.
+pub fn PrActivityState.set_notice(mut a: PrActivityState, message: str) {
+    a.notice = message.clone()
+    a.revision += 1
+}
+
+/// Read-only view of the current reaction state for a subject. An empty
+/// `subject_id` targets the review description; any other value targets a
+/// conversation or inline comment id.
+pub fn PrActivityState.subject_reactions(a: PrActivityState, subject_id: str) -> Vec<protocol.PrActivityReaction> {
+    for state in a.reaction_states {
+        if state.subject_id == subject_id {
+            let out: Vec<protocol.PrActivityReaction> = []
+            for item in state.reactions { out.push(item.clone()) }
+            return move out
+        }
+    }
+    []
+}

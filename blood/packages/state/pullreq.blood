@@ -73,6 +73,8 @@ priv struct PrListCache {
 }
 
 pub struct PullRequests {
+    priv client:str=""
+    priv endpoint:str=""
     pub open: bool = false
     pub host: str = ""
     pub epoch: u64 = 0
@@ -121,6 +123,8 @@ pub struct PullRequests {
     pub detail_stack: Option<protocol.StackInfo> = .None
 
     pub tab: protocol.PrTab = .Summary
+    pub focus:ReviewFocus=ReviewFocus {}
+    pub timeline_menu:bool=false
     pub sidebar_hidden:bool=false
     pub sidebar_open:bool=false
     pub host_menu:bool=false
@@ -128,6 +132,7 @@ pub struct PullRequests {
     pub check_due:u64=0
     pub check_time:i64=0
     pub link:str=""
+    priv source_link:bool=false
     pub link_index:u64=0
     pub link_generation:u64=0
     pub filter_menu: bool = false
@@ -184,13 +189,26 @@ priv fn failure_text(code: str) -> str {
     }
 }
 
+priv fn pr_matches_owner(p:PullRequests,c:Connection)->bool {
+    p.host==c.host_id && p.client==c.nonce && p.endpoint==c.endpoint
+}
+
+priv fn pr_current_owner(p:PullRequests,c:Connection)->bool {
+    pr_matches_owner(p,c) && p.epoch==c.epoch
+}
+
+priv fn pr_release_token(p:PullRequests,mut c:Connection,token:u64) {
+    pr_retire(mut c,token,p.host,p.epoch,p.client,p.endpoint)
+}
+
 priv fn release_all(mut p: PullRequests, mut c: Connection) {
-    if p.host!=c.host_id {return}
-    p.checkout.release(mut c)
-    for item in p.list_pending { let _ = c.retract(item.token) }
+    p.clear_review_focus(mut c)
+    pr_release_token(p,mut c,p.checkout.token)
+    p.checkout=ReviewCheckout.new()
+    for item in p.list_pending {pr_release_token(p,mut c,item.token)}
     p.list_pending.clear()
-    for item in p.detail_pending { let _ = c.retract(item.token) }
+    for item in p.detail_pending {pr_release_token(p,mut c,item.token)}
     p.detail_pending.clear()
-    if p.action is .Some(pending) { let _ = c.retract(pending.token) }
+    if p.action is .Some(pending) {pr_release_token(p,mut c,pending.token)}
     p.action = .None
 }

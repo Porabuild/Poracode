@@ -2250,8 +2250,8 @@
     {
       "id": "procedure:forgeEditPrComment",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeEnqueuePr",
@@ -2268,26 +2268,26 @@
     {
       "id": "procedure:forgeGetPrCommitDiff",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-scoped-commit"]
     },
     {
       "id": "procedure:forgeGetPrDetails",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrDiff",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrFiles",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrForBranch",
@@ -2298,14 +2298,14 @@
     {
       "id": "procedure:forgeGetPrReviewComments",
       "scope": "session:read",
-      "status": "partial",
-      "proofs": ["review-workspace"]
+      "status": "verified",
+      "proofs": ["review-scoped-workspace", "review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrReviewGuide",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-actions"]
     },
     {
       "id": "procedure:forgeGetPrStack",
@@ -2316,8 +2316,8 @@
     {
       "id": "procedure:forgeGetPrViewedFiles",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-actions"]
     },
     {
       "id": "procedure:forgeGetRepository",
@@ -2334,14 +2334,14 @@
     {
       "id": "procedure:forgeListPrLabelCandidates",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeListPrReviewerCandidates",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeListPrs",
@@ -2400,8 +2400,8 @@
     {
       "id": "procedure:forgeRequestPrReviewers",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeRestackPr",
@@ -2412,20 +2412,20 @@
     {
       "id": "procedure:forgeSetPrFileViewed",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-actions"]
     },
     {
       "id": "procedure:forgeSetPrLabels",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeSetPrReaction",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-activity"]
     },
     {
       "id": "procedure:forgeSubmitPrReview",
@@ -2436,8 +2436,8 @@
     {
       "id": "procedure:forgeSubmitPrReviewDraft",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-actions"]
     },
     {
       "id": "procedure:forgeUpdatePrBranch",
@@ -2448,8 +2448,8 @@
     {
       "id": "procedure:forgeWritePrReviewGuide",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-pending-pr-actions"]
     },
     {
       "id": "procedure:generateCommitMessage",

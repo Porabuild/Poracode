@@ -10,7 +10,7 @@ pub fn PullRequests.visible_check_count(p:PullRequests) -> u64 {
 
 pub fn PullRequests.update_checks(mut p:PullRequests,c:Connection) {
     let count=p.visible_check_count()
-    if count==0 || c.phase!=.Live || p.host!=c.host_id || p.epoch!=c.epoch {
+    if count==0 || c.phase!=.Live || !pr_current_owner(p,c) {
         p.check_due=0
         return
     }
@@ -32,16 +32,39 @@ pub fn PullRequests.update_checks(mut p:PullRequests,c:Connection) {
 }
 
 pub fn PullRequests.check_link(p:PullRequests,c:Connection,index:u64,generation:u64,target:str) -> bool {
-    if p.detail_generation!=generation || p.epoch!=c.epoch || p.host!=c.host_id || c.phase!=.Live ||
+    if p.detail_generation!=generation || !pr_current_owner(p,c) || c.phase!=.Live ||
         p.read_only() || index>=p.visible_check_count() || !protocol.external_link(target) {return false}
     let .Some(detail)=p.details else {return false}
     detail.checks[index].url==target
 }
 
+/// Only the live, selected owner can supply an external review URL.
+pub fn PullRequests.open_source(mut p:PullRequests,c:Connection,generation:u64)->bool {
+    if !review_current(p,c) || p.detail_generation!=generation {return false}
+    let .Some(pr)=p.pr else {return false}
+    if pr.number!=p.detail_number || !protocol.external_link(pr.url) {return false}
+    p.link=pr.url.clone()
+    p.source_link=true
+    p.link_generation=generation
+    true
+}
+
+pub fn PullRequests.open_check(mut p:PullRequests,c:Connection,index:u64,generation:u64,target:str) {
+    if !p.check_link(c,index,generation,target) {return}
+    p.link=target.clone()
+    p.link_generation=generation
+    p.link_index=index
+    p.source_link=false
+}
+
 pub fn PullRequests.take_link(mut p:PullRequests,c:Connection) -> str {
     if p.link.is_empty() {return ""}
     let url=std.mem.replace(mut p.link,"")
-    if !p.check_link(c,p.link_index,p.link_generation,url) {return ""}
+    if std.mem.replace(mut p.source_link,false) {
+        if p.link_generation!=p.detail_generation || !review_current(p,c) || !protocol.external_link(url) {return ""}
+        let .Some(pr)=p.pr else {return ""}
+        if pr.number!=p.detail_number || pr.url!=url {return ""}
+    } else if !p.check_link(c,p.link_index,p.link_generation,url) {return ""}
     move url
 }
 

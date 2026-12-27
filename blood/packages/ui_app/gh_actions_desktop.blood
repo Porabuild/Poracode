@@ -15,7 +15,7 @@ priv fn gh_ui_desktop(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 gh_ui_workflow_page(s, mut v, workflow, t, false)
             } else if a.loading_workflows && a.workflows.is_empty() {
                 v.col("content-loading", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    gh_ui_loader(mut v, "loader", s.catalog.text("Loading workflows"), t)
+                    utility_loader(mut v, "loader", s.catalog.text("Loading workflows"), t)
                 }
             } else if a.workflows.is_empty() && !a.loading_workflows && !a.load_error.is_empty() {
                 gh_ui_empty(mut v, "content-empty", .FileCode, s.catalog.text("Could not load workflows."), "", t)
@@ -92,7 +92,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             }
             v.scroll("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
                 if a.loading_workflows && a.workflows.is_empty() {
-                    gh_ui_loader(mut v, "loading", s.catalog.text("Loading workflows"), t)
+                    utility_loader(mut v, "loading", s.catalog.text("Loading workflows"), t)
                 } else if a.workflows.is_empty() {
                     v.spacer("empty-gap",.Hug,.Fixed(26.0))
                     hero.text(mut v, "empty", s.catalog.text("No active workflows found."), t,
@@ -324,7 +324,7 @@ priv fn gh_ui_run_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
     let runs = if small { a.runs.clone() } else { a.visible_runs() }
     if runs.is_empty() {
         if a.loading_runs {
-            if small { v.col("runs", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v => gh_ui_loader(mut v, "loading", s.catalog.text("Loading workflow runs"), t) } }
+            if small { v.col("runs", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v => utility_loader(mut v, "loading", s.catalog.text("Loading workflow runs"), t) } }
             else {
                 v.col("runs", ui.Box { gap: 2.0, pad: ui.Insets.all(4.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 12.0 }) }) { mut v =>
                     let label = s.catalog.text("Loading workflow runs")

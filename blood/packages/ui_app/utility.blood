@@ -30,13 +30,14 @@ fn utility_glass(t:hero.theme.Theme) -> ui.Style {
     }
 }
 
-fn utility_circle(mut v:ui.View<Msg>,key:str,label:str,icon:hero.theme.IconName,
-    t:hero.theme.Theme,glass:ui.Style,active:bool,move event:Msg) {
+priv fn utility_circle(mut v:ui.View<Msg>,key:str,label:str,icon:hero.theme.IconName,
+    t:hero.theme.Theme,glass:ui.Style,active:bool,move event:Msg,disabled:bool=false,glyph_size:f32=18.0) {
     v.stack(key,ui.Box {w:.Fixed(44.0),h:.Fixed(44.0)}) {mut v=>
         v.button_box("action",label,.Fill,.Fill,v.style(glass),move event)
+        if disabled {v.describe(ui.DISABLED,"")}
         v.row("content",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
             v.decorative()
-            hero.hero_icon(mut v,"icon",icon,18.0,if active {t.accent} else {t.foreground},"")
+            hero.hero_icon(mut v,"icon",icon,glyph_size,if disabled {t.muted} else if active {t.accent} else {t.foreground},"")
         }
     }
 }
@@ -50,5 +51,12 @@ fn utility_machine_icon(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,side:f32,c
                 radius:2.5,bg:.Some(hero.ink(ink))
             })}) {mut _v=>}
         }
+    }
+}
+
+fn utility_loader(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, show_label:bool=true) {
+    v.row(key, ui.Box { h: .Fixed(64.0), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        hero.spinner(mut v, "spinner", label, t, .Default, 16.0)
+        if show_label {hero.text(mut v, "label", label, t, hero.Text { size: 12.0, muted: true })}
     }
 }

@@ -35,8 +35,3 @@ priv fn checks_tint(t: hero.theme.Theme, status: str) -> hero.core.RgbaColor {
         _ => t.muted
     }
 }
-
-priv fn short_date(iso: str) -> str {
-    if iso.len()>=10 && protocol.parse_ms(iso).is_some() {return iso[5..10].clone()}
-    iso.clone()
-}

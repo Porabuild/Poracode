@@ -200,6 +200,13 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
             }
         }
     }
+    if s.model.pullreq.open && s.model.pullreq.selected {
+        for node in mut s.surface.controls {
+            if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 && ui_app.review_section_control(ui.Id {bits:node.id}) {
+                node.reserved=node.reserved|8u16
+            }
+        }
+    }
     if s.model.git.visible {
         for node in mut s.surface.controls {
             if node.id == ui_app.tab_id(true).bits || node.id == ui_app.tab_id(false).bits {
@@ -215,10 +222,14 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
         if tree.is_overlay(i) { overlay = std.num.max(overlay, tree.end[i].to_u64()) }
         if tree.id[i] != visible.id[i] || i >= visible.alpha.len() || visible.alpha[i] <= 0.0 { continue }
         let .Some(item) = s.surface.win.a11y.node(tree.id[i]) else { continue }
-        if !(item.role is .Label | .Heading) || item.label_len + item.value_len == 0 { continue }
+        // HeroUI draws the progress graphic as a canvas inside a
+        // read-only semantic group. Keep its description on the image.
+        let spinner=item.role==.Group && (item.flags&ui.READ_ONLY)!=0 && item.id==item.parent.child("spinner")
+        if !(item.role is .Label | .Heading) && !spinner {continue}
+        if item.label_len+item.value_len==0 {continue}
         if item.bounds.w <= 0.0 || item.bounds.h <= 0.0 { continue }
         let label = item.to_abi(item.label_at, item.value_at)
-        label.reserved = 2u16
+        label.reserved = if spinner {2u16|16384u16} else {2u16}
         if i < overlay { label.flags = label.flags | 128u8 }
         s.surface.controls.push(label)
     }

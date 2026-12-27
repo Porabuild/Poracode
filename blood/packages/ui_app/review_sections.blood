@@ -1,0 +1,103 @@
+namespace ui_app
+
+/// Expose the same active tab and keyboard semantics to native and web
+/// accessibility. Compact pages place these controls in the bottom bar.
+pub fn review_section_id(small:bool,key:str)->ui.Id {
+    let root=ui.Id.root().child("surface").child("pullreq")
+    let owner=if small {root.child("compact").child("compact-bar")}
+        else {root.child("desktop").child("detail").child("detail-pane").child("content")}
+    owner.child("tabs").child(key).child("action")
+}
+
+pub fn review_section_control(id:ui.Id)->bool {
+    for compact in [true,false] {
+        for key in ["summary","timeline","changes"] {
+            if review_section_id(compact,key)==id {return true}
+        }
+    }
+    false
+}
+
+priv fn review_section_name(tab:protocol.PrTab)->str {
+    match tab {
+        .Summary=>"summary"
+        .Timeline=>"timeline"
+        .Changes=>"changes"
+    }
+}
+
+priv fn review_section_title(tab:protocol.PrTab)->str {
+    match tab {
+        .Summary=>"Summary"
+        .Timeline=>"Timeline"
+        .Changes=>"Changes"
+    }
+}
+
+priv fn review_section_icon(tab:protocol.PrTab)->hero.theme.IconName {
+    match tab {
+        .Summary=>.LayoutList
+        .Timeline=>.History
+        .Changes=>.FileText
+    }
+}
+
+priv fn review_section_count(s:Model,tab:protocol.PrTab)->u64 {
+    match tab {
+        .Summary=>pullreq_tab_count(s)
+        .Timeline=>0
+        .Changes=>s.pullreq.detail_files.len()
+    }
+}
+
+priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+    let panel=if small {utility_glass(t)} else {ui.Style {bg:.Some(hero.ink(t.surface)),radius:6.0}}
+    let height=if small {44.0f32} else {28.0f32}
+    let inner=if small {40.0f32} else {22.0f32}
+    let inset=3.0f32
+    let tabs=[protocol.PrTab.Summary,.Timeline,.Changes]
+    let width=std.f32.clamp(v.width()-130.4,1.0,294.0)
+    v.row("tabs",ui.Box {w:if small {.Fixed(width)} else {.Hug},h:.Fixed(height),gap:if small {0.0} else {1.0},
+        align:.Center,pad:ui.Insets.xy(inset,0.0),style:v.style(panel)}) {mut v=>
+        for i in 0..tabs.len() {
+            let item=tabs[i]
+            let active=s.pullreq.tab==item
+            let key=review_section_name(item)
+            let label=s.catalog.text(review_section_title(item)).to_owned()
+            let count=if small {0u64} else {review_section_count(s,item)}
+            let title=if count>0 {"$label $count"} else {label.clone()}
+            let face=if small {ui.FACE_SEMIBOLD} else {ui.FACE_MEDIUM}
+            let font=ui.Font {size_pt:if small {13.0} else {12.0},face,explicit_face:true}
+            let extra=if count>0 {18.0+advance(s,mut v,"$count",ui.Font {size_pt:10.0})} else {0.0}
+            let tab_width=if small {(width-inset*2.0)/3.0}
+                else {36.0+advance(s,mut v,label,font)+extra}
+            v.stack(key,ui.Box {w:.Fixed(tab_width),h:.Fixed(inner)}) {mut v=>
+                let bg=if active && !small {hero.ink(t.background)} else {ui.Color.clear()}
+                let style=v.style(ui.Style {bg:.Some(bg),hover_bg:.Some(hero.ink(t.default)),radius:if small {20.0} else {4.0},
+                    pad:ui.Insets.zero(),color:.Some(ui.Color.clear())})
+                v.button_box("action",title,.Fill,.Fill,style,.PullRequests(.Tab(item)))
+                v.describe(ui.SELECTABLE | if active {ui.SELECTED} else {0u8},s.catalog.text("Pull request sections"))
+                for code in [ui.KeyIn.Left,.Right,.Home,.End] {
+                    let target=if code==.Home {0u64} else if code==.End {tabs.len()-1}
+                        else if (code==.Right)!=v.rtl() {(i+1)%tabs.len()} else {(i+tabs.len()-1)%tabs.len()}
+                    let tab=tabs[target]
+                    v.on_key(code,ui.Mods {},.ReviewNavigate {tab,focus:review_section_id(small,review_section_name(tab))})
+                }
+                let ink=if active {t.foreground} else if small {hero.core.mix_oklab(t.default,t.muted,0.6)} else {t.muted}
+                v.row("caption",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:6.0,style:v.style(ui.Style {clip_children:true})}) {mut v=>
+                    v.decorative()
+                    if !small {hero.hero_icon(mut v,"icon",review_section_icon(item),12.0,ink,"")}
+                    v.text_box("value",label,if small {.Fill} else {.Hug},.Fixed(font.size_pt+4.0),v.style(ui.Style {
+                        color:.Some(hero.ink(ink)),text_align:.Some(.Center),font,text_trim:.Cap
+                    }))
+                    if count>0 {
+                        v.row("count",ui.Box {w:.Hug,h:.Fixed(16.0),pad:ui.Insets.xy(5.0,0.0),align:.Center,
+                            style:v.style(ui.Style {bg:.Some(hero.ink(t.default)),radius:8.0})}) {mut v=>
+                            hero.text(mut v,"number","$count",t,hero.Text {size:10.0,color:.Some(ink),face:ui.FACE_MEDIUM})
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -69,8 +69,8 @@ priv fn rebuild_entries(mut p: PullRequests, c: Connection) {
 /// per-project requests run; stale replies from the previous generation are
 /// released before the new calls are queued.
 pub fn PullRequests.refresh_list(mut p: PullRequests, mut c: Connection) -> bool {
-    if !p.open || p.host != c.host_id || p.epoch != c.epoch || c.phase != .Live { return false }
-    for item in p.list_pending { let _ = c.retract(item.token) }
+    if !p.open || !pr_current_owner(p,c) || c.phase != .Live { return false }
+    for item in p.list_pending { pr_release_token(p,mut c,item.token) }
     p.list_pending.clear()
     p.list_generation += 1
     p.failures.clear()
@@ -120,7 +120,7 @@ fn fill_pull_request_reads(mut p:PullRequests,mut c:Connection) {
 
 pub fn PullRequests.set_list_state(mut p: PullRequests, mut c: Connection, value: protocol.PrListState) -> bool {
     if p.list_state == value { return false }
-    for item in p.list_pending { let _ = c.retract(item.token) }
+    for item in p.list_pending { pr_release_token(p,mut c,item.token) }
     p.list_pending.clear()
     p.list_state = value
     p.results.clear()

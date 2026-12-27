@@ -1,0 +1,125 @@
+/// Optimistic reaction toggles for the review description and comments. Each
+/// toggle is fenced to the selected review, calls `forgeSetPrReaction`, applies
+/// the optimistic list immediately and rolls back on refusal while preserving
+/// any fresher counts a reload reported. Accepted toggles are held across an
+/// in-flight reload and re-applied when that older copy lands.
+namespace state
+
+/// Host-supported reaction names for the scoped review.
+pub fn PrActivityState.reaction_supported(a: PrActivityState, p: PullRequests) -> Vec<str> {
+    let .Some(source) = pr_activity_scoped_source(p) else { return [] }
+    let out: Vec<str> = []
+    for content in source.capabilities.reactions { out.push(content.clone()) }
+    move out
+}
+
+/// Whether any reaction control should be shown for this review.
+pub fn PrActivityState.reaction_control_visible(a: PrActivityState, p: PullRequests) -> bool {
+    if pr_activity_scoped_source(p) is .None { return false }
+    !a.reaction_supported(p).is_empty()
+}
+
+/// Known reaction contents the add-reaction picker offers, in host order.
+pub fn PrActivityState.reaction_addable(a: PrActivityState, p: PullRequests) -> Vec<str> {
+    if pr_activity_scoped_source(p) is .None { return [] }
+    let supported = a.reaction_supported(p)
+    protocol.pr_activity_addable_reactions(supported.view_of())
+}
+
+/// Displayable chips for one subject (description when empty, otherwise a
+/// comment id).
+pub fn PrActivityState.reaction_chips(a: PrActivityState, subject_id: str) -> Vec<protocol.PrActivityReaction> {
+    let reactions = a.subject_reactions(subject_id)
+    protocol.pr_activity_reaction_chips(reactions.view_of())
+}
+
+/// Whether a reaction content is in flight for a subject.
+pub fn PrActivityState.reaction_pending(a: PrActivityState, subject_id: str, content: str) -> bool {
+    for pending in a.reaction_pending {
+        if pending.subject_id == subject_id && pending.content == content { return true }
+    }
+    false
+}
+
+/// Whether the viewer currently reacted with content on a subject.
+pub fn PrActivityState.reaction_active(a: PrActivityState, subject_id: str, content: str) -> bool {
+    for item in a.subject_reactions(subject_id) {
+        if item.content == content && item.viewer_reacted { return true }
+    }
+    false
+}
+
+/// Whether reaction controls are disabled (read-only).
+pub fn PrActivityState.reaction_disabled(a: PrActivityState, p: PullRequests) -> bool {
+    p.read_only()
+}
+
+/// Whether one reaction chip is disabled.
+pub fn PrActivityState.reaction_chip_disabled(a: PrActivityState, p: PullRequests, subject_id: str, content: str) -> bool {
+    p.read_only() || a.reaction_pending(subject_id, content)
+}
+
+/// Toggle one reaction on a subject. Returns true when the request was queued.
+pub fn PrActivityState.toggle_reaction(mut a: PrActivityState, mut p: PullRequests, mut c: Connection,
+    subject_id: str, content: str, reacted: bool) -> bool {
+    if !pa_state_context_current(a, p, c, pa_state_context_of(p)) { return false }
+    if p.read_only() { return false }
+    let .Some(source) = pr_activity_scoped_source(p) else { return false }
+    let .Some(_) = p.details else { return false }
+    if !source.capabilities.reactions.contains(content) { return false }
+    if !pa_state_reaction_subject_exists(p, subject_id) { return false }
+    if a.reaction_pending(subject_id, content) { return false }
+    let before: Vec<protocol.PrActivityReaction> = []
+    for item in a.subject_reactions(subject_id) { before.push(item.clone()) }
+    let optimistic = protocol.pr_activity_with_reaction(before.view_of(), content, reacted)
+    let payload: Option<str> = try protocol.pr_activity_reaction_payload(
+        .Some(source), p.detail_location, p.detail_number, subject_id, content, reacted)
+    let .Some(body) = payload else { a.set_error("Invalid request"); return false }
+    let ticket: Option<u64> = try c.call("forgeSetPrReaction", body)
+    let .Some(token) = ticket else { a.set_error("Permission denied"); return false }
+    let context = pa_state_context_of(p)
+    a.reaction_pending.push(PrActivityReactionPending {
+        token, context, subject_id: subject_id.clone(), content: content.clone(), reacted
+        before: before.clone(), optimistic: optimistic.clone()
+    })
+    pa_state_set_reaction_hold(mut a, subject_id, content, reacted, false)
+    pa_state_put_reaction_state(mut a, subject_id, optimistic, true)
+    a.revision += 1
+    true
+}
+
+priv fn pr_activity_finish_reaction(mut a: PrActivityState, mut p: PullRequests, c: Connection,
+    pending: PrActivityReactionPending, result: Receipt) {
+    if !pa_state_context_current(a, p, c, pending.context) { return }
+    if result.ok() {
+        pa_state_set_reaction_hold(mut a, pending.subject_id, pending.content, pending.reacted, true)
+        pa_state_reapply_reaction_holds(mut a, p)
+        if !p.loading_detail {
+            pa_state_remove_reaction_hold(mut a, pending.subject_id, pending.content)
+        }
+        a.revision += 1
+        return
+    }
+    pa_state_remove_reaction_hold(mut a, pending.subject_id, pending.content)
+    let current: Vec<protocol.PrActivityReaction> = []
+    for item in a.subject_reactions(pending.subject_id) { current.push(item.clone()) }
+    let rolled = protocol.pr_activity_rollback_reaction(
+        current.view_of(), pending.before.view_of(), pending.optimistic.view_of(), pending.content)
+    if pa_state_reaction_subject_exists(p, pending.subject_id) {
+        pa_state_put_reaction_state(mut a, pending.subject_id, rolled, true)
+    }
+    let message = failure_text(result.error)
+    a.error = message
+    a.revision += 1
+}
+
+priv fn pr_activity_process_reaction_receipts(mut a: PrActivityState, mut p: PullRequests, mut c: Connection) {
+    let i = 0u64
+    while i < a.reaction_pending.len() {
+        let token = a.reaction_pending[i].token
+        if pa_state_take_receipt(mut c, token) is .Some(result) {
+            let .Some(pending) = a.reaction_pending.try_remove(i) else { break }
+            pr_activity_finish_reaction(mut a, mut p, c, pending, result)
+        } else { i += 1 }
+    }
+}

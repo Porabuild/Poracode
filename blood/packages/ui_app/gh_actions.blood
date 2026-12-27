@@ -102,11 +102,7 @@ priv fn gh_ui_text_two(s: Model, msgid: str, first: str, second: str) -> str {
 }
 
 priv fn gh_ui_relative(s: Model, iso: str) -> str {
-    if iso.is_empty() || s.connection.wall_ms <= 0 { return "" }
-    let stamp = protocol.timestamp_ms(iso)
-    if stamp <= 0 || s.connection.wall_ms <= stamp { return "" }
-    let seconds = (s.connection.wall_ms - stamp).to_u64() / 1000
-    state.relative(seconds)
+    state.relative_time(iso,s.connection.wall_ms)
 }
 
 priv fn gh_ui_short_sha(sha: str) -> str {

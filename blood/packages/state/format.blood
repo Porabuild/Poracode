@@ -16,6 +16,15 @@ pub fn relative(seconds: u64) -> str {
     "${minutes / 1440}d"
 }
 
+/// Compute age against the supplied owner clock, without scheduling a
+/// periodic redraw. Future timestamps have the renderer’s one-minute floor.
+pub fn relative_time(iso:str,now_ms:i64)->str {
+    if iso.is_empty() || now_ms<=0 {return ""}
+    let .Some(stamp)=protocol.parse_ms(iso) else {return ""}
+    let elapsed=std.num.max(0i64,now_ms.saturating_sub(stamp))
+    relative(elapsed.to_u64()/1000)
+}
+
 pub fn elapsed(seconds: u64) -> str {
     if seconds < 60 { return "${seconds}s" }
     let minutes = seconds / 60

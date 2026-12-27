@@ -21,7 +21,8 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_git = panel == "git" || panel == "diff" || open_editor
             let open_diff = panel == "diff"
             let open_workflow = panel == "workflow"
-            let open_pullreq=panel=="pull-requests"
+            let review=panel=="pr-summary" || panel=="pr-timeline" || panel=="pr-changes"
+            let open_pullreq=panel=="pull-requests" || review
             let open_automations=panel=="automations"
             let open_actions = panel == "gh-actions"
             let open_project_options=panel=="project-settings" || panel=="project-mcp" || panel=="project-memory" || panel=="project-skills"
@@ -71,6 +72,21 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         model.open_pullreq()
                         if !model.pullreq.open {fail .Bootstrap}
                         continue
+                    }
+                    if selected && review {
+                        if !model.pullreq.selected {
+                            let .Some(index)=model.pullreq.entries.find_index {entry=>
+                                entry.summary.pr.number==7 && entry.summary.pr.title=="Keep garden notes with the project"
+                            } else {fail .Bootstrap}
+                            let key=protocol.entry_key(model.pullreq.entries[index])
+                            model.pullreq_action(.Select(move key))
+                            if !model.pullreq.selected {fail .Bootstrap}
+                            continue
+                        }
+                        if model.pullreq.loading_detail || model.pullreq.details.is_none() ||
+                            model.pullreq.patch.doc.lines.is_empty() {fail .Bootstrap}
+                        if panel=="pr-timeline" {model.pullreq_action(.Tab(.Timeline))}
+                        if panel=="pr-changes" {model.pullreq_action(.Tab(.Changes))}
                     }
                     if selected && open_automations {
                         open_automations=false

@@ -1,0 +1,474 @@
+namespace protocol
+
+priv fn pa_t_reaction(content: str, count: u64, reacted: bool) -> PrActivityReaction {
+    PrActivityReaction { content: content.clone(), count, viewer_reacted: reacted }
+}
+
+priv fn pa_t_author(login: str) -> Author { Author { login: login.clone() } }
+
+priv fn pa_t_comment(id: str, login: str, body: str, at: str) -> Comment {
+    Comment { id: id.clone(), author: pa_t_author(login), body: body.clone(), created_at: at.clone() }
+}
+
+priv fn pa_t_review(id: str, login: str, state: str, body: str, at: str) -> Review {
+    Review { id: id.clone(), author: pa_t_author(login), state: state.clone(), body: body.clone(), submitted_at: at.clone() }
+}
+
+priv fn pa_t_event(id: str, kind: str, at: str) -> PrActivityTimelineEvent {
+    PrActivityTimelineEvent { id: id.clone(), kind: kind.clone(), created_at: at.clone(), actor: .Some(pa_t_author("alice")) }
+}
+
+priv fn pa_t_ids(entries: [PrActivityTimelineEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in entries { out.push(entry.id()) }
+    move out
+}
+
+priv fn pa_t_activity_ids(entries: [PrActivityActivityEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in entries {
+        out.push(match entry {
+            .Comment { comment, .. } => "comment:${comment.id}"
+            .Review { review, .. } => "review:${review.id}"
+            .Thread { thread, .. } => "thread:${thread.id}"
+        })
+    }
+    move out
+}
+
+test "pr activity reaction model matches renderer toggle chips and rollback policy" {
+    assert pr_activity_reaction_contents().len() == 8
+    let names = pr_activity_reaction_contents()
+    assert names[0] == "+1" && names[7] == "eyes"
+    assert pr_activity_reaction_label("+1") == "Thumbs up"
+    assert pr_activity_reaction_label("heart") == "Heart"
+    assert pr_activity_reaction_label("rocket") == "Rocket"
+    assert pr_activity_reaction_label("mystery").is_empty()
+    assert pr_activity_reaction_chip_label("+1", 2) == "Thumbs up: 2"
+    assert pr_activity_reaction_emoji("heart") == "❤️"
+    assert pr_activity_addable_reactions(["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]).len() == 8
+    let supported_mixed = pr_activity_addable_reactions(["rocket", "laugh", "mystery"])
+    assert supported_mixed == ["rocket", "laugh"]
+    let chips_input = [pa_t_reaction("+1", 2, false), pa_t_reaction("heart", 1, true), pa_t_reaction("mystery", 4, false), pa_t_reaction("eyes", 0, false)]
+    let chips = pr_activity_reaction_chips(chips_input)
+    assert chips.len() == 2 && chips[0].content == "+1" && chips[1].content == "heart"
+
+    let first = pr_activity_with_reaction([], "+1", true)
+    assert first.len() == 1 && first[0].content == "+1" && first[0].count == 1 && first[0].viewer_reacted
+    let incremented = pr_activity_with_reaction([pa_t_reaction("+1", 2, false)], "+1", true)
+    assert incremented[0].count == 3 && incremented[0].viewer_reacted
+    let already = pr_activity_with_reaction([pa_t_reaction("+1", 1, true)], "+1", true)
+    assert already[0].count == 1 && already[0].viewer_reacted
+    let decremented = pr_activity_with_reaction([pa_t_reaction("+1", 3, true), pa_t_reaction("eyes", 1, true)], "+1", false)
+    assert decremented.len() == 2 && decremented[0].count == 2 && !decremented[0].viewer_reacted && decremented[1].count == 1 && decremented[1].viewer_reacted
+    let dropped = pr_activity_with_reaction([pa_t_reaction("eyes", 1, true)], "eyes", false)
+    assert dropped.is_empty()
+    let untouched = pr_activity_with_reaction([pa_t_reaction("eyes", 1, false)], "eyes", false)
+    assert untouched.len() == 1 && untouched[0].count == 1 && !untouched[0].viewer_reacted
+    // Seeded property check: toggling a reaction on and off restores every original chip in order.
+    let original = [pa_t_reaction("+1", 2, false), pa_t_reaction("mystery", 4, false), pa_t_reaction("eyes", 3, false)]
+    for content in names.clone() {
+        let added = pr_activity_with_reaction(original, content, true)
+        let removed = pr_activity_with_reaction(added, content, false)
+        assert pr_activity_same_reactions(original, removed)
+    }
+    let before = [pa_t_reaction("+1", 2, false), pa_t_reaction("heart", 1, true), pa_t_reaction("mystery", 4, false)]
+    let optimistic = pr_activity_with_reaction(before, "heart", false)
+    let refused = pr_activity_rollback_reaction(optimistic, before, optimistic, "heart")
+    assert pr_activity_same_reactions(refused, before)
+    let reloaded = [pa_t_reaction("+1", 5, false)]
+    let optimistic_plus = pr_activity_with_reaction([pa_t_reaction("+1", 2, false)], "+1", true)
+    let rolled = pr_activity_rollback_reaction(optimistic_plus, [pa_t_reaction("+1", 2, false)], optimistic_plus, "+1")
+    assert rolled[0].count == 2 && !rolled[0].viewer_reacted
+    let after_reload = pr_activity_with_reaction(reloaded, "+1", true)
+    let rollback_reloaded = pr_activity_rollback_reaction(after_reload, [pa_t_reaction("+1", 2, false)], optimistic_plus, "+1")
+    assert rollback_reloaded.len() == 1 && rollback_reloaded[0].count == 5 && !rollback_reloaded[0].viewer_reacted
+}
+
+test "pr activity label policy matches net diff merged options and optimistic apply" {
+    let current = [Label { name: "a" }, Label { name: "b" }]
+    let delta = pr_activity_net_label_change(current, ["b", "c"])
+    assert delta.add == ["c"] && delta.remove == ["a"]
+    let same = pr_activity_net_label_change([Label { name: "a" }], ["a"])
+    assert same.add.is_empty() && same.remove.is_empty()
+    let toggled = pr_activity_net_label_change(current, ["a", "b"])
+    assert toggled.add.is_empty() && toggled.remove.is_empty()
+    let merged = pr_activity_merge_label_options([Label { name: "z" }, Label { name: "b" }], [Label { name: "q" }, Label { name: "b", color: "fff" }])
+    assert merged.len() == 3 && merged[0].name == "b" && merged[0].color == "fff"
+    assert merged[1].name == "q" && merged[2].name == "z"
+    let filtered = pr_activity_filter_label_options(merged, " Q ")
+    assert filtered.len() == 1 && filtered[0].name == "q"
+    let applied = pr_activity_apply_label_change([Label { name: "a", color: "fff" }, Label { name: "b" }], ["b", "c"], ["a"])
+    assert applied.len() == 2 && applied[0].name == "b" && applied[0].color.is_empty()
+    assert applied[1].name == "c" && applied[1].color.is_empty()
+    let removed = pr_activity_apply_label_change([Label { name: "a" }], [], ["a"])
+    assert removed.is_empty()
+}
+
+test "pr activity reviewer policy tracks latest submitted state and requested changes" {
+    let approved = pa_t_review("1", "Ann", "APPROVED", "", "2026-01-02")
+    let changes = pa_t_review("2", "ann", "CHANGES_REQUESTED", "", "2026-01-03")
+    let pending = pa_t_review("3", "ann", "PENDING", "", "2026-01-04")
+    let latest = pr_activity_latest_review_by_login([approved.clone(), changes.clone(), pending.clone()])
+    assert latest.len() == 1 && latest[0].login == "ann" && latest[0].state == "CHANGES_REQUESTED" && latest[0].id == "2"
+    let older = pa_t_review("4", "ann", "COMMENTED", "", "2026-01-01")
+    let tie = pa_t_review("5", "ann", "APPROVED", "", "2026-01-03")
+    let latest_tie = pr_activity_latest_review_by_login([changes.clone(), older, tie])
+    assert latest_tie.len() == 1 && latest_tie[0].state == "APPROVED" && latest_tie[0].id == "5"
+    let requested = [PrActivityReviewer { id: "u1", login: "alice" }]
+    let rows = pr_activity_build_reviewer_rows(requested, [pa_t_review("1", "bob", "COMMENTED", "x", ""), pa_t_review("2", "Author", "COMMENTED", "x", "")], .Some("author"))
+    assert rows.len() == 2 && rows[0].login == "alice" && rows[0].state.is_empty()
+    assert rows[0].requested is .Some(r0) && r0.id == "u1"
+    assert rows[1].login == "bob" && rows[1].state == "COMMENTED" && rows[1].requested.is_none()
+    let requested_rows = pr_activity_build_reviewer_rows(requested, [approved, changes, pending], .Some("author"))
+    assert requested_rows.len() == 2 && requested_rows[0].state.is_empty() && requested_rows[0].requested is .Some(_)
+    assert requested_rows[1].login == "ann" && requested_rows[1].state == "CHANGES_REQUESTED"
+    let alice = PrActivityReviewer { id: "u-alice", login: "alice" }
+    let bob = PrActivityReviewer { id: "u-bob", login: "bob" }
+    let changed = pr_activity_apply_reviewer_change([alice.clone(), bob.clone()], [bob.clone()], [alice.clone()])
+    assert changed.len() == 1 && changed[0].id == "u-bob"
+    let deduped = pr_activity_apply_reviewer_change([alice.clone()], [alice.clone()], [])
+    assert deduped.len() == 1 && deduped[0].id == "u-alice"
+    let candidates = [PrActivityReviewer { id: "u-alice", login: "alice" }, PrActivityReviewer { id: "u-author", login: "Author" }, PrActivityReviewer { id: "u-bob", login: "bob", name: "Bob Builder" }, PrActivityReviewer { id: "t-core", login: "core-team", team: true }]
+    let offered = pr_activity_filter_reviewer_candidates(candidates, [alice], .Some("author"))
+    assert offered.len() == 2 && offered[0].login == "bob" && offered[1].team
+    let back = pr_activity_reviewers_to_detail([PrActivityReviewer { id: "u1", login: "alice", name: "Alice", team: true }])
+    assert back.len() == 1 && back[0].name == "Alice" && back[0].team
+    assert pr_activity_reviewer_state_label("APPROVED") == "Approved"
+    assert pr_activity_reviewer_state_label("CHANGES_REQUESTED") == "Requested changes"
+    assert pr_activity_reviewer_state_label("DISMISSED") == "Review dismissed"
+    assert pr_activity_activity_review_state_label("CHANGES_REQUESTED") == "requested changes"
+    assert pr_activity_timeline_review_state_label("CHANGES_REQUESTED") == "Changes requested"
+    assert pr_activity_reviewer_remove_label("alice") == "Remove alice"
+}
+
+test "pr activity conversation activity orders filters and navigates threads" {
+    let details = Details {
+        comments: [pa_t_comment("b", "x", "", "2026-01-02"), pa_t_comment("a", "x", "", "2026-01-01")]
+        reviews: [pa_t_review("r", "x", "APPROVED", "", "2026-01-03"), pa_t_review("empty", "x", "COMMENTED", "", "2026-01-02T12:00:00Z")]
+        threads: [
+            ReviewThread { id: "t", resolved: true, outdated: false, path: "src/a.ts", line: .Some(7), side: "LEFT", comments: [pa_t_comment("tc", "frank", "inline remark", "2026-01-04")] },
+            ReviewThread { id: "empty", resolved: false, outdated: false, comments: [] }
+        ]
+    }
+    let built = pr_activity_build_activity(.Some(details))
+    assert built.len() == 5
+    assert pa_t_activity_ids(built) == ["thread:empty", "comment:a", "comment:b", "review:r", "thread:t"]
+    assert pr_activity_filter_activity(built, "all", "newest").len() == 5
+    assert pa_t_activity_ids(pr_activity_filter_activity(built, "all", "newest")) == ["thread:t", "review:r", "comment:b", "comment:a", "thread:empty"]
+    let comments = pr_activity_filter_activity(built, "comments", "oldest")
+    assert pa_t_activity_ids(comments) == ["comment:a", "comment:b"]
+    let reviews = pr_activity_filter_activity(built, "reviews", "oldest")
+    assert pa_t_activity_ids(reviews) == ["thread:empty", "review:r", "thread:t"]
+    assert pr_activity_build_activity(.None).is_empty()
+    assert pr_activity_filter_activity(built, "reviews", "oldest").len() == 3
+    let only_comment = pr_activity_filter_activity([built[1].clone()], "reviews", "oldest")
+    assert only_comment.is_empty() && pr_activity_activity_empty_message("reviews") == "Nothing matches this filter."
+    assert pr_activity_activity_empty_message("all") == "No conversation yet. Be the first to comment."
+    let thread = ReviewThread { id: "t1", resolved: true, outdated: false, path: "src/a.ts", line: .Some(7), side: "LEFT", comments: [pa_t_comment("tc1", "frank", "inline remark", "2026-07-04T10:00:00Z")] }
+    assert pr_activity_thread_location(thread) == "src/a.ts:7"
+    assert pr_activity_thread_open_label(thread) == "Open src/a.ts:7 in changes"
+    assert pr_activity_thread_old_side(thread.side) && !pr_activity_thread_old_side("RIGHT")
+    let nav = pr_activity_thread_nav(thread)
+    assert nav.tab == "changes" && nav.file == "src/a.ts" && nav.line is .Some(7) && nav.side == "LEFT" && nav.commit.is_empty()
+    let unanchored = ReviewThread { id: "t2", resolved: false, outdated: false, comments: [pa_t_comment("tc2", "bob", "general", "2026-07-02T15:00:00Z")] }
+    assert pr_activity_thread_location(unanchored).is_empty()
+    assert pr_activity_thread_open_label(unanchored) == "Open thread in summary"
+    let summary_nav = pr_activity_thread_nav(unanchored)
+    assert summary_nav.tab == "summary" && summary_nav.file.is_empty()
+    let commit = Commit { oid: "1234567890abcdef1234567890abcdef12345678", abbreviated_oid: "", headline: "Add the rail\nsecond line", authored_date: "" }
+    assert pr_activity_commit_headline(commit) == "Add the rail"
+    assert pr_activity_commit_sha(commit) == "1234567"
+    assert pr_activity_commit_changes_label(commit) == "Show changes of commit 1234567"
+    let excerpt = pr_activity_timeline_excerpt("  first  \n\nsecond\nthird\nfourth")
+    assert excerpt == "first\nsecond\nthird"
+    let long_body = std.text.repeat("a", 400)
+    assert pr_activity_timeline_excerpt(long_body) == "${std.text.repeat("a", 320)}…"
+}
+
+test "pr activity timeline model merges all sources chronologically and stably" {
+    assert pr_activity_build_timeline(.None).is_empty()
+    let t = "2026-07-01T10:00:00Z"
+    let source = PrActivityTimelineSource {
+        timeline: [
+            PrActivityTimelineEvent { id: "e1", kind: "labeled", created_at: "2026-07-01T12:00:00Z", actor: .Some(pa_t_author("alice")), label: .Some(Label { name: "bug" }) }
+        ]
+        commits: [Commit { oid: std.text.repeat("c", 40), abbreviated_oid: "ccccccc", headline: "Fix it", authored_date: "2026-07-01T11:00:00Z" }]
+        reviews: [pa_t_review("r1", "bob", "APPROVED", "", "2026-07-01T14:00:00Z")]
+        comments: [pa_t_comment("k1", "bob", "hi", "2026-07-01T13:00:00Z")]
+        threads: [ReviewThread { id: "t1", resolved: false, outdated: false, path: "a.ts", line: .Some(3), comments: [pa_t_comment("tc1", "bob", "nit", "2026-07-01T09:00:00Z")] }]
+    }
+    let merged = pr_activity_build_timeline(.Some(source))
+    assert pa_t_ids(merged) == ["thread:t1", "commit:${std.text.repeat("c", 40)}", "event:e1", "comment:k1", "review:r1"]
+    let empty_thread = PrActivityTimelineSource {
+        threads: [
+            ReviewThread { id: "t1", resolved: true, outdated: false, comments: [pa_t_comment("a", "alice", "first", "2026-07-01T09:00:00Z"), pa_t_comment("b", "bob", "reply", "2026-07-02T09:00:00Z")] },
+            ReviewThread { id: "t2", resolved: false, outdated: false, comments: [] }
+        ]
+    }
+    let anchored = pr_activity_build_timeline(.Some(empty_thread))
+    assert anchored.len() == 1 && anchored[0].at() == "2026-07-01T09:00:00Z"
+    let stable = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        timeline: [pa_t_event("x", "closed", t), pa_t_event("y", "reopened", t)]
+        comments: [pa_t_comment("k", "bob", "same time", t)]
+    }))
+    assert pa_t_ids(stable) == ["event:x", "event:y", "comment:k"]
+    let deduped = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        timeline: [pa_t_event("e1", "closed", t), pa_t_event("e1", "closed", t)]
+        comments: [pa_t_comment("k", "bob", "a", t), pa_t_comment("k", "bob", "a", t)]
+    }))
+    assert pa_t_ids(deduped) == ["event:e1", "comment:k"]
+    let synthetic = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        created_at: "2026-06-30T08:00:00Z", author: .Some(pa_t_author("bob"))
+    }))
+    assert synthetic.len() == 1 && synthetic[0].id() == "event:synthetic-opened" && synthetic[0].type_name() == "event"
+    let opened = synthetic[0].event()
+    assert opened is .Some(ev) && ev.kind == "opened" && ev.actor is .Some(actor) && actor.login == "bob"
+    let no_dup_open = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        created_at: "2026-06-30T08:00:00Z"
+        timeline: [pa_t_event("o", "opened", "2026-06-30T08:00:00Z")]
+    }))
+    assert pa_t_ids(no_dup_open) == ["event:o"]
+    let merged_synth = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        merged_at: "2026-07-05T08:00:00Z", merged_by: .Some(pa_t_author("bob"))
+    }))
+    assert merged_synth.len() == 1 && merged_synth[0].id() == "event:synthetic-merged"
+    let merged_ev = merged_synth[0].event()
+    assert merged_ev is .Some(ev2) && ev2.kind == "merged" && ev2.actor is .Some(actor2) && actor2.login == "bob"
+    let no_dup_merge = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        merged_at: "2026-07-05T08:00:00Z"
+        timeline: [pa_t_event("m", "merged", "2026-07-05T08:00:00Z")]
+    }))
+    assert pa_t_ids(no_dup_merge) == ["event:m"]
+    let unknown = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        timeline: [pa_t_event("future", "pinned-from-the-future", t), pa_t_event("known", "closed", t)]
+    }))
+    assert pa_t_ids(unknown) == ["event:known"]
+    let undated = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        timeline: [pa_t_event("bad", "closed", "not a date"), pa_t_event("late", "reopened", "2026-07-09T00:00:00Z")]
+        reviews: [pa_t_review("r", "bob", "APPROVED", "", "")]
+        comments: [pa_t_comment("k", "bob", "early", "2026-07-01T00:00:00Z")]
+    }))
+    assert pa_t_ids(undated) == ["comment:k", "event:late", "event:bad", "review:r"]
+    let drive_by = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        reviews: [
+            pa_t_review("empty", "bob", "COMMENTED", "", t)
+            pa_t_review("dismissed", "bob", "DISMISSED", "", t)
+            pa_t_review("pending", "bob", "PENDING", "draft", t)
+            pa_t_review("words", "bob", "COMMENTED", "ok", t)
+            pa_t_review("approved", "bob", "APPROVED", "", t)
+            pa_t_review("changes", "bob", "CHANGES_REQUESTED", "", t)
+        ]
+    }))
+    assert pa_t_ids(drive_by) == ["review:words", "review:approved", "review:changes"]
+    let payload_events: Vec<PrActivityTimelineEvent> = [
+        PrActivityTimelineEvent { id: "l", kind: "labeled", created_at: t.clone(), actor: .Some(pa_t_author("alice")), label: .Some(Label { name: "bug", color: "ff0000" }) }
+        pa_t_event("l2", "unlabeled", t)
+        PrActivityTimelineEvent { id: "r", kind: "review-requested", created_at: t.clone(), actor: .Some(pa_t_author("alice")), reviewer: .Some(PrActivityReviewer { id: "1", login: "carol" }) }
+        pa_t_event("r2", "review-request-removed", t)
+        PrActivityTimelineEvent { id: "s", kind: "system", created_at: t.clone(), text: "  " }
+        PrActivityTimelineEvent { id: "s2", kind: "system", created_at: t.clone(), text: "Locked" }
+    ]
+    let kept = pr_activity_build_timeline(.Some(PrActivityTimelineSource { timeline: payload_events }))
+    assert pa_t_ids(kept) == ["event:l", "event:r", "event:s2"]
+    let groups = pr_activity_build_timeline(.Some(PrActivityTimelineSource {
+        timeline: [pa_t_event("e", "closed", "2026-07-02T00:00:00Z")]
+        commits: [Commit { oid: std.text.repeat("a", 40), abbreviated_oid: "aaaaaaa", headline: "x", authored_date: "2026-07-01T00:00:00Z" }]
+        comments: [pa_t_comment("k", "bob", "c", "2026-07-03T00:00:00Z")]
+        reviews: [pa_t_review("u", "bob", "APPROVED", "", "")]
+    }))
+    assert pr_activity_filter_timeline(groups, "all").len() == 4
+    assert pa_t_ids(pr_activity_filter_timeline(groups, "events")) == ["event:e"]
+    assert pa_t_ids(pr_activity_filter_timeline(groups, "commits")) == ["commit:${std.text.repeat("a", 40)}"]
+    assert pa_t_ids(pr_activity_filter_timeline(groups, "reviews")) == ["comment:k", "review:u"]
+    assert pa_t_ids(pr_activity_order_timeline(groups, "newest")) == ["comment:k", "event:e", "commit:${std.text.repeat("a", 40)}", "review:u"]
+    assert pa_t_ids(pr_activity_order_timeline(groups, "oldest")) == pa_t_ids(groups)
+    assert pr_activity_timeline_empty_message(false) == "No activity yet."
+    assert pr_activity_timeline_empty_message(true) == "Nothing matches this filter."
+}
+
+test "pr activity event phrasing covers every known kind and shortens commit refs" {
+    let t = "2026-07-01T10:00:00Z"
+    let sha = "1234567890abcdef1234567890abcdef12345678"
+    let cases = [
+        (PrActivityTimelineEvent { id: "1", kind: "opened", created_at: t.clone(), actor: .Some(pa_t_author("alice")) }, "alice opened this")
+        (PrActivityTimelineEvent { id: "2", kind: "labeled", created_at: t.clone(), actor: .Some(pa_t_author("alice")), label: .Some(Label { name: "needs-review" }) }, "alice labeled needs-review")
+        (PrActivityTimelineEvent { id: "3", kind: "review-requested", created_at: t.clone(), actor: .Some(pa_t_author("alice")), reviewer: .Some(PrActivityReviewer { id: "9", login: "carol", name: "Carol" }) }, "alice requested review from Carol")
+        (PrActivityTimelineEvent { id: "4", kind: "force-pushed", created_at: t.clone(), actor: .Some(pa_t_author("alice")), from_ref: sha, to_ref: "fedcba0987654321fedcba0987654321fedcba09" }, "alice force-pushed 1234567 → fedcba0")
+        (PrActivityTimelineEvent { id: "5", kind: "base-changed", created_at: t.clone(), actor: .Some(pa_t_author("alice")), from_ref: "main", to_ref: "release" }, "alice changed the base branch from main to release")
+        (PrActivityTimelineEvent { id: "6", kind: "renamed", created_at: t.clone(), actor: .Some(pa_t_author("alice")), from_ref: "Old title", to_ref: "New title" }, "alice renamed this from “Old title” to “New title”")
+        (PrActivityTimelineEvent { id: "7", kind: "ready", created_at: t.clone(), actor: .Some(pa_t_author("alice")) }, "alice marked this as ready for review")
+        (PrActivityTimelineEvent { id: "8", kind: "queued", created_at: t.clone(), actor: .Some(pa_t_author("alice")) }, "alice added this to the merge queue")
+        (PrActivityTimelineEvent { id: "9", kind: "dequeued", created_at: t.clone(), actor: .Some(pa_t_author("bob")), text: "checks_failed" }, "bob removed this from the merge queue (checks failed)")
+        (PrActivityTimelineEvent { id: "10", kind: "closed", created_at: t.clone(), actor: .Some(pa_t_author("bob")) }, "bob closed this")
+        (PrActivityTimelineEvent { id: "11", kind: "system", created_at: t.clone(), text: "Conversation locked" }, "Conversation locked")
+    ]
+    for (event, expected) in cases {
+        assert pr_activity_event_phrase(event) == expected
+    }
+    assert pr_activity_event_phrase(pa_t_event("x", "reopened", t)) == "alice reopened this"
+    assert pr_activity_event_phrase(pa_t_event("x", "merged", t)) == "alice merged this"
+    assert pr_activity_event_phrase(pa_t_event("x", "draft", t)) == "alice marked this as a draft"
+    assert pr_activity_event_phrase(PrActivityTimelineEvent { id: "u", kind: "unlabeled", created_at: t.clone(), label: .Some(Label { name: "bug" }) }) == "Someone removed the label bug"
+    assert pr_activity_event_phrase(PrActivityTimelineEvent { id: "rr", kind: "review-request-removed", created_at: t.clone(), reviewer: .Some(PrActivityReviewer { id: "1", login: "carol" }) }) == "Someone removed the review request for carol"
+    assert pr_activity_event_phrase(PrActivityTimelineEvent { id: "f", kind: "force-pushed", created_at: t.clone(), actor: .Some(pa_t_author("alice")) }) == "alice force-pushed"
+    assert pr_activity_event_phrase(PrActivityTimelineEvent { id: "b", kind: "base-changed", created_at: t.clone(), actor: .Some(pa_t_author("alice")) }) == "alice changed the base branch"
+    assert pr_activity_event_phrase(PrActivityTimelineEvent { id: "r", kind: "renamed", created_at: t.clone(), actor: .Some(pa_t_author("alice")) }) == "alice renamed this"
+    assert pr_activity_event_phrase(PrActivityTimelineEvent { id: "d", kind: "dequeued", created_at: t.clone(), actor: .Some(pa_t_author("bob")) }) == "bob removed this from the merge queue"
+    assert pr_activity_event_phrase(pa_t_event("x", "future", t)).is_empty()
+    assert pr_activity_event_phrase(PrActivityTimelineEvent { id: "l", kind: "labeled", created_at: t.clone() }).is_empty()
+    assert pr_activity_parse_time("2026-07-01T10:00:00Z") is .Some(ts) && ts > 0
+    assert pr_activity_parse_time("2026-07-01") is .Some(_)
+    assert pr_activity_parse_time("not a date").is_none()
+    assert pr_activity_parse_time("").is_none()
+}
+
+test "pr activity wire decoders preserve extras reactions capabilities and truncation" {
+    let labels_json = r#"{"labels":[{"name":"bug","color":"d73a4a"},{"name":"docs"}],"truncated":true}"#
+    let parsed_labels = pr_activity_decode_label_candidates(labels_json)?
+    assert parsed_labels.labels.len() == 2 && parsed_labels.labels[0].name == "bug" && parsed_labels.labels[0].color == "d73a4a" && parsed_labels.truncated
+    let bad_label: Option<PrActivityLabelCandidates> = try pr_activity_decode_label_candidates(r#"{"labels":[{"name":""}],"truncated":false}"#)
+    assert bad_label.is_none()
+    let bad_truncated: Option<PrActivityLabelCandidates> = try pr_activity_decode_label_candidates(r#"{"labels":[],"truncated":"no"}"#)
+    assert bad_truncated.is_none()
+    let huge_label: Option<PrActivityLabelCandidates> = try pr_activity_decode_label_candidates(std.text.repeat(" ", DECODE_LIMIT + 1))
+    assert huge_label.is_none()
+    let reviewers_json = r#"{"reviewers":[{"id":"u1","login":"alice"},{"id":"t1","login":"core","name":"Core","avatarUrl":"https://a","team":true}],"truncated":true}"#
+    let parsed_reviewers = pr_activity_decode_reviewer_candidates(reviewers_json)?
+    assert parsed_reviewers.reviewers.len() == 2 && parsed_reviewers.truncated
+    assert parsed_reviewers.reviewers[1].team && parsed_reviewers.reviewers[1].avatar_url == "https://a" && parsed_reviewers.reviewers[1].name == "Core"
+    let bad_reviewer: Option<PrActivityReviewerCandidates> = try pr_activity_decode_reviewer_candidates(r#"{"reviewers":[{"id":"","login":"x"}],"truncated":false}"#)
+    assert bad_reviewer.is_none()
+
+    let extras_json = r#"{
+      "details":{
+        "number":42,"title":"t","body":"b","baseBranch":"main","headBranch":"f",
+        "additions":1,"deletions":0,"changedFiles":1,"commits":[],"checks":[],
+        "reactions":[{"content":"+1","count":2,"viewerReacted":false}],
+        "comments":[
+          {"id":"c1","author":{"login":"a"},"body":"x","createdAt":"t","reactions":[{"content":"heart","count":1,"viewerReacted":true}]},
+          {"id":"c2","author":{"login":"a"},"body":"y","createdAt":"t"}
+        ],
+        "reviews":[],
+        "reviewThreads":[
+          {"id":"t1","isResolved":false,"isOutdated":false,"comments":[
+            {"id":"tc1","author":{"login":"a"},"body":"z","createdAt":"t","reactions":[{"content":"eyes","count":1,"viewerReacted":false}]}
+          ]}
+        ],
+        "timeline":[
+          {"id":"e1","kind":"review-requested","createdAt":"t","actor":{"login":"alice"},"reviewer":{"id":"u1","login":"carol","name":"Carol","team":false}},
+          {"id":"e2","kind":"labeled","createdAt":"t","label":{"name":"bug","color":"ff0000"}}
+        ],
+        "mergedBy":{"login":"merge-bot"},
+        "labels":[{"name":"bug"}],
+        "requestedReviewers":[{"id":"u-alice","login":"alice","name":"Alice","avatarUrl":"https://avatar","team":false}],
+        "source":{"forge":"github","host":"https://github.com","repository":"owner/repo","remote":"origin","capabilities":{
+          "mergeMethods":["squash"],"reviewDecisions":["comment"],"draft":true,"reopen":true,"updateBranch":true,
+          "rebaseBranch":true,"edit":true,"checks":true,"reviewThreads":true,"expectedHeadMerge":true,
+          "adminMerge":true,"commentEditing":["conversation","inline","future"]
+        }},
+        "isInMergeQueue":true,
+        "mergeQueue":{"state":"awaiting-checks","position":1,"estimatedTimeToMerge":240},
+        "mergeQueueRemoval":{"id":"rem-1","reason":"checks-failed","removedAt":"2026-10-01T00:00:00Z"}
+      },
+      "isInMergeQueue":true,
+      "mergeQueue":{"state":"awaiting-checks","position":1,"estimatedTimeToMerge":240},
+      "mergeQueueRemoval":{"id":"rem-1","reason":"checks-failed","removedAt":"2026-10-01T00:00:00Z"}
+    }"#
+    let extras = pr_activity_decode_extras(extras_json)?
+    assert extras.reactions_present && extras.reactions.len() == 1 && extras.reactions[0].count == 2
+    assert extras.comment_reactions.len() == 2
+    assert extras.comment_reactions[0].id == "c1" && extras.comment_reactions[0].reactions[0].content == "heart"
+    assert extras.comment_reactions[1].id == "tc1" && extras.comment_reactions[1].reactions[0].content == "eyes"
+    assert extras.timeline_present && extras.timeline.len() == 2
+    assert extras.timeline[0].reviewer is .Some(rev) && rev.login == "carol" && rev.name == "Carol"
+    assert extras.timeline[1].label is .Some(lbl) && lbl.name == "bug" && lbl.color == "ff0000"
+    assert extras.merged_by is .Some(merged_actor) && merged_actor.login == "merge-bot"
+    assert extras.labels_present
+    assert extras.requested_reviewers_present && extras.requested_reviewers.len() == 1
+    assert extras.requested_reviewers[0].avatar_url == "https://avatar"
+    assert extras.comment_editing == ["conversation", "inline"]
+    assert extras.merge_queue_removed && extras.merge_queue_removal_reason == "checks-failed"
+    assert extras.merge_queue_removal is .Some(removal) && removal.id == "rem-1" && removal.removed_at == "2026-10-01T00:00:00Z"
+    assert extras.in_merge_queue is .Some(true)
+    assert extras.queue is .Some(queue) && queue.state == "awaiting-checks" && queue.position is .Some(1) && queue.eta is .Some(240)
+    let empty_extras = pr_activity_decode_extras(r#"{"details":{"number":1,"title":"t","body":"","baseBranch":"main","headBranch":"f","additions":0,"deletions":0,"changedFiles":0,"commits":[],"comments":[],"reviews":[],"checks":[]}}"#)?
+    assert !empty_extras.reactions_present && !empty_extras.timeline_present && !empty_extras.requested_reviewers_present
+    assert !empty_extras.labels_present && empty_extras.merged_by.is_none() && empty_extras.merge_queue_removal.is_none()
+    let bad_extras: Option<PrActivityDetailExtras> = try pr_activity_decode_extras(r#"{"details":{"reactions":[{"content":"","count":1,"viewerReacted":true}]}}"#)
+    assert bad_extras.is_none()
+    let thread_json = r#"{"threads":[{"id":"t1","comments":[{"id":"a","reactions":[{"content":"+1","count":1,"viewerReacted":false}]},{"id":"b"}]}]}"#
+    let thread_reactions = pr_activity_decode_thread_reactions(thread_json)?
+    assert thread_reactions.len() == 2 && thread_reactions[0].present && !thread_reactions[1].present
+    assert thread_reactions[0].reactions[0].content == "+1"
+}
+
+priv fn pa_t_source(account: bool) -> Source {
+    let source = Source {
+        forge: "github", host: "https://github.com", repository: "owner/repo", remote: "origin"
+        capabilities: Capabilities { admin_merge: true, edit: true, labels: true, review_requests: true }
+    }
+    if account { source.account = .Some(PrAccount { forge: "github", host: "https://github.com", login: "viewer" }) }
+    move source
+}
+
+test "pr activity payload builders encode scoped fields and reject invalid limits" {
+    let scoped = pa_t_source(true)
+    let location = r#"{"kind":"posix","path":"/repo"}"#
+    let label_body = pr_activity_label_candidates_payload(.Some(scoped.clone()), location, 42)?
+    let label_row = std.json.Cursor.new(label_body)
+    assert label_row.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert label_row.field("prNumber")?.as_u64()? == 42
+    assert label_row.field("forgeRepository")?.as_str()? == "owner/repo"
+    assert label_row.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert label_row.get_field("query")?.is_none()
+    assert (try pr_activity_label_candidates_payload(.None, location, 42)).is_err()
+    let unscoped = pa_t_source(false)
+    assert (try pr_activity_label_candidates_payload(.Some(unscoped), location, 42)).is_err()
+    assert (try pr_activity_label_candidates_payload(.Some(scoped.clone()), location, 0)).is_err()
+    assert (try pr_activity_label_candidates_payload(.Some(scoped.clone()), "", 42)).is_err()
+    let query_body = pr_activity_reviewer_candidates_payload(.Some(scoped.clone()), location, 42, "bo")?
+    let query_row = std.json.Cursor.new(query_body)
+    assert query_row.field("query")?.as_str()? == "bo"
+    assert query_row.field("forgeAccount")?.field("forge")?.as_str()? == "github"
+    assert (try pr_activity_reviewer_candidates_payload(.Some(scoped.clone()), location, 42, std.text.repeat("q", 201))).is_err()
+    let reaction_body = pr_activity_reaction_payload(.Some(scoped.clone()), location, 42, "", "rocket", true)?
+    let reaction_row = std.json.Cursor.new(reaction_body)
+    assert reaction_row.field("content")?.as_str()? == "rocket" && reaction_row.field("reacted")?.as_bool()?
+    assert reaction_row.get_field("subjectId")?.is_none()
+    let comment_reaction = pr_activity_reaction_payload(.Some(scoped.clone()), location, 42, "c1", "eyes", false)?
+    assert std.json.Cursor.new(comment_reaction).field("subjectId")?.as_str()? == "c1"
+    assert (try pr_activity_reaction_payload(.Some(scoped.clone()), location, 42, "", "", true)).is_err()
+    assert (try pr_activity_reaction_payload(.Some(scoped.clone()), location, 42, std.text.repeat("c", 257), "eyes", true)).is_err()
+    let alice = PrActivityReviewer { id: "u-alice", login: "alice" }
+    let team = PrActivityReviewer { id: "t-core", login: "core", team: true }
+    let reviewers_body = pr_activity_request_reviewers_payload(.Some(scoped.clone()), location, 42, [alice], [team])?
+    let reviewers_row = std.json.Cursor.new(reviewers_body)
+    let adds = reviewers_row.field("add")?
+    let .Some(add_row) = adds.next_elem()? else { assert false; return }
+    assert add_row.field("id")?.as_str()? == "u-alice" && add_row.get_field("team")?.is_none()
+    let removes = reviewers_row.field("remove")?
+    let .Some(remove_row) = removes.next_elem()? else { assert false; return }
+    assert remove_row.field("id")?.as_str()? == "t-core" && remove_row.field("team")?.as_bool()?
+    let labels_body = pr_activity_set_labels_payload(.Some(scoped.clone()), location, 42, ["feature"], ["docs"])?
+    let labels_row = std.json.Cursor.new(labels_body)
+    assert labels_row.field("add")?.decode<Vec<str>>()? == ["feature"]
+    assert labels_row.field("remove")?.decode<Vec<str>>()? == ["docs"]
+    let long_name: Vec<str> = [std.text.repeat("x", 256)]
+    assert (try pr_activity_set_labels_payload(.Some(scoped.clone()), location, 42, long_name, [])).is_err()
+    let big_add: Vec<str> = []
+    for i in 0..51u64 { big_add.push("label-$i") }
+    assert (try pr_activity_set_labels_payload(.Some(scoped.clone()), location, 42, big_add, [])).is_err()
+    let big_reviewers: Vec<PrActivityReviewer> = []
+    for i in 0..26u64 { big_reviewers.push(PrActivityReviewer { id: "u-$i", login: "u$i" }) }
+    assert (try pr_activity_request_reviewers_payload(.Some(scoped.clone()), location, 42, big_reviewers, [])).is_err()
+    let edit_body = pr_activity_edit_comment_payload(.Some(scoped.clone()), location, 42, PrActivityCommentEdit { comment_id: "c1", thread_id: "t1", body: "edited", expected_body: "first comment" })?
+    let edit_row = std.json.Cursor.new(edit_body)
+    assert edit_row.field("commentId")?.as_str()? == "c1" && edit_row.field("threadId")?.as_str()? == "t1"
+    assert edit_row.field("body")?.as_str()? == "edited" && edit_row.field("expectedBody")?.as_str()? == "first comment"
+    assert edit_row.field("forgeRepository")?.as_str()? == "owner/repo"
+    let edit_conversation = pr_activity_edit_comment_payload(.Some(scoped.clone()), location, 42, PrActivityCommentEdit { comment_id: "c1", body: "edited" })?
+    assert std.json.Cursor.new(edit_conversation).get_field("threadId")?.is_none()
+    assert (try pr_activity_edit_comment_payload(.Some(scoped.clone()), location, 42, PrActivityCommentEdit { comment_id: "c1", body: "" })).is_err()
+    assert (try pr_activity_edit_comment_payload(.Some(scoped.clone()), location, 42, PrActivityCommentEdit { comment_id: "", body: "x", expected_body: "y" })).is_err()
+}

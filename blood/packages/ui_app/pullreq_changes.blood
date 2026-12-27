@@ -10,56 +10,90 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
     let p = s.pullreq
     let .Some(details) = p.details else { return }
     v.col("changes", ui.Box { gap: 6.0 }) { mut v =>
-        v.row("files-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            hero.text(mut v, "label", s.catalog.text("Files"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
-            if can_review(s) {
-                let label = s.catalog.text("Review changes")
-                hero.button(mut v, "review", label, t, hero.Button {
-                    size: .Sm, variant: .Tertiary, disabled: p.read_only() || p.busy()
-                }, .PullRequests(.ToggleReview))
+        let scoped=p.focus.active()
+        if scoped {
+            let target=p.focus.nav
+            v.row("scope",ui.Box {align:.Center,gap:8.0}) {mut v=>
+                let name=if target.commit.is_empty() {target.file} else {target.commit}
+                hero.text(mut v,"label",name,t,hero.Text {width:.Fill,face:ui.FACE_MONO,size:12.0})
+                if target.side=="LEFT" {hero.text(mut v,"old",s.catalog.text("Old side"),t,hero.Text {size:11.0,muted:true})}
+                hero.button(mut v,"all",s.catalog.text("All changes"),t,hero.Button {size:.Sm,variant:.Tertiary,radius:.Sm},.PullRequests(.ClearFocus))
             }
-        }
-        if p.detail_files.is_empty() {
-            hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { size: 12.0, muted: true })
-        }
-        v.col("files", ui.Box { gap: 4.0 }) { mut v =>
-            for i in 0..std.num.min(p.detail_files.len(),p.limits.files) {
-                let file = p.detail_files[i]
-                v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
-                    bg: .Some(hero.ink(t.surface)), radius: 6.0
-                }) }) { mut v =>
-                    hero.hero_icon(mut v, "icon", .FileText, 13.0, t.muted, "")
-                    hero.text(mut v, "path", file.path, t, hero.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO })
-                    hero.text(mut v, "adds", "+${file.additions}", t, hero.Text { size: 11.0, color: .Some(t.success) })
-                    hero.text(mut v, "dels", "−${file.deletions}", t, hero.Text { size: 11.0, color: .Some(t.danger) })
+            if p.focus.loading {utility_loader(mut v,"loading",s.catalog.text("Loading"),t,false);return}
+            if p.focus.failed {
+                hero.field_error(mut v,"failure",s.catalog.text("Unable to load diff."),t)
+                hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {size:.Sm,variant:.Tertiary},
+                    .PullRequests(.RetryFocus(p.detail_generation)))
+                return
+            }
+        } else {
+            v.row("files-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                hero.text(mut v, "label", s.catalog.text("Files"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
+                if !small && can_review(s) {
+                    let label = s.catalog.text("Review changes")
+                    hero.button(mut v, "review", label, t, hero.Button {
+                        size: .Sm, variant: .Tertiary, disabled: p.read_only() || p.busy()
+                    }, .PullRequests(.ToggleReview))
                 }
             }
-            if p.detail_files.len()>p.limits.files {more_review(s,mut v,t,.Files)}
-        }
-        if !p.patch.doc.lines.is_empty() {
-            let rail=if v.width()<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
-            let width=std.f32.max(1.0,v.width()-(if small {28.0} else if rail {88.0} else {390.0}))
-            let layout=p.patch.layout(width,!small)
-            let generation=p.detail_generation
-            v.row("toolbar",ui.Box {gap:4.0,align:.Center}) {mut v=>
-                hero.text(mut v,"diff-label",s.catalog.text("Diff"),t,hero.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD,width:.Fill})
-                patch_layout(s,mut v,layout,
-                    .PullRequests(.PatchLayout {generation,layout:.Unified}),
-                    .PullRequests(.PatchLayout {generation,layout:.Split}))
+            if p.detail_files.is_empty() {
+                hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { size: 12.0, muted: true })
             }
-            let count=p.patch.doc.view.count(layout)
-            let shown=std.num.min(count,p.limits.diff)
-            let metrics=poradiff.ui.Metrics {compact:small || width<640.0,column:p.patch.column}
-            v.col("diff-lines",ui.Box {}) {mut v=>
-                for i in 0..shown {
-                    v.row_ix(i,ui.Box {}) {mut v=>
-                        poradiff.ui.diff_row(mut v,p.patch.doc,layout,i,width,t,metrics)
+            v.col("files", ui.Box { gap: 4.0 }) { mut v =>
+                for i in 0..std.num.min(p.detail_files.len(),p.limits.files) {
+                    let file = p.detail_files[i]
+                    v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
+                        bg: .Some(hero.ink(t.surface)), radius: 6.0
+                    }) }) { mut v =>
+                        hero.hero_icon(mut v, "icon", .FileText, 13.0, t.muted, "")
+                        hero.text(mut v, "path", file.path, t, hero.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO })
+                        hero.text(mut v, "adds", "+${file.additions}", t, hero.Text { size: 11.0, color: .Some(t.success) })
+                        hero.text(mut v, "dels", "−${file.deletions}", t, hero.Text { size: 11.0, color: .Some(t.danger) })
                     }
                 }
-                if shown<count {more_review(s,mut v,t,.Diff)}
+                if p.detail_files.len()>p.limits.files {more_review(s,mut v,t,.Files)}
             }
         }
+        if scoped {change_patch(s,mut v,t,small,p.focus.patch)}
+        else {change_patch(s,mut v,t,small,p.patch)}
         let _ = details
+    }
+}
+
+priv fn change_patch(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,patch:state.Patch) {
+    let p=s.pullreq
+    if !patch.doc.lines.is_empty() {
+        let rail=if v.width()<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+        let width=std.f32.max(1.0,v.width()-(if small {28.0} else if rail {88.0} else {390.0}))
+        let layout=patch.layout(width,!small)
+        let generation=p.detail_generation
+        v.row("toolbar",ui.Box {gap:4.0,align:.Center}) {mut v=>
+            hero.text(mut v,"diff-label",s.catalog.text("Diff"),t,hero.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD,width:.Fill})
+            patch_layout(s,mut v,layout,
+                .PullRequests(.PatchLayout {generation,layout:.Unified}),
+                .PullRequests(.PatchLayout {generation,layout:.Split}))
+        }
+        let count=patch.doc.view.count(layout)
+        let shown=std.num.min(count,p.limits.diff)
+        let metrics=poradiff.ui.Metrics {compact:small || width<640.0,column:patch.column,focus:p.focus.position}
+        if p.focus.active() {
+            let frame=poradiff.ui.Viewport {width,metrics,top:p.focus.top(layout,metrics.height),
+                height:std.f32.min(count.to_f32()*metrics.height,std.f32.min(540.0,v.height()*0.55))}
+            let selection=p.revision
+            poradiff.ui.patch_viewport(mut v,"focused",patch.doc,layout,frame,0,t,{event=>
+                let .Scroll {top,column}=event else {return Msg.PullRequests(.ScrollFocus {generation,selection,top:frame.top,column:metrics.column})}
+                Msg.PullRequests(.ScrollFocus {generation,selection,top,column})
+            },{mut _v,move _row=>()},.None,{mut _v=>()},{mut _v,_gap=>()})
+            return
+        }
+        v.col("diff-lines",ui.Box {}) {mut v=>
+            for i in 0..shown {
+                v.row_ix(i,ui.Box {}) {mut v=>
+                    poradiff.ui.diff_row(mut v,patch.doc,layout,i,width,t,metrics)
+                }
+            }
+            if shown<count {more_review(s,mut v,t,.Diff)}
+        }
     }
 }
 

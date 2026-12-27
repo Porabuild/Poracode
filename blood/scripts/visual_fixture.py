@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import os
+import shutil
+import sys
 import sqlite3
 import subprocess
 import time
@@ -198,3 +201,48 @@ def seed_catalog(root: Path):
                 raise RuntimeError("The isolated source thread is missing")
     finally:
         db.close()
+
+
+def seed_review(home: Path, project: Path, env: dict[str, str]) -> dict[str, str]:
+    """Install a read-only forge inside a fresh, session-owned home."""
+    if home.is_symlink() or project.is_symlink() or not (project / ".git").is_dir():
+        raise ValueError("A disposable project and home are required")
+    root = home.resolve()
+    repo = project.resolve()
+    if "tmp" not in root.parts or not (root.is_relative_to(repo.parent) or repo.is_relative_to(root)):
+        raise ValueError("Only a shared disposable root can host the CLI fixture")
+    # Keep both the service's launch environment and its login shell inside
+    # the fixture. Refuse an existing profile and verify the actual command
+    # before configuring a remote, even on developer machines with a CLI.
+    tools = root / "review-tools"
+    tools.mkdir(mode=0o700)
+    cli = tools / ("gh.cmd" if os.name == "nt" else "gh")
+    source = REPO / "blood/tests/forge-read.py"
+    if os.name == "nt":
+        shutil.copyfile(source, tools / "forge-read.py")
+        cli.write_text(f'@"{sys.executable}" "%~dp0forge-read.py" %*\n')
+    else:
+        shutil.copyfile(source, cli)
+        cli.chmod(0o700)
+        with (root / ".bash_profile").open("x", encoding="utf-8") as shell:
+            shell.write('export PATH="$HOME/review-tools:/usr/bin:/bin:/usr/sbin:/sbin"\n')
+    local = dict(PATH=str(tools)+os.pathsep+env.get("PATH",""),
+                 GH_CONFIG_DIR=str(tools/"config"), DIRENV_DISABLE="1",
+                 GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0", NO_PROXY="localhost,127.0.0.1,::1")
+    if os.name != "nt":
+        local["SHELL"] = "/bin/bash"
+    test = {**env, **local, "HOME": str(root), "USERPROFILE": str(root)}
+    if os.name != "nt":
+        located = subprocess.run(["/bin/bash", "-lic", "command -v gh"], cwd=root,
+                                 env=test, capture_output=True, check=True, text=True)
+        if Path(located.stdout.strip()).resolve() != cli:
+            raise RuntimeError("The mock owner's shell must use the fixture CLI")
+    elif not shutil.which("gh", path=local["PATH"]) == str(cli):
+        raise RuntimeError("The mock user's PATH must resolve the fixture CLI")
+    # The fixture has no network operations. Block Git transports other
+    # than local files and direct external HTTP(S) to a closed local port.
+    for field in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        local[field] = "http://127.0.0.1:1"
+    subprocess.run(["git","remote","add","origin","https://github.com/example/garden.git"],
+                   cwd=repo,env={**test,**local},check=True,capture_output=True)
+    return local

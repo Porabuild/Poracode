@@ -4,13 +4,14 @@ namespace state
 /// immediately; details/files/diff run in parallel and threads/stack follow the
 /// authoritative details answer.
 pub fn PullRequests.select_key(mut p: PullRequests, mut c: Connection, key: str, worktree_path: str) -> bool {
-    if !p.open || p.host != c.host_id || p.epoch != c.epoch || c.phase != .Live { return false }
+    if !p.open || !pr_current_owner(p,c) || c.phase != .Live { return false }
     let found = -1i64
     for i in 0..p.entries.len() {
         if protocol.entry_key(p.entries[i].clone()) == key { found = i.to_i64(); break }
     }
     if found < 0 { return false }
     let entry = p.entries[found.to_u64()].clone()
+    p.clear_review_focus(mut c)
     reload_detail_pending(mut p, mut c)
     p.detail_generation += 1
     p.checkout.release(mut c)
@@ -96,7 +97,8 @@ priv fn issue_detail_reads(mut p: PullRequests, mut c: Connection) {
 }
 
 pub fn PullRequests.reload_detail(mut p: PullRequests, mut c: Connection) -> bool {
-    if !p.open || !p.selected || p.host != c.host_id || p.epoch != c.epoch || c.phase != .Live { return false }
+    if !p.open || !p.selected || !pr_current_owner(p,c) || c.phase != .Live { return false }
+    p.clear_review_focus(mut c)
     reload_detail_pending(mut p, mut c)
     p.detail_generation += 1
     p.load_error = ""
@@ -108,6 +110,7 @@ pub fn PullRequests.reload_detail(mut p: PullRequests, mut c: Connection) -> boo
 }
 
 pub fn PullRequests.deselect(mut p: PullRequests, mut c: Connection) {
+    p.clear_review_focus(mut c)
     reload_detail_pending(mut p, mut c)
     p.checkout.release(mut c)
     p.selection+=1
@@ -147,7 +150,7 @@ pub fn PullRequests.deselect(mut p: PullRequests, mut c: Connection) {
 }
 
 priv fn set_detail_error(mut p: PullRequests, mut c: Connection, message: str) {
-    for item in p.detail_pending { let _ = c.retract(item.token) }
+    for item in p.detail_pending { pr_release_token(p,mut c,item.token) }
     p.detail_pending.clear()
     p.load_error = message.clone()
     p.loading_detail = false

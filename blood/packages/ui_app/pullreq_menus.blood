@@ -154,16 +154,22 @@ priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
 priv fn more_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
     let p = s.pullreq
     let busy = p.busy()
-    menu_surface(s, mut v, "pullreq-more-menu", s.catalog.text("More actions"), t, small, width, 300.0, true) { mut v =>
-        if p.can_edit_pr() {
+    menu_surface(s, mut v, "pullreq-more-menu", s.catalog.text("More actions"), t, small, width, if small {430.0} else if width<710.0 {322.0} else {96.0}, true) { mut v =>
+        let expanded=small || width<710.0
+        if expanded && p.can_edit_pr() {
             menu_choice(s, mut v, "edit-title", s.catalog.text("Edit title"), t, small, false, busy, .PullRequests(.BeginEditTitle))
             menu_choice(s, mut v, "edit-body", s.catalog.text("Edit description"), t, small, false, busy, .PullRequests(.BeginEditBody))
         }
-                let copy_disabled = if p.pr is .Some(pr) { pr.url.is_empty() } else { true }
-        menu_choice(s, mut v, "copy-link", s.catalog.text("Copy link"), t, small, false, copy_disabled, .PullRequests(.CopyLink))
+        if expanded && p.pr is .Some(pr) && !pr.url.is_empty() {
+            menu_choice(s,mut v,"copy-link",s.catalog.text("Copy link"),t,small,false,false,.PullRequests(.CopyLink))
+            if protocol.external_link(pr.url) {
+                menu_choice(s,mut v,"open",s.catalog.text("Open on source host"),t,small,false,false,
+                    .PullRequests(.OpenSource(p.detail_generation)))
+            }
+        }
         menu_choice(s, mut v, "copy-number", s.catalog.text("Copy number"), t, small, false, false, .PullRequests(.CopyNumber))
         menu_choice(s, mut v, "refresh", s.catalog.text("Refresh"), t, small, false, false, .PullRequests(.RefreshDetail))
-        if can_review(s) {
+        if expanded && can_review(s) {
             menu_choice(s, mut v, "review", s.catalog.text("Review changes"), t, small, false, busy || p.read_only(), .PullRequests(.ToggleReview))
         }
     }

@@ -20,6 +20,7 @@ def window(source, replace):
         radioGroup: field ? 0 : (reserved >> 7) & 3,
         familyInput: field && !!(reserved & 4096),
         callbackInput: field && !!(reserved & 16384),
+        progressImage: !field && !!(reserved & 16384),
         expandable: !field && !!(reserved & 8192),
         choiceOption: !field && !!(reserved & 2048),
         rangeKind: field ? 0 : (reserved >> 9) & 3,
@@ -150,6 +151,7 @@ def host(source, replace):
     choiceList.setAttribute('role','listbox')
     choiceList.className='semantic-text'
     surface.append(choiceList)
+    const progressImages=[]
     const tabLists=[]
   function send(type = 0,""")
     return replace(source, "      sync(frame, type === ev.down)", """
@@ -188,5 +190,17 @@ def host(source, replace):
       const problem = frame.labels.filter(label => label.invalid).map(label => label.name || label.value).join('\\n')
       if (problem !== errors.textContent) errors.textContent = problem
       errors.hidden = !problem
-      const content = frame.labels.filter(label => !label.invalid).map(label => label.name || label.value).join('\\n')
+      const indicators=frame.labels.filter(label=>label.progressImage)
+      while(progressImages.length>indicators.length)progressImages.pop().remove()
+      for(const [index,indicator] of indicators.entries()){
+        if(!progressImages[index]){
+          const image=document.createElement('span')
+          image.className='semantic-text'
+          image.setAttribute('role','img')
+          surface.append(image)
+          progressImages.push(image)
+        }
+        progressImages[index].ariaLabel=indicator.name || indicator.value
+      }
+      const content = frame.labels.filter(label => !label.invalid && !label.progressImage).map(label => label.name || label.value).join('\\n')
       if (content !== names.textContent) names.textContent = content""")
