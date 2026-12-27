@@ -217,6 +217,13 @@ export function verifyDesktopNativeHelpers(resourceRoot, arches, platform = "win
   for (const helper of DESKTOP_HOST_HELPERS) {
     verifyStagedHelperTargets(resourceRoot, helper, hostTargets);
   }
+  if (arches.some((arch) => blood.includeBlood(process.env, platform, arch))) {
+    verifyStagedHelperTargets(
+      resourceRoot,
+      { dir: "relay", binary: "poracode-relay" },
+      hostTargets,
+    );
+  }
   if (platform === "win") {
     for (const binary of WINDOWS_HOSTD_ROLES) {
       verifyStagedHelperTargets(resourceRoot, { dir: "hostd", binary }, hostTargets);
@@ -469,7 +476,7 @@ async function main() {
     ]) {
       run("node", [script, ...targetArgs], { cwd: repoRoot, env: helperEnv });
     }
-    if (blood.includeBlood(helperEnv)) {
+    if (blood.includeBlood(helperEnv, platform, arch)) {
       run("node", ["scripts/prepare-relay.mjs", ...targetArgs], { cwd: repoRoot, env: helperEnv });
       run("node", ["scripts/prepare-blood-helpers.mjs"], { cwd: repoRoot, env: helperEnv });
     }
@@ -760,10 +767,9 @@ export function buildElectronBuilderConfig(
   const credstoreResources = includeCredstore
     ? '\n  - from: resources/credstore\n    to: credstore\n    filter:\n      - "**/*"'
     : "";
-  const bloodResources =
-    blood.includeBlood() && !(platform === "win" && arch === "arm64")
-      ? '\n  - from: resources/relay\n    to: relay\n    filter:\n      - "**/*"\n  - from: resources/blood-helpers\n    to: blood-helpers\n    filter:\n      - "**/*"'
-      : "";
+  const bloodResources = blood.includeBlood(process.env, platform, arch)
+    ? '\n  - from: resources/relay\n    to: relay\n    filter:\n      - "**/*"\n  - from: resources/blood-helpers\n    to: blood-helpers\n    filter:\n      - "**/*"'
+    : "";
   // electron-builder matches suffixes, so qualify exclusions with the Blood
   // directory. The identically named Rust helpers must keep their usual signing.
   const signedBloodFiles =

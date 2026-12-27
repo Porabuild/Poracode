@@ -32,6 +32,7 @@ import {
   type NativeSecretCodec,
 } from "@/shared/hostOwnership/ownedSecretKey";
 import {
+  bundledCredStoreBinary,
   credStoreStatus,
   tryResolveCredStoreBinary,
   type CredStoreCallOptions,
@@ -380,13 +381,6 @@ async function resolveLegacyDesktopSecretKey(lease: HostOwnerLease): Promise<str
   });
 }
 
-function bundledRustCredStoreBinary(resources: string): string {
-  const platformDir =
-    process.platform === "darwin" ? "darwin-universal" : `${process.platform}-${process.arch}`;
-  const fileName = process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";
-  return join(resources, "credstore", platformDir, fileName);
-}
-
 async function resolveDesktopSecretStorageKey(
   lease: HostOwnerLease,
   backend: DesktopHelperBackend,
@@ -404,10 +398,9 @@ async function resolveDesktopSecretStorageKey(
   }
   // A stale PORACODE_CREDSTORE_BIN cannot undo a forced or fallback Rust
   // selection. Ordinary launches keep the existing developer override.
-  const bundled = bundledRustCredStoreBinary(backend.resources);
-  const pinRust = backend.requested === "blood" || process.env.PORACODE_HELPER_BACKEND === "rust";
+  const bundled = bundledCredStoreBinary(backend.resources);
   const binaryPath =
-    tryResolveCredStoreBinary(pinRust ? { binaryPath: bundled } : {}) ??
+    tryResolveCredStoreBinary(backend.pinsHelperPaths() ? { binaryPath: bundled } : {}) ??
     (process.env.PORACODE_MOCK_AGENTS === "1" && existsSync(bundled) ? bundled : undefined);
   if (binaryPath) {
     const credStore = desktopCredStoreOptions(lease, binaryPath);

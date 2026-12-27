@@ -482,7 +482,7 @@ jobs:
         if: inputs.channel == 'nightly'
         shell: bash
         run: |
-          node scripts/prepare-relay.mjs --host-only --require
+          node scripts/prepare-relay.mjs --platform "${{ matrix.platform }}" --require
           node scripts/install-blood-helpers.mjs
 
       - name: Prepare package assets

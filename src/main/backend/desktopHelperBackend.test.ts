@@ -9,6 +9,7 @@ describe("desktop helper backend", () => {
     const root = resolve("tmp/missing runtime");
     const backend = await resolveDesktopHelpers(join(root, "missing-hostd"), root, "rust");
     expect(backend.requested).toBe("rust");
+    expect(backend.pinsHelperPaths({})).toBe(false);
     vi.stubEnv("PORACODE_HELPER_BACKEND", "blood");
     const missing = await resolveDesktopHelpers(join(root, "missing-hostd"), root, "rust");
     const env: NodeJS.ProcessEnv = {};
@@ -16,7 +17,9 @@ describe("desktop helper backend", () => {
     expect(missing.blood).toBe(false);
     expect(env.PORACODE_HELPER_FALLBACK).toBe("invalid");
     vi.stubEnv("PORACODE_HELPER_BACKEND", "rust");
-    expect((await resolveDesktopHelpers("absent", root, "blood")).requested).toBe("rust");
+    const forced = await resolveDesktopHelpers("absent", root, "blood");
+    expect(forced.requested).toBe("rust");
+    expect(forced.pinsHelperPaths()).toBe(true);
   });
 
   it("pins the CLI slots and supervisor discovery to the same set, clearing them together on fallback", () => {
@@ -53,6 +56,7 @@ describe("desktop helper backend", () => {
       PORACODE_RELAY_BIN: paths.relay,
     });
     backend.fallback("credentials");
+    expect(backend.pinsHelperPaths({})).toBe(true);
     backend.fallback("initialization");
     const next: string[] = [];
     backend.configure(next, env);

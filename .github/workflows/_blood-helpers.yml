@@ -136,6 +136,8 @@ jobs:
           AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
           AZURE_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_SIGNING_PUBLISHER_NAME }}
         run: node scripts/sign-windows-blood.mjs
+      - name: Verify the staged bundle with the host resolver
+        run: python scripts/build-blood-helpers.py --verify-staged
       - name: Freeze the verified resource tree
         run: |
           node scripts/prepare-blood-helpers.mjs --check

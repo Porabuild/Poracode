@@ -88,6 +88,20 @@ fn frame(spec: Spec, inventory: bool) -> Value {
     reply
 }
 
+// Run in every packaging job against the actual staged and, on releases,
+// signed files. This catches layout and version drift across JS and Rust.
+#[test]
+#[ignore = "requires a complete resources/blood-helpers tree for the current host"]
+fn staged_bundle_matches_host_contract() -> io::Result<()> {
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../resources")
+        .canonicalize()?;
+    let plan = Selection::resolve(Some(resources), true, None);
+    assert!(plan.active(), "staged Blood preflight: {}", plan.status());
+    assert_eq!(plan.verified().len(), SPECS.len());
+    Ok(())
+}
+
 #[test]
 fn verifies_every_slot_including_config_version_and_inventory_capability() {
     for spec in SPECS {

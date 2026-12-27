@@ -49,6 +49,10 @@ export class DesktopHelperBackend {
     return this.paths !== undefined;
   }
 
+  pinsHelperPaths(env: NodeJS.ProcessEnv = process.env) {
+    return this.requested === "blood" || env.PORACODE_HELPER_BACKEND === "rust";
+  }
+
   fallback(reason: "credentials" | "initialization") {
     if (!this.paths) return;
     this.paths = undefined;
@@ -60,7 +64,7 @@ export class DesktopHelperBackend {
     env.PORACODE_HELPER_RESOURCES = this.resources;
     delete env.PORACODE_HELPER_FALLBACK;
     if (this.failure) env.PORACODE_HELPER_FALLBACK = this.failure;
-    if (this.requested === "blood" || env.PORACODE_HELPER_BACKEND === "rust") {
+    if (this.pinsHelperPaths(env)) {
       for (const key of Object.keys(env))
         if (Object.hasOwn(overrides, key.toUpperCase())) delete env[key];
     }

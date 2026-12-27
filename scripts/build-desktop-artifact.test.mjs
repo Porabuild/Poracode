@@ -531,6 +531,21 @@ void test("desktop packaging verifies every required native helper target includ
   stageHelper("wsl-helpers/forge-http", "poracode-forge-http", ["linux-x64", "linux-arm64"]);
 
   verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win");
+  const previous = process.env.PORACODE_RELEASE_CHANNEL;
+  try {
+    process.env.PORACODE_RELEASE_CHANNEL = "nightly";
+    verifyDesktopNativeHelpers(root, ["arm64"], "win");
+    stageHelper("relay", "poracode-relay", ["win32-x64"]);
+    assert.throws(
+      () => verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win"),
+      /relay.*win32-arm64/u,
+    );
+    stageHelper("relay", "poracode-relay", ["win32-x64", "win32-arm64"]);
+    verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win");
+  } finally {
+    if (previous === undefined) delete process.env.PORACODE_RELEASE_CHANNEL;
+    else process.env.PORACODE_RELEASE_CHANNEL = previous;
+  }
   rmSync(join(root, "hostd/win32-arm64/poracode-hostd.exe"));
   assert.throws(() => verifyDesktopNativeHelpers(root, ["x64", "arm64"], "win"), /win32-arm64/u);
 });

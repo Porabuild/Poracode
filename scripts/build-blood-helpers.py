@@ -151,8 +151,6 @@ def build():
         run(sys.executable, "scripts/macos_universal.py", intel)
         return
     linux = sys.platform == "linux"
-    if os.name == "nt":
-        prefer_msvc_linker()
     prefix = CACHE / ("musl" if linux else "schannel")
     CACHE.mkdir(parents=True, exist_ok=True)
     if not prefix.exists():
@@ -177,6 +175,15 @@ def build():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
-    compiler(parser.parse_args().install)
-    build()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
+    mode.add_argument("--verify-staged", action="store_true", help="Run the real host resolver against the finished package")
+    args = parser.parse_args()
+    if os.name == "nt":
+        prefer_msvc_linker()
+    if args.verify_staged:
+        run("cargo", "test", "--locked", "--profile", "ci-release", "-p", "poracode-hello", "--lib",
+            "backend::tests::staged_bundle_matches_host_contract", "--", "--ignored", "--exact", cwd=NATIVE)
+    else:
+        compiler(args.install)
+        build()

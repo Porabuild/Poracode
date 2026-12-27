@@ -14,7 +14,9 @@ const directories = {
   execd: "execd",
 };
 
-function includeBlood(env = process.env) {
+function includeBlood(env = process.env, platform, arch) {
+  // An unspecified Windows architecture means a dual-architecture stage.
+  if ((platform === "win32" || platform === "win") && arch === "arm64") return false;
   return (
     env.PORACODE_INCLUDE_BLOOD_HELPERS === "1" ||
     (env.PORACODE_RELEASE_CHANNEL ?? env.PORACODE_CHANNEL) === "nightly"

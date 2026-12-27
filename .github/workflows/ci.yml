@@ -186,7 +186,7 @@ jobs:
         run: node --test scripts/resolve-release-version.test.mjs
 
       - name: Desktop packaging regression tests
-        run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs
+        run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs scripts/prepare-blood-helpers.test.mjs
 
       - name: Native resource checks
         run: |

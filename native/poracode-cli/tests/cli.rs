@@ -767,7 +767,7 @@ fn scheduled_service_does_not_add_unpinned_startup_probes() {
     let hostd = staged_helper(&resources, "hostd", "poracode-hostd");
     let execd = staged_helper(&resources, "execd", "execd-v1");
     let relay = staged_helper(&resources, "wsl-helpers/mcp-relay", "poracode-mcp-relay");
-    staged_helper(&resources, "credstore", "poracode-credstore");
+    let unpinned = staged_helper(&resources, "credstore", "poracode-credstore");
     write_executable(&hostd, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
     let output = output_command(
         cli()
@@ -777,6 +777,7 @@ fn scheduled_service_does_not_add_unpinned_startup_probes() {
             .env("PORACODE_EXECD_BIN", &execd)
             .env("PORACODE_MCP_RELAY_BIN", &relay)
             .env("PORACODE_PINNED_SERVICE_V2", "1")
+            .env("PORACODE_CREDSTORE_BIN", &unpinned)
             .env("PORACODE_HELPER_BACKEND", "blood"),
     )
     .expect("run service");
@@ -785,6 +786,7 @@ fn scheduled_service_does_not_add_unpinned_startup_probes() {
     assert!(args.contains(execd.to_str().expect("execd")));
     assert!(args.contains(relay.to_str().expect("relay")));
     assert!(!args.contains("--credstore"));
+    assert!(!args.contains(unpinned.to_str().expect("credstore")));
 }
 
 #[cfg(unix)]

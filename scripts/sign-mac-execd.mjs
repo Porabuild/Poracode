@@ -37,6 +37,24 @@ export function verifySignature(details, team) {
     throw new Error("Expected a timestamped, hardened Developer ID signature for the release team");
 }
 
+// codesign --display defaults to the host slice. Inspect every architecture
+// both immediately after signing and in the final package.
+export function verifyMacCodeSignature(path, team, run = spawnSync) {
+  const check = (tool, args) => {
+    const result = run(tool, args, { encoding: "utf8" });
+    if (result.status !== 0) throw new Error(`Cannot verify ${path} with ${tool} ${args[0]}`);
+    return result;
+  };
+  const codesign = "/usr/bin/codesign";
+  check(codesign, ["--verify", "--strict", "--all-architectures", path]);
+  const arches = check("lipo", ["-archs", path]).stdout.trim();
+  if (!arches) throw new Error("Missing Mach-O architecture");
+  for (const arch of arches.split(/\s+/u)) {
+    const details = check(codesign, ["--display", "--verbose=4", "--arch", arch, path]);
+    verifySignature(details.stderr, team);
+  }
+}
+
 export function signMacBlood(root, sign) {
   const arches = ["arm64", "x64"];
   for (const path of blood.verifyBlood(root, "darwin", arches)) sign(path);
@@ -77,12 +95,7 @@ async function main() {
           "runtime",
           path,
         ]);
-        execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--all-architectures", path]);
-        const details = spawnSync("/usr/bin/codesign", ["--display", "--verbose=4", path], {
-          encoding: "utf8",
-        });
-        if (details.status !== 0) throw new Error("Cannot inspect signed helper");
-        verifySignature(details.stderr, team);
+        verifyMacCodeSignature(path, team);
       };
       if (process.argv.includes("--blood-only"))
         signMacBlood(resolve("resources/blood-helpers"), sign);

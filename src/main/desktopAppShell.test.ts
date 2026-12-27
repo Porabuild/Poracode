@@ -86,7 +86,8 @@ vi.mock("./startupSettings", () => ({
   shouldStartMinimized: hoisted.shouldStartMinimized,
 }));
 
-vi.mock("@/shared/hostOwnership/rustCredStore", () => ({
+vi.mock("@/shared/hostOwnership/rustCredStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/hostOwnership/rustCredStore")>()),
   tryResolveCredStoreBinary: hoisted.tryResolveCredStoreBinary,
   credStoreStatus: hoisted.credStoreStatus,
 }));

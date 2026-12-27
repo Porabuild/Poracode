@@ -224,7 +224,7 @@ if (isMain(import.meta.url)) {
       process.platform,
       args.slice(2).length ? args.slice(2) : hostArches,
     );
-  } else if (blood.includeBlood()) {
+  } else if (blood.includeBlood(process.env, process.platform, process.arch)) {
     if (!args.length)
       execFileSync(
         process.execPath,

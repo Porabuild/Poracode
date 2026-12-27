@@ -55,9 +55,11 @@ const BLOOD_PACKAGING_PATHS = [
   /^blood-helpers\//u,
   /^build\/(?:blood-helpers\.cjs|after-pack\.cjs|signing\.yml)$/u,
   /^scripts\/(?:build-blood-helpers|prepare-blood-helpers|install-blood-helpers|sign-windows-blood|sign-mac-execd|mac-notarization-dependency)\./u,
-  /^scripts\/(?:build-desktop-artifact|assemble-server-tarball|verify-server-tarball-contents|prepare-execd)\.mjs$/u,
+  /^scripts\/(?:build-desktop-artifact|assemble-server-tarball|verify-server-tarball-contents|lib\/native-helper-prepare)\.mjs$/u,
+  /^scripts\/prepare-(?:execd|relay|mcp-relay|git-helper|usage-scanner|credstore)\.mjs$/u,
   /^native\/(?:crates\/poracode-hello\/|hostd\/src\/helper_backend\.rs$)/u,
   /^src\/shared\/contracts\/execd(?:Artifact)?\.ts$/u,
+  /^src\/shared\/(?:runtimeResourceInventory|windowsGuiExecutable)\.ts$/u,
   /^\.github\/workflows\/(?:ci|_blood-helpers|_build|_server-artifact|release-nightly)\.yml$/u,
 ];
 
@@ -233,7 +235,7 @@ function draftScope() {
   };
 }
 
-function readEventPaths(base, preflight) {
+function readEventPaths(base) {
   const head = process.env.CI_HEAD_SHA;
   if (![base, head].every((sha) => /^[0-9a-f]{40}$/u.test(sha ?? "") && sha !== "0".repeat(40))) {
     console.warn("::warning::Using the full change scope because the commit range is unavailable.");
@@ -258,7 +260,7 @@ function readEventPaths(base, preflight) {
     return null;
   }
 
-  return changedPaths(diff.stdout.split("\0"), preflight);
+  return diff.stdout.split("\0").filter(Boolean);
 }
 
 function helperRunners(changed, crateDirectories, preflight = false) {
@@ -445,8 +447,10 @@ async function main() {
       appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\n`);
     }
     // The native packaging guard has no release credentials or publishing.
-    const paths = workflow === "ci" ? readEventPaths(process.env.CI_BASE_SHA, true) : [];
-    const bloodHelpers = affectsBloodHelpers(paths ?? []);
+    // Unknown files elsewhere in a draft cannot mask a Blood edit. An
+    // unavailable diff itself must still run the native packaging guard.
+    const paths = workflow === "ci" ? readEventPaths(process.env.CI_BASE_SHA) : [];
+    const bloodHelpers = paths === null || affectsBloodHelpers(paths);
     const note = bloodHelpers
       ? "Draft PR checks include Blood packaging on all four build targets."
       : "Draft PR: heavy CI lanes are skipped until the PR is marked ready for review.";
@@ -471,10 +475,11 @@ async function main() {
       process.env.GITHUB_TOKEN,
     );
   }
-  const changed =
+  const paths =
     !explicitQualification && (branchPush || event === "pull_request" || mergeGroup)
-      ? readEventPaths(base, event === "pull_request")
+      ? readEventPaths(base)
       : null;
+  const changed = paths && changedPaths(paths, event === "pull_request");
   // PRs always get the fast tier so merges stay quick. The master push then runs
   // the full matrix on the combined tree, and breakage there is fixed forward.
   // An unknown diff still runs everything.

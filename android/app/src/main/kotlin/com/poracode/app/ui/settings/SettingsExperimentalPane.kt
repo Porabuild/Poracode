@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -114,6 +115,17 @@ internal fun SettingsExperimentalPane(
             item { Text(stringResource(R.string.settings_experimental_override)) }
         } else if (status.needsRestart) {
             item { Text(stringResource(R.string.settings_experimental_remote_restart)) }
+        }
+        if (!access.canWrite) {
+            item {
+                Text(
+                    stringResource(R.string.settings_write_denied),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else if (!loading && failure == null && mutation.settingsOutcome != null) {
+            item { SettingsMutationMessage(mutation.settingsOutcome) }
         }
     }
 }

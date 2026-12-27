@@ -21,7 +21,7 @@ import {
   publishBlood,
   validateBloodHello,
 } from "./prepare-blood-helpers.mjs";
-import { signMacBlood, verifySignature } from "./sign-mac-execd.mjs";
+import { signMacBlood, verifyMacCodeSignature, verifySignature } from "./sign-mac-execd.mjs";
 import { signWindowsBlood, windowsSigningOptions } from "./sign-windows-blood.mjs";
 import { installBlood } from "./install-blood-helpers.mjs";
 import { buildElectronBuilderConfig } from "./build-desktop-artifact.mjs";
@@ -96,6 +96,8 @@ void test("only Nightly and explicit opt-in package Blood, alongside Rust", () =
   assert.equal(blood.includeBlood({}), false);
   assert.equal(blood.includeBlood({ PORACODE_CHANNEL: "stable" }), false);
   assert.equal(blood.includeBlood({ PORACODE_CHANNEL: "nightly" }), true);
+  assert.equal(blood.includeBlood({ PORACODE_CHANNEL: "nightly" }, "win32", "arm64"), false);
+  assert.equal(blood.includeBlood({ PORACODE_CHANNEL: "nightly" }, "win", "x64"), true);
   assert.equal(
     blood.includeBlood({
       PORACODE_RELEASE_CHANNEL: "nightly",
@@ -117,6 +119,8 @@ void test("only Nightly and explicit opt-in package Blood, alongside Rust", () =
         if (channel === "nightly") {
           assert(dirs.includes("relay"));
           if (platform === "win") {
+            const armOnly = parse(buildElectronBuilderConfig("branded", "win", true, "arm64"));
+            assert(!armOnly.extraResources.some(({ to }) => to === "blood-helpers"));
             assert.equal(
               config.win.signExts.filter((item) => item.startsWith("!blood-helpers")).length,
               5,
@@ -222,6 +226,24 @@ void test("macOS signs all seven files and refreshes the byte inventory", (t) =>
     assert.throws(() =>
       verifySignature(signature.filter((value) => value !== field).join("\n"), "FIXTURE"),
     );
+  const inspect = (intel) => (_tool, args) => {
+    if (args[0] === "--verify") {
+      assert.deepEqual(args, ["--verify", "--strict", "--all-architectures", "binary"]);
+      return { status: 0 };
+    }
+    if (args[0] === "-archs") return { status: 0, stdout: "arm64 x86_64\n" };
+    assert.equal(args[2], "--arch");
+    return args[3] === "x86_64" ? intel : { status: 0, stderr: signature.join("\n") };
+  };
+  verifyMacCodeSignature("binary", "FIXTURE", inspect({ status: 0, stderr: signature.join("\n") }));
+  assert.throws(
+    () => verifyMacCodeSignature("binary", "FIXTURE", inspect({ status: 1 })),
+    /--display/u,
+  );
+  assert.throws(
+    () => verifyMacCodeSignature("binary", "FIXTURE", inspect({ status: 0, stderr: "adhoc" })),
+    /Developer ID/u,
+  );
 });
 
 void test("Windows uses the signed GUI executor and scanner and rejects a missing signature", async (t) => {
@@ -292,6 +314,11 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "blood-helpers/execd/main.blood",
     "scripts/prepare-blood-helpers.mjs",
     "scripts/build-blood-helpers.py",
+    "scripts/prepare-credstore.mjs",
+    "scripts/prepare-relay.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+    "src/shared/runtimeResourceInventory.ts",
+    "src/shared/windowsGuiExecutable.ts",
     "build/blood-helpers.cjs",
   ])
     assert(affectsBloodHelpers([path]));
@@ -305,7 +332,19 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "win32-x64",
   ]);
   assert(build.steps.some((step) => step.run?.includes("build-blood-helpers.py --install")));
+  const resolver = build.steps.findIndex((step) =>
+    step.run?.includes("build-blood-helpers.py --verify-staged"),
+  );
+  assert(resolver > build.steps.findIndex((step) => step.run?.includes("sign-windows-blood.mjs")));
+  assert(resolver < build.steps.findIndex((step) => step.run?.includes("tar -cf")));
   const ci = workflow("ci").jobs;
+  assert(
+    ci.lint.steps.some((step) => step.run?.includes("scripts/prepare-blood-helpers.test.mjs")),
+  );
+  const relay = workflow("_build").jobs.build.steps.find((step) =>
+    step.run?.includes("node scripts/install-blood-helpers.mjs"),
+  );
+  assert.match(relay.run, /prepare-relay\.mjs --platform/u);
   assert(ci.ci_gate.needs.includes("blood_helpers"));
   assert.equal(ci.blood_helpers.secrets, undefined);
   assert.equal(workflow("release-nightly").jobs.blood_helpers.with.release, true);
