@@ -8495,23 +8495,29 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
    its top-right corner and the page stay fixed. The card reserves no header
    row; the toolbar's footprint (two icon buttons plus its padding) is
    reserved only where code would otherwise run beneath it. */
+/* Compact icon buttons inherit the phone tap minimum even with a fine
+   pointer. Use their actual footprint for both the card and the wrap float. */
 .lc-chat-markdown .lc-chat-code-fence {
-  --lc-code-fence-toolbar-width: calc(3rem + 0.5em);
-  --lc-code-fence-toolbar-height: calc(1.5rem + 0.5em);
+  --lc-code-fence-action-size: var(--m-tap-min, 1.5rem);
+  --lc-code-fence-toolbar-width: calc(2 * var(--lc-code-fence-action-size) + 0.5em);
+  --lc-code-fence-toolbar-height: calc(var(--lc-code-fence-action-size) + 0.5em);
 }
 @media (pointer: coarse) {
   .lc-chat-markdown .lc-chat-code-fence {
-    --lc-code-fence-toolbar-width: calc(5.5rem + 0.5em);
-    --lc-code-fence-toolbar-height: calc(2.75rem + 0.5em);
+    --lc-code-fence-action-size: max(2.75rem, var(--m-tap-min, 0px));
   }
 }
 .lc-chat-markdown .lc-chat-code-fence-viewport {
   min-width: 0;
   max-width: 100%;
-  /* A one-line fence still holds the overlaid controls. */
   min-height: var(--lc-code-fence-toolbar-height);
   padding: 0.375em 0.5em;
   overscroll-behavior-x: contain;
+}
+/* Center the body only while it is shorter than the controls. Keep the
+   normal block formatting context so wrapped text can flow past the float. */
+.lc-chat-markdown .lc-chat-code-fence-viewport > * {
+  translate: 0 max(0px, calc((var(--lc-code-fence-toolbar-height) - 0.75em) / 2 - 50%));
 }
 /* Opaque and flush with the card's top and right edges, so code scrolled
    beneath the controls never shows through or beside them. */
