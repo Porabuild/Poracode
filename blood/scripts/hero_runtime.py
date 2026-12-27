@@ -67,6 +67,15 @@ def render(cache, src, replace):
     # Use the release's linear compositor, text atlas and Canvas 2D fallback.
     # Keep Poracode's configurable fonts and grapheme-aware wrapping.
     src = adapter(cache)["adapt_render"](src)
+    # The first opaque window rectangle supplies the ground for the separate
+    # Canvas overlay. Native and WebGPU already composite in linear light.
+    src = 'import { blackBackdrop } from "./backdrop.js";\n' + src
+    src = replace(src, """            half(fill) === 0 && half(fill + 2) === 0 && half(fill + 4) === 0) {
+          ctx.fillStyle = 'rgba(0,0,0,' + (1 - linToSrgbByte(1 - fillA)/255) + ')'""",
+                  """            fillA > 0 && fillA < 1 && !(data.getUint32(QUAD.flags, true) & QUAD_OVERLAY) &&
+            data.getFloat32(QUAD.rect, true) === 0 && data.getFloat32(QUAD.rect + 4, true) === 0 &&
+            data.getFloat32(QUAD.rect + 8, true) === w && data.getFloat32(QUAD.rect + 12, true) === h) {
+          ctx.fillStyle = blackBackdrop(half, QUAD.fill, fill, linToSrgbUnit) ?? color(fill)""")
     src = replace(src, "import { makeTextAtlas, paintLines }", "import { makeTextAtlas }")
     src = 'import { paintParagraph } from "./text.js";\nimport { faceStack } from "./themes.js";\n' + src
     src = replace(src, "paintLines(ink, r, tx, by, scale)", "paintParagraph(ink, r, tx, by, scale)")
