@@ -83,6 +83,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if s.prefs.failed {
         hero.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
+    if d.active=="profile" {profile_view(s,mut v,width);return}
     if d.active=="appearance" {appearance_content(s,mut v,width);return}
     for i in 0..s.form.rows.len() { setting(s,mut v,i,width) }
     if d.active=="general" {pin_trigger(s,mut v)}

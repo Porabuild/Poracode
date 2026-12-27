@@ -13,21 +13,36 @@ pub enum OptionsAction {
     OpenThread { index:u64 }
 }
 
+/// Only the visible section owns its pending reads and draft controls.
+priv fn Model.leave_section(mut s:Model) {
+    if s.directory.active=="appearance" {s.appearance_leave()}
+    if s.directory.active=="profile" {s.close_profile()}
+}
+
+priv fn Model.enter_section(mut s:Model) {
+    s.form.populate(s.connection,s.prefs,s.directory.active)
+    match s.directory.active {
+        "appearance"=>s.appearance_activate()
+        "profile"=>s.open_profile()
+        "changelog"=>s.releases.acknowledge(false)
+        _=>()
+    }
+}
+
 pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
     s.close_navigation()
     if s.workflow.open { s.workflow_action(.Close) }
     if s.page!=.Settings {s.return_page=s.page}
-    if s.page==.Settings && s.directory.active=="appearance" && section!="appearance" {s.appearance_leave()}
     s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
     s.links.refresh(s.directory,s.prefs,s.catalog)
     s.pin_selector.open=false
+    if s.directory.index(section).is_none() {return}
+    if s.page==.Settings && section!=s.directory.active {s.leave_section()}
     if !s.directory.select(section,direct) {return}
     s.directory.detail=direct
     s.directory.paired=false
     s.page=.Settings
-    s.form.populate(s.connection,s.prefs,section)
-    if section=="appearance" {s.appearance_activate()}
-    if section=="changelog" {s.releases.acknowledge(false)}
+    s.enter_section()
 }
 
 pub fn Model.options_action(mut s:Model, action:OptionsAction) {
@@ -37,11 +52,10 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         .Select { index,generation }=>{
             if generation!=s.directory.generation || index>=s.directory.pages.len() {return}
             let id=s.directory.pages[index].id.clone()
-            if s.directory.active=="appearance" && id!="appearance" {s.appearance_leave()}
+            if s.directory.active!=id {s.leave_section()}
             let _=s.directory.select(id,false)
-            s.form.populate(s.connection,s.prefs,id)
-            if id=="appearance" {s.appearance_activate()}
-            if id=="changelog" {s.releases.acknowledge(false);s.releases.reload=true}
+            s.enter_section()
+            if id=="changelog" {s.releases.reload=true}
         }
         .Host=>if !s.connection.host_id.is_empty() {s.directory.paired=true;s.directory.detail=false}
         .PrivacyPolicy=>s.directory.link=1
@@ -51,11 +65,12 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
         .Back=>{
             if s.form.pick.is_some() {s.form.pick=.None}
             else {
-                if s.directory.active=="appearance" {s.appearance_leave()}
+                s.leave_section()
                 if !s.directory.back() {s.page=s.return_page}
+                else {s.directory.active="general";s.form.populate(s.connection,s.prefs,"general")}
             }
         }
-        .Close=>{if s.directory.active=="appearance" {s.appearance_leave()};s.page=s.return_page;s.form.pick=.None}
+        .Close=>{s.leave_section();s.page=s.return_page;s.form.pick=.None}
         .Pick {index,revision}=>{
             if revision==s.form.revision && index<s.form.rows.len() && !s.form.rows[index].read_only {s.form.pick=.Some(index)}
         }
@@ -177,7 +192,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let glass=glass_enabled(s)
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
-        if !s.pin_selector.open && s.form.pick.is_none() {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
@@ -202,15 +217,16 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
             })}) { mut v =>
                 if small {options_header(s,mut v,true,false)}
                 let appearance_page=s.directory.active=="appearance"
-                let side_pad:f32=if small && appearance_page {11.2} else if small {14.0} else {24.0}
-                let top_pad:f32=if small {if appearance_page {8.0} else {4.0}} else {16.0}
-                let bottom_pad:f32=if appearance_page {if small {72.0} else {32.0}} else {side_pad}
-                let width=std.f32.min(view_width,if appearance_page {968.0} else {1008.0})
+                let page_layout=appearance_page || s.directory.active=="profile"
+                let side_pad:f32=if small && page_layout {11.2} else if small {14.0} else {24.0}
+                let top_pad:f32=if small {if page_layout {8.0} else {4.0}} else {16.0}
+                let bottom_pad:f32=if page_layout {if small {72.0} else {32.0}} else {side_pad}
+                let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
                 let gap:f32=if appearance_page {
                     if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
                 } else if s.appearance.density=="compact" {12.0} else if s.appearance.density=="spacious" {18.0} else {14.0}
                 v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
-                    if !small && s.directory.active!="appearance" {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})}
+                    if !small && !page_layout {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})}
                     settings_content(s,mut v,width-2.0*side_pad)
                 }
             }
@@ -219,4 +235,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
     else if s.pin_selector.open {sidebar_selector(s,mut v)}
     if s.directory.active=="appearance" {appearance_modals(s,mut v)}
+    if s.profile.open {profile_modals(s,mut v)}
 }

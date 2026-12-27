@@ -41,6 +41,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
         } else {
             copy.git.visible = false
             match shot.scene {
+                "settings-profile" | "settings-profile-costs" | "settings-profile-share"=>if !copy.profile.open {fail .Bootstrap}
                 "gh-actions"=>if !copy.gh_actions.open {fail .Bootstrap}
                 "project-settings"=>if !copy.project_options.open {fail .Bootstrap}
                 "pull-requests"=>if !copy.pullreq.open {fail .Bootstrap}
@@ -52,7 +53,8 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 }
             }
         }
-        if shot.scene=="settings" || shot.scene=="settings-appearance" || shot.scene=="whats-new" {
+        let profile=shot.scene=="settings-profile" || shot.scene=="settings-profile-costs" || shot.scene=="settings-profile-share"
+        if shot.scene=="settings" || shot.scene=="settings-appearance" || shot.scene=="whats-new" || profile {
             // The paired capture is a second client of the Electron-owned
             // desktop. Include the same machine-specific destinations.
             copy.managed=true
@@ -63,7 +65,19 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 if !copy.prefs.accept_local("{\"themeMode\":${std.json.encode(shot.theme)}}") {fail .Bootstrap}
                 copy.device_values()
             }
-            if shot.scene=="whats-new" {copy.release_action(.Open)}
+            if profile {
+                if shot.scene=="settings-profile-costs" {copy.profile_action(.Tab {index:1})}
+                if shot.scene=="settings-profile-share" {
+                    copy.profile_action(.OpenShare)
+                    if !copy.profile.share_open {fail .Bootstrap}
+                    // Verify the exact clipboard pixels without modifying the
+                    // workstation clipboard during automated inspections.
+                    let .Some(card)=share_card_pixels(copy) else {fail .Install}
+                    let image_bytes:Option<Vec<u8>>=try image.png_encode(card)
+                    let .Some(png)=image_bytes else {fail .Install}
+                    std.sys.Fs.write_atomic("${shot.file}.card.png",png.view_of()) catch {std.sys.IoError {..}=>fail .Install}
+                }
+            } else if shot.scene=="whats-new" {copy.release_action(.Open)}
             else {copy.open_options(if shot.scene=="settings" {"general"} else {"appearance"},false)}
         }
         let options = hero.capture.Options {

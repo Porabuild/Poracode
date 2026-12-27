@@ -1,0 +1,125 @@
+namespace ui_app
+
+priv fn pv_metric_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, tokens_available: bool, active_index: u64) {
+    let labels = s.catalog
+    let items:Vec<hero.Item> = [
+        hero.Item { key:"prompts", label:labels.text("Prompts").to_owned() },
+        hero.Item { key:"tokens", label:labels.text("Tokens").to_owned(), disabled:!tokens_available }
+    ]
+    profile_tabs(s,mut v,"metric",items.view_of(),active_index,t,.Activity)
+}
+
+priv fn pv_activity(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, width:f32, narrow:bool) {
+    let core_pending = core.is_none() && s.profile.data.core_loading
+    let tokens_pending = tokens.is_none() && s.profile.data.tokens_loading
+    let tokens_available = tokens is .Some(tk) && tk.available
+    let picked = s.profile.picked_metric
+    let metric = if picked == "tokens" && !tokens_available { "prompts" }
+        else if picked.is_empty() { if tokens_available { "tokens" } else { "prompts" } } else { picked.clone() }
+    pv_identity(s, mut v, t, width, narrow)
+    pv_activity_card(s, mut v, t, core, tokens, metric, tokens_available,
+        tokens_pending, core_pending, width, narrow)
+    pv_stat_strip(s, mut v, t, core, tokens, core_pending, tokens_pending, width, narrow)
+    pv_insights_section(s, mut v, t, core, tokens, width, narrow)
+    pv_plugins(s, mut v, t, core, core_pending, tokens_pending, width)
+    pv_breakdowns(s, mut v, t, core, tokens, metric, tokens_available,
+        core_pending, tokens_pending, width, narrow)
+}
+
+priv fn pv_activity_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, metric:str, tokens_available:bool, tokens_pending:bool,
+    core_pending:bool, width:f32, narrow:bool) {
+    let labels = s.catalog
+    let window = s.profile.data.selection.window.clone()
+    let picked = s.profile.picked_metric
+    let primary_is_tokens = metric == "tokens" || (picked.is_empty() && tokens_pending)
+    let token_label = labels.text(if window == "all" { "Lifetime tokens" } else { "Total tokens" })
+    let primary_label = if primary_is_tokens { token_label } else { labels.text("Total prompts") }
+    let secondary_label = if primary_is_tokens { labels.text("Total prompts") } else { token_label }
+    let has_tokens = tokens is .Some(_)
+    let tokens_ready = tokens_available && has_tokens
+    v.col("activity",ui.Box {w:.Fixed(width),gap:24.0,pad:ui.Insets.all(if narrow {17.0} else {21.0}),style:v.style(pv_surface(t,8.0))}) { mut v =>
+        if narrow {
+            v.col("primary",ui.Box {gap:5.0,min_h:if compact(s.surface,v.width()) {163.0} else {170.0},pad:ui.Insets {bottom:20.0}}) {mut v=>
+                pv_activity_primary(s,mut v,t,core,tokens,primary_is_tokens,primary_label,
+                    secondary_label,core_pending,tokens_pending,tokens_ready,width-34.0)
+            }
+            v.col("chart",ui.Box {gap:16.0}) {mut v=>
+                pv_activity_heatmap(s,mut v,t,core,tokens,metric,tokens_available,core_pending,tokens_pending,width-34.0)
+            }
+        } else {
+            let left_w=(width-66.0)/3.0
+            v.row("split", ui.Box { gap:24.0, align:.Start }) { mut v =>
+                v.col("primary", ui.Box { w:.Fixed(left_w),gap:6.0,min_h:162.0,pad:ui.Insets {right:24.0} }) { mut v =>
+                    pv_activity_primary(s, mut v, t, core,tokens, primary_is_tokens, primary_label,
+                        secondary_label, core_pending, tokens_pending, tokens_ready, left_w)
+                }
+                v.col("chart", ui.Box { w:.Fill,gap:16.0 }) { mut v =>
+                    pv_activity_heatmap(s, mut v, t, core,tokens, metric,tokens_available,
+                        core_pending, tokens_pending, width-left_w-66.0)
+                }
+            }
+        }
+    }
+}
+
+priv fn pv_activity_primary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, primary_is_tokens:bool, primary_label:str, secondary_label:str,
+    core_pending:bool, tokens_pending:bool, tokens_ready:bool, width:f32) {
+    let labels = s.catalog
+    hero.text(mut v, "label", primary_label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+    if primary_is_tokens {
+        let pending = tokens is .None && tokens_pending
+        if pending {
+            hero.skeleton(mut v, "value", t, 116.0, 34.0)
+            hero.skeleton(mut v, "sub", t, 180.0, 12.0)
+        } else if tokens_ready && tokens is .Some(tk) {
+            hero.text(mut v, "value", state.profile_compact(tk.lifetime_tokens.to_f64()), t,
+                hero.Text {size:if v.width()>=1278.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if v.width()>=1278.0 {45.0} else {36.0},width:.Fill})
+            let peak_ok = !tk.incomplete_peak && !tk.peak_day.is_empty()
+            let sub = if peak_ok {
+                "${labels.text("Peak day")}: ${state.profile_compact(tk.peak_day_tokens.to_f64())} · ${state.profile_day_label(tk.peak_day)}"
+            } else if core is .Some(c) {
+                "${labels.text("Total threads")}: ${state.profile_number(c.totals.total_threads)}"
+            } else { "" }
+            if sub.is_empty() {
+                if core_pending && tokens_pending { hero.skeleton(mut v, "sub", t, 180.0, 12.0) }
+            } else { hero.text(mut v, "sub", sub, t, hero.Text { size:11.0, muted:true, width:.Fill }) }
+        } else {
+            hero.text(mut v, "value", "-", t, hero.Text { size:30.0, face:ui.FACE_SEMIBOLD })
+            if core is .Some(c) {
+                let sub = "${labels.text("Total threads")}: ${state.profile_number(c.totals.total_threads)}"
+                hero.text(mut v, "sub", sub, t, hero.Text { size:11.0, muted:true, width:.Fill })
+            }
+        }
+        v.col("secondary", ui.Box { gap:4.0, pad:ui.Insets {top:if width>240.0 {24.0} else {20.0}} }) { mut v =>
+            hero.text(mut v, "label", secondary_label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+            if core_pending && core.is_none() {
+                hero.skeleton(mut v, "value", t, 72.0, 16.0)
+            } else if core is .Some(c) {
+                hero.text(mut v, "value", state.profile_number(c.totals.total_prompts), t,
+                    hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+            } else { hero.text(mut v, "value", "-", t, hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill}) }
+        }
+    } else {
+        if core_pending || core.is_none() {
+            hero.skeleton(mut v, "value", t, 116.0, 34.0)
+            if core_pending && tokens_pending { hero.skeleton(mut v, "sub", t, 180.0, 12.0) }
+        } else if core is .Some(c) {
+            hero.text(mut v, "value", state.profile_number(c.totals.total_prompts), t,
+                hero.Text {size:if v.width()>=1278.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if v.width()>=1278.0 {45.0} else {36.0},width:.Fill})
+            let sub = "${labels.text("Total threads")}: ${state.profile_number(c.totals.total_threads)}"
+            hero.text(mut v, "sub", sub, t, hero.Text { size:11.0, muted:true, width:.Fill })
+        }
+        v.col("secondary", ui.Box { gap:4.0, pad:ui.Insets {top:if width>240.0 {24.0} else {20.0}} }) { mut v =>
+            hero.text(mut v, "label", secondary_label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+            if tokens_pending && tokens.is_none() {
+                hero.skeleton(mut v, "value", t, 72.0, 16.0)
+            } else if tokens_ready && tokens is .Some(tk) {
+                hero.text(mut v, "value", state.profile_compact(tk.lifetime_tokens.to_f64()), t,
+                    hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+            } else { hero.text(mut v, "value", "-", t, hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill}) }
+        }
+    }
+}

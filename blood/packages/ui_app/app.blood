@@ -69,6 +69,9 @@ pub enum Msg {
     Thread { index: u64 }
     Settings
     Appearance {action:AppearanceAction}
+    Profile { event:ProfileAction }
+    ProfileTab { group:ProfileGroup, nav:hero.Navigation }
+    ProfileBreakdown {event:hero.PickerEvent}
 }
 
 pub struct Model {
@@ -95,6 +98,7 @@ pub struct Model {
     pub prefs:state.Preferences = state.Preferences {}
     pub appearance:state.Appearance=state.Appearance {}
     pub appearance_ui:AppearanceUi
+    pub profile:Profile = Profile {}
     pub platform:str="linux"
     pub remote_session:bool=false
     pub native_material:bool=false
@@ -283,6 +287,16 @@ impl ui.App<Msg> for Model {
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
             .Options(action) => s.options_action(action)
             .Appearance(action)=>s.appearance_action(action,mut cmds)
+            .ProfileBreakdown(event)=>if s.profile.open && s.profile.tab==1 {
+                if picker_key(mut s.profile.dimension,event,mut cmds) is .Some(key) {
+                    s.profile_action(.Breakdown {key:move key})
+                }
+            }
+            .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)
+            .Profile(event)=>if s.profile.open && s.page==.Settings && s.directory.active=="profile" {
+                s.profile_action(event)
+                s.update_profile()
+            }
             .Pins(e)=>s.edit_sidebar(e,mut cmds)
             .SidebarLink {index,generation}=>s.visit_link(index,generation)
             .Overflow(skip)=>{s.navigation.skip=skip;s.navigation.menu=.Overflow}

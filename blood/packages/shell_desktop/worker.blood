@@ -186,6 +186,11 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.selection.finish(serial,copied)
             scene.invalidate()
         }
+        if model.profile.copy_pending {
+            let ok=share_profile(model)
+            model.profile_copy_result(ok,std.sys.Clock.now()/1000000)
+            scene.invalidate()
+        }
         if theme_io(mut model,jobs) {scene.invalidate()}
         if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}
         if model.managed && jobs.len()<16 && model.additions.learning.take(model.connection) is .Some(job) {
@@ -206,8 +211,9 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         }
         if sync_window_style(mut style,mut sh,mut model) {scene.invalidate()}
         let pre_tick=model.pullreq.revision
+        let copy_due=model.profile.copied_until
         model.tick_reads(std.sys.Clock.now()/1000000)
-        if pre_tick!=model.pullreq.revision {scene.invalidate()}
+        if pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
         model.track_controls(scene)

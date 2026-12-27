@@ -1,0 +1,230 @@
+namespace state
+
+// Pure display formatting shared by the profile views and insight facts.
+
+priv fn profile_pow10(n:u64) -> u64 {
+    let value = 1u64
+    for _i in 0..n { value *= 10u64 }
+    move value
+}
+
+priv fn profile_padded(n:u64, width:u64) -> str {
+    let text = "$n"
+    if text.len() >= width { return text }
+    let out = ""
+    for _i in 0..(width - text.len()) { out.push("0") }
+    out.push(text)
+    move out
+}
+
+priv fn profile_fixed_parts(value:f64, decimals:u64) -> (str,str) {
+    let scale = profile_pow10(decimals).to_f64()
+    let rounded = std.f64.floor(value * scale + 0.5)
+    let whole = if rounded >= 9007199254740991.0 { 9007199254740991u64 } else { rounded.to_u64() }
+    let base = profile_pow10(decimals)
+    ("${whole / base}", profile_padded(whole % base, decimals))
+}
+
+priv fn profile_decimal_sep(locale:str) -> str {
+    match locale {
+        "de" | "fr" | "es" | "pt-BR" | "ru" | "uk" | "pl" | "tr" | "vi" | "it" | "nl" | "id" => ","
+        _ => "."
+    }
+}
+
+priv fn profile_suffix_currency(locale:str) -> bool {
+    match locale {
+        "de" | "fr" | "es" | "pt-BR" | "ru" | "uk" | "pl" | "tr" | "vi" | "it" | "nl" | "id" => true
+        _ => false
+    }
+}
+
+priv fn profile_currency_decimals(currency:str) -> u64 {
+    match currency {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "HUF" => 0
+        "BHD" | "KWD" | "OMR" | "JOD" | "TND" | "LYD" | "IQD" => 3
+        "CLF" | "UYW" => 4
+        _ => 2
+    }
+}
+
+priv fn profile_currency_symbol(currency:str) -> str {
+    match currency {
+        "USD" | "CAD" | "AUD" | "NZD" | "SGD" | "HKD" => "$"
+        "EUR" => "€"
+        "GBP" => "£"
+        "JPY" | "CNY" => "¥"
+        "KRW" => "₩"
+        "INR" => "₹"
+        "RUB" => "₽"
+        "TRY" => "₺"
+        "PLN" => "zł"
+        "ILS" => "₪"
+        "CHF" => "CHF"
+        _ => ""
+    }
+}
+
+priv fn profile_decimal_text(value:f64, decimals:u64, locale:str) -> str {
+    let (whole, frac) = profile_fixed_parts(value, decimals)
+    if decimals == 0 { return whole }
+    "${whole}${profile_decimal_sep(locale)}$frac"
+}
+
+priv fn profile_subcent_text(value:f64, locale:str) -> str {
+    let lead = 0u64
+    let scaled = value
+    while scaled < 1.0 && lead < 18u64 {
+        scaled *= 10.0
+        lead += 1u64
+    }
+    let decimals = std.num.min(14u64, lead + 4u64)
+    let (whole, frac) = profile_fixed_parts(value, decimals)
+    let end = frac.len()
+    let keep = 2u64
+    while end > keep && frac.byte(end - 1) == 48 { end -= 1 }
+    let digits = frac[0..end]
+    "${whole}${profile_decimal_sep(locale)}$digits"
+}
+
+// Format an amount in a currency. Currencies use their native minor units;
+// sub-cent values keep up to five significant digits instead of rounding to
+// a false zero.
+pub fn profile_cost(amount:f64, currency:str, locale:str) -> str {
+    if !amount.is_finite() { return "0" }
+    let negative = amount < 0.0
+    let abs = std.f64.abs(amount)
+    let decimals = profile_currency_decimals(currency)
+    let number = if abs > 0.0 && abs < 0.01 {
+        profile_subcent_text(abs, locale)
+    } else {
+        profile_decimal_text(abs, decimals, locale)
+    }
+    let symbol = profile_currency_symbol(currency)
+    let suffix = profile_suffix_currency(locale)
+    let nbsp = " "
+    let sign = if negative { "-" } else { "" }
+    let text = if !symbol.is_empty() {
+        if suffix { "${sign}${number}${nbsp}${symbol}" } else { "${sign}${symbol}${number}" }
+    } else if suffix {
+        "${sign}${number}${nbsp}${currency}"
+    } else {
+        "${sign}${currency}${nbsp}${number}"
+    }
+    move text
+}
+
+// Compact count formatting matching the profile cards ("290.3M", "1.2K").
+pub fn profile_compact(value:f64) -> str {
+    if !value.is_finite() || value <= 0.0 { return "0" }
+    for (limit, suffix) in [(1000000000000.0f64, "T"), (1000000000.0f64, "B"), (1000000.0f64, "M"), (1000.0f64, "K")] {
+        if value >= limit {
+            let scaled = value / limit
+            if scaled >= 100.0 {
+                let whole = std.f64.floor(scaled + 0.5).to_u64()
+                return "${whole}$suffix"
+            }
+            let tenths = std.f64.floor(scaled * 10.0 + 0.5).to_u64()
+            let whole = tenths / 10u64
+            let part = tenths % 10u64
+            if part == 0u64 { return "${whole}$suffix" }
+            return "${whole}.${part}$suffix"
+        }
+    }
+    "${std.f64.floor(value + 0.5).to_u64()}"
+}
+
+// Percentage share from a 0..1 fraction, e.g. "<0.1%", "4.7%", "60%".
+pub fn profile_share(fraction:f64) -> str {
+    if !fraction.is_finite() || fraction <= 0.0 { return "0%" }
+    let pct = fraction * 100.0
+    if pct < 0.1 { return "<0.1%" }
+    if pct >= 10.0 { return "${std.f64.floor(pct + 0.5).to_u64()}%" }
+    let tenths = std.f64.floor(pct * 10.0 + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let part = tenths % 10u64
+    if part == 0u64 { return "${whole}%" }
+    "${whole}.${part}%"
+}
+
+// Human task duration: "1h 27m", "5m 3s", "42s", or "-" for zero.
+pub fn profile_duration(ms:f64) -> str {
+    if !ms.is_finite() || ms <= 0.0 { return "-" }
+    let seconds = std.f64.floor(ms / 1000.0 + 0.5).to_u64()
+    let hours = seconds / 3600u64
+    let minutes = (seconds % 3600u64) / 60u64
+    let rest = seconds % 60u64
+    if hours > 0u64 { return "${hours}h ${minutes}m" }
+    if minutes > 0u64 { return "${minutes}m ${rest}s" }
+    "${rest}s"
+}
+
+pub fn profile_month_name(month:u64) -> view str {
+    match month {
+        1 => "Jan", 2 => "Feb", 3 => "Mar", 4 => "Apr", 5 => "May", 6 => "Jun"
+        7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", 12 => "Dec"
+        _ => ""
+    }
+}
+
+// Short local calendar label for a YYYY-MM-DD key ("Nov 14").
+pub fn profile_day_label(day:str) -> str {
+    let first = day.find("-") ?? day.len()
+    if first >= day.len() { return day.clone() }
+    let rest = day[first + 1..day.len()]
+    let second = rest.find("-") ?? rest.len()
+    if second >= rest.len() { return day.clone() }
+    let month_text = rest[0..second]
+    let day_text = rest[second + 1..rest.len()]
+    let month = std.text.parse_u64(month_text) ?? 0u64
+    let number = std.text.parse_u64(day_text) ?? 0u64
+    if month == 0u64 || number == 0u64 { return day.clone() }
+    let name = profile_month_name(month)
+    if name.is_empty() { return day.clone() }
+    "${name} $number"
+}
+
+pub fn profile_weekday(day:str) -> str {
+    let date = std.time.parse_date(day) catch { std.Malformed { .. } => return "" }
+    match std.time.weekday(date) {
+        .Mon => "Monday", .Tue => "Tuesday", .Wed => "Wednesday", .Thu => "Thursday"
+        .Fri => "Friday", .Sat => "Saturday", .Sun => "Sunday"
+    }
+}
+
+pub fn profile_hour_label(hour:u64) -> str {
+    let h = hour % 24u64
+    let twelve = if h % 12u64 == 0u64 { 12u64 } else { h % 12u64 }
+    let period = if h < 12u64 { "AM" } else { "PM" }
+    "$twelve $period"
+}
+
+pub fn profile_hour_clock(hour:u64) -> str {
+    let h = hour % 24u64
+    let twelve = if h % 12u64 == 0u64 { 12u64 } else { h % 12u64 }
+    let period = if h < 12u64 { "AM" } else { "PM" }
+    "$twelve $period"
+}
+
+priv fn profile_upper(scalar:u32) -> u32 {
+    if scalar >= 97 && scalar <= 122 { scalar - 32 } else { scalar }
+}
+
+pub fn profile_initials(name:str) -> str {
+    let trimmed = name.trim()
+    if trimmed.is_empty() { return "?" }
+    let parts = trimmed.split(" ")
+    let kept:Vec<str> = []
+    for part in parts { if !part.trim_view().is_empty() { kept.push(part.clone()) } }
+    if kept.is_empty() { return "?" }
+    let out = ""
+    let first = kept[0]
+    let end = std.text.next_grapheme(first, 0)
+    for ch in first[0..end].chars() { std.text.push_scalar(mut out, profile_upper(ch)) }
+    if kept.len() > 1u64 {
+        let last = kept[kept.len() - 1u64]
+        let tail = std.text.next_grapheme(last, 0)
+        for ch in last[0..tail].chars() { std.text.push_scalar(mut out, profile_upper(ch)) }
+    }
+    move out
+}

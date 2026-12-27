@@ -1,0 +1,298 @@
+namespace ui_app
+
+pub enum ProfileAction {
+    Retry
+    OpenShare,CloseShare,CopyShare
+    Tab { index:u64 }
+    Window { index:u64 }
+    Metric { index:u64 }
+    ToggleDevice
+    PickDevice { id:str }
+    ToggleAccount
+    PickAccount { key:str }
+    OpenEdit
+    CloseEdit
+    EditName { value:str }
+    EditHandle { value:str }
+    PickColor { color:str }
+    SaveEdit
+    OpenModel { key:str }
+    CloseModel
+    ToggleInfo { key:str }
+    BreakdownPicker {open:bool}
+    Breakdown { key:str }
+    ChartMetric { index:u64 }
+    PickCurrency { code:str }
+    Pricing
+    InsightPage { page:u64, motion:i32 }
+}
+
+pub struct Profile {
+    pub open:bool = false
+    pub device_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub account_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub data:state.Profile = state.Profile.new()
+    pub tab:u64 = 0
+    pub picked_metric:str = ""
+    pub device_open:bool = false
+    pub account_open:bool = false
+    pub share_open:bool=false
+    pub copy_pending:bool=false
+    pub copied_until:u64=0
+    pub edit_open:bool = false
+    pub edit_name:str = ""
+    pub edit_handle:str = ""
+    pub edit_color:str = ""
+    pub edit_saving:bool = false
+    pub edit_error:str = ""
+    pub model_key:str = ""
+    pub info:str = ""
+    pub breakdown:str = "models"
+    pub dimension_open:bool=false
+    pub dimension:hero.PickerState=empty_picker()
+    pub reported_currency:str = ""
+    pub chart_metric:str = "cost"
+    pub pricing_open:bool = false
+    pub insight_page:u64 = 0
+    pub insight_dir:i32 = 0
+    pub insight_key:str = ""
+    pub revision:u64 = 0
+}
+
+priv fn profile_window(index:u64) -> str {
+    match index { 0 => "7d", 1 => "30d", _ => "all" }
+}
+
+priv fn profile_insight_signature(data:state.Profile) -> str {
+    let sig = "${data.selection.window}|${data.selection.scope}|${data.selection.device}|${data.selection.provider}"
+    if data.core is .Some(core) {
+        sig.push("|${core.device.id}|${core.totals.total_prompts}|${core.totals.total_threads}")
+        for account in core.accounts {
+            sig.push("|${account.key}:${state.profile_number(account.count.to_u64())}")
+        }
+    }
+    if data.tokens is .Some(tokens) { sig.push("|${tokens.lifetime_tokens}") }
+    for card in data.cards { sig.push("|${card.id}") }
+    move sig
+}
+
+pub fn Model.open_profile(mut s:Model) {
+    if s.profile.open {return}
+    let now=s.connection.wall_ms
+    s.profile.data.offset_minutes=(protocol.wall_time(s.device_zone,now)-now)/60000
+    s.profile.tab=0
+    s.profile.picked_metric=""
+    let options:Vec<hero.Item>=[]
+    for (id,label) in [("models","Models"),("days","Daily costs"),("accounts","Accounts"),("providers","Providers")] {
+        options.push(hero.Item {key:id.clone(),label:s.catalog.text(label).to_owned()})
+    }
+    s.profile.dimension=make_picker(move options,s.profile.breakdown)
+    s.profile.open = true
+    s.profile.device_open = false
+    s.profile.account_open = false
+    s.profile.edit_open = false
+    s.profile.edit_saving = false
+    s.profile.edit_error = ""
+    s.profile.model_key = ""
+    s.profile.info = ""
+    s.profile.revision += 1u64
+    s.profile.data.open(mut s.connection, s.catalog)
+    s.profile.insight_key = profile_insight_signature(s.profile.data)
+    s.profile.insight_page = 0u64
+    s.profile.insight_dir = 0
+}
+
+pub fn Model.close_profile(mut s:Model) {
+    if !s.profile.open { return }
+    s.dismiss_profile_share()
+    s.profile.dimension_open=false
+    s.profile.dimension=empty_picker()
+    s.profile.open = false
+    s.profile.device_open = false
+    s.profile.account_open = false
+    s.profile.edit_open = false
+    s.profile.edit_saving = false
+    s.profile.model_key = ""
+    s.profile.info = ""
+    s.profile.data.close(mut s.connection)
+    s.profile.revision += 1u64
+}
+
+pub fn Model.update_profile(mut s:Model) {
+    s.profile.data.tick(mut s.connection, s.catalog, s.profile.open)
+    if s.profile.share_open && !s.can_share_profile() {s.dismiss_profile_share()}
+    if s.profile.open {
+        let signature = profile_insight_signature(s.profile.data)
+        if signature != s.profile.insight_key {
+            s.profile.insight_key = move signature
+            s.profile.insight_page = 0u64
+            s.profile.insight_dir = 0
+        }
+        if s.profile.edit_saving && !s.profile.data.saving {
+            s.profile.edit_saving = false
+            if s.profile.data.save_error.is_empty() {
+                s.profile.edit_open = false
+                s.profile.edit_error = ""
+            } else {
+                let code = s.profile.data.save_error.clone()
+                s.profile.edit_error = if code == "invalid-response" || code == "host-error" || code == "offline" || code == "permission-denied" {
+                    s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned()
+                } else { code }
+            }
+        }
+        if s.profile.data.core is .None {
+            s.profile.edit_open = false
+            s.profile.edit_saving = false
+        }
+    }
+}
+
+pub fn Model.profile_action(mut s:Model, event:ProfileAction) {
+    match event {
+        .OpenShare=>if !profile_overlay(s) && s.can_share_profile() {s.profile.share_open=true}
+        .CloseShare=>s.dismiss_profile_share()
+        .CopyShare=>if s.profile.share_open && s.can_share_profile() {s.profile.copy_pending=true}
+        .Retry => s.profile.data.retry(mut s.connection)
+        .Tab { index } => {
+            if index <= 1u64 && index != s.profile.tab {
+                s.profile.tab = index
+                s.profile.device_open = false
+                s.profile.account_open = false
+                s.profile.insight_dir = 0
+            }
+        }
+        .Window { index } => {
+            if index > 2u64 { return }
+            s.profile.device_open = false
+            s.profile.account_open = false
+            s.profile.data.set_window(mut s.connection, profile_window(index))
+        }
+        .Metric { index } => {
+            if index == 0u64 { s.profile.picked_metric = "prompts" }
+            else if index == 1u64 && s.profile.data.tokens is .Some(tokens) && tokens.available {
+                s.profile.picked_metric = "tokens"
+            }
+        }
+        .ToggleDevice => {
+            s.profile.device_open = !s.profile.device_open
+            s.profile.account_open = false
+        }
+        .PickDevice { id } => {
+            s.profile.device_open = false
+            s.profile.account_open = false
+            s.profile.edit_open = false
+            s.profile.edit_saving = false
+            s.profile.edit_error = ""
+            if id == "all" {
+                s.profile.data.select(mut s.connection, "all", "")
+            } else {
+                s.profile.data.select(mut s.connection, "device", id)
+            }
+        }
+        .ToggleAccount => {
+            s.profile.account_open = !s.profile.account_open
+            s.profile.device_open = false
+        }
+        .PickAccount { key } => {
+            s.profile.account_open = false
+            s.profile.data.set_provider(mut s.connection, key)
+        }
+        .OpenEdit => {
+            if !s.profile.data.can_edit_identity() || s.profile.data.saving ||
+                !s.connection.permits("profile-identity") { return }
+            let .Some(identity) = s.profile.data.identity.clone() else { return }
+            s.profile.edit_name = identity.name.clone()
+            s.profile.edit_handle = identity.handle.clone()
+            let palette = protocol.profile_avatar_palette()
+            if palette.contains(identity.avatar_color) {
+                s.profile.edit_color = identity.avatar_color.clone()
+            } else {
+                s.profile.edit_color = palette[0].clone()
+            }
+            s.profile.edit_error = ""
+            s.profile.edit_open = true
+            s.profile.device_open = false
+            s.profile.account_open = false
+            s.profile.model_key = ""
+            s.profile.info = ""
+        }
+        .CloseEdit => {
+            if s.profile.edit_saving { return }
+            s.profile.edit_open = false
+            s.profile.edit_error = ""
+        }
+        .EditName { value } => {
+            if value.len() <= 240u64 { s.profile.edit_name = value.clone() }
+        }
+        .EditHandle { value } => {
+            let filtered = protocol.profile_handle_filter(value)
+            if filtered.len() <= 40u64 { s.profile.edit_handle = move filtered }
+        }
+        .PickColor { color } => {
+            if protocol.profile_avatar_palette().contains(color) { s.profile.edit_color = color.clone() }
+        }
+        .SaveEdit => {
+            if s.profile.edit_saving || !s.profile.edit_open { return }
+            let .Some(current) = s.profile.data.identity.clone() else { return }
+            let trimmed = s.profile.edit_name.trim().clone()
+            let name = if trimmed.is_empty() { current.name.clone() } else { trimmed }
+            let next = protocol.ProfileIdentity {
+                name:move name, handle:s.profile.edit_handle.clone()
+                avatar_color:s.profile.edit_color.clone(), plan:current.plan.clone()
+            }
+            if !protocol.profile_identity_valid(next) {
+                s.profile.edit_error = s.catalog.text("Enter a valid name.").to_owned()
+                return
+            }
+            if !s.profile.data.save_identity(mut s.connection, next) {
+                s.profile.edit_error = s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned()
+                return
+            }
+            s.profile.edit_saving = true
+            s.profile.edit_error = ""
+        }
+        .OpenModel { key } => {
+            if s.profile.data.tokens is .Some(tokens) && tokens.costs is .Some(costs) {
+                if state.profile_model_in_cost(costs.clone(), key).is_some() {
+                    s.profile.model_key = key.clone()
+                    s.profile.edit_open = false
+                    s.profile.info = ""
+                }
+            }
+        }
+        .CloseModel => s.profile.model_key = ""
+        .ToggleInfo { key } => {
+            if s.profile.info == key { s.profile.info = "" } else { s.profile.info = key.clone() }
+            s.profile.edit_open = false
+            s.profile.model_key = ""
+        }
+        .BreakdownPicker(open)=>s.profile.dimension_open=open && s.profile.tab==1
+        .Breakdown { key } => {
+            if key == "models" || key == "days" || key == "accounts" || key == "providers" {
+                if s.profile.dimension_open {
+                    let keys:Vec<str>=[key.clone()]
+                    s.profile.dimension.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(),.Single)
+                }
+                s.profile.dimension_open=false
+                s.profile.breakdown=key.clone()
+            }
+        }
+        .ChartMetric { index } => {
+            if index == 0u64 { s.profile.chart_metric = "cost" }
+            else if index == 1u64 { s.profile.chart_metric = "tokens" }
+        }
+        .PickCurrency { code } => {
+            if !code.is_empty() { s.profile.reported_currency = code.clone() }
+        }
+        .Pricing => s.profile.pricing_open = !s.profile.pricing_open
+        .InsightPage { page, motion } => {
+            let total = s.profile.data.cards.len()
+            let pages = if total == 0u64 { 1u64 } else { (total + 5u64) / 6u64 }
+            if page < pages {
+                s.profile.insight_page = page
+                s.profile.insight_dir = motion
+            }
+        }
+    }
+    s.profile.revision += 1u64
+}

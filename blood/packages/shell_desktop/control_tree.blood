@@ -13,7 +13,7 @@ priv struct Control {
 
 /// Project the same visible hit rectangles and semantic names as ui.web.
 /// Exclude field values and inherited controls underneath modal backdrops.
-priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32) -> Vec<Control> {
+priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32,profile:bool) -> Vec<Control> {
     let capacity = std.num.max<u64>(scene.slab.v.decl.len(),scene.slab.shown.ghost_cap)
     let mirror = ui.engine.Projected { hits:Vec.with_capacity<ui.engine.Hit>(capacity), runs:[], quads:[] }
     scene.project_controls(mut mirror)
@@ -27,8 +27,10 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32) -> Vec<Control> {
         if at.x >= w || at.y >= h || at.w <= 0.0 || at.h <= 0.0 ||
             at.x + at.w <= 0.0 || at.y + at.h <= 0.0 { continue }
         let tab = node.role is .Button && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
+        let form_tab=profile && !modal && node.role is .Button && node.label_len>0 && node.value_len>0 &&
+            (node.flags & ui.SELECTABLE)!=0
         let option=node.role is .ListItem && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
-        let role = if node.role is .TextField && ui_app.appearance_font(hit.id.bits) {"combobox"} else if option {"option"} else if tab { "tab" } else if node.role is .Button && node.value_len>0 && ui_app.appearance_slider(hit.id.bits)>0 {"slider"} else if (node.flags & ui.SELECTABLE)!=0 && ui_app.appearance_group(hit.id.bits)>0 {"radio"} else { match node.role { .TextField => "textbox", .Switch => "switch", _ => "button" } }
+        let role = if node.role is .TextField && ui_app.appearance_font(hit.id.bits) {"combobox"} else if option {"option"} else if tab || form_tab { "tab" } else if node.role is .Button && node.value_len>0 && ui_app.appearance_slider(hit.id.bits)>0 {"slider"} else if (node.flags & ui.SELECTABLE)!=0 && ui_app.appearance_group(hit.id.bits)>0 {"radio"} else { match node.role { .TextField => "textbox", .Switch => "switch", _ => "button" } }
         let first = if tab || option { node.value_at.to_u64() } else { node.label_at.to_u64() }
         let end = first + (if tab || option { node.value_len.to_u64() } else { node.label_len.to_u64() })
         if end > bytes.len() { continue }
@@ -53,6 +55,6 @@ pub fn write_controls(mut model: ui_app.Model, size: hero.capture.Size, path: st
     scene.prefer(.Instant)
     scene.input(mut model,.Tick(1000000000))
     let _ = scene.step_host_with(model,mut platform) { state,mut v => ui.App.draw(state,mut v) }
-    let data = std.json.encode(controls(scene,w,h))
+    let data = std.json.encode(controls(scene,w,h,model.profile.open))
     std.sys.Fs.write_atomic(path,data) catch { std.sys.IoError { .. } => fail .Install }
 }

@@ -221,6 +221,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.explorer = Explorer {}
         s.fork = state.Fork {}
         s.meter = Meter {}
+        s.close_profile()
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()
@@ -252,6 +253,8 @@ pub fn Model.reconcile(mut s: Model) {
     s.project_options.reconcile(mut s.connection)
     s.update_automations()
     s.update_pullreq()
+    if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
+    if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
     if s.connection.phase != .Live { return }
     if s.page == .Conversation || s.connection.usage.token != 0 { s.connection.hydrate_usage(false) }
     s.update_meter()

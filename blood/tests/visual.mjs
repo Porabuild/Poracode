@@ -19,7 +19,12 @@ assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
 const pair = exchangeBudget(session.root);
 const root = join(repo, "tmp/pr-shots/blood");
-const settingsScene = (scene) => scene === "settings" || scene === "settings-appearance";
+const profileScene = (scene) =>
+  scene === "settings-profile" ||
+  scene === "settings-profile-costs" ||
+  scene === "settings-profile-share";
+const settingsScene = (scene) =>
+  scene === "settings" || scene === "settings-appearance" || profileScene(scene);
 const serverMenu = (scene) => scene === "tools-servers" || scene === "draft-servers";
 const addMenu = (scene) => scene === "tools-add" || serverMenu(scene);
 const rich = (scene) => scene === "tools" || scene === "tools-add" || scene === "tools-servers";
@@ -65,6 +70,7 @@ async function nativeCapture(thread, selected) {
     env.PORACODE_CAPTURE_THREAD_ID = thread;
   const pane = selected.find((name) => utilityScenes.includes(name));
   if (pane) env.PORACODE_CAPTURE_PANE = pane;
+  if (selected.some(profileScene)) env.PORACODE_CAPTURE_PANE = "settings-profile";
   if (selected.includes("workflow")) env.PORACODE_CAPTURE_PANE = "workflow";
   if (selected.some(gitPane))
     env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
@@ -274,7 +280,8 @@ async function browserCapture(client, dir, scene, resized = false) {
     else await press(page, target);
   };
   if (settingsScene(client.current) && !settingsScene(scene)) {
-    if (compact && client.current === "settings-appearance") await select("Return to app");
+    if (compact && client.current !== "settings") await select("Return to app");
+    if (compact && profileScene(client.current)) await select("Return to app");
     await select("Return to app");
     client.current = "home";
   }
@@ -360,25 +367,39 @@ async function browserCapture(client, dir, scene, resized = false) {
     } else if (compact && client.current !== scene && client.current !== "settings") {
       await select("Return to app");
     }
-    const label = scene === "settings-appearance" ? "Appearance" : "General";
+    if (compact && profileScene(scene) && !profileScene(client.current)) {
+      if (reference) await referenceThread(page, "Desktop Settings").click({ timeout: 7000 });
+      else await select("Desktop Settings Agents, skills, MCP, plugins, usage, and more");
+    } else if (compact && !profileScene(scene) && profileScene(client.current))
+      await select("Return to app");
+    const label = profileScene(scene)
+      ? "Profile"
+      : scene === "settings-appearance"
+        ? "Appearance"
+        : "General";
     const destination = reference
       ? referenceThread(page, label)
       : button(
           page,
           compact
-            ? label === "Appearance"
-              ? "Appearance Theme and chat font size"
-              : "General Language, home scope, and shortcuts"
+            ? profileScene(scene)
+              ? "Profile Identity and usage stats"
+              : label === "Appearance"
+                ? "Appearance Theme and chat font size"
+                : "General Language, home scope, and shortcuts"
             : label,
         );
     await destination.waitFor({ timeout: 7000 });
     if (!compact || scene !== "settings") {
       if (reference) await destination.click({ timeout: 7000 });
       else await press(page, destination);
-      const body = reference
-        ? page.locator('[data-settings-scroll-area="true"]').first()
-        : button(page, scene === "settings-appearance" ? "System" : "Language");
-      await body.waitFor({ timeout: 7000 });
+      if (profileScene(scene)) await waitProfile(page, scene, reference);
+      else {
+        const body = reference
+          ? page.locator('[data-settings-scroll-area="true"]').first()
+          : button(page, scene === "settings-appearance" ? "System" : "Language");
+        await body.waitFor({ timeout: 7000 });
+      }
     }
   } else if (onThread(scene)) {
     if (compact && client.current === "thread-open" && scene !== "thread-open") {
@@ -522,6 +543,18 @@ async function photograph(client, dir, scene) {
   return { file, label: reference ? "React PWA" : "Blood Wasm" };
 }
 
+async function waitProfile(page, scene, reference) {
+  await page
+    .getByRole("button", { name: "Edit", exact: true, disabled: false })
+    .first()
+    .waitFor({ timeout: 7000 });
+  if (scene === "settings-profile-costs") {
+    const costs = page.getByRole("tab", { name: "Costs", exact: true }).first();
+    if (reference) await costs.click({ timeout: 7000 });
+    else await press(page, costs);
+  }
+}
+
 async function openServers(page, reference, scene) {
   if (reference) {
     const action = page
@@ -644,12 +677,21 @@ async function referenceCapture(dir, viewport, mode, scene) {
     } else if (settingsScene(scene)) {
       await electron.evaluate(
         (section) => window.__poracodeDev.stores.panel.getState().openSettingsSection(section),
-        scene === "settings-appearance" ? "appearance" : "general",
+        profileScene(scene)
+          ? "profile"
+          : scene === "settings-appearance"
+            ? "appearance"
+            : "general",
       );
       await electron
         .locator('[data-settings-scroll-area="true"]')
         .first()
         .waitFor({ timeout: 7000 });
+      if (profileScene(scene)) await waitProfile(electron, scene, true);
+      if (scene === "settings-profile-share") {
+        await button(electron, "Share").click({ timeout: 7000 });
+        await button(electron, "Copy image").waitFor({ timeout: 7000 });
+      }
     } else if (onThread(scene)) {
       await electron.evaluate(async (name) => {
         const navigation = await window.__poracodeDev.loadThreadNavigation();
@@ -728,8 +770,20 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await electron.evaluate(() => {
         window.__poracodeDev.stores.panel.getState().setGitHubActionsContext(null);
       });
-    if (serverMenu(scene)) await electron.keyboard.press("Escape");
-    await electron.keyboard.press("Escape");
+    if (scene === "settings-profile-share" && (await button(electron, "Copy image").isVisible())) {
+      await electron.keyboard.press("Escape");
+      await button(electron, "Copy image").waitFor({ state: "detached", timeout: 7000 });
+    }
+    if (settingsScene(scene)) {
+      await electron.evaluate(() => window.__poracodeDev.stores.panel.getState().closeSettings());
+      await electron
+        .locator('[data-settings-scroll-area="true"]')
+        .first()
+        .waitFor({ state: "detached", timeout: 7000 });
+    } else {
+      if (serverMenu(scene)) await electron.keyboard.press("Escape");
+      await electron.keyboard.press("Escape");
+    }
     await cdp.send("Emulation.clearDeviceMetricsOverride");
     await cdp.detach();
   }
@@ -756,8 +810,23 @@ async function main() {
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
     const selected = scenes.split(",");
+    if (selected.some(profileScene)) {
+      // Only a validated disposable mock owner can receive this synthetic
+      // identity. Never render a workstation account in the visual evidence.
+      const seeded = await electron.evaluate(async () => {
+        const result = await window.poracode.setProfileIdentity({
+          name: "Example User",
+          handle: "example",
+          avatarColor: "oklch(0.62 0.11 245)",
+          plan: "Local",
+        });
+        return result.identity?.name === "Example User";
+      });
+      assert.equal(seeded, true, "The mock owner must accept the sample identity");
+      await nativeCapture("", selected.filter(profileScene));
+    }
     const regular = selected.filter(
-      (x) => !rich(x) && x !== "workflow" && !utilityScenes.includes(x),
+      (x) => !rich(x) && x !== "workflow" && !profileScene(x) && !utilityScenes.includes(x),
     );
     for (const scene of selected.filter((item) => utilityScenes.includes(item)))
       await nativeCapture(scene === "project-settings" ? thread : "", [scene]);
@@ -774,7 +843,12 @@ async function main() {
       await nativeCapture(sample, selected.filter(rich));
     }
     const groups = [
-      { items: selected.filter((scene) => !utilityScenes.includes(scene)), settings: {} },
+      {
+        items: selected.filter(
+          (scene) => !utilityScenes.includes(scene) && scene !== "settings-profile-share",
+        ),
+        settings: {},
+      },
       ...selected
         .filter((scene) => utilityScenes.includes(scene))
         .map((scene) => ({
@@ -789,6 +863,22 @@ async function main() {
         })),
     ];
     for (const mode of themes.split(",")) {
+      // Share depends on a local desktop clipboard and is hidden on
+      // paired browsers. The browser test checks its absence there.
+      if (selected.includes("settings-profile-share")) {
+        const scene = "settings-profile-share";
+        for (const size of dimensions.split(",")) {
+          const [width, height] = size.split("x").map(Number);
+          const viewport = { width, height };
+          const dir = join(root, scene, mode, size);
+          const captures = [
+            await referenceCapture(dir, viewport, mode, scene),
+            { label: "Blood Desktop", file: join(dir, "desktop.png") },
+          ];
+          const title = [scene, mode, size].join(" · ");
+          console.log(title, JSON.stringify(await sheet(dir, title, captures, mode, viewport)));
+        }
+      }
       for (const { items, settings } of groups) {
         if (!items.length) continue;
         // A selected page can be resized in place. Keep independent browser
@@ -861,7 +951,7 @@ try {
     error.name,
     String(error.message)
       .replace(/(?:wss?|https?):\S+/gu, "[local test URL]")
-      .slice(0, 480),
+      .slice(0, 1050),
   );
   process.exitCode = 1;
 } finally {

@@ -24,6 +24,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_automations=panel=="automations"
             let open_actions = panel == "gh-actions"
             let open_project_options=panel=="project-settings"
+            let open_settings=panel=="settings-profile"
             for _step in 0..1024 {
                 if model.connection.phase != .Live {
                     let event = socket.receive(15000)?
@@ -35,6 +36,14 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                 model.reconcile()
                 message_times(mut model)
                 let .Some(next) = model.connection.take() else {
+                    if selected && open_settings {
+                        open_settings=false
+                        model.managed=true
+                        model.remote_session=false
+                        model.open_options("profile",true)
+                        if !model.profile.open {fail .Bootstrap}
+                        continue
+                    }
                     if selected && open_project_options {
                         open_project_options=false
                         model.open_project_options()
@@ -84,6 +93,10 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         continue
                     }
                     if selected {
+                        if panel=="settings-profile" && model.profile.data.core.is_none() {
+                            std.sys.Stdio.eprintln("No profile core response from the capture host.")
+                            fail .Bootstrap
+                        }
                         if panel == "workflow" && model.workflow.run.is_none() { fail .Bootstrap }
                         if panel == "diff" && model.git.repo.patch.lines.is_empty() { std.sys.Stdio.eprintln("Empty diff for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }
                         return move socket

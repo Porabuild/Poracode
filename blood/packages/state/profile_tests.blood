@@ -1,0 +1,557 @@
+namespace state
+
+priv fn pr_fixture(name:str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn pr_schema_text() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+priv fn pr_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, pr_fixture("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, pr_fixture("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, pr_fixture("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    s.nonce = "profile-test"
+    s.phase = .Live
+    s.scopes = protocol.ALL_SCOPES
+    s.wall_ms = 2000000000000
+    s.contract = .Some(protocol.Schema.load(pr_schema_text()?)?)
+    move s
+}
+
+priv fn pr_core_a() -> str {
+    r#"{"scope":"device","device":{"id":"dev-a","label":"Laptop A","platform":"darwin","isCurrent":true},"generatedAt":1000,"timezoneOffsetMinutes":0,"identity":{"name":"Alice","handle":"alice","avatarColor":"oklch(0.62 0.11 245)","plan":"Local"},"totals":{"totalThreads":3,"totalPrompts":4,"messagesSent":5,"goalsSet":2,"longestTaskMs":12000,"currentStreakDays":1,"longestStreakDays":1,"activeDays":2},"promptHeatmap":{"metric":"prompts","windowDays":7,"max":3,"cells":[{"day":"2026-10-14","count":1,"intensity":2},{"day":"2026-10-15","count":0,"intensity":0},{"day":"2026-10-16","count":3,"intensity":4},{"day":"2026-10-17","count":0,"intensity":0}]},"insights":{"topProvider":{"key":"alpha","label":"Alpha","count":4,"percent":100},"topReasoning":{"key":"high","label":"High","count":2,"percent":50},"fastModePercent":50,"mostActiveHour":{"hour":14,"label":"2 PM","count":3},"skillsExplored":2,"totalSkillsUsed":3,"workflowRuns":1,"subagentRuns":4,"mcpToolCalls":10},"providers":[{"key":"alpha","label":"Alpha","count":4,"percent":100}],"accounts":[{"key":"alpha:work","label":"Alpha - work","count":4,"percent":100}],"models":[{"key":"alpha:work\u001fmdl-a","label":"mdl-a (Alpha - work)","count":4,"percent":100}],"modes":[{"key":"chat","label":"Chat","count":3,"percent":100}],"skills":[{"name":"skill-a","displayName":"Skill A","kind":"skill","runCount":3}],"mcps":[{"name":"mcp-a","displayName":"MCP A","kind":"mcp","runCount":5}],"aiActions":[{"type":"commit","label":"AI commits","count":2,"topProvider":"Alpha"}],"availableAccounts":[{"key":"alpha:work","label":"Alpha - work"}]}"#
+}
+
+priv fn pr_core_b() -> str {
+    r#"{"scope":"device","device":{"id":"dev-b","label":"Remote Box","platform":"linux"},"generatedAt":2000,"timezoneOffsetMinutes":0,"identity":{"name":"Alice","handle":"alice","avatarColor":"oklch(0.62 0.11 245)"},"totals":{"totalThreads":2,"totalPrompts":6,"messagesSent":7,"goalsSet":1,"longestTaskMs":30000,"currentStreakDays":1,"longestStreakDays":1,"activeDays":2},"promptHeatmap":{"metric":"prompts","windowDays":7,"max":4,"cells":[{"day":"2026-10-14","count":0,"intensity":0},{"day":"2026-10-15","count":2,"intensity":2},{"day":"2026-10-16","count":0,"intensity":0},{"day":"2026-10-17","count":4,"intensity":4}]},"insights":{"topProvider":{"key":"beta","label":"Beta","count":6,"percent":100},"topReasoning":{"key":"high","label":"High","count":6,"percent":100},"fastModePercent":0,"mostActiveHour":{"hour":14,"label":"2 PM","count":5},"skillsExplored":3,"totalSkillsUsed":4,"workflowRuns":2,"subagentRuns":6,"mcpToolCalls":20},"providers":[{"key":"beta","label":"Beta","count":6,"percent":100}],"accounts":[{"key":"beta:default","label":"Beta - default","count":6,"percent":100}],"models":[{"key":"beta:default\u001fmdl-b","label":"mdl-b (Beta - default)","count":6,"percent":100}],"modes":[{"key":"cli","label":"CLI","count":2,"percent":100}],"skills":[{"name":"skill-a","displayName":"Skill A","kind":"skill","runCount":2}],"mcps":[{"name":"mcp-b","displayName":"MCP B","kind":"mcp","runCount":8}],"aiActions":[{"type":"commit","label":"AI commits","count":5,"topProvider":"Beta"},{"type":"pr","label":"AI pull requests","count":1}],"availableAccounts":[{"key":"beta:default","label":"Beta - default"}]}"#
+}
+
+priv fn pr_modified(text:str, before:str, after:str) -> str { text.replace(before, after) }
+
+test "profile mergeStats: top skills and MCPs merge without inventing global hour or reasoning winners from legacy summaries" {
+    let a_text = pr_core_a()
+    let a_text = pr_modified(a_text, "\"totalPrompts\":4", "\"totalPrompts\":0")
+    let a_text = pr_modified(a_text, "\"totalThreads\":3", "\"totalThreads\":0")
+    let a_text = pr_modified(a_text, "\"skillsExplored\":2", "\"skillsExplored\":9")
+    let a_text = pr_modified(a_text, "\"totalSkillsUsed\":3", "\"totalSkillsUsed\":100")
+    let b_text = pr_core_b()
+    let b_text = pr_modified(b_text, "\"totalPrompts\":6", "\"totalPrompts\":0")
+    let b_text = pr_modified(b_text, "\"totalThreads\":2", "\"totalThreads\":0")
+    let b_text = pr_modified(b_text, "\"totalSkillsUsed\":4", "\"totalSkillsUsed\":0")
+    let .Some(a) = protocol.profile_core_stats(a_text) else { assert false; return }
+    let .Some(b) = protocol.profile_core_stats(b_text) else { assert false; return }
+    let blobs:Vec<protocol.ProfileCoreStats> = [a.clone(), b]
+    let merged = merge_profile_core_stats(blobs, .None, .None)
+    assert merged.insights.most_active_hour.is_none()
+    assert merged.insights.top_reasoning.is_none()
+    assert merged.skills.len() == 1u64 && merged.skills[0].name == "skill-a" && merged.skills[0].run_count == 5u64
+    assert merged.insights.skills_explored == 9u64 && merged.insights.total_skills_used == 100u64
+    let single_blobs:Vec<protocol.ProfileCoreStats> = [a]
+    let single = merge_profile_core_stats(single_blobs, .None, .None)
+    assert single.insights.most_active_hour is .Some(_)
+    assert single.insights.top_reasoning is .Some(_)
+}
+
+test "profile mergeStats: merges totals, heatmaps, cross-device streaks, breakdowns, and plugins" {
+    let .Some(a) = protocol.profile_core_stats(pr_core_a()) else { assert false; return }
+    let .Some(b) = protocol.profile_core_stats(pr_core_b()) else { assert false; return }
+    let blobs:Vec<protocol.ProfileCoreStats> = [a, b]
+    let merged = merge_profile_core_stats(blobs, .None, .None)
+    assert merged.scope == "all"
+    assert merged.totals.total_threads == 5u64 && merged.totals.total_prompts == 10u64
+    assert merged.totals.messages_sent == 12u64 && merged.totals.goals_set == 3u64
+    assert merged.totals.longest_task_ms == 30000u64
+    assert merged.totals.current_streak_days == 4u64 && merged.totals.longest_streak_days == 4u64
+    assert merged.totals.active_days == 4u64
+    assert merged.providers.len() == 2u64
+    assert merged.providers[0].key == "beta" && merged.providers[0].count == 6.0 && merged.providers[0].percent == 60.0
+    assert merged.providers[1].key == "alpha" && merged.providers[1].percent == 40.0
+    assert merged.insights.fast_mode_percent == 20.0
+    assert merged.insights.most_active_hour.is_none() && merged.insights.top_reasoning.is_none()
+    assert merged.skills.len() == 1u64 && merged.skills[0].run_count == 5u64
+    assert merged.mcps.len() == 2u64 && merged.mcps[0].name == "mcp-b" && merged.mcps[1].name == "mcp-a"
+    assert merged.ai_actions.len() == 2u64 && merged.ai_actions[0].action_type == "commit" && merged.ai_actions[0].count == 7u64
+    assert merged.ai_actions[0].top_provider.is_none() && merged.ai_actions[1].count == 1u64
+    assert merged.available_accounts.len() == 2u64
+    assert merged.available_accounts[0].key == "beta:default" && merged.available_accounts[1].key == "alpha:work"
+    let .Some(top) = merged.insights.top_provider else { assert false; return }
+    assert top.label == "Beta"
+}
+
+test "profile mergeStats: merges recent snapshots and derives mostActiveHour and topReasoning across devices" {
+    let empty = r#"{"days":7,"activeDays":1,"threads":1,"prompts":2,"messages":2,"goals":0,"longestTaskMs":1000,"totalTurnMs":2000,"fastTurns":1,"effortTurns":1,"skillsUsed":0,"workflowRuns":0,"subagentRuns":0,"mcpToolCalls":0,"weekdayPrompts":2,"weekendPrompts":0,"providers":[{"key":"alpha","label":"Alpha","count":2,"percent":100}],"models":[],"modes":[{"key":"chat","label":"Chat","count":1,"percent":100}],"efforts":[{"key":"high","label":"High","count":1,"percent":100}],"hours":[{"hour":21,"count":2}],"skills":[],"mcps":[],"aiActions":[]}"#
+    let e1 = pr_modified(empty, "\"days\":7", "\"days\":1")
+    let e1a = pr_modified(e1, "\"prompts\":2", "\"prompts\":1")
+    let e1b = pr_modified(e1, "\"prompts\":2", "\"prompts\":2")
+    let e1c = pr_modified(empty, "\"days\":7", "\"days\":1")
+    let e1c = pr_modified(e1c, "\"prompts\":2", "\"prompts\":3")
+    let p4 = pr_modified(empty, "\"prompts\":2", "\"prompts\":4")
+    let p3 = pr_modified(empty, "\"prompts\":2", "\"prompts\":3")
+    let p1 = pr_modified(empty, "\"prompts\":2", "\"prompts\":1")
+    let d30 = pr_modified(empty, "\"days\":7", "\"days\":30")
+    let d30a = pr_modified(d30, "\"prompts\":2", "\"prompts\":6")
+    let d30b = pr_modified(d30, "\"prompts\":2", "\"prompts\":4")
+    let d30z = pr_modified(d30, "\"prompts\":2", "\"prompts\":0")
+    let recent_a = "{\"today\":$e1a,\"yesterday\":$e1,\"last7d\":$empty,\"prev7d\":$p4,\"last30d\":$d30a,\"prev30d\":$d30z,\"windowHours\":[{\"hour\":10,\"count\":3},{\"hour\":21,\"count\":4}]}"
+    let recent_b = "{\"today\":$e1b,\"yesterday\":$e1c,\"last7d\":$p3,\"prev7d\":$p1,\"last30d\":$d30b,\"prev30d\":$d30z,\"windowHours\":[{\"hour\":21,\"count\":5}]}"
+    let raw_a = pr_core_a()
+    let raw_b = pr_core_b()
+    let left = raw_a[0..raw_a.len() - 1u64].clone()
+    let right = raw_b[0..raw_b.len() - 1u64].clone()
+    let .Some(a) = protocol.profile_core_stats("${left},\"recent\":$recent_a}") else { assert false; return }
+    let .Some(b) = protocol.profile_core_stats("${right},\"recent\":$recent_b}") else { assert false; return }
+    let blobs:Vec<protocol.ProfileCoreStats> = [a, b]
+    let merged = merge_profile_core_stats(blobs, .None, .None)
+    let .Some(hour) = merged.insights.most_active_hour else { assert false; return }
+    assert hour.hour == 21u64 && hour.label == "9 PM" && hour.count == 9u64
+    let .Some(reasoning) = merged.insights.top_reasoning else { assert false; return }
+    assert reasoning.key == "high" && reasoning.count == 2.0 && reasoning.percent == 100.0
+    let .Some(recent) = merged.recent else { assert false; return }
+    assert recent.yesterday.prompts == 5u64 && recent.last_7d.prompts == 5u64 && recent.prev_7d.prompts == 5u64
+}
+
+priv fn pr_tokens(device_id:str, label:str, current:bool, lifetime:u64, peak:u64, cells:str,
+    unavailable:str, extra:str) -> Option<protocol.ProfileTokenStats> {
+    let current_text = if current { "true" } else { "false" }
+    let json = "{\"available\":true,\"scope\":\"device\",\"device\":{\"id\":\"$device_id\",\"label\":\"$label\",\"platform\":\"darwin\",\"isCurrent\":$current_text},\"generatedAt\":1000,\"timezoneOffsetMinutes\":0,\"windowDays\":7,\"lifetimeTokens\":$lifetime,\"peakDayTokens\":$peak,\"peakDay\":\"2026-10-16\",\"providers\":[{\"provider\":\"alpha\",\"label\":\"Alpha\",\"tokens\":$lifetime,\"percent\":100,\"estimatedCostUsd\":0.5}],\"accounts\":[],\"models\":[],\"tokenHeatmap\":{\"metric\":\"tokens\",\"windowDays\":7,\"max\":$peak,\"cells\":$cells},\"unavailableProviders\":$unavailable$extra}"
+    protocol.profile_token_stats(json)
+}
+
+priv fn pr_cost_totals(tokens:u64, unpriced:u64, categorized:u64, observed_tokens:u64,
+    estimated_tokens:u64, observed_samples:u64, estimated_samples:u64, observed:str,
+    estimated_usd:f64, input:u64, output:u64, cache_read:u64, cache_write:u64, extra:str) -> str {
+    "{\"tokens\":$tokens,\"unpricedTokens\":$unpriced,\"categorizedTokens\":$categorized,\"observedTokens\":$observed_tokens,\"estimatedTokens\":$estimated_tokens,\"observedSamples\":$observed_samples,\"estimatedSamples\":$estimated_samples,\"observed\":$observed,\"estimatedUsd\":$estimated_usd,\"categories\":{\"input\":$input,\"output\":$output,\"cacheRead\":$cache_read,\"cacheWrite\":$cache_write}$extra}"
+}
+
+test "profile mergeStats: marks lifetime peaks unavailable when an older host only supplies a truncated heatmap" {
+    let cell = "[{\"day\":\"2026-10-16\",\"count\":1000,\"intensity\":4}]"
+    let .Some(a) = pr_tokens("dev-a","Laptop A",true,10000u64,9000u64,cell,"[]","") else { assert false; return }
+    let .Some(b) = pr_tokens("dev-b","Remote",false,5000u64,5000u64,"[]","[]","") else { assert false; return }
+    let blobs:Vec<protocol.ProfileTokenStats> = [a, b]
+    let truncated = merge_profile_token_stats(blobs, .None)
+    assert truncated.lifetime_tokens == 15000u64 && truncated.incomplete_peak
+    assert truncated.peak_day.is_empty() && truncated.peak_day_tokens == 0u64
+}
+
+test "profile mergeStats: sums token counts, heatmaps, peak day, unavailable providers and cost stats; omits day breakdowns for pre-upgrade hosts" {
+    let totals_a = pr_cost_totals(1000u64,0u64,1000u64,1000u64,1000u64,1u64,1u64,"[{\"amount\":2,\"currency\":\"EUR\"}]",1.5,800u64,200u64,0u64,0u64,",\"cacheSavingsUsd\":0.4,\"categoryCostUsd\":{\"input\":1,\"output\":0.5,\"cacheRead\":0,\"cacheWrite\":0}")
+    let totals_b = pr_cost_totals(3000u64,0u64,3000u64,3000u64,3000u64,1u64,1u64,"[{\"amount\":1,\"currency\":\"EUR\"}]",3.0,2000u64,1000u64,0u64,0u64,",\"cacheSavingsUsd\":0.6,\"categoryCostUsd\":{\"input\":2,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0}")
+    let days_a = "[{\"day\":\"2026-10-16\",\"totals\":$totals_a}]"
+    let days_b = "[{\"day\":\"2026-10-16\",\"totals\":$totals_b}]"
+    let prov_a = "[{\"key\":\"alpha\",\"label\":\"Alpha\",\"totals\":$totals_a}]"
+    let prov_b = "[{\"key\":\"beta\",\"label\":\"Beta\",\"totals\":$totals_b}]"
+    let dp_a = ",\"dayProviders\":[{\"day\":\"2026-10-16\",\"provider\":\"alpha\",\"totals\":$totals_a}],\"dayModels\":[{\"day\":\"2026-10-16\",\"model\":\"alpha:work\\u001fmdl-a\",\"totals\":$totals_a}]"
+    let dp_b = ",\"dayProviders\":[{\"day\":\"2026-10-16\",\"provider\":\"beta\",\"totals\":$totals_b}],\"dayModels\":[]"
+    let cost_a = "{\"totals\":$totals_a,\"days\":$days_a,\"providers\":$prov_a,\"models\":[],\"accounts\":[],\"pricing\":[]$dp_a}"
+    let cost_b = "{\"totals\":$totals_b,\"days\":$days_b,\"providers\":$prov_b,\"models\":[],\"accounts\":[],\"pricing\":[]$dp_b}"
+    let .Some(ta) = pr_tokens("dev-a","Laptop A",true,1000u64,1000u64,"[{\"day\":\"2026-10-16\",\"count\":1000,\"intensity\":4}]","[\"ext-b\"]",",\"costs\":$cost_a") else { assert false; return }
+    let .Some(tb) = pr_tokens("dev-b","Remote Box",false,3000u64,3000u64,"[{\"day\":\"2026-10-16\",\"count\":3000,\"intensity\":4}]","[\"ext-a\",\"ext-b\"]",",\"costs\":$cost_b") else { assert false; return }
+    tb.providers[0].provider = "beta"
+    tb.providers[0].label = "Beta"
+    let blobs:Vec<protocol.ProfileTokenStats> = [ta.clone(), tb]
+    let merged = merge_profile_token_stats(blobs, .None)
+    assert merged.lifetime_tokens == 4000u64 && merged.peak_day == "2026-10-16" && merged.peak_day_tokens == 4000u64
+    assert merged.providers.len() == 2u64 && merged.providers[0].provider == "beta" && merged.providers[0].percent == 75.0
+    assert merged.providers[1].provider == "alpha" && merged.providers[1].percent == 25.0
+    assert merged.unavailable_providers == ["ext-a", "ext-b"]
+    let .Some(costs) = merged.costs else { assert false; return }
+    assert costs.totals.tokens == 4000u64 && costs.totals.estimated_usd == 4.5
+    let .Some(savings) = costs.totals.cache_savings_usd else { assert false; return }
+    assert std.f64.abs(savings - 1.0) < 0.0001
+    let .Some(categories) = costs.totals.category_cost_usd else { assert false; return }
+    assert categories.input == 3.0 && categories.output == 1.5
+    assert costs.totals.observed.len() == 1u64 && costs.totals.observed[0].amount == 3.0
+    assert costs.days.len() == 1u64 && costs.days[0].totals.tokens == 4000u64
+    let .Some(day_providers) = costs.day_providers else { assert false; return }
+    assert day_providers.len() == 2u64 && day_providers[0].provider == "alpha" && day_providers[1].provider == "beta"
+    let .Some(day_models) = costs.day_models else { assert false; return }
+    assert day_models.len() == 1u64 && day_models[0].model.contains("mdl-a")
+
+    let old_totals = pr_cost_totals(2000u64,0u64,2000u64,2000u64,2000u64,1u64,1u64,"[]",3.0,2000u64,0u64,0u64,0u64,"")
+    let old_cost = "{\"totals\":$old_totals,\"days\":[{\"day\":\"2026-10-15\",\"totals\":$old_totals}],\"providers\":[{\"key\":\"beta\",\"label\":\"Beta\",\"totals\":$old_totals}],\"models\":[{\"key\":\"beta\\u001fmdl-b\",\"label\":\"mdl-b (Beta)\",\"totals\":$old_totals}],\"accounts\":[],\"pricing\":[]}"
+    let .Some(pre) = pr_tokens("dev-old","Older Host",false,2000u64,2000u64,"[{\"day\":\"2026-10-16\",\"count\":2000,\"intensity\":4}]","[]",",\"costs\":$old_cost") else { assert false; return }
+    let blobs2:Vec<protocol.ProfileTokenStats> = [ta, pre]
+    let with_old = merge_profile_token_stats(blobs2, .None)
+    let .Some(old_costs) = with_old.costs else { assert false; return }
+    assert old_costs.day_providers.is_none() && old_costs.day_models.is_none()
+}
+
+test "profile activity insights: cards, pulse cards, metric rows and currency/percent formatting match the reference" {
+    let snapshot = r#"{"days":7,"activeDays":6,"threads":12,"prompts":42,"messages":0,"goals":0,"longestTaskMs":0,"totalTurnMs":2520000,"fastTurns":18,"effortTurns":20,"skillsUsed":0,"workflowRuns":3,"subagentRuns":6,"mcpToolCalls":0,"weekdayPrompts":30,"weekendPrompts":12,"providers":[{"key":"beta","label":"Beta","count":30,"percent":71.4},{"key":"alpha","label":"Alpha","count":12,"percent":28.6}],"models":[{"key":"beta\u001fmodel-b","label":"model-b (Beta)","count":30,"percent":71.4},{"key":"alpha\u001fmodel-a","label":"model-a (Alpha)","count":12,"percent":28.6}],"modes":[{"key":"chat","label":"Chat","count":10,"percent":83.3},{"key":"cli","label":"CLI","count":2,"percent":16.7}],"efforts":[{"key":"high","label":"High","count":16,"percent":80}],"hours":[{"hour":23,"count":25}],"skills":[{"name":"skill-a","displayName":"Skill A","kind":"skill","runCount":5}],"mcps":[{"name":"mcp-tool","displayName":"MCP Tool","kind":"mcp","runCount":4}],"aiActions":[{"type":"commit","label":"AI commits","count":3}]}"#
+    let day1 = pr_modified(snapshot, "\"days\":7", "\"days\":1")
+    let today = pr_modified(day1, "\"threads\":12", "\"threads\":1")
+    let today = pr_modified(today, "\"prompts\":42", "\"prompts\":4")
+    let yesterday = pr_modified(day1, "\"threads\":12", "\"threads\":1")
+    let yesterday = pr_modified(yesterday, "\"prompts\":42", "\"prompts\":12")
+    let yesterday = pr_modified(yesterday, "\"providers\":[{\"key\":\"beta\",\"label\":\"Beta\",\"count\":30,\"percent\":71.4},{\"key\":\"alpha\",\"label\":\"Alpha\",\"count\":12,\"percent\":28.6}]", "\"providers\":[{\"key\":\"beta\",\"label\":\"Beta\",\"count\":10,\"percent\":83.3}]")
+    let prev7 = pr_modified(snapshot, "\"threads\":12", "\"threads\":10")
+    let prev7 = pr_modified(prev7, "\"prompts\":42", "\"prompts\":30")
+    let prev7 = pr_modified(prev7, "\"activeDays\":6", "\"activeDays\":5")
+    let prev7 = pr_modified(prev7, "\"providers\":[{\"key\":\"beta\",\"label\":\"Beta\",\"count\":30,\"percent\":71.4},{\"key\":\"alpha\",\"label\":\"Alpha\",\"count\":12,\"percent\":28.6}]", "\"providers\":[{\"key\":\"alpha\",\"label\":\"Alpha\",\"count\":22,\"percent\":73.3},{\"key\":\"beta\",\"label\":\"Beta\",\"count\":8,\"percent\":26.7}]")
+    let last30 = pr_modified(snapshot, "\"prompts\":42", "\"prompts\":90")
+    let last30 = pr_modified(last30, "\"activeDays\":6", "\"activeDays\":15")
+    let last30 = pr_modified(last30, "\"weekdayPrompts\":30", "\"weekdayPrompts\":70")
+    let last30 = pr_modified(last30, "\"weekendPrompts\":12", "\"weekendPrompts\":20")
+    let prev30 = pr_modified(pr_modified(snapshot, "\"prompts\":42", "\"prompts\":60"), "\"activeDays\":6", "\"activeDays\":12")
+    let recent = "{\"today\":$today,\"yesterday\":$yesterday,\"last7d\":$snapshot,\"prev7d\":$prev7,\"last30d\":$last30,\"prev30d\":$prev30}"
+    let core_json = r##"{"scope":"all","device":{"id":"dev-1","label":"Workstation Pro","platform":"darwin","isCurrent":true},"generatedAt":1000,"timezoneOffsetMinutes":0,"identity":{"name":"Ada","handle":"ada","avatarColor":"#663399"},"totals":{"totalThreads":40,"totalPrompts":150,"messagesSent":180,"goalsSet":12,"longestTaskMs":2100000,"currentStreakDays":6,"longestStreakDays":10,"activeDays":20},"promptHeatmap":{"metric":"prompts","windowDays":364,"max":12,"cells":[{"day":"2026-10-11","count":4,"intensity":1},{"day":"2026-10-12","count":6,"intensity":2},{"day":"2026-10-13","count":5,"intensity":2},{"day":"2026-10-14","count":8,"intensity":3},{"day":"2026-10-15","count":3,"intensity":1},{"day":"2026-10-16","count":12,"intensity":4},{"day":"2026-10-17","count":4,"intensity":1}]},"insights":{"topProvider":{"key":"beta","label":"Beta","count":90,"percent":60},"topModel":{"key":"beta\u001fmodel-b","label":"model-b (Beta)","count":80,"percent":53.3},"topReasoning":{"key":"high","label":"High","count":100,"percent":66.7},"fastModePercent":40,"mostActiveHour":{"hour":23,"label":"11 PM","count":45},"skillsExplored":3,"totalSkillsUsed":14,"workflowRuns":5,"subagentRuns":9,"mcpToolCalls":22},"providers":[],"accounts":[],"models":[],"modes":[],"skills":[],"mcps":[],"aiActions":[],"availableAccounts":[]}"##
+    let core_text = core_json[0..core_json.len() - 1u64].clone()
+    let .Some(core) = protocol.profile_core_stats("${core_text},\"recent\":$recent}") else { assert false; return }
+    let envs:Vec<ProfileEnvSummary> = []
+    let labels = Catalog.source()
+    let cards = profile_insight_cards(core, .None, envs, labels)
+    assert cards.len() > 6u64
+    assert cards[0].id == "insight:provider-switch"
+    assert cards[0].text.contains("switched from Alpha to Beta")
+    let mut_delta = false
+    for card in cards {
+        if card.id == "insight:provider-delta:alpha" {
+            assert card.text.contains("used Alpha 45% less")
+            mut_delta = true
+        }
+    }
+    assert mut_delta
+    let pulses = profile_pulse_cards(core, .None, "all", labels)
+    assert pulses.len() == 3u64
+    assert pulses[0].label == "Yesterday" && pulses[0].value == "12 prompts"
+    assert pulses[0].sub.contains("Beta · 83%")
+    assert pulses[1].label == "Last 7 days" && pulses[1].value == "42 prompts"
+    assert pulses[1].sub.contains("6/7 active days") && pulses[1].sub.contains("avg 1m 0s")
+    assert pulses[2].label == "Work rhythm" && pulses[2].value == "Peak 11 PM"
+    assert pulses[2].sub.contains("78% Mon–Fri") && pulses[2].sub.contains("Chat 83%") && pulses[2].sub.contains("40% fast")
+    let rows = profile_metric_rows(core, .None, "all", labels)
+    let mut_provider_row = false
+    let mut_reasoning_row = false
+    for (label, value) in rows {
+        if label == "Most used provider" { assert value == "Beta - 60%"; mut_provider_row = true }
+        if label == "Most used reasoning" { assert value == "High - 67%"; mut_reasoning_row = true }
+    }
+    assert mut_provider_row && mut_reasoning_row
+    assert profile_compact(4900000000.0) == "4.9B"
+    assert profile_compact(290300000.0) == "290M"
+    assert profile_compact(1200.0) == "1.2K"
+    assert profile_duration(5220000.0) == "1h 27m"
+    assert profile_duration(303000.0) == "5m 3s"
+    assert profile_duration(42000.0) == "42s"
+    assert profile_days_text(labels, 1u64) == "1 day" && profile_days_text(labels, 3u64) == "3 days"
+    assert profile_cost(1.2345, "BHD", "en") == "BHD 1.235"
+    assert profile_cost(1.2345, "CLF", "en") == "CLF 1.2345"
+    assert profile_cost(1.2345, "JPY", "en") == "¥1"
+    assert profile_cost(1.2345, "USD", "en") == "$1.23"
+    assert profile_cost(0.00125, "USD", "en") == "$0.00125"
+    assert profile_cost(0.000000175, "USD", "en") == "$0.000000175"
+    assert profile_cost(0.0, "BHD", "en") == "BHD 0.000"
+    assert profile_cost(3.0, "EUR", "de") == "3,00 €"
+    assert profile_model_label("opaque/model-01") == "opaque/model-01"
+    assert profile_model_label("  opaque-model-02  ") == "opaque-model-02"
+    let declared = agent(std.json.Cursor.new(r#"{"kind":"acct-a","installed":true,"label":"Acme","capabilities":{"presentationMode":"gui","models":[{"id":"opaque-mdl","label":"Declared Friendly (Live)"}]}}"#))?
+    let family = agent(std.json.Cursor.new(r#"{"kind":"acct-fam","installed":true,"label":"Family Provider","capabilities":{"presentationMode":"gui","models":[{"id":"fam-root","label":"Root"},{"id":"fam-member","label":"Member"}],"modelFamilies":[{"model":"fam-root","label":"Family Friendly","members":[{"model":"fam-root"},{"model":"fam-member"}]}]}}"#))?
+    let runtime = agent(std.json.Cursor.new(r#"{"kind":"acct-rt","installed":true,"label":"Runtime Provider","capabilities":{"presentationMode":"terminal","presentationModes":["gui"],"models":[]},"runtimeVariants":{"rt-a":{"installed":true,"authState":"authenticated","presentationMode":"gui","capabilities":{"presentationMode":"gui","runtimeLabel":"Runtime A","models":[{"id":"mdl-rt","label":"Runtime Friendly"}]}}}}"#))?
+    let account_scope = agent(std.json.Cursor.new(r#"{"kind":"acct-a:work","installed":true,"label":"Work Account","capabilities":{"presentationMode":"gui","models":[{"id":"opaque-mdl","label":"Scoped Friendly"}]}}"#))?
+    let default_scope = agent(std.json.Cursor.new(r#"{"kind":"acct-b","installed":true,"label":"Beta","capabilities":{"presentationMode":"gui","models":[{"id":"mdl-b","label":"Default Friendly"}]}}"#))?
+    let exact_scope = agent(std.json.Cursor.new(r#"{"kind":"acct-c:custom-1","installed":true,"label":"acct-c - Work Account","capabilities":{"presentationMode":"gui","models":[{"id":"mdl-c","label":"Named Friendly"}]}}"#))?
+    let agents:Vec<Agent> = [declared, family, runtime, account_scope, default_scope, exact_scope]
+    let display = profile_model_entry("acct-a\x1fopaque-mdl", "opaque-mdl (Acme)", agents)
+    assert display.provider_key == "acct-a" && display.model_label == "Declared Friendly (Live)" && display.account_suffix.is_empty()
+    let family_member = profile_model_entry("acct-fam\x1ffam-member", "fam-member (Family Provider)", agents)
+    assert family_member.model_label == "Family Friendly" && family_member.account_suffix.is_empty()
+    let runtime_model = profile_model_entry("acct-rt\x1fmdl-rt", "mdl-rt (Runtime Provider)", agents)
+    assert runtime_model.model_label == "Runtime Friendly" && runtime_model.account_suffix.is_empty()
+    let scoped = profile_model_entry("acct-a:work\x1fopaque-mdl", "opaque-mdl (Acme - work)", agents)
+    assert scoped.model_label == "Scoped Friendly" && scoped.account_suffix == "Work Account"
+    let default = profile_model_entry("acct-b:default\x1fmdl-b", "mdl-b (Beta - default)", agents)
+    assert default.model_label == "Default Friendly" && default.account_suffix.is_empty()
+    let empty_agents:Vec<Agent> = []
+    let named = profile_model_entry("acct-c:custom-1\x1fmdl-c", "mdl-c (Acme - Work Account)", empty_agents)
+    assert named.model_label == "mdl-c (Acme - Work Account)" && named.account_suffix == "Work Account"
+    let exact_named = profile_model_entry("acct-c:custom-1\x1fmdl-c", "", agents)
+    assert exact_named.model_label == "Named Friendly" && exact_named.account_suffix == "Work Account"
+    let fallback = profile_model_entry("acct-z:work\x1fmdl-z", "Declared fallback", empty_agents)
+    assert fallback.model_label == "Declared fallback" && fallback.account_suffix == "work"
+    let neutral = profile_model_entry("acct-z:work\x1fmdl-z", "", empty_agents)
+    assert neutral.model_label == "mdl-z" && neutral.account_suffix == "work"
+}
+
+priv fn pr_token_with_costs(totals:str, days:str, providers:str, models:str, accounts:str,
+    pricing:str, extra:str) -> Option<protocol.ProfileTokenStats> {
+    let json = "{\"available\":true,\"scope\":\"device\",\"device\":{\"id\":\"dev-1\",\"label\":\"This Host\",\"platform\":\"darwin\",\"isCurrent\":true},\"generatedAt\":1000,\"timezoneOffsetMinutes\":0,\"windowDays\":30,\"lifetimeTokens\":100,\"peakDayTokens\":100,\"peakDay\":\"2026-10-17\",\"providers\":[],\"accounts\":[],\"models\":[],\"tokenHeatmap\":{\"metric\":\"tokens\",\"windowDays\":30,\"max\":100,\"cells\":[]},\"unavailableProviders\":[],\"costs\":{\"totals\":$totals,\"days\":$days,\"providers\":$providers,\"models\":$models,\"accounts\":$accounts,\"pricing\":$pricing$extra}}"
+    protocol.profile_token_stats(json)
+}
+
+test "profile cost history: currencies, coverage, gaps, category tiles, partial limits and trends" {
+    let labels = Catalog.source()
+    let money_usd0 = pr_cost_totals(0u64,0u64,0u64,0u64,0u64,1u64,0u64,"[{\"amount\":0,\"currency\":\"USD\"}]",0.0,0u64,0u64,0u64,0u64,"")
+    let unknown_day = pr_cost_totals(0u64,0u64,0u64,0u64,0u64,0u64,0u64,"[]",0.0,0u64,0u64,0u64,0u64,"")
+    let days = "[{\"day\":\"2026-10-16\",\"totals\":$unknown_day},{\"day\":\"2026-10-17\",\"totals\":$money_usd0}]"
+    let .Some(tokens) = pr_token_with_costs(money_usd0, days, "[]", "[]", "[]", "[]", "") else { assert false; return }
+    let .Some(costs) = tokens.costs else { assert false; return }
+    let basis = profile_cost_basis(costs.totals, "")
+    assert !basis.estimate && basis.currency == "USD"
+    assert profile_cost_currencies(costs.totals) == ["USD"]
+    assert profile_cost_amount_text(costs.totals, basis, "en", "Unknown") == "$0.00"
+    let rows = profile_cost_rows(costs, "days", basis)
+    assert rows.len() == 2u64 && rows[0].key == "2026-10-17" && rows[1].key == "2026-10-16"
+    assert profile_cost_amount(rows[0].totals, basis) == .Some(0.0)
+    assert profile_cost_amount(rows[1].totals, basis).is_none()
+    assert profile_cost_value_text(rows[1].totals, basis, "en", "Unknown", "Partial") == "Unknown"
+    assert !profile_cost_rows_have_unpriced(rows)
+
+    let gaps = pr_cost_totals(0u64,0u64,0u64,0u64,0u64,2u64,0u64,"[{\"amount\":2,\"currency\":\"USD\"}]",0.0,0u64,0u64,0u64,0u64,"")
+    let gaps_known = pr_cost_totals(0u64,0u64,0u64,0u64,0u64,1u64,0u64,"[{\"amount\":2,\"currency\":\"USD\"}]",0.0,0u64,0u64,0u64,0u64,"")
+    let gaps_zero = pr_cost_totals(0u64,0u64,0u64,0u64,0u64,1u64,0u64,"[{\"amount\":0,\"currency\":\"USD\"}]",0.0,0u64,0u64,0u64,0u64,"")
+    let gap_days = "[{\"day\":\"2026-10-15\",\"totals\":$gaps_known},{\"day\":\"2026-10-16\",\"totals\":$unknown_day},{\"day\":\"2026-10-17\",\"totals\":$gaps_zero}]"
+    let .Some(gap_tokens) = pr_token_with_costs(gaps, gap_days, "[]", "[]", "[]", "[]", "") else { assert false; return }
+    let .Some(gap_costs) = gap_tokens.costs else { assert false; return }
+    let gap_basis = profile_cost_basis(gap_costs.totals, "")
+    let values = profile_cost_day_values(gap_costs, gap_basis, "cost", "")
+    assert values.len() == 3u64
+    assert values[0].value == .Some(2.0) && values[1].value.is_none() && values[2].value == .Some(0.0)
+    let runs = profile_cost_runs(values)
+    assert runs.len() == 2u64 && runs[0].start == 0u64 && runs[0].count == 1u64 && runs[1].start == 2u64 && runs[1].count == 1u64
+
+    let unit_totals = pr_cost_totals(1600500u64,500u64,1600000u64,1600000u64,1600000u64,1u64,1u64,"[{\"amount\":0,\"currency\":\"EUR\"}]",4.65,1000000u64,100000u64,500000u64,0u64,"")
+    let .Some(unit_tokens) = pr_token_with_costs(unit_totals, "[]", "[{\"key\":\"fixture:work\",\"label\":\"fixture:work\",\"totals\":$unit_totals}]", "[]", "[]", "[]", "") else { assert false; return }
+    let .Some(unit_costs) = unit_tokens.costs else { assert false; return }
+    let unit_basis = profile_cost_basis(unit_costs.totals, "")
+    assert unit_basis.estimate && unit_basis.currency == "USD"
+    assert profile_cost_amount(unit_costs.totals, unit_basis) == .Some(4.65)
+    assert profile_cost_partial(unit_costs.totals, unit_basis)
+    let tiles = profile_cost_category_tiles(unit_costs.totals)
+    assert tiles.len() == 6u64 && tiles[0].label_key == "Tokens" && tiles[1].label_key == "Input"
+    assert tiles[4].label_key == "Output" && tiles[5].label_key == "Unpriced tokens"
+    assert profile_compact(tiles[0].value.to_f64()) == "1.6M" && profile_compact(tiles[1].value.to_f64()) == "1M"
+    let token_segments = profile_token_type_segments(unit_costs.totals)
+    assert token_segments.len() == 4u64 && token_segments[0].value == 1000000.0 && token_segments[1].value == 500000.0
+    let other_segments = profile_cost_type_segments(unit_costs.totals, .Some(4.65), true)
+    assert other_segments.len() == 1u64 && other_segments[0].id == "other" && other_segments[0].value == 4.65
+    let .Some(hit) = profile_cost_hit_rate(unit_costs.totals) else { assert false; return }
+    assert std.f64.abs(hit - 500000.0 / 1500000.0) < 0.0001
+
+    let rounded = pr_cost_totals(0u64,0u64,0u64,100u64,100u64,1u64,1u64,"[{\"amount\":3,\"currency\":\"EUR\"},{\"amount\":0,\"currency\":\"USD\"}]",5.0,0u64,0u64,0u64,0u64,",\"categoryCostUsd\":{\"input\":2,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0}")
+    let .Some(round_tokens) = pr_token_with_costs(rounded, "[{\"day\":\"2026-10-16\",\"totals\":$rounded},{\"day\":\"2026-10-17\",\"totals\":$rounded}]", "[]", "[]", "[]", "[]", ",\"dayProviders\":[{\"day\":\"2026-10-16\",\"provider\":\"alpha\",\"totals\":$rounded},{\"day\":\"2026-10-17\",\"provider\":\"gamma\",\"totals\":$rounded}],\"dayModels\":[{\"day\":\"2026-10-16\",\"model\":\"alpha:work\\u001fmdl-a\",\"totals\":$rounded}]") else { assert false; return }
+    let .Some(round_costs) = round_tokens.costs else { assert false; return }
+    let round_basis = profile_cost_basis(round_costs.totals, "")
+    let series = profile_cost_series(round_costs, round_basis, "cost")
+    assert series.len() == 2u64
+    let series_values = profile_cost_day_values(round_costs, round_basis, "cost", "")
+    assert series_values.len() == 2u64 && series_values[0].value.is_some() && series_values[1].value.is_some()
+    let model_values = profile_model_day_values("alpha:work\x1fmdl-a", round_costs, round_basis, "cost")
+    assert model_values.len() == 2u64 && model_values[0].value == .Some(5.0)
+
+    let multi_currencies = pr_cost_totals(0u64,0u64,0u64,0u64,0u64,3u64,0u64,"[{\"amount\":2,\"currency\":\"USD\"},{\"amount\":3,\"currency\":\"EUR\"},{\"amount\":1.2345,\"currency\":\"BHD\"}]",0.0,0u64,0u64,0u64,0u64,"")
+    let .Some(multi_tokens) = pr_token_with_costs(multi_currencies, "[]", "[]", "[{\"key\":\"model\",\"label\":\"Recorded model\",\"totals\":$multi_currencies}]", "[]", "[]", "") else { assert false; return }
+    let .Some(multi_costs) = multi_tokens.costs else { assert false; return }
+    let multi_basis = profile_cost_basis(multi_costs.totals, "")
+    assert !multi_basis.estimate && multi_basis.currency == "BHD"
+    assert profile_cost_amount_text(multi_costs.totals, multi_basis, "en", "Unknown") == "BHD 1.235"
+    let usd_basis = profile_cost_basis(multi_costs.totals, "USD")
+    assert usd_basis.currency == "USD" && profile_cost_amount_text(multi_costs.totals, usd_basis, "en", "Unknown") == "$2.00"
+    assert profile_cost_partial(multi_costs.totals, usd_basis)
+    let multi_rows = profile_cost_rows(multi_costs, "models", usd_basis)
+    assert multi_rows.len() == 1u64 && profile_cost_amount_text(multi_rows[0].totals, usd_basis, "en", "Unknown") == "$2.00"
+
+    let unknown_totals = pr_cost_totals(100u64,100u64,0u64,0u64,0u64,0u64,0u64,"[]",0.0,0u64,0u64,0u64,0u64,"")
+    let reported_totals = pr_cost_totals(100u64,0u64,0u64,100u64,0u64,1u64,0u64,"[{\"amount\":2,\"currency\":\"USD\"}]",0.0,0u64,0u64,0u64,0u64,"")
+    let zero_est = pr_cost_totals(0u64,0u64,0u64,0u64,0u64,0u64,1u64,"[]",0.0,0u64,0u64,0u64,0u64,"")
+    let estimated = pr_cost_totals(100u64,0u64,0u64,0u64,100u64,0u64,1u64,"[]",5.0,0u64,0u64,0u64,0u64,"")
+    let all_totals = pr_cost_totals(300u64,100u64,200u64,100u64,100u64,1u64,2u64,"[{\"amount\":2,\"currency\":\"USD\"}]",5.0,0u64,0u64,0u64,0u64,"")
+    let entries = "[{\"key\":\"unknown\",\"label\":\"Unknown entry\",\"totals\":$unknown_totals},{\"key\":\"reported\",\"label\":\"Reported-only entry\",\"totals\":$reported_totals},{\"key\":\"zero\",\"label\":\"Zero estimate\",\"totals\":$zero_est},{\"key\":\"estimated\",\"label\":\"Estimated entry\",\"totals\":$estimated}]"
+    let limit_days = "[{\"day\":\"2026-10-16\",\"totals\":$unknown_totals},{\"day\":\"2026-10-17\",\"totals\":$all_totals}]"
+    let .Some(limit_tokens) = pr_token_with_costs(all_totals, limit_days, entries, entries, entries, "[]", "") else { assert false; return }
+    let .Some(limit_costs) = limit_tokens.costs else { assert false; return }
+    let limit_basis = profile_cost_basis(limit_costs.totals, "")
+    assert limit_basis.estimate
+    for breakdown in ["models","accounts","providers"] {
+        let limit_rows = profile_cost_rows(limit_costs, breakdown, limit_basis)
+        assert limit_rows.len() == 2u64
+        assert limit_rows[0].label == "Estimated entry" && limit_rows[1].label == "Zero estimate"
+        assert !profile_cost_rows_have_unpriced(limit_rows)
+    }
+    let limit_days_rows = profile_cost_rows(limit_costs, "days", limit_basis)
+    assert limit_days_rows.len() == 2u64 && profile_cost_rows_have_unpriced(limit_days_rows)
+    let limit_model_rows = profile_cost_rows(limit_costs, "models", limit_basis)
+    assert profile_cost_rows_peak(limit_model_rows, limit_basis) == 5.0
+    assert labels.text("Activity insights") == "Activity insights"
+}
+
+test "profile lifecycle: opens host reads, publishes progressive tokens, keeps identity override on late core, and fails over cleanly" {
+    let c = provide { std.sys.Host } { pr_connection()? }
+    let labels = Catalog.source()
+    let raw = provide { std.sys.Host } { pr_fixture("native-settings")? }
+    let root = std.json.Cursor.new(raw)
+    let devices_json = protocol.field_json(root, "profileDevices")?
+    let core_json = protocol.field_json(root, "profileCoreStats")?
+    let _tokens_json = protocol.field_json(root, "profileTokenStats")?
+    let rich_tokens = r#"{"available":true,"scope":"device","device":{"id":"device-1","label":"Fixture Host","platform":"darwin"},"generatedAt":1786555200000,"timezoneOffsetMinutes":-420,"windowDays":7,"lifetimeTokens":321,"peakDayTokens":321,"providers":[],"accounts":[],"models":[],"tokenHeatmap":{"metric":"tokens","windowDays":7,"cells":[],"max":0},"unavailableProviders":[]}"#
+    let edited_response = r##"{"identity":{"name":"Edited identity","handle":"edited","avatarColor":"#663399"},"device":{"id":"device-1","label":"Fixture Host","platform":"darwin"}}"##
+    let p = Profile.new()
+    p.open(mut c, labels)
+    assert p.host == c.host_id && p.host == "desktop-fixture-001"
+    assert p.attempt == "all|||all|0" && p.core_loading && p.tokens_loading
+    let .Some(devices_req) = c.take() else { assert false; return }
+    assert devices_req.operation == "profile-devices" && devices_req.method == "GET" && devices_req.body.is_empty()
+    assert c.accept(devices_req, 200, devices_json, "")
+    p.tick(mut c, labels, true)
+    assert p.devices.len() == 1u64 && p.current_device == "device-1" && p.devices[0].label == "Fixture Host"
+    let .Some(tokens_req) = c.take() else { assert false; return }
+    assert tokens_req.operation == "profile-token-stats" && tokens_req.path == "/api/profile/token-stats"
+    let token_body = std.json.Cursor.new(tokens_req.body)
+    assert token_body.field("scope")?.as_str()? == "device" && token_body.field("window")?.as_str()? == "all"
+    assert token_body.field("utcOffsetMinutes")?.as_i64()? == 0i64
+    assert token_body.get_field("deviceId")?.is_none() && token_body.get_field("provider")?.is_none()
+    assert c.accept(tokens_req, 200, rich_tokens, "")
+    p.tick(mut c, labels, true)
+    assert p.tokens is .Some(tk) && (tk.lifetime_tokens == 321u64)
+    assert !p.tokens_loading && p.core_loading && p.core.is_none() && p.error.is_empty()
+
+    let .Some(core_req) = c.take() else { assert false; return }
+    assert core_req.operation == "profile-core-stats" && core_req.path == "/api/profile/core-stats"
+    assert c.accept(core_req, 200, core_json, "")
+    p.tick(mut c, labels, true)
+    assert p.core is .Some(core) && core.identity.name == "Fixture User"
+
+    // Start a stats refresh so the core read is in flight while an identity edit starts.
+    p.refresh(mut c, true)
+    let .Some(tok_refresh) = c.take() else { assert false; return }
+    assert tok_refresh.operation == "profile-token-stats"
+    assert c.accept(tok_refresh, 200, rich_tokens, "")
+    let .Some(core_inflight) = c.take() else { assert false; return }
+    assert core_inflight.operation == "profile-core-stats"
+    p.tick(mut c, labels, true)
+    assert p.core is .Some(_) && p.tokens is .Some(_)
+
+    let edited = protocol.ProfileIdentity { name:"Edited identity", handle:"edited", avatar_color:"#663399" }
+    assert p.save_identity(mut c, edited)
+    assert p.saving && p.identity is .Some(who) && who.name == "Edited identity"
+    assert p.can_edit_identity()
+    assert c.accept(core_inflight, 200, core_json, "")
+    p.tick(mut c, labels, true)
+    assert p.core is .Some(core) && core.scope == "all" && core.identity.name == "Edited identity"
+    assert p.identity is .Some(who) && who.name == "Edited identity"
+    assert p.envs.len() == 1u64 && p.envs[0].core.identity.name == "Edited identity"
+    let .Some(identity_req) = c.take() else { assert false; return }
+    assert identity_req.operation == "profile-identity" && identity_req.path == "/api/profile/identity"
+    let requested = std.json.Cursor.new(identity_req.body)
+    assert requested.field("name")?.as_str()? == "Edited identity" && requested.field("handle")?.as_str()? == "edited"
+    assert c.accept(identity_req, 200, edited_response, "")
+    p.tick(mut c, labels, true)
+    assert !p.saving && p.save_error.is_empty() && p.identity is .Some(who) && who.name == "Edited identity"
+
+    // Refused identity edit reverts to the confirmed value.
+    let refused = protocol.ProfileIdentity { name:"Refused name", handle:"refused", avatar_color:"#663399" }
+    assert p.save_identity(mut c, refused)
+    assert p.identity is .Some(who) && who.name == "Refused name"
+    let .Some(refused_req) = c.take() else { assert false; return }
+    assert c.accept(refused_req, 500, "{\"code\":\"permission-denied\"}", "")
+    p.tick(mut c, labels, true)
+    assert !p.saving && p.save_error == "permission-denied"
+    assert p.identity is .Some(who) && who.name == "Edited identity"
+    assert p.core is .Some(core) && core.identity.name == "Edited identity"
+
+    // A read started after a settled save must see edits from a second client.
+    p.refresh(mut c,true)
+    let .Some(current_tokens)=c.take() else {assert false;return}
+    assert current_tokens.operation=="profile-token-stats" && c.accept(current_tokens,200,rich_tokens,"")
+    let .Some(current_core)=c.take() else {assert false;return}
+    assert current_core.operation=="profile-core-stats" && c.accept(current_core,200,core_json.replace("Fixture User","Second Client"),"")
+    p.tick(mut c,labels,true)
+    assert p.identity is .Some(identity) && identity.name=="Second Client"
+    assert p.core is .Some(next_core) && next_core.identity.name=="Second Client"
+
+    // Refresh with existing data keeps a late save attempt scoped to its selection.
+    p.select(mut c, "device", "dev-a")
+    assert p.attempt == "device|dev-a||all|0" && p.core.is_none() && p.tokens.is_none()
+    p.tick(mut c, labels, true)
+    let .Some(sel_tokens) = c.take() else { assert false; return }
+    let sel_tokens_body = std.json.Cursor.new(sel_tokens.body)
+    assert sel_tokens_body.field("deviceId")?.as_str()? == "dev-a" && sel_tokens_body.field("scope")?.as_str()? == "device"
+    assert c.accept(sel_tokens, 200, rich_tokens, "")
+    let .Some(sel_core) = c.take() else { assert false; return }
+    assert c.accept(sel_core, 200, core_json, "")
+    p.tick(mut c, labels, true)
+    assert p.core is .Some(core) && core.identity.name == "Fixture User"
+
+    // Scope denial and offline failures: no request for an unauthorized write.
+    c.scopes = protocol.scope_bit("session:read")
+    let blocked = protocol.ProfileIdentity { name:"No scope", handle:"none", avatar_color:"#663399" }
+    assert !p.save_identity(mut c, blocked)
+    assert !p.saving && c.take().is_none()
+    p.close(mut c)
+    assert !p.core_loading && !p.tokens_loading
+    assert p.core is .Some(_)
+}
+
+test "profile lifecycle: late identity save after a device switch stays scoped and a host change fences stale replies" {
+    let c = provide { std.sys.Host } { pr_connection()? }
+    let labels = Catalog.source()
+    let raw = provide { std.sys.Host } { pr_fixture("native-settings")? }
+    let root = std.json.Cursor.new(raw)
+    let two_devices = r#"{"devices":[{"id":"device-1","label":"Fixture Host","platform":"darwin","isCurrent":true},{"id":"device-2","label":"Remote Box","platform":"linux","isCurrent":false}],"currentDeviceId":"device-1"}"#
+    let core_json = protocol.field_json(root, "profileCoreStats")?
+    let tokens_json = protocol.field_json(root, "profileTokenStats")?
+    let saved_response = r##"{"identity":{"name":"Saved device A","handle":"saved","avatarColor":"#663399"},"device":{"id":"device-1","label":"Fixture Host","platform":"darwin"}}"##
+    let p = Profile.new()
+    p.open(mut c, labels)
+    let .Some(dev_req) = c.take() else { assert false; return }
+    assert c.accept(dev_req, 200, two_devices, "")
+    p.tick(mut c, labels, true)
+    assert p.devices.len() == 2u64 && p.current_device == "device-1"
+    let .Some(tok_req) = c.take() else { assert false; return }
+    assert c.accept(tok_req, 200, tokens_json, "")
+    let .Some(core_req) = c.take() else { assert false; return }
+    assert c.accept(core_req, 200, core_json, "")
+    p.tick(mut c, labels, true)
+    p.select(mut c, "device", "device-1")
+    p.tick(mut c, labels, true)
+    // device-1 core load
+    let .Some(tok1) = c.take() else { assert false; return }
+    assert c.accept(tok1, 200, tokens_json, "")
+    let .Some(core1) = c.take() else { assert false; return }
+    assert c.accept(core1, 200, core_json, "")
+    p.tick(mut c, labels, true)
+    assert p.core is .Some(core) && core.device.id == "device-1"
+    let edited = protocol.ProfileIdentity { name:"Saved device A", handle:"saved", avatar_color:"#663399" }
+    assert p.save_identity(mut c, edited)
+    let .Some(identity_req) = c.take() else { assert false; return }
+    assert identity_req.operation == "profile-identity"
+    // Switch to the other host device while the save is in flight.
+    p.select(mut c, "device", "device-2")
+    assert p.attempt == "device|device-2||all|0" && !p.saving
+    assert c.accept(identity_req, 200, saved_response, "")
+    p.tick(mut c, labels, true)
+    let .Some(tok2) = c.take() else { assert false; return }
+    let body2 = std.json.Cursor.new(tok2.body)
+    assert body2.field("deviceId")?.as_str()? == "device-2"
+    assert c.accept(tok2, 200, tokens_json, "")
+    let .Some(core2_req) = c.take() else { assert false; return }
+    let remote_core = pr_modified(core_json, "Fixture User", "Remote user")
+    assert c.accept(core2_req, 200, remote_core, "")
+    p.tick(mut c, labels, true)
+    assert p.identity is .Some(who) && who.name == "Remote user"
+    assert p.core is .Some(core) && core.identity.name == "Remote user"
+
+    // Host change fences the pending device replies and clears state.
+    p.select(mut c, "all", "")
+    p.tick(mut c, labels, true)
+    let .Some(stale) = c.take() else { assert false; return }
+    let old_host = c.host_id.clone()
+    assert old_host == "desktop-fixture-001"
+    c.host_id = "other-host"
+    p.tick(mut c, labels, true)
+    assert p.host == "other-host" && p.core.is_none() && p.tokens.is_none() && p.devices.is_empty()
+    assert c.accept(stale, 200, core_json, "")
+    p.tick(mut c, labels, true)
+    assert p.core.is_none() && p.identity.is_none()
+    p.close(mut c)
+}

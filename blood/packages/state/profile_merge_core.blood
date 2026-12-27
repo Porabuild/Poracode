@@ -1,0 +1,186 @@
+namespace state
+
+priv struct ProfileAccountAcc {
+    key:str
+    label:str
+    order:u64
+}
+
+priv struct ProfileAccountRank {
+    key:str
+    label:str
+    order:u64
+    rank:u64
+}
+
+pub fn merge_profile_core_stats(blobs:[protocol.ProfileCoreStats], identity_override:Option<protocol.ProfileIdentity>,
+    device_override:Option<protocol.ProfileDevice>) -> protocol.ProfileCoreStats {
+    if blobs.is_empty() {
+        return protocol.ProfileCoreStats {
+            scope:"all", device:protocol.ProfileDevice {}, identity:protocol.ProfileIdentity {}, totals:protocol.ProfileTotals {}
+            prompt_heatmap:protocol.ProfileHeatmap {}, insights:protocol.ProfileInsights {}
+        }
+    }
+    if blobs.len() == 1u64 {
+        let out = blobs[0].clone()
+        out.scope = "all"
+        if identity_override is .Some(value) { out.identity = value.clone() }
+        if device_override is .Some(value) { out.device = value.clone() }
+        return move out
+    }
+    let total_threads = 0u64
+    let total_prompts = 0u64
+    let messages_sent = 0u64
+    let goals_set = 0u64
+    let longest_task = 0u64
+    let max_current = 0u64
+    let max_longest = 0u64
+    let fast_weighted = 0.0f64
+    let total_skills_used = 0u64
+    let workflow_runs = 0u64
+    let subagent_runs = 0u64
+    let mcp_tool_calls = 0u64
+    let generated = blobs[0].generated_at
+    let exact_skills = true
+    let max_skills_explored = 0u64
+    let streak_incomplete = false
+    let skill_keys = Set.new<str>()
+    let accounts_seen:Vec<ProfileAccountAcc> = []
+    let heatmaps:Vec<protocol.ProfileHeatmap> = []
+    let providers:Vec<ProfileBreakdownAcc> = []
+    let accounts:Vec<ProfileBreakdownAcc> = []
+    let models:Vec<ProfileBreakdownAcc> = []
+    let modes:Vec<ProfileBreakdownAcc> = []
+    let skills:Vec<ProfileSkillAcc> = []
+    let mcps:Vec<ProfileSkillAcc> = []
+    let ai_actions:Vec<protocol.ProfileAiAction> = []
+    for blob in blobs {
+        total_threads += blob.totals.total_threads
+        total_prompts += blob.totals.total_prompts
+        messages_sent += blob.totals.messages_sent
+        goals_set += blob.totals.goals_set
+        if blob.totals.longest_task_ms > longest_task { longest_task = blob.totals.longest_task_ms }
+        if blob.totals.current_streak_days > max_current { max_current = blob.totals.current_streak_days }
+        if blob.totals.longest_streak_days > max_longest { max_longest = blob.totals.longest_streak_days }
+        fast_weighted += blob.insights.fast_mode_percent * blob.totals.total_prompts.to_f64()
+        total_skills_used += blob.insights.total_skills_used
+        workflow_runs += blob.insights.workflow_runs
+        subagent_runs += blob.insights.subagent_runs
+        mcp_tool_calls += blob.insights.mcp_tool_calls
+        if blob.generated_at > generated { generated = blob.generated_at }
+        if blob.insights.skills_explored > max_skills_explored { max_skills_explored = blob.insights.skills_explored }
+        for acc in blob.available_accounts {
+            let found = (accounts_seen.find_index { item => item.key == acc.key }).is_some()
+            if !found { accounts_seen.push(ProfileAccountAcc { key:acc.key.clone(), label:acc.label.clone(), order:accounts_seen.len() }) }
+        }
+        let skill_sum = 0u64
+        for item in blob.skills {
+            let _ = skill_keys.insert(item.name.clone())
+            skill_sum += item.run_count
+        }
+        if skill_sum != blob.insights.total_skills_used { exact_skills = false }
+        if blob.totals.total_prompts > 0u64 && blob.prompt_heatmap.cells.is_empty() { streak_incomplete = true }
+        heatmaps.push(blob.prompt_heatmap.clone())
+        add_breakdown(mut providers, blob.providers)
+        add_breakdown(mut accounts, blob.accounts)
+        add_breakdown(mut models, blob.models)
+        add_breakdown(mut modes, blob.modes)
+        add_skills(mut skills, blob.skills)
+        add_skills(mut mcps, blob.mcps)
+        add_ai_actions(mut ai_actions, blob.ai_actions)
+    }
+    let merged_heat = merge_heatmaps(heatmaps)
+    let today_index = if merged_heat.heatmap.cells.is_empty() { 0i64 }
+        else { day_epoch_index(merged_heat.heatmap.cells[merged_heat.heatmap.cells.len() - 1u64].day) }
+    let active_indices:Vec<i64> = []
+    for day in merged_heat.active_strings { active_indices.push(day_epoch_index(day)) }
+    let (computed_current, computed_longest) = compute_streaks(active_indices, today_index)
+    let current_streak = if max_current > computed_current { max_current } else { computed_current }
+    let longest_streak = if max_longest > computed_longest { max_longest } else { computed_longest }
+    let provider_out = breakdown_result(providers, total_prompts.to_f64())
+    let account_out = breakdown_result(accounts, total_prompts.to_f64())
+    let model_out = breakdown_result(models, total_prompts.to_f64())
+    let mode_out = breakdown_result(modes, total_threads.to_f64())
+    let skill_out = skills_result(skills)
+    let mcp_out = skills_result(mcps)
+    let ai_out = ai_actions_result(ai_actions)
+    let recent_opt = merge_recent_activity(blobs, merged_heat.heatmap)
+    let most_hour:Option<protocol.ProfileActiveHour> = .None
+    if recent_opt is .Some(rec) {
+        if rec.window_hours is .Some(hours) { most_hour = top_hour(hours) }
+    }
+    let all_recent = true
+    let all_recent_30 = true
+    let active_blobs = 0u64
+    let only_reasoning:Option<protocol.ProfileBreakdownEntry> = .None
+    for blob in blobs {
+        if blob.recent.is_none() { all_recent = false }
+        if blob.totals.total_prompts > 0u64 || blob.insights.top_reasoning.is_some() {
+            active_blobs += 1u64
+            if blob.insights.top_reasoning is .Some(entry) { only_reasoning = .Some(entry.clone()) }
+        }
+        if blob.recent is .Some(rec) {
+            if rec.last_30d.prompts != blob.totals.total_prompts { all_recent_30 = false }
+        }
+    }
+    let top_reasoning:Option<protocol.ProfileBreakdownEntry> = .None
+    if recent_opt is .Some(rec) {
+        if all_recent {
+            if merged_heat.heatmap.window_days <= 7u64 {
+                if rec.last_7d.efforts.len() > 0u64 { top_reasoning = .Some(rec.last_7d.efforts[0].clone()) }
+            } else if merged_heat.heatmap.window_days <= 30u64 {
+                if rec.last_30d.efforts.len() > 0u64 { top_reasoning = .Some(rec.last_30d.efforts[0].clone()) }
+            } else if all_recent_30 {
+                if rec.last_30d.efforts.len() > 0u64 { top_reasoning = .Some(rec.last_30d.efforts[0].clone()) }
+            }
+        }
+    }
+    if top_reasoning.is_none() && active_blobs == 1u64 && only_reasoning is .Some(entry) {
+        top_reasoning = .Some(entry.clone())
+    }
+    let available:Vec<protocol.ProfileAccountRef> = []
+    let sr:Vec<ProfileAccountRank> = []
+    for i in 0u64..accounts_seen.len() {
+        let key = accounts_seen[i].key.clone()
+        let rank = account_out.find_index { entry => entry.key == key } ?? 18446744073709551615u64
+        sr.push(ProfileAccountRank {
+            key:accounts_seen[i].key.clone(), label:accounts_seen[i].label.clone(), order:accounts_seen[i].order, rank
+        })
+    }
+    sr.sort_by { a, b =>
+        if a.rank < b.rank { .Less }
+        else if a.rank > b.rank { .Greater }
+        else if a.order < b.order { .Less }
+        else if a.order > b.order { .Greater }
+        else { .Equal }
+    }
+    for item in sr { available.push(protocol.ProfileAccountRef { key:item.key.clone(), label:item.label.clone() }) }
+    let exact_skills_value = if exact_skills { skill_keys.len() } else {
+        if max_skills_explored > skill_keys.len() { max_skills_explored } else { skill_keys.len() }
+    }
+    let top_provider:Option<protocol.ProfileBreakdownEntry> = .None
+    if provider_out.len() > 0u64 { top_provider = .Some(provider_out[0].clone()) }
+    let top_model:Option<protocol.ProfileBreakdownEntry> = .None
+    if model_out.len() > 0u64 { top_model = .Some(model_out[0].clone()) }
+    let device = if device_override is .Some(value) { value.clone() } else { blobs[0].device.clone() }
+    let identity = if identity_override is .Some(value) { value.clone() } else { blobs[0].identity.clone() }
+    protocol.ProfileCoreStats {
+        scope:"all", device:move device, generated_at:generated, timezone_offset_minutes:blobs[0].timezone_offset_minutes
+        identity:move identity
+        totals:protocol.ProfileTotals {
+            total_threads:total_threads, total_prompts:total_prompts, messages_sent:messages_sent, goals_set:goals_set
+            longest_task_ms:longest_task, current_streak_days:current_streak, longest_streak_days:longest_streak
+            active_days:merged_heat.active_days
+        }
+        prompt_heatmap:move merged_heat.heatmap
+        insights:protocol.ProfileInsights {
+            top_provider:move top_provider, top_model:move top_model, top_reasoning:move top_reasoning
+            fast_mode_percent:if total_prompts > 0u64 { merge_round1(fast_weighted / total_prompts.to_f64()) } else { 0.0 }
+            most_active_hour:move most_hour, skills_explored:exact_skills_value, total_skills_used:total_skills_used
+            workflow_runs:workflow_runs, subagent_runs:subagent_runs, mcp_tool_calls:mcp_tool_calls
+        }
+        providers:move provider_out, accounts:move account_out, models:move model_out, modes:move mode_out
+        skills:move skill_out, mcps:move mcp_out, ai_actions:move ai_out, available_accounts:move available
+        recent:move recent_opt, incomplete_streaks:streak_incomplete
+    }
+}

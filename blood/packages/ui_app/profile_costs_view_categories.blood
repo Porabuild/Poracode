@@ -1,0 +1,189 @@
+namespace ui_app
+
+priv fn pv_cost_categories(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, totals:protocol.ProfileCostTotals,
+    tiles:Vec<state.ProfileCostTile>, width:f32, narrow:bool) {
+    let labels = s.catalog
+    let count = tiles.len()
+    v.col("categories", ui.Box { w:.Fixed(width), gap:8.0 }) { mut v =>
+        v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+            hero.text(mut v, "title", labels.text("Recorded token categories"), t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD })
+            hero.button(mut v, "info", labels.text("About recorded token categories"), t,
+                hero.Button { variant:.Ghost, size:.Sm, icon:.Some(.Info), icon_only:true }, .Profile(.ToggleInfo { key:"categories" }))
+            pv_spacer_h(mut v, "space")
+            if totals.categorized_tokens > 0u64 && totals.categorized_tokens < totals.tokens {
+                let share = totals.categorized_tokens.to_f64() / totals.tokens.to_f64()
+                let caption = "${state.profile_share(share)} · ${state.profile_compact(totals.categorized_tokens.to_f64())} / ${state.profile_compact(totals.tokens.to_f64())} ${labels.text("categorized")}"
+                hero.text(mut v, "categorized", caption, t, hero.Text { size:12.0, muted:true })
+            }
+        }
+        let cols = if narrow { 2u64 } else if count >= 6u64 && width >= 880.0 { 6u64 }
+            else if count == 5u64 && width >= 880.0 { 5u64 }
+            else if count >= 4u64 && width >= 640.0 { 4u64 }
+            else if count >= 3u64 && width >= 640.0 { 3u64 } else { 2u64 }
+        let gap = 10.0f32
+        let tile_w = (width - gap * (cols.to_f32() - 1.0)) / cols.to_f32()
+        let rows = (count + cols - 1u64) / cols
+        for row in 0u64..rows {
+            v.row_at("row", row, ui.Box { gap, align:.Start }) { mut v =>
+                for col in 0u64..cols {
+                    let index = row * cols + col
+                    if index >= count { continue }
+                    let tile = tiles[index]
+                    v.col_at("tile", index, ui.Box { w:.Fixed(tile_w), gap:4.0, pad:ui.Insets.all(10.0), style:v.style(pv_surface(t,8.0)) }) { mut v =>
+                        hero.text(mut v, "label", labels.text(tile.label_key.clone()), t, hero.Text { size:11.0, muted:true, width:.Fill })
+                        hero.text(mut v, "value", state.profile_compact(tile.value.to_f64()), t, hero.Text { size:18.0, face:ui.FACE_SEMIBOLD })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn pv_segment_color(t:hero.theme.Theme, shade:f32) -> hero.core.RgbaColor {
+    hero.core.with_alpha(t.foreground, shade)
+}
+
+priv fn pv_share_bar(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, title:str,
+    segments:Vec<state.ProfileCostSegment>, cost_mode:bool, currency:str, locale:str, aside:str,
+    labels:state.Catalog, width:f32) {
+    let visible:Vec<state.ProfileCostSegment> = []
+    let total = 0.0f64
+    for segment in segments {
+        if segment.value > 0.0 { total += segment.value; visible.push(segment.clone()) }
+    }
+    if total <= 0.0 { return }
+    v.col(key, ui.Box { gap:6.0, w:.Fixed(width) }) { mut v =>
+        v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+            hero.text(mut v, "title", title, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
+            if !aside.is_empty() { hero.text(mut v, "aside", aside, t, hero.Text { size:12.0, muted:true }) }
+        }
+        let gap = 2.0f32
+        let usable = std.f32.max(24.0, width - gap * (visible.len().to_f32() - 1.0))
+        v.row("bar", ui.Box { h:.Fixed(8.0), gap }) { mut v =>
+            for i in 0u64..visible.len() {
+                let segment = visible[i]
+                let part = std.f32.max(2.0, usable * (segment.value / total).to_f32())
+                v.stack_at("seg", i, ui.Box { w:.Fixed(part), h:.Fixed(8.0), style:v.style(ui.Style {
+                    bg:.Some(hero.ink(pv_segment_color(t, segment.shade))), radius:2.0
+                }) }) { mut _v => }
+            }
+        }
+        if visible.len() > 0u64 {
+            if width >= 400.0 {
+                v.row("legend", ui.Box { gap:14.0, align:.Center }) { mut v =>
+                    for i in 0u64..visible.len() {
+                        pv_segment_legend(mut v, i, t, visible[i].clone(), cost_mode, currency.clone(), locale.clone(), labels)
+                    }
+                }
+            } else {
+                for i in 0u64..visible.len() {
+                    pv_segment_legend(mut v, i, t, visible[i].clone(), cost_mode, currency.clone(), locale.clone(), labels)
+                }
+            }
+        }
+    }
+}
+
+priv fn pv_segment_legend(mut v: ui.View<Msg>, index:u64, t:hero.theme.Theme, segment:state.ProfileCostSegment,
+    cost_mode:bool, currency:str, locale:str, labels:state.Catalog) {
+    let value_text = if cost_mode { state.profile_cost(segment.value, currency, locale) }
+        else { state.profile_compact(segment.value) }
+    v.row_at("item", index, ui.Box { w:.Hug, align:.Center, gap:4.0 }) { mut v =>
+        v.stack("dot", ui.Box { w:.Fixed(8.0), h:.Fixed(8.0), style:v.style(ui.Style {
+            bg:.Some(hero.ink(pv_segment_color(t, segment.shade))), radius:2.0
+        }) }) { mut _v => }
+        hero.text(mut v, "label", labels.text(segment.label_key.clone()), t, hero.Text { size:12.0, muted:true })
+        hero.text(mut v, "value", value_text, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+    }
+}
+
+priv fn pv_share_section(s: Model, mut v: ui.View<Msg>, key:str, t:hero.theme.Theme,
+    cost_segments:Vec<state.ProfileCostSegment>, token_segments:Vec<state.ProfileCostSegment>, currency:str, locale:str,
+    cache_savings:Option<f64>, width:f32, narrow:bool) {
+    let labels = s.catalog
+    if cost_segments.is_empty() && token_segments.is_empty() { return }
+    pv_card(mut v, key, t) { mut v =>
+        let inner = width - 28.0
+        let aside = ""
+        if cache_savings is .Some(value) && value > 0.0 {
+            aside = "${labels.text("Cache savings")} ${state.profile_cost(value, "USD", locale.clone())}"
+        }
+        if narrow || inner < 560.0 {
+            if !cost_segments.is_empty() {
+                pv_share_bar(mut v, "cost-share", t, labels.text("Cost by type").to_owned(), cost_segments, true,
+                    currency.clone(), locale.clone(), aside, labels, inner)
+            }
+            if !token_segments.is_empty() {
+                pv_share_bar(mut v, "token-share", t, labels.text("Tokens by type").to_owned(), token_segments, false,
+                    currency.clone(), locale.clone(), "", labels, inner)
+            }
+        } else {
+            let half = (inner - 20.0) / 2.0
+            v.row("shares", ui.Box { gap:20.0, align:.Start }) { mut v =>
+                if !cost_segments.is_empty() {
+                    pv_share_bar(mut v, "cost-share", t, labels.text("Cost by type").to_owned(), cost_segments, true,
+                        currency.clone(), locale.clone(), aside.clone(), labels, half)
+                }
+                if !token_segments.is_empty() {
+                    pv_share_bar(mut v, "token-share", t, labels.text("Tokens by type").to_owned(), token_segments, false,
+                        currency.clone(), locale.clone(), "", labels, half)
+                }
+            }
+        }
+    }
+}
+
+priv fn pv_cost_providers(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, providers:Vec<protocol.ProfileCostBreakdown>,
+    basis:state.ProfileCostBasis, total_amount:f64, basis_caption:str, currency:str, locale:str, width:f32, narrow:bool) {
+    let labels = s.catalog
+    v.col("providers-section", ui.Box { w:.Fixed(width), gap:8.0 }) { mut v =>
+        v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+            hero.text(mut v, "title", labels.text("Providers"), t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
+            hero.text(mut v, "caption", basis_caption, t, hero.Text { size:12.0, muted:true })
+        }
+        let cols = if narrow { 1u64 } else if width >= 800.0 { 3u64 } else if width >= 480.0 { 2u64 } else { 1u64 }
+        let gap = 12.0f32
+        let tile_w = (width - gap * (cols.to_f32() - 1.0)) / cols.to_f32()
+        let rows = (providers.len() + cols - 1u64) / cols
+        for row in 0u64..rows {
+            v.row_at("row", row, ui.Box { gap, align:.Start }) { mut v =>
+                for col in 0u64..cols {
+                    let index = row * cols + col
+                    if index >= providers.len() { continue }
+                    let entry = providers[index]
+                    let amount_opt = state.profile_cost_amount(entry.totals.clone(), basis)
+                    let share = if amount_opt is .Some(amount) && total_amount > 0.0 { state.profile_share(amount / total_amount) } else { "" }
+                    v.col_at("provider", index, ui.Box {
+                        w:.Fixed(tile_w), gap:5.0, pad:ui.Insets.all(12.0), style:v.style(pv_surface(t,8.0))
+                    }) { mut v =>
+                        v.row("top", ui.Box { align:.Center, gap:6.0 }) { mut v =>
+                            v.stack("dot", ui.Box { w:.Fixed(8.0), h:.Fixed(8.0), style:v.style(ui.Style {
+                                bg:.Some(hero.ink(pv_provider_ink(entry.key.clone(), t))), corners:.Circle
+                            }) }) { mut _v => }
+                            hero.text(mut v, "name", if entry.label.is_empty() { labels.text("Unknown").to_owned() } else { entry.label.clone() }, t,
+                                hero.Text { size:13.0, face:ui.FACE_MEDIUM, width:.Fill })
+                            if !share.is_empty() { hero.text(mut v, "share", share, t, hero.Text { size:12.0, muted:true }) }
+                        }
+                        v.row("amount", ui.Box { align:.Center, gap:4.0 }) { mut v =>
+                            let amount_text = if amount_opt is .Some(amount) { state.profile_cost(amount, currency.clone(), locale.clone()) } else { labels.text("Unknown").to_owned() }
+                            hero.text(mut v, "value", amount_text, t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD })
+                            if amount_opt is .Some(_) && state.profile_cost_partial(entry.totals.clone(), basis) {
+                                let reason = if entry.totals.unpriced_tokens > 0u64 { "Partial — includes unpriced tokens" } else { "Partial — covers part of recorded usage" }
+                                hero.hero_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text(reason).to_owned())
+                            }
+                        }
+                        let hit_rate = state.profile_cost_hit_rate(entry.totals.clone())
+                        let mut_sub = "${state.profile_compact(entry.totals.tokens.to_f64())} ${labels.text("tokens")}"
+                        if hit_rate is .Some(rate) {
+                            mut_sub.push(" · ")
+                            mut_sub.push(state.profile_share(rate))
+                            mut_sub.push(" ")
+                            mut_sub.push(labels.text("cache"))
+                        }
+                        hero.text(mut v, "sub", mut_sub, t, hero.Text { size:12.0, muted:true, width:.Fill })
+                    }
+                }
+            }
+        }
+    }
+}

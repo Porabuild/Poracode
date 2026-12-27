@@ -134,10 +134,7 @@ def host(source, replace):
     choiceList.setAttribute('role','listbox')
     choiceList.className='semantic-text'
     surface.append(choiceList)
-    const tabList = document.createElement('div')
-    tabList.setAttribute('role','tablist')
-    tabList.className = 'semantic-text'
-    surface.append(tabList)
+    const tabLists=[]
   function send(type = 0,""")
     return replace(source, "      sync(frame, type === ev.down)", """
       sync(frame, type === ev.down)
@@ -152,11 +149,25 @@ def host(source, replace):
       const choices=frame.controls.filter(c=>c.choiceOption)
       choiceList.hidden=!choices.length
       if(choices.length)choiceList.setAttribute('aria-owns',choices.map(item=>'choice-option-'+item.id.toString(16)).join(' '))
-      const tabs=frame.controls.filter(c=>c.workspaceTab)
-      tabList.hidden=tabs.length===0
-      if(tabs.length){
-        tabList.ariaLabel=tabs[0].value
-        tabList.setAttribute('aria-owns',tabs.map(tab=>'workspace-tab-'+tab.id.toString(16)).join(' '))
+      const tabGroups=new Map()
+      for(const tab of frame.controls){
+        if(!tab.workspaceTab) continue
+        if(!tabGroups.has(tab.value))tabGroups.set(tab.value,[])
+        tabGroups.get(tab.value).push('workspace-tab-'+tab.id.toString(16))
+      }
+      while(tabLists.length>tabGroups.size)tabLists.pop().remove()
+      let groupIndex=0
+      for(const [name,ids] of tabGroups){
+        if(tabLists.length===groupIndex){
+          const list=document.createElement('div')
+          list.setAttribute('role','tablist')
+          list.className='semantic-text'
+          surface.append(list)
+          tabLists.push(list)
+        }
+        const list=tabLists[groupIndex++]
+        list.ariaLabel=name
+        list.setAttribute('aria-owns',ids.join(' '))
       }
       const content = frame.labels.map(label => label.name || label.value).join('\\n')
       if (content !== names.textContent) names.textContent = content""")

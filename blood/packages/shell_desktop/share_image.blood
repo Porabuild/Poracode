@@ -1,0 +1,40 @@
+namespace shell_desktop
+
+/// Only a dedicated, opaque summary surface can reach the clipboard. Reading
+/// the main window here could leak a chat behind a scrolled or clipped modal.
+fn share_card_pixels(model:ui_app.Model) -> Option<image.Image> needs {ui.WindowHost} {
+    if !model.can_share_profile() || !model.profile.share_open {return .None}
+    let dark=model.theme.is_dark()
+    let sh=ui.Window.open(600.0,512.0,"Poracode",if dark {.Dark} else {.Light},.Headless {scale:.Retina2x})
+    if !sh.is_open() {return .None}
+    defer sh.close()
+    let scene=ui.Scene.open<ui_app.Msg>(512,600.0,512.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    scene.set_pixel_scale(2.0)
+    let frame=scene.step_host_with(model,mut sh) {state,mut v=>
+        v.col("summary",ui.Box {h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(state.theme.surface))})}) {mut v=>
+            ui_app.profile_share_card(state,mut v,600.0)
+        }
+    }
+    let .Some(box)=scene.rect_of(ui.Id.root().child("summary").child("card")) else {return .None}
+    if box.x!=0.0 || box.y!=0.0 || box.w!=600.0 || box.h<=0.0 || box.h>512.0 {return .None}
+    let _=sh.present_offscreen(mut scene,frame,false)
+    let dim=sh.pixel_size()
+    if dim.w!=1200 || dim.h!=1024 {return .None}
+    let rows=std.f32.ceil(box.h*2.0).to_u64()
+    let count=1200u64*1024u64*4u64
+    let pixels=Vec.filled<u8>(count,0)
+    if sh.read_pixels(mut pixels.slice_mut(0,count))!=count {return .None}
+    let length=rows*1200*4
+    pixels.truncate(length)
+    hero.capture.swizzle(mut pixels.slice_mut(0,length))
+    .Some(image.Image {w:1200,h:rows.to_u32(),pixels:move pixels})
+}
+
+fn share_profile(model:ui_app.Model) -> bool needs {ui.WindowHost,Installation} {
+    let .Some(card)=share_card_pixels(model) else {return false}
+    let encoded:Option<Vec<u8>>=try image.png_encode(card)
+    let .Some(bytes)=encoded else {return false}
+    Installation.share_image(bytes.view_of(),card.pixels.view_of(),card.w,card.h)==1
+}

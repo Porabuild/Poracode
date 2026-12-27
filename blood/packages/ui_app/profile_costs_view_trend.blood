@@ -1,0 +1,217 @@
+namespace ui_app
+
+priv fn pv_trend_values(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, key:str,
+    values:Vec<state.ProfileCostDayValue>, metric:str, basis:state.ProfileCostBasis, currency:str, locale:str,
+    labels:state.Catalog, width:f32) {
+    let plot_w = std.f32.max(120.0, width - 58.0)
+    let mut_max = 0.0f64
+    let has_any = false
+    for item in values {
+        if item.value is .Some(val) {
+            if val > mut_max { mut_max = val }
+            has_any = true
+        }
+    }
+    let has_data = has_any
+    let max_value = if mut_max > 0.0 { mut_max } else { 1.0 }
+    let aria = labels.text(if metric == "tokens" { "Daily recorded tokens." } else { "Daily recorded cost; gaps may contain unpriced usage." }).to_owned()
+    v.col(key, ui.Box { gap:4.0, w:.Fixed(width) }) { mut v =>
+        if !has_data {
+            v.row("empty", ui.Box { h:.Fixed(if width>=460.0 {238.0} else if compact(s.surface,v.width()) {168.0} else {176.0}), align:.Center, justify:.Center }) { mut v =>
+                hero.text(mut v, "message", labels.text("No priced usage in this range."), t, hero.Text { size:13.0, muted:true })
+            }
+        } else {
+            v.row("plot-row", ui.Box { gap:6.0, align:.Start }) { mut v =>
+                v.col("axis", ui.Box { w:.Fixed(50.0), h:.Fixed(160.0), gap:0.0, justify:.End }) { mut v =>
+                    let top_text = if metric == "tokens" { state.profile_compact(max_value) }
+                        else { state.profile_cost(max_value, currency.clone(), locale.clone()) }
+                    let half_text = if metric == "tokens" { state.profile_compact(max_value / 2.0) }
+                        else { state.profile_cost(max_value / 2.0, currency.clone(), locale.clone()) }
+                    let zero_text = if metric == "tokens" { "0" } else { state.profile_cost(0.0, currency.clone(), locale.clone()) }
+                    hero.text(mut v, "max", top_text, t, hero.Text { size:10.0, muted:true, width:.Fill, align:.Right })
+                    hero.text(mut v, "half", half_text, t, hero.Text { size:10.0, muted:true, width:.Fill, align:.Right })
+                    hero.text(mut v, "zero", zero_text, t, hero.Text { size:10.0, muted:true, width:.Fill, align:.Right })
+                }
+                v.stack("plot", ui.Box { w:.Fixed(plot_w), h:.Fixed(160.0) }) { mut v =>
+                    let n = values.len()
+                    let step = if n > 1u64 { plot_w / (n.to_f32() - 1.0) } else { 0.0f32 }
+                    let runs = state.profile_cost_runs(values.clone())
+                    v.canvas_static("graph", ui.Size { w:plot_w, h:160.0 }) { mut ctx =>
+                        let pen = ui.canvas.StrokeStyle { width:1.0, ink:hero.ink(hero.core.with_alpha(t.foreground, 0.10)) }
+                        for row in 0u64..3u64 {
+                            let y = 4.0 + row.to_f32() * 76.0
+                            ctx.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(plot_w, y), pen)
+                        }
+                        let line_pen = ui.canvas.StrokeStyle { width:1.75, ink:hero.ink(t.foreground), caps:ui.CAP_ROUND }
+                        let dot_pen = ui.canvas.StrokeStyle { width:4.0, ink:hero.ink(t.foreground), caps:ui.CAP_ROUND }
+                        for run in runs {
+                            let mut_prev_x = 0.0f32
+                            let mut_prev_y = 0.0f32
+                            let has_prev = false
+                            for k in 0u64..run.count {
+                                let index = run.start + k
+                                if index >= n { break }
+                                let val = values[index].value ?? 0.0
+                                let x = if n > 1u64 { index.to_f32() * step } else { plot_w * 0.5 }
+                                let y = 4.0 + (1.0 - (val.to_f32() / max_value.to_f32())) * 152.0
+                                let y = std.f32.clamp(y, 4.0, 156.0)
+                                if has_prev {
+                                    ctx.line(ui.canvas.Pt.new(mut_prev_x, mut_prev_y), ui.canvas.Pt.new(x, y), line_pen)
+                                }
+                                ctx.arc(ui.canvas.Pt.new(x, y), 0.5, 0.0, std.f32.TAU, dot_pen)
+                                mut_prev_x = x
+                                mut_prev_y = y
+                                has_prev = true
+                            }
+                        }
+                    }
+                    v.describe(ui.READ_ONLY, aria.clone())
+                }
+            }
+        }
+        v.row("dates", ui.Box { pad:ui.Insets {left:if has_data {56.0} else {0.0}}, align:.Center }) { mut v =>
+            if values.len() > 0u64 {
+                hero.text(mut v, "start", state.profile_day_label(values[0].day.clone()), t, hero.Text { size:10.0, muted:true, width:.Fill })
+                if width>=460.0 && values.len()>2 {
+                    let mid = values.len() / 2u64
+                    hero.text(mut v, "mid", state.profile_day_label(values[mid].day.clone()), t, hero.Text { size:10.0, muted:true })
+                }
+                hero.text(mut v, "end", state.profile_day_label(values[values.len() - 1u64].day.clone()), t, hero.Text { size:10.0, muted:true, width:.Fill, align:.Right })
+            }
+        }
+    }
+}
+
+priv fn pv_cost_summary(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, token_stats:protocol.ProfileTokenStats,
+    costs:protocol.ProfileCostStats, basis:state.ProfileCostBasis, total_display:str, total_partial:bool,
+    sorted_providers:Vec<protocol.ProfileCostBreakdown>, total_amount:f64, chart_metric:str, currency:str, locale:str,
+    width:f32, narrow:bool) {
+    v.col("summary",ui.Box {gap:24.0,pad:ui.Insets.all(if narrow {17.0} else {21.0}),style:v.style(pv_surface(t,8.0))}) {mut v=>
+        if narrow || width < 640.0 {
+            pv_cost_primary(s, mut v, t, costs.clone(), basis, total_display.clone(), total_partial, sorted_providers.clone(), total_amount, currency.clone(), locale.clone(), width - 34.0)
+            v.col("chart",ui.Box {gap:16.0}) {mut v=>
+                pv_cost_trend_block(s,mut v,t,costs,basis,chart_metric,currency,locale,width-34.0)
+            }
+        } else {
+            let left_w = (width-66.0)/3.0
+            v.row("split", ui.Box { gap:24.0, align:.Start }) { mut v =>
+                v.col("primary", ui.Box {w:.Fixed(left_w),gap:4.0 }) { mut v =>
+                    pv_cost_primary_inner(s, mut v, t, costs.clone(), basis, total_display.clone(), total_partial, sorted_providers.clone(), total_amount, currency.clone(), locale.clone(), left_w)
+                }
+                v.col("trend", ui.Box { w:.Fill, gap:16.0 }) { mut v =>
+                    pv_cost_trend_block(s, mut v, t, costs.clone(), basis, chart_metric, currency.clone(), locale.clone(), width-left_w-66.0)
+                }
+            }
+        }
+        let _ = token_stats
+    }
+}
+
+priv fn pv_cost_primary(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs:protocol.ProfileCostStats,
+    basis:state.ProfileCostBasis, total_display:str, total_partial:bool, sorted_providers:Vec<protocol.ProfileCostBreakdown>,
+    total_amount:f64, currency:str, locale:str, width:f32) {
+    v.col("primary",ui.Box {w:.Fixed(width),gap:4.0,min_h:105.0,pad:ui.Insets {bottom:20.0} }) { mut v =>
+        pv_cost_primary_inner(s, mut v, t, costs, basis, total_display, total_partial, sorted_providers, total_amount, currency, locale, width)
+    }
+}
+
+priv fn pv_cost_primary_inner(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs:protocol.ProfileCostStats,
+    basis:state.ProfileCostBasis, total_display:str, total_partial:bool, sorted_providers:Vec<protocol.ProfileCostBreakdown>,
+    total_amount:f64, currency:str, locale:str, width:f32) {
+    let labels = s.catalog
+    let totals = costs.totals.clone()
+    let estimate = basis.estimate
+    let basis_label = labels.text(if estimate { "API-equivalent estimate" } else { "Provider-reported cost" })
+    hero.text(mut v, "basis", basis_label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+    v.row("total-line", ui.Box { align:.Center, gap:6.0 }) { mut v =>
+        hero.text(mut v, "total", total_display.clone(), t, hero.Text {size:if width>255.0 && v.width()>1000.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if width>255.0 && v.width()>1000.0 {45.0} else {37.5},width:.Fill})
+        if total_partial && total_display != labels.text("Unknown") {
+            hero.hero_icon(mut v, "partial", .Circle, 12.0, t.muted, labels.text("Partial — includes unpriced tokens").to_owned())
+        }
+    }
+    v.row("coverage-line", ui.Box { align:.Center, gap:6.0 }) { mut v =>
+        hero.text(mut v, "currency", currency.clone(), t, hero.Text {size:11.0,muted:true,width:.Fill})
+        if totals.tokens > 0u64 {
+            let coverage = state.profile_cost_coverage(totals.clone(), basis)
+            let share = coverage.to_f64() / totals.tokens.to_f64()
+            let line = "${state.profile_share(share)} · ${state.profile_compact(coverage.to_f64())} / ${state.profile_compact(totals.tokens.to_f64())} ${labels.text("tokens")}"
+            hero.text(mut v, "tokens", line, t, hero.Text { size:11.0, muted:true })
+        }
+    }
+    if sorted_providers.len() > 1u64 && total_amount > 0.0 {
+        let limit = if sorted_providers.len() < 5u64 { sorted_providers.len() } else { 5u64 }
+        v.col("providers", ui.Box { gap:6.0, pad:ui.Insets { top:4.0 } }) { mut v =>
+            for i in 0u64..limit {
+                let entry = sorted_providers[i]
+                let amount_opt = state.profile_cost_amount(entry.totals.clone(), basis)
+                let share_text = if amount_opt is .Some(amount) { state.profile_share(amount / total_amount) } else { "0%" }
+                let amount_text = if amount_opt is .Some(amount) { state.profile_cost(amount, currency.clone(), locale.clone()) } else { labels.text("Unknown").to_owned() }
+                pv_cost_provider_line(mut v, i, t, entry, share_text, amount_text, labels)
+            }
+        }
+    }
+    if estimate && !totals.observed.is_empty() {
+        let sorted_observed = totals.observed.clone()
+        sorted_observed.sort_by { a, b => std.text.cmp(a.currency, b.currency) }
+        let label = if sorted_observed.len() == 1u64 {
+            "${labels.text("Provider-reported cost")} · ${sorted_observed[0].currency}"
+        } else { labels.text("Provider-reported cost").to_owned() }
+        let joined = ""
+        for money in sorted_observed {
+            if !joined.is_empty() { joined.push(" · ") }
+            joined.push(state.profile_cost(money.amount, money.currency, locale))
+        }
+        v.col("reported", ui.Box { gap:2.0, pad:ui.Insets { top:4.0 } }) { mut v =>
+            hero.text(mut v, "label", label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+            v.row("value-line", ui.Box { align:.Center, gap:4.0 }) { mut v =>
+                hero.text(mut v, "value", joined, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+                if totals.observed_tokens < totals.tokens {
+                    hero.hero_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text("Partial — covers part of recorded usage").to_owned())
+                }
+            }
+        }
+    }
+    let _ = width
+}
+
+priv fn pv_cost_provider_line(mut v: ui.View<Msg>, index:u64, t:hero.theme.Theme, entry:protocol.ProfileCostBreakdown,
+    share_text:str, amount_text:str, labels:state.Catalog) {
+    v.col_at("provider", index, ui.Box { gap:1.0 }) { mut v =>
+        v.row("top", ui.Box { align:.Center, gap:6.0 }) { mut v =>
+            v.stack("dot", ui.Box { w:.Fixed(8.0), h:.Fixed(8.0), style:v.style(ui.Style {
+                bg:.Some(hero.ink(pv_provider_ink(entry.key.clone(), t))), corners:.Circle
+            }) }) { mut _v => }
+            hero.text(mut v, "name", if entry.label.is_empty() { labels.text("Unknown").to_owned() } else { entry.label.clone() }, t,
+                hero.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
+            hero.text(mut v, "amount", amount_text, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+        }
+        let sub = "$share_text · ${state.profile_compact(entry.totals.tokens.to_f64())} ${labels.text("tokens")}"
+        hero.text(mut v, "sub", sub, t, hero.Text { size:11.0, muted:true, width:.Fill })
+    }
+}
+
+priv fn pv_cost_trend_block(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs:protocol.ProfileCostStats,
+    basis:state.ProfileCostBasis, metric:str, currency:str, locale:str, width:f32) {
+    let labels = s.catalog
+    let totals = costs.totals.clone()
+    let active_metric = if totals.tokens == 0u64 { "cost" } else { metric }
+    let basis_label = labels.text(if basis.estimate { "API-equivalent estimate" } else { "Provider-reported cost" })
+    v.row("head", ui.Box { align:.Start, gap:8.0 }) { mut v =>
+        v.col("titles", ui.Box { gap:1.0 }) { mut v =>
+            hero.text(mut v, "title", labels.text("Cost trend"), t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD })
+            let caption = if active_metric == "tokens" { labels.text("Tokens").to_owned() } else { "$basis_label · $currency" }
+            hero.text(mut v, "caption", caption, t, hero.Text { size:11.0, muted:true })
+        }
+        pv_spacer_h(mut v, "space")
+        if totals.tokens > 0u64 {
+            let items:Vec<hero.Item> = [
+                hero.Item { key:"cost", label:labels.text("Cost").to_owned() },
+                hero.Item { key:"tokens", label:labels.text("Tokens").to_owned() }
+            ]
+            let active = if active_metric == "tokens" { 1u64 } else { 0u64 }
+            profile_tabs(s,mut v,"chart-metric",items.view_of(),active,t,.Trend)
+        }
+    }
+    let values = state.profile_cost_day_values(costs, basis, active_metric, "")
+    pv_trend_values(s, mut v, t, "trend", values, active_metric, basis, currency, locale, labels, width)
+}

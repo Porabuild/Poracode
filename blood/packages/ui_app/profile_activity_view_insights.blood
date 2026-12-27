@@ -1,0 +1,165 @@
+namespace ui_app
+
+priv fn pv_insights_section(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, width:f32, narrow:bool) {
+    let labels = s.catalog
+    let loading = core.is_none() && s.profile.data.core_loading
+    let window = s.profile.data.selection.window.clone()
+    let cards=s.profile.data.cards
+    let pulses:Vec<state.ProfilePulseCard> = if core is .Some(c) { state.profile_pulse_cards(c, tokens, window, labels) } else { [] }
+    let metric_rows:Vec<(str,str)> = if core is .Some(c) { state.profile_metric_rows(c, tokens, window, labels) } else { [] }
+    if !loading && pulses.is_empty() && cards.is_empty() && metric_rows.is_empty() { return }
+    v.col("insights", ui.Box { w:.Fixed(width), gap:12.0 }) { mut v =>
+        v.row("head", ui.Box { align:.Center }) { mut v =>
+            hero.text(mut v, "title", labels.text("Activity insights"), t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD, width:.Fill })
+            if cards.len() > 0u64 {
+                let args:Vec<(str,str)> = [("{0}", "${cards.len()}")]
+                let count_text = state.profile_render(labels, "{0, plural, one {# highlight} other {# highlights}}", args)
+                hero.text(mut v, "count", count_text, t, hero.Text { size:12.0, muted:true })
+            }
+        }
+        if loading {
+            if narrow || width < 560.0 {
+                for i in 0u64..3u64 {
+                    v.col_at("pulse-skeleton", i, ui.Box { gap:8.0, pad:ui.Insets.all(12.0), style:v.style(pv_surface(t,8.0)) }) { mut v =>
+                        hero.skeleton(mut v, "label", t, 80.0, 11.0)
+                        hero.skeleton(mut v, "value", t, 110.0, 22.0)
+                        hero.skeleton(mut v, "sub", t, 150.0, 12.0)
+                    }
+                }
+            } else {
+                let cw = (width - 20.0) / 3.0
+                v.row("pulses", ui.Box { gap:10.0 }) { mut v =>
+                    for i in 0u64..3u64 {
+                        v.col_at("pulse-skeleton", i, ui.Box { w:.Fixed(cw), gap:8.0, pad:ui.Insets.all(12.0), style:v.style(pv_surface(t,8.0)) }) { mut v =>
+                            hero.skeleton(mut v, "label", t, 80.0, 11.0)
+                            hero.skeleton(mut v, "value", t, 110.0, 22.0)
+                            hero.skeleton(mut v, "sub", t, 150.0, 12.0)
+                        }
+                    }
+                }
+            }
+            pv_tile(mut v, "metrics-skeleton", t, 14.0, 10.0) { mut v =>
+                for i in 0u64..4u64 {
+                    v.row_at("row", i, ui.Box { h:.Fixed(24.0), align:.Center }) { mut v =>
+                        hero.skeleton(mut v, "label", t, 120.0, 12.0)
+                        pv_spacer_h(mut v, "space")
+                        hero.skeleton(mut v, "value", t, 44.0, 12.0)
+                    }
+                }
+            }
+        } else {
+        if pulses.len() > 0u64 {
+            if narrow || width < 560.0 {
+                for i in 0u64..pulses.len() {
+                    pv_pulse_card(mut v, i, t, pulses[i].clone(), width)
+                }
+            } else {
+                let cw = (width - 20.0) / 3.0
+                v.row("pulses", ui.Box { gap:10.0, align:.Start }) { mut v =>
+                    for i in 0u64..pulses.len() {
+                        v.col_at("pulse", i, ui.Box { w:.Fixed(cw) }) { mut v =>
+                            pv_pulse_inner_plain(mut v, t, pulses[i].clone())
+                        }
+                    }
+                }
+            }
+        }
+        if cards.len() > 0u64 {
+            let pages = (cards.len() + 5u64) / 6u64
+            let mut_page = s.profile.insight_page
+            if mut_page >= pages { mut_page = pages - 1u64 }
+            let start = mut_page * 6u64
+            let mut_end = start + 6u64
+            if mut_end > cards.len() { mut_end = cards.len() }
+            if pages > 1u64 {
+                v.row("nav", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+                    hero.text(mut v, "page", "${mut_page + 1u64} / $pages", t, hero.Text { size:11.0, muted:true })
+                    pv_spacer_h(mut v, "space")
+                    hero.button(mut v, "previous", labels.text("Previous"), t,
+                        hero.Button { variant:.Secondary, size:.Sm, icon:.Some(.ChevronLeft), icon_only:true, disabled:mut_page == 0u64 },
+                        .Profile(.InsightPage { page: if mut_page > 0u64 { mut_page - 1u64 } else { 0u64 }, motion:-1 }))
+                    hero.button(mut v, "next", labels.text("Next"), t,
+                        hero.Button { variant:.Secondary, size:.Sm, icon:.Some(.ChevronRight), icon_only:true, disabled:mut_page + 1u64 >= pages },
+                        .Profile(.InsightPage { page: mut_page + 1u64, motion:1 }))
+                }
+            }
+            let motion=profile_slide(mut v,"insight-motion",mut_page,width,s.profile.insight_dir!=0)
+            v.col("highlights",motion) {mut v=>
+                v.col("cards",ui.Box {w:.Fixed(width),gap:10.0}) {mut v=>
+                    if narrow || width < 640.0 {
+                        for i in start..mut_end {
+                            pv_insight_card(s, mut v, t, cards[i],i,width)
+                        }
+                    } else {
+                        let cw = (width - 10.0) / 2.0
+                        let row_count = (mut_end - start + 1u64) / 2u64
+                        for row in 0u64..row_count {
+                            let first = start + row * 2u64
+                            v.row_at("row", row, ui.Box { gap:10.0, align:.Start }) { mut v =>
+                                pv_insight_card(s, mut v, t, cards[first],first,cw)
+                                if first + 1u64 < mut_end {
+                                    pv_insight_card(s, mut v, t, cards[first+1u64],first+1,cw)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if metric_rows.len() > 0u64 {
+            pv_tile(mut v, "metrics", t, 12.0, 10.0) { mut v =>
+                if narrow || width < 640.0 {
+                    for i in 0u64..metric_rows.len() {
+                        let (label, value) = metric_rows[i]
+                        v.row_at("row", i, ui.Box { h:.Fixed(28.0), align:.Center, gap:8.0 }) { mut v =>
+                            hero.text(mut v, "label", label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+                            hero.text(mut v, "value", value, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+                        }
+                    }
+                } else {
+                    let mid = (metric_rows.len() + 1u64) / 2u64
+                    let half = (width - 34.0) / 2.0
+                    v.row("columns", ui.Box { gap:20.0, align:.Start }) { mut v =>
+                        v.col("left", ui.Box { w:.Fixed(half) }) { mut v =>
+                            for i in 0u64..mid {
+                                let (label, value) = metric_rows[i]
+                                v.row_at("row", i, ui.Box { h:.Fixed(28.0), align:.Center, gap:8.0 }) { mut v =>
+                                    hero.text(mut v, "label", label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+                                    hero.text(mut v, "value", value, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+                                }
+                            }
+                        }
+                        v.col("right", ui.Box { w:.Fixed(half) }) { mut v =>
+                            for i in mid..metric_rows.len() {
+                                let (label, value) = metric_rows[i]
+                                v.row_at("row", i, ui.Box { h:.Fixed(28.0), align:.Center, gap:8.0 }) { mut v =>
+                                    hero.text(mut v, "label", label, t, hero.Text { size:12.0, muted:true, width:.Fill })
+                                    hero.text(mut v, "value", value, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+priv fn pv_pulse_card(mut v: ui.View<Msg>, index:u64, t:hero.theme.Theme, card:state.ProfilePulseCard, width:f32) {
+    v.col_at("pulse", index, ui.Box { w:.Fixed(width) }) { mut v =>
+        pv_pulse_inner_plain(mut v, t, card)
+    }
+}
+
+priv fn pv_pulse_inner_plain(mut v: ui.View<Msg>, t:hero.theme.Theme, card:state.ProfilePulseCard) {
+    v.col("box", ui.Box {gap:5.0,min_h:98.0,pad:ui.Insets.all(13.0), style:v.style(pv_surface(t,8.0)) }) { mut v =>
+        v.row("top", ui.Box { align:.Center, gap:6.0 }) { mut v =>
+            hero.text(mut v, "label", card.label.clone(), t, hero.Text { size:11.0, face:ui.FACE_MEDIUM, muted:true, width:.Fill })
+            if !card.badge.is_empty() { pv_badge(mut v, "badge", card.badge.clone(), t, card.tone.clone()) }
+        }
+        hero.text(mut v, "value", card.value.clone(), t, hero.Text { size:18.0, face:ui.FACE_SEMIBOLD })
+        hero.text(mut v, "sub", card.sub.clone(), t, hero.Text { size:12.0, muted:true, width:.Fill, line_height:17.0 })
+    }
+}

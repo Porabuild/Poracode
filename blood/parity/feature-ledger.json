@@ -89,8 +89,8 @@
     },
     {
       "id": "catalog:settings:profile",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["profile-settings"]
     },
     {
       "id": "catalog:settings:search",
@@ -1562,29 +1562,29 @@
       "id": "http:profile-core-stats",
       "method": "POST",
       "path": "/api/profile/core-stats",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["profile-stats"]
     },
     {
       "id": "http:profile-devices",
       "method": "GET",
       "path": "/api/profile/devices",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["profile-stats"]
     },
     {
       "id": "http:profile-identity",
       "method": "POST",
       "path": "/api/profile/identity",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["profile-save"]
     },
     {
       "id": "http:profile-token-stats",
       "method": "POST",
       "path": "/api/profile/token-stats",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["profile-stats"]
     },
     {
       "id": "http:project-command",
@@ -5449,8 +5449,8 @@
     {
       "id": "view:ProfileOverlay",
       "source": "src/renderer/views/ProfileOverlay",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["profile-settings"]
     },
     {
       "id": "view:ProjectSettingsOverlay",

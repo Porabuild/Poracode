@@ -1,0 +1,190 @@
+namespace state
+
+pub fn profile_model_label(model_id:str) -> str {
+    let trimmed = model_id.trim()
+    trimmed.clone()
+}
+
+pub struct ProfileModelDisplay {
+    pub provider_key:str = ""
+    pub model_label:str = ""
+    pub account_suffix:str = ""
+}
+
+priv fn profile_base_kind(kind:str) -> str {
+    let at = kind.find(":") ?? kind.len()
+    if at == 0u64 { return kind.clone() }
+    kind[0..at].clone()
+}
+
+priv fn profile_choice_label(agent:Agent, model_id:str) -> str {
+    for surface in agent.surfaces {
+        for choice in surface.choices {
+            if choice.id == model_id || choice.ids.contains(model_id) {
+                if !choice.label.is_empty() { return choice.label.clone() }
+                if !surface.label.is_empty() { return surface.label.clone() }
+                if !surface.runtime.is_empty() { return surface.runtime.clone() }
+                if !choice.id.is_empty() { return choice.id.clone() }
+            }
+        }
+    }
+    ""
+}
+
+// Resolve a model display label from host-declared agent surfaces and choices
+// (including family member ids and runtime variants). Unknown ids stay verbatim.
+pub fn profile_model_id_label(model_id:str, agents:[Agent]) -> str {
+    let trimmed = model_id.trim()
+    if trimmed.is_empty() { return "" }
+    for agent in agents {
+        let resolved = profile_choice_label(agent, trimmed)
+        if !resolved.is_empty() { return resolved }
+    }
+    trimmed.clone()
+}
+
+priv fn profile_label_suffix(label:str) -> str {
+    if !label.ends_with(")") { return "" }
+    let open = label.rfind("(") ?? label.len()
+    if open >= label.len() { return "" }
+    let inside = label[open + 1u64..label.len() - 1u64]
+    let dash = inside.rfind(" - ") ?? inside.len()
+    if dash >= inside.len() { return "" }
+    let suffix = inside[dash + 3u64..inside.len()].trim().clone()
+    if suffix == "default" { return "" }
+    move suffix
+}
+
+priv fn profile_trim_descriptor(value:str) -> str {
+    let text = value.trim()
+    let start = 0u64
+    let mut_i = start
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        if b == 32u8 || b == 45u8 || b == 58u8 || b == 47u8 { mut_i += 1u64 } else { break }
+    }
+    let trimmed = text[mut_i..text.len()].trim().clone()
+    trimmed
+}
+
+priv fn profile_strip_descriptor_prefix(name:str, provider_key:str, base_name:str) -> str {
+    let trimmed = name.trim().clone()
+    if trimmed.is_empty() { return "" }
+    let lower_name = std.text.ascii_lower_str(trimmed)
+    let rest = ""
+    if !base_name.is_empty() {
+        let base = base_name.trim()
+        let lower_base = std.text.ascii_lower_str(base)
+        if !base.is_empty() && lower_name.starts_with(lower_base) && trimmed.len() > base.len() &&
+            (trimmed.byte(base.len()) == 32u8 || trimmed.byte(base.len()) == 45u8 || trimmed.byte(base.len()) == 58u8) {
+            rest = profile_trim_descriptor(trimmed[base.len()..trimmed.len()].clone())
+        }
+    }
+    if rest.is_empty() && !provider_key.is_empty() {
+        let lower_key = std.text.ascii_lower_str(provider_key)
+        if lower_name.starts_with(lower_key) && trimmed.len() > provider_key.len() &&
+            (trimmed.byte(provider_key.len()) == 32u8 || trimmed.byte(provider_key.len()) == 45u8 || trimmed.byte(provider_key.len()) == 58u8) {
+            rest = profile_trim_descriptor(trimmed[provider_key.len()..trimmed.len()].clone())
+        }
+    }
+    if !rest.is_empty() && rest != "default" { return rest }
+    if trimmed == "default" { return "" }
+    trimmed
+}
+
+// Resolve a profile model key ("account\x1fmodelId") from host-declared agent
+// metadata: matching surface choices (ids and family members, including
+// runtime variants), then the provided label, then the raw model id. Account
+// suffixes use exact account descriptors, then the label suffix, then the
+// non-default account instance id.
+pub fn profile_model_entry(entry_key:str, label:str, agents:[Agent]) -> ProfileModelDisplay {
+    let sep = entry_key.find("\x1f") ?? entry_key.len()
+    if sep >= entry_key.len() {
+        return ProfileModelDisplay {
+            model_label: if label.is_empty() { entry_key.clone() } else { label.clone() }
+        }
+    }
+    let account = entry_key[0..sep].clone()
+    let raw_model = entry_key[sep + 1u64..entry_key.len()].clone()
+    let provider_key = profile_base_kind(account)
+    let colon = account.find(":") ?? account.len()
+    let instance = if colon < account.len() { account[colon + 1u64..account.len()].clone() } else { "" }
+    let exact:Option<u64> = .None
+    let by_base:Option<u64> = .None
+    for i in 0u64..agents.len() {
+        let kind = agents[i].kind
+        if kind == account && exact.is_none() { exact = .Some(i) }
+        if profile_base_kind(kind) == provider_key && by_base.is_none() { by_base = .Some(i) }
+    }
+    let matched:Option<u64> = if exact.is_some() { exact } else { by_base }
+    let mut_model = ""
+    if matched is .Some(index) { mut_model = profile_choice_label(agents[index], raw_model) }
+    if mut_model.is_empty() && !label.is_empty() { mut_model = label.clone() }
+    if mut_model.is_empty() { mut_model = raw_model.clone() }
+    let suffix = ""
+    if !instance.is_empty() && instance != "default" {
+        let mut_descriptor = ""
+        if exact is .Some(index) {
+            let base_name = if by_base is .Some(base) { agents[base].name.clone() } else { "" }
+            mut_descriptor = profile_strip_descriptor_prefix(agents[index].name, provider_key, base_name)
+        }
+        if mut_descriptor.is_empty() { mut_descriptor = profile_label_suffix(label) }
+        if mut_descriptor.is_empty() { mut_descriptor = instance.clone() }
+        suffix = profile_trim_descriptor(mut_descriptor)
+    }
+    ProfileModelDisplay {
+        provider_key:move provider_key, model_label:move mut_model, account_suffix:move suffix
+    }
+}
+
+// Provider palette color index derived deterministically from the base key.
+pub fn profile_provider_color_index(key:str) -> u64 {
+    let base = std.text.ascii_lower_str(profile_base_kind(key))
+    let hash = 0u32
+    for i in 0u64..base.len() {
+        hash = (hash * 31u32).wrapping_add(base.byte(i).to_u32())
+    }
+    hash.to_u64() % 15u64
+}
+
+pub fn profile_heatmap_intensity(count:u64, max:u64) -> u64 {
+    if count == 0u64 || max == 0u64 { return 0u64 }
+    let ratio = count.to_f64() / max.to_f64()
+    if ratio <= 0.25 { 1u64 } else if ratio <= 0.5 { 2u64 } else if ratio <= 0.75 { 3u64 } else { 4u64 }
+}
+
+// Thousands-grouped integer display used in stat tiles and cards.
+pub fn profile_number(value:u64) -> str {
+    let digits = "$value"
+    let out = ""
+    let n = digits.len()
+    for i in 0u64..n {
+        if i > 0u64 && (n - i) % 3u64 == 0u64 { out.push(",") }
+        out.push(digits[i..i + 1u64])
+    }
+    move out
+}
+
+pub fn profile_rate(value:f64) -> str {
+    if !value.is_finite() { return "0" }
+    let scale = 1000000.0f64
+    let rounded = std.f64.floor(value * scale + 0.5)
+    if rounded <= 0.0 { return "0" }
+    let whole = rounded.to_u64() / 1000000u64
+    let frac = rounded.to_u64() % 1000000u64
+    if frac == 0u64 { return "$whole" }
+    let padded = profile_padded(frac, 6u64)
+    let end = padded.len()
+    let mut_end = end
+    while mut_end > 0u64 && padded.byte(mut_end - 1u64) == 48u8 { mut_end -= 1u64 }
+    "${whole}.${padded[0..mut_end]}"
+}
+
+// One-decimal percentage display without a trailing .0 ("100", "53.3").
+pub fn profile_percent_number(value:f64) -> str {
+    if !value.is_finite() || value <= 0.0 { return "0" }
+    let tenths = std.f64.floor(value * 10.0 + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let part = tenths % 10u64
+    if part == 0u64 { "${whole}" } else { "${whole}.${part}" }
+}

@@ -1,0 +1,299 @@
+namespace ui_app
+
+// Profile dashboard: responsive HeroUI view with Activity/Costs tabs, device
+// and account filters, identity editing, and read-only host statistics.
+
+priv fn pv_surface(t: hero.theme.Theme, r: f32) -> ui.Style {
+    ui.Style { bg:.Some(hero.ink(t.surface)), radius:r }
+}
+
+priv fn pv_card(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, body:(mut ui.View<Msg>)->()) {
+    v.col(key, ui.Box { gap:10.0, pad:ui.Insets.all(14.0), style:v.style(pv_surface(t,10.0)) }) { mut v => body(mut v) }
+}
+
+priv fn pv_tile(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, pad:f32, gap:f32, body:(mut ui.View<Msg>)->()) {
+    v.col(key, ui.Box { gap, pad:ui.Insets.all(pad), style:v.style(pv_surface(t,8.0)) }) { mut v => body(mut v) }
+}
+
+priv fn pv_heading(mut v: ui.View<Msg>, key:str, value:str, t:hero.theme.Theme, size:f32) {
+    hero.text(mut v, key, value, t, hero.Text { size, face:ui.FACE_SEMIBOLD, width:.Fill })
+}
+
+priv fn pv_muted(mut v: ui.View<Msg>, key:str, value:str, t:hero.theme.Theme, size:f32) {
+    hero.text(mut v, key, value, t, hero.Text { size, muted:true, width:.Fill })
+}
+
+priv fn pv_spacer_h(mut v: ui.View<Msg>, key:str) {
+    v.spacer(key, .Fill, .Hug)
+}
+
+priv fn pv_clear_style(t: hero.theme.Theme, r:f32) -> ui.Style {
+    let clear = ui.Color.clear()
+    ui.Style {
+        color:.Some(clear), bg:.Some(clear), hover_bg:.Some(hero.ink(t.default)), pressed_bg:.Some(hero.ink(t.default)), pad:ui.Insets.zero(), radius:r
+    }
+}
+
+priv fn pv_avatar_ink(color:str, fallback: hero.core.RgbaColor) -> hero.core.RgbaColor {
+    match color {
+        "oklch(0.62 0.11 245)" => hero.core.oklch(0.62,0.11,245.0)
+        "oklch(0.6 0.14 295)" => hero.core.oklch(0.6,0.14,295.0)
+        "oklch(0.58 0.15 25)" => hero.core.oklch(0.58,0.15,25.0)
+        "oklch(0.6 0.13 150)" => hero.core.oklch(0.6,0.13,150.0)
+        "oklch(0.66 0.13 78)" => hero.core.oklch(0.66,0.13,78.0)
+        "oklch(0.6 0.12 200)" => hero.core.oklch(0.6,0.12,200.0)
+        _ => {
+            if color.starts_with("#") && (color.len() == 4u64 || color.len() == 7u64) {
+                let rgb = protocol.rgb(color)
+                hero.core.rgba32((rgb.r.to_u32() << 24u32) | (rgb.g.to_u32() << 16u32) | (rgb.b.to_u32() << 8u32) | 255u32)
+            } else { fallback }
+        }
+    }
+}
+
+priv fn pv_provider_ink(key:str, t:hero.theme.Theme) -> hero.core.RgbaColor {
+    let index = state.profile_provider_color_index(key)
+    match index {
+        0u64 => hero.core.rgba32(0xD97757FF)
+        1u64 => hero.core.rgba32(0x60A5FAFF)
+        2u64 => hero.core.rgba32(0x4D9F8AFF)
+        3u64 => hero.core.rgba32(0xA78BFAFF)
+        4u64 => hero.core.rgba32(0xF59E0BFF)
+        5u64 => hero.core.rgba32(0x34D399FF)
+        6u64 => hero.core.rgba32(0xF472B6FF)
+        7u64 => hero.core.rgba32(0x38BDF8FF)
+        8u64 => hero.core.rgba32(0xFB923CFF)
+        9u64 => hero.core.rgba32(0x818CF8FF)
+        10u64 => hero.core.rgba32(0x2DD4BFFF)
+        11u64 => hero.core.rgba32(0xE879F9FF)
+        12u64 => hero.core.rgba32(0xA3E635FF)
+        13u64 => hero.core.rgba32(0xFB7185FF)
+        _ => t.accent
+    }
+}
+
+priv fn pv_insight_icon(kind:str) -> hero.theme.IconName {
+    match kind {
+        "flame" => .Activity
+        "trend" => .ChartLine
+        "trend-up" => .TrendingUp
+        "trend-down" => .TrendingDown
+        "model" => .Cpu
+        "clock" => .Clock
+        "timer" => .Timer
+        "switch" => .ArrowLeftRight
+        "sparkles" => .Sparkles
+        "coins" => .DollarSign
+        "zap" => .Zap
+        "moon" => .Moon
+        "sun" => .Sun
+        "calendar" => .Calendar
+        "layers" => .Layers
+        "gauge" => .SlidersHorizontal
+        "git" => .GitCommitHorizontal
+        "wrench" => .Wrench
+        "monitor" => .Monitor
+        _ => .Activity
+    }
+}
+
+priv fn pv_tone_ink(tone:str, t:hero.theme.Theme) -> hero.core.RgbaColor {
+    match tone {
+        "positive" => t.success
+        "negative" => t.danger
+        "warning" => t.warning
+        "accent" => t.accent
+        _ => t.muted
+    }
+}
+
+priv fn pv_icon_for_device(platform:str) -> hero.theme.IconName {
+    match platform {
+        "darwin" => .Laptop
+        "win32" | "linux" => .Monitor
+        _ => .Smartphone
+    }
+}
+
+priv fn pv_device_hint(s:Model, device:protocol.ProfileDevice) -> str {
+    if device.is_current_device() || device.id == s.profile.data.current_device { return s.catalog.text("This device").to_owned() }
+    if device.last_active_at is .Some(at) {
+        let now = s.connection.wall_ms
+        if now > 0i64 && now > at {
+            let diff = now - at
+            let day = 86400000i64
+            if diff < day { return s.catalog.text("Active today").to_owned() }
+            let days = diff / day
+            if days < 30i64 { return s.catalog.text("{days}d ago").to_owned().replace("{days}", "$days") }
+            let months = days / 30i64
+            return s.catalog.text("{months}mo ago").to_owned().replace("{months}", "$months")
+        }
+    }
+    ""
+}
+
+priv fn pv_account_width(narrow:bool) -> f32 { if narrow { 124.0 } else { 148.0 } }
+
+pub fn profile_overlay(s:Model) -> bool {
+    let p=s.profile
+    p.open && (p.dimension_open || p.dimension.overlay.open || p.share_open || p.edit_open || p.device_open || p.account_open || !p.model_key.is_empty() || !p.info.is_empty())
+}
+
+fn profile_view(s: Model, mut v: ui.View<Msg>, width:f32) {
+    let t = if compact(s.surface,v.width()) { mobile_theme(s.theme) } else { s.theme }
+    let narrow=width<700.0
+    v.col("profile",ui.Box {gap:24.0}) {mut v=>
+        pv_toolbar(s,mut v,t,width,narrow)
+        pv_body(s,mut v,t,width,narrow)
+    }
+}
+
+fn profile_modals(s: Model, mut v:ui.View<Msg>) {
+    let t = if compact(s.surface,v.width()) { mobile_theme(s.theme) } else { s.theme }
+    if s.profile.dimension_open {pv_breakdown_picker(s,mut v,t);return}
+    if s.profile.share_open {profile_share_modal(s,mut v,t);return}
+    if s.profile.device_open { pv_device_popover(s, mut v, t, s.profile.device_anchor) }
+    if s.profile.account_open { pv_account_popover(s, mut v, t, s.profile.account_anchor) }
+    if s.profile.edit_open { pv_edit_dialog(s, mut v, t) }
+    if !s.profile.info.is_empty() { pv_info_dialog(s, mut v, t) }
+    if !s.profile.model_key.is_empty() { pv_model_dialog(s, mut v, t) }
+}
+
+priv fn pv_toolbar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w:f32, narrow:bool) {
+    let labels = s.catalog
+    let tab_items:Vec<hero.Item> = [
+        hero.Item { key:"activity", label:labels.text("Activity").to_owned() },
+        hero.Item { key:"costs", label:labels.text("Costs").to_owned() }
+    ]
+    let win_items:Vec<hero.Item> = [
+        hero.Item { key:"7d", label:labels.text("7d").to_owned() },
+        hero.Item { key:"30d", label:labels.text("30d").to_owned() },
+        hero.Item { key:"all", label:labels.text("All").to_owned() }
+    ]
+    let win_index = match s.profile.data.selection.window { "7d" => 0u64, "30d" => 1u64, _ => 2u64 }
+    let wrap=profile_tab_extent(s,mut v,tab_items.view_of())+8.0+profile_tab_extent(s,mut v,win_items.view_of())>content_w
+    v.col("toolbar", ui.Box { w:.Fixed(content_w),gap:12.0,pad:ui.Insets {bottom:13.0} }) { mut v =>
+        let tabs=if wrap {v.open_col("tabs",ui.Box {gap:8.0})} else {v.open_row("tabs",ui.Box {align:.Center,gap:8.0})}
+        profile_tabs(s,mut v,"views",tab_items.view_of(),s.profile.tab,t,.View)
+        profile_tabs(s,mut v,"range",win_items.view_of(),win_index,t,.Range)
+        if !narrow {
+            pv_spacer_h(mut v,"space")
+            pv_filters(s,mut v,t,narrow)
+        }
+        v.end(tabs)
+        if narrow {
+            v.row("filters", ui.Box {align:.Center, gap:4.0}) {mut v=>
+                pv_filters(s,mut v,t,narrow)
+            }
+        }
+    }
+}
+
+priv fn pv_filters(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, narrow:bool) {
+    let labels = s.catalog
+    let data = s.profile.data
+    let device_w = 126.75f32
+    let height:f32=if compact(s.surface,v.width()) {44.0} else if v.width()<768.0 {36.0} else {32.0}
+    let account_w = pv_account_width(narrow)
+    let (dev_label, dev_icon): (str, hero.theme.IconName) = if data.selection.scope == "all" {
+        (labels.text("All devices").to_owned(), hero.theme.IconName.Globe)
+    } else {
+        let mut_label = data.selection.device.clone()
+        let mut_icon = hero.theme.IconName.Monitor
+        for device in data.devices {
+            if device.id == data.selection.device {
+                if !device.label.is_empty() { mut_label = device.label.clone() }
+                mut_icon = pv_icon_for_device(device.platform)
+                break
+            }
+        }
+        if mut_label.is_empty() { mut_label = labels.text("This device").to_owned(); mut_icon = .Monitor }
+        (move mut_label, mut_icon)
+    }
+    action(mut v, "device", dev_label, dev_label, t, ActionStyle {
+        width:device_w,height,size:12.0,glyph:16.0,inset:9.0,gap:6.0,icon:.Some(dev_icon),trailing:.Some(.ChevronDown)
+        active:s.profile.device_open
+    }, .Profile(.ToggleDevice))
+    let show_account = data.core is .Some(core) && core.available_accounts.len() > 1u64
+    if show_account {
+        let mut_label = labels.text("All accounts").to_owned()
+        if !data.selection.provider.is_empty() {
+            mut_label = data.selection.provider.clone()
+            if data.core is .Some(core) {
+                for option in core.available_accounts {
+                    if option.key == data.selection.provider { mut_label = option.label.clone(); break }
+                }
+            }
+        }
+        action(mut v, "account", mut_label, mut_label, t, ActionStyle {
+            width:account_w,height, size:13.0, glyph:15.0, icon:.Some(.ListFilter), trailing:.Some(.ChevronsUpDown)
+            active:s.profile.account_open
+        }, .Profile(.ToggleAccount))
+    }
+    let can_edit = data.can_edit_identity() && !data.saving && s.connection.permits("profile-identity")
+    action(mut v,"edit",labels.text("Edit"),"",t,ActionStyle {
+        height,width:height,icon:.Some(.Pencil),glyph:16.0,label:false,center:true,disabled:!can_edit
+    },.Profile(.OpenEdit))
+}
+
+priv fn pv_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w:f32, narrow:bool) {
+    let tab = s.profile.tab
+    let core_missing = s.profile.data.core.is_none()
+    let tokens_missing = s.profile.data.tokens.is_none()
+    let waiting_core = core_missing && s.profile.data.core_loading
+    let waiting_tokens = tokens_missing && s.profile.data.tokens_loading
+    let failed = if tab == 0u64 { core_missing && !waiting_core } else { tokens_missing && !waiting_tokens }
+    if failed {
+        v.col("error", ui.Box { w:.Fixed(content_w), h:.Fixed(192.0), align:.Center, justify:.Center, pad:ui.Insets.all(24.0), gap:12.0 }) { mut v =>
+            let raw = if tab == 0u64 { s.profile.data.error.clone() } else {
+                if s.profile.data.token_error.is_empty() { s.profile.data.error.clone() } else { s.profile.data.token_error.clone() }
+            }
+            let message = pv_error_text(s, raw)
+            hero.text(mut v, "message", message, t, hero.Text {
+                size:14.0, muted:true, align:.Center, width:.Fixed(std.f32.min(content_w - 48.0, 420.0))
+            })
+            hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                hero.Button { variant:.Secondary, size:.Sm }, .Profile(.Retry))
+        }
+        return
+    }
+    let core = s.profile.data.core
+    let tokens = s.profile.data.tokens
+    v.col("body",profile_slide(mut v,"tab-motion",tab,content_w,true)) { mut v =>
+        v.col("content", ui.Box {w:.Fixed(content_w),gap:24.0}) { mut v =>
+            if tab == 0u64 { pv_activity(s, mut v, t, core, tokens, content_w, narrow) }
+            else { pv_costs(s, mut v, t, tokens, content_w, narrow) }
+        }
+    }
+}
+
+priv fn pv_identity(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width:f32, narrow:bool) {
+    let labels = s.catalog
+    let identity = s.profile.data.identity.clone()
+    v.row("identity", ui.Box { w:.Fixed(width), align:.Center, gap:12.0 }) { mut v =>
+        if identity is .Some(who) {
+            pv_avatar_badge(mut v, "avatar", t, who.name.clone(), who.avatar_color.clone(), 40.0)
+            v.col("who", ui.Box { gap:2.0 }) { mut v =>
+                hero.text(mut v,"name",who.name,t,hero.Text {size:18.0,line_height:22.5,width:.Fill,face:ui.FACE_SEMIBOLD})
+                let plan:str = if who.plan.is_empty() { labels.text("Local").to_owned() } else { who.plan.clone() }
+                let line = "@${who.handle} · $plan"
+                hero.text(mut v,"handle",line,t,hero.Text {size:12.0,line_height:16.0,width:.Fill,muted:true})
+            }
+        } else {
+            hero.skeleton(mut v, "avatar", t, 40.0, 40.0)
+            v.col("loading", ui.Box { gap:6.0 }) { mut v =>
+                hero.skeleton(mut v, "name", t, 128.0, 18.0)
+                hero.skeleton(mut v, "handle", t, 96.0, 12.0)
+            }
+        }
+        profile_share_button(s,mut v,t)
+    }
+}
+
+priv fn pv_error_text(s: Model, raw: str) -> str {
+    if raw == "offline" { return s.catalog.text("Connection failed.").to_owned() }
+    if raw.is_empty() || raw == "host-error" || raw == "invalid-response" || raw == "invalid-envelope" || raw == "permission-denied" {
+        return s.catalog.text("Couldn't load your profile stats.").to_owned()
+    }
+    raw.clone()
+}

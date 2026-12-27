@@ -1,0 +1,146 @@
+namespace ui_app
+
+priv fn pv_activity_heatmap(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, core:Option<protocol.ProfileCoreStats>,
+    tokens:Option<protocol.ProfileTokenStats>, metric:str, tokens_available:bool, core_pending:bool, tokens_pending:bool, width:f32) {
+    let labels = s.catalog
+    let show_tokens = metric == "tokens" && tokens_available
+    let active_index = if show_tokens { 1u64 } else { 0u64 }
+    v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+        v.col("titles", ui.Box { gap:2.0 }) { mut v =>
+            hero.text(mut v, "title", labels.text("Activity"), t, hero.Text {size:14.0,line_height:20.0,face:ui.FACE_SEMIBOLD})
+            hero.text(mut v, "caption", labels.text(if show_tokens { "Tokens" } else { "Prompts" }), t,
+                hero.Text {size:11.0,muted:true,line_height:16.0})
+        }
+        pv_metric_tab(s, mut v, t, tokens_available, active_index)
+    }
+    let loading = core_pending || (metric == "tokens" && tokens_pending && tokens.is_none())
+    let heatmap_opt:Option<protocol.ProfileHeatmap> = if show_tokens {
+        if tokens is .Some(tk) { .Some(tk.token_heatmap.clone()) } else { .None }
+    } else {
+        if core is .Some(c) { .Some(c.prompt_heatmap.clone()) } else { .None }
+    }
+    if loading || heatmap_opt is .None {
+        pv_heatmap_skeleton(mut v, "heatmap", t, width)
+    } else if heatmap_opt is .Some(heatmap) {
+        pv_heatmap(s, mut v, "heatmap", t, heatmap, width)
+    }
+}
+
+priv fn pv_heatmap_skeleton(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, width:f32) {
+    v.col(key, ui.Box { gap:8.0 }) { mut v =>
+        hero.skeleton(mut v, "grid", t, std.f32.min(width, 620.0), 76.0)
+        v.row("legend", ui.Box { h:.Fixed(12.0), gap:4.0, align:.Center, justify:.End }) { mut v =>
+            hero.skeleton(mut v, "less", t, 26.0, 8.0)
+            hero.skeleton(mut v, "bar", t, 84.0, 8.0)
+            hero.skeleton(mut v, "more", t, 30.0, 8.0)
+        }
+    }
+}
+
+priv fn pv_heat_color(t:hero.theme.Theme, intensity:u64) -> ui.Color {
+    let alpha:f32 = match intensity { 1u64 => 0.32, 2u64 => 0.55, 3u64 => 0.78, 4u64 => 1.0, _ => 0.08 }
+    hero.ink(hero.core.mix(t.surface,t.foreground,alpha))
+}
+
+priv fn pv_heat_legend(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme) {
+    let labels = s.catalog
+    v.row("legend", ui.Box { h:.Fixed(19.0), gap:6.0, align:.Center, justify:.End }) { mut v =>
+        hero.text(mut v, "less", labels.text("Less"), t, hero.Text { size:10.0, muted:true })
+        for i in 0u64..5u64 {
+            v.stack_at("step", i, ui.Box { w:.Fixed(10.0), h:.Fixed(10.0), style:v.style(ui.Style {
+                bg:.Some(pv_heat_color(t, i)), radius:2.0
+            }) }) { mut _v => }
+        }
+        hero.text(mut v, "more", labels.text("More"), t, hero.Text { size:10.0, muted:true })
+    }
+}
+
+priv fn pv_weekday_index(day:str) -> u64 {
+    let date = std.time.parse_date(day) catch { std.Malformed { .. } => return 0u64 }
+    match std.time.weekday(date) {
+        .Sun => 0u64, .Mon => 1u64, .Tue => 2u64, .Wed => 3u64, .Thu => 4u64, .Fri => 5u64, .Sat => 6u64
+    }
+}
+
+priv fn pv_month_index(day:str) -> u64 {
+    let first = day.find("-") ?? day.len()
+    if first >= day.len() { return 1u64 }
+    let rest = day[first + 1u64..day.len()]
+    let second = rest.find("-") ?? rest.len()
+    if second >= rest.len() { return 1u64 }
+    std.text.parse_u64(rest[0..second]) ?? 1u64
+}
+
+priv fn pv_heatmap(s: Model, mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, heatmap:protocol.ProfileHeatmap, width:f32) {
+    v.col(key, ui.Box { gap:6.0 }) { mut v =>
+        let cells = heatmap.cells
+        if heatmap.window_days <= 30u64 || cells.len() <= 30u64 {
+            let n = cells.len()
+            if n == 0u64 {
+                v.row("short", ui.Box { h:.Fixed(10.0) }) { mut _v => }
+            } else {
+                let cell = std.f32.clamp((width - 3.0 * (n.to_f32() - 1.0)) / n.to_f32(), 2.0, 12.0)
+                v.row("short", ui.Box { h:.Fixed(cell), gap:3.0, justify:.End }) { mut v =>
+                    for i in 0u64..n {
+                        let item = cells[i]
+                        v.stack_at("cell", i, ui.Box { w:.Fixed(cell), h:.Fixed(cell), style:v.style(ui.Style {
+                            bg:.Some(pv_heat_color(t, item.intensity)), radius:2.0
+                        }) }) { mut _v => }
+                    }
+                }
+            }
+        } else {
+            let n = cells.len()
+            let lead = pv_weekday_index(cells[0].day)
+            let total_slots = ((lead + n + 6u64) / 7u64) * 7u64
+            let cols = total_slots / 7u64
+            let gap = if width>=462.0 {3.0f32} else {2.0f32}
+            let col_w = std.f32.clamp((width - gap * (cols.to_f32() - 1.0)) / cols.to_f32(), 1.0, 16.0)
+            // A label spans several week columns. Do not truncate it to
+            // the width of one day or label the sliver of a prior year.
+            v.row("months",ui.Box {h:.Fixed(10.0)}) {mut v=>
+                let first=pv_month_index(cells[0].day)
+                let sliver=for i in 0..std.num.min(n,21u64-lead) {
+                    if i+lead>=7 && pv_month_index(cells[i].day)!=first {break true}
+                } else {false}
+                let previous=0u64
+                let last=0u64
+                let painted=0.0f32
+                for col in 0..cols {
+                    let i=(col*7u64).saturating_sub(lead)
+                    if i>=n {break}
+                    let month=pv_month_index(cells[i].day)
+                    if month==previous {continue}
+                    previous=month
+                    if (col==0 && sliver) || (painted>0.0 && col<last+3) {continue}
+                    let x=col.to_f32()*(col_w+gap)
+                    let w=std.f32.min(width-x,std.f32.max(19.0,(col_w+gap)*2.8))
+                    if x<painted || w<16.0 {continue}
+                    v.row_at("month",col,ui.Box {w:.Fixed(x-painted+w),pad:ui.Insets {left:x-painted}}) {mut v=>
+                        hero.text(mut v,"text",state.profile_month_name(month),t,hero.Text {size:10.0,muted:true,line_height:10.0,width:.Fill})
+                    }
+                    last=col
+                    painted=x+w
+                }
+            }
+            v.row("weeks", ui.Box { gap, align:.Start }) { mut v =>
+                for col in 0u64..cols {
+                    v.col_at("week", col, ui.Box { w:.Fixed(col_w), gap }) { mut v =>
+                        for row in 0u64..7u64 {
+                            let slot = col * 7u64 + row
+                            if slot < lead || slot >= lead + n {
+                                v.stack_at("cell", row, ui.Box { w:.Fixed(col_w), h:.Fixed(col_w) }) { mut _v => }
+                            } else {
+                                let item = cells[slot - lead]
+                                v.stack_at("cell", row, ui.Box { w:.Fixed(col_w), h:.Fixed(col_w), style:v.style(ui.Style {
+                                    bg:.Some(pv_heat_color(t, item.intensity)), radius:2.0
+                                }) }) { mut _v => }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pv_heat_legend(s, mut v, t)
+    }
+}

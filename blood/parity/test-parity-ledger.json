@@ -27384,9 +27384,16 @@
         "sums token counts, heatmaps, peak day, unavailable providers, and cost stats",
         "omits dayProviders and dayModels when merging with a pre-upgrade host that lacks them"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["profile-merge"],
+        "2": ["profile-merge"],
+        "3": ["profile-merge"],
+        "4": ["profile-merge"],
+        "5": ["profile-merge"],
+        "6": ["profile-merge"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ProfileOverlay/parts/ActivityInsights.test.tsx",
@@ -27395,9 +27402,11 @@
       "cases": [
         "renders period pulse cards, trend/switch/behavior highlights, and core metrics in one view"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["profile-highlights"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ProfileOverlay/parts/CostHistory.test.tsx",
@@ -27419,9 +27428,24 @@
         "keeps explanatory disclaimers tucked inside info icon tooltips until opened",
         "shows all observed billing currencies in unified estimate mode and distinguishes coverage vs unpriced partial hints"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["profile-costs"],
+        "2": ["profile-costs"],
+        "4": ["profile-costs"],
+        "5": ["profile-costs"],
+        "7": ["profile-costs"],
+        "8": ["profile-costs"],
+        "9": ["profile-costs"],
+        "10": ["profile-costs"],
+        "12": ["profile-costs"],
+        "14": ["profile-costs"],
+        "3": ["profile-settings"],
+        "6": ["profile-settings"],
+        "11": ["profile-settings"],
+        "13": ["profile-settings"]
+      },
+      "verifiedCases": 10,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProfileOverlay/parts/profileModelLabel.test.tsx",
@@ -27434,9 +27458,15 @@
         "renders proportional progress bars for skills and MCP servers",
         "renders model usage with provider icon prefix and nice labels without redundant footer"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["profile-model-bars"],
+        "3": ["profile-model-bars"],
+        "4": ["profile-model-bars"],
+        "5": ["profile-model-bars"],
+        "1": ["profile-settings"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProfileOverlay/useProfileData.test.tsx",
@@ -27451,9 +27481,17 @@
         "does not duplicate the active bridge server in remote session mode",
         "keeps ProfileHeader and DevicePicker mounted with Retry when a selected remote device fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["profile-stats"],
+        "2": ["profile-stats"],
+        "4": ["profile-stats"],
+        "3": ["profile-settings"],
+        "5": ["profile-settings"],
+        "6": ["profile-settings"],
+        "7": ["profile-settings"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.test.tsx",

@@ -1,0 +1,129 @@
+namespace state
+
+priv fn Profile.apply_identity(mut p:Profile, identity:protocol.ProfileIdentity) {
+    p.identity_pending = .Some(identity.clone())
+    p.identity = .Some(identity.clone())
+    if p.core is .Some(core) { let updated = core.clone(); updated.identity = identity.clone(); p.core = .Some(move updated) }
+    if p.envs.len() > 0u64 { p.envs[0].core.identity = identity.clone() }
+    p.revision += 1u64
+}
+
+priv fn Profile.consume_identity(mut p:Profile, mut c:Connection) {
+    if p.identity_token == 0u64 { return }
+    let token = p.identity_token
+    let receipt = c.receipt(token)
+    let .Some(reply) = receipt else { return }
+    p.identity_token = 0u64
+    let save_attempt = p.identity_save_attempt.clone()
+    let revision = p.identity_save_revision
+    let current = revision == p.identity_revision && p.attempt == save_attempt && c.host_id == p.host && c.epoch == p.epoch
+    if reply.ok() {
+        if protocol.profile_identity_response(reply.data) is .Some(response) {
+            if current {
+                p.saving = false
+                p.save_error = ""
+                // Only apply when the response belongs to the selected target device.
+                let target_device = if p.selection.scope == "device" { p.selection.device.clone() } else { p.current_device.clone() }
+                if target_device.is_empty() || target_device == response.device.id {
+                    p.identity_previous=.None
+                    p.apply_identity(response.identity)
+                } else {
+                    p.save_error="invalid-response"
+                    p.revert_identity()
+                }
+            } else if p.saving && p.identity_save_revision == revision {
+                p.saving = false
+            }
+            return
+        }
+        if current {
+            p.saving = false
+            p.save_error = "invalid-response"
+            p.revert_identity()
+        }
+        return
+    }
+    if current {
+        p.saving = false
+        p.save_error = if reply.error.is_empty() { "Couldn't save this change on the host." } else { reply.error.clone() }
+        p.revert_identity()
+    }
+}
+
+priv fn Profile.revert_identity(mut p:Profile) {
+    let previous = p.identity_previous.clone()
+    if previous is .Some(prev) {
+        p.identity = .Some(prev.clone())
+        p.identity_pending = .Some(prev.clone())
+        if p.core is .Some(core) { let updated = core.clone(); updated.identity = prev.clone(); p.core = .Some(move updated) }
+        if p.envs.len() > 0u64 { p.envs[0].core.identity = prev.clone() }
+    }
+    p.identity_previous = .None
+    p.identity_revision += 1u64
+    p.revision += 1u64
+}
+
+pub fn Profile.save_identity(mut p:Profile, mut c:Connection, identity:protocol.ProfileIdentity) -> bool {
+    if p.saving || c.phase != .Live || c.host_id != p.host || c.epoch != p.epoch { return false }
+    if !c.permits("profile-identity") || !protocol.profile_identity_valid(identity) { return false }
+    if !p.can_edit_identity() { return false }
+    let body = protocol.profile_identity_body(identity)
+    let ticket: Option<u64> = try c.request_json("profile-identity", Command { body:move body })
+    let .Some(token) = ticket else { return false }
+    p.identity_token = token
+    p.identity_revision += 1u64
+    p.identity_save_revision = p.identity_revision
+    p.identity_save_attempt = p.attempt.clone()
+    p.identity_previous = p.identity.clone()
+    p.saving = true
+    p.save_error = ""
+    p.apply_identity(identity)
+    true
+}
+
+pub fn Profile.cancel_identity(mut p:Profile, mut c:Connection) {
+    if p.identity_token != 0u64 {
+        c.release_read(p.identity_token)
+        p.identity_token = 0u64
+        p.revert_identity()
+    }
+    p.saving = false
+    p.save_error = ""
+    p.revision += 1u64
+}
+
+pub fn Profile.consume(mut p:Profile, mut c:Connection, labels:Catalog) {
+    profile_consume_devices(mut p, mut c)
+    profile_consume_core(mut p, mut c, labels)
+    profile_consume_tokens(mut p, mut c, labels)
+    p.consume_identity(mut c)
+}
+
+// Called on every reconciling pass. When open, selections and reconnects
+// automatically request their scoped reads; when closed, outstanding replies
+// are still consumed so an in-flight identity write cannot be lost.
+pub fn Profile.tick(mut p:Profile, mut c:Connection, labels:Catalog, open:bool) {
+    p.bind(mut c)
+    if open {
+        let key = p.request_key()
+        if p.attempt != key { profile_reset_for_attempt(mut p, mut c, key) }
+    }
+    p.consume(mut c, labels)
+    if open && c.phase == .Live && c.host_id == p.host && c.epoch == p.epoch && !c.host_id.is_empty() {
+        profile_ensure(mut p, mut c)
+    } else if open {
+        let offline = c.host_id.is_empty() || c.phase != .Live
+        if offline {
+            if p.core.is_none() {
+                p.core_loading = false
+                if p.error.is_empty() { p.error = "offline" }
+            }
+            if p.tokens.is_none() {
+                p.tokens_loading = false
+                if p.token_error.is_empty() { p.token_error = "offline" }
+            }
+        }
+    }
+}
+
+pub fn Profile.sync_revision(p:Profile) -> u64 { p.revision }

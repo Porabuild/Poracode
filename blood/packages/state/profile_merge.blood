@@ -1,0 +1,159 @@
+namespace state
+
+// Pure cross-device aggregation matching the ProfileOverlay reference: totals
+// add, longest values take the maximum, heatmaps union days and recompute
+// streaks, and absent host additions stay absent rather than invented.
+
+priv fn merge_round1(value:f64) -> f64 {
+    std.f64.floor(value * 10.0 + 0.5) / 10.0
+}
+
+priv struct ProfileBreakdownAcc {
+    key:str
+    label:str
+    count:f64
+    order:u64
+}
+
+priv fn add_breakdown(mut acc:Vec<ProfileBreakdownAcc>, list:[protocol.ProfileBreakdownEntry]) {
+    for entry in list {
+        let found:Option<u64> = .None
+        for i in 0u64..acc.len() {
+            if acc[i].key == entry.key { found = .Some(i); break }
+        }
+        if found is .Some(index) {
+            acc[index].count += entry.count
+        } else {
+            acc.push(ProfileBreakdownAcc {
+                key:entry.key.clone(), label:entry.label.clone(), count:entry.count, order:acc.len()
+            })
+        }
+    }
+}
+
+priv fn breakdown_result(acc:Vec<ProfileBreakdownAcc>, denominator:f64) -> Vec<protocol.ProfileBreakdownEntry> {
+    let sorted = acc.clone()
+    sorted.sort_by { a, b =>
+        if a.count > b.count { .Less }
+        else if a.count < b.count { .Greater }
+        else if a.order < b.order { .Less }
+        else if a.order > b.order { .Greater }
+        else { .Equal }
+    }
+    let out:Vec<protocol.ProfileBreakdownEntry> = []
+    for item in sorted {
+        out.push(protocol.ProfileBreakdownEntry {
+            key:item.key.clone(), label:item.label.clone(), count:item.count
+            percent:if denominator > 0.0 { merge_round1(item.count / denominator * 100.0) } else { 0.0 }
+        })
+    }
+    move out
+}
+
+priv struct ProfileSkillAcc {
+    kind:str
+    name:str
+    display_name:str
+    count:u64
+    order:u64
+}
+
+priv fn add_skills(mut acc:Vec<ProfileSkillAcc>, list:[protocol.ProfileSkillUsage]) {
+    for entry in list {
+        let found:Option<u64> = .None
+        for i in 0u64..acc.len() {
+            if acc[i].kind == entry.kind && acc[i].name == entry.name { found = .Some(i); break }
+        }
+        if found is .Some(index) {
+            acc[index].count += entry.run_count
+        } else {
+            acc.push(ProfileSkillAcc {
+                kind:entry.kind.clone(), name:entry.name.clone(), display_name:entry.display_name.clone()
+                count:entry.run_count, order:acc.len()
+            })
+        }
+    }
+}
+
+priv fn skills_result(acc:Vec<ProfileSkillAcc>) -> Vec<protocol.ProfileSkillUsage> {
+    let sorted = acc.clone()
+    sorted.sort_by { a, b =>
+        if a.count > b.count { .Less }
+        else if a.count < b.count { .Greater }
+        else if a.order < b.order { .Less }
+        else if a.order > b.order { .Greater }
+        else { .Equal }
+    }
+    let out:Vec<protocol.ProfileSkillUsage> = []
+    for i in 0u64..sorted.len() {
+        if i >= 8u64 { break }
+        let item = sorted[i]
+        out.push(protocol.ProfileSkillUsage {
+            name:item.name.clone(), display_name:item.display_name.clone(), kind:item.kind.clone(), run_count:item.count
+        })
+    }
+    move out
+}
+
+priv fn add_ai_actions(mut acc:Vec<protocol.ProfileAiAction>, list:[protocol.ProfileAiAction]) {
+    for item in list {
+        let found:Option<u64> = .None
+        for i in 0u64..acc.len() {
+            if acc[i].action_type == item.action_type { found = .Some(i); break }
+        }
+        if found is .Some(index) {
+            acc[index].count += item.count
+            acc[index].top_provider = .None
+            acc[index].top_model = .None
+        } else {
+            acc.push(protocol.ProfileAiAction {
+                action_type:item.action_type.clone(), label:item.label.clone(), count:item.count
+                top_provider:item.top_provider.clone(), top_model:item.top_model.clone()
+            })
+        }
+    }
+}
+
+priv fn ai_actions_result(acc:Vec<protocol.ProfileAiAction>) -> Vec<protocol.ProfileAiAction> {
+    let out:Vec<protocol.ProfileAiAction> = []
+    for kind in ["commit", "pr", "conflict"] {
+        for item in acc {
+            if item.action_type == kind {
+                out.push(item.clone())
+                break
+            }
+        }
+    }
+    move out
+}
+
+priv fn add_hour_buckets(mut acc:Vec<protocol.ProfileHourBucket>, list:[protocol.ProfileHourBucket]) {
+    for bucket in list {
+        if bucket.count == 0u64 { continue }
+        let found:Option<u64> = .None
+        for i in 0u64..acc.len() {
+            if acc[i].hour == bucket.hour { found = .Some(i); break }
+        }
+        if found is .Some(index) { acc[index].count += bucket.count }
+        else { acc.push(protocol.ProfileHourBucket { hour:bucket.hour, count:bucket.count }) }
+    }
+}
+
+priv fn hours_result(acc:Vec<protocol.ProfileHourBucket>) -> Vec<protocol.ProfileHourBucket> {
+    let sorted = acc.clone()
+    sorted.sort_by { a, b =>
+        if a.hour < b.hour { .Less } else if a.hour > b.hour { .Greater } else { .Equal }
+    }
+    move sorted
+}
+
+priv fn top_hour(hours:[protocol.ProfileHourBucket]) -> Option<protocol.ProfileActiveHour> {
+    let best:Option<u64> = .None
+    for i in 0u64..hours.len() {
+        if hours[i].count == 0u64 { continue }
+        if best is .None || hours[i].count > hours[best ?? 0u64].count { best = .Some(i) }
+    }
+    let .Some(index) = best else { return .None }
+    let hour = hours[index].hour
+    .Some(protocol.ProfileActiveHour { hour, label:profile_hour_label(hour), count:hours[index].count })
+}

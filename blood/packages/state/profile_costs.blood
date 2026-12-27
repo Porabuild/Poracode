@@ -1,0 +1,234 @@
+namespace state
+
+// Pure cost-history projections: credit where priced, keep unknown days
+// unknown (never treating them as zero), and never mutate host payloads.
+
+pub struct ProfileCostBasis {
+    pub estimate:bool = true
+    pub currency:str = ""
+}
+
+pub struct ProfileCostRow {
+    pub key:str = ""
+    pub label:str = ""
+    pub totals:protocol.ProfileCostTotals
+    pub is_day:bool = false
+}
+
+pub struct ProfileCostSegment {
+    pub id:str = ""
+    pub label_key:str = ""
+    pub value:f64 = 0.0
+    pub shade:f32 = 1.0
+}
+
+pub struct ProfileCostSeries {
+    pub key:str = ""
+    pub label:str = ""
+}
+
+pub struct ProfileCostDayValue {
+    pub day:str = ""
+    pub value:Option<f64> = .None
+    pub tokens:u64 = 0
+    pub unpriced:u64 = 0
+}
+
+@derive(Copy)
+pub struct ProfileCostRun {
+    pub start:u64 = 0
+    pub count:u64 = 0
+}
+
+pub struct ProfileCostTile {
+    pub id:str = ""
+    pub label_key:str = ""
+    pub value:u64 = 0
+}
+
+pub fn profile_cost_currencies(totals:protocol.ProfileCostTotals) -> Vec<str> {
+    let out:Vec<str> = []
+    for money in totals.observed {
+        if !out.contains(money.currency) { out.push(money.currency.clone()) }
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    move out
+}
+
+pub fn profile_cost_basis(totals:protocol.ProfileCostTotals, reported_currency:str) -> ProfileCostBasis {
+    let currencies = profile_cost_currencies(totals)
+    let estimate = totals.estimated_samples > 0u64 || currencies.is_empty()
+    if estimate { return ProfileCostBasis { estimate:true, currency:"USD" } }
+    let selected = if currencies.contains(reported_currency) { reported_currency.clone() } else { currencies[0].clone() }
+    ProfileCostBasis { estimate:false, currency:selected }
+}
+
+pub fn profile_cost_amount(totals:protocol.ProfileCostTotals, basis:ProfileCostBasis) -> Option<f64> {
+    if basis.estimate {
+        if totals.estimated_samples > 0u64 { return .Some(totals.estimated_usd) }
+        return .None
+    }
+    for money in totals.observed {
+        if money.currency == basis.currency { return .Some(money.amount) }
+    }
+    .None
+}
+
+pub fn profile_cost_coverage(totals:protocol.ProfileCostTotals, basis:ProfileCostBasis) -> u64 {
+    if basis.estimate { totals.estimated_tokens } else { totals.observed_tokens }
+}
+
+pub fn profile_cost_partial(totals:protocol.ProfileCostTotals, basis:ProfileCostBasis) -> bool {
+    let coverage = profile_cost_coverage(totals, basis)
+    coverage < totals.tokens || (!basis.estimate && totals.observed.len() > 1u64)
+}
+
+pub fn profile_cost_partial_reason(totals:protocol.ProfileCostTotals) -> str {
+    if totals.unpriced_tokens > 0u64 { "unpriced" } else { "coverage" }
+}
+
+pub fn profile_cost_amount_text(totals:protocol.ProfileCostTotals, basis:ProfileCostBasis, locale:str, unknown:str) -> str {
+    let amount = profile_cost_amount(totals, basis)
+    let .Some(value) = amount else { return unknown.clone() }
+    profile_cost(value, basis.currency, locale)
+}
+
+pub fn profile_cost_value_text(totals:protocol.ProfileCostTotals, basis:ProfileCostBasis, locale:str, unknown:str, partial:str) -> str {
+    let amount = profile_cost_amount(totals, basis)
+    let .Some(value) = amount else { return unknown.clone() }
+    let money = profile_cost(value, basis.currency, locale)
+    if profile_cost_partial(totals, basis) { "${money} · ${partial}" } else { money }
+}
+
+pub fn profile_cost_hit_rate(totals:protocol.ProfileCostTotals) -> Option<f64> {
+    if totals.categorized_tokens == 0u64 { return .None }
+    let input_total = totals.categories.input + totals.categories.cache_read + totals.categories.cache_write
+    if input_total == 0u64 { return .None }
+    .Some(totals.categories.cache_read.to_f64() / input_total.to_f64())
+}
+
+pub fn profile_cost_per_million(amount:Option<f64>, priced_tokens:u64) -> Option<f64> {
+    let .Some(value) = amount else { return .None }
+    if priced_tokens == 0u64 { return .None }
+    .Some(value / priced_tokens.to_f64() * 1000000.0)
+}
+
+pub fn profile_token_type_segments(totals:protocol.ProfileCostTotals) -> Vec<ProfileCostSegment> {
+    let out:Vec<ProfileCostSegment> = []
+    if totals.categorized_tokens == 0u64 { return move out }
+    out.push(ProfileCostSegment { id:"input", label_key:"Input", value:totals.categories.input.to_f64(), shade:0.60 })
+    out.push(ProfileCostSegment { id:"cacheRead", label_key:"Cache read", value:totals.categories.cache_read.to_f64(), shade:0.30 })
+    out.push(ProfileCostSegment { id:"cacheWrite", label_key:"Cache write", value:totals.categories.cache_write.to_f64(), shade:0.74 })
+    out.push(ProfileCostSegment { id:"output", label_key:"Output", value:totals.categories.output.to_f64(), shade:0.96 })
+    move out
+}
+
+pub fn profile_cost_type_segments(totals:protocol.ProfileCostTotals, active_amount:Option<f64>, estimate:bool) -> Vec<ProfileCostSegment> {
+    let out:Vec<ProfileCostSegment> = []
+    let .Some(amount) = active_amount else { return move out }
+    if amount <= 0.0 { return move out }
+    let .Some(category_cost) = totals.category_cost_usd else {
+        out.push(ProfileCostSegment { id:"other", label_key:"Other", value:amount, shade:0.44 })
+        return move out
+    }
+    let cat_sum = category_cost.input + category_cost.output + category_cost.cache_read + category_cost.cache_write
+    if cat_sum <= 0.0 {
+        out.push(ProfileCostSegment { id:"other", label_key:"Other", value:amount, shade:0.44 })
+        return move out
+    }
+    let scale = if estimate { 1.0 } else { amount / cat_sum }
+    let input = category_cost.input * scale
+    let cache_read = category_cost.cache_read * scale
+    let cache_write = category_cost.cache_write * scale
+    let output = category_cost.output * scale
+    let accounted = input + cache_read + cache_write + output
+    let unsplit_raw = amount - accounted
+    let unsplit = if unsplit_raw > 0.0 { unsplit_raw } else { 0.0 }
+    out.push(ProfileCostSegment { id:"input", label_key:"Input", value:input, shade:0.60 })
+    out.push(ProfileCostSegment { id:"cacheRead", label_key:"Cache read", value:cache_read, shade:0.30 })
+    out.push(ProfileCostSegment { id:"cacheWrite", label_key:"Cache write", value:cache_write, shade:0.74 })
+    out.push(ProfileCostSegment { id:"output", label_key:"Output", value:output, shade:0.96 })
+    out.push(ProfileCostSegment { id:"other", label_key:"Other", value:if unsplit >= 0.005 { unsplit } else { 0.0 }, shade:0.44 })
+    move out
+}
+
+pub fn profile_cost_category_tiles(totals:protocol.ProfileCostTotals) -> Vec<ProfileCostTile> {
+    let out:Vec<ProfileCostTile> = []
+    if totals.tokens > 0u64 { out.push(ProfileCostTile { id:"tokens", label_key:"Tokens", value:totals.tokens }) }
+    if totals.categorized_tokens > 0u64 {
+        out.push(ProfileCostTile { id:"input", label_key:"Input", value:totals.categories.input })
+        out.push(ProfileCostTile { id:"cacheRead", label_key:"Cache read", value:totals.categories.cache_read })
+        out.push(ProfileCostTile { id:"cacheWrite", label_key:"Cache write", value:totals.categories.cache_write })
+        out.push(ProfileCostTile { id:"output", label_key:"Output", value:totals.categories.output })
+    }
+    if totals.unpriced_tokens > 0u64 { out.push(ProfileCostTile { id:"unpriced", label_key:"Unpriced tokens", value:totals.unpriced_tokens }) }
+    move out
+}
+
+priv fn cost_sort_breakdowns(list:Vec<protocol.ProfileCostBreakdown>, basis:ProfileCostBasis) -> Vec<protocol.ProfileCostBreakdown> {
+    let filtered:Vec<protocol.ProfileCostBreakdown> = []
+    for entry in list {
+        if basis.estimate && entry.totals.estimated_samples == 0u64 { continue }
+        filtered.push(entry.clone())
+    }
+    // Stable bubble/insertion ordering by active amount desc, then key.
+    let n = filtered.len()
+    let i = 1u64
+    while i < n {
+        let current = filtered[i].clone()
+        let current_amount = profile_cost_amount(current.totals, basis) ?? -1.0
+        let j = i
+        while j > 0u64 {
+            let prev_amount = profile_cost_amount(filtered[j - 1u64].totals, basis) ?? -1.0
+            let order_by_amount = if current_amount > prev_amount { std.Ordering.Less }
+                else if current_amount < prev_amount { std.Ordering.Greater } else { std.Ordering.Equal }
+            let order = if order_by_amount != .Equal { order_by_amount } else { std.text.cmp(current.key, filtered[j - 1u64].key) }
+            if order != .Less { break }
+            filtered[j] = filtered[j - 1u64].clone()
+            j -= 1u64
+        }
+        filtered[j] = current
+        i += 1u64
+    }
+    move filtered
+}
+
+pub fn profile_cost_providers(stats:protocol.ProfileCostStats, basis:ProfileCostBasis) -> Vec<protocol.ProfileCostBreakdown> {
+    cost_sort_breakdowns(stats.providers, basis)
+}
+
+pub fn profile_cost_rows(stats:protocol.ProfileCostStats, breakdown:str, basis:ProfileCostBasis) -> Vec<ProfileCostRow> {
+    let out:Vec<ProfileCostRow> = []
+    if breakdown == "days" {
+        let n = stats.days.len()
+        let mut_i = n
+        while mut_i > 0u64 {
+            mut_i -= 1u64
+            let day = stats.days[mut_i]
+            out.push(ProfileCostRow { key:day.day.clone(), label:day.day.clone(), totals:day.totals.clone(), is_day:true })
+        }
+        return move out
+    }
+    let source = if breakdown == "providers" { stats.providers.clone() }
+        else if breakdown == "models" { stats.models.clone() }
+        else { stats.accounts.clone() }
+    let sorted = cost_sort_breakdowns(source, basis)
+    for entry in sorted {
+        out.push(ProfileCostRow { key:entry.key.clone(), label:entry.label.clone(), totals:entry.totals })
+    }
+    move out
+}
+
+pub fn profile_cost_rows_peak(rows:[ProfileCostRow], basis:ProfileCostBasis) -> f64 {
+    let peak = 0.0f64
+    for row in rows {
+        let amount = profile_cost_amount(row.totals, basis) ?? 0.0
+        if amount > peak { peak = amount }
+    }
+    peak
+}
+
+pub fn profile_cost_rows_have_unpriced(rows:[ProfileCostRow]) -> bool {
+    for row in rows { if row.totals.unpriced_tokens > 0u64 { return true } }
+    false
+}

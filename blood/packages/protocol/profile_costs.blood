@@ -1,0 +1,153 @@
+namespace protocol
+
+@derive(std.Json)
+pub struct ProfileMoney {
+    pub amount:f64 = 0.0
+    pub currency:str = ""
+}
+
+@derive(std.Json, Copy)
+pub struct ProfileCategories {
+    pub input:u64 = 0
+    pub output:u64 = 0
+    @std.Json(rename: "cacheRead") pub cache_read:u64 = 0
+    @std.Json(rename: "cacheWrite") pub cache_write:u64 = 0
+    @std.Json(rename: "cacheWrite1h") pub cache_write_1h:Option<u64> = .None
+}
+
+@derive(std.Json, Copy)
+pub struct ProfileCategoryCost {
+    pub input:f64 = 0.0
+    pub output:f64 = 0.0
+    @std.Json(rename: "cacheRead") pub cache_read:f64 = 0.0
+    @std.Json(rename: "cacheWrite") pub cache_write:f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct ProfileCostTotals {
+    pub tokens:u64 = 0
+    @std.Json(rename: "unpricedTokens") pub unpriced_tokens:u64 = 0
+    @std.Json(rename: "categorizedTokens") pub categorized_tokens:u64 = 0
+    @std.Json(rename: "observedTokens") pub observed_tokens:u64 = 0
+    @std.Json(rename: "estimatedTokens") pub estimated_tokens:u64 = 0
+    @std.Json(rename: "observedSamples") pub observed_samples:u64 = 0
+    @std.Json(rename: "estimatedSamples") pub estimated_samples:u64 = 0
+    pub observed:Vec<ProfileMoney> = []
+    @std.Json(rename: "estimatedUsd") pub estimated_usd:f64 = 0.0
+    pub categories:ProfileCategories = ProfileCategories {}
+    @std.Json(rename: "cacheSavingsUsd") pub cache_savings_usd:Option<f64> = .None
+    @std.Json(rename: "categoryCostUsd") pub category_cost_usd:Option<ProfileCategoryCost> = .None
+}
+
+@derive(std.Json)
+pub struct ProfileCostBreakdown {
+    pub key:str = ""
+    pub label:str = ""
+    pub totals:ProfileCostTotals = ProfileCostTotals {}
+}
+
+@derive(std.Json)
+pub struct ProfileCostDay {
+    pub day:str = ""
+    pub totals:ProfileCostTotals = ProfileCostTotals {}
+}
+
+@derive(std.Json)
+pub struct ProfileCostDayProvider {
+    pub day:str = ""
+    pub provider:str = ""
+    pub totals:ProfileCostTotals = ProfileCostTotals {}
+}
+
+@derive(std.Json)
+pub struct ProfileCostDayModel {
+    pub day:str = ""
+    pub model:str = ""
+    pub totals:ProfileCostTotals = ProfileCostTotals {}
+}
+
+@derive(std.Json)
+pub struct ProfilePricing {
+    pub id:str = ""
+    pub model:str = ""
+    pub source:str = ""
+    @std.Json(rename: "reviewedAt") pub reviewed_at:str = ""
+    @std.Json(rename: "effectiveFrom") pub effective_from:str = ""
+    pub input:f64 = 0.0
+    pub output:f64 = 0.0
+    @std.Json(rename: "cacheRead") pub cache_read:f64 = 0.0
+    @std.Json(rename: "cacheWrite") pub cache_write:f64 = 0.0
+    @std.Json(rename: "cacheWrite1h") pub cache_write_1h:f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct ProfileCostStats {
+    pub totals:ProfileCostTotals = ProfileCostTotals {}
+    pub days:Vec<ProfileCostDay> = []
+    pub providers:Vec<ProfileCostBreakdown> = []
+    pub models:Vec<ProfileCostBreakdown> = []
+    pub accounts:Vec<ProfileCostBreakdown> = []
+    pub pricing:Vec<ProfilePricing> = []
+    @std.Json(rename: "dayProviders") pub day_providers:Option<Vec<ProfileCostDayProvider>> = .None
+    @std.Json(rename: "dayModels") pub day_models:Option<Vec<ProfileCostDayModel>> = .None
+}
+
+@derive(std.Json)
+pub struct ProfileTokenProvider {
+    pub provider:str = ""
+    pub label:str = ""
+    pub tokens:u64 = 0
+    pub percent:f64 = 0.0
+    @std.Json(rename: "estimatedCostUsd") pub estimated_cost_usd:Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct ProfileTokenPeriodSnapshot {
+    pub tokens:u64 = 0
+    @std.Json(rename: "estimatedUsd") pub estimated_usd:f64 = 0.0
+    pub observed:Vec<ProfileMoney> = []
+    @std.Json(rename: "inputTokens") pub input_tokens:u64 = 0
+    @std.Json(rename: "outputTokens") pub output_tokens:u64 = 0
+    @std.Json(rename: "cacheReadTokens") pub cache_read_tokens:u64 = 0
+    @std.Json(rename: "cacheWriteTokens") pub cache_write_tokens:u64 = 0
+    pub providers:Vec<ProfileTokenProvider> = []
+    pub models:Vec<ProfileBreakdownEntry> = []
+}
+
+@derive(std.Json)
+pub struct ProfileRecentTokenActivity {
+    pub today:ProfileTokenPeriodSnapshot
+    pub yesterday:ProfileTokenPeriodSnapshot
+    @std.Json(rename: "last7d") pub last_7d:ProfileTokenPeriodSnapshot
+    @std.Json(rename: "prev7d") pub prev_7d:ProfileTokenPeriodSnapshot
+    @std.Json(rename: "last30d") pub last_30d:ProfileTokenPeriodSnapshot
+    @std.Json(rename: "prev30d") pub prev_30d:ProfileTokenPeriodSnapshot
+}
+
+@derive(std.Json)
+pub struct ProfileTokenStats {
+    pub costs:Option<ProfileCostStats> = .None
+    pub recent:Option<ProfileRecentTokenActivity> = .None
+    pub available:bool = false
+    pub scope:str = "device"
+    pub device:ProfileDevice
+    @std.Json(rename: "generatedAt") pub generated_at:i64 = 0
+    @std.Json(rename: "timezoneOffsetMinutes") pub timezone_offset_minutes:i64 = 0
+    @std.Json(rename: "windowDays") pub window_days:u64 = 0
+    @std.Json(rename: "lifetimeTokens") pub lifetime_tokens:u64 = 0
+    @std.Json(rename: "peakDayTokens") pub peak_day_tokens:u64 = 0
+    @std.Json(rename: "peakDay") pub peak_day:str = ""
+    pub providers:Vec<ProfileTokenProvider> = []
+    pub accounts:Vec<ProfileTokenProvider> = []
+    pub models:Vec<ProfileBreakdownEntry> = []
+    @std.Json(rename: "tokenHeatmap") pub token_heatmap:ProfileHeatmap
+    @std.Json(rename: "unavailableProviders") pub unavailable_providers:Vec<str> = []
+    // Derived aggregation flag; never supplied by the host payload.
+    pub incomplete_peak:bool = false
+}
+
+@derive(std.Json)
+pub struct ProfileIdentityResponse {
+    pub identity:ProfileIdentity
+    pub device:ProfileDevice
+}

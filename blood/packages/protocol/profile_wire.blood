@@ -1,0 +1,61 @@
+namespace protocol
+
+pub fn profile_devices(text:str) -> Option<ProfileDevices> {
+    let parsed:Option<ProfileDevices> = try std.json.decode<ProfileDevices>(text)
+    parsed
+}
+
+pub fn profile_core_stats(text:str) -> Option<ProfileCoreStats> {
+    let parsed:Option<ProfileCoreStats> = try std.json.decode<ProfileCoreStats>(text)
+    parsed
+}
+
+pub fn profile_token_stats(text:str) -> Option<ProfileTokenStats> {
+    let parsed:Option<ProfileTokenStats> = try std.json.decode<ProfileTokenStats>(text)
+    parsed
+}
+
+pub fn profile_identity_response(text:str) -> Option<ProfileIdentityResponse> {
+    let parsed:Option<ProfileIdentityResponse> = try std.json.decode<ProfileIdentityResponse>(text)
+    parsed
+}
+
+pub struct ProfileStatsQuery {
+    pub scope:str = ""
+    pub window:str = ""
+    pub device_id:str = ""
+    pub provider:str = ""
+    pub offset_minutes:i64 = 0
+}
+
+pub fn profile_stats_body(query:ProfileStatsQuery) -> str {
+    let body = "{\"utcOffsetMinutes\":${query.offset_minutes},\"scope\":${std.json.encode(query.scope)},\"window\":${std.json.encode(query.window)}"
+    if !query.device_id.is_empty() { body.push(",\"deviceId\":${std.json.encode(query.device_id)}") }
+    if !query.provider.is_empty() { body.push(",\"provider\":${std.json.encode(query.provider)}") }
+    body.push("}")
+    move body
+}
+
+pub fn profile_identity_valid(identity:ProfileIdentity) -> bool {
+    bounded_length(identity.name,1,80) && !identity.name.trim_view().is_empty() &&
+        bounded_length(identity.handle,0,40) && bounded_length(identity.avatar_color,1,64) &&
+        bounded_length(identity.plan,0,40)
+}
+
+pub fn profile_handle_filter(raw:str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        let digit = c >= 48 && c <= 57
+        if letter { std.text.push_scalar(mut out, if c <= 90 { c + 32 } else { c }) }
+        else if digit { std.text.push_scalar(mut out, c) }
+    }
+    move out
+}
+
+pub fn profile_identity_body(identity:ProfileIdentity) -> str {
+    let body = "{\"name\":${std.json.encode(identity.name)},\"handle\":${std.json.encode(identity.handle)},\"avatarColor\":${std.json.encode(identity.avatar_color)}"
+    if !identity.plan.is_empty() { body.push(",\"plan\":${std.json.encode(identity.plan)}") }
+    body.push("}")
+    move body
+}

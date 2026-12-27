@@ -1,0 +1,173 @@
+namespace state
+
+priv fn Profile.start_devices(mut p:Profile, mut c:Connection) {
+    if p.devices_done || p.devices_token != 0u64 { return }
+    if !c.permits("profile-devices") { p.devices_done = true; return }
+    let ticket: Option<u64> = try c.request_json("profile-devices", Command {})
+    let .Some(token) = ticket else { p.devices_done = true; return }
+    p.devices_token = token
+    p.devices_loading = true
+    p.devices_done = true
+}
+
+priv fn Profile.stats_request(mut p:Profile, mut c:Connection, operation:str) -> u64 {
+    let request_scope = "device"
+    let device_id = if p.selection.scope == "device" { p.selection.device.clone() } else { "" }
+    let body = protocol.profile_stats_body(protocol.ProfileStatsQuery {
+        scope:request_scope, window:p.selection.window.clone(), device_id:device_id,
+        provider:p.selection.provider.clone(), offset_minutes:p.offset_minutes
+    })
+    let ticket: Option<u64> = try c.request_json(operation, Command { body:move body })
+    let .Some(token) = ticket else { return 0u64 }
+    token
+}
+
+priv fn Profile.start_reads(mut p:Profile, mut c:Connection) {
+    let key = p.request_key()
+    if p.tokens_token == 0u64 && p.tokens_started != key {
+        p.tokens_started = key.clone()
+        p.tokens_ticket_attempt = key.clone()
+        p.tokens_loading = p.tokens.is_none()
+        let token = p.stats_request(mut c, "profile-token-stats")
+        if token == 0u64 {
+            p.tokens_loading = false
+            if p.tokens.is_none() { p.token_error = "Failed to load profile stats." }
+        } else { p.tokens_token = token }
+    }
+    if p.core_token == 0u64 && p.core_started != key {
+        // The optimistic identity only wins against reads that were already
+        // in flight when the edit settled. A subsequent read is authoritative,
+        // including changes from other clients on this same device.
+        if !p.saving {p.identity_pending=.None}
+        p.core_started = key.clone()
+        p.core_ticket_attempt = key.clone()
+        p.core_loading = p.core.is_none()
+        let token = p.stats_request(mut c, "profile-core-stats")
+        if token == 0u64 {
+            p.core_loading = false
+            if p.core.is_none() { p.error = "Failed to load profile stats." }
+        } else { p.core_token = token }
+    }
+}
+
+priv fn profile_ensure(mut p:Profile, mut c:Connection) {
+    if c.phase != .Live || c.host_id.is_empty() || c.host_id != p.host || c.epoch != p.epoch { return }
+    p.start_devices(mut c)
+    p.start_reads(mut c)
+}
+
+priv fn Profile.rebuild_cards(mut p:Profile, labels:Catalog) {
+    if p.core is .Some(core) {
+        let envs = p.envs.clone()
+        p.cards = profile_insight_cards(core, p.tokens, envs, labels)
+    } else { p.cards = [] }
+}
+
+priv fn Profile.refresh_envs(mut p:Profile) {
+    if p.selection.scope != "all" { p.envs = []; return }
+    if p.core is .Some(core) {
+        let device = core.device.clone()
+        let current = device.is_current_device() || device.id == p.current_device
+        let env = ProfileEnvSummary {
+            id:device.id.clone(), label:device.label.clone(), platform:device.platform.clone()
+            is_current:current, core:core.clone(), tokens:p.tokens.clone()
+        }
+        p.envs = [env]
+    } else { p.envs = [] }
+}
+
+priv fn profile_consume_devices(mut p:Profile, mut c:Connection) {
+    if p.devices_token == 0u64 { return }
+    let token = p.devices_token
+    let receipt = c.receipt(token)
+    let .Some(reply) = receipt else { return }
+    p.devices_token = 0u64
+    p.devices_loading = false
+    if c.epoch != p.epoch || c.host_id != p.host { return }
+    if !reply.ok() { return }
+    if protocol.profile_devices(reply.data) is .Some(devices) {
+        p.devices = devices.devices
+        p.current_device = devices.current_device
+        p.revision += 1u64
+    }
+}
+
+priv fn profile_consume_core(mut p:Profile, mut c:Connection, labels:Catalog) {
+    if p.core_token == 0u64 { return }
+    let token = p.core_token
+    let receipt = c.receipt(token)
+    let .Some(reply) = receipt else { return }
+    p.core_token = 0u64
+    let attempt = p.core_ticket_attempt.clone()
+    p.core_ticket_attempt = ""
+    if c.epoch != p.epoch || c.host_id != p.host || attempt != p.attempt {
+        // Late reply from a replaced selection/epoch: consume without publishing.
+        if attempt == p.attempt { p.core_loading = false }
+        return
+    }
+    if !reply.ok() {
+        p.core_loading = false
+        if p.core.is_none() { p.error = if reply.error.is_empty() { "Failed to load profile stats." } else { reply.error.clone() } }
+        p.revision += 1u64
+        return
+    }
+    let parsed = protocol.profile_core_stats(reply.data)
+    let .Some(raw) = parsed else {
+        p.core_loading = false
+        if p.core.is_none() { p.error = "invalid-response" }
+        return
+    }
+    let override_identity = p.identity_pending.clone()
+    let core = if p.selection.scope == "all" {
+        let blobs:Vec<protocol.ProfileCoreStats> = [raw]
+        merge_profile_core_stats(blobs, override_identity, .None)
+    } else {
+        let out = raw
+        if override_identity is .Some(identity) { out.identity = identity.clone() }
+        out
+    }
+    p.identity = .Some(core.identity.clone())
+    p.core = .Some(core)
+    p.core_loading = false
+    p.core_loaded = p.attempt.clone()
+    p.error = ""
+    p.refresh_envs()
+    p.rebuild_cards(labels)
+    p.revision += 1u64
+}
+
+priv fn profile_consume_tokens(mut p:Profile, mut c:Connection, labels:Catalog) {
+    if p.tokens_token == 0u64 { return }
+    let token = p.tokens_token
+    let receipt = c.receipt(token)
+    let .Some(reply) = receipt else { return }
+    p.tokens_token = 0u64
+    let attempt = p.tokens_ticket_attempt.clone()
+    p.tokens_ticket_attempt = ""
+    if c.epoch != p.epoch || c.host_id != p.host || attempt != p.attempt {
+        if attempt == p.attempt { p.tokens_loading = false }
+        return
+    }
+    if !reply.ok() {
+        p.tokens_loading = false
+        if p.tokens.is_none() { p.token_error = if reply.error.is_empty() { "Failed to load profile stats." } else { reply.error.clone() } }
+        p.revision += 1u64
+        return
+    }
+    let parsed = protocol.profile_token_stats(reply.data)
+    let .Some(raw) = parsed else {
+        p.tokens_loading = false
+        if p.tokens.is_none() { p.token_error = "invalid-response" }
+        return
+    }
+    let tokens = if p.selection.scope == "all" {
+        let blobs:Vec<protocol.ProfileTokenStats> = [raw]
+        merge_profile_token_stats(blobs, .None)
+    } else { raw }
+    p.tokens = .Some(tokens)
+    p.tokens_loading = false
+    p.token_error = ""
+    p.refresh_envs()
+    p.rebuild_cards(labels)
+    p.revision += 1u64
+}
