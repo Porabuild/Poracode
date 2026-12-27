@@ -1,0 +1,70 @@
+/// Review-chat identity, checkout verification and reachability policy.
+/// A review number alone is not unique across hosts or accounts, and a
+/// worktree is only claimed as the head after its tip and origin check pass.
+namespace protocol
+
+pub struct PrAskWorktree {
+    pub path: str = ""
+    pub commit: str = ""
+}
+
+pub struct PrAskCheckoutInput {
+    pub worktree_path: str = ""
+    pub head_sha: str = ""
+    pub windows: bool = false
+    pub worktrees: Vec<PrAskWorktree> = []
+    pub is_cross_repository: bool = false
+}
+
+/// One chat per review; the source identity keeps hosts and accounts apart.
+pub fn pr_ask_chat_key(project_id: str, source: Option<Source>, pr_number: u64) -> str {
+    let identity = source_identity(source)
+    let source_id = if identity.is_empty() { "legacy" } else { identity }
+    "${project_id}#${source_id}#${pr_number}"
+}
+
+/// Path comparison across separators and trailing slashes; only Windows
+/// drive-letter paths compare case-insensitively.
+pub fn pr_ask_normalize_path(path: str, case_insensitive: bool) -> str {
+    let value = path.replace("\\", "/")
+    let trimmed = pr_ask_trim_trailing_slash(value)
+    if case_insensitive { return std.text.lower(trimmed) }
+    trimmed
+}
+
+priv fn pr_ask_trim_trailing_slash(value: str) -> str {
+    let end = value.len()
+    while end > 0 && value.byte(end - 1) == 47 { end -= 1 }
+    if end == value.len() { return value.clone() }
+    if end == 0 { return "" }
+    value[0..end].clone()
+}
+
+/// Classify what the agent's working directory is. Only a known worktree whose
+/// tip is the review's head commit, and never one of a cross-repository review,
+/// counts as `Head`; any other local checkout stays `Unverified`.
+pub fn pr_ask_checkout_resolve(input: PrAskCheckoutInput) -> PrAskCheckout {
+    if input.worktree_path.is_empty() { return .None }
+    let wanted = pr_ask_normalize_path(input.worktree_path, input.windows)
+    let found = false
+    let commit = ""
+    for i in 0..input.worktrees.len() {
+        let tree = input.worktrees[i]
+        if pr_ask_normalize_path(tree.path, input.windows) == wanted {
+            found = true
+            commit = tree.commit.clone()
+            break
+        }
+    }
+    if found && !input.head_sha.is_empty() && !input.is_cross_repository && tip_matches(commit, input.head_sha) {
+        return .Head
+    }
+    .Unverified
+}
+
+/// Mirrored projects are reachable only while their server is online or
+/// connected with a recorded non-transport error; local projects always are.
+pub fn pr_ask_project_reachable(remote_server_id: str, server_status: str) -> bool {
+    if remote_server_id.is_empty() { return true }
+    server_status == "online" || server_status == "error"
+}

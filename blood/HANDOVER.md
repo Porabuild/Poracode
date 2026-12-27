@@ -17,8 +17,8 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
 | Feature inventory                      |      194 of 813 |     131 |     488 |
-| Reference suites                       |    149 of 1,510 |      93 |   1,268 |
-| Individual test declarations           | 1,721 of 14,739 |         |         |
+| Reference suites                       |    153 of 1,510 |      93 |   1,264 |
+| Individual test declarations           | 1,773 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -50,6 +50,8 @@ Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- PR chat now has pure prompt construction, agent resolution, scoped session state, cancellation and retry. `cd blood && blood test --guard packages/{protocol,state}/pr_ask*_tests.blood` passed 60 of 60. The 52 mapped reference cases cover these behaviors. Panel rendering, launching from the active review and visible cross-client delivery remain separate checks.
 
 - The Quick Composer lifecycle and prompt-index reducers passed 94 guarded tests, including eight generated eviction sequences. Run `cd blood && blood test --guard packages/{protocol,state}/{quick_draft,prompt_index}*_tests.blood`. Five source suites now have complete behavior mappings. The native floating window, shortcut registration, persisted submission handoff and visible prompt rail still need live integration.
 

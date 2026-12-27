@@ -1,0 +1,293 @@
+/// Optimistic PR-ask thread rows and the host launch state machine. A retried
+/// row keeps its thread id and painted user-message id so the host dedupes the
+/// first message instead of showing it twice; a failed launch never retries
+/// on its own, and an uncertain outcome stays explicit.
+namespace state
+
+pub struct PrAskThread {
+    pub id: str
+    pub project_id: str
+    pub title: str
+    pub agent_kind: str
+    pub config: str = "{}"
+    pub presentation: str = "gui"
+    pub worktree_path: str = ""
+    pub status: str = "launching"
+    pub attention: str = "none"
+    pub error: str = ""
+    pub launched: bool = false
+    pub host_seen: bool = false
+    pub user_message_ids: Vec<str> = []
+}
+
+pub struct PrAskBook {
+    pub threads: Vec<PrAskThread> = []
+    pub next_thread: u64 = 1
+    pub next_message: u64 = 1
+}
+
+pub fn PrAskBook.new() -> PrAskBook { PrAskBook {} }
+
+pub fn pr_ask_book_find_index(b: PrAskBook, id: str) -> Option<u64> {
+    for i in 0..b.threads.len() {
+        if b.threads[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn pr_ask_book_thread(b: PrAskBook, id: str) -> Option<PrAskThread> {
+    let index = pr_ask_book_find_index(b, id)
+    match index {
+        .Some(i) => .Some(b.threads[i].clone()),
+        .None => .None
+    }
+}
+
+pub fn pr_ask_book_remove(mut b: PrAskBook, id: str) -> bool {
+    let index = pr_ask_book_find_index(b, id)
+    match index {
+        .Some(i) => {
+            let _ = b.threads.try_remove(i)
+            true
+        }
+        .None => false
+    }
+}
+
+pub struct PrAskLaunchInput {
+    pub project: Project
+    pub selection: protocol.PrAskAgentSelection
+    pub title: str = ""
+    pub prompt: str = ""
+    pub worktree_path: str = ""
+    pub existing_thread_id: str = ""
+}
+
+pub struct PrAskLaunch {
+    pub status: str = "idle"
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub prompt: str = ""
+    pub agent_kind: str = ""
+    pub config: str = "{}"
+    pub worktree_path: str = ""
+    pub user_message_id: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub token: u64 = 0
+    pub error: str = ""
+    pub error_code: str = ""
+    pub uncertain: bool = false
+}
+
+/// Verify the selected host, client nonce, endpoint and epoch before a receipt
+/// may be consumed, released or retracted on a connection.
+pub fn pr_ask_binding_matches(host: str, epoch: u64, client: str, endpoint: str, c: Connection) -> bool {
+    host == c.host_id && epoch == c.epoch && client == c.nonce && endpoint == c.endpoint
+}
+
+priv fn pr_ask_launch_reply_thread(data: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    protocol.required(row, "threadId")?
+}
+
+/// Reserve or reuse the row, paint the first user message once, and send the
+/// GUI launch through the host's startThread procedure. Returns true when the
+/// request was issued and awaits pr_ask_launch_update; false means the launch
+/// already failed definitely (or lacked permission) and is recorded on `l`.
+pub fn pr_ask_launch_start(mut b: PrAskBook, mut l: PrAskLaunch, mut c: Connection, input: PrAskLaunchInput) -> bool {
+    l = PrAskLaunch {}
+    let existing_index: Option<u64> = if input.existing_thread_id.is_empty() {
+        .None
+    } else {
+        pr_ask_book_find_index(b, input.existing_thread_id)
+    }
+    let row_index = 0u64
+    let thread_id = ""
+    let message_id = ""
+    let agent_kind = ""
+    let config_raw = ""
+    let worktree_path = ""
+    let title = ""
+    if existing_index is .Some(index) {
+        row_index = index
+        let row = b.threads[row_index].clone()
+        thread_id = row.id.clone()
+        title = row.title.clone()
+        agent_kind = row.agent_kind.clone()
+        config_raw = if row.config.is_empty() { "{}" } else { row.config.clone() }
+        worktree_path = row.worktree_path.clone()
+        if !row.user_message_ids.is_empty() {
+            message_id = row.user_message_ids[0].clone()
+        } else {
+            message_id = "pr-ask-message-${b.next_message}"
+            b.next_message += 1
+            b.threads[row_index].user_message_ids.push(message_id.clone())
+        }
+        b.threads[row_index].status = "launching"
+        b.threads[row_index].attention = "none"
+        b.threads[row_index].error = ""
+        b.threads[row_index].launched = false
+    } else {
+        thread_id = "pr-ask-${b.next_thread}"
+        b.next_thread += 1
+        message_id = "pr-ask-message-${b.next_message}"
+        b.next_message += 1
+        agent_kind = input.selection.agent_kind.clone()
+        config_raw = if input.selection.config.is_empty() { "{}" } else { input.selection.config.clone() }
+        worktree_path = input.worktree_path.clone()
+        title = input.title.clone()
+        let ids: Vec<str> = []
+        ids.push(message_id.clone())
+        b.threads.push(PrAskThread {
+            id: thread_id.clone(), project_id: input.project.id.clone(), title: title.clone(),
+            agent_kind: agent_kind.clone(), config: config_raw.clone(), presentation: "gui",
+            worktree_path: worktree_path.clone(), status: "launching", attention: "none",
+            error: "", launched: false, host_seen: false, user_message_ids: move ids
+        })
+        row_index = b.threads.len() - 1
+    }
+    let prompt = input.prompt.clone()
+    l = PrAskLaunch {
+        status: "idle", thread_id: thread_id.clone(), project_id: input.project.id.clone(),
+        title: title.clone(), prompt: prompt.clone(), agent_kind: agent_kind.clone(),
+        config: config_raw.clone(), worktree_path: worktree_path.clone(),
+        user_message_id: message_id.clone()
+    }
+    let launch_input = protocol.SideChatLaunchInput {
+        prompt: prompt.clone(), segments: Vec.new<protocol.PromptSegment>(),
+        has_context: false, client_context: ""
+    }
+    let payload = protocol.side_chat_start_payload(protocol.SideChatLaunchOptions {
+        project_location_json: input.project.location.clone(), worktree_path: worktree_path.clone(),
+        thread_id: thread_id.clone(), agent_kind: agent_kind.clone(), config_json: config_raw.clone(),
+        user_message_item_id: message_id.clone(), has_segments: false
+    }, launch_input)
+    let issued: Option<u64> = try c.call("startThread", payload)
+    match issued {
+        .Some(token) => {
+            l.host = c.host_id.clone()
+            l.epoch = c.epoch
+            l.client = c.nonce.clone()
+            l.endpoint = c.endpoint.clone()
+            l.token = token
+            l.status = "pending"
+            l.error = ""
+            l.error_code = ""
+            l.uncertain = false
+            true
+        }
+        .None => {
+            let unavailable = !c.can_call("startThread") || c.phase != .Live
+            let message = if unavailable { "Permission denied" } else { "Could not start the chat thread." }
+            let code = if unavailable { "permission_denied" } else { "launch_rejected" }
+            l.status = "failed"
+            l.uncertain = false
+            l.error = message.clone()
+            l.error_code = code
+            if row_index < b.threads.len() {
+                b.threads[row_index].status = "error"
+                b.threads[row_index].error = message
+            }
+            false
+        }
+    }
+}
+
+/// Consume the launch receipt once, on the exact connection generation that
+/// issued it. Never consumes or releases a reply belonging to another host,
+/// client nonce, endpoint or epoch.
+pub fn pr_ask_launch_update(mut b: PrAskBook, mut l: PrAskLaunch, mut c: Connection) -> bool {
+    if l.status != "pending" { return false }
+    if !pr_ask_binding_matches(l.host, l.epoch, l.client, l.endpoint, c) {
+        l.token = 0
+        l.status = "failed"
+        l.uncertain = true
+        l.error_code = "connection_changed"
+        l.error = "Connection changed during chat launch."
+        return true
+    }
+    let reply_opt = c.receipt(l.token)
+    let .Some(reply) = reply_opt else {
+        if c.phase == .Disconnected || c.phase == .Refused {
+            l.token = 0
+            l.status = "failed"
+            l.uncertain = true
+            l.error_code = "connection_lost"
+            l.error = "Connection lost during chat launch."
+            return true
+        }
+        return false
+    }
+    l.token = 0
+    let row_index = pr_ask_book_find_index(b, l.thread_id)
+    if !reply.ok() {
+        let explanation = reply.explanation().to_owned()
+        let message = if !explanation.is_empty() {
+            explanation
+        } else if !reply.error.is_empty() {
+            reply.error.clone()
+        } else {
+            "Could not start the chat thread."
+        }
+        let uncertain = reply.possibly_applied()
+        l.status = "failed"
+        l.uncertain = uncertain
+        l.error = message.clone()
+        l.error_code = reply.error.clone()
+        if !uncertain {
+            if row_index is .Some(index) {
+                b.threads[index].status = "error"
+                b.threads[index].error = message.clone()
+            }
+        }
+        return true
+    }
+    let returned: Option<str> = try pr_ask_launch_reply_thread(reply.data)
+    let .Some(thread_id) = returned else {
+        l.status = "failed"
+        l.uncertain = true
+        l.error_code = "invalid_launch_response"
+        l.error = "Invalid chat launch response."
+        return true
+    }
+    if thread_id != l.thread_id {
+        l.status = "failed"
+        l.uncertain = true
+        l.error_code = "launch_identity_mismatch"
+        l.error = "Chat launch identity mismatch."
+        return true
+    }
+    l.status = "succeeded"
+    l.uncertain = false
+    l.error = ""
+    l.error_code = ""
+    if row_index is .Some(index) {
+        b.threads[index].launched = true
+        b.threads[index].error = ""
+        for host_row in c.workspace.threads {
+            if host_row.id == l.thread_id {
+                b.threads[index].status = host_row.status.clone()
+                b.threads[index].attention = host_row.attention.clone()
+                b.threads[index].error = host_row.error.clone()
+                b.threads[index].host_seen = true
+                break
+            }
+        }
+    }
+    true
+}
+
+/// Cancel a pending launch on its own connection generation only.
+pub fn pr_ask_launch_cancel(mut l: PrAskLaunch, mut c: Connection) {
+    if l.status != "pending" { return }
+    if l.token != 0 && pr_ask_binding_matches(l.host, l.epoch, l.client, l.endpoint, c) {
+        let _ = c.retract(l.token)
+    }
+    l.token = 0
+    l.status = "cancelled"
+}

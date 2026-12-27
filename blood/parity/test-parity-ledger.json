@@ -29492,9 +29492,24 @@
         "a limit at the end of a surrogate pair",
         "text shorter than the limit"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-pr-ask-1242"],
+        "2": ["client-pr-ask-1242"],
+        "3": ["client-pr-ask-1242"],
+        "4": ["client-pr-ask-1242"],
+        "5": ["client-pr-ask-1242"],
+        "6": ["client-pr-ask-1242"],
+        "7": ["client-pr-ask-1242"],
+        "8": ["client-pr-ask-1242"],
+        "9": ["client-pr-ask-1242"],
+        "10": ["client-pr-ask-1242"],
+        "11": ["client-pr-ask-1242"],
+        "12": ["client-pr-ask-1242"],
+        "13": ["client-pr-ask-1242"],
+        "14": ["client-pr-ask-1242"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/launchPrAskThread.test.ts",
@@ -29504,9 +29519,12 @@
         "shows exactly one user message after a definite launch failure and a retry",
         "paints the first message once on a clean launch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-pr-ask-1243"],
+        "2": ["client-pr-ask-1243"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/resolvePrAskAgent.test.ts",
@@ -29520,9 +29538,16 @@
         "never starts a chat in plan mode",
         "does not inherit elevated mode, approval or sandbox settings from the last draft"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-pr-ask-1244"],
+        "2": ["client-pr-ask-1244"],
+        "3": ["client-pr-ask-1244"],
+        "4": ["client-pr-ask-1244"],
+        "5": ["client-pr-ask-1244"],
+        "6": ["client-pr-ask-1244"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/chat/usePrAskChatSession.test.tsx",
@@ -29560,9 +29585,40 @@
         "resolves false while the agent is answering and for blank text",
         "resolves false when no agent can start the chat"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-pr-ask-1245"],
+        "2": ["client-pr-ask-1245"],
+        "3": ["client-pr-ask-1245"],
+        "4": ["client-pr-ask-1245"],
+        "5": ["client-pr-ask-1245"],
+        "6": ["client-pr-ask-1245"],
+        "7": ["client-pr-ask-1245"],
+        "8": ["client-pr-ask-1245"],
+        "9": ["client-pr-ask-1245"],
+        "10": ["client-pr-ask-1245"],
+        "11": ["client-pr-ask-1245"],
+        "12": ["client-pr-ask-1245"],
+        "13": ["client-pr-ask-1245"],
+        "14": ["client-pr-ask-1245"],
+        "15": ["client-pr-ask-1245"],
+        "16": ["client-pr-ask-1245"],
+        "17": ["client-pr-ask-1245"],
+        "18": ["client-pr-ask-1245"],
+        "19": ["client-pr-ask-1245"],
+        "20": ["client-pr-ask-1245"],
+        "21": ["client-pr-ask-1245"],
+        "22": ["client-pr-ask-1245"],
+        "23": ["client-pr-ask-1245"],
+        "24": ["client-pr-ask-1245"],
+        "25": ["client-pr-ask-1245"],
+        "26": ["client-pr-ask-1245"],
+        "27": ["client-pr-ask-1245"],
+        "28": ["client-pr-ask-1245"],
+        "29": ["client-pr-ask-1245"],
+        "30": ["client-pr-ask-1245"]
+      },
+      "verifiedCases": 30,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/compact/PrCompactActions.test.tsx",

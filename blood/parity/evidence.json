@@ -13215,5 +13215,234 @@
       "packages/state/prompt_index_tests.blood#discards an old connection's response and reads from the new owner",
       "packages/state/prompt_index_tests.blood#does not admit a response invalidated by rollback"
     ]
+  },
+  "client-pr-ask-1242": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_ask_agent.blood",
+      "packages/protocol/pr_ask_prompt.blood",
+      "packages/protocol/pr_ask_scope.blood",
+      "packages/state/pr_ask_agent.blood",
+      "packages/state/pr_ask_delivery.blood",
+      "packages/state/pr_ask_launch.blood",
+      "packages/state/pr_ask_results.blood",
+      "packages/state/pr_ask_retention.blood",
+      "packages/state/pr_ask_scope.blood",
+      "packages/state/pr_ask_session.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_ask_tests.blood#a limit at the end of a surrogate pair",
+      "packages/protocol/pr_ask_tests.blood#a limit inside a surrogate pair",
+      "packages/protocol/pr_ask_tests.blood#bounds quoted context",
+      "packages/protocol/pr_ask_tests.blood#builds a plain follow-up, and quotes context when it has some",
+      "packages/protocol/pr_ask_tests.blood#carries no URL except the pull request's own and omits absent parts",
+      "packages/protocol/pr_ask_tests.blood#does not claim the head for a checkout it could not verify",
+      "packages/protocol/pr_ask_tests.blood#does not split a surrogate pair at the truncation point",
+      "packages/protocol/pr_ask_tests.blood#keeps the repository and base branch out of the prose",
+      "packages/protocol/pr_ask_tests.blood#lists at most the file limit and counts the rest",
+      "packages/protocol/pr_ask_tests.blood#quotes review material and keeps it from closing its own fence",
+      "packages/protocol/pr_ask_tests.blood#states the pull request, its head and the question, quoting everything as data",
+      "packages/protocol/pr_ask_tests.blood#tells the agent to use the checkout when there is one and not to assume tools otherwise",
+      "packages/protocol/pr_ask_tests.blood#text shorter than the limit",
+      "packages/protocol/pr_ask_tests.blood#truncates a long description and says how much was left out"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/chat/buildPrAskPrompt.test.ts": {
+        "digest": "4abbb154df1b250093a19c81a156d2779d8bba411ca945971e190a73f4832174",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "client-pr-ask-1243": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_ask_agent.blood",
+      "packages/protocol/pr_ask_prompt.blood",
+      "packages/protocol/pr_ask_scope.blood",
+      "packages/state/pr_ask_agent.blood",
+      "packages/state/pr_ask_delivery.blood",
+      "packages/state/pr_ask_launch.blood",
+      "packages/state/pr_ask_results.blood",
+      "packages/state/pr_ask_retention.blood",
+      "packages/state/pr_ask_scope.blood",
+      "packages/state/pr_ask_session.blood"
+    ],
+    "checks": [
+      "packages/state/pr_ask_delivery_tests.blood#paints the first message once on a clean launch",
+      "packages/state/pr_ask_delivery_tests.blood#shows exactly one user message after a definite launch failure and a retry"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/chat/launchPrAskThread.test.ts": {
+        "digest": "a6813c6f441b5b6e4b4804474c10b83df73380186355382042d54553be809674",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "client-pr-ask-1244": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_ask_agent.blood",
+      "packages/protocol/pr_ask_prompt.blood",
+      "packages/protocol/pr_ask_scope.blood",
+      "packages/state/pr_ask_agent.blood",
+      "packages/state/pr_ask_delivery.blood",
+      "packages/state/pr_ask_launch.blood",
+      "packages/state/pr_ask_results.blood",
+      "packages/state/pr_ask_retention.blood",
+      "packages/state/pr_ask_scope.blood",
+      "packages/state/pr_ask_session.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_ask_tests.blood#does not inherit elevated mode, approval or sandbox settings from the last draft",
+      "packages/protocol/pr_ask_tests.blood#is unavailable when no agent qualifies or there are no models",
+      "packages/protocol/pr_ask_tests.blood#never starts a chat in plan mode",
+      "packages/protocol/pr_ask_tests.blood#picks the first agent that can run a GUI thread, with a launchable model",
+      "packages/protocol/pr_ask_tests.blood#prefers the agent the project last used",
+      "packages/protocol/pr_ask_tests.blood#skips terminal-only, disabled, uninstalled and unauthenticated agents"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/chat/resolvePrAskAgent.test.ts": {
+        "digest": "ba3152b1704b88c122fb02ba74b5069a3dcc3da3248aa2bd594c52c0a4a80e6a",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "client-pr-ask-1245": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pr_ask_agent.blood",
+      "packages/protocol/pr_ask_prompt.blood",
+      "packages/protocol/pr_ask_scope.blood",
+      "packages/state/pr_ask_agent.blood",
+      "packages/state/pr_ask_delivery.blood",
+      "packages/state/pr_ask_launch.blood",
+      "packages/state/pr_ask_results.blood",
+      "packages/state/pr_ask_retention.blood",
+      "packages/state/pr_ask_scope.blood",
+      "packages/state/pr_ask_session.blood"
+    ],
+    "checks": [
+      "packages/state/pr_ask_delivery_tests.blood#keeps a failed first question in the composer for an explicit retry",
+      "packages/state/pr_ask_delivery_tests.blood#keeps the chats of different source hosts apart for the same project and number",
+      "packages/state/pr_ask_delivery_tests.blood#never splits a surrogate pair in the thread title",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false and says so when the chat thread or its project is gone",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false and surfaces the error when the submit fails",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false when no agent can start the chat",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false while the agent is answering and for blank text",
+      "packages/state/pr_ask_delivery_tests.blood#resolves true for the first message and for a follow-up that was submitted",
+      "packages/state/pr_ask_delivery_tests.blood#resolves true without a second error for an uncertain outcome",
+      "packages/state/pr_ask_navigation_tests.blood#closes and reopens the panel without touching the thread",
+      "packages/state/pr_ask_navigation_tests.blood#closes the compact mobile pull requests utility page when opening chat as a thread",
+      "packages/state/pr_ask_navigation_tests.blood#does nothing when no agent can start a chat",
+      "packages/state/pr_ask_navigation_tests.blood#does nothing without a review",
+      "packages/state/pr_ask_navigation_tests.blood#ignores an empty question",
+      "packages/state/pr_ask_navigation_tests.blood#is unavailable for a mirrored project whose server is unreachable, and returns with it",
+      "packages/state/pr_ask_navigation_tests.blood#keeps one thread per review, releasing it when the selection moves and reusing it on return",
+      "packages/state/pr_ask_navigation_tests.blood#keeps the unsent question per review while the chat is closed or another review is shown",
+      "packages/state/pr_ask_navigation_tests.blood#marks an uncertain failure so the retry stays explicit",
+      "packages/state/pr_ask_navigation_tests.blood#opens the chat thread in the main app and leaves the overlay",
+      "packages/state/pr_ask_navigation_tests.blood#releases the thread when the overlay closes",
+      "packages/state/pr_ask_navigation_tests.blood#reports a failed launch and retries the same row with the same prompt",
+      "packages/state/pr_ask_navigation_tests.blood#starts a fresh thread when the user deleted the chat thread",
+      "packages/state/pr_ask_tests.blood#creates nothing until the first question",
+      "packages/state/pr_ask_tests.blood#does not claim the head when %s",
+      "packages/state/pr_ask_tests.blood#ignores a second ask while the first is still launching",
+      "packages/state/pr_ask_tests.blood#matches worktree paths across separators and Windows drive-letter case",
+      "packages/state/pr_ask_tests.blood#opens the panel, launches one GUI thread with the first prompt and hides it",
+      "packages/state/pr_ask_tests.blood#runs in the review's worktree and claims the head only when its tip is the head",
+      "packages/state/pr_ask_tests.blood#sends later questions to the same thread without launching another",
+      "packages/state/pr_ask_tests.blood#waits for the agent instead of sending while it is answering"
+    ],
+    "suites": {
+      "src/renderer/views/PullRequestsOverlay/chat/usePrAskChatSession.test.tsx": {
+        "digest": "dd0adee980be98e5855907f68d934155fd40c2d4d64b5c98a71057a4497347d8",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30
+        ]
+      }
+    }
+  },
+  "pending-pr-ask": {
+    "complete": false,
+    "features": ["view:PullRequestsOverlay", "component:thread"],
+    "implementation": [
+      "packages/protocol/pr_ask_agent.blood",
+      "packages/protocol/pr_ask_prompt.blood",
+      "packages/protocol/pr_ask_scope.blood",
+      "packages/state/pr_ask_agent.blood",
+      "packages/state/pr_ask_delivery.blood",
+      "packages/state/pr_ask_launch.blood",
+      "packages/state/pr_ask_results.blood",
+      "packages/state/pr_ask_retention.blood",
+      "packages/state/pr_ask_scope.blood",
+      "packages/state/pr_ask_session.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_ask_tests.blood#states the pull request, its head and the question, quoting everything as data",
+      "packages/protocol/pr_ask_tests.blood#tells the agent to use the checkout when there is one and not to assume tools otherwise",
+      "packages/protocol/pr_ask_tests.blood#does not claim the head for a checkout it could not verify",
+      "packages/protocol/pr_ask_tests.blood#keeps the repository and base branch out of the prose",
+      "packages/protocol/pr_ask_tests.blood#truncates a long description and says how much was left out",
+      "packages/protocol/pr_ask_tests.blood#does not split a surrogate pair at the truncation point",
+      "packages/protocol/pr_ask_tests.blood#lists at most the file limit and counts the rest",
+      "packages/protocol/pr_ask_tests.blood#quotes review material and keeps it from closing its own fence",
+      "packages/protocol/pr_ask_tests.blood#bounds quoted context",
+      "packages/protocol/pr_ask_tests.blood#carries no URL except the pull request's own and omits absent parts",
+      "packages/protocol/pr_ask_tests.blood#builds a plain follow-up, and quotes context when it has some",
+      "packages/protocol/pr_ask_tests.blood#a limit inside a surrogate pair",
+      "packages/protocol/pr_ask_tests.blood#a limit at the end of a surrogate pair",
+      "packages/protocol/pr_ask_tests.blood#text shorter than the limit",
+      "packages/protocol/pr_ask_tests.blood#truncation is bounded and never splits a scalar for every limit",
+      "packages/protocol/pr_ask_tests.blood#checkout verification requires a known worktree at the head and keeps sources apart",
+      "packages/protocol/pr_ask_tests.blood#picks the first agent that can run a GUI thread, with a launchable model",
+      "packages/protocol/pr_ask_tests.blood#prefers the agent the project last used",
+      "packages/protocol/pr_ask_tests.blood#skips terminal-only, disabled, uninstalled and unauthenticated agents",
+      "packages/protocol/pr_ask_tests.blood#is unavailable when no agent qualifies or there are no models",
+      "packages/protocol/pr_ask_tests.blood#never starts a chat in plan mode",
+      "packages/protocol/pr_ask_tests.blood#does not inherit elevated mode, approval or sandbox settings from the last draft",
+      "packages/state/pr_ask_delivery_tests.blood#keeps the chats of different source hosts apart for the same project and number",
+      "packages/state/pr_ask_delivery_tests.blood#never splits a surrogate pair in the thread title",
+      "packages/state/pr_ask_delivery_tests.blood#resolves true for the first message and for a follow-up that was submitted",
+      "packages/state/pr_ask_delivery_tests.blood#shows exactly one user message after a definite launch failure and a retry",
+      "packages/state/pr_ask_delivery_tests.blood#paints the first message once on a clean launch",
+      "packages/state/pr_ask_delivery_tests.blood#keeps a failed first question in the composer for an explicit retry",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false and says so when the chat thread or its project is gone",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false and surfaces the error when the submit fails",
+      "packages/state/pr_ask_delivery_tests.blood#resolves true without a second error for an uncertain outcome",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false while the agent is answering and for blank text",
+      "packages/state/pr_ask_delivery_tests.blood#resolves false when no agent can start the chat",
+      "packages/state/pr_ask_delivery_tests.blood#keeps at most twenty review chats and drafts in least-recently-used order",
+      "packages/state/pr_ask_navigation_tests.blood#keeps one thread per review, releasing it when the selection moves and reusing it on return",
+      "packages/state/pr_ask_navigation_tests.blood#releases the thread when the overlay closes",
+      "packages/state/pr_ask_navigation_tests.blood#starts a fresh thread when the user deleted the chat thread",
+      "packages/state/pr_ask_navigation_tests.blood#does nothing when no agent can start a chat",
+      "packages/state/pr_ask_navigation_tests.blood#is unavailable for a mirrored project whose server is unreachable, and returns with it",
+      "packages/state/pr_ask_navigation_tests.blood#keeps the unsent question per review while the chat is closed or another review is shown",
+      "packages/state/pr_ask_navigation_tests.blood#does nothing without a review",
+      "packages/state/pr_ask_navigation_tests.blood#ignores an empty question",
+      "packages/state/pr_ask_navigation_tests.blood#reports a failed launch and retries the same row with the same prompt",
+      "packages/state/pr_ask_navigation_tests.blood#marks an uncertain failure so the retry stays explicit",
+      "packages/state/pr_ask_navigation_tests.blood#opens the chat thread in the main app and leaves the overlay",
+      "packages/state/pr_ask_navigation_tests.blood#closes the compact mobile pull requests utility page when opening chat as a thread",
+      "packages/state/pr_ask_navigation_tests.blood#closes and reopens the panel without touching the thread",
+      "packages/state/pr_ask_owner_tests.blood#connection identity fences receipt consumption and release",
+      "packages/state/pr_ask_owner_tests.blood#host permissions refusals issue no request and preserve the draft",
+      "packages/state/pr_ask_owner_tests.blood#late launch replies resolve their own review without stealing the current scope",
+      "packages/state/pr_ask_owner_tests.blood#re-pairing the same repository clears chat, thread and draft identity before any follow-up",
+      "packages/state/pr_ask_owner_tests.blood#review recovery preserves unsent text without trusting an unconfirmed local thread",
+      "packages/state/pr_ask_tests.blood#creates nothing until the first question",
+      "packages/state/pr_ask_tests.blood#opens the panel, launches one GUI thread with the first prompt and hides it",
+      "packages/state/pr_ask_tests.blood#runs in the review's worktree and claims the head only when its tip is the head",
+      "packages/state/pr_ask_tests.blood#does not claim the head when %s",
+      "packages/state/pr_ask_tests.blood#matches worktree paths across separators and Windows drive-letter case",
+      "packages/state/pr_ask_tests.blood#sends later questions to the same thread without launching another",
+      "packages/state/pr_ask_tests.blood#waits for the agent instead of sending while it is answering",
+      "packages/state/pr_ask_tests.blood#ignores a second ask while the first is still launching"
+    ]
   }
 }

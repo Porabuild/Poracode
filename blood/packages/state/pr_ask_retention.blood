@@ -1,0 +1,116 @@
+namespace state
+
+/// Retain a thread id in the auxiliary (sidebar-hidden) set.
+pub fn pr_ask_retain_thread(mut s: PrAskSession, id: str) {
+    if id.is_empty() { return }
+    for i in 0..s.retained.len() {
+        if s.retained[i].id == id {
+            s.retained[i].count += 1
+            return
+        }
+    }
+    s.retained.push(PrAskRetain { id: id.clone(), count: 1 })
+}
+
+/// Release one retention of a thread id.
+pub fn pr_ask_release_thread(mut s: PrAskSession, id: str) {
+    for i in 0..s.retained.len() {
+        if s.retained[i].id != id { continue }
+        if s.retained[i].count <= 1 { let _ = s.retained.try_remove(i) }
+        else { s.retained[i].count -= 1 }
+        return
+    }
+}
+
+pub fn pr_ask_thread_hidden(s: PrAskSession, id: str) -> bool {
+    if id.is_empty() { return false }
+    for item in s.retained {
+        if item.id == id && item.count > 0 { return true }
+    }
+    false
+}
+
+pub fn pr_ask_hidden_threads(s: PrAskSession) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in s.retained {
+        if item.count > 0 && !out.contains(item.id) { out.push(item.id.clone()) }
+    }
+    move out
+}
+
+priv fn pr_ask_host_thread(c: Connection, id: str) -> Option<Thread> {
+    for row in c.workspace.threads {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn pr_ask_thread_exists(s: PrAskSession, c: Connection, id: str) -> bool {
+    if id.is_empty() { return false }
+    if pr_ask_book_find_index(s.book, id) is .Some(_) { return true }
+    pr_ask_host_thread(c, id) is .Some(_)
+}
+
+priv fn pr_ask_effective_status(s: PrAskSession, c: Connection, id: str) -> str {
+    let host_row = pr_ask_host_thread(c, id)
+    if host_row is .Some(row) { return row.status.clone() }
+    let book_row = pr_ask_book_thread(s.book, id)
+    if book_row is .Some(row) { return row.status.clone() }
+    ""
+}
+
+priv fn pr_ask_effective_project(s: PrAskSession, c: Connection, id: str) -> str {
+    let host_row = pr_ask_host_thread(c, id)
+    if host_row is .Some(row) { return row.project.clone() }
+    let book_row = pr_ask_book_thread(s.book, id)
+    if book_row is .Some(row) { return row.project_id.clone() }
+    ""
+}
+
+priv fn pr_ask_effective_config(s: PrAskSession, c: Connection, id: str) -> str {
+    let host_row = pr_ask_host_thread(c, id)
+    if host_row is .Some(row) {
+        if !row.config.is_empty() { return row.config.clone() }
+    }
+    let book_row = pr_ask_book_thread(s.book, id)
+    if book_row is .Some(row) {
+        if !row.config.is_empty() { return row.config.clone() }
+    }
+    "{}"
+}
+
+priv fn pr_ask_reconcile_threads(mut s: PrAskSession, c: Connection) {
+    let i = 0u64
+    while i < s.threads.len() {
+        let entry = s.threads[i].clone()
+        let host_found = pr_ask_host_thread(c, entry.thread_id) is .Some(_)
+        if host_found {
+            s.threads[i].host_seen = true
+            i += 1
+            continue
+        }
+        if entry.host_seen {
+            pr_ask_thread_forget(mut s, entry.key)
+            let _ = pr_ask_book_remove(mut s.book, entry.thread_id)
+            continue
+        }
+        if pr_ask_book_find_index(s.book, entry.thread_id) is .None {
+            pr_ask_thread_forget(mut s, entry.key)
+            continue
+        }
+        i += 1
+    }
+}
+
+priv fn pr_ask_update_retention(mut s: PrAskSession, c: Connection) {
+    let desired = ""
+    let entry = pr_ask_thread_lookup(s, s.key)
+    if entry is .Some(item) {
+        if pr_ask_thread_exists(s, c, item.thread_id) { desired = item.thread_id.clone() }
+    }
+    if s.current_retain != desired {
+        if !s.current_retain.is_empty() { pr_ask_release_thread(mut s, s.current_retain.clone()) }
+        s.current_retain = desired.clone()
+        if !desired.is_empty() { pr_ask_retain_thread(mut s, desired) }
+    }
+}

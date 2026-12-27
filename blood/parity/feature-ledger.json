@@ -333,7 +333,13 @@
       "id": "component:thread",
       "source": "src/renderer/components/thread",
       "status": "partial",
-      "proofs": ["fork-conversation", "markdown", "pending-prompt-index", "ui-chat"]
+      "proofs": [
+        "fork-conversation",
+        "markdown",
+        "pending-pr-ask",
+        "pending-prompt-index",
+        "ui-chat"
+      ]
     },
     {
       "id": "component:ui",
@@ -5489,7 +5495,7 @@
       "id": "view:PullRequestsOverlay",
       "source": "src/renderer/views/PullRequestsOverlay",
       "status": "partial",
-      "proofs": ["review-workspace"]
+      "proofs": ["pending-pr-ask", "review-workspace"]
     },
     {
       "id": "view:PullRequestsView",

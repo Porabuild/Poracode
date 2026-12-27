@@ -1,0 +1,258 @@
+/// Agent selection for pull-request questions. Only agents the host declares
+/// installed, enabled and able to run a GUI thread with a launchable model are
+/// candidates; the launch config carries model and model choices only, never
+/// elevated permission posture inherited from another draft.
+namespace protocol
+
+pub struct PrAskAgentSelection {
+    pub agent_kind: str
+    pub config: str = "{}"
+}
+
+pub struct PrAskAgentInput {
+    pub agents: Vec<str> = []
+    pub disabled_agents: Vec<str> = []
+    pub last_draft_config: str = ""
+    pub provider_configs: str = "{}"
+    pub provider_model_preferences: str = "{}"
+}
+
+priv struct PrAskAgentCandidate {
+    kind: str
+    capabilities: str
+}
+
+priv fn pr_ask_agent_modes(caps: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let fallback: Vec<str> = []
+    let .Some(field) = caps.opt_field("presentationModes")? else {
+        fallback.push(caps.str_or("presentationMode", "")?)
+        return move fallback
+    }
+    if field.kind()? is .Null {
+        fallback.push(caps.str_or("presentationMode", "")?)
+        return move fallback
+    }
+    if !(field.kind()? is .Array) {
+        fallback.push(caps.str_or("presentationMode", "")?)
+        return move fallback
+    }
+    let out: Vec<str> = []
+    while field.next_elem()? is .Some(item) {
+        if item.kind()? is .Str { out.push(item.as_str()?) }
+    }
+    move out
+}
+
+priv fn pr_ask_agent_gui_auth(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    if row.opt_field("presentationAuthStates")? is .Some(states) {
+        if states.kind()? is .Object {
+            if states.opt_field("gui")? is .Some(value) {
+                if value.kind()? is .Str { return value.as_str()? }
+            }
+        }
+    }
+    row.str_or("authState", "unknown")?
+}
+
+priv fn pr_ask_agent_effective_caps(row: std.json.Cursor, caps_json: str) -> str fails { std.json.Bad } {
+    let gui_variants = 0u64
+    let variant_caps = ""
+    let variants: Option<std.json.Cursor> = row.opt_field("runtimeVariants")?
+    if variants is .Some(found) {
+        let table = found
+        if table.kind()? is .Object {
+            while table.next_field()? is .Some(pair) {
+                let variant = pair.value
+                if variant.kind()? is .Object && variant.str_or("presentationMode", "")? == "gui" {
+                    gui_variants += 1
+                    if gui_variants == 1 {
+                        variant_caps = field_json(variant, "capabilities")?
+                    }
+                }
+            }
+        }
+    }
+    if gui_variants == 1 {
+        if variant_caps.is_empty() { return "{}" }
+        return variant_caps
+    }
+    let presented: Option<str> = try crew_policy_capability_presented(caps_json, "gui")
+    match presented {
+        .Some(value) => value,
+        .None => caps_json.clone()
+    }
+}
+
+priv fn pr_ask_agent_candidate(raw: str, disabled: Vec<str>) -> PrAskAgentCandidate fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = row.str_or("kind", "")?
+    if kind.is_empty() || !row.bool_or("installed", false)? { fail .Invalid }
+    if disabled.contains(kind) { fail .Invalid }
+    let caps = row.field("capabilities")?
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    let caps_json = field_json(row, "capabilities")?
+    let modes = pr_ask_agent_modes(caps)?
+    if !modes.contains("gui") { fail .Invalid }
+    if pr_ask_agent_gui_auth(row)? == "missing" { fail .Invalid }
+    let effective = pr_ask_agent_effective_caps(row, caps_json)?
+    let models: Option<Vec<CrewPolicyModelChoice>> = try crew_policy_capability_models(effective)
+    let .Some(list) = models else { fail .Invalid }
+    if list.is_empty() { fail .Invalid }
+    PrAskAgentCandidate { kind, capabilities: effective }
+}
+
+priv fn pr_ask_agent_json_str(raw: str, key: str) -> str {
+    if trim_js(raw).is_empty() { return "" }
+    let row = std.json.Cursor.new(raw)
+    let value: Option<str> = row.opt_str(key) catch { std.json.Bad { .. } => .None }
+    value ?? ""
+}
+
+priv fn pr_ask_agent_map_entry(raw: str, key: str) -> str {
+    if trim_js(raw).is_empty() { return "" }
+    let entry = model_choice_json_get(raw, key)
+    match entry {
+        .Some(value) => {
+            let trimmed = trim_js(value)
+            if trimmed.starts_with("{") { trimmed } else { "" }
+        }
+        .None => ""
+    }
+}
+
+priv fn pr_ask_agent_has_field(raw: str, key: str) -> bool {
+    if trim_js(raw).is_empty() { return false }
+    let row = std.json.Cursor.new(raw)
+    let found: Option<std.json.Cursor> = row.opt_field(key) catch { std.json.Bad { .. } => .None }
+    found is .Some(_)
+}
+
+priv fn pr_ask_agent_caps_str(caps_json: str, key: str) -> str {
+    let row = std.json.Cursor.new(caps_json)
+    let value: Option<str> = row.opt_str(key) catch { std.json.Bad { .. } => .None }
+    value ?? ""
+}
+
+priv fn pr_ask_agent_models(caps_json: str) -> Vec<CrewPolicyModelChoice> {
+    let parsed: Option<Vec<CrewPolicyModelChoice>> = try crew_policy_capability_models(caps_json)
+    parsed ?? Vec.new<CrewPolicyModelChoice>()
+}
+
+priv fn pr_ask_agent_append(mut out: str, key: str, value_json: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+}
+
+/// Resolve the GUI agent and launch selection for a review chat. Returns None
+/// when no candidate can run a GUI thread with a model.
+pub fn pr_ask_agent_resolve(input: PrAskAgentInput) -> Option<PrAskAgentSelection> {
+    let candidates: Vec<PrAskAgentCandidate> = []
+    for raw in input.agents {
+        let parsed: Option<PrAskAgentCandidate> = try pr_ask_agent_candidate(raw, input.disabled_agents)
+        if parsed is .Some(candidate) { candidates.push(candidate) }
+    }
+    if candidates.is_empty() { return .None }
+    let last_kind = pr_ask_agent_json_str(input.last_draft_config, "agentKind")
+    let chosen_index = 0u64
+    if !last_kind.is_empty() {
+        for i in 0..candidates.len() {
+            if candidates[i].kind == last_kind {
+                chosen_index = i
+                break
+            }
+        }
+    }
+    let selected = candidates[chosen_index].clone()
+    let capabilities = selected.capabilities.clone()
+    let provider_config = pr_ask_agent_map_entry(input.provider_configs, selected.kind)
+    let preferences = pr_ask_agent_map_entry(input.provider_model_preferences, selected.kind)
+    let saved_record: Option<str> = try saved_config(SavedConfig {
+        kind: selected.kind.clone(), project: input.last_draft_config.clone(),
+        provider: provider_config, preferences, capabilities: capabilities.clone()
+    })
+    let saved = saved_record ?? ""
+    let models = pr_ask_agent_models(capabilities)
+    if models.is_empty() { return .None }
+    let parsed_config = model_choice_config_parse(saved)
+    let preferred_model = parsed_config.model.clone()
+    let model = if !preferred_model.is_empty() && (models.any { item => item.id == preferred_model }) {
+        preferred_model
+    } else { models[0].id.clone() }
+    if model.is_empty() { return .None }
+    let family = crew_policy_family_for_model(capabilities, model)
+    let config = "{"
+    pr_ask_agent_append(mut config, "model", std.json.encode(model.clone()))
+    if family is .Some(group) {
+        let effort = parsed_config.effort ?? ""
+        pr_ask_agent_append(mut config, "effort", std.json.encode(effort))
+        let context_opt: Option<str> = if parsed_config.context_size is .Some(value) {
+            .Some(value.clone())
+        } else {
+            let allowed: Option<Vec<str>> = try crew_policy_capability_allowed_contexts(capabilities, model)
+            let allowed_list = allowed ?? Vec.new<str>()
+            if !allowed_list.is_empty() {
+                .Some(allowed_list[0].clone())
+            } else {
+                let fallback = pr_ask_agent_caps_str(capabilities, "defaultContextSize")
+                if fallback.is_empty() { .None } else { .Some(fallback) }
+            }
+        }
+        if context_opt is .Some(value) {
+            pr_ask_agent_append(mut config, "contextSize", std.json.encode(value))
+        }
+        let usable_opt: Option<bool> = try crew_policy_capability_usable_fast(capabilities, model)
+        let usable = usable_opt ?? false
+        let fast_known = pr_ask_agent_has_field(capabilities, "fastModels") ||
+            pr_ask_agent_has_field(capabilities, "fastDisabledReason")
+        let fast = if group.fast_bound {
+            parsed_config.fast ?? false
+        } else if fast_known && !usable {
+            false
+        } else if usable {
+            parsed_config.fast ?? true
+        } else {
+            parsed_config.fast ?? false
+        }
+        pr_ask_agent_append(mut config, "fast", if fast { "true" } else { "false" })
+        let thinking_supported = model_choice_thinking_supported(capabilities, model)
+        let thinking = parsed_config.thinking ?? thinking_supported
+        pr_ask_agent_append(mut config, "thinking", if thinking { "true" } else { "false" })
+        if parsed_config.selection_binding is .Some(binding) &&
+            !binding.is_empty() && binding != "null" {
+            pr_ask_agent_append(mut config, "selectionBinding", binding)
+        }
+    } else {
+        let effort_opt: Option<str> = try crew_policy_capability_resolve_effort(capabilities, model, parsed_config.effort)
+        let effort = effort_opt ?? ""
+        if !effort.is_empty() {
+            pr_ask_agent_append(mut config, "effort", std.json.encode(effort))
+        }
+        let allowed: Option<Vec<str>> = try crew_policy_capability_allowed_contexts(capabilities, model)
+        let allowed_list = allowed ?? Vec.new<str>()
+        let context = if allowed_list.is_empty() {
+            pr_ask_agent_caps_str(capabilities, "defaultContextSize")
+        } else if parsed_config.context_size is .Some(value) &&
+            !value.is_empty() && allowed_list.contains(value) {
+            value.clone()
+        } else {
+            allowed_list[0].clone()
+        }
+        if !context.is_empty() {
+            pr_ask_agent_append(mut config, "contextSize", std.json.encode(context))
+        }
+        let usable_opt: Option<bool> = try crew_policy_capability_usable_fast(capabilities, model)
+        let usable = usable_opt ?? false
+        if usable {
+            let fast = parsed_config.fast ?? true
+            pr_ask_agent_append(mut config, "fast", if fast { "true" } else { "false" })
+        }
+        if model_choice_thinking_supported(capabilities, model) && parsed_config.thinking != .Some(false) {
+            pr_ask_agent_append(mut config, "thinking", "true")
+        }
+    }
+    config.push("}")
+    .Some(PrAskAgentSelection { agent_kind: selected.kind, config: move config })
+}
