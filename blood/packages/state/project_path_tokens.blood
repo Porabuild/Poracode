@@ -1,0 +1,289 @@
+namespace state
+
+priv fn project_path_is_token_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+        b == 95 || b == 64 || b == 46 || b == 47 || b == 92 || b == 58 || b == 126 || b == 45
+}
+
+priv fn project_path_has_clean_boundaries(text: str, start: u64, end: u64) -> bool {
+    if start > 0 {
+        let prev = std.text.char_start_before(text, start)
+        let cp = std.text.decode_char(text, prev).c
+        if cp <= 65535 && (std.text.is_alphabetic(cp) || std.text.is_alphanumeric(cp)) {
+            return false
+        }
+    }
+    if end < text.len() {
+        let cp = std.text.decode_char(text, end).c
+        if cp <= 65535 && (std.text.is_alphabetic(cp) || std.text.is_alphanumeric(cp)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn project_path_bounded_positive_group(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 6 { return .None }
+    let first = s.byte(0)
+    if first < 49 || first > 57 { return .None }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    let value: Option<u64> = try std.num.parse_u64(s)
+    value
+}
+
+priv fn project_path_line_column(token: str) -> Option<ProjectPathLineColumn> {
+    if token.is_empty() { return .None }
+    let mut_last_colon = token.len()
+    let found_last = false
+    while mut_last_colon > 0 {
+        mut_last_colon -= 1
+        if token.byte(mut_last_colon) == 58 {
+            found_last = true
+            break
+        }
+    }
+    if !found_last { return .None }
+    let column_group = token[mut_last_colon + 1..token.len()]
+    let last_value = project_path_bounded_positive_group(column_group)?
+    if mut_last_colon > 0 {
+        let mut_prev_colon = mut_last_colon
+        let found_prev = false
+        while mut_prev_colon > 0 {
+            mut_prev_colon -= 1
+            if token.byte(mut_prev_colon) == 58 {
+                found_prev = true
+                break
+            }
+        }
+        if found_prev {
+            let line_group = token[mut_prev_colon + 1..mut_last_colon]
+            if project_path_bounded_positive_group(line_group) is .Some(line) {
+                return .Some(ProjectPathLineColumn {
+                    prefix_len: mut_prev_colon, line: line, has_column: true, column: last_value
+                })
+            }
+        }
+    }
+    .Some(ProjectPathLineColumn {
+        prefix_len: mut_last_colon, line: last_value, has_column: false, column: 0
+    })
+}
+
+priv fn project_path_normalize_slashes(value: str) -> str {
+    let start = 0u64
+    if value.len() >= 4 && value.byte(0) == 47 {
+        let first = value.byte(1)
+        let second = value.byte(2)
+        let third = value.byte(3)
+        if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) &&
+            second == 58 && (third == 47 || third == 92) {
+            start = 1
+        }
+    }
+    let is_unc = start + 1 < value.len() &&
+        (value.byte(start) == 47 || value.byte(start) == 92) &&
+        (value.byte(start + 1) == 47 || value.byte(start + 1) == 92)
+    let collapsed = ""
+    let last_slash = false
+    for cp in value[start..value.len()].chars() {
+        let separator = cp == 47 || cp == 92
+        if separator {
+            if !last_slash { collapsed.push("/") }
+            last_slash = true
+        } else {
+            collapsed.push_char(cp)
+            last_slash = false
+        }
+    }
+    if is_unc {
+        let joined = "/"
+        joined.push(collapsed)
+        return move joined
+    }
+    collapsed
+}
+
+priv fn project_path_normalize_root(root: ProjectPathRoot) -> ProjectPathNormalizedRoot {
+    let normalized = project_path_normalize_slashes(root.path)
+    let end = normalized.len()
+    while end > 0 && normalized.byte(end - 1) == 47 { end -= 1 }
+    let trimmed = if end == normalized.len() { normalized } else { normalized[0..end].clone() }
+    ProjectPathNormalizedRoot { normalized: trimmed, case_insensitive: root.case_insensitive }
+}
+
+priv fn project_path_is_protocol_looking(raw_path: str) -> bool {
+    let is_drive = false
+    if raw_path.len() >= 3 {
+        let first = raw_path.byte(0)
+        let alpha = (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+        let third = raw_path.byte(2)
+        if alpha && raw_path.byte(1) == 58 && (third == 47 || third == 92) &&
+            (raw_path.len() == 3 ||
+                (raw_path.byte(3) != 47 && raw_path.byte(3) != 92)) {
+            is_drive = true
+        }
+    }
+    if is_drive { return false }
+    if raw_path.contains("://") { return true }
+    if raw_path.is_empty() { return false }
+    let first = raw_path.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    let i = 1u64
+    while i < raw_path.len() {
+        let b = raw_path.byte(i)
+        if b == 58 { return true }
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+            b == 43 || b == 46 || b == 45 {
+            i += 1
+            continue
+        }
+        return false
+    }
+    false
+}
+
+priv fn project_path_has_file_extension(path: str) -> bool {
+    if path.is_empty() { return false }
+    let base_start = 0u64
+    let k = 0u64
+    while k < path.len() {
+        if path.byte(k) == 47 { base_start = k + 1 }
+        k += 1
+    }
+    let basename = path[base_start..path.len()]
+    if basename.is_empty() { return false }
+    let found = false
+    let dot = 0u64
+    let mut_at = basename.len()
+    while mut_at > 0 {
+        mut_at -= 1
+        if basename.byte(mut_at) == 46 {
+            found = true
+            dot = mut_at
+            break
+        }
+    }
+    if !found || dot == 0 || dot + 1 >= basename.len() { return false }
+    let first = basename.byte(dot + 1)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    let j = dot + 2
+    while j < basename.len() {
+        let b = basename.byte(j)
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)) { return false }
+        j += 1
+    }
+    true
+}
+
+priv fn project_path_scope_path(
+    raw_path: str,
+    roots: Vec<ProjectPathNormalizedRoot>,
+) -> Option<str> {
+    if project_path_is_protocol_looking(raw_path) { return .None }
+    let mut_path = project_path_normalize_slashes(raw_path)
+    if mut_path == ".." || mut_path.starts_with("../") || mut_path.ends_with("/..") ||
+        mut_path.contains("/../") {
+        return .None
+    }
+    if mut_path.starts_with("~") { return .None }
+    while mut_path.starts_with("./") { mut_path = mut_path[2..mut_path.len()].clone() }
+    if mut_path.is_empty() || !project_path_has_file_extension(mut_path) { return .None }
+    let mut_drive = false
+    if mut_path.len() >= 3 {
+        let first = mut_path.byte(0)
+        if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) &&
+            mut_path.byte(1) == 58 && mut_path.byte(2) == 47 {
+            mut_drive = true
+        }
+    }
+    let mut_unc = mut_path.starts_with("//")
+    let mut_posix = mut_path.starts_with("/") && !mut_drive && !mut_unc
+    if mut_drive || mut_unc || mut_posix {
+        for root in roots {
+            if root.normalized.is_empty() { continue }
+            let candidate = if root.case_insensitive { std.text.lower(mut_path) } else { mut_path.clone() }
+            let base = if root.case_insensitive { std.text.lower(root.normalized) } else { root.normalized.clone() }
+            let inside = candidate == base ||
+                (candidate.len() > base.len() && candidate.starts_with(base) &&
+                    candidate.byte(base.len()) == 47)
+            if !inside { continue }
+            // The token grammar is ASCII. The root can be Unicode and
+            // case folding may change its UTF-8 length.
+            let relative = mut_path[base.len()..mut_path.len()].clone()
+            let mut_start = 0u64
+            while mut_start < relative.len() && relative.byte(mut_start) == 47 { mut_start += 1 }
+            if mut_start == relative.len() { return .None }
+            if mut_start == 0 { return .Some(relative) }
+            return .Some(relative[mut_start..relative.len()].clone())
+        }
+        return .None
+    }
+    if mut_path.starts_with("/") { return .None }
+    .Some(mut_path)
+}
+
+/// Find validated `file:line[:column]` references in ANSI-stripped terminal
+/// text. `start` is a UTF-16 offset. Protocol-looking text, `..` traversal,
+/// home-relative paths, and absolute paths outside the permitted roots are
+/// rejected; relative paths remain within the project root.
+pub fn project_path_find_file_refs(
+    text: str,
+    roots: Vec<ProjectPathRoot>,
+) -> Vec<ProjectPathTerminalFileRef> {
+    let refs: Vec<ProjectPathTerminalFileRef> = []
+    if roots.is_empty() { return refs }
+    let normalized_roots: Vec<ProjectPathNormalizedRoot> = []
+    for root in roots {
+        normalized_roots.push(project_path_normalize_root(root))
+    }
+    let i = 0u64
+    let cursor16 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if project_path_is_token_byte(b) {
+            let start_byte = i
+            let start16 = cursor16
+            let end_byte = i
+            while end_byte < text.len() && project_path_is_token_byte(text.byte(end_byte)) {
+                end_byte += 1
+            }
+            let raw_len16 = end_byte - start_byte
+            if project_path_has_clean_boundaries(text, start_byte, end_byte) {
+                let mut_token_end = end_byte
+                while mut_token_end > start_byte {
+                    let last = text.byte(mut_token_end - 1)
+                    if last == 58 || last == 46 { mut_token_end -= 1 } else { break }
+                }
+                if mut_token_end > start_byte {
+                    let token = text[start_byte..mut_token_end]
+                    if project_path_line_column(token) is .Some(parsed) {
+                        if parsed.line >= 1 && parsed.line <= PROJECT_PATH_MAX_LINE_COLUMN &&
+                            (!parsed.has_column ||
+                                (parsed.column >= 1 && parsed.column <= PROJECT_PATH_MAX_LINE_COLUMN)) {
+                            let path_part = token[0..parsed.prefix_len]
+                            if project_path_scope_path(path_part, normalized_roots) is .Some(path) {
+                                refs.push(ProjectPathTerminalFileRef {
+                                    start: start16
+                                    text: token.clone()
+                                    path: path
+                                    line: parsed.line
+                                    column: if parsed.has_column { .Some(parsed.column) } else { .None }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            cursor16 = start16 + raw_len16
+            i = end_byte
+            continue
+        }
+        let decoded = std.text.decode_char(text, i)
+        cursor16 += if decoded.c > 65535 { 2u64 } else { 1u64 }
+        i += decoded.len
+    }
+    move refs
+}

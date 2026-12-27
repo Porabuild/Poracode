@@ -1,0 +1,298 @@
+namespace state
+
+priv fn project_path_test_wide_head() -> ProjectPathLine {
+    let cells: Vec<ProjectPathCell> = []
+    for glyph in ["本", "地", "址"] {
+        cells.push(ProjectPathCell { chars: glyph.clone(), width: 2 })
+        cells.push(ProjectPathCell { chars: "", width: 0 })
+    }
+    let ascii = project_path_line("http://localho", false)
+    for cell in ascii.cells {
+        cells.push(cell.clone())
+    }
+    ProjectPathLine { cells: move cells, wrapped: false }
+}
+
+test "terminal-link-provider: does not append numbered instruction lines to URL links" {
+    let buffer = ProjectPathBuffer {
+        lines: [
+            project_path_line("  https://login.example.test/device", false),
+            project_path_line("2. Enter this one-time code", false),
+        ]
+        cols: 80
+    }
+    let window = project_path_window(buffer, 0)
+    assert window.start_line == 0 && window.lines.len() == 1
+    assert project_path_window_text(window) == "  https://login.example.test/device"
+}
+
+test "terminal-link-provider: keeps stitching hard-wrapped URL continuation lines" {
+    let head = "https://login.example.test/oauth2/authorize?response_type=code&client_id=fixture"
+    let tail = "-build&redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fcallback"
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line(head, false), project_path_line(tail, false)]
+        cols: protocol.utf16_len(head)
+    }
+    let window = project_path_window(buffer, 0)
+    let joined = project_path_window_text(window)
+    assert window.lines.len() == 2
+    assert joined.contains("client_id=fixture-build")
+    assert joined.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fcallback")
+}
+
+test "terminal-link-provider: stitches a full-width wrapped localhost URL whose wrap flag was lost" {
+    let head = "http://localhost:5173/some/deep/path/abc"
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line(head, false), project_path_line("def/more?query=value", false)]
+        cols: protocol.utf16_len(head)
+    }
+    let window = project_path_window(buffer, 0)
+    assert project_path_window_text(window).contains("path/abcdef/more?query=value")
+}
+
+test "terminal-link-provider: stitches a wrapped URL even when wide glyphs make the row's width exceed its string length" {
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_test_wide_head(), project_path_line("st:5173/page", false)]
+        cols: 20
+    }
+    let window = project_path_window(buffer, 0)
+    assert window.lines.len() == 2
+    assert project_path_window_text(window).contains("http://localhost:5173/page")
+}
+
+test "terminal-link-provider: does not glue the next concurrently-prefixed line onto a short URL" {
+    let head = "[1]   ➜  Local:   http://localhost:5173/"
+    let buffer = ProjectPathBuffer {
+        lines: [
+            project_path_line(head, false),
+            project_path_line("[1]   ➜  Network: http://10.255.255.254:5173/", false),
+        ]
+        cols: 80
+    }
+    let window = project_path_window(buffer, 0)
+    let joined = project_path_window_text(window)
+    assert joined == head
+    assert !joined.contains("5173/[")
+}
+
+test "terminal-link-provider: does not glue a bare following line onto a short URL" {
+    let head = "  Local:   http://localhost:5173/"
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line(head, false), project_path_line("README.md", false)]
+        cols: 80
+    }
+    let window = project_path_window(buffer, 0)
+    assert project_path_window_text(window) == head
+}
+
+test "terminal-link-provider: does not stitch an over-long un-trimmed row left by a shrink-resize" {
+    let head = "Local: http://localhost:5173/"
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line(head, false), project_path_line("next-unrelated-output", false)]
+        cols: 12
+    }
+    let window = project_path_window(buffer, 0)
+    let joined = project_path_window_text(window)
+    assert joined == head
+    assert !joined.contains("5173/next")
+}
+
+test "terminal-link-provider: fails safe and does not stitch when the terminal width is unknown (cols=0)" {
+    let head = "Local: http://localhost:5173/"
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line(head, false), project_path_line("next-unrelated-output", false)]
+        cols: 0
+    }
+    let window = project_path_window(buffer, 0)
+    let joined = project_path_window_text(window)
+    assert joined == head
+    assert !joined.contains("5173/next")
+}
+
+test "terminal-link-provider: returns a file link alongside a URL link and wires activation" {
+    let ref = ProjectPathTerminalFileRef {
+        start: 0, text: "src/foo.ts:12", path: "src/foo.ts", line: 12
+    }
+    let refs: Vec<ProjectPathTerminalFileRef> = []
+    refs.push(ref.clone())
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line("src/foo.ts:12 and https://example.com", false)]
+        cols: 80
+    }
+    let links = project_path_terminal_links(buffer, 1, refs)
+    assert links.len() == 2
+    assert links[0].kind == .Url && links[0].text == "https://example.com"
+    assert links[0].url == "https://example.com" && links[0].file.is_none()
+    assert links[1].kind == .File && links[1].text == "src/foo.ts:12"
+    assert links[1].file == .Some(ref)
+    assert links[1].range.start_y == 1 && links[1].range.end_y == 1
+    assert links[1].range.start_x == 1 && links[1].range.end_x == 14
+}
+
+test "terminal-link-provider: keeps wrapped HTTP URL precedence: a file ref inside a URL is not double-linked" {
+    let ref = ProjectPathTerminalFileRef {
+        start: 20, text: "src/foo.ts:12", path: "src/foo.ts", line: 12
+    }
+    let refs: Vec<ProjectPathTerminalFileRef> = []
+    refs.push(ref)
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line("https://example.com/src/foo.ts:12", false)]
+        cols: 80
+    }
+    let links = project_path_terminal_links(buffer, 1, refs)
+    assert links.len() == 1
+    assert links[0].kind == .Url && links[0].text == "https://example.com/src/foo.ts:12"
+    assert links[0].file.is_none()
+}
+
+test "terminal-link-provider: keeps URL-only behavior when no project file source is configured" {
+    let refs: Vec<ProjectPathTerminalFileRef> = []
+    let no_project = ProjectPathBuffer {
+        lines: [project_path_line("src/foo.ts:12", false)]
+        cols: 80
+    }
+    assert project_path_terminal_links(no_project, 1, refs).is_empty()
+    let url_only = ProjectPathBuffer {
+        lines: [project_path_line("see https://example.com now", false)]
+        cols: 80
+    }
+    let links = project_path_terminal_links(url_only, 1, refs)
+    assert links.len() == 1 && links[0].text == "https://example.com" && links[0].kind == .Url
+}
+
+test "terminal-link-provider: maps a soft-wrapped file ref across rows with correct ANSI/wrap coordinates" {
+    let ref = ProjectPathTerminalFileRef {
+        start: 0, text: "src/foo.ts:12", path: "src/foo.ts", line: 12
+    }
+    let refs: Vec<ProjectPathTerminalFileRef> = []
+    refs.push(ref.clone())
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line("src/fo", false), project_path_line("o.ts:12 now", true)]
+        cols: 80
+    }
+    let links = project_path_terminal_links(buffer, 1, refs)
+    assert links.len() == 1
+    assert links[0].text == "src/foo.ts:12" && links[0].kind == .File
+    assert links[0].file == .Some(ref)
+    assert links[0].range.start_y == 1 && links[0].range.end_y == 2
+    assert links[0].range.start_x == 1 && links[0].range.end_x == 8
+}
+
+test "terminal-link-provider: strips ANSI OSC, CSI and C1 sequences before matching" {
+    assert project_path_strip_ansi("\x1b[1mBold\x1b[0m") == "Bold"
+    assert project_path_strip_ansi("\x1b[2Jhello") == "hello"
+    assert project_path_strip_ansi("title\r\n\x1b]0;window title\x07") == "title\r\n"
+    assert project_path_strip_ansi(
+        "a\x1b]8;;file:///repo\x1b\\PS C:\\repo> \x1b]8;;\x1b\\b") == "aPS C:\\repo> b"
+    assert project_path_strip_ansi("a\x1bMb") == "ab"
+    assert project_path_strip_ansi("plain text") == "plain text"
+    assert project_path_strip_ansi("").is_empty()
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line("\x1b[31msrc/foo.ts:12\x1b[0m", false)]
+        cols: 80
+    }
+    let window = project_path_window(buffer, 0)
+    assert project_path_window_text(window) == "src/foo.ts:12"
+}
+
+test "terminal-link-provider: validates URL hosts and ports like the web URL parser" {
+    let invalid = ProjectPathBuffer {
+        lines: [project_path_line("see http://localhost:99999/x now", false)]
+        cols: 80
+    }
+    assert project_path_terminal_links(invalid, 1, []).is_empty()
+    let bad_host = ProjectPathBuffer {
+        lines: [project_path_line("see http://[bad/x now", false)]
+        cols: 80
+    }
+    assert project_path_terminal_links(bad_host, 1, []).is_empty()
+    let good = ProjectPathBuffer {
+        lines: [project_path_line("see http://localhost:5173/x.", false)]
+        cols: 80
+    }
+    let links = project_path_terminal_links(good, 1, [])
+    assert links.len() == 1 && links[0].text == "http://localhost:5173/x"
+    assert links[0].range.start_x == 5 && links[0].range.end_x == 28
+    let upper = ProjectPathBuffer {
+        lines: [project_path_line("see HTTP://EXAMPLE.COM/x now", false)]
+        cols: 80
+    }
+    let upper_links = project_path_terminal_links(upper, 1, [])
+    assert upper_links.len() == 1 && upper_links[0].text == "HTTP://EXAMPLE.COM/x"
+}
+
+test "terminal-link-provider: maps wide glyph cells and early-wrapped wide glyphs across rows" {
+    let cells: Vec<ProjectPathCell> = [
+        ProjectPathCell { chars: "本", width: 2 }
+        ProjectPathCell { chars: "", width: 0 }
+        ProjectPathCell { chars: "a", width: 1 }
+        ProjectPathCell { chars: "b", width: 1 }
+    ]
+    let wide = ProjectPathBuffer {
+        lines: [ProjectPathLine { cells: cells, wrapped: false }]
+        cols: 10
+    }
+    assert project_path_map_str_idx(wide, 0, 0, 1) == .Some(
+        ProjectPathCellPosition { line: 0, col: 2 })
+    assert project_path_map_str_idx(wide, 0, 0, 2) == .Some(
+        ProjectPathCellPosition { line: 0, col: 3 })
+    let tail_cells: Vec<ProjectPathCell> = [
+        ProjectPathCell { chars: "a", width: 1 }
+        ProjectPathCell { chars: "", width: 1 }
+    ]
+    let head_cells: Vec<ProjectPathCell> = [
+        ProjectPathCell { chars: "本", width: 2 }
+        ProjectPathCell { chars: "", width: 0 }
+        ProjectPathCell { chars: "b", width: 1 }
+    ]
+    let early = ProjectPathBuffer {
+        lines: [
+            ProjectPathLine { cells: tail_cells, wrapped: false }
+            ProjectPathLine { cells: head_cells, wrapped: true }
+        ]
+        cols: 3
+    }
+    assert project_path_map_str_idx(early, 0, 0, 1) == .Some(
+        ProjectPathCellPosition { line: 1, col: 0 })
+}
+
+test "terminal-link-provider: does not stitch numbered or whitespace-prefixed rows even at a full-width edge" {
+    let head = "http://localhost:5173/some/path"
+    let numbered = ProjectPathBuffer {
+        lines: [project_path_line(head, false), project_path_line("2. Enter this code", false)]
+        cols: protocol.utf16_len(head)
+    }
+    assert project_path_window_text(project_path_window(numbered, 0)) == head
+    let indented = ProjectPathBuffer {
+        lines: [project_path_line(head, false), project_path_line(" continuation", false)]
+        cols: protocol.utf16_len(head)
+    }
+    assert project_path_window_text(project_path_window(indented, 0)) == head
+}
+
+test "terminal-link-provider: expands upward across soft-wrapped rows and ignores zero line numbers" {
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line("src/fo", false), project_path_line("o.ts:12 now", true)]
+        cols: 80
+    }
+    let window = project_path_window(buffer, 1)
+    assert window.start_line == 0 && window.lines.len() == 2
+    assert project_path_window_text(window) == "src/foo.ts:12 now"
+    assert project_path_terminal_links(buffer, 0, []).is_empty()
+    assert project_path_terminal_links(buffer, 9, []).is_empty()
+}
+
+test "terminal-link-provider: resolves root-scoped file links through the buffer helper" {
+    let roots: Vec<ProjectPathRoot> = []
+    roots.push(ProjectPathRoot { path: "/repo", case_insensitive: false })
+    let buffer = ProjectPathBuffer {
+        lines: [project_path_line("at src/foo.ts:12 and https://example.com", false)]
+        cols: 80
+    }
+    let links = project_path_terminal_links_for_roots(buffer, 1, roots)
+    assert links.len() == 2
+    assert links[0].kind == .Url && links[0].text == "https://example.com"
+    assert links[1].kind == .File && links[1].text == "src/foo.ts:12"
+    let .Some(file) = links[1].file else { assert false; return }
+    assert file.path == "src/foo.ts" && file.line == 12 && file.start == 3
+}

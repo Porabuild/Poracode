@@ -1,0 +1,195 @@
+namespace protocol
+
+test "project-path-ref: only path separators" {
+    assert parse_project_path_ref("//", .None).is_none()
+}
+
+test "project-path-ref: recognizes a file path with extension" {
+    let .Some(ref) = parse_project_path_ref("src/foo/bar.ts", .None) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .File, path: "src/foo/bar.ts" }
+}
+
+test "project-path-ref: recognizes a file path with line suffix" {
+    let .Some(ref) = parse_project_path_ref("src/foo/bar.ts:42", .None) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .File, path: "src/foo/bar.ts", line: .Some(42) }
+}
+
+test "project-path-ref: recognizes a file path with line range suffix" {
+    let .Some(ref) = parse_project_path_ref("src/foo/bar.ts:42-57", .None) else { assert false; return }
+    assert ref == ProjectPathRef {
+        kind: .File, path: "src/foo/bar.ts", line: .Some(42), end_line: .Some(57)
+    }
+}
+
+test "project-path-ref: recognizes a folder path with trailing separator" {
+    let .Some(ref) = parse_project_path_ref("src/foo/", .None) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .Folder, path: "src/foo" }
+}
+
+test "project-path-ref: recognizes a folder path with no extension" {
+    let .Some(ref) = parse_project_path_ref("src/foo/bar", .None) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .Folder, path: "src/foo/bar" }
+}
+
+test "project-path-ref: string (10 chars)" {
+    assert parse_project_path_ref("not a path", .None).is_none()
+}
+
+test "project-path-ref: HTTP URL (23 chars)" {
+    assert parse_project_path_ref("https://example.com/foo", .None).is_none()
+}
+
+test "project-path-ref: lowercase token (5 chars)" {
+    assert parse_project_path_ref("hello", .None).is_none()
+}
+
+test "project-path-ref: rejects explicit URL scheme" {
+    for scheme_ref in [
+        "javascript:demo.mp4",
+        "blob:https://example.test/clip.mp4",
+        "data:video/mp4;base64,AAAA",
+        "ftp://example.test/demo.mp4",
+        "mailto:user@example.com",
+    ] {
+        assert parse_project_path_ref(scheme_ref, .None).is_none()
+    }
+}
+
+test "project-path-ref: leaves abbreviated paths as text" {
+    for path in [
+        "/var/...",
+        "/private/var/...",
+        "/var/.../report.ts:12",
+        "src/…/report.ts",
+        "src/..../report.ts",
+        "src/…/",
+    ] {
+        assert parse_project_path_ref(path, .None).is_none()
+    }
+}
+
+test "project-path-ref: recognizes dot directories as folders" {
+    for path in ["src/.", "src/.."] {
+        let .Some(ref) = parse_project_path_ref(path, .None) else { assert false; return }
+        assert ref == ProjectPathRef { kind: .Folder, path: path.clone() }
+    }
+}
+
+test "project-path-ref: still recognizes concrete dotfile and relative paths" {
+    for path in ["src/.env", "src/.gitignore", "src/../main.ts", "./src/main.ts"] {
+        let .Some(ref) = parse_project_path_ref(path, .None) else { assert false; return }
+        assert ref == ProjectPathRef { kind: .File, path: path.clone() }
+    }
+}
+
+test "project-path-ref: recognizes Windows drive paths with line suffixes and UNC video paths" {
+    let .Some(drive) = parse_project_path_ref("C:\\dir\\demo.mp4:12", .None) else { assert false; return }
+    assert drive == ProjectPathRef { kind: .File, path: "C:\\dir\\demo.mp4", line: .Some(12) }
+    let .Some(unc) = parse_project_path_ref("\\\\server\\share\\demo.mp4", .None) else { assert false; return }
+    assert unc == ProjectPathRef { kind: .File, path: "\\\\server\\share\\demo.mp4" }
+}
+
+test "project-path-ref: recognizes a file path" {
+    for path in [
+        "/tmp/report.pdf",
+        "/tmp/report.csv",
+        "/tmp/report.png",
+        "/tmp/report.docx",
+        "/tmp/report.xlsx",
+        "/tmp/demo.mp4",
+        "tmp/clip.webm",
+        "videos/demo.mov",
+        "demo.mkv",
+        "demo.ogv",
+    ] {
+        let .Some(ref) = parse_project_path_ref(path, .None) else { assert false; return }
+        assert ref == ProjectPathRef { kind: .File, path: path.clone() }
+    }
+}
+
+test "project-path-ref: accepts a path whose first segment is a known root" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    let .Some(ref) = parse_project_path_ref("src/foo/bar.ts", .Some(roots)) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .File, path: "src/foo/bar.ts" }
+}
+
+test "project-path-ref: rejects a path whose first segment is unknown (npm scoped pkg)" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    assert parse_project_path_ref("@scope/package", .Some(roots.clone())).is_none()
+    assert parse_project_path_ref("@other/package", .Some(roots)).is_none()
+}
+
+test "project-path-ref: rejects a slashed token whose first segment is just unknown" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    assert parse_project_path_ref("foo/bar.ts", .Some(roots)).is_none()
+}
+
+test "project-path-ref: does not enforce root-name check for tokens without a separator" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    let .Some(ref) = parse_project_path_ref("README.md", .Some(roots)) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .File, path: "README.md" }
+}
+
+test "project-path-ref: accepts absolute POSIX file paths without enforcing root-name check" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    let .Some(plain) = parse_project_path_ref("/home/me/repo/src/foo.ts", .Some(roots.clone())) else { assert false; return }
+    assert plain == ProjectPathRef { kind: .File, path: "/home/me/repo/src/foo.ts" }
+    let .Some(line) = parse_project_path_ref("/home/me/repo/src/foo.ts:42", .Some(roots)) else { assert false; return }
+    assert line == ProjectPathRef { kind: .File, path: "/home/me/repo/src/foo.ts", line: .Some(42) }
+}
+
+test "project-path-ref: rejects absolute folder candidates whose first segment isn't a project root" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    assert parse_project_path_ref("/plan", .Some(roots.clone())).is_none()
+    assert parse_project_path_ref("/p", .Some(roots.clone())).is_none()
+    assert parse_project_path_ref("/review", .Some(roots.clone())).is_none()
+    assert parse_project_path_ref("/Users/me/repo/src/foo", .Some(roots)).is_none()
+}
+
+test "project-path-ref: accepts absolute folder candidates whose first segment is a project root" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    let .Some(ref) = parse_project_path_ref("/src/foo", .Some(roots)) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .Folder, path: "/src/foo" }
+}
+
+test "project-path-ref: still recognizes explicit folder paths (trailing slash) regardless of root" {
+    let roots: Vec<str> = ["src", "package.json", "scripts"]
+    let .Some(ref) = parse_project_path_ref("/plan/", .Some(roots)) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .Folder, path: "/plan" }
+}
+
+test "project-path-ref: without root names, leaves prose folders as text" {
+    for token in ["10/month", "and/or", "24/7", "/plan", "src/foo/bar", "src/foo/"] {
+        assert parse_chat_path_ref(token, .None).is_none()
+    }
+}
+
+test "project-path-ref: without root names, still recognizes files (path-like string (14 chars), undefined)" {
+    let .Some(ref) = parse_chat_path_ref("src/main.ts:12", .None) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .File, path: "src/main.ts", line: .Some(12) }
+}
+
+test "project-path-ref: without root names, still recognizes files (string (9 chars), undefined)" {
+    let .Some(ref) = parse_chat_path_ref("README.md", .None) else { assert false; return }
+    assert ref == ProjectPathRef { kind: .File, path: "README.md" }
+}
+
+test "project-path-ref: with root names, keeps verified folders and rejects unverified ones" {
+    let roots: Vec<str> = ["src"]
+    let .Some(folder) = parse_chat_path_ref("src/foo", .Some(roots.clone())) else { assert false; return }
+    assert folder == ProjectPathRef { kind: .Folder, path: "src/foo" }
+    assert parse_chat_path_ref("10/month", .Some(roots)).is_none()
+}
+
+test "project-path-ref: line and end-line boundary semantics match upstream" {
+    let .Some(dropped_end) = parse_project_path_ref("src/foo.ts:42-42", .None) else { assert false; return }
+    assert dropped_end == ProjectPathRef { kind: .File, path: "src/foo.ts", line: .Some(42) }
+    let .Some(zero) = parse_project_path_ref("src/foo.ts:0", .None) else { assert false; return }
+    assert zero == ProjectPathRef { kind: .File, path: "src/foo.ts" }
+    assert parse_project_path_ref("src/foo.ts:12:5", .None) == .Some(ProjectPathRef {
+        kind: .File, path: "src/foo.ts:12", line: .Some(5)
+    })
+    assert parse_chat_path_ref("src/foo", .Some([])).is_none()
+    let .Some(upper) = parse_project_path_ref("VIDEO/DEMO.MP4", .None) else { assert false; return }
+    assert upper == ProjectPathRef { kind: .File, path: "VIDEO/DEMO.MP4" }
+}

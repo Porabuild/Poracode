@@ -1,0 +1,428 @@
+/// Portable terminal link recognition for wrapped terminal buffers. Extracts
+/// windowed line strings across soft/hard wraps, recognizes HTTP(S) URLs with
+/// URL-only precedence, maps links back to buffer cell coordinates, and layers
+/// project-relative file references without executing desktop actions.
+namespace state
+
+/// One terminal cell in a portable buffer row.
+@derive(Eq)
+pub struct ProjectPathCell {
+    pub chars: str = ""
+    pub width: u64 = 0
+}
+
+/// One portable terminal row. `wrapped` marks a soft-wrapped continuation row.
+@derive(Eq)
+pub struct ProjectPathLine {
+    pub cells: Vec<ProjectPathCell> = []
+    pub wrapped: bool = false
+}
+
+/// A terminal buffer snapshot: rows plus the live terminal column count.
+@derive(Eq)
+pub struct ProjectPathBuffer {
+    pub lines: Vec<ProjectPathLine> = []
+    pub cols: u64 = 0
+}
+
+/// A joined window of text lines around one buffer row.
+@derive(Eq)
+pub struct ProjectPathWindow {
+    pub lines: Vec<str> = []
+    pub start_line: u64 = 0
+}
+
+/// Zero-based buffer cell coordinate.
+@derive(Copy, Eq)
+pub struct ProjectPathCellPosition {
+    pub line: u64 = 0
+    pub col: u64 = 0
+}
+
+/// One-based cell range matching the link-provider coordinate contract.
+@derive(Copy, Eq)
+pub struct ProjectPathLinkRange {
+    pub start_x: u64 = 0
+    pub start_y: u64 = 0
+    pub end_x: u64 = 0
+    pub end_y: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum ProjectPathLinkKind { Url, File }
+
+/// A recognized link with its display text and buffer range. File links carry
+/// the validated reference and its activation goes through the scope layer.
+@derive(Eq)
+pub struct ProjectPathTerminalLink {
+    pub kind: ProjectPathLinkKind = .Url
+    pub text: str = ""
+    pub url: str = ""
+    pub range: ProjectPathLinkRange = ProjectPathLinkRange {}
+    pub file: Option<ProjectPathTerminalFileRef> = .None
+}
+
+priv struct ProjectPathUrlSpan {
+    pub start: u64
+    pub end: u64
+    pub text: str
+}
+
+@derive(Copy)
+priv struct ProjectPathUrlRange {
+    pub start: u64
+    pub end: u64
+}
+
+/// Construct a terminal cell with explicit glyph text and column width.
+pub fn project_path_cell(chars: str, width: u64) -> ProjectPathCell {
+    ProjectPathCell { chars: chars.clone(), width: width }
+}
+
+/// Construct a plain row with one width-1 cell per Unicode scalar. Wide glyphs
+/// should be supplied as explicit width-2 lead and width-0 spacer cells.
+pub fn project_path_line(text: str, wrapped: bool) -> ProjectPathLine {
+    let cells: Vec<ProjectPathCell> = []
+    let at = 0u64
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let end = at + decoded.len
+        cells.push(ProjectPathCell { chars: text[at..end].clone(), width: 1 })
+        at = end
+    }
+    ProjectPathLine { cells: move cells, wrapped: wrapped }
+}
+
+/// Remove ANSI escape sequences from text (OSC with BEL/ST, CSI, and
+/// single-character C1 escapes) while preserving all visible text.
+pub fn project_path_strip_ansi(value: str) -> str {
+    if !value.contains("\x1b") { return value.clone() }
+    let out = ""
+    let i = 0u64
+    while i < value.len() {
+        let start = value.find_from("\x1b", i) ?? value.len()
+        if start > i { out.push(value[i..start]) }
+        if start >= value.len() { break }
+        if start + 1 >= value.len() {
+            out.push("\x1b")
+            i = start + 1
+            continue
+        }
+        let kind = value.byte(start + 1)
+        if kind == 93 {
+            let j = start + 2
+            let ended = false
+            while j < value.len() {
+                let b = value.byte(j)
+                if b == 7 {
+                    i = j + 1
+                    ended = true
+                    break
+                }
+                if b == 27 && j + 1 < value.len() && value.byte(j + 1) == 92 {
+                    i = j + 2
+                    ended = true
+                    break
+                }
+                j += 1
+            }
+            if ended { continue }
+            i = start + 2
+            continue
+        }
+        if (kind >= 64 && kind <= 90) || (kind >= 92 && kind <= 95) {
+            i = start + 2
+            continue
+        }
+        if kind == 91 {
+            let j = start + 2
+            while j < value.len() && value.byte(j) >= 48 && value.byte(j) <= 63 { j += 1 }
+            while j < value.len() && value.byte(j) >= 32 && value.byte(j) <= 47 { j += 1 }
+            if j < value.len() && value.byte(j) >= 64 && value.byte(j) <= 126 {
+                i = j + 1
+                continue
+            }
+        }
+        out.push("\x1b")
+        i = start + 1
+    }
+    out
+}
+
+/// Right-trimmed cell translation of a row, before ANSI stripping. Width-0
+/// spacer cells contribute no text; empty width>0 cells contribute a space.
+pub fn project_path_line_text(buffer: ProjectPathBuffer, line_index: u64) -> str {
+    let .Some(line) = buffer.lines.get_view(line_index) else { return "" }
+    let raw = ""
+    let i = 0u64
+    while i < line.cells.len() {
+        let .Some(cell) = line.cells.get_view(i) else { break }
+        if cell.width != 0 {
+            if cell.chars.is_empty() { raw.push(" ") } else { raw.push(cell.chars) }
+        }
+        i += 1
+    }
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == 32 { end -= 1 }
+    if end == raw.len() { return move raw }
+    raw[0..end].clone()
+}
+
+priv fn project_path_is_wrap_edge(buffer: ProjectPathBuffer, line_index: u64) -> bool {
+    let cols = buffer.cols
+    if cols == 0 { return false }
+    let .Some(line) = buffer.lines.get_view(line_index) else { return false }
+    let edge = 0u64
+    let i = 0u64
+    while i < line.cells.len() {
+        let .Some(cell) = line.cells.get_view(i) else { break }
+        let width = cell.width
+        if width != 0 && !cell.chars.is_empty() && cell.chars != " " {
+            edge = i + width
+        }
+        i += 1
+    }
+    edge == cols
+}
+
+priv fn project_path_is_numbered_instruction(content: str) -> bool {
+    let i = 0u64
+    while i < content.len() {
+        let b = content.byte(i)
+        if b < 48 || b > 57 { break }
+        i += 1
+    }
+    if i == 0 || i >= content.len() { return false }
+    let mark = content.byte(i)
+    if mark != 46 && mark != 41 { return false }
+    if i + 1 >= content.len() { return false }
+    protocol.js_space(std.text.decode_char(content, i + 1).c)
+}
+
+priv fn project_path_url_legal_tail(content: str) -> str {
+    let end = 0u64
+    while end < content.len() {
+        let decoded = std.text.decode_char(content, end)
+        if protocol.js_space(decoded.c) { break }
+        end += decoded.len
+    }
+    if end == 0 { return "" }
+    let start = 0u64
+    let i = 0u64
+    while i < end {
+        let b = content.byte(i)
+        if b == 34 || b == 39 || b == 33 || b == 42 || b == 40 || b == 41 || b == 123 ||
+            b == 125 || b == 124 || b == 92 || b == 94 || b == 60 || b == 62 || b == 96 {
+            start = i + 1
+        }
+        i += 1
+    }
+    if start >= end { return "" }
+    content[start..end].clone()
+}
+
+/// Gather the text window around a zero-based buffer row: expand upward and
+/// downward across soft-wrapped rows, and continue across hard line breaks
+/// when the row is filled to `cols`, the text ends mid-URL, and the next line
+/// is a URL-legal continuation rather than a numbered instruction or prose.
+pub fn project_path_window(buffer: ProjectPathBuffer, line_index: u64) -> ProjectPathWindow {
+    if line_index >= buffer.lines.len() {
+        return ProjectPathWindow { lines: [], start_line: line_index }
+    }
+    let current = project_path_strip_ansi(project_path_line_text(buffer, line_index))
+    let lines: Vec<str> = []
+    let top = line_index
+    let bottom = line_index
+    let length = 0u64
+    let line_wrapped = buffer.lines[line_index].wrapped
+    if line_wrapped && !current.starts_with(" ") {
+        length = 0
+        let up: Vec<str> = []
+        while top > 0 {
+            top -= 1
+            if length >= 2048 { break }
+            let content = project_path_strip_ansi(project_path_line_text(buffer, top))
+            length += protocol.utf16_len(content)
+            let wrapped = buffer.lines[top].wrapped
+            let has_space = content.contains(" ")
+            up.push(move content)
+            if !wrapped || has_space { break }
+        }
+        while !up.is_empty() {
+            let item = up.pop() ?? ""
+            lines.push(move item)
+        }
+    }
+    lines.push(move current)
+    length = 0
+    while true {
+        bottom += 1
+        if bottom >= buffer.lines.len() { break }
+        if !buffer.lines[bottom].wrapped { break }
+        if length >= 2048 { break }
+        let content = project_path_strip_ansi(project_path_line_text(buffer, bottom))
+        length += protocol.utf16_len(content)
+        let has_space = content.contains(" ")
+        lines.push(move content)
+        if has_space { break }
+    }
+    while length < 2048 {
+        let joined = std.text.join(lines, "")
+        let .Some(last_end) = project_path_last_url_end(joined) else { break }
+        if last_end != protocol.utf16_len(joined) { break }
+        if bottom == 0 { break }
+        let edge_index = bottom - 1
+        if edge_index >= buffer.lines.len() { break }
+        if !project_path_is_wrap_edge(buffer, edge_index) { break }
+        if bottom >= buffer.lines.len() { break }
+        let content = project_path_strip_ansi(project_path_line_text(buffer, bottom))
+        if content.is_empty() { break }
+        if protocol.js_space(std.text.decode_char(content, 0).c) { break }
+        if project_path_is_numbered_instruction(content) { break }
+        let continuation = project_path_url_legal_tail(content)
+        if continuation.is_empty() { break }
+        let continuation_units = protocol.utf16_len(continuation)
+        let content_units = protocol.utf16_len(content)
+        length += continuation_units
+        let short = continuation_units < content_units
+        lines.push(move continuation)
+        bottom += 1
+        if short { break }
+    }
+    ProjectPathWindow { lines: move lines, start_line: top }
+}
+
+/// Join a gathered window's lines into the text scanned for links.
+pub fn project_path_window_text(window: ProjectPathWindow) -> str {
+    std.text.join(window.lines, "")
+}
+
+/// Map a UTF-16 string index in the stripped window text back to a zero-based
+/// buffer cell coordinate, accounting for wide/empty cells and early-wrapped
+/// wide glyphs.
+pub fn project_path_map_str_idx(
+    buffer: ProjectPathBuffer,
+    line_index: u64,
+    row_index: u64,
+    string_index: u64,
+) -> Option<ProjectPathCellPosition> {
+    let mut_line = line_index
+    let start = row_index
+    let remaining = string_index.to_i64()
+    while remaining > 0 {
+        if mut_line >= buffer.lines.len() { return .None }
+        let .Some(line) = buffer.lines.get_view(mut_line) else { return .None }
+        let line_len = line.cells.len()
+        let mut_col = start
+        while mut_col < line_len {
+            let .Some(cell) = line.cells.get_view(mut_col) else { break }
+            let width = cell.width
+            let chars = cell.chars
+            if width != 0 {
+                let clen = protocol.utf16_len(chars)
+                let step = (if clen == 0 { 1u64 } else { clen }).to_i64()
+                remaining -= step
+                if mut_col == line_len - 1 && chars.is_empty() && mut_line + 1 < buffer.lines.len() {
+                    if buffer.lines.get_view(mut_line + 1) is .Some(next_line) {
+                        if next_line.wrapped {
+                            if next_line.cells.get_view(0) is .Some(first_cell) {
+                                if first_cell.width == 2 { remaining += 1 }
+                            }
+                        }
+                    }
+                }
+                if remaining < 0 {
+                    return .Some(ProjectPathCellPosition { line: mut_line, col: mut_col })
+                }
+            }
+            mut_col += 1
+        }
+        mut_line += 1
+        start = 0
+    }
+    .Some(ProjectPathCellPosition { line: mut_line, col: start })
+}
+
+priv fn project_path_links_for_window(
+    buffer: ProjectPathBuffer,
+    window: ProjectPathWindow,
+    file_refs: Vec<ProjectPathTerminalFileRef>,
+) -> Vec<ProjectPathTerminalLink> {
+    let links: Vec<ProjectPathTerminalLink> = []
+    let line = project_path_window_text(window)
+    let spans = project_path_scan_urls(line)
+    let url_ranges: Vec<ProjectPathUrlRange> = []
+    for span in spans {
+        let clean = project_path_strip_ansi(span.text)
+        if !project_path_is_http_url(clean) { continue }
+        let .Some(start_pos) = project_path_map_str_idx(buffer, window.start_line, 0, span.start) else { continue }
+        let .Some(end_pos) = project_path_map_str_idx(
+            buffer, start_pos.line, start_pos.col, protocol.utf16_len(clean)) else { continue }
+        url_ranges.push(ProjectPathUrlRange { start: span.start, end: span.end })
+        links.push(ProjectPathTerminalLink {
+            kind: .Url
+            text: clean.clone()
+            url: clean
+            range: ProjectPathLinkRange {
+                start_x: start_pos.col + 1
+                start_y: start_pos.line + 1
+                end_x: end_pos.col + 1
+                end_y: end_pos.line + 1
+            }
+        })
+    }
+    for ref in file_refs {
+        let ref_end = ref.start + protocol.utf16_len(ref.text)
+        let blocked = for url_range in url_ranges {
+            if ref.start < url_range.end && url_range.start < ref_end { break true }
+        } else { false }
+        if blocked { continue }
+        let .Some(start_pos) = project_path_map_str_idx(buffer, window.start_line, 0, ref.start) else { continue }
+        let .Some(end_pos) = project_path_map_str_idx(
+            buffer, start_pos.line, start_pos.col, protocol.utf16_len(ref.text)) else { continue }
+        links.push(ProjectPathTerminalLink {
+            kind: .File
+            text: ref.text.clone()
+            url: ""
+            range: ProjectPathLinkRange {
+                start_x: start_pos.col + 1
+                start_y: start_pos.line + 1
+                end_x: end_pos.col + 1
+                end_y: end_pos.line + 1
+            }
+            file: .Some(ref.clone())
+        })
+    }
+    move links
+}
+
+/// Compute all URL and injected project-file links for a one-based terminal
+/// buffer line number. File references must already be validated for the same
+/// joined window text; URL ranges take precedence over overlapping file refs.
+pub fn project_path_terminal_links(
+    buffer: ProjectPathBuffer,
+    line_number: u64,
+    file_refs: Vec<ProjectPathTerminalFileRef>,
+) -> Vec<ProjectPathTerminalLink> {
+    if line_number == 0 { return [] }
+    let window = project_path_window(buffer, line_number - 1)
+    project_path_links_for_window(buffer, window, file_refs)
+}
+
+/// Compute URL links and project file links from permitted roots for one
+/// one-based terminal buffer line number.
+pub fn project_path_terminal_links_for_roots(
+    buffer: ProjectPathBuffer,
+    line_number: u64,
+    roots: Vec<ProjectPathRoot>,
+) -> Vec<ProjectPathTerminalLink> {
+    if line_number == 0 { return [] }
+    let window = project_path_window(buffer, line_number - 1)
+    let refs = if roots.is_empty() {
+        let empty: Vec<ProjectPathTerminalFileRef> = []
+        empty
+    } else {
+        project_path_find_file_refs(project_path_window_text(window), roots)
+    }
+    project_path_links_for_window(buffer, window, refs)
+}

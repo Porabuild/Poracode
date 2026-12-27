@@ -1,0 +1,309 @@
+namespace state
+
+priv fn project_path_test_location(
+    kind: str,
+    path: str,
+    linux_path: str,
+    unc_path: str,
+    distro: str,
+) -> protocol.ProjectOptionsLocation {
+    protocol.ProjectOptionsLocation {
+        kind: kind.clone()
+        path: path.clone()
+        linux_path: linux_path.clone()
+        unc_path: unc_path.clone()
+        distro: distro.clone()
+        remote_server_id: ""
+        raw: ""
+    }
+}
+
+priv fn project_path_test_project(id: str, path: str) -> ProjectPathProject {
+    ProjectPathProject {
+        id: id.clone()
+        location: project_path_test_location("posix", path, "", "", "")
+    }
+}
+
+priv fn project_path_test_posix(path: str) -> Vec<ProjectPathRoot> {
+    let roots: Vec<ProjectPathRoot> = []
+    roots.push(ProjectPathRoot { path: path.clone(), case_insensitive: false })
+    move roots
+}
+
+priv fn project_path_test_windows(path: str) -> Vec<ProjectPathRoot> {
+    let roots: Vec<ProjectPathRoot> = []
+    roots.push(ProjectPathRoot { path: path.clone(), case_insensitive: true })
+    move roots
+}
+
+test "terminal-project-file-links: links a safe relative JS/POSIX path:line" {
+    let refs = project_path_find_file_refs("error in src/foo.ts:12", project_path_test_posix("/repo"))
+    assert refs.len() == 1
+    assert refs[0].start == 9 && refs[0].text == "src/foo.ts:12" && refs[0].path == "src/foo.ts"
+    assert refs[0].line == 12 && refs[0].column.is_none()
+}
+
+test "terminal-project-file-links: accepts file:line:column with a positive bounded column" {
+    let refs = project_path_find_file_refs("src/foo.ts:12:5", project_path_test_posix("/repo"))
+    assert refs.len() == 1
+    assert refs[0].start == 0 && refs[0].text == "src/foo.ts:12:5" && refs[0].path == "src/foo.ts"
+    assert refs[0].line == 12 && refs[0].column == .Some(5)
+}
+
+test "terminal-project-file-links: accepts a bare basename and strips a leading ./" {
+    let refs = project_path_find_file_refs("./main.ts:3", project_path_test_posix("/repo"))
+    assert refs.len() == 1
+    assert refs[0].start == 0 && refs[0].text == "./main.ts:3" && refs[0].path == "main.ts"
+    assert refs[0].line == 3 && refs[0].column.is_none()
+}
+
+test "terminal-project-file-links: keeps a trailing GCC-style colon out of the link text" {
+    let refs = project_path_find_file_refs("src/foo.c:12:5: error", project_path_test_posix("/repo"))
+    assert refs.len() == 1
+    assert refs[0].start == 0 && refs[0].text == "src/foo.c:12:5" && refs[0].path == "src/foo.c"
+    assert refs[0].line == 12 && refs[0].column == .Some(5)
+}
+
+test "terminal-project-file-links: relativizes a POSIX absolute path inside the permitted root" {
+    let refs = project_path_find_file_refs("/repo/src/foo.ts:12", project_path_test_posix("/repo"))
+    assert refs.len() == 1
+    assert refs[0].start == 0 && refs[0].text == "/repo/src/foo.ts:12" && refs[0].path == "src/foo.ts"
+    assert refs[0].line == 12 && refs[0].column.is_none()
+}
+
+test "terminal-project-file-links: accepts supported Windows drive-absolute and backslash cases" {
+    let roots = project_path_test_windows("C:\\repo")
+    let first = project_path_find_file_refs("C:\\repo\\src\\foo.ts:12:5", roots)
+    assert first.len() == 1 && first[0].start == 0 && first[0].text == "C:\\repo\\src\\foo.ts:12:5"
+    assert first[0].path == "src/foo.ts" && first[0].line == 12 && first[0].column == .Some(5)
+    let second = project_path_find_file_refs("C:/repo/src/a.ts:7", roots)
+    assert second.len() == 1 && second[0].start == 0 && second[0].text == "C:/repo/src/a.ts:7"
+    assert second[0].path == "src/a.ts" && second[0].line == 7 && second[0].column.is_none()
+    let third = project_path_find_file_refs("src\\foo.ts:9", roots)
+    assert third.len() == 1 && third[0].start == 0 && third[0].text == "src\\foo.ts:9"
+    assert third[0].path == "src/foo.ts" && third[0].line == 9 && third[0].column.is_none()
+}
+
+test "terminal-project-file-links: rejects an absolute path outside the permitted root" {
+    let refs = project_path_find_file_refs("/etc/passwd.ts:12", project_path_test_posix("/repo"))
+    assert refs.is_empty()
+}
+
+test "terminal-project-file-links: rejects .. traversal (leading and embedded)" {
+    assert project_path_find_file_refs("../secret.ts:12", project_path_test_posix("/repo")).is_empty()
+    assert project_path_find_file_refs("src/../../etc/passwd.ts:12", project_path_test_posix("/repo")).is_empty()
+}
+
+test "terminal-project-file-links: rejects protocol-looking text and non-file schemes" {
+    let roots = project_path_test_posix("/repo")
+    assert project_path_find_file_refs("https://example.com/src/foo.ts:12", roots).is_empty()
+    assert project_path_find_file_refs("file:///repo/src/foo.ts:12", roots).is_empty()
+    assert project_path_find_file_refs("node:internal/foo.ts:12", roots).is_empty()
+}
+
+test "terminal-project-file-links: requires a positive bounded line number" {
+    let roots = project_path_test_posix("/repo")
+    assert project_path_find_file_refs("src/foo.ts:0", roots).is_empty()
+    assert project_path_find_file_refs("src/foo.ts:1000000", roots).is_empty()
+    let refs = project_path_find_file_refs("src/foo.ts:999999", roots)
+    assert refs.len() == 1 && refs[0].line == 999999
+}
+
+test "terminal-project-file-links: does not link a bare path with no line or a numeric-looking extension" {
+    let roots = project_path_test_posix("/repo")
+    assert project_path_find_file_refs("src/foo.ts", roots).is_empty()
+    assert project_path_find_file_refs("v1.2.3:12", roots).is_empty()
+}
+
+test "terminal-project-file-links: guards non-Latin token boundaries (no link from a split path fragment)" {
+    let roots = project_path_test_posix("/repo")
+    assert project_path_find_file_refs("src/文件.ts:12", roots).is_empty()
+    assert project_path_find_file_refs("错误.ts:3:14", roots).is_empty()
+    assert project_path_find_file_refs("src/foo.ts:12错误", roots).is_empty()
+}
+
+test "terminal-project-file-links: still links an ASCII path surrounded by non-Latin prose with whitespace" {
+    let refs = project_path_find_file_refs("编译错误 src/foo.ts:12 发生", project_path_test_posix("/repo"))
+    assert refs.len() == 1
+    assert refs[0].start == 5 && refs[0].text == "src/foo.ts:12" && refs[0].path == "src/foo.ts"
+    assert refs[0].line == 12 && refs[0].column.is_none()
+}
+
+test "terminal-project-file-links: rejects a dotfile-only fragment with an empty stem" {
+    assert project_path_find_file_refs(".ts:12", project_path_test_posix("/repo")).is_empty()
+}
+
+test "terminal-file-link-source: resolves a safe path from the PTY's own worktree, not the selected project" {
+    let projects: Vec<ProjectPathProject> = [
+        project_path_test_project("p1", "/repo"),
+        project_path_test_project("other", "/elsewhere"),
+    ]
+    let threads: Vec<ProjectPathThread> = [ProjectPathThread {
+        id: "t1"
+        project_id: "p1"
+        worktree_path: "/repo/.poracode/worktrees/a"
+        worktree_branch: "a"
+    }]
+    let .Some(scope) = project_path_resolve_terminal_scope(projects, threads, "t1") else { assert false; return }
+    assert scope.project_id == "p1" && scope.location.path == "/repo/.poracode/worktrees/a"
+    assert scope.project_location.kind == "posix" && scope.project_location.path == "/repo"
+    assert scope.worktree_path == "/repo/.poracode/worktrees/a"
+    let found = project_path_scope_find_refs(.Some(scope), "error at src/foo.ts:12:5")
+    assert found.len() == 1 && found[0].path == "src/foo.ts" && found[0].line == 12
+    let .Some(active_scope) = project_path_resolve_terminal_scope(projects, threads, "t1") else { assert false; return }
+    let .Some(intent) = project_path_scope_activation(.Some(active_scope), found[0].clone()) else { assert false; return }
+    assert intent.project_id == "p1" && intent.project_location.kind == "posix"
+    assert intent.project_location.path == "/repo"
+    assert intent.worktree_path == "/repo/.poracode/worktrees/a" && intent.worktree_branch == "a"
+    assert intent.path == "src/foo.ts" && intent.line == 12
+}
+
+test "terminal-file-link-source: resolves the same filename in two worktree contexts to distinct worktrees" {
+    let projects: Vec<ProjectPathProject> = [project_path_test_project("p1", "/repo")]
+    let threads: Vec<ProjectPathThread> = [
+        ProjectPathThread {
+            id: "t1", project_id: "p1", worktree_path: "/repo/.poracode/worktrees/a"
+        },
+        ProjectPathThread {
+            id: "t2", project_id: "p1", worktree_path: "/repo/.poracode/worktrees/b"
+        },
+    ]
+    let .Some(scope_a) = project_path_resolve_terminal_scope(projects, threads, "t1") else { assert false; return }
+    let .Some(scope_b) = project_path_resolve_terminal_scope(projects, threads, "t2") else { assert false; return }
+    let refs_a = project_path_scope_find_refs(.Some(scope_a), "src/foo.ts:12")
+    let refs_b = project_path_scope_find_refs(.Some(scope_b), "src/foo.ts:12")
+    assert refs_a.len() == 1 && refs_b.len() == 1
+    let .Some(active_a) = project_path_resolve_terminal_scope(projects, threads, "t1") else { assert false; return }
+    let .Some(active_b) = project_path_resolve_terminal_scope(projects, threads, "t2") else { assert false; return }
+    let .Some(intent_a) = project_path_scope_activation(.Some(active_a), refs_a[0].clone()) else { assert false; return }
+    let .Some(intent_b) = project_path_scope_activation(.Some(active_b), refs_b[0].clone()) else { assert false; return }
+    assert intent_a.worktree_path == "/repo/.poracode/worktrees/a" && intent_a.path == "src/foo.ts"
+    assert intent_b.worktree_path == "/repo/.poracode/worktrees/b" && intent_b.path == "src/foo.ts"
+}
+
+test "terminal-file-link-source: rejects an absolute path belonging to a different worktree" {
+    let projects: Vec<ProjectPathProject> = [project_path_test_project("p1", "/repo")]
+    let threads: Vec<ProjectPathThread> = [ProjectPathThread {
+        id: "t1", project_id: "p1", worktree_path: "/repo/.poracode/worktrees/a"
+    }]
+    let .Some(scope) = project_path_resolve_terminal_scope(projects, threads, "t1") else { assert false; return }
+    assert project_path_scope_find_refs(
+        .Some(scope), "/repo/.poracode/worktrees/b/src/foo.ts:12").is_empty()
+}
+
+test "terminal-file-link-source: keeps URL-only behavior for an unscoped terminal and for Home" {
+    let projects: Vec<ProjectPathProject> = [project_path_test_project("p1", "/repo")]
+    let threads: Vec<ProjectPathThread> = [
+        ProjectPathThread { id: "unknown", project_id: "missing" },
+        ProjectPathThread { id: "home", project_id: "__lightcode_home__" },
+    ]
+    let dummy = ProjectPathTerminalFileRef {
+        start: 0, text: "src/foo.ts:12", path: "src/foo.ts", line: 12
+    }
+    for id in ["unknown", "home"] {
+        let scope = project_path_resolve_terminal_scope(projects, threads, id)
+        assert scope.is_none()
+        assert project_path_scope_find_refs(scope, "src/foo.ts:12").is_empty()
+        assert project_path_scope_find_refs(scope, "src/foo.ts:12 https://example.com").is_empty()
+        assert project_path_scope_activation(scope, dummy).is_none()
+    }
+}
+
+test "terminal-file-link-source: resolves a DevTerminal tab shell from its explicit immutable scope" {
+    let projects: Vec<ProjectPathProject> = [
+        project_path_test_project("p1", "/repo"),
+        project_path_test_project("other", "/elsewhere"),
+    ]
+    let explicit = ProjectPathExplicitScope {
+        project_id: "p1"
+        worktree_path: "/repo/.poracode/worktrees/feature"
+    }
+    let .Some(scope) = project_path_resolve_explicit_scope(projects, explicit) else { assert false; return }
+    assert scope.project_id == "p1" && scope.location.path == "/repo/.poracode/worktrees/feature"
+    assert scope.worktree_branch.is_empty()
+    let found = project_path_scope_find_refs(.Some(scope), "review-demo.ts:3:14")
+    assert found.len() == 1
+    assert found[0].path == "review-demo.ts" && found[0].line == 3 && found[0].column == .Some(14)
+    let .Some(active) = project_path_resolve_explicit_scope(projects, explicit) else { assert false; return }
+    let .Some(intent) = project_path_scope_activation(.Some(active), found[0].clone()) else { assert false; return }
+    assert intent.project_id == "p1" && intent.project_location.path == "/repo"
+    assert intent.worktree_path == "/repo/.poracode/worktrees/feature" && intent.worktree_branch.is_empty()
+    assert intent.path == "review-demo.ts" && intent.line == 3
+}
+
+test "terminal-file-link-source: keeps plain/global and login shells URL-only (no explicit scope, no thread)" {
+    let projects: Vec<ProjectPathProject> = [project_path_test_project("p1", "/repo")]
+    let threads: Vec<ProjectPathThread> = []
+    let dummy = ProjectPathTerminalFileRef {
+        start: 0, text: "review-demo.ts:3:14", path: "review-demo.ts", line: 3, column: .Some(14)
+    }
+    let global_scope = project_path_resolve_terminal_scope(projects, threads, "shell:global")
+    assert global_scope.is_none()
+    assert project_path_scope_find_refs(
+        global_scope, "review-demo.ts:3:14 https://example.com").is_empty()
+    assert project_path_scope_activation(global_scope, dummy).is_none()
+    let home = ProjectPathExplicitScope { project_id: "__lightcode_home__" }
+    let home_scope = project_path_resolve_explicit_scope(projects, home)
+    assert home_scope.is_none()
+    assert project_path_scope_find_refs(home_scope, "review-demo.ts:3:14").is_empty()
+    assert project_path_resolve_explicit_scope(
+        projects, ProjectPathExplicitScope { project_id: "absent" }).is_none()
+}
+
+test "terminal-file-link-source: WSL roots, case sensitivity and worktree UNC paths" {
+    let wsl = project_path_test_location(
+        "wsl", "", "/home/repo", "\\\\wsl.localhost\\Ubuntu\\home\\repo", "Ubuntu")
+    let roots = project_path_permitted_roots(wsl)
+    assert roots.len() == 2
+    assert roots[0].path == "/home/repo" && !roots[0].case_insensitive
+    assert roots[1].path == "\\\\wsl.localhost\\Ubuntu\\home\\repo" && roots[1].case_insensitive
+    let native_refs = project_path_find_file_refs("/home/repo/src/a.ts:4", roots)
+    assert native_refs.len() == 1 && native_refs[0].path == "src/a.ts" && native_refs[0].line == 4
+    let unc_refs = project_path_find_file_refs(
+        "\\\\WSL.LOCALHOST\\Ubuntu\\home\\repo\\src\\a.ts:5", roots)
+    assert unc_refs.len() == 1 && unc_refs[0].path == "src/a.ts" && unc_refs[0].line == 5
+    assert project_path_find_file_refs("/home/other/src/a.ts:4", roots).is_empty()
+    let moved = project_path_worktree_location(wsl, "/home/repo/.worktrees/x")
+    assert moved.kind == "wsl" && moved.distro == "Ubuntu"
+    assert moved.linux_path == "/home/repo/.worktrees/x"
+    assert moved.unc_path == "\\\\wsl.localhost\\Ubuntu\\home\\repo\\.worktrees\\x"
+}
+
+test "terminal-file-link-source: Windows roots are case-insensitive and protocol prefixes are rejected" {
+    let roots = project_path_test_windows("C:\\Repo")
+    let refs = project_path_find_file_refs("c:\\repo\\src\\A.TS:1", roots)
+    assert refs.len() == 1 && refs[0].path == "src/A.TS" && refs[0].line == 1
+    assert project_path_find_file_refs("C:relative.ts:12", roots).is_empty()
+    assert project_path_find_file_refs("~/secret.ts:12", roots).is_empty()
+    assert project_path_find_file_refs("src/foo.ts:2:1000000", roots).is_empty()
+    assert project_path_find_file_refs("src/foo.ts:2:999999", roots).len() == 1
+}
+
+test "terminal-file-link-source: locations parse from JSON and Home ids include remote mirrors" {
+    let parsed = project_path_location_from_json("{\"kind\":\"posix\",\"path\":\"/repo\"}")
+    assert parsed is .Some(location) && location.kind == "posix" && location.path == "/repo"
+    assert project_path_location_from_json("{\"kind\":\"posix\"}").is_none()
+    assert project_path_location_from_json("not json").is_none()
+    assert project_path_is_home_project_id("__lightcode_home__")
+    assert project_path_is_home_project_id("remote:host:project:__lightcode_home__")
+    assert !project_path_is_home_project_id("remote:host:project:other")
+    assert !project_path_is_home_project_id("")
+}
+
+test "terminal link activation revalidates the visible path against the active project" {
+    let projects:Vec<ProjectPathProject>=[project_path_test_project("a","/repo/a"),project_path_test_project("b","/repo/b")]
+    let a=project_path_resolve_explicit_scope(projects,ProjectPathExplicitScope {project_id:"a"})
+    let b=project_path_resolve_explicit_scope(projects,ProjectPathExplicitScope {project_id:"b"})
+    let refs=project_path_scope_find_refs(a,"trace: /repo/a/lib/ui.ts:21:7")
+    assert refs.len()==1 && refs[0].start==7
+    let row=refs[0]
+    assert project_path_scope_activation(a,row).is_some()
+    assert project_path_scope_activation(b,row).is_none()
+    for path in ["../other.ts","/elsewhere.ts","lib/different.ts","http://host/file.ts"] {
+        let changed=ProjectPathTerminalFileRef {path:path.clone(),..row.clone()}
+        assert project_path_scope_activation(a,changed).is_none()
+    }
+    assert project_path_scope_activation(a,ProjectPathTerminalFileRef {line:20,..row.clone()}).is_none()
+    assert project_path_scope_activation(a,ProjectPathTerminalFileRef {column:.Some(6),..row.clone()}).is_none()
+}

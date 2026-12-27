@@ -1,0 +1,267 @@
+/// Project-scoped terminal `file:line[:column]` references and immutable
+/// project/worktree scope resolution. All functions are data-only: matching
+/// and validation preserve project boundaries, and activation returns an open
+/// intent instead of touching the desktop or shell.
+namespace state
+
+/// Upper bound for a positive line or column number in terminal output.
+pub const PROJECT_PATH_MAX_LINE_COLUMN: u64 = 999999
+
+/// A permitted project or worktree root plus the host's case rule.
+@derive(Eq)
+pub struct ProjectPathRoot {
+    pub path: str
+    pub case_insensitive: bool = false
+}
+
+/// A validated, project-relative file reference found in terminal text.
+/// `start` is a UTF-16 offset within the scanned text.
+@derive(Eq)
+pub struct ProjectPathTerminalFileRef {
+    pub start: u64
+    pub text: str
+    pub path: str
+    pub line: u64
+    pub column: Option<u64> = .None
+}
+
+/// A project record resolved from the active workspace.
+pub struct ProjectPathProject {
+    pub id: str
+    pub location: protocol.ProjectOptionsLocation
+}
+
+/// A thread row that may own a terminal PTY.
+pub struct ProjectPathThread {
+    pub id: str
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+}
+
+/// Explicit immutable scope supplied by a terminal shell that has no thread.
+pub struct ProjectPathExplicitScope {
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+}
+
+/// A resolved project/worktree identity with its effective location.
+pub struct ProjectPathResolvedScope {
+    pub project_id: str
+    /// Effective worktree-aware location used for permitted roots.
+    pub location: protocol.ProjectOptionsLocation
+    /// Original project location passed alongside the worktree identity.
+    pub project_location: protocol.ProjectOptionsLocation
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+}
+
+/// Pure activation intent for opening a linked file through the project file
+/// editor. Column is parsed for link text but reveal is line-only.
+pub struct ProjectPathOpenIntent {
+    pub project_id: str
+    pub project_location: protocol.ProjectOptionsLocation
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub path: str
+    pub line: u64
+}
+
+priv struct ProjectPathNormalizedRoot {
+    pub normalized: str
+    pub case_insensitive: bool
+}
+
+@derive(Copy)
+priv struct ProjectPathLineColumn {
+    pub prefix_len: u64
+    pub line: u64
+    pub has_column: bool
+    pub column: u64
+}
+
+/// Parse a serialized project location object, returning none for malformed
+/// or unknown locations.
+pub fn project_path_location_from_json(text: str) -> Option<protocol.ProjectOptionsLocation> {
+    let parsed: Option<protocol.ProjectOptionsLocation> =
+        try protocol.project_options_location(std.json.Cursor.new(text))
+    parsed
+}
+
+/// Whether an id names the projectless Home scope, including mirrored remote
+/// row ids that embed the Home project id.
+pub fn project_path_is_home_project_id(id: str) -> bool {
+    id == "__lightcode_home__" ||
+        (id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__"))
+}
+
+priv fn project_path_wsl_unc_path(distro: str, linux_path: str) -> str {
+    let start = 0u64
+    while start < linux_path.len() && linux_path.byte(start) == 47 { start += 1 }
+    let normalized = ""
+    for cp in linux_path[start..linux_path.len()].chars() {
+        if cp == 47 { normalized.push("\\") } else { normalized.push_char(cp) }
+    }
+    "\\\\wsl.localhost\\${distro}\\$normalized"
+}
+
+/// Resolve the effective location for a thread worktree while preserving the
+/// original location kind and remote server identity.
+pub fn project_path_worktree_location(
+    original: protocol.ProjectOptionsLocation,
+    worktree_path: str,
+) -> protocol.ProjectOptionsLocation {
+    if worktree_path.is_empty() { return original.clone() }
+    if original.kind == "wsl" {
+        return protocol.ProjectOptionsLocation {
+            kind: "wsl"
+            path: ""
+            linux_path: worktree_path.clone()
+            unc_path: project_path_wsl_unc_path(original.distro, worktree_path)
+            distro: original.distro.clone()
+            remote_server_id: original.remote_server_id.clone()
+            raw: original.raw.clone()
+        }
+    }
+    if original.kind == "posix" {
+        return protocol.ProjectOptionsLocation {
+            kind: "posix"
+            path: worktree_path.clone()
+            linux_path: ""
+            unc_path: ""
+            distro: ""
+            remote_server_id: original.remote_server_id.clone()
+            raw: original.raw.clone()
+        }
+    }
+    protocol.ProjectOptionsLocation {
+        kind: "windows"
+        path: worktree_path.clone()
+        linux_path: ""
+        unc_path: ""
+        distro: ""
+        remote_server_id: original.remote_server_id.clone()
+        raw: original.raw.clone()
+    }
+}
+
+/// Permitted filesystem roots for a resolved project location. WSL accepts
+/// both its native Linux path (case-sensitive) and its Windows UNC path
+/// (case-insensitive); Windows paths are case-insensitive.
+pub fn project_path_permitted_roots(location: protocol.ProjectOptionsLocation) -> Vec<ProjectPathRoot> {
+    let roots: Vec<ProjectPathRoot> = []
+    if location.kind == "wsl" {
+        roots.push(ProjectPathRoot { path: location.linux_path.clone(), case_insensitive: false })
+        roots.push(ProjectPathRoot { path: location.unc_path.clone(), case_insensitive: true })
+    } else if location.kind == "windows" {
+        roots.push(ProjectPathRoot { path: location.path.clone(), case_insensitive: true })
+    } else {
+        roots.push(ProjectPathRoot { path: location.path.clone(), case_insensitive: false })
+    }
+    move roots
+}
+
+priv fn project_path_thread_index(threads: Vec<ProjectPathThread>, terminal_id: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..threads.len() {
+        if threads[i].id == terminal_id { found = .Some(i) }
+    }
+    found
+}
+
+priv fn project_path_project_index(projects: Vec<ProjectPathProject>, project_id: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..projects.len() {
+        if projects[i].id == project_id { found = .Some(i) }
+    }
+    found
+}
+
+priv fn project_path_scope_for(
+    project: ProjectPathProject,
+    worktree_path: str,
+    worktree_branch: str,
+) -> ProjectPathResolvedScope {
+    let resolved_worktree = if worktree_path.is_empty() { "" } else { worktree_path.clone() }
+    let resolved_branch = if worktree_branch.is_empty() { "" } else { worktree_branch.clone() }
+    let effective_location = project_path_worktree_location(project.location, worktree_path)
+    ProjectPathResolvedScope {
+        project_id: project.id.clone()
+        location: effective_location
+        project_location: project.location.clone()
+        worktree_path: resolved_worktree
+        worktree_branch: resolved_branch
+    }
+}
+
+/// Resolve the project/worktree that owns a thread-backed terminal from its
+/// thread row, never from the selected project. Plain terminals without a
+/// thread and Home keep URL-only behavior by returning none.
+pub fn project_path_resolve_terminal_scope(
+    projects: Vec<ProjectPathProject>,
+    threads: Vec<ProjectPathThread>,
+    terminal_id: str,
+) -> Option<ProjectPathResolvedScope> {
+    let .Some(index) = project_path_thread_index(threads, terminal_id) else { return .None }
+    let project_id = threads[index].project_id.clone()
+    if project_id.is_empty() || project_path_is_home_project_id(project_id) { return .None }
+    let worktree_path = threads[index].worktree_path.clone()
+    let worktree_branch = threads[index].worktree_branch.clone()
+    let .Some(project_index) = project_path_project_index(projects, project_id) else { return .None }
+    let project = projects[project_index].clone()
+    if project_path_is_home_project_id(project.id) { return .None }
+    .Some(project_path_scope_for(project, worktree_path, worktree_branch))
+}
+
+/// Resolve an explicit immutable terminal shell scope by the scope's own
+/// project id, never the selected project. Missing or Home projects keep
+/// URL-only behavior.
+pub fn project_path_resolve_explicit_scope(
+    projects: Vec<ProjectPathProject>,
+    scope: ProjectPathExplicitScope,
+) -> Option<ProjectPathResolvedScope> {
+    if scope.project_id.is_empty() || project_path_is_home_project_id(scope.project_id) { return .None }
+    let .Some(index) = project_path_project_index(projects, scope.project_id) else { return .None }
+    let project = projects[index].clone()
+    if project_path_is_home_project_id(project.id) { return .None }
+    .Some(project_path_scope_for(project, scope.worktree_path, scope.worktree_branch))
+}
+
+/// Find validated terminal file references for an already-resolved scope.
+/// A missing or Home scope produces no file links.
+pub fn project_path_scope_find_refs(
+    scope: Option<ProjectPathResolvedScope>,
+    text: str,
+) -> Vec<ProjectPathTerminalFileRef> {
+    if scope is .Some(resolved) {
+        return project_path_find_file_refs(text, project_path_permitted_roots(resolved.location))
+    }
+    []
+}
+
+/// Build the pure file-editor activation intent for a linked reference.
+/// Returns none when the terminal has no resolved project scope.
+pub fn project_path_scope_activation(
+    scope: Option<ProjectPathResolvedScope>,
+    ref: ProjectPathTerminalFileRef,
+) -> Option<ProjectPathOpenIntent> {
+    if scope is .Some(resolved) {
+        if resolved.project_id.is_empty() || project_path_is_home_project_id(resolved.project_id) { return .None }
+        // Revalidate the exact visible token at activation. A link from
+        // a different worktree, or a stale row whose target has changed,
+        // must not open another location just because its id was reused.
+        let rows=project_path_find_file_refs(ref.text,project_path_permitted_roots(resolved.location))
+        if rows.len()!=1 || rows[0].start!=0 || rows[0].text!=ref.text ||
+            rows[0].path!=ref.path || rows[0].line!=ref.line || rows[0].column!=ref.column {return .None}
+        return .Some(ProjectPathOpenIntent {
+            project_id: resolved.project_id.clone()
+            project_location: resolved.project_location.clone()
+            worktree_path: resolved.worktree_path.clone()
+            worktree_branch: resolved.worktree_branch.clone()
+            path: ref.path.clone()
+            line: ref.line
+        })
+    }
+    .None
+}

@@ -7122,5 +7122,145 @@
         "cases": [11, 12]
       }
     }
+  },
+  "project-path-parseprojectpathref": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_path.blood",
+      "packages/state/project_path_files.blood",
+      "packages/state/project_path_terminal.blood",
+      "packages/state/project_path_tokens.blood",
+      "packages/state/project_path_urls.blood"
+    ],
+    "checks": [
+      "packages/protocol/project_path_tests.blood#project-path-ref: HTTP URL (23 chars)",
+      "packages/protocol/project_path_tests.blood#project-path-ref: accepts a path whose first segment is a known root",
+      "packages/protocol/project_path_tests.blood#project-path-ref: accepts absolute POSIX file paths without enforcing root-name check",
+      "packages/protocol/project_path_tests.blood#project-path-ref: accepts absolute folder candidates whose first segment is a project root",
+      "packages/protocol/project_path_tests.blood#project-path-ref: does not enforce root-name check for tokens without a separator",
+      "packages/protocol/project_path_tests.blood#project-path-ref: leaves abbreviated paths as text",
+      "packages/protocol/project_path_tests.blood#project-path-ref: lowercase token (5 chars)",
+      "packages/protocol/project_path_tests.blood#project-path-ref: only path separators",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes Windows drive paths with line suffixes and UNC video paths",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes a file path",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes a file path with extension",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes a file path with line range suffix",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes a file path with line suffix",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes a folder path with no extension",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes a folder path with trailing separator",
+      "packages/protocol/project_path_tests.blood#project-path-ref: recognizes dot directories as folders",
+      "packages/protocol/project_path_tests.blood#project-path-ref: rejects a path whose first segment is unknown (npm scoped pkg)",
+      "packages/protocol/project_path_tests.blood#project-path-ref: rejects a slashed token whose first segment is just unknown",
+      "packages/protocol/project_path_tests.blood#project-path-ref: rejects absolute folder candidates whose first segment isn't a project root",
+      "packages/protocol/project_path_tests.blood#project-path-ref: rejects explicit URL scheme",
+      "packages/protocol/project_path_tests.blood#project-path-ref: still recognizes concrete dotfile and relative paths",
+      "packages/protocol/project_path_tests.blood#project-path-ref: still recognizes explicit folder paths (trailing slash) regardless of root",
+      "packages/protocol/project_path_tests.blood#project-path-ref: string (10 chars)",
+      "packages/protocol/project_path_tests.blood#project-path-ref: with root names, keeps verified folders and rejects unverified ones",
+      "packages/protocol/project_path_tests.blood#project-path-ref: without root names, leaves prose folders as text",
+      "packages/protocol/project_path_tests.blood#project-path-ref: without root names, still recognizes files (path-like string (14 chars), undefined)",
+      "packages/protocol/project_path_tests.blood#project-path-ref: without root names, still recognizes files (string (9 chars), undefined)"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/parseProjectPathRef.test.ts": {
+        "digest": "ae7aee7940f87576fcd688e6e009c721d45f04dddedf4d0383496cb8a788a5be",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27
+        ]
+      }
+    }
+  },
+  "project-path-terminalprojectfilelinks": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_path.blood",
+      "packages/state/project_path_files.blood",
+      "packages/state/project_path_terminal.blood",
+      "packages/state/project_path_tokens.blood",
+      "packages/state/project_path_urls.blood"
+    ],
+    "checks": [
+      "packages/state/project_path_files_tests.blood#terminal link activation revalidates the visible path against the active project",
+      "packages/state/project_path_files_tests.blood#terminal-file-link-source: keeps URL-only behavior for an unscoped terminal and for Home",
+      "packages/state/project_path_files_tests.blood#terminal-file-link-source: keeps plain/global and login shells URL-only (no explicit scope, no thread)",
+      "packages/state/project_path_files_tests.blood#terminal-file-link-source: rejects an absolute path belonging to a different worktree",
+      "packages/state/project_path_files_tests.blood#terminal-file-link-source: resolves a DevTerminal tab shell from its explicit immutable scope",
+      "packages/state/project_path_files_tests.blood#terminal-file-link-source: resolves a safe path from the PTY's own worktree, not the selected project",
+      "packages/state/project_path_files_tests.blood#terminal-file-link-source: resolves the same filename in two worktree contexts to distinct worktrees",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: accepts a bare basename and strips a leading ./",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: accepts file:line:column with a positive bounded column",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: accepts supported Windows drive-absolute and backslash cases",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: does not link a bare path with no line or a numeric-looking extension",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: guards non-Latin token boundaries (no link from a split path fragment)",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: keeps a trailing GCC-style colon out of the link text",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: links a safe relative JS/POSIX path:line",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: rejects .. traversal (leading and embedded)",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: rejects a dotfile-only fragment with an empty stem",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: rejects an absolute path outside the permitted root",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: rejects protocol-looking text and non-file schemes",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: relativizes a POSIX absolute path inside the permitted root",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: requires a positive bounded line number",
+      "packages/state/project_path_files_tests.blood#terminal-project-file-links: still links an ASCII path surrounded by non-Latin prose with whitespace",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: returns a file link alongside a URL link and wires activation"
+    ],
+    "suites": {
+      "src/renderer/components/terminal/terminalProjectFileLinks.test.ts": {
+        "digest": "ba7e34dc953873c9ee5a1e37940faf3b034b1b50d792acec89813319da7b612d",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "project-path-terminallinkprovider": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_path.blood",
+      "packages/state/project_path_files.blood",
+      "packages/state/project_path_terminal.blood",
+      "packages/state/project_path_tokens.blood",
+      "packages/state/project_path_urls.blood"
+    ],
+    "checks": [
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: does not append numbered instruction lines to URL links",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: does not glue a bare following line onto a short URL",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: does not glue the next concurrently-prefixed line onto a short URL",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: does not stitch an over-long un-trimmed row left by a shrink-resize",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: fails safe and does not stitch when the terminal width is unknown (cols=0)",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: keeps URL-only behavior when no project file source is configured",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: keeps stitching hard-wrapped URL continuation lines",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: keeps wrapped HTTP URL precedence: a file ref inside a URL is not double-linked",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: maps a soft-wrapped file ref across rows with correct ANSI/wrap coordinates",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: stitches a full-width wrapped localhost URL whose wrap flag was lost",
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: stitches a wrapped URL even when wide glyphs make the row's width exceed its string length"
+    ],
+    "suites": {
+      "src/renderer/components/terminal/TerminalLinkProvider.test.ts": {
+        "digest": "006d3a055bc37e0151bfe518b7d3055ceab62dc0828aaad0b7cab23bb1b7385b",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12]
+      }
+    }
+  },
+  "project-path-terminallinkprovider-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_path.blood",
+      "packages/state/project_path_files.blood",
+      "packages/state/project_path_terminal.blood",
+      "packages/state/project_path_tokens.blood",
+      "packages/state/project_path_urls.blood"
+    ],
+    "checks": [
+      "packages/state/project_path_terminal_tests.blood#terminal-link-provider: returns a file link alongside a URL link and wires activation"
+    ],
+    "suites": {
+      "src/renderer/components/terminal/TerminalLinkProvider.test.ts": {
+        "digest": "006d3a055bc37e0151bfe518b7d3055ceab62dc0828aaad0b7cab23bb1b7385b",
+        "cases": [9]
+      }
+    }
   }
 }

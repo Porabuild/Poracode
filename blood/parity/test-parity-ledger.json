@@ -10418,9 +10418,22 @@
         "keeps URL-only behavior when no project file source is configured",
         "maps a soft-wrapped file ref across rows with correct ANSI/wrap coordinates"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-path-terminallinkprovider"],
+        "2": ["project-path-terminallinkprovider"],
+        "3": ["project-path-terminallinkprovider"],
+        "4": ["project-path-terminallinkprovider"],
+        "5": ["project-path-terminallinkprovider"],
+        "6": ["project-path-terminallinkprovider"],
+        "7": ["project-path-terminallinkprovider"],
+        "8": ["project-path-terminallinkprovider"],
+        "10": ["project-path-terminallinkprovider"],
+        "11": ["project-path-terminallinkprovider"],
+        "12": ["project-path-terminallinkprovider"],
+        "9": ["project-path-terminallinkprovider-partial"]
+      },
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/terminal/XTermSurface.test.tsx",
@@ -10641,9 +10654,30 @@
         "resolves a DevTerminal tab shell from its explicit immutable scope",
         "keeps plain/global and login shells URL-only (no explicit scope, no thread)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-path-terminalprojectfilelinks"],
+        "2": ["project-path-terminalprojectfilelinks"],
+        "3": ["project-path-terminalprojectfilelinks"],
+        "4": ["project-path-terminalprojectfilelinks"],
+        "5": ["project-path-terminalprojectfilelinks"],
+        "6": ["project-path-terminalprojectfilelinks"],
+        "7": ["project-path-terminalprojectfilelinks"],
+        "8": ["project-path-terminalprojectfilelinks"],
+        "9": ["project-path-terminalprojectfilelinks"],
+        "10": ["project-path-terminalprojectfilelinks"],
+        "11": ["project-path-terminalprojectfilelinks"],
+        "12": ["project-path-terminalprojectfilelinks"],
+        "13": ["project-path-terminalprojectfilelinks"],
+        "14": ["project-path-terminalprojectfilelinks"],
+        "15": ["project-path-terminalprojectfilelinks"],
+        "16": ["project-path-terminalprojectfilelinks"],
+        "17": ["project-path-terminalprojectfilelinks"],
+        "18": ["project-path-terminalprojectfilelinks"],
+        "19": ["project-path-terminalprojectfilelinks"],
+        "20": ["project-path-terminalprojectfilelinks"]
+      },
+      "verifiedCases": 20,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/terminalQuerySuppression.test.ts",
@@ -13144,9 +13178,37 @@
         "string (9 chars), undefined",
         "with root names, keeps verified folders and rejects unverified ones"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-path-parseprojectpathref"],
+        "2": ["project-path-parseprojectpathref"],
+        "3": ["project-path-parseprojectpathref"],
+        "4": ["project-path-parseprojectpathref"],
+        "5": ["project-path-parseprojectpathref"],
+        "6": ["project-path-parseprojectpathref"],
+        "7": ["project-path-parseprojectpathref"],
+        "8": ["project-path-parseprojectpathref"],
+        "9": ["project-path-parseprojectpathref"],
+        "10": ["project-path-parseprojectpathref"],
+        "11": ["project-path-parseprojectpathref"],
+        "12": ["project-path-parseprojectpathref"],
+        "13": ["project-path-parseprojectpathref"],
+        "14": ["project-path-parseprojectpathref"],
+        "15": ["project-path-parseprojectpathref"],
+        "16": ["project-path-parseprojectpathref"],
+        "17": ["project-path-parseprojectpathref"],
+        "18": ["project-path-parseprojectpathref"],
+        "19": ["project-path-parseprojectpathref"],
+        "20": ["project-path-parseprojectpathref"],
+        "21": ["project-path-parseprojectpathref"],
+        "22": ["project-path-parseprojectpathref"],
+        "23": ["project-path-parseprojectpathref"],
+        "24": ["project-path-parseprojectpathref"],
+        "25": ["project-path-parseprojectpathref"],
+        "26": ["project-path-parseprojectpathref"],
+        "27": ["project-path-parseprojectpathref"]
+      },
+      "verifiedCases": 27,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/plainTextTokens.test.ts",
