@@ -132,7 +132,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                             fail .Bootstrap
                         }
                         if panel == "workflow" && model.workflow.run.is_none() { fail .Bootstrap }
-                        if panel == "diff" && model.git.repo.patch.lines.is_empty() { std.sys.Stdio.eprintln("Empty diff for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }
+                        if panel == "diff" && model.git.repo.patch.doc.lines.is_empty() { std.sys.Stdio.eprintln("Empty diff for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }
                         return move socket
                     }
                     let .Some(index) = model.connection.workspace.threads.find_index({ row => row.id == thread }) else { fail .Bootstrap }

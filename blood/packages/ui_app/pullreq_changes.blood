@@ -36,17 +36,29 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
             }
             if p.detail_files.len()>p.limits.files {more_review(s,mut v,t,.Files)}
         }
-        if !p.patch.lines.is_empty() {
-            hero.text(mut v,"diff-label",s.catalog.text("Diff"),t,hero.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD})
-            let shown=std.num.min(p.patch.lines.len(),p.limits.diff)
+        if !p.patch.doc.lines.is_empty() {
+            let rail=if v.width()<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+            let width=std.f32.max(1.0,v.width()-(if small {28.0} else if rail {88.0} else {390.0}))
+            let layout=p.patch.layout(width,!small)
+            let generation=p.detail_generation
+            v.row("toolbar",ui.Box {gap:4.0,align:.Center}) {mut v=>
+                hero.text(mut v,"diff-label",s.catalog.text("Diff"),t,hero.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD,width:.Fill})
+                patch_layout(s,mut v,layout,
+                    .PullRequests(.PatchLayout {generation,layout:.Unified}),
+                    .PullRequests(.PatchLayout {generation,layout:.Split}))
+            }
+            let count=p.patch.doc.view.count(layout)
+            let shown=std.num.min(count,p.limits.diff)
+            let metrics=poradiff.ui.Metrics {compact:small || width<640.0,column:p.patch.column}
             v.col("diff-lines",ui.Box {}) {mut v=>
                 for i in 0..shown {
-                    v.row_ix(i,ui.Box {}) {mut v=>paint_line(mut v,p.patch.lines[i],t)}
+                    v.row_ix(i,ui.Box {}) {mut v=>
+                        poradiff.ui.diff_row(mut v,p.patch.doc,layout,i,width,t,metrics)
+                    }
                 }
-                if shown<p.patch.lines.len() {more_review(s,mut v,t,.Diff)}
+                if shown<count {more_review(s,mut v,t,.Diff)}
             }
         }
-        let _=small
         let _ = details
     }
 }

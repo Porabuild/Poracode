@@ -1,0 +1,373 @@
+namespace poradiff
+
+/// Resolve one conflict on a fresh parse and return the resulting source text.
+priv fn conflict_test_resolved(source: str, index: u64, resolution: Resolution) -> str {
+    let file = UnresolvedFile.parse(source)
+    let ok = file.resolve_at(index, resolution, 0)
+    assert ok
+    file.source.clone()
+}
+
+/// Resolve all conflicts on a fresh parse and return the resulting source text.
+priv fn conflict_test_resolved_all(source: str, resolution: Resolution) -> str {
+    let file = UnresolvedFile.parse(source)
+    let ok = file.resolve_all(resolution, 0)
+    assert ok
+    file.source.clone()
+}
+
+/// Compare an optional range against expected inclusive one-based line bounds.
+priv fn conflict_test_range_eq(range: Option<ConflictRange>, start_line: u64, end_line: u64) -> bool {
+    match range {
+        .Some(value) => value.start_line == start_line && value.end_line == end_line,
+        .None => false,
+    }
+}
+
+test "plain text and empty input have no conflicts" {
+    let plain = UnresolvedFile.parse("hello\nworld")
+    assert plain.conflicts.len() == 0
+    assert !plain.has_conflicts()
+    assert plain.source == "hello\nworld"
+    assert plain.generation == 0
+    let empty = UnresolvedFile.parse("")
+    assert empty.conflicts.len() == 0
+    assert !empty.has_conflicts()
+    assert empty.source == ""
+    assert empty.generation == 0
+}
+
+test "single conflict reports lines ranges labels and marker length" {
+    let src = "line a\n<<<<<<< HEAD\ncurrent 1\ncurrent 2\n=======\nincoming 1\n>>>>>>> feature/x\nline b\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.has_conflicts()
+    assert file.conflicts[0].current_header_line == 2
+    assert file.conflicts[0].base_header_line == .None
+    assert file.conflicts[0].separator_line == 5
+    assert file.conflicts[0].incoming_footer_line == 7
+    assert file.conflicts[0].current_label == "HEAD"
+    assert file.conflicts[0].incoming_label == "feature/x"
+    assert file.conflicts[0].base_label == ""
+    assert file.conflicts[0].current_range.start_line == 3
+    assert file.conflicts[0].current_range.end_line == 4
+    assert file.conflicts[0].incoming_range.start_line == 6
+    assert file.conflicts[0].incoming_range.end_line == 6
+    assert file.conflicts[0].full_range.start_line == 2
+    assert file.conflicts[0].full_range.end_line == 7
+    assert file.conflicts[0].marker_length == 7
+    assert file.conflicts[0].base_range.is_none()
+}
+
+test "single conflict resolves current incoming and both" {
+    let src = "line a\n<<<<<<< HEAD\ncurrent 1\ncurrent 2\n=======\nincoming 1\n>>>>>>> feature/x\nline b\n"
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "line a\ncurrent 1\ncurrent 2\nline b\n"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "line a\nincoming 1\nline b\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "line a\ncurrent 1\ncurrent 2\nincoming 1\nline b\n"
+    assert Resolution.Current != Resolution.Incoming
+    assert Resolution.Both == Resolution.Both
+}
+
+test "empty current side resolves like the reference actions" {
+    let eof = "<<<<<<< HEAD\n=======\nx\n>>>>>>> b"
+    let file = UnresolvedFile.parse(eof)
+    assert file.conflicts[0].current_range.start_line == 2
+    assert file.conflicts[0].current_range.end_line == 1
+    assert file.conflicts[0].incoming_range.start_line == 3
+    assert file.conflicts[0].incoming_range.end_line == 3
+    assert conflict_test_resolved(eof, 0, Resolution.Current) == ""
+    assert conflict_test_resolved(eof, 0, Resolution.Incoming) == "x"
+    assert conflict_test_resolved(eof, 0, Resolution.Both) == "x"
+    let with_newline = "<<<<<<< HEAD\n=======\nx\n>>>>>>> b\n"
+    assert conflict_test_resolved(with_newline, 0, Resolution.Current) == ""
+    assert conflict_test_resolved(with_newline, 0, Resolution.Incoming) == "x\n"
+    assert conflict_test_resolved(with_newline, 0, Resolution.Both) == "x\n"
+}
+
+test "diff3 conflict captures base separately and drops it on resolve" {
+    let src = "<<<<<<< HEAD\nours\n||||||| merged common ancestors\nbase\n=======\ntheirs\n>>>>>>> branch\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].base_header_line == .Some(3)
+    assert file.conflicts[0].separator_line == 5
+    assert file.conflicts[0].incoming_footer_line == 7
+    assert file.conflicts[0].base_label == "merged common ancestors"
+    assert file.conflicts[0].current_range.start_line == 2
+    assert file.conflicts[0].current_range.end_line == 2
+    assert conflict_test_range_eq(file.conflicts[0].base_range, 4, 4)
+    assert file.conflicts[0].incoming_range.start_line == 6
+    assert file.conflicts[0].incoming_range.end_line == 6
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "ours\n"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "theirs\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "ours\ntheirs\n"
+}
+
+test "zdiff3 common lines stay outside the conflict" {
+    let src = "common top\n<<<<<<< HEAD\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> feature\ncommon bottom\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts[0].base_header_line == .Some(4)
+    assert conflict_test_range_eq(file.conflicts[0].base_range, 5, 5)
+    assert file.conflicts[0].current_range.start_line == 3
+    assert file.conflicts[0].current_range.end_line == 3
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "common top\nours\ncommon bottom\n"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "common top\ntheirs\ncommon bottom\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "common top\nours\ntheirs\ncommon bottom\n"
+}
+
+test "diff3 base may be empty and unlabeled" {
+    let src = "<<<<<<< HEAD\nours\n|||||||\n=======\ntheirs\n>>>>>>> branch\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts[0].base_header_line == .Some(3)
+    assert file.conflicts[0].base_label == ""
+    assert conflict_test_range_eq(file.conflicts[0].base_range, 4, 3)
+    assert file.conflicts[0].current_range.start_line == 2
+    assert file.conflicts[0].current_range.end_line == 2
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "ours\n"
+}
+
+test "diff3 empty current side drops base markers and content" {
+    let src = "<<<<<<< HEAD\n||||||| base\nbase-only\n=======\ntheirs\n>>>>>>> branch\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts[0].current_range.start_line == 2
+    assert file.conflicts[0].current_range.end_line == 1
+    assert conflict_test_range_eq(file.conflicts[0].base_range, 3, 3)
+    assert conflict_test_resolved(src, 0, Resolution.Current) == ""
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "theirs\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "theirs\n"
+}
+
+test "multiple conflicts resolve individually and reject stale generations" {
+    let src = "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b\nbetween\n<<<<<<< HEAD\np\n=======\nq\n>>>>>>> b\nend\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 2
+    assert file.conflicts[0].current_header_line == 2
+    assert file.conflicts[1].current_header_line == 8
+    assert file.generation == 0
+    assert !file.resolve_at(0, Resolution.Current, 1)
+    assert file.generation == 0
+    assert file.source == src
+    assert !file.resolve_at(5, Resolution.Current, 0)
+    assert file.generation == 0
+    assert !file.resolve_all(Resolution.Current, 1)
+    assert file.source == src
+    assert file.resolve_at(0, Resolution.Current, 0)
+    assert file.generation == 1
+    assert file.source == "a\nx\nbetween\n<<<<<<< HEAD\np\n=======\nq\n>>>>>>> b\nend\n"
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_header_line == 4
+    assert !file.resolve_at(0, Resolution.Incoming, 0)
+    assert file.generation == 1
+    assert file.source == "a\nx\nbetween\n<<<<<<< HEAD\np\n=======\nq\n>>>>>>> b\nend\n"
+    assert !file.resolve_all(Resolution.Incoming, 0)
+    assert file.generation == 1
+    assert file.resolve_all(Resolution.Incoming, 1)
+    assert file.generation == 2
+    assert file.conflicts.len() == 0
+    assert file.source == "a\nx\nbetween\nq\nend\n"
+    assert !file.resolve_at(0, Resolution.Current, 2)
+    assert file.resolve_all(Resolution.Current, 2)
+    assert file.generation == 2
+    assert file.source == "a\nx\nbetween\nq\nend\n"
+    let reparse = UnresolvedFile.parse(file.source)
+    assert reparse.generation == 0
+    assert reparse.conflicts.len() == 0
+}
+
+test "resolve_at targets chosen conflict and both keeps current then incoming" {
+    let src = "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b\nbetween\n<<<<<<< HEAD\np\n=======\nq\n>>>>>>> b\nend\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.resolve_at(1, Resolution.Incoming, 0)
+    assert file.generation == 1
+    assert file.source == "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b\nbetween\nq\nend\n"
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_label == "HEAD"
+    assert file.resolve_at(0, Resolution.Both, 1)
+    assert file.generation == 2
+    assert file.conflicts.len() == 0
+    assert file.source == "a\nx\ny\nbetween\nq\nend\n"
+}
+
+test "resolve_all applies the same resolution to every conflict" {
+    let src = "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b\nbetween\n<<<<<<< HEAD\np\n=======\nq\n>>>>>>> b\nend\n"
+    assert conflict_test_resolved_all(src, Resolution.Both) == "a\nx\ny\nbetween\np\nq\nend\n"
+    assert conflict_test_resolved_all(src, Resolution.Incoming) == "a\ny\nbetween\nq\nend\n"
+    assert conflict_test_resolved_all(src, Resolution.Current) == "a\nx\nbetween\np\nend\n"
+}
+
+test "malformed conflicts without separator or footer are ignored" {
+    let no_sep = "<<<<<<< HEAD\nfoo\n>>>>>>> b\n"
+    let first = UnresolvedFile.parse(no_sep)
+    assert first.conflicts.len() == 0
+    assert first.source == no_sep
+    let unterminated = "<<<<<<< HEAD\nfoo\n=======\nbar\n"
+    let second = UnresolvedFile.parse(unterminated)
+    assert second.conflicts.len() == 0
+    assert second.source == unterminated
+}
+
+test "unmatched markers outside a complete block are ignored" {
+    let src = ">>>>>>> stray\n=======\n||||||| base\ntext\n<<<<<<< alone\nplain\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 0
+    assert file.source == src
+}
+
+test "nested opener abandons the outer block and recovers at the inner one" {
+    let src = "<<<<<<< HEAD\nbroken\n<<<<<<< HEAD\ngood\n=======\ngood2\n>>>>>>> b"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_header_line == 3
+    assert file.conflicts[0].separator_line == 5
+    assert file.conflicts[0].incoming_footer_line == 7
+    assert file.conflicts[0].full_range.start_line == 3
+    assert file.conflicts[0].full_range.end_line == 7
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "<<<<<<< HEAD\nbroken\ngood"
+}
+
+test "nested opener inside a terminated outer block recovers the inner block" {
+    let src = "<<<<<<< A\nouter\n<<<<<<< B\ninner\n=======\nin\n>>>>>>> b\n=======\ntail\n>>>>>>> c\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_header_line == 3
+    assert file.conflicts[0].current_label == "B"
+    assert file.conflicts[0].incoming_label == "b"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "<<<<<<< A\nouter\nin\n=======\ntail\n>>>>>>> c\n"
+}
+
+test "nested opener with a different marker length still aborts the outer block" {
+    let src = "<<<<<<< A\nouter\n<<<<<<<<< B\ninner\n=========\nin\n>>>>>>>>> b\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_header_line == 3
+    assert file.conflicts[0].marker_length == 9
+}
+
+test "CRLF markers parse and resolutions preserve CRLF" {
+    let src = "line a\r\n<<<<<<< HEAD\r\ncurrent 1\r\ncurrent 2\r\n=======\r\nincoming 1\r\n>>>>>>> feature/x\r\nline b\r\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_label == "HEAD"
+    assert file.conflicts[0].incoming_label == "feature/x"
+    assert file.conflicts[0].current_header_line == 2
+    assert file.conflicts[0].current_range.start_line == 3
+    assert file.conflicts[0].current_range.end_line == 4
+    assert file.conflicts[0].separator_line == 5
+    assert file.conflicts[0].incoming_range.start_line == 6
+    assert file.conflicts[0].incoming_range.end_line == 6
+    assert file.conflicts[0].incoming_footer_line == 7
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "line a\r\ncurrent 1\r\ncurrent 2\r\nline b\r\n"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "line a\r\nincoming 1\r\nline b\r\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "line a\r\ncurrent 1\r\ncurrent 2\r\nincoming 1\r\nline b\r\n"
+}
+
+test "CRLF diff3 resolution keeps CRLF and excludes base" {
+    let src = "pre\r\n<<<<<<< HEAD\r\nours\r\n||||||| base\r\nmid\r\n=======\r\ntheirs\r\n>>>>>>> branch\r\npost\r\n"
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "pre\r\nours\r\npost\r\n"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "pre\r\ntheirs\r\npost\r\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "pre\r\nours\r\ntheirs\r\npost\r\n"
+}
+
+test "EOF conflicts keep the presence or absence of the final newline" {
+    let with_newline = "prefix\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b\n"
+    assert conflict_test_resolved(with_newline, 0, Resolution.Current) == "prefix\nx\n"
+    assert conflict_test_resolved(with_newline, 0, Resolution.Incoming) == "prefix\ny\n"
+    assert conflict_test_resolved(with_newline, 0, Resolution.Both) == "prefix\nx\ny\n"
+    let no_newline = "prefix\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b"
+    let file = UnresolvedFile.parse(no_newline)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_header_line == 2
+    assert file.conflicts[0].incoming_footer_line == 6
+    assert file.conflicts[0].full_range.start_line == 2
+    assert file.conflicts[0].full_range.end_line == 6
+    assert conflict_test_resolved(no_newline, 0, Resolution.Current) == "prefix\nx"
+    assert conflict_test_resolved(no_newline, 0, Resolution.Incoming) == "prefix\ny"
+    assert conflict_test_resolved(no_newline, 0, Resolution.Both) == "prefix\nx\ny"
+}
+
+test "CRLF EOF conflict without final newline stays without one" {
+    let src = "pre\r\n<<<<<<< HEAD\r\ncur\r\n=======\r\ninc\r\n>>>>>>> b"
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "pre\r\ncur"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "pre\r\ninc"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "pre\r\ncur\r\ninc"
+}
+
+test "non-ASCII labels and content survive parsing and resolution" {
+    let src = "привет\n<<<<<<< ветка-источник\nтекущая строка 🚀\n=======\nвходящая строка\n>>>>>>> ветка-цель\nконец\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].current_label == "ветка-источник"
+    assert file.conflicts[0].incoming_label == "ветка-цель"
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "привет\nтекущая строка 🚀\nконец\n"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "привет\nвходящая строка\nконец\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "привет\nтекущая строка 🚀\nвходящая строка\nконец\n"
+}
+
+test "labels are optional and trimmed and separator allows trailing whitespace" {
+    let bare = "<<<<<<<\ncur\n=======\ninc\n>>>>>>>\n"
+    let bare_file = UnresolvedFile.parse(bare)
+    assert bare_file.conflicts.len() == 1
+    assert bare_file.conflicts[0].current_label == ""
+    assert bare_file.conflicts[0].incoming_label == ""
+    assert conflict_test_resolved(bare, 0, Resolution.Current) == "cur\n"
+    let padded = "<<<<<<<   HEAD  \ncur\n=======   \ninc\n>>>>>>>  feature/x  \n"
+    let padded_file = UnresolvedFile.parse(padded)
+    assert padded_file.conflicts.len() == 1
+    assert padded_file.conflicts[0].current_label == "HEAD"
+    assert padded_file.conflicts[0].incoming_label == "feature/x"
+    assert conflict_test_resolved(padded, 0, Resolution.Both) == "cur\ninc\n"
+}
+
+test "longer marker runs parse diff3 labels and resolve" {
+    let src = "pre\n<<<<<<<<< HEAD\ncurrent\n||||||||| base\nbase text\n=========\nincoming\n>>>>>>>>> feature\npost\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].marker_length == 9
+    assert file.conflicts[0].current_header_line == 2
+    assert file.conflicts[0].base_header_line == .Some(4)
+    assert file.conflicts[0].separator_line == 6
+    assert file.conflicts[0].incoming_footer_line == 8
+    assert file.conflicts[0].full_range.start_line == 2
+    assert file.conflicts[0].full_range.end_line == 8
+    assert file.conflicts[0].current_range.start_line == 3
+    assert file.conflicts[0].current_range.end_line == 3
+    assert conflict_test_range_eq(file.conflicts[0].base_range, 5, 5)
+    assert file.conflicts[0].incoming_range.start_line == 7
+    assert file.conflicts[0].incoming_range.end_line == 7
+    assert file.conflicts[0].current_label == "HEAD"
+    assert file.conflicts[0].base_label == "base"
+    assert file.conflicts[0].incoming_label == "feature"
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "pre\ncurrent\npost\n"
+    assert conflict_test_resolved(src, 0, Resolution.Incoming) == "pre\nincoming\npost\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "pre\ncurrent\nincoming\npost\n"
+}
+
+test "shorter marker runs do not close a longer marker block" {
+    let src = "<<<<<<<<< HEAD\ncur\n=======\nstill cur\n>>>>>>> b\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 0
+    assert file.source == src
+}
+
+test "equal runs of another length stay content" {
+    let src = "<<<<<<< HEAD\ncur\n========\nincoming-like\n=======\ntheirs\n>>>>>>> b\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts.len() == 1
+    assert file.conflicts[0].separator_line == 5
+    assert file.conflicts[0].incoming_footer_line == 7
+    assert file.conflicts[0].current_range.start_line == 2
+    assert file.conflicts[0].current_range.end_line == 4
+    assert conflict_test_resolved(src, 0, Resolution.Current) == "cur\n========\nincoming-like\n"
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "cur\n========\nincoming-like\ntheirs\n"
+}
+
+test "both keeps current then incoming byte-for-byte without re-diffing" {
+    let src = "keep\n<<<<<<< H\n  same  \n\n=======\n\tsame\t\nsame\n>>>>>>> I\nend\n"
+    let file = UnresolvedFile.parse(src)
+    assert file.conflicts[0].current_range.start_line == 3
+    assert file.conflicts[0].current_range.end_line == 4
+    assert file.conflicts[0].incoming_range.start_line == 6
+    assert file.conflicts[0].incoming_range.end_line == 7
+    assert conflict_test_resolved(src, 0, Resolution.Both) == "keep\n  same  \n\n\tsame\t\nsame\nend\n"
+    let duplicates = "<<<<<<< H\ndup\ndup\n=======\ndup\n>>>>>>> I\n"
+    assert conflict_test_resolved(duplicates, 0, Resolution.Both) == "dup\ndup\ndup\n"
+}

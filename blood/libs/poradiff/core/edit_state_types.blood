@@ -1,0 +1,220 @@
+namespace poradiff
+
+/// Default maximum number of inactive retained sessions kept per item kind.
+pub const EDIT_STATE_DEFAULT_CAPACITY: u64 = 100
+
+/// Default maximum number of combined undo and redo entries per session.
+pub const EDIT_STATE_DEFAULT_HISTORY_ENTRIES: u64 = 100
+
+/// Default maximum retained undo/redo delta bytes per session (1 MiB).
+pub const EDIT_STATE_DEFAULT_HISTORY_BYTES: u64 = 1_048_576
+
+/// Per-span accounting overhead added to retained delta text bytes.
+pub const EDIT_STATE_HISTORY_SPAN_OVERHEAD_BYTES: u64 = 32
+
+/// Item namespace for editable sessions. File and file-diff keys are independent.
+@derive(Copy, Eq)
+pub enum EditStateKind {
+    /// A standalone editable file item.
+    File
+    /// An editable new side of a diff item with an old-side baseline.
+    FileDiff
+}
+
+/// Which end of a selection owns the caret when keyboard extension applies.
+@derive(Copy, Eq)
+pub enum EditStateDirection {
+    /// The caret is at the selection end.
+    Forward
+    /// The caret is at the selection start.
+    Backward
+    /// Collapsed caret or no preferred extension side.
+    None
+}
+
+/// Selection or cursor state in UTF-8 byte offsets on grapheme boundaries.
+/// `start <= end`; collapsed selections normalize their direction to `None`.
+@derive(Copy, Eq)
+pub struct EditStateSelection {
+    /// Inclusive start byte offset.
+    pub start: u64 = 0
+    /// Exclusive end byte offset; equal to `start` for a collapsed caret.
+    pub end: u64 = 0
+    /// Caret side for keyboard extension (`None` when collapsed).
+    pub direction: EditStateDirection = .None
+}
+
+/// Collapsed caret selection at `offset`.
+pub fn EditStateSelection.caret(offset: u64) -> EditStateSelection {
+    EditStateSelection { start: offset, end: offset, direction: .None }
+}
+
+/// Retained viewport checkpoint in integer CSS-like pixels.
+@derive(Copy, Eq)
+pub struct EditStateView {
+    /// Surface-local horizontal scroll offset.
+    pub scroll_left: u64 = 0
+    /// Vertical scroll offset; applied and retained only for an owned viewport.
+    pub scroll_top: u64 = 0
+}
+
+/// One normalized text replacement over UTF-8 byte offsets.
+pub struct EditStateEdit {
+    /// Inclusive start byte offset on a grapheme boundary.
+    pub start: u64 = 0
+    /// Exclusive end byte offset on a grapheme boundary.
+    pub end: u64 = 0
+    /// Replacement text inserted for `start..end`.
+    pub text: str = ""
+}
+
+/// Configuration for a new `EditStateManager`.
+@derive(Copy, Eq)
+pub struct EditStateConfig {
+    /// Maximum inactive sessions retained per kind namespace.
+    pub capacity: u64 = EDIT_STATE_DEFAULT_CAPACITY
+    /// Maximum combined undo and redo entries per session.
+    pub history_max_entries: u64 = EDIT_STATE_DEFAULT_HISTORY_ENTRIES
+    /// Maximum combined undo and redo delta bytes per session.
+    pub history_max_bytes: u64 = EDIT_STATE_DEFAULT_HISTORY_BYTES
+}
+
+/// Input for acquiring or replacing an item's source.
+/// Source compatibility compares `revision`, `name`, `language` and `baseline`;
+/// `contents` seeds a fresh document, and initial selections/view apply only
+/// when a fresh document is created.
+pub struct EditStateOpen {
+    /// Caller-owned source revision; bump it to invalidate retained state.
+    pub revision: u64 = 0
+    /// File name retained with the session.
+    pub name: str = ""
+    /// Language identifier retained with the session.
+    pub language: str = ""
+    /// FileDiff old-side baseline; empty for standalone files.
+    pub baseline: str = ""
+    /// Fresh document contents (new side for a diff).
+    pub contents: str = ""
+    /// Whether the editor exclusively owns the vertical viewport.
+    pub owns_vertical: bool = false
+    /// Initial selections for a fresh document; ignored when resuming.
+    pub selections: Vec<EditStateSelection> = []
+    /// Initial view checkpoint for a fresh document; ignored when resuming.
+    pub view: EditStateView = EditStateView {}
+}
+
+/// Opaque token proving ownership of one active session.
+@derive(Copy, Eq)
+pub struct EditStateOwner {
+    /// Unique monotonically increasing token; never reused after release.
+    pub token: u64
+}
+
+/// Revision checkpoint used to reject stale messages for an active session.
+@derive(Copy, Eq)
+pub struct EditStateStamp {
+    /// Active session owner captured when the message was produced.
+    pub owner: EditStateOwner
+    /// Document content revision at capture time.
+    pub document_revision: u64
+    /// External source revision at capture time.
+    pub source_revision: u64
+}
+
+/// Selective clear flags for an inactive retained session. All false or
+/// `document` removes the complete entry; `editor` clears selections and view.
+@derive(Copy, Eq)
+pub struct EditStateClearOptions {
+    /// Clear undo and redo history while keeping the document draft.
+    pub history: bool = false
+    /// Clear retained selections and cursor state.
+    pub selections: bool = false
+    /// Clear retained horizontal and vertical scroll offsets.
+    pub view: bool = false
+    /// Clear both selections and view state.
+    pub editor: bool = false
+    /// Remove the complete entry because history and editor state depend on it.
+    pub document: bool = false
+}
+
+/// Retained undo/redo accounting for one session.
+@derive(Copy, Eq)
+pub struct EditStateHistoryStats {
+    /// Number of undoable entries.
+    pub undo_entries: u64 = 0
+    /// Number of redoable entries.
+    pub redo_entries: u64 = 0
+    /// Retained delta text bytes plus per-span overhead across both stacks.
+    pub bytes: u64 = 0
+    /// Configured maximum combined entry count.
+    pub max_entries: u64 = 0
+    /// Configured maximum retained delta bytes.
+    pub max_bytes: u64 = 0
+}
+
+/// Result of an apply, undo, redo or source replacement.
+@derive(Copy, Eq)
+pub struct EditStateApply {
+    /// Document revision after the operation.
+    pub document_revision: u64 = 0
+    /// External source revision after the operation.
+    pub source_revision: u64 = 0
+    /// True when the document changed and revisions advanced.
+    pub changed: bool = false
+}
+
+/// Complete read-only copy of an active or inactive retained session.
+pub struct EditStateSnapshot {
+    /// Item kind namespace.
+    pub kind: EditStateKind = .File
+    /// Stable key within the kind namespace.
+    pub key: str = ""
+    /// True while the session has an active editor owner.
+    pub active: bool = false
+    /// Active owner token, or `None` for an inactive retained entry.
+    pub owner: Option<EditStateOwner> = .None
+    /// External source revision.
+    pub source_revision: u64 = 0
+    /// Current document content revision.
+    pub document_revision: u64 = 0
+    /// Retained file name.
+    pub name: str = ""
+    /// Retained language identifier.
+    pub language: str = ""
+    /// Retained FileDiff old-side baseline.
+    pub baseline: str = ""
+    /// Current editable document contents.
+    pub contents: str = ""
+    /// Current selections and cursor positions.
+    pub selections: Vec<EditStateSelection> = []
+    /// Retained viewport checkpoint.
+    pub view: EditStateView = EditStateView {}
+    /// Whether vertical scroll is retained for the session.
+    pub owns_vertical: bool = false
+    /// Retained history accounting.
+    pub history: EditStateHistoryStats = EditStateHistoryStats {}
+}
+
+/// Failure returned by edit-state text validation and session operations.
+@derive(Copy, Eq)
+pub enum EditStateError {
+    /// The same kind and key already has an active owner.
+    AlreadyActive(EditStateKind)
+    /// The owner token is not active (released, replaced or unknown).
+    StaleOwner
+    /// The message's document revision does not match the active session.
+    StaleRevision(u64, u64)
+    /// The message's source revision does not match the active session.
+    StaleSource(u64, u64)
+    /// Span bounds are reversed or outside the document.
+    InvalidSpan(u64, u64)
+    /// An offset is not on a UTF-8 grapheme boundary.
+    InvalidBoundary(u64)
+    /// Selection bounds are reversed or outside the document.
+    InvalidSelection(u64, u64)
+    /// Two normalized edits overlap; the second start and previous end are reported.
+    OverlappingEdits(u64, u64)
+    /// The owner token counter cannot advance without wrapping.
+    TokenExhausted
+    /// The document revision counter cannot advance without wrapping.
+    RevisionExhausted
+}

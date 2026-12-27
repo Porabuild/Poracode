@@ -96,11 +96,14 @@ priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Ite
                     size: 11.0, face: ui.FACE_MEDIUM, muted: true, width: .Fill
                 })
             }
-            if section.part.language == "diff" && tool.patch is .Some(patch) && patch.source == section.part.text {
-                for i in 0..std.num.min(tool.shown,patch.lines.len()) {
-                    v.row_ix(i,ui.Box {}) { mut v => paint_line(mut v, patch.lines[i], t) }
+            if section.part.language == "diff" && tool.patch is .Some(patch) && patch.doc.source == section.part.text {
+                let width=s.appearance.column(v.width())
+                let count=patch.doc.view.count(.Unified)
+                let metrics=poradiff.ui.Metrics {compact:width<640.0}
+                for i in 0..std.num.min(tool.shown,count) {
+                    v.row_ix(i,ui.Box {}) { mut v => poradiff.ui.diff_row(mut v,patch.doc,.Unified,i,width,t,metrics) }
                 }
-                if tool.shown < patch.lines.len() { more(s,mut v,index) }
+                if tool.shown < count { more(s,mut v,index) }
             } else {
                 v.row("line", ui.Box { gap: 3.0, align: .Start }) { mut v =>
                     if !section.prefix.is_empty() {

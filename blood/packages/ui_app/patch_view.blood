@@ -1,0 +1,99 @@
+namespace ui_app
+
+/// The review panel and PR toolbar share the same two choices. A pressed
+/// icon always identifies the active view, including automatic layout.
+priv fn patch_layout(s:Model,mut v:ui.View<Msg>,layout:poradiff.Layout,move unified:Msg,move split:Msg) {
+    let side:f32=if compact(s.surface,v.width()) {36.0} else {24.0}
+    let style=ActionStyle {height:std.f32.min(side,28.0),width:side,glyph:14.0,center:true,label:false,inset:0.0}
+    let active=layout==.Split
+    action(mut v,"unified",s.catalog.text("Unified view"),"",s.theme,
+        ActionStyle {icon:.Some(.Rows2),active:!active,muted:active,toggle:.Some(!active),..style},move unified)
+    action(mut v,"split",s.catalog.text("Split view"),"",s.theme,
+        ActionStyle {icon:.Some(.Columns2),active,muted:!active,toggle:.Some(active),..style},move split)
+}
+
+priv fn git_layout(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let repo=s.git.repo
+    if repo.patch.doc.lines.is_empty() || width<220.0 {return}
+    let revision=repo.revision
+    if width>=300.0 && repo.patch.has_hidden_context() && (!repo.patch.doc.partial || s.connection.can_call("getGitFileContent")) {
+        let side:f32=if compact(s.surface,v.width()) {36.0} else {24.0}
+        action(mut v,"expand-context",s.catalog.text("Expand all"),"",s.theme,
+            ActionStyle {icon:.Some(.ChevronsUpDown),width:side,height:std.f32.min(side,28.0),glyph:14.0,center:true,label:false,
+                inset:0.0,muted:true,disabled:repo.loading || repo.dirty},.Git(.ExpandPatch {revision}))
+    }
+    patch_layout(s,mut v,repo.patch.layout(width,false),
+        .Git(.Layout {revision,value:.Unified}),.Git(.Layout {revision,value:.Split}))
+}
+
+priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,phone:bool) {
+    let patch=s.git.repo.patch
+    let doc=patch.doc
+    let layout=patch.layout(width,false)
+    let count=doc.view.count(layout)
+    let n=std.num.min(s.git.limit,count)
+    let metrics=poradiff.ui.Metrics {
+        height:if phone {19.2} else {20.0},gutter:34.0
+        compact:width<640.0,column:patch.column
+    }
+    // The full review and the phone page share the same 120-row switch.
+    // The viewport, not a growing page limit, bounds the retained scene.
+    if doc.view.count(.Unified)>120 {
+        let start=first_git_line(doc)
+        let pitch=metrics.height
+        let height=std.f32.min(count.saturating_sub(start).to_f32()*pitch,
+            std.f32.min(520.0,v.height()*0.62))
+        let frame=poradiff.ui.Viewport {width,height,metrics,top:patch.top}
+        let revision=s.git.repo.revision
+        poradiff.ui.patch_viewport(mut v,"window",doc,layout,frame,start,t,{event=>
+            let .Scroll {top,column}=event else {return Msg.Git(.ScrollPatch {revision,top:frame.top,column:metrics.column})}
+            Msg.Git(.ScrollPatch {revision,top,column})
+        }) {mut v,gap=>
+            hero.button(mut v,"expand",s.catalog.text("Expand"),t,
+                hero.Button {variant:.Ghost,size:.Sm,full_width:true},
+                .Git(.ExpandGap {revision,gap,version:doc.revision}))
+        }
+        return
+    }
+    let hunk=0u64
+    for i in 0..n {
+        let .Some(row)=doc.view.row(layout,i) else {continue}
+        if row.gap is .Some(gap) {
+            v.row_ix(i,ui.Box {}) {mut v=>
+                hero.button(mut v,"expand",s.catalog.text("Expand"),t,
+                    hero.Button {variant:.Ghost,size:.Sm,full_width:true},
+                    .Git(.ExpandGap {revision:s.git.repo.revision,gap,version:doc.revision}))
+            }
+            continue
+        }
+        let pos=if row.left.is_some() {row.left} else {row.right}
+        let .Some(index)=pos else {continue}
+        let line=doc.lines[index]
+        if line.kind==.Header || (line.kind==.Meta &&
+            (line.text.starts_with("diff --git ") || line.text.starts_with("index "))) {continue}
+        if line.kind==.Hunk {hunk+=1;if hunk==1 {continue}}
+        v.row_ix(i,ui.Box {}) {mut v=>
+            poradiff.ui.diff_row(mut v,doc,layout,i,width,t,metrics)
+        }
+    }
+    if n<count {
+        hero.button(mut v,if phone {"more"} else {"continue"},s.catalog.text("Show more"),t,
+            hero.Button {variant:.Ghost,full_width:true},.Git(.ContinueDiff))
+    } else if count==0 {
+        let label=if phone {"Binary file or no diff available"} else {"No changes to display"}
+        hero.text(mut v,"empty",s.catalog.text(label),t,hero.Text {muted:true,size:12.0,width:.Fill})
+    }
+}
+
+/// File headers repeat the enclosing card. Retain mode, rename and
+/// binary metadata, even when there is no textual hunk.
+priv fn first_git_line(doc:poradiff.FileDiff) -> u64 {
+    for i in 0..doc.lines.len() {
+        let line=doc.lines[i]
+        if line.kind==.Hunk {return i+1}
+        if line.kind==.Header || (line.kind==.Meta &&
+            (line.text.starts_with("diff --git ") || line.text.starts_with("index "))) {continue}
+        return i
+    }
+    0
+}

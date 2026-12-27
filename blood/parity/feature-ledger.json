@@ -2491,7 +2491,7 @@
       "id": "procedure:getGitDiff",
       "scope": "session:read",
       "status": "partial",
-      "proofs": ["git-review"]
+      "proofs": ["git-review", "shared-diff-controls"]
     },
     {
       "id": "procedure:getGitDiffBatch",
@@ -2502,8 +2502,8 @@
     {
       "id": "procedure:getGitFileContent",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-patch-display"]
     },
     {
       "id": "procedure:getGitStatus",
@@ -5420,7 +5420,7 @@
       "id": "view:GitReviewOverlay",
       "source": "src/renderer/views/GitReviewOverlay",
       "status": "partial",
-      "proofs": ["compact-workspace", "git-review"]
+      "proofs": ["compact-workspace", "git-review", "shared-diff-controls"]
     },
     {
       "id": "view:GlobalTerminalPanel",
@@ -5467,8 +5467,8 @@
     {
       "id": "view:PullRequestsView",
       "source": "src/renderer/views/PullRequestsView",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["shared-diff-controls"]
     },
     {
       "id": "view:QuickComposerOverlay",

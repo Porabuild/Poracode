@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import catalogs
+import libraries
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -110,15 +111,16 @@ def sources(reference, translations):
 
 
 def audit_packages(providers):
-    findings = []
+    findings = libraries.audit(ROOT)
     literals = "|".join(re.escape(name) for name in sorted(providers, key=len, reverse=True))
     for path in sorted(ROOT.rglob("*")):
         if path.is_symlink():
             findings.append(f"symlink in Blood checkout: {path.name}")
             continue
-        if not path.is_relative_to(ROOT / "packages") or path.suffix not in {".blood", ".c", ".h", ".js"}:
+        relative = path.relative_to(ROOT)
+        if relative.parts[0] not in {"packages", "libs"} or path.suffix not in {".blood", ".c", ".h", ".js"}:
             continue
-        pkg = path.relative_to(ROOT / "packages").parts[0]
+        pkg = relative.parts[1]
         code = path.read_text(encoding="utf-8")
         label = path.relative_to(ROOT).as_posix()
         if "ui.desktop" in code or "ui.inbox.darwin" in code:
@@ -154,7 +156,7 @@ def proof_index(proofs, entries, suites):
         if not implementations or not checks:
             raise ValueError(f"missing evidence for {name}")
         for source in implementations:
-            if not source.startswith(("packages/", "scripts/")) or "_tests." in source or not proof_file(source).strip():
+            if not source.startswith(("packages/", "libs/", "scripts/")) or "_tests." in source or not proof_file(source).strip():
                 raise ValueError(f"implementation missing in {name}")
         for target in checks:
             file, separator, anchor = target.partition("#")

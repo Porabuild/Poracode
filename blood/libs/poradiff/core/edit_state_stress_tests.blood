@@ -1,0 +1,369 @@
+namespace poradiff
+
+priv fn edit_state_stress_edit(start: u64, end: u64, text: str) -> EditStateEdit {
+    EditStateEdit { start, end, text: text.clone() }
+}
+
+priv fn edit_state_stress_file(contents: str, revision: u64) -> EditStateOpen {
+    EditStateOpen { contents: contents.clone(), revision }
+}
+
+test "edit state stress: large bounded history keeps newest entries and clears redo on branch" {
+    let manager = EditStateManager.with_config(EditStateConfig {
+        capacity: 4
+        history_max_entries: 8
+        history_max_bytes: 1_000_000
+    })
+    let owner = manager.acquire(.File, "hist", edit_state_stress_file("abcdefghij", 1))?
+    let length = 10u64
+    for _ in 0..120 {
+        let _ = manager.apply(owner, [edit_state_stress_edit(length, length, "x")])?
+        length += 1
+    }
+    let state = manager.get(.File, "hist")
+    assert state.is_some()
+    if state is .Some(s) {
+        assert s.history.undo_entries == 8 && s.history.redo_entries == 0
+        assert s.contents.len() == 130 && s.document_revision == 120
+        assert s.history.bytes <= 1_000_000
+    }
+    let changed_undos = 0u64
+    for _ in 0..12 {
+        let result = manager.undo(owner)?
+        if result.changed { changed_undos += 1 }
+    }
+    assert changed_undos == 8
+    let after_undo = manager.get(.File, "hist")
+    if after_undo is .Some(s) {
+        assert s.contents.len() == 122 && s.history.undo_entries == 0 && s.history.redo_entries == 8
+    }
+    let extra_undo = manager.undo(owner)?
+    assert !extra_undo.changed
+    let _ = manager.redo(owner)?
+    let _ = manager.redo(owner)?
+    let after_redo = manager.get(.File, "hist")
+    if after_redo is .Some(s) {
+        assert s.contents.len() == 124 && s.history.undo_entries == 2 && s.history.redo_entries == 6
+    }
+    let _ = manager.apply(owner, [edit_state_stress_edit(124, 124, "Z")])?
+    let branched = manager.get(.File, "hist")
+    if branched is .Some(s) {
+        assert s.contents.len() == 125 && s.history.redo_entries == 0 && s.history.undo_entries == 3
+    }
+    assert manager.release(owner)
+}
+
+test "edit state stress: history stores deltas under a small byte budget" {
+    let manager = EditStateManager.with_config(EditStateConfig {
+        capacity: 2
+        history_max_entries: 64
+        history_max_bytes: 4096
+    })
+    let original = std.text.repeat("01234567", 8192)
+    let owner = manager.acquire(.File, "big", edit_state_stress_file(original, 1))?
+    for i in 0..40 {
+        let pos = i * 100u64
+        let _ = manager.apply(owner, [edit_state_stress_edit(pos, pos + 1, "X")])?
+    }
+    let state = manager.get(.File, "big")
+    assert state.is_some()
+    if state is .Some(s) {
+        assert s.history.undo_entries == 40
+        assert s.history.bytes == 40 * (1 + 1 + EDIT_STATE_HISTORY_SPAN_OVERHEAD_BYTES)
+        assert s.history.bytes < 4096 && s.contents.len() == 65536
+        assert s.contents.byte(0) == 'X' && s.contents.byte(3900) == 'X'
+        assert s.contents.byte(4000) == '0'
+    }
+    for _ in 0..40 {
+        let _ = manager.undo(owner)?
+    }
+    let restored = manager.get(.File, "big")
+    if restored is .Some(s) {
+        assert s.contents == original
+        assert s.history.undo_entries == 0 && s.history.redo_entries == 40
+        assert s.history.bytes == 40 * 34
+    }
+    for _ in 0..40 {
+        let _ = manager.redo(owner)?
+    }
+    let redone = manager.get(.File, "big")
+    if redone is .Some(s) {
+        assert s.contents.byte(3900) == 'X' && s.history.undo_entries == 40
+    }
+    assert manager.release(owner)
+}
+
+test "edit state stress: zero and tight history limits trim without changing documents" {
+    let unlimited = EditStateManager.with_config(EditStateConfig {
+        capacity: 3
+        history_max_entries: 16
+        history_max_bytes: 100_000
+    })
+    let owner = unlimited.acquire(.File, "a", edit_state_stress_file("abcdef", 1))?
+    let length = 6u64
+    for _ in 0..6 {
+        let _ = unlimited.apply(owner, [edit_state_stress_edit(length, length, "x")])?
+        length += 1
+    }
+    let retained = unlimited.acquire(.File, "b", edit_state_stress_file("ghijkl", 1))?
+    let _ = unlimited.apply(retained, [edit_state_stress_edit(0, 1, "G")])?
+    let _ = unlimited.apply(retained, [edit_state_stress_edit(1, 2, "H")])?
+    let _ = unlimited.apply(retained, [edit_state_stress_edit(2, 3, "I")])?
+    assert unlimited.release(retained)
+    unlimited.set_history_limits(2, 100_000)
+    let active = unlimited.get(.File, "a")
+    if active is .Some(s) {
+        assert s.history.undo_entries == 2 && s.history.max_entries == 2 && s.contents.len() == 12
+    }
+    let inactive = unlimited.get(.File, "b")
+    if inactive is .Some(s) {
+        assert s.history.undo_entries == 2 && s.contents == "GHIjkl" && s.document_revision == 3
+    }
+    unlimited.set_history_limits(2, 0)
+    let trimmed = unlimited.get(.File, "a")
+    if trimmed is .Some(s) {
+        assert s.history.undo_entries == 0 && s.history.bytes == 0 && s.history.max_bytes == 0
+        assert s.contents.len() == 12 && s.document_revision == 6
+    }
+    let inactive_trimmed = unlimited.get(.File, "b")
+    if inactive_trimmed is .Some(s) {
+        assert s.history.undo_entries == 0 && s.history.bytes == 0 && s.contents == "GHIjkl"
+    }
+    let none = EditStateManager.with_config(EditStateConfig {
+        capacity: 1
+        history_max_entries: 0
+        history_max_bytes: 0
+    })
+    let none_owner = none.acquire(.File, "z", edit_state_stress_file("abc", 1))?
+    let applied = none.apply(none_owner, [edit_state_stress_edit(0, 1, "A")])?
+    assert applied.changed && applied.document_revision == 1
+    let none_state = none.get(.File, "z")
+    if none_state is .Some(s) {
+        assert s.contents == "Abc" && s.history.undo_entries == 0 && s.history.bytes == 0
+    }
+    let undo_none = none.undo(none_owner)?
+    assert !undo_none.changed
+    let tiny = EditStateManager.with_config(EditStateConfig {
+        capacity: 1
+        history_max_entries: 4
+        history_max_bytes: 40
+    })
+    let tiny_owner = tiny.acquire(.File, "t", edit_state_stress_file("abc", 1))?
+    let big = std.text.repeat("z", 100)
+    let _ = tiny.apply(tiny_owner, [edit_state_stress_edit(0, 1, big)])?
+    let tiny_state = tiny.get(.File, "t")
+    if tiny_state is .Some(s) {
+        assert s.contents.len() == 102 && s.history.undo_entries == 0 && s.history.bytes == 0
+    }
+    let small = tiny.apply(tiny_owner, [edit_state_stress_edit(0, 1, "Q")])?
+    assert small.changed
+    let tiny_small = tiny.get(.File, "t")
+    if tiny_small is .Some(s) {
+        assert s.history.undo_entries == 1 && s.history.bytes <= 40 && s.contents.byte(0) == 'Q'
+    }
+    assert unlimited.release(owner) && none.release(none_owner) && tiny.release(tiny_owner)
+}
+
+test "edit state stress: adversarial spans and overflow bounds fail atomically" {
+    let manager = EditStateManager.with_config(EditStateConfig {
+        capacity: 2
+        history_max_entries: 4
+        history_max_bytes: 128
+    })
+    let owner = manager.acquire(.File, "adv", EditStateOpen {
+        contents: "abc"
+        revision: 1
+        selections: [EditStateSelection { start: 0, end: 1, direction: .Forward }]
+        view: EditStateView { scroll_left: 6, scroll_top: 0 }
+    })?
+    let _ = manager.apply(owner, [edit_state_stress_edit(1, 2, "B")])?
+    let bad_end = try {
+        let _ = manager.apply(owner, [edit_state_stress_edit(0, std.u64.MAX, "x")])?;
+        false
+    } catch {
+        EditStateError.InvalidSpan(_, _) => true
+        _ => ?
+    }
+    assert bad_end
+    let bad_start = try {
+        let _ = manager.apply(owner, [edit_state_stress_edit(std.u64.MAX, std.u64.MAX, "x")])?;
+        false
+    } catch {
+        EditStateError.InvalidSpan(_, _) => true
+        _ => ?
+    }
+    assert bad_start
+    let bad_selection = try {
+        manager.set_selections(owner, [EditStateSelection { start: 0, end: std.u64.MAX, direction: .None }])?;
+        false
+    } catch {
+        EditStateError.InvalidSelection(_, _) => true
+        _ => ?
+    }
+    assert bad_selection
+    let overflow_normalize = try {
+        let _ = edit_state_normalize_edits("abc", [edit_state_stress_edit(0, std.u64.MAX, "x")])?;
+        false
+    } catch {
+        EditStateError.InvalidSpan(_, _) => true
+        _ => ?
+    }
+    assert overflow_normalize
+    assert edit_state_snap_to_grapheme("abc", std.u64.MAX) == 3
+    assert edit_state_snap_to_grapheme("", std.u64.MAX) == 0
+    assert !edit_state_is_grapheme_boundary("abc", std.u64.MAX)
+    let untouched = manager.get(.File, "adv")
+    if untouched is .Some(s) {
+        assert s.contents == "aBc" && s.document_revision == 1 && s.history.undo_entries == 1
+        assert s.selections.len() == 1 && s.selections[0].end == 1 && s.view.scroll_left == 6
+    }
+    let _ = manager.apply(owner, [
+        edit_state_stress_edit(2, 3, "Z")
+        edit_state_stress_edit(0, 1, "X")
+    ])?
+    let reordered = manager.get(.File, "adv")
+    if reordered is .Some(s) {
+        assert s.contents == "XBZ" && s.document_revision == 2 && s.history.undo_entries == 2
+    }
+    let overlap = try {
+        let _ = manager.apply(owner, [
+            edit_state_stress_edit(0, 2, "X")
+            edit_state_stress_edit(1, 3, "Y")
+        ])?;
+        false
+    } catch {
+        EditStateError.OverlappingEdits(_, _) => true
+        _ => ?
+    }
+    assert overlap
+    let huge = std.text.repeat("z", 500)
+    let _ = manager.apply(owner, [edit_state_stress_edit(0, 3, huge)])?
+    let replaced = manager.get(.File, "adv")
+    if replaced is .Some(s) {
+        assert s.contents == huge && s.document_revision == 3
+        assert s.history.undo_entries == 0 && s.history.redo_entries == 0 && s.history.bytes == 0
+    }
+    let no_undo = manager.undo(owner)?
+    assert !no_undo.changed && no_undo.document_revision == 3
+    let no_edits: Vec<EditStateEdit> = []
+    let no_op = manager.apply(owner, no_edits.view_of())?
+    assert !no_op.changed
+    assert manager.release(owner)
+}
+
+test "edit state stress: LRU churn and capacity overflow never evict active sessions" {
+    let manager = EditStateManager.with_config(EditStateConfig {
+        capacity: 6
+        history_max_entries: 4
+        history_max_bytes: 4096
+    })
+    let active_a = manager.acquire(.File, "active-a", edit_state_stress_file("A", 1))?
+    let active_b = manager.acquire(.File, "active-b", edit_state_stress_file("B", 1))?
+    for i in 0..150 {
+        let key = "churn-$i"
+        let owner = manager.acquire(.File, key, edit_state_stress_file("doc", 1))?
+        if i % 3 == 0 {
+            let _ = manager.apply(owner, [edit_state_stress_edit(0, 1, "D")])?
+        }
+        assert manager.release(owner)
+        assert manager.inactive_count(.File) <= 6
+        assert manager.active_count() == 2
+        let live_a = manager.get(.File, "active-a")
+        if live_a is .Some(s) { assert s.active && s.contents == "A" }
+        let live_b = manager.get(.File, "active-b")
+        if live_b is .Some(s) { assert s.active && s.contents == "B" }
+    }
+    assert manager.inactive_count(.File) == 6
+    assert manager.get(.File, "churn-149").is_some()
+    assert manager.get(.File, "churn-0").is_none()
+    manager.set_capacity(2)
+    assert manager.capacity() == 2
+    assert manager.inactive_count(.File) == 2 && manager.active_count() == 2
+    assert manager.get(.File, "churn-149").is_some() && manager.get(.File, "churn-148").is_some()
+    assert manager.get(.File, "churn-147").is_none()
+    assert manager.clear_all() == 2
+    assert manager.active_count() == 2
+    for i in 0..80 {
+        let bucket = i % 5
+        let key = "cycle-$bucket"
+        let owner = manager.acquire(.File, key, edit_state_stress_file("cycle", 1))?
+        assert manager.release(owner)
+    }
+    assert manager.inactive_count(.File) <= 2
+    assert manager.release(active_b)
+    manager.set_capacity(0)
+    assert manager.inactive_count(.File) == 0
+    assert manager.get(.File, "active-a").is_some()
+    assert manager.clear_all() == 0
+    let fresh_owner = manager.acquire(.File, "fresh", edit_state_stress_file("fresh", 1))?
+    manager.set_capacity(1)
+    assert manager.release(active_a)
+    assert manager.inactive_count(.File) == 1
+    assert manager.release(fresh_owner)
+    assert manager.inactive_count(.File) == 1
+    assert manager.get(.File, "fresh").is_some() && manager.get(.File, "active-a").is_none()
+    let recreated = manager.acquire(.File, "active-a", edit_state_stress_file("new", 1))?
+    assert recreated.token != active_a.token
+    let stale_release = manager.release(active_a)
+    assert !stale_release
+    let stale_apply = try {
+        let _ = manager.apply(active_a, [edit_state_stress_edit(0, 1, "x")])?;
+        false
+    } catch {
+        EditStateError.StaleOwner => true
+        _ => ?
+    }
+    assert stale_apply
+    let after_stale = manager.get(.File, "active-a")
+    if after_stale is .Some(s) { assert s.active && s.contents == "new" && s.owner == .Some(recreated) }
+    assert manager.release(recreated)
+}
+
+test "edit state stress: repeated release and reacquire isolates stale owner tokens and stamps" {
+    let manager = EditStateManager.with_config(EditStateConfig {
+        capacity: 3
+        history_max_entries: 16
+        history_max_bytes: 1_000_000
+    })
+    let current = manager.acquire(.File, "tok", edit_state_stress_file("abc", 1))?
+    let owners = Vec.new<EditStateOwner>()
+    let length = 3u64
+    for i in 0..40 {
+        owners.push(current)
+        let _ = manager.apply(current, [edit_state_stress_edit(length, length, "x")])?
+        length += 1
+        let captured = manager.stamp(current)
+        assert captured.is_some()
+        let .Some(stamp) = captured else { return }
+        assert manager.release_at(stamp)
+        assert !manager.is_current(stamp)
+        assert !manager.release_at(stamp)
+        assert !manager.release(current)
+        let next_owner = manager.acquire(.File, "tok", EditStateOpen {
+            contents: "ignored"
+            revision: 1
+        })?
+        assert next_owner.token != current.token
+        if i % 8 == 0 {
+            let old_owner = owners[0]
+            let stale = try {
+                let _ = manager.apply(old_owner, [edit_state_stress_edit(0, 1, "Z")])?;
+                false
+            } catch {
+                EditStateError.StaleOwner => true
+                _ => ?
+            }
+            assert stale
+            assert manager.stamp(old_owner).is_none()
+        }
+        current = next_owner
+    }
+    let final_state = manager.get(.File, "tok")
+    assert final_state.is_some()
+    if final_state is .Some(s) {
+        assert s.active && s.contents.len() == 43 && s.document_revision == 40
+        assert s.history.undo_entries == 16 && s.history.bytes <= 1_000_000
+    }
+    assert manager.release(current)
+    assert manager.inactive_count(.File) == 1
+}

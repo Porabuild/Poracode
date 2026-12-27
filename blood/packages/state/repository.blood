@@ -24,6 +24,7 @@ pub struct Repository {
     priv selected: str = ""
     priv staged: bool = false
     priv owner: u64 = 0
+    priv journal_epoch: u64 = 0
     priv bound: u64 = 0
 }
 
@@ -48,6 +49,7 @@ pub fn Repository.target(mut repo: Repository, host: str, project: Project, work
     repo = Repository {
         host: host.clone(), project: project.id.clone(), worktree: worktree.clone(), location: move address
         bound: repo.bound + 1, active, loading: active != 0, dirty: true, revision: repo.revision + 1
+        journal_epoch: if active==0 {0u64} else {repo.journal_epoch}
     }
 }
 
@@ -58,6 +60,7 @@ priv fn operate(mut repo: Repository, mut s: Connection, operation: str, fields:
     let ticket: Option<u64> = try s.call(operation, payload)
     let .Some(token) = ticket else { return false }
     repo.owner = repo.bound
+    repo.journal_epoch = s.epoch
     repo.active = token
     repo.loading = true
     repo.activity = operation.clone()
@@ -79,6 +82,21 @@ pub fn Repository.diff(mut repo: Repository, mut s: Connection, file: protocol.F
     repo.selected = file.path.clone()
     repo.staged = file.staged
     true
+}
+
+/// Fetch matching sources only on demand. A client cannot supply an
+/// arbitrary path or replace the selected staged side while this is pending.
+pub fn Repository.expand(mut repo:Repository,mut s:Connection,revision:u64) -> bool {
+    if revision!=repo.revision || repo.loading || repo.dirty || !repo.patch.has_hidden_context() ||
+        repo.journal_epoch!=s.epoch || repo.host!=s.host_id {return false}
+    if !repo.patch.doc.partial {
+        let version=repo.patch.doc.revision
+        return repo.patch.doc.expand_unchanged(version)??false
+    }
+    let path=repo.patch.path
+    let staged=repo.patch.staged
+    let fields=",\"filePath\":${std.json.encode(path)},\"staged\":${std.json.encode(staged)}"
+    operate(mut repo,mut s,"getGitFileContent",fields)
 }
 
 pub fn Repository.toggle(mut repo: Repository, mut s: Connection, file: protocol.FileChange) -> bool {
@@ -150,6 +168,10 @@ priv fn publish(mut repo: Repository, receipt: Receipt) fails { std.json.Bad, pr
         }
         "getGitStatus" => repo.snapshot.status = protocol.git_status(body)?
         "getGitDiff" => repo.patch = Patch.parse(repo.selected, repo.staged, body.field("diff")?.as_str()?)?
+        "getGitFileContent" => {
+            if repo.dirty || !repo.patch.doc.partial {fail .Stale}
+            repo.patch.hydrate(body)?
+        }
         "generateCommitMessage" => repo.generated = body.field("message")?.as_str()?
         "gitCommit" => {
             let hash = protocol.required(body, "hash")?
@@ -175,6 +197,24 @@ priv fn publish(mut repo: Repository, receipt: Receipt) fails { std.json.Bad, pr
 /// follow mutations. Transport errors never trigger automatic write retries.
 pub fn Repository.update(mut repo: Repository, mut s: Connection) {
     if repo.host.is_empty() || repo.host != s.host_id { return }
+    // A re-pair can reuse a request ID. Retire only old receipts and
+    // rebuild the projection from this connection, never replay a write.
+    if repo.journal_epoch!=0 && repo.journal_epoch!=s.epoch {
+        s.retire_epoch(repo.active,repo.journal_epoch)
+        repo.active=0
+        repo.activity=""
+        repo.loading=false
+        repo.refreshing=false
+        repo.snapshot=protocol.RepoSnapshot {}
+        repo.patch=Patch {}
+        repo.generated=""
+        repo.commit_hash=""
+        repo.commit_message=""
+        repo.revision+=1
+        repo.bound+=1
+        repo.dirty=true
+        repo.journal_epoch=s.epoch
+    }
     if repo.active != 0 {
         let .Some(result) = s.receipt(repo.active) else { return }
         repo.active = 0
@@ -186,10 +226,14 @@ pub fn Repository.update(mut repo: Repository, mut s: Connection) {
             if result.ok() {
                 repo.failure=""
                 let saved: Option<()> = try publish(mut repo, result)
-                if saved.is_none() { repo.failure = "invalid-result"; return }
+                if saved.is_none() {
+                    if repo.dirty {let _=repo.refresh(mut s)}
+                    repo.failure = "invalid-result"
+                    return
+                }
             } else {
-                repo.dirty = result.possibly_applied() && result.name!="getGitStatus" &&
-                    result.name!="gitProjectSnapshot" && result.name!="getGitDiff" && result.name!="generateCommitMessage"
+                repo.dirty = repo.dirty || (result.possibly_applied() && result.name!="getGitStatus" &&
+                    result.name!="gitProjectSnapshot" && result.name!="getGitDiff" && result.name!="getGitFileContent" && result.name!="generateCommitMessage")
                 // The event loop sleeps on idle. Queue the read immediately
                 // and retain the original failure until the reply arrives.
                 if repo.dirty {let _=repo.refresh(mut s)}

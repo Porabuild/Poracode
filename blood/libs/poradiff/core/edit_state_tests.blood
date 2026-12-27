@@ -1,0 +1,646 @@
+namespace poradiff
+
+priv fn edit_state_test_edit(start: u64, end: u64, text: str) -> EditStateEdit {
+    EditStateEdit { start, end, text: text.clone() }
+}
+
+priv fn edit_state_test_file(contents: str, revision: u64) -> EditStateOpen {
+    EditStateOpen { contents: contents.clone(), revision }
+}
+
+priv fn edit_state_test_diff(contents: str, baseline: str, revision: u64) -> EditStateOpen {
+    EditStateOpen { contents: contents.clone(), baseline: baseline.clone(), revision, name: "file.ts", language: "ts" }
+}
+
+test "edit state: mixed file and diff identities are independent and reject duplicate active owners" {
+    let manager = EditStateManager.new()
+    let file_owner = manager.acquire(.File, "review", EditStateOpen {
+        contents: "file draft"
+        revision: 1
+        name: "a.ts"
+        language: "ts"
+    })?
+    let diff_owner = manager.acquire(.FileDiff, "review", EditStateOpen {
+        contents: "diff draft"
+        revision: 1
+        baseline: "old side"
+        name: "a.ts"
+        language: "ts"
+    })?
+    assert file_owner.token != diff_owner.token
+    assert manager.active_count() == 2
+    let rejected = try {
+        let _ = manager.acquire(.File, "review", EditStateOpen { contents: "other", revision: 2 })?;
+        false
+    } catch {
+        EditStateError.AlreadyActive(.File) => true
+        _ => ?
+    }
+    assert rejected && manager.active_count() == 2
+    let file_state = manager.get(.File, "review")
+    assert file_state.is_some()
+    if file_state is .Some(state) {
+        assert state.active && state.contents == "file draft" && state.baseline == ""
+        assert state.owner == .Some(file_owner)
+    }
+    let diff_state = manager.get(.FileDiff, "review")
+    assert diff_state.is_some()
+    if diff_state is .Some(state) {
+        assert state.active && state.contents == "diff draft" && state.baseline == "old side"
+        assert state.owner == .Some(diff_owner)
+    }
+    let other_owner = manager.acquire(.File, "other", edit_state_test_file("other", 1))?
+    assert manager.active_count() == 3
+    assert manager.release(file_owner)
+    assert manager.release(diff_owner)
+    assert manager.release(other_owner)
+    assert manager.active_count() == 0
+    assert manager.inactive_count(.File) == 2 && manager.inactive_count(.FileDiff) == 1
+}
+
+test "edit state: release and reacquire retain document history selection cursor and scroll" {
+    let manager = EditStateManager.new()
+    let owner = manager.acquire(.File, "a", EditStateOpen {
+        contents: "alpha beta"
+        revision: 3
+        name: "a.ts"
+        language: "ts"
+        owns_vertical: true
+        selections: [
+            EditStateSelection { start: 6, end: 6, direction: .None }
+            EditStateSelection { start: 0, end: 5, direction: .Forward }
+        ]
+        view: EditStateView { scroll_left: 12, scroll_top: 34 }
+    })?
+    let first = manager.apply(owner, [edit_state_test_edit(0, 5, "ALPHA")])?
+    assert first.changed && first.document_revision == 1 && first.source_revision == 3
+    manager.set_view(owner, EditStateView { scroll_left: 55, scroll_top: 77 })?
+    let active = manager.get(.File, "a")
+    assert active.is_some() && manager.active_count() == 1 && manager.inactive_count(.File) == 0
+    if active is .Some(state) {
+        assert state.active && state.owner == .Some(owner)
+        assert state.contents == "ALPHA beta" && state.name == "a.ts" && state.language == "ts"
+        assert state.selections.len() == 2
+        assert state.selections[0].start == 6 && state.selections[0].end == 6 && state.selections[0].direction == .None
+        assert state.selections[1].start == 0 && state.selections[1].end == 5 && state.selections[1].direction == .Forward
+        assert state.view.scroll_left == 55 && state.view.scroll_top == 77 && state.owns_vertical
+        assert state.history.undo_entries == 1 && state.document_revision == 1
+    }
+    assert manager.release(owner)
+    assert manager.active_count() == 0 && manager.inactive_count(.File) == 1
+    assert !manager.release(owner)
+    let retained = manager.get(.File, "a")
+    if retained is .Some(state) {
+        assert !state.active && state.owner.is_none()
+        assert state.contents == "ALPHA beta" && state.history.undo_entries == 1
+        assert state.selections[0].start == 6 && state.view.scroll_left == 55 && state.view.scroll_top == 77
+    }
+    let stale_apply = try {
+        let _ = manager.apply(owner, [edit_state_test_edit(0, 1, "x")])?;
+        false
+    } catch {
+        EditStateError.StaleOwner => true
+        _ => ?
+    }
+    assert stale_apply
+    let resumed_owner = manager.acquire(.File, "a", EditStateOpen {
+        contents: "ignored fresh"
+        revision: 3
+        name: "a.ts"
+        language: "ts"
+        owns_vertical: true
+    })?
+    assert resumed_owner.token != owner.token
+    let resumed = manager.get(.File, "a")
+    assert resumed.is_some()
+    if resumed is .Some(state) {
+        assert state.active && state.contents == "ALPHA beta" && state.document_revision == 1
+        assert state.history.undo_entries == 1 && state.selections.len() == 2
+        assert state.selections[0].start == 6 && state.view.scroll_left == 55 && state.view.scroll_top == 77
+    }
+    let undone = manager.undo(resumed_owner)?
+    assert undone.changed && undone.document_revision == 2
+    let after_undo = manager.get(.File, "a")
+    if after_undo is .Some(state) {
+        assert state.contents == "alpha beta"
+        assert state.history.undo_entries == 0 && state.history.redo_entries == 1
+    }
+    let redone = manager.redo(resumed_owner)?
+    assert redone.changed && redone.document_revision == 3
+    let after_redo = manager.get(.File, "a")
+    if after_redo is .Some(state) { assert state.contents == "ALPHA beta" }
+    assert manager.release(resumed_owner)
+    let flat_owner = manager.acquire(.File, "a", EditStateOpen {
+        revision: 3
+        name: "a.ts"
+        language: "ts"
+        owns_vertical: false
+    })?
+    let flat = manager.get(.File, "a")
+    if flat is .Some(state) {
+        assert state.view.scroll_left == 55 && state.view.scroll_top == 0 && !state.owns_vertical
+    }
+    assert manager.release(flat_owner)
+}
+
+test "edit state: file-diff resumes only against a matching old-side baseline and revision" {
+    let manager = EditStateManager.new()
+    let first = manager.acquire(.FileDiff, "d", edit_state_test_diff("new-a", "old-a", 1))?
+    let _ = manager.apply(first, [edit_state_test_edit(0, 1, "N")])?
+    assert manager.release(first)
+    let retained = manager.get(.FileDiff, "d")
+    if retained is .Some(state) {
+        assert state.contents == "New-a" && state.history.undo_entries == 1 && state.baseline == "old-a"
+    }
+    let changed_baseline = manager.acquire(.FileDiff, "d", edit_state_test_diff("new-b", "old-b", 1))?
+    let fresh_baseline = manager.get(.FileDiff, "d")
+    if fresh_baseline is .Some(state) {
+        assert state.active && state.contents == "new-b" && state.document_revision == 0
+        assert state.history.undo_entries == 0 && state.baseline == "old-b"
+        assert state.owner == .Some(changed_baseline)
+    }
+    assert manager.release(changed_baseline)
+    let changed_revision = manager.acquire(.FileDiff, "d", edit_state_test_diff("new-c", "old-b", 2))?
+    let fresh_revision = manager.get(.FileDiff, "d")
+    if fresh_revision is .Some(state) {
+        assert state.contents == "new-c" && state.document_revision == 0 && state.history.undo_entries == 0
+        assert state.source_revision == 2 && state.baseline == "old-b"
+    }
+    let reused = try {
+        let _ = manager.acquire(.FileDiff, "d", edit_state_test_diff("again", "old-b", 2))?;
+        false
+    } catch {
+        EditStateError.AlreadyActive(.FileDiff) => true
+        _ => ?
+    }
+    assert reused
+    assert manager.release(changed_revision)
+}
+
+test "edit state: selective clear resets only inactive requested parts and never active state" {
+    let manager = EditStateManager.with_config(EditStateConfig { capacity: 10 })
+    let owner = manager.acquire(.File, "a", EditStateOpen {
+        contents: "abc"
+        revision: 1
+        owns_vertical: true
+        selections: [EditStateSelection { start: 1, end: 2, direction: .Backward }]
+        view: EditStateView { scroll_left: 9, scroll_top: 8 }
+    })?
+    let _ = manager.apply(owner, [edit_state_test_edit(0, 1, "A")])?
+    assert !manager.clear(.File, "a")
+    assert !manager.clear_selected(.File, "a", EditStateClearOptions { history: true })
+    assert manager.active_count() == 1
+    let active = manager.get(.File, "a")
+    if active is .Some(state) { assert state.history.undo_entries == 1 && state.selections.len() == 1 && state.view.scroll_left == 9 }
+    assert manager.release(owner)
+    assert manager.clear_selected(.File, "a", EditStateClearOptions { history: true })
+    let after_history = manager.get(.File, "a")
+    if after_history is .Some(state) {
+        assert state.contents == "Abc" && state.history.undo_entries == 0 && state.history.bytes == 0
+        assert state.selections.len() == 1 && state.view.scroll_left == 9 && state.view.scroll_top == 8
+    }
+    assert manager.clear_selected(.File, "a", EditStateClearOptions { selections: true })
+    let after_selections = manager.get(.File, "a")
+    if after_selections is .Some(state) {
+        assert state.contents == "Abc" && state.selections.is_empty()
+        assert state.view.scroll_left == 9 && state.view.scroll_top == 8
+    }
+    assert manager.clear_selected(.File, "a", EditStateClearOptions { view: true })
+    let after_view = manager.get(.File, "a")
+    if after_view is .Some(state) { assert state.view.scroll_left == 0 && state.view.scroll_top == 0 }
+    let second = manager.acquire(.File, "a", edit_state_test_file("Abc", 1))?
+    let _ = manager.apply(second, [edit_state_test_edit(1, 2, "B")])?
+    manager.set_selections(second, [EditStateSelection { start: 0, end: 1, direction: .Forward }])?
+    manager.set_view(second, EditStateView { scroll_left: 4, scroll_top: 5 })?
+    assert manager.release(second)
+    assert manager.clear_selected(.File, "a", EditStateClearOptions { editor: true })
+    let after_editor = manager.get(.File, "a")
+    if after_editor is .Some(state) {
+        assert state.contents == "ABc" && state.history.undo_entries == 1
+        assert state.selections.is_empty() && state.view.scroll_left == 0 && state.view.scroll_top == 0
+    }
+    assert manager.clear_selected(.File, "a", EditStateClearOptions { document: true })
+    assert manager.get(.File, "a").is_none()
+    let third = manager.acquire(.File, "b", edit_state_test_file("abc", 1))?
+    let _ = manager.apply(third, [edit_state_test_edit(0, 1, "A")])?
+    assert manager.release(third)
+    assert manager.clear_selected(.File, "b", EditStateClearOptions {}) && manager.get(.File, "b").is_none()
+    assert !manager.clear(.File, "missing")
+}
+
+test "edit state: capacity bounds each kind LRU while active sessions are never evicted or cleared" {
+    let manager = EditStateManager.with_config(EditStateConfig { capacity: 3 })
+    let keys = ["f1", "f2", "f3"]
+    for key in keys {
+        let owner = manager.acquire(.File, key, edit_state_test_file("x", 1))?
+        assert manager.release(owner)
+    }
+    assert manager.inactive_count(.File) == 3
+    let touch = manager.acquire(.File, "f1", edit_state_test_file("x", 1))?
+    assert manager.release(touch)
+    let fourth = manager.acquire(.File, "f4", edit_state_test_file("x", 1))?
+    assert manager.release(fourth)
+    assert manager.get(.File, "f2").is_none()
+    assert manager.get(.File, "f1").is_some() && manager.get(.File, "f3").is_some() && manager.get(.File, "f4").is_some()
+    assert manager.get(.File, "f3").is_some()
+    let fifth = manager.acquire(.File, "f5", edit_state_test_file("x", 1))?
+    assert manager.release(fifth)
+    assert manager.get(.File, "f3").is_none()
+    assert manager.get(.File, "f1").is_some() && manager.get(.File, "f4").is_some() && manager.get(.File, "f5").is_some()
+    let active = manager.acquire(.File, "active", edit_state_test_file("draft", 1))?
+    let _ = manager.apply(active, [edit_state_test_edit(0, 5, "DRAFT")])?
+    manager.set_view(active, EditStateView { scroll_left: 7, scroll_top: 0 })?
+    manager.set_capacity(0)
+    assert manager.capacity() == 0
+    assert manager.inactive_count(.File) == 0 && manager.active_count() == 1
+    assert manager.clear_all() == 0
+    assert manager.active_count() == 1
+    let live = manager.get(.File, "active")
+    if live is .Some(state) {
+        assert state.active && state.contents == "DRAFT" && state.history.undo_entries == 1
+        assert state.view.scroll_left == 7 && state.owner == .Some(active)
+    }
+    assert manager.release(active)
+    assert manager.inactive_count(.File) == 0 && manager.get(.File, "active").is_none()
+}
+
+test "edit state: file and diff retained capacities are independent namespaces" {
+    let manager = EditStateManager.with_config(EditStateConfig { capacity: 1 })
+    let f1 = manager.acquire(.File, "same", edit_state_test_file("file-1", 1))?
+    let d1 = manager.acquire(.FileDiff, "same", edit_state_test_diff("diff-1", "base", 1))?
+    assert manager.release(f1) && manager.release(d1)
+    let f2 = manager.acquire(.File, "second", edit_state_test_file("file-2", 1))?
+    let d2 = manager.acquire(.FileDiff, "second", edit_state_test_diff("diff-2", "base", 1))?
+    assert manager.release(f2) && manager.release(d2)
+    assert manager.inactive_count(.File) == 1 && manager.inactive_count(.FileDiff) == 1
+    assert manager.get(.File, "same").is_none() && manager.get(.File, "second").is_some()
+    assert manager.get(.FileDiff, "same").is_none() && manager.get(.FileDiff, "second").is_some()
+    assert manager.clear(.File, "second")
+    assert manager.get(.File, "second").is_none() && manager.get(.FileDiff, "second").is_some()
+    assert manager.clear_all() == 1 && manager.inactive_count(.FileDiff) == 0
+}
+
+test "edit state: changed source revision resets active source and same-source contents replace undoably" {
+    let manager = EditStateManager.new()
+    let owner = manager.acquire(.File, "a", EditStateOpen {
+        contents: "one"
+        revision: 1
+        name: "a.ts"
+        language: "ts"
+    })?
+    let _ = manager.apply(owner, [edit_state_test_edit(0, 3, "ONE")])?
+    let replaced = manager.replace_source(owner, EditStateOpen {
+        contents: "two"
+        revision: 1
+        name: "a.ts"
+        language: "ts"
+    })?
+    assert replaced.changed && replaced.document_revision == 2 && replaced.source_revision == 1
+    let undoable = manager.get(.File, "a")
+    if undoable is .Some(state) {
+        assert state.contents == "two" && state.history.undo_entries == 2
+    }
+    let undo_one = manager.undo(owner)?
+    assert undo_one.changed
+    let after_undo_one = manager.get(.File, "a")
+    if after_undo_one is .Some(state) { assert state.contents == "ONE" }
+    let undo_two = manager.undo(owner)?
+    assert undo_two.changed
+    let after_undo_two = manager.get(.File, "a")
+    if after_undo_two is .Some(state) { assert state.contents == "one" && state.history.undo_entries == 0 }
+    let reset = manager.replace_source(owner, EditStateOpen {
+        contents: "fresh"
+        revision: 2
+        name: "a.ts"
+        language: "ts"
+        selections: [EditStateSelection { start: 5, end: 5, direction: .None }]
+        view: EditStateView { scroll_left: 3, scroll_top: 0 }
+    })?
+    assert reset.changed && reset.document_revision == 5 && reset.source_revision == 2
+    let fresh = manager.get(.File, "a")
+    if fresh is .Some(state) {
+        assert state.contents == "fresh" && state.history.undo_entries == 0 && state.history.redo_entries == 0
+        assert state.source_revision == 2 && state.selections.len() == 1 && state.selections[0].start == 5
+        assert state.view.scroll_left == 3
+    }
+    let no_op = manager.replace_source(owner, EditStateOpen {
+        contents: "fresh"
+        revision: 2
+        name: "a.ts"
+        language: "ts"
+    })?
+    assert !no_op.changed && no_op.document_revision == 5
+    let diff_owner = manager.acquire(.FileDiff, "d", edit_state_test_diff("side-a", "base-a", 1))?
+    let _ = manager.apply(diff_owner, [edit_state_test_edit(0, 4, "SIDE")])?
+    let diff_reset = manager.replace_source(diff_owner, edit_state_test_diff("side-b", "base-b", 1))?
+    assert diff_reset.changed
+    let diff_state = manager.get(.FileDiff, "d")
+    if diff_state is .Some(state) {
+        assert state.contents == "side-b" && state.baseline == "base-b" && state.history.undo_entries == 0
+        assert state.document_revision == 2
+    }
+    assert manager.release(owner)
+    assert !manager.invalidate_source(.File, "a", 2, "")
+    assert manager.invalidate_source(.File, "a", 3, "")
+    assert manager.get(.File, "a").is_none()
+    assert !manager.invalidate_source(.File, "a", 3, "")
+    assert !manager.invalidate_source(.FileDiff, "d", 99, "other")
+    assert manager.release(diff_owner)
+    assert manager.invalidate_source(.FileDiff, "d", 1, "base-a")
+    assert manager.get(.FileDiff, "d").is_none()
+}
+
+test "edit state: stale owner and revision stamps reject late messages" {
+    let manager = EditStateManager.new()
+    let owner = manager.acquire(.File, "a", edit_state_test_file("abc", 1))?
+    let first_stamp = manager.stamp(owner)
+    assert first_stamp.is_some()
+    let .Some(stamp0) = first_stamp else { return }
+    assert manager.is_current(stamp0)
+    let _ = manager.apply_at(stamp0, [edit_state_test_edit(1, 2, "Z")])?
+    assert !manager.is_current(stamp0)
+    let stale_edit = try {
+        let _ = manager.apply_at(stamp0, [edit_state_test_edit(0, 1, "x")])?;
+        false
+    } catch {
+        EditStateError.StaleRevision(_, _) => true
+        _ => ?
+    }
+    assert stale_edit
+    let stale_view = try {
+        manager.set_view_at(stamp0, EditStateView { scroll_left: 1, scroll_top: 0 })?;
+        false
+    } catch {
+        EditStateError.StaleRevision(_, _) => true
+        _ => ?
+    }
+    assert stale_view
+    assert !manager.release_at(stamp0)
+    let live = manager.get(.File, "a")
+    if live is .Some(state) {
+        assert state.contents == "aZc" && state.document_revision == 1 && state.view.scroll_left == 0
+    }
+    let stamp1 = manager.stamp(owner)
+    assert stamp1.is_some()
+    let .Some(before_source) = stamp1 else { return }
+    let _ = manager.replace_source(owner, EditStateOpen { contents: "fresh", revision: 2 } )?
+    let stale_source = try {
+        let _ = manager.apply_at(before_source, [edit_state_test_edit(0, 1, "x")])?;
+        false
+    } catch {
+        EditStateError.StaleSource(_, _) => true
+        _ => ?
+    }
+    assert stale_source
+    assert !manager.release_at(before_source)
+    let current_stamp = manager.stamp(owner)
+    assert current_stamp.is_some()
+    let .Some(current) = current_stamp else { return }
+    assert manager.is_current(current)
+    manager.set_selections_at(current, [EditStateSelection { start: 0, end: 0, direction: .None }])?
+    let after_selection = manager.stamp(owner)
+    assert after_selection.is_some()
+    let .Some(after_selection_stamp) = after_selection else { return }
+    let applied_after_reset = manager.apply_at(after_selection_stamp, [edit_state_test_edit(0, 1, "F")])?
+    assert applied_after_reset.changed
+    let after_edit = manager.stamp(owner)
+    assert after_edit.is_some()
+    let .Some(current_after_edit) = after_edit else { return }
+    let undo_result = manager.undo_at(current_after_edit)?
+    assert undo_result.changed
+    let stale_redo = try {
+        let _ = manager.redo_at(current_after_edit)?;
+        false
+    } catch {
+        EditStateError.StaleRevision(_, _) => true
+        _ => ?
+    }
+    assert stale_redo
+    let after_undo = manager.stamp(owner)
+    assert after_undo.is_some()
+    let .Some(current_after_undo) = after_undo else { return }
+    let redo_result = manager.redo_at(current_after_undo)?
+    assert redo_result.changed
+    let final_stamp_opt = manager.stamp(owner)
+    assert final_stamp_opt.is_some()
+    let .Some(final_stamp) = final_stamp_opt else { return }
+    assert manager.release_at(final_stamp)
+    assert !manager.is_current(final_stamp)
+    let new_owner = manager.acquire(.File, "a", EditStateOpen { contents: "fresh", revision: 2 } )?
+    assert new_owner.token != owner.token
+    assert manager.stamp(owner).is_none()
+    let stale_owner_apply = try {
+        let _ = manager.apply(owner, [edit_state_test_edit(0, 1, "x")])?;
+        false
+    } catch {
+        EditStateError.StaleOwner => true
+        _ => ?
+    }
+    assert stale_owner_apply
+    assert !manager.release(owner)
+    let after_stale = manager.get(.File, "a")
+    if after_stale is .Some(state) {
+        assert state.active && state.contents == "Fresh" && state.owner == .Some(new_owner)
+        assert state.history.undo_entries == 1
+    }
+    assert manager.release(new_owner)
+}
+
+test "edit state: text edits normalize spans coalesce adjacency and reject overlaps atomically" {
+    let normalized = edit_state_normalize_edits("abcdef", [
+        edit_state_test_edit(4, 6, "EF")
+        edit_state_test_edit(0, 2, "A")
+        edit_state_test_edit(2, 4, "CD")
+    ])?
+    assert normalized.len() == 1
+    assert normalized[0].start == 0 && normalized[0].end == 6 && normalized[0].text == "ACDEF"
+    let inserts = edit_state_normalize_edits("abc", [
+        edit_state_test_edit(1, 1, "X")
+        edit_state_test_edit(1, 1, "Y")
+    ])?
+    assert inserts.len() == 1 && inserts[0].start == 1 && inserts[0].end == 1 && inserts[0].text == "XY"
+    let tail = edit_state_normalize_edits("abc", [edit_state_test_edit(3, 3, "!")])?
+    assert tail.len() == 1 && tail[0].start == 3 && tail[0].end == 3 && tail[0].text == "!"
+    let overlap = try {
+        let _ = edit_state_normalize_edits("abcdef", [
+            edit_state_test_edit(1, 3, "x")
+            edit_state_test_edit(2, 4, "y")
+        ])?;
+        false
+    } catch {
+        EditStateError.OverlappingEdits(_, _) => true
+        _ => ?
+    }
+    assert overlap
+    let reversed = try {
+        let _ = edit_state_normalize_edits("abc", [edit_state_test_edit(3, 1, "x")])?;
+        false
+    } catch {
+        EditStateError.InvalidSpan(_, _) => true
+        _ => ?
+    }
+    assert reversed
+    let outside = try {
+        let _ = edit_state_normalize_edits("abc", [edit_state_test_edit(0, 4, "x")])?;
+        false
+    } catch {
+        EditStateError.InvalidSpan(_, _) => true
+        _ => ?
+    }
+    assert outside
+    let manager = EditStateManager.new()
+    let owner = manager.acquire(.File, "doc", edit_state_test_file("abcdef", 1))?
+    let _ = manager.apply(owner, [
+        edit_state_test_edit(4, 6, "EF")
+        edit_state_test_edit(0, 2, "A")
+        edit_state_test_edit(2, 4, "CD")
+    ])?
+    let applied = manager.get(.File, "doc")
+    if applied is .Some(state) { assert state.contents == "ACDEF" && state.document_revision == 1 }
+    let failed_apply = try {
+        let _ = manager.apply(owner, [
+            edit_state_test_edit(1, 3, "x")
+            edit_state_test_edit(2, 4, "y")
+        ])?;
+        false
+    } catch {
+        EditStateError.OverlappingEdits(_, _) => true
+        _ => ?
+    }
+    assert failed_apply
+    let unchanged = manager.get(.File, "doc")
+    if unchanged is .Some(state) {
+        assert state.contents == "ACDEF" && state.document_revision == 1 && state.history.undo_entries == 1
+    }
+    let no_edits: Vec<EditStateEdit> = []
+    let no_edit = manager.apply(owner, no_edits.view_of())?
+    assert !no_edit.changed && no_edit.document_revision == 1
+    let same_text = manager.apply(owner, [edit_state_test_edit(0, 5, "ACDEF")])?
+    assert !same_text.changed && same_text.document_revision == 1
+    assert manager.release(owner)
+}
+
+test "edit state: grapheme-aware boundaries and selection mapping survive unicode edits" {
+    let text = "a😀b"
+    assert text.len() == 6
+    assert edit_state_is_grapheme_boundary(text, 0)
+    assert edit_state_is_grapheme_boundary(text, 1)
+    assert !edit_state_is_grapheme_boundary(text, 2)
+    assert !edit_state_is_grapheme_boundary(text, 3)
+    assert !edit_state_is_grapheme_boundary(text, 4)
+    assert edit_state_is_grapheme_boundary(text, 5)
+    assert edit_state_is_grapheme_boundary(text, 6)
+    assert edit_state_snap_to_grapheme(text, 0) == 0
+    assert edit_state_snap_to_grapheme(text, 1) == 1
+    assert edit_state_snap_to_grapheme(text, 2) == 1
+    assert edit_state_snap_to_grapheme(text, 3) == 1
+    assert edit_state_snap_to_grapheme(text, 4) == 1
+    assert edit_state_snap_to_grapheme(text, 5) == 5
+    assert edit_state_snap_to_grapheme(text, 6) == 6
+    assert edit_state_snap_to_grapheme(text, 99) == 6
+    let combining = "e"
+    combining.push(std.text.from_scalar(769u32))
+    combining.push("x")
+    assert combining.len() == 4
+    assert edit_state_is_grapheme_boundary(combining, 0)
+    assert !edit_state_is_grapheme_boundary(combining, 1)
+    assert edit_state_is_grapheme_boundary(combining, 3)
+    assert edit_state_snap_to_grapheme(combining, 1) == 0
+    assert edit_state_snap_to_grapheme(combining, 2) == 0
+    assert edit_state_snap_to_grapheme(combining, 3) == 3
+    let split_rejected = try {
+        let _ = edit_state_normalize_edits(text, [edit_state_test_edit(0, 2, "x")])?;
+        false
+    } catch {
+        EditStateError.InvalidBoundary(2) => true
+        _ => ?
+    }
+    assert split_rejected
+    let manager = EditStateManager.new()
+    let owner = manager.acquire(.File, "u", EditStateOpen {
+        contents: "a😀b"
+        revision: 1
+        selections: [EditStateSelection { start: 0, end: 6, direction: .Backward }]
+    })?
+    let rejected_selection = try {
+        manager.set_selections(owner, [EditStateSelection { start: 2, end: 5, direction: .None }])?;
+        false
+    } catch {
+        EditStateError.InvalidBoundary(2) => true
+        _ => ?
+    }
+    assert rejected_selection
+    let kept = manager.get(.File, "u")
+    if kept is .Some(state) { assert state.selections.len() == 1 && state.selections[0].end == 6 }
+    let _ = manager.apply(owner, [edit_state_test_edit(1, 5, "X")])?
+    let mapped = manager.get(.File, "u")
+    if mapped is .Some(state) {
+        assert state.contents == "aXb"
+        assert state.selections.len() == 1 && state.selections[0].start == 0 && state.selections[0].end == 3
+        assert state.selections[0].direction == .Backward
+    }
+    let _ = manager.apply(owner, [edit_state_test_edit(1, 2, "Y")])?
+    let _ = manager.apply(owner, [edit_state_test_edit(0, 0, "e")])?
+    let _ = manager.apply(owner, [edit_state_test_edit(0, 0, std.text.from_scalar(769u32))])?
+    let composed = manager.get(.File, "u")
+    if composed is .Some(state) {
+        assert state.contents.len() == 6
+        assert state.selections.len() == 1
+        assert edit_state_is_grapheme_boundary(state.contents, state.selections[0].start)
+        assert edit_state_is_grapheme_boundary(state.contents, state.selections[0].end)
+    }
+    let _ = manager.apply(owner, [
+        edit_state_test_edit(0, 3, "E")
+        edit_state_test_edit(3, 3, "!")
+    ])?
+    let after_multi = manager.get(.File, "u")
+    if after_multi is .Some(state) {
+        assert state.document_revision == 5
+        assert state.history.undo_entries == 5
+        let undone = manager.undo(owner)?
+        assert undone.changed
+        let restored = manager.get(.File, "u")
+        if restored is .Some(restored_state) {
+            assert restored_state.contents.len() == 6
+            assert edit_state_is_grapheme_boundary(restored_state.contents, restored_state.selections[0].start)
+        }
+    }
+    assert manager.release(owner)
+}
+
+test "edit state: isolated owners cannot mutate each other and undo redo respect history order" {
+    let manager = EditStateManager.new()
+    let owner_a = manager.acquire(.File, "a", edit_state_test_file("aaa", 1))?
+    let owner_b = manager.acquire(.File, "b", edit_state_test_file("bbb", 1))?
+    let _ = manager.apply(owner_a, [edit_state_test_edit(0, 1, "A")])?
+    let _ = manager.apply(owner_b, [edit_state_test_edit(0, 1, "B")])?
+    let a_state = manager.get(.File, "a")
+    if a_state is .Some(state) { assert state.contents == "Aaa" }
+    let b_state = manager.get(.File, "b")
+    if b_state is .Some(state) { assert state.contents == "Bbb" }
+    assert manager.release(owner_a)
+    let b_after_release = manager.get(.File, "b")
+    if b_after_release is .Some(state) { assert state.active && state.contents == "Bbb" }
+    let _ = manager.apply(owner_b, [edit_state_test_edit(1, 2, "B")])?
+    let _ = manager.undo(owner_b)?
+    let undone = manager.get(.File, "b")
+    if undone is .Some(state) { assert state.contents == "Bbb" && state.history.undo_entries == 1 && state.history.redo_entries == 1 }
+    let _ = manager.apply(owner_b, [edit_state_test_edit(2, 3, "C")])?
+    let cleared_redo = manager.get(.File, "b")
+    if cleared_redo is .Some(state) {
+        assert state.contents == "BbC" && state.history.undo_entries == 2 && state.history.redo_entries == 0
+    }
+    let redo_empty = manager.redo(owner_b)?
+    assert !redo_empty.changed
+    let _ = manager.undo(owner_b)?
+    let _ = manager.undo(owner_b)?
+    let exhausted = manager.undo(owner_b)?
+    assert !exhausted.changed
+    let original = manager.get(.File, "b")
+    if original is .Some(state) { assert state.contents == "bbb" && state.history.undo_entries == 0 && state.history.redo_entries == 2 }
+    let _ = manager.redo(owner_b)?
+    let _ = manager.redo(owner_b)?
+    let restored = manager.get(.File, "b")
+    if restored is .Some(state) { assert state.contents == "BbC" }
+    assert manager.release(owner_b)
+}

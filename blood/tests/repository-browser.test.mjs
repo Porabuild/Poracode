@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { chromium } from "playwright";
 import { standalone } from "./host.mjs";
 import { makeRepository } from "./git-fixture.mjs";
@@ -193,4 +195,77 @@ await test("the commit field stays editable across drawer widths and the keyboar
     },
     { seedAgent: true },
   );
+});
+
+await test("one real Git patch toggles split and unified without refetching and expands only from matching working tree contents", async () => {
+  await standalone(async (host) => {
+    const { repository, filename, git } = await makeRepository(host);
+    const lines = Array.from({ length: 18 }, (_, i) => "story " + (i + 1));
+    const contents = () => lines.join("\n") + "\n";
+    await writeFile(join(repository, filename), contents());
+    git("add", filename);
+    git("commit", "-qm", "Story before review");
+    lines[8] = "story nine 🌱";
+    await writeFile(join(repository, filename), contents());
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      page.setDefaultTimeout(7500);
+      const failures = [],
+        commands = [];
+      page.on("pageerror", (error) => failures.push(error.name));
+      page.on("request", (r) => {
+        if (new URL(r.url()).pathname === "/api/git/call")
+          commands.push(r.postDataJSON().procedure);
+      });
+      const first = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/settings");
+      await page.goto(host.pair());
+      assert.equal((await first).status(), 200);
+      await press(page, "Add Project");
+      await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
+      await press(page, "Add Project");
+      const snapshot = procedure(page, "gitProjectSnapshot");
+      await press(page, "garden");
+      assert.equal((await snapshot).status(), 200);
+      await press(page, "Git");
+      const diff = procedure(page, "getGitDiff");
+      await press(page, filename);
+      const text = (await (await diff).json()).result.diff;
+      assert.ok(text.includes("+story nine 🌱") && !text.includes(" story 1\n"));
+      const spoken = () => page.locator(".semantic-text").first().textContent();
+      const contains = (line) =>
+        page.waitForFunction(
+          (value) => document.querySelector(".semantic-text")?.textContent?.includes(value),
+          line,
+        );
+      await contains("+story nine 🌱");
+      assert.ok(!(await spoken()).includes(" story 1\n"));
+      await press(page, "Split view");
+      await contains("-story 9");
+      assert.ok((await spoken()).includes("+story nine 🌱"));
+      await press(page, "Unified view");
+      await contains("+story nine 🌱");
+      assert.equal(commands.filter((n) => n === "getGitDiff").length, 1);
+      assert.ok(!commands.includes("getGitFileContent"));
+      const sources = procedure(page, "getGitFileContent");
+      await press(page, "Expand all");
+      const response = await sources;
+      assert.equal(response.status(), 200);
+      const payload = response.request().postDataJSON().payload;
+      assert.equal(payload.filePath, filename);
+      assert.equal(payload.staged, false);
+      await contains(" story 1\n");
+      await contains(" story 18");
+      assert.ok((await spoken()).includes("+story nine 🌱"));
+      assert.equal(await button(page, "Expand all").count(), 0);
+      await press(page, "Split view");
+      await contains(" story 1\n");
+      assert.equal(commands.filter((n) => n === "getGitFileContent").length, 1);
+      assert.deepEqual(failures, []);
+      assert.equal(git("diff", "--name-only"), filename);
+      assert.equal(git("diff", "--cached", "--name-only"), "");
+    } finally {
+      await browser.close();
+    }
+  });
 });

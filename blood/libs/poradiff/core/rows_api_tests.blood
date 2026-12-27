@@ -1,0 +1,22 @@
+namespace poradiff
+
+test "native and portable ABI copies a bounded window only into a sufficient buffer" {
+    let short=Vec.filled<u8>(1,65)
+    let n=render_rows("a\nold","a\nnew",1,1,1,mut short)
+    assert n>1 && short[0]==65
+    let out=Vec.filled<u8>(n.to_u64(),0)
+    assert render_rows("a\nold","a\nnew",1,1,1,mut out)==n
+    let text=out.to_str()?
+    let root=std.json.Cursor.new(text)
+    assert root.field("version")?.as_u64()?==1
+    assert root.field("total")?.as_u64()?==2 && root.field("start")?.as_u64()?==1
+    let rows=root.field("rows")?
+    let .Some(row)=rows.next_elem()? else {assert false;return}
+    assert row.field("old")?.field("text")?.as_str()?=="old"
+    assert row.field("fresh")?.field("text")?.as_str()?=="new"
+    assert rows.next_elem()?.is_none()
+    assert render_rows("a","b",0,1025,0,mut short)==0
+    assert render_rows("a","b",std.u64.MAX,1,0,mut short)==0
+    assert render_rows("a","b",0,1,16,mut short)==0
+    assert render_rows([255u8],"b",0,1,0,mut short)==0 && short[0]==65
+}

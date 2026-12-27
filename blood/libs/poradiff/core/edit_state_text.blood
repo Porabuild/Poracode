@@ -1,0 +1,329 @@
+namespace poradiff
+
+/// True when `offset` is a UTF-8 scalar and grapheme cluster boundary of `text`
+/// (including the start and end offsets). Offsets beyond the end are false.
+pub fn edit_state_is_grapheme_boundary(text: str, offset: u64) -> bool {
+    let len = text.len()
+    if offset > len { return false }
+    if offset == 0 || offset == len { return true }
+    if !text.is_char_boundary(offset) { return false }
+    let at = 0u64
+    while at < offset {
+        let next = std.text.next_grapheme(text, at)
+        if next == offset { return true }
+        if next > offset { return false }
+        at = next
+    }
+    false
+}
+
+/// Floor `offset` to a grapheme boundary, clamping outside offsets to `0` or
+/// the end of `text`. An offset inside a multi-scalar cluster snaps to that
+/// cluster's start.
+pub fn edit_state_snap_to_grapheme(text: str, offset: u64) -> u64 {
+    let len = text.len()
+    if len == 0 || offset == 0 { return 0 }
+    if offset >= len { return len }
+    let probe = if text.is_char_boundary(offset) { offset } else { text.floor_char_boundary(offset) }
+    if probe == 0 { return 0 }
+    if edit_state_is_grapheme_boundary(text, probe) { return probe }
+    let at = 0u64
+    while at < probe {
+        let next = std.text.next_grapheme(text, at)
+        if next > probe { return at }
+        at = next
+    }
+    at
+}
+
+/// Validate, stably sort by start and coalesce edits into disjoint normalized
+/// UTF-8 spans. Span bounds must be on grapheme boundaries; adjacent or
+/// same-point spans merge in input order while strictly overlapping spans fail
+/// with `OverlappingEdits`. No edit is applied by this function.
+pub fn edit_state_normalize_edits(
+    text: str,
+    edits: [EditStateEdit],
+) -> Vec<EditStateEdit> fails { EditStateError } {
+    let raw = Vec.new<EditStateEdit>()
+    for edit in edits {
+        if edit.start > edit.end || edit.end > text.len() {
+            fail .InvalidSpan(edit.start, edit.end)
+        }
+        if !edit_state_is_grapheme_boundary(text, edit.start) {
+            fail .InvalidBoundary(edit.start)
+        }
+        if !edit_state_is_grapheme_boundary(text, edit.end) {
+            fail .InvalidBoundary(edit.end)
+        }
+        raw.push(EditStateEdit { start: edit.start, end: edit.end, text: edit.text.clone() })
+    }
+    let order = Vec.new<u64>()
+    for i in 0..raw.len() { order.push(i) }
+    order.sort_by { a, b =>
+        if raw[a].start < raw[b].start { .Less }
+        else if raw[a].start > raw[b].start { .Greater }
+        else if a < b { .Less }
+        else if a > b { .Greater }
+        else { .Equal }
+    }
+    let out = Vec.new<EditStateEdit>()
+    for k in 0..order.len() {
+        let index = order[k]
+        let start = raw[index].start
+        let end = raw[index].end
+        let replacement = raw[index].text.clone()
+        if out.is_empty() {
+            out.push(EditStateEdit { start, end, text: replacement })
+            continue
+        }
+        let last = out.len() - 1
+        let last_end = out[last].end
+        if start < last_end {
+            fail .OverlappingEdits(start, last_end)
+        }
+        if start == last_end {
+            out[last].end = end
+            out[last].text.push(replacement)
+        } else {
+            out.push(EditStateEdit { start, end, text: replacement })
+        }
+    }
+    move out
+}
+
+/// One delta span retained by history: `start..old_end` changed from `removed`
+/// to `inserted`. The pair is enough to apply forward and inverse operations.
+priv struct EditStateHistorySpan {
+    start: u64
+    old_end: u64
+    removed: str
+    inserted: str
+}
+
+/// One undo/redo transaction with its retained delta spans and memory cost.
+priv struct EditStateHistoryEntry {
+    spans: Vec<EditStateHistorySpan>
+    bytes: u64
+}
+
+/// Bounded undo/redo stacks sharing one delta byte budget.
+priv struct EditStateHistoryState {
+    undo: Vec<EditStateHistoryEntry> = []
+    redo: Vec<EditStateHistoryEntry> = []
+    bytes: u64 = 0
+    max_entries: u64 = 0
+    max_bytes: u64 = 0
+}
+
+/// A validated forward document replacement prepared before mutating a session.
+priv struct EditStatePrepared {
+    text: str
+    spans: Vec<EditStateHistorySpan>
+    bytes: u64
+    changed: bool
+}
+
+priv fn edit_state_new_history(max_entries: u64, max_bytes: u64) -> EditStateHistoryState {
+    EditStateHistoryState { max_entries, max_bytes }
+}
+
+priv fn edit_state_history_clear(mut history: EditStateHistoryState) {
+    history.undo.clear()
+    history.redo.clear()
+    history.bytes = 0
+}
+
+priv fn edit_state_history_trim(mut history: EditStateHistoryState) {
+    while history.undo.len().saturating_add(history.redo.len()) > history.max_entries {
+        if !history.undo.is_empty() {
+            let .Some(dropped) = history.undo.try_remove(0) else { break }
+            history.bytes = history.bytes.saturating_sub(dropped.bytes)
+        } else if !history.redo.is_empty() {
+            let .Some(dropped) = history.redo.try_remove(0) else { break }
+            history.bytes = history.bytes.saturating_sub(dropped.bytes)
+        } else {
+            break
+        }
+    }
+    while history.bytes > history.max_bytes {
+        if !history.undo.is_empty() {
+            let .Some(dropped) = history.undo.try_remove(0) else { break }
+            history.bytes = history.bytes.saturating_sub(dropped.bytes)
+        } else if !history.redo.is_empty() {
+            let .Some(dropped) = history.redo.try_remove(0) else { break }
+            history.bytes = history.bytes.saturating_sub(dropped.bytes)
+        } else {
+            history.bytes = 0
+            break
+        }
+    }
+}
+
+priv fn edit_state_history_set_limits(
+    mut history: EditStateHistoryState,
+    max_entries: u64,
+    max_bytes: u64,
+) {
+    history.max_entries = max_entries
+    history.max_bytes = max_bytes
+    edit_state_history_trim(mut history)
+}
+
+priv fn edit_state_history_push(
+    mut history: EditStateHistoryState,
+    move entry: EditStateHistoryEntry,
+) {
+    let redo_bytes = 0u64
+    for i in 0..history.redo.len() {
+        redo_bytes = redo_bytes.saturating_add(history.redo[i].bytes)
+    }
+    history.redo.clear()
+    history.bytes = history.bytes.saturating_sub(redo_bytes)
+    history.bytes = history.bytes.saturating_add(entry.bytes)
+    history.undo.push(move entry)
+    edit_state_history_trim(mut history)
+}
+
+priv fn edit_state_validate_selection(text: str, selection: EditStateSelection) fails { EditStateError } {
+    if selection.start > selection.end || selection.end > text.len() {
+        fail .InvalidSelection(selection.start, selection.end)
+    }
+    if !edit_state_is_grapheme_boundary(text, selection.start) {
+        fail .InvalidBoundary(selection.start)
+    }
+    if !edit_state_is_grapheme_boundary(text, selection.end) {
+        fail .InvalidBoundary(selection.end)
+    }
+}
+
+/// Copy and validate selections, normalizing collapsed directions to `None`.
+priv fn edit_state_prepare_selections(
+    text: str,
+    selections: [EditStateSelection],
+) -> Vec<EditStateSelection> fails { EditStateError } {
+    let out = Vec.new<EditStateSelection>()
+    for selection in selections {
+        edit_state_validate_selection(text, selection)?
+        let direction: EditStateDirection = if selection.start == selection.end {
+            .None
+        } else {
+            selection.direction
+        }
+        out.push(EditStateSelection {
+            start: selection.start
+            end: selection.end
+            direction
+        })
+    }
+    move out
+}
+
+priv fn edit_state_build_forward(text: str, edits: [EditStateEdit]) -> EditStatePrepared {
+    let out = ""
+    let cursor = 0u64
+    let spans = Vec.new<EditStateHistorySpan>()
+    let bytes = 0u64
+    for edit in edits {
+        out.push(text[cursor..edit.start])
+        out.push(edit.text)
+        let removed = text[edit.start..edit.end].clone()
+        let cost = removed.len()
+            .saturating_add(edit.text.len())
+            .saturating_add(EDIT_STATE_HISTORY_SPAN_OVERHEAD_BYTES)
+        bytes = bytes.saturating_add(cost)
+        spans.push(EditStateHistorySpan {
+            start: edit.start
+            old_end: edit.end
+            removed
+            inserted: edit.text.clone()
+        })
+        cursor = edit.end
+    }
+    out.push(text[cursor..text.len()])
+    let changed = out != text
+    EditStatePrepared { text: out, spans, bytes, changed }
+}
+
+priv fn edit_state_apply_history_spans(
+    text: str,
+    spans: [EditStateHistorySpan],
+    inverse: bool,
+) -> str {
+    let out = ""
+    let cursor = 0u64
+    for span in spans {
+        out.push(text[cursor..span.start])
+        if inverse {
+            out.push(span.removed)
+            cursor = span.start + span.inserted.len()
+        } else {
+            out.push(span.inserted)
+            cursor = span.old_end
+        }
+    }
+    out.push(text[cursor..text.len()])
+    move out
+}
+
+priv fn edit_state_nonnegative_to_u64(value: i64) -> u64 {
+    if value < 0 { 0u64 } else { value.to_u64() }
+}
+
+/// Map an offset through sorted non-overlapping history spans. A collapsed
+/// span advances its endpoint past the replacement; an offset inside replaced
+/// text moves to the end of the replacement.
+priv fn edit_state_map_offset(
+    offset: u64,
+    spans: [EditStateHistorySpan],
+    inverse: bool,
+) -> u64 {
+    let off = offset.to_i64()
+    let delta: i64 = 0
+    let result = off
+    for span in spans {
+        let seg_start = span.start.to_i64()
+        let old_end = span.old_end.to_i64()
+        let inserted_len = span.inserted.len().to_i64()
+        let removed_len = old_end - seg_start
+        let seg_end = if inverse { seg_start + inserted_len } else { old_end }
+        let replacement = if inverse { removed_len } else { inserted_len }
+        let current_len = seg_end - seg_start
+        if off < seg_start {
+            result = off + delta
+            return edit_state_nonnegative_to_u64(result)
+        }
+        if seg_start == seg_end && off == seg_start {
+            result = seg_start + delta + replacement
+            return edit_state_nonnegative_to_u64(result)
+        }
+        if off == seg_start {
+            result = seg_start + delta
+            return edit_state_nonnegative_to_u64(result)
+        }
+        if off <= seg_end {
+            result = seg_start + delta + replacement
+            return edit_state_nonnegative_to_u64(result)
+        }
+        delta += replacement - current_len
+    }
+    result = off + delta
+    edit_state_nonnegative_to_u64(result)
+}
+
+priv fn edit_state_map_selections(
+    selections: [EditStateSelection],
+    spans: [EditStateHistorySpan],
+    inverse: bool,
+    new_text: str,
+) -> Vec<EditStateSelection> {
+    let out = Vec.new<EditStateSelection>()
+    for selection in selections {
+        let raw_start = edit_state_map_offset(selection.start, spans, inverse)
+        let raw_end = edit_state_map_offset(selection.end, spans, inverse)
+        let start = edit_state_snap_to_grapheme(new_text, raw_start)
+        let end = edit_state_snap_to_grapheme(new_text, raw_end)
+        let direction: EditStateDirection = if start == end { .None } else { selection.direction }
+        out.push(EditStateSelection { start, end, direction })
+    }
+    move out
+}

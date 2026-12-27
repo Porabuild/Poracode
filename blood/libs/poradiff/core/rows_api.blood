@@ -1,0 +1,81 @@
+namespace poradiff
+
+@derive(std.Json)
+priv struct ExportedLine {
+    number:u64
+    text:str
+    changed:bool
+    ranges:Vec<ExportedRange>
+}
+
+@derive(Copy, std.Json)
+priv struct ExportedRange {start:u64,end:u64}
+
+@derive(std.Json)
+priv struct ExportedRow {
+    old:Option<ExportedLine>=.None
+    fresh:Option<ExportedLine>=.None
+    hidden:u64=0
+}
+
+@derive(std.Json)
+priv struct ExportedWindow {
+    version:u32
+    total:u64
+    start:u64
+    rows:Vec<ExportedRow>
+}
+
+priv fn export_line(f:FileDiff,i:Option<u64>,side:Side) -> Option<ExportedLine> {
+    let .Some(index)=i else {return .None}
+    let line=f.lines[index]
+    let .Some(n)=line.number(side) else {return .None}
+    let spans:Vec<ExportedRange>=[]
+    for span in line.highlights {spans.push(ExportedRange {start:span.start,end:span.end})}
+    .Some(ExportedLine {
+        number:n,text:line.code().to_owned(),changed:line.kind!=.Context,ranges:move spans
+    })
+}
+
+/// Produce a bounded JSON window for non-Blood callers. Bit zero selects
+/// split rows. Bits one and two select word-alt, word, char, none. Bit
+/// three expands unchanged lines. Numbers are one-based, indices and UTF-8
+/// highlight offsets zero-based. Return the required output byte length,
+/// copying only on an exact or larger buffer. Zero means invalid input.
+/// Inputs may alias each other but must be disjoint from the output.
+@export("poradiff_rows")
+pub fn render_rows(before:[u8],after:[u8],start:u64,count:u32,flags:u32,mut out:[u8]) -> u32 {
+    if flags>=16 || count==0 || count>1024 || before.len()>8388608 || after.len()>8388608-before.len() {return 0}
+    let a=std.text.from_utf8_slice(before) catch {std.Malformed {..}=>return 0}
+    let b=std.text.from_utf8_slice(after) catch {std.Malformed {..}=>return 0}
+    let context=if (flags&8)!=0 {std.u64.MAX} else {3u64}
+    let result:Option<FileDiff>=try FileDiff.from_files("",a,b,context)
+    let .Some(f)=result else {return 0}
+    let mode=match (flags>>1)&3 {
+        0=>LineDiffType.WordAlt
+        1=>LineDiffType.Word
+        2=>LineDiffType.Char
+        _=>LineDiffType.None
+    }
+    f.set_line_diff_type(mode)
+    let layout=if (flags&1)!=0 {Layout.Split} else {Layout.Unified}
+    let n=f.view.count(layout)
+    if start>n {return 0}
+    let end=start+std.num.min(n-start,count.to_u64())
+    let rows:Vec<ExportedRow>=[]
+    for i in start..end {
+        let .Some(row)=f.view.row(layout,i) else {return 0}
+        if row.gap is .Some(gap) {
+            rows.push(ExportedRow {hidden:f.view.gaps[gap].remaining()})
+        } else {
+            rows.push(ExportedRow {
+                old:export_line(f,row.left,.Deletions),fresh:export_line(f,row.right,.Additions)
+            })
+        }
+    }
+    let data=std.json.encode(ExportedWindow {version:ABI_VERSION,total:n,start,rows:move rows})
+    if out.len()>=data.len() {
+        for i in 0..data.len() {out[i]=data.byte(i)}
+    }
+    data.len().to_u32()
+}

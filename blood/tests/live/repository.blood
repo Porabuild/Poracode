@@ -37,16 +37,16 @@ priv fn repository(input: std.json.Cursor)
     let file = start.unstaged[0].clone()
     if file.path != "design notes.md" || file.staged || !repo.diff(mut s, file) { fail Check { step: "unstaged file" } }
     settle_repo(mut repo, mut s, mut ws)?
-    let addition = repo.patch.lines.any { line => line.kind == .Add && line.after == "2" && line.text == "+Café 🌱" }
-    let removal = repo.patch.lines.any { line => line.kind == .Delete && line.before == "2" && line.text == "-Original" }
-    if !addition || !removal { fail Check { step: "numbered patch ${repo.patch.lines.len()}" } }
+    let addition = repo.patch.doc.lines.any { line => line.kind == .Add && line.after == "2" && line.text == "+Café 🌱" }
+    let removal = repo.patch.doc.lines.any { line => line.kind == .Delete && line.before == "2" && line.text == "-Original" }
+    if !addition || !removal { fail Check { step: "numbered patch ${repo.patch.doc.lines.len()}" } }
     if !repo.toggle(mut s, file) || repo.toggle(mut s, file) { fail Check { step: "one stage" } }
     settle_repo(mut repo, mut s, mut ws)?
     if repo.snapshot.status.staged.len() != 1 || !repo.snapshot.status.unstaged.is_empty() { fail Check { step: "staged projection" } }
     let staged = repo.snapshot.status.staged[0].clone()
     if !staged.staged || !repo.diff(mut s, staged) { fail Check { step: "staged diff" } }
     settle_repo(mut repo, mut s, mut ws)?
-    if !repo.patch.staged || !repo.patch.source.contains("+Café 🌱") { fail Check { step: "staged patch" } }
+    if !repo.patch.staged || !repo.patch.doc.source.contains("+Café 🌱") { fail Check { step: "staged patch" } }
     if !repo.toggle(mut s, staged) { fail Check { step: "unstage" } }
     settle_repo(mut repo, mut s, mut ws)?
     if repo.snapshot.status.unstaged.len() != 1 || repo.commit(mut s, "Nothing staged", false) { fail Check { step: "unstaged projection" } }

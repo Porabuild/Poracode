@@ -1,0 +1,102 @@
+namespace poradiff
+
+priv fn example_item(key:str,version:u64,plain:bool) -> CodeItem fails {ViewError} {
+    let doc=if plain {FileDiff.code("alpha.py","# Note\nprint('ok')\n")?}
+        else {FileDiff.from_files("beta.ts","one\ntwo\nthree\n","one\nTWO\nthree\n")?}
+    CodeItem {key:key.clone(),version,plain,file:move doc}
+}
+
+test "mixed code and diff rows stay indexed across layout, reorder, selection and new revisions" {
+    let view=CodeView.new([example_item("file",1,true)?,example_item("patch",3,false)?])?
+    assert view.len()==2 && view.count()==8 && view.header(1)==.Some(3)
+    assert view.address(0)==.Some(Address {item:0})
+    assert view.address(3)==.Some(Address {item:1})
+    assert view.address(7)==.Some(Address {item:1,row:.Some(3)})
+    assert view.address(8).is_none()
+    let left=Position {line:2,side:.Deletions}
+    let right=Position {line:2,side:.Additions}
+    assert view.scroll_to("patch",left)==.Some(5) && view.scroll_to("patch",right)==.Some(6)
+    assert view.scroll_to("patch",Position {line:0,side:.Additions})==.Some(3)
+    assert view.scroll_to("unknown",left).is_none()
+    let previous=view.revision
+    assert view.select(previous,1,left,false) && view.select(previous,1,right,true)
+    view.set_layout(.Split)
+    assert !view.select(previous,0,left,false)
+    assert view.count()==7 && view.scroll_to("patch",right)==.Some(5)
+    assert view.selection is .Some(pair) && pair.range==LineRange {anchor:left,focus:right}
+    view.set_items([example_item("patch",3,false)?,example_item("file",1,true)?])?
+    assert view.scroll_to("patch",left)==.Some(2)
+    assert view.selection is .Some(selected) && selected.key=="patch"
+    assert (try view.update(example_item("patch",3,false)?)).is_err()
+    assert (try view.add(example_item("file",2,true)?)).is_err()
+    assert (try view.set_items([example_item("x",1,false)?,example_item("x",2,false)?])).is_err()
+    assert view.len()==2 && view.item(0) is .Some(item) && item.key=="patch"
+    view.update(example_item("patch",4,true)?)?
+    assert view.selection.is_none() && view.count()==6
+    assert !view.remove("file",2) && view.remove("file",1)
+    assert view.remove("patch",4) && view.count()==0 && view.address(0).is_none()
+}
+
+test "a delayed loader cannot hydrate another file at a reused index" {
+    let before="head\nold\ntail\n"
+    let after="head\nnew\ntail\n"
+    let patch=diff.format_unified(before,after,"a","b",1).to_str()?
+    let v=CodeView.new([CodeItem {key:"a",version:2,file:FileDiff.from_patch("f",patch.clone())?}])?
+    assert v.remove("a",2)
+    v.add(CodeItem {key:"b",version:2,file:FileDiff.from_patch("f",patch.clone())?})?
+    assert (try v.hydrate("a",2,before,after)).is_err()
+    assert (try v.hydrate("b",1,before,after)).is_err()
+    assert v.item(0) is .Some(pending) && pending.file.partial
+    v.hydrate("b",2,before,after)?
+    assert v.item(0) is .Some(ready) && !ready.file.partial
+}
+
+test "a 50000 line source and fine scroll offsets only project visible rows and both edges" {
+    let text=std.text.repeat("one line\n",50000)
+    let doc=FileDiff.code("large.txt",text)?
+    let v=CodeView.new([CodeItem {key:"large",version:1,file:move doc,plain:true}])?
+    let window=visible_rows(v.count(),20.0,720.0,510000.5)
+    assert window.count==50001 && window.first==25499 && window.top== -20.5 && window.end==25538
+    assert v.address(window.first)==.Some(Address {item:0,row:.Some(25498)})
+    let last=visible_rows(v.count(),20.0,720.0,10000000.0)
+    assert last.end==50001 && last.first==49964 && last.top== -20.0
+    assert visible_rows(0,20.0,720.0,0.0).end==0
+    assert visible_rows(12,0.0,720.0,0.0).end==0
+    assert visible_rows(4,20.0,200.0,100.0).offset==0.0
+    let before=std.perf.heap_allocs()
+    for i in 0..100u64 {
+        v.set_layout(if i%2==0 {.Unified} else {.Split})
+        let at=visible_rows(v.count(),20.0,720.0,90000.0+i.to_f32())
+        for row in at.first..at.end {assert v.address(row).is_some()}
+    }
+    assert std.perf.heap_allocs()==before
+}
+
+test "spans of arbitrary short sequences cover each side exactly once" (seed:u64) {
+    let a=seed%35
+    let b=(seed>>8)%35
+    let before=std.text.repeat("same\n",a)
+    before.push("é🙂\n")
+    before.push(std.text.repeat("b\n",b))
+    let after=std.text.repeat("same\n",b)
+    after.push("changed\n")
+    after.push(std.text.repeat("b\n",a))
+    let f=FileDiff.from_files("sample",before,after,(seed>>16)%7)?
+    let _=f.expand_unchanged(f.revision)?
+    assert f.view.count(.Unified)==f.lines.len()
+    let old_text=""
+    let new_text=""
+    for pair in f.view.split {
+        if pair.left is .Some(i) {
+            assert f.lines[i].old_line>0
+            old_text.push(f.lines[i].code())
+            old_text.push("\n")
+        }
+        if pair.right is .Some(j) {
+            assert f.lines[j].new_line>0
+            new_text.push(f.lines[j].code())
+            new_text.push("\n")
+        }
+    }
+    assert old_text==before && new_text==after
+}

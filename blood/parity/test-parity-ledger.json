@@ -26766,9 +26766,12 @@
         "queues a diff comment from a row's comment button",
         "reveals hidden context rows after expanding a hunk"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["virtual-diff-span"],
+        "3": ["virtual-diff-span"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/diffBuildClient.test.ts",
@@ -26805,9 +26808,11 @@
         "skips the extra file-content request for the remote PWA",
         "bounds a stalled remote diff request"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["git-patch-display"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.test.tsx",

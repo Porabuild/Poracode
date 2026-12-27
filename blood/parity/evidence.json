@@ -10644,5 +10644,116 @@
       "tests/terminal-browser.test.mjs#Wasm opens a real shell",
       "tests/hero-runtime.test.mjs#a font that resolves during contract loading"
     ]
+  },
+  "git-patch-display": {
+    "complete": true,
+    "features": ["procedure:getGitFileContent"],
+    "implementation": [
+      "libs/poradiff/core/file.blood",
+      "libs/poradiff/core/projection.blood",
+      "libs/poradiff/core/sources.blood",
+      "libs/poradiff/core/sections.blood",
+      "libs/poradiff/core/inline.blood",
+      "libs/poradiff/core/code_view.blood",
+      "libs/poradiff/ui/code_line.blood",
+      "libs/poradiff/ui/patch_row.blood",
+      "libs/poradiff/ui/viewport.blood",
+      "packages/state/patch.blood",
+      "packages/state/repository.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/mobile_changes.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/ui_app/patch_view_tests.blood#Git and PR layout controls switch cached projections and leave original patch coordinates intact",
+      "packages/ui_app/patch_view_tests.blood#context is fetched on demand for the selected side and stale source bytes cannot replace the original patch",
+      "packages/ui_app/patch_view_tests.blood#reconnecting to the same host forgets the old Git projection and leaves a reused receipt for its new owner",
+      "packages/ui_app/patch_view_tests.blood#large inline changes use a bounded dual-layout viewport and expose the last line without mounting the file",
+      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across layouts and context changes",
+      "tests/repository-browser.test.mjs#one real Git patch toggles split and unified",
+      "libs/poradiff/core/file_tests.blood#patch hydration",
+      "libs/poradiff/ui/viewport_tests.blood#only visible code lines"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/gitDiffLoader.test.ts": {
+        "digest": "4ce300e43d8f0ac9fc3ff7e7286ef3aadc26ce21447f59dc9494d2d25b7d455d",
+        "cases": [2]
+      }
+    }
+  },
+  "shared-diff-controls": {
+    "complete": false,
+    "features": ["view:GitReviewOverlay", "view:PullRequestsView", "procedure:getGitDiff"],
+    "implementation": [
+      "libs/poradiff/core/file.blood",
+      "libs/poradiff/core/projection.blood",
+      "libs/poradiff/core/sources.blood",
+      "libs/poradiff/core/sections.blood",
+      "libs/poradiff/core/inline.blood",
+      "libs/poradiff/core/code_view.blood",
+      "libs/poradiff/ui/code_line.blood",
+      "libs/poradiff/ui/patch_row.blood",
+      "libs/poradiff/ui/viewport.blood",
+      "packages/state/patch.blood",
+      "packages/state/repository.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/mobile_changes.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/ui_app/patch_view_tests.blood#Git and PR layout controls switch cached projections and leave original patch coordinates intact",
+      "packages/ui_app/patch_view_tests.blood#context is fetched on demand for the selected side and stale source bytes cannot replace the original patch",
+      "packages/ui_app/patch_view_tests.blood#reconnecting to the same host forgets the old Git projection and leaves a reused receipt for its new owner",
+      "packages/ui_app/patch_view_tests.blood#large inline changes use a bounded dual-layout viewport and expose the last line without mounting the file",
+      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across layouts and context changes",
+      "tests/repository-browser.test.mjs#one real Git patch toggles split and unified",
+      "libs/poradiff/core/file_tests.blood#patch hydration",
+      "libs/poradiff/ui/viewport_tests.blood#only visible code lines",
+      "libs/poradiff/ui/viewport_tests.blood#the gutter fits",
+      "libs/poradiff/ui/viewport_tests.blood#plain rows inherit"
+    ]
+  },
+  "virtual-diff-span": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "libs/poradiff/core/file.blood",
+      "libs/poradiff/core/projection.blood",
+      "libs/poradiff/core/sources.blood",
+      "libs/poradiff/core/sections.blood",
+      "libs/poradiff/core/inline.blood",
+      "libs/poradiff/core/code_view.blood",
+      "libs/poradiff/ui/code_line.blood",
+      "libs/poradiff/ui/patch_row.blood",
+      "libs/poradiff/ui/viewport.blood",
+      "packages/state/patch.blood",
+      "packages/state/repository.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/mobile_changes.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/pullreq_changes.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/ui_app/patch_view_tests.blood#Git and PR layout controls switch cached projections and leave original patch coordinates intact",
+      "packages/ui_app/patch_view_tests.blood#context is fetched on demand for the selected side and stale source bytes cannot replace the original patch",
+      "packages/ui_app/patch_view_tests.blood#reconnecting to the same host forgets the old Git projection and leaves a reused receipt for its new owner",
+      "packages/ui_app/patch_view_tests.blood#large inline changes use a bounded dual-layout viewport and expose the last line without mounting the file",
+      "packages/ui_app/patch_view_tests.blood#opening a phone diff keeps the branch and file rows in place across layouts and context changes",
+      "tests/repository-browser.test.mjs#one real Git patch toggles split and unified",
+      "libs/poradiff/core/file_tests.blood#patch hydration",
+      "libs/poradiff/ui/viewport_tests.blood#only visible code lines",
+      "libs/poradiff/ui/viewport_tests.blood#a thirty-line replacement"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.test.tsx": {
+        "digest": "5ef71f4e01b80c4d4ec16d03a4b914f70dfccfeceea97e7fa549ed4f1c35a4cb",
+        "cases": [1, 3]
+      }
+    }
   }
 }

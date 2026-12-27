@@ -1,0 +1,158 @@
+/// Line preparation and tokenization for inline diffs.
+///
+/// Each tokenized line records UTF-8 byte boundaries and an encoded byte
+/// string with one token per line (backslash and newline escaped), so
+/// `pkg/diff` can compare token sequences as lines without a second LCS.
+namespace poradiff
+
+/// Token boundaries and encoded token lines for one cleaned input line.
+/// `bounds` has `token_count + 1` byte offsets into the original line,
+/// starting at 0 and ending at the cleaned line end (non-empty tokens only,
+/// so an empty line has one boundary and empty encoded bytes).
+priv struct InlineTokens {
+    priv bounds: Vec<u64>
+    priv encoded: std.bytes.Bytes
+}
+
+/// End offset of `line` after removing one trailing `\n` and an optional
+/// preceding `\r`, matching `@pierre/diffs`' `cleanLastNewline`.
+priv fn inline_line_end(line: str) -> u64 {
+    let end = line.len()
+    if end == 0 || line.byte(end - 1) != '\n' { return end }
+    let without_lf = end - 1
+    if without_lf > 0 && line.byte(without_lf - 1) == '\r' { return without_lf - 1 }
+    without_lf
+}
+
+/// UTF-16 code unit length of `line[0..limit]`, stopping once the length
+/// exceeds `MAX_LINE_DIFF_LENGTH`. This mirrors JavaScript `string.length`
+/// checks in `@pierre/diffs` and bounds work on huge lines.
+priv fn inline_utf16_len(line: str, limit: u64) -> u64 {
+    let units = 0u64
+    let at = 0u64
+    while at < limit {
+        let d = std.text.decode_char(line, at)
+        units += if d.c > 65535 { 2u64 } else { 1u64 }
+        at += d.len
+        if units > MAX_LINE_DIFF_LENGTH { return units }
+    }
+    units
+}
+
+/// UTF-16 code unit length of the byte range `line[start..end]`.
+priv fn inline_utf16_range(line: str, start: u64, end: u64) -> u64 {
+    let units = 0u64
+    let at = start
+    while at < end {
+        let d = std.text.decode_char(line, at)
+        units += if d.c > 65535 { 2u64 } else { 1u64 }
+        at += d.len
+    }
+    units
+}
+
+/// Append one token `line[start..end]` to the encoded token stream and record
+/// its end offset. Escaping `\` and `\n` makes each token exactly one encoded
+/// line while keeping token equality injective.
+priv fn inline_push_token(mut bounds: Vec<u64>, mut encoded: std.bytes.Bytes, line: str, start: u64, end: u64) {
+    for i in start..end {
+        let b = line.byte(i)
+        if b == '\\' {
+            encoded.push_byte('\\')
+            encoded.push_byte('\\')
+        } else if b == '\n' {
+            encoded.push_byte('\\')
+            encoded.push_byte('n')
+        } else {
+            encoded.push_byte(b)
+        }
+    }
+    encoded.push_byte('\n')
+    bounds.push(end)
+}
+
+/// Tokenize `line[0..limit]` into extended grapheme clusters.
+priv fn inline_grapheme_tokens(line: str, limit: u64) -> InlineTokens {
+    let bounds: Vec<u64> = [0u64]
+    let encoded = std.bytes.Bytes.with_capacity(limit + 8)
+    let at = 0u64
+    while at < limit {
+        let next = std.text.next_grapheme(line, at)
+        let end = if next > limit { limit } else { next }
+        inline_push_token(mut bounds, mut encoded, line, at, end)
+        at = end
+    }
+    InlineTokens { bounds: move bounds, encoded: move encoded }
+}
+
+/// Whether either line needs the Unicode word tokenizer because it contains
+/// a letter, mark or number outside jsdiff's Latin word character set.
+priv fn inline_has_unicode_word(line: str, limit: u64) -> bool {
+    let at = 0u64
+    while at < limit {
+        let d = std.text.decode_char(line, at)
+        if inline_is_wordish(d.c) && !inline_is_latin_word(d.c) { return true }
+        at += d.len
+    }
+    false
+}
+
+/// Tokenize one cleaned line with jsdiff's word rules, switching both lines to
+/// the Unicode word rules when either line has non-Latin word characters.
+///
+/// Latin-only lines match `diffWordsWithSpace`'s token regex: `\r?\n`, a run
+/// of Latin word characters, a run of JS whitespace excluding CR/LF, or one
+/// other code point. Unicode lines match `@pierre/diffs`' regex: `\r?\n`, one
+/// unspaced-script code point plus trailing marks, a run of word characters
+/// outside the unspaced scripts, a whitespace run, or one other code point.
+priv fn inline_word_tokens(line: str, limit: u64) -> InlineTokens {
+    let unicode = inline_has_unicode_word(line, limit)
+    let bounds: Vec<u64> = [0u64]
+    let encoded = std.bytes.Bytes.with_capacity(limit + 8)
+    let at = 0u64
+    while at < limit {
+        let d = std.text.decode_char(line, at)
+        let cp = d.c
+        let end = at + d.len
+        if cp == '\r' && end < limit && line.byte(end) == '\n' {
+            end += 1
+        } else if cp != '\n' {
+            if !unicode {
+                if inline_is_latin_word(cp) {
+                    while end < limit {
+                        let n = std.text.decode_char(line, end)
+                        if !inline_is_latin_word(n.c) { break }
+                        end += n.len
+                    }
+                } else if inline_is_word_space(cp) {
+                    while end < limit {
+                        let n = std.text.decode_char(line, end)
+                        if !inline_is_word_space(n.c) { break }
+                        end += n.len
+                    }
+                }
+            } else if inline_is_unspaced(cp) {
+                while end < limit {
+                    let n = std.text.decode_char(line, end)
+                    if !inline_is_mark(n.c) { break }
+                    end += n.len
+                }
+            } else if inline_is_wordish(cp) && !inline_is_unspaced(cp) {
+                while end < limit {
+                    let n = std.text.decode_char(line, end)
+                    if !(inline_is_wordish(n.c) && !inline_is_unspaced(n.c)) { break }
+                    end += n.len
+                }
+            } else if inline_is_word_space(cp) {
+                while end < limit {
+                    let n = std.text.decode_char(line, end)
+                    if !inline_is_word_space(n.c) { break }
+                    end += n.len
+                }
+            }
+        }
+        inline_push_token(mut bounds, mut encoded, line, at, end)
+        at = end
+    }
+    InlineTokens { bounds: move bounds, encoded: move encoded }
+}

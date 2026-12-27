@@ -21,6 +21,7 @@ pub enum PullRequestsAction {
     ToggleSearch
     ExpandChecks
     Reveal {section:state.ReviewSection,generation:u64}
+    PatchLayout {generation:u64,layout:poradiff.Layout}
     OpenCheck {index:u64,generation:u64,target:str,in_app:bool}
     CloseSearch
     Select { key: str }
@@ -159,6 +160,13 @@ pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
             s.pullreq.checks_expanded=false
             s.pullreq.update_checks(s.connection)
             s.pullreq.revision+=1
+        }
+        .PatchLayout {generation,layout}=>{
+            if s.pullreq.open && s.pullreq.selected && s.pullreq.tab==.Changes &&
+                s.pullreq.detail_generation==generation {
+                s.pullreq.patch.mode=.Some(layout)
+                s.pullreq.revision+=1
+            }
         }
         .Reveal {section,generation}=>{
             if s.pullreq.open && s.pullreq.selected && s.pullreq.detail_generation==generation {

@@ -1,0 +1,24 @@
+namespace poradiff
+
+/// An individual file in a series. Both half-open ranges include all
+/// headers, metadata and line endings, so splitting preserves every byte.
+pub struct PatchSection {
+    pub name:str=""
+    pub language:str=""
+    pub first:u64=0
+    pub end:u64=0
+    pub start_byte:u64=0
+    pub end_byte:u64=0
+}
+
+/// Construct a single-file diff with independent line numbers and version.
+/// The labels remain for display only. They are never filesystem inputs.
+pub fn FileDiff.section_file(f:FileDiff,index:u64) -> FileDiff fails {ViewError} {
+    if index>=f.sections.len() {fail .UnknownItem}
+    let part=f.sections[index]
+    if part.end_byte>f.source.len() || part.start_byte>part.end_byte {fail .InvalidPatch}
+    let bytes=f.source[part.start_byte..part.end_byte].clone()
+    let doc=FileDiff.from_patch(part.name,move bytes,part.language,f.limits)?
+    doc.set_line_diff_type(f.line_diff_type)
+    move doc
+}

@@ -32,6 +32,10 @@ pub enum GitMessage {
     ToggleFile { choice: FileSlot }
     Review { choice: FileSlot }
     ContinueDiff
+    Layout {revision:u64,value:poradiff.Layout}
+    ExpandGap {revision:u64,gap:u64,version:u64}
+    ExpandPatch {revision:u64}
+    ScrollPatch {revision:u64,top:f32,column:u64}
     ChooseBranch { index: u64, revision: u64 }
     Name { value: str }
     Create
@@ -294,6 +298,28 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
                 if file.path == s.git.repo.patch.path && file.staged == s.git.repo.patch.staged {
                     s.git.repo.patch = state.Patch {}
                 } else { s.git.invalid = !s.git.repo.diff(mut s.connection, file) }
+            }
+        }
+        .Layout {revision,value}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files {
+                s.git.repo.patch.mode=.Some(value)
+            }
+        }
+        .ScrollPatch {revision,top,column}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files &&
+                top.is_finite() && top>=0.0 && column<=1000000 {
+                s.git.repo.patch.top=top
+                s.git.repo.patch.column=column
+            }
+        }
+        .ExpandPatch {revision}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files {
+                s.git.invalid=!s.git.repo.expand(mut s.connection,revision)
+            }
+        }
+        .ExpandGap {revision,gap,version}=>{
+            if revision==s.git.repo.revision && s.git.visible && !s.git.files {
+                let _=s.git.repo.patch.doc.expand_hunk(version,gap,.All,0)??false
             }
         }
         .ContinueDiff => s.git.limit += 400

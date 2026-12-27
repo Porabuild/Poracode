@@ -1,4 +1,5 @@
 Workspace {
     toolchain: "0.0.23"
-    members: ["packages/*", "tests/live"]
+    // v0.0.23 only expands a wildcard in the last path segment.
+    members: ["libs/*/*", "libs/poradiff/*", "packages/*", "tests/live"]
 }

@@ -1,0 +1,819 @@
+namespace poradiff
+
+/// One stored active or inactive session owned exclusively by a manager.
+priv struct EditStateStoreEntry {
+    kind: EditStateKind = .File
+    key: str = ""
+    owner: u64 = 0
+    source_revision: u64 = 0
+    name: str = ""
+    language: str = ""
+    baseline: str = ""
+    doc: str = ""
+    document_revision: u64 = 0
+    selections: Vec<EditStateSelection> = []
+    view: EditStateView = EditStateView {}
+    owns_vertical: bool = false
+    history: EditStateHistoryState = EditStateHistoryState {}
+}
+
+/// Optional pure in-memory editor-state manager for mixed file and diff items.
+/// Identities are `(kind, key)`; inactive sessions are retained in two
+/// independent bounded LRUs, active sessions are never cleared or evicted, and
+/// each active session is exclusively owned by a unique owner token.
+pub struct EditStateManager {
+    priv file_inactive: Vec<EditStateStoreEntry> = []
+    priv diff_inactive: Vec<EditStateStoreEntry> = []
+    priv active: Vec<EditStateStoreEntry> = []
+    priv next_owner: u64 = 1
+    priv capacity: u64 = EDIT_STATE_DEFAULT_CAPACITY
+    priv history_max_entries: u64 = EDIT_STATE_DEFAULT_HISTORY_ENTRIES
+    priv history_max_bytes: u64 = EDIT_STATE_DEFAULT_HISTORY_BYTES
+}
+
+/// Empty manager with the default per-kind capacity (100) and history budgets.
+pub fn EditStateManager.new() -> EditStateManager {
+    EditStateManager {}
+}
+
+/// Empty manager configured with an explicit capacity and history budgets.
+pub fn EditStateManager.with_config(config: EditStateConfig) -> EditStateManager {
+    EditStateManager {
+        capacity: config.capacity
+        history_max_entries: config.history_max_entries
+        history_max_bytes: config.history_max_bytes
+    }
+}
+
+priv fn edit_state_find_key(entries: [EditStateStoreEntry], key: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn edit_state_active_key_index(
+    manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> Option<u64> {
+    for i in 0..manager.active.len() {
+        if manager.active[i].kind == kind && manager.active[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn edit_state_active_owner_index(
+    manager: EditStateManager,
+    owner: EditStateOwner,
+) -> Option<u64> {
+    if owner.token == 0 { return .None }
+    for i in 0..manager.active.len() {
+        if manager.active[i].owner == owner.token { return .Some(i) }
+    }
+    .None
+}
+
+priv fn edit_state_source_matches(entry: EditStateStoreEntry, open: EditStateOpen) -> bool {
+    entry.source_revision == open.revision &&
+        entry.name == open.name &&
+        entry.language == open.language &&
+        entry.baseline == open.baseline
+}
+
+priv fn edit_state_inactive_compatible(
+    manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+    open: EditStateOpen,
+) -> bool {
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        if index_opt is .Some(index) {
+            return edit_state_source_matches(manager.file_inactive[index], open)
+        }
+        return false
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    if index_opt is .Some(index) {
+        return edit_state_source_matches(manager.diff_inactive[index], open)
+    }
+    false
+}
+
+priv fn edit_state_take_inactive(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> Option<EditStateStoreEntry> {
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        if index_opt is .Some(index) {
+            return manager.file_inactive.try_remove(index)
+        }
+        return .None
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    if index_opt is .Some(index) {
+        return manager.diff_inactive.try_remove(index)
+    }
+    .None
+}
+
+priv fn edit_state_remove_inactive_key(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> bool {
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        let .Some(index) = index_opt else { return false }
+        let _ = manager.file_inactive.try_remove(index)
+        return true
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    let .Some(index) = index_opt else { return false }
+    let _ = manager.diff_inactive.try_remove(index)
+    true
+}
+
+priv fn edit_state_trim_inactive(mut manager: EditStateManager) {
+    let cap = manager.capacity
+    while manager.file_inactive.len() > cap {
+        if manager.file_inactive.try_remove(0) is .None { break }
+    }
+    while manager.diff_inactive.len() > cap {
+        if manager.diff_inactive.try_remove(0) is .None { break }
+    }
+}
+
+priv fn edit_state_make_entry(
+    kind: EditStateKind,
+    key: str,
+    open: EditStateOpen,
+    move selections: Vec<EditStateSelection>,
+    max_entries: u64,
+    max_bytes: u64,
+) -> EditStateStoreEntry {
+    let scroll_top: u64 = if open.owns_vertical { open.view.scroll_top } else { 0u64 }
+    EditStateStoreEntry {
+        kind
+        key: key.clone()
+        owner: 0
+        source_revision: open.revision
+        name: open.name.clone()
+        language: open.language.clone()
+        baseline: open.baseline.clone()
+        doc: open.contents.clone()
+        document_revision: 0
+        selections
+        view: EditStateView {
+            scroll_left: open.view.scroll_left
+            scroll_top
+        }
+        owns_vertical: open.owns_vertical
+        history: edit_state_new_history(max_entries, max_bytes)
+    }
+}
+
+priv fn edit_state_snapshot(entry: EditStateStoreEntry, active: bool) -> EditStateSnapshot {
+    let owner: Option<EditStateOwner> = if active && entry.owner != 0 {
+        .Some(EditStateOwner { token: entry.owner })
+    } else {
+        .None
+    }
+    let history = EditStateHistoryStats {
+        undo_entries: entry.history.undo.len()
+        redo_entries: entry.history.redo.len()
+        bytes: entry.history.bytes
+        max_entries: entry.history.max_entries
+        max_bytes: entry.history.max_bytes
+    }
+    EditStateSnapshot {
+        kind: entry.kind
+        key: entry.key.clone()
+        active
+        owner
+        source_revision: entry.source_revision
+        document_revision: entry.document_revision
+        name: entry.name.clone()
+        language: entry.language.clone()
+        baseline: entry.baseline.clone()
+        contents: entry.doc.clone()
+        selections: entry.selections.clone()
+        view: entry.view
+        owns_vertical: entry.owns_vertical
+        history
+    }
+}
+
+priv fn edit_state_noop_apply(manager: EditStateManager, index: u64) -> EditStateApply {
+    EditStateApply {
+        document_revision: manager.active[index].document_revision
+        source_revision: manager.active[index].source_revision
+        changed: false
+    }
+}
+
+/// Acquire exclusive ownership of `(kind, key)`. A compatible inactive entry
+/// (same source revision, name, language and baseline) resumes its document,
+/// history, selections and scroll; an incompatible or missing entry starts a
+/// fresh session from `open`. Active entries with the same kind and key reject
+/// duplicates with `AlreadyActive`. File and FileDiff keys are independent.
+pub fn EditStateManager.acquire(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+    open: EditStateOpen,
+) -> EditStateOwner fails { EditStateError } {
+    if edit_state_active_key_index(manager, kind, key).is_some() {
+        fail .AlreadyActive(kind)
+    }
+    if manager.next_owner == std.u64.MAX { fail .TokenExhausted }
+    let compatible = edit_state_inactive_compatible(manager, kind, key, open)
+    if compatible {
+        let taken = edit_state_take_inactive(mut manager, kind, key)
+        if taken is .Some(entry) {
+            entry.owns_vertical = open.owns_vertical
+            if !open.owns_vertical { entry.view.scroll_top = 0 }
+            let token = manager.next_owner
+            manager.next_owner += 1
+            entry.owner = token
+            manager.active.push(move entry)
+            return EditStateOwner { token }
+        }
+    }
+    let selections = edit_state_prepare_selections(open.contents, open.selections.view_of())?
+    let _ = edit_state_remove_inactive_key(mut manager, kind, key)
+    let token = manager.next_owner
+    manager.next_owner += 1
+    let entry = edit_state_make_entry(
+        kind,
+        key,
+        open,
+        move selections,
+        manager.history_max_entries,
+        manager.history_max_bytes,
+    )
+    entry.owner = token
+    manager.active.push(move entry)
+    EditStateOwner { token }
+}
+
+/// Inspect the complete active or inactive state for `(kind, key)` without
+/// changing LRU recency. Returns `None` when the identity is not stored.
+pub fn EditStateManager.get(
+    manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> Option<EditStateSnapshot> {
+    let active_index = edit_state_active_key_index(manager, kind, key)
+    if active_index is .Some(index) {
+        return .Some(edit_state_snapshot(manager.active[index], true))
+    }
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        if index_opt is .Some(index) {
+            return .Some(edit_state_snapshot(manager.file_inactive[index], false))
+        }
+        return .None
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    if index_opt is .Some(index) {
+        return .Some(edit_state_snapshot(manager.diff_inactive[index], false))
+    }
+    .None
+}
+
+/// Capture the current revision checkpoint for an active owner. Returns `None`
+/// for a stale or unknown owner token.
+pub fn EditStateManager.stamp(
+    manager: EditStateManager,
+    owner: EditStateOwner,
+) -> Option<EditStateStamp> {
+    let index_opt = edit_state_active_owner_index(manager, owner)
+    let .Some(index) = index_opt else { return .None }
+    .Some(EditStateStamp {
+        owner
+        document_revision: manager.active[index].document_revision
+        source_revision: manager.active[index].source_revision
+    })
+}
+
+priv fn edit_state_require_stamp(
+    manager: EditStateManager,
+    stamp: EditStateStamp,
+) -> u64 fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, stamp.owner) else {
+        fail .StaleOwner
+    }
+    let actual_source = manager.active[index].source_revision
+    if actual_source != stamp.source_revision {
+        fail .StaleSource(stamp.source_revision, actual_source)
+    }
+    let actual_document = manager.active[index].document_revision
+    if actual_document != stamp.document_revision {
+        fail .StaleRevision(stamp.document_revision, actual_document)
+    }
+    index
+}
+
+priv fn edit_state_stamp_index(
+    manager: EditStateManager,
+    stamp: EditStateStamp,
+) -> Option<u64> {
+    let index_opt = edit_state_active_owner_index(manager, stamp.owner)
+    let .Some(index) = index_opt else { return .None }
+    if manager.active[index].source_revision != stamp.source_revision { return .None }
+    if manager.active[index].document_revision != stamp.document_revision { return .None }
+    .Some(index)
+}
+
+/// True when `stamp` matches an active owner, its source revision and its
+/// document revision. A released/reacquired owner, an edited document or a
+/// replaced source makes older stamps stale.
+pub fn EditStateManager.is_current(
+    manager: EditStateManager,
+    stamp: EditStateStamp,
+) -> bool {
+    edit_state_stamp_index(manager, stamp).is_some()
+}
+
+/// Release an active owner, moving its session to the inactive LRU for its
+/// kind. Retains the document, history, selections and view. Returns false
+/// without side effects for a stale owner token; releasing a stale token never
+/// affects a newer owner of the same identity.
+pub fn EditStateManager.release(mut manager: EditStateManager, owner: EditStateOwner) -> bool {
+    let index_opt = edit_state_active_owner_index(manager, owner)
+    let .Some(index) = index_opt else { return false }
+    edit_state_release_index(mut manager, index)
+}
+
+/// Release only when `stamp` is still current; a stale message cannot release
+/// a newer document revision or source revision.
+pub fn EditStateManager.release_at(mut manager: EditStateManager, stamp: EditStateStamp) -> bool {
+    let index_opt = edit_state_stamp_index(manager, stamp)
+    let .Some(index) = index_opt else { return false }
+    edit_state_release_index(mut manager, index)
+}
+
+priv fn edit_state_release_index(mut manager: EditStateManager, index: u64) -> bool {
+    let .Some(entry) = manager.active.try_remove(index) else { return false }
+    let kind = entry.kind
+    let key = entry.key.clone()
+    entry.owner = 0
+    if !entry.owns_vertical { entry.view.scroll_top = 0 }
+    let _ = edit_state_remove_inactive_key(mut manager, kind, key)
+    if kind == .File {
+        manager.file_inactive.push(move entry)
+    } else {
+        manager.diff_inactive.push(move entry)
+    }
+    edit_state_trim_inactive(mut manager)
+    true
+}
+
+priv fn edit_state_set_selections_index(
+    mut manager: EditStateManager,
+    index: u64,
+    selections: [EditStateSelection],
+) fails { EditStateError } {
+    let prepared = edit_state_prepare_selections(manager.active[index].doc, selections)?
+    manager.active[index].selections = move prepared
+}
+
+priv fn edit_state_set_view_index(
+    mut manager: EditStateManager,
+    index: u64,
+    view: EditStateView,
+) {
+    let owns_vertical = manager.active[index].owns_vertical
+    let scroll_top: u64 = if owns_vertical { view.scroll_top } else { 0u64 }
+    manager.active[index].view = EditStateView {
+        scroll_left: view.scroll_left
+        scroll_top
+    }
+}
+
+/// Replace the active session's selections and cursor after validating UTF-8
+/// grapheme boundaries; invalid selections leave state unchanged.
+pub fn EditStateManager.set_selections(
+    mut manager: EditStateManager,
+    owner: EditStateOwner,
+    selections: [EditStateSelection],
+) fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, owner) else { fail .StaleOwner }
+    edit_state_set_selections_index(mut manager, index, selections)?
+}
+
+/// Set selections only when `stamp` is current; stale revisions fail with
+/// `StaleRevision` or `StaleSource` and stale owners fail with `StaleOwner`.
+pub fn EditStateManager.set_selections_at(
+    mut manager: EditStateManager,
+    stamp: EditStateStamp,
+    selections: [EditStateSelection],
+) fails { EditStateError } {
+    let index = edit_state_require_stamp(manager, stamp)?
+    edit_state_set_selections_index(mut manager, index, selections)?
+}
+
+/// Store a viewport checkpoint. Horizontal scroll is always kept; vertical
+/// scroll (`scroll_top`) is stored only when the session owns its vertical
+/// viewport, otherwise it is stored as zero.
+pub fn EditStateManager.set_view(
+    mut manager: EditStateManager,
+    owner: EditStateOwner,
+    view: EditStateView,
+) fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, owner) else { fail .StaleOwner }
+    edit_state_set_view_index(mut manager, index, view)
+}
+
+/// Set the viewport checkpoint only when `stamp` is current.
+pub fn EditStateManager.set_view_at(
+    mut manager: EditStateManager,
+    stamp: EditStateStamp,
+    view: EditStateView,
+) fails { EditStateError } {
+    let index = edit_state_require_stamp(manager, stamp)?
+    edit_state_set_view_index(mut manager, index, view)
+}
+
+priv fn edit_state_apply_index(
+    mut manager: EditStateManager,
+    index: u64,
+    edits: [EditStateEdit],
+) -> EditStateApply fails { EditStateError } {
+    if manager.active[index].document_revision == std.u64.MAX {
+        fail .RevisionExhausted
+    }
+    let normalized = edit_state_normalize_edits(manager.active[index].doc, edits)?
+    if normalized.is_empty() { return edit_state_noop_apply(manager, index) }
+    let prepared = edit_state_build_forward(manager.active[index].doc, normalized.view_of())
+    let EditStatePrepared {
+        text: new_doc
+        spans: entry_spans
+        bytes: entry_bytes
+        changed: did_change
+    } = move prepared
+    if !did_change { return edit_state_noop_apply(manager, index) }
+    let new_selections = edit_state_map_selections(
+        manager.active[index].selections.view_of(),
+        entry_spans.view_of(),
+        false,
+        new_doc,
+    )
+    let entry = EditStateHistoryEntry { spans: entry_spans, bytes: entry_bytes }
+    edit_state_history_push(mut manager.active[index].history, move entry)
+    manager.active[index].doc = move new_doc
+    manager.active[index].selections = move new_selections
+    let next_revision = manager.active[index].document_revision + 1
+    manager.active[index].document_revision = next_revision
+    EditStateApply {
+        document_revision: next_revision
+        source_revision: manager.active[index].source_revision
+        changed: true
+    }
+}
+
+/// Apply one or more text edits atomically to the active document. Spans are
+/// normalized (sorted and coalesced) and must land on grapheme boundaries;
+/// overlapping or invalid spans fail without changing the document, history,
+/// selections or revision. Each changed call records one undoable delta entry
+/// and clears redo; a no-op edit leaves the revision unchanged.
+pub fn EditStateManager.apply(
+    mut manager: EditStateManager,
+    owner: EditStateOwner,
+    edits: [EditStateEdit],
+) -> EditStateApply fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, owner) else { fail .StaleOwner }
+    edit_state_apply_index(mut manager, index, edits)?
+}
+
+/// Apply edits only when `stamp` is current, protecting against stale owner
+/// tokens, edited documents and replaced sources.
+pub fn EditStateManager.apply_at(
+    mut manager: EditStateManager,
+    stamp: EditStateStamp,
+    edits: [EditStateEdit],
+) -> EditStateApply fails { EditStateError } {
+    let index = edit_state_require_stamp(manager, stamp)?
+    edit_state_apply_index(mut manager, index, edits)?
+}
+
+priv fn edit_state_undo_index(
+    mut manager: EditStateManager,
+    index: u64,
+) -> EditStateApply fails { EditStateError } {
+    if manager.active[index].document_revision == std.u64.MAX {
+        fail .RevisionExhausted
+    }
+    if manager.active[index].history.undo.is_empty() {
+        return edit_state_noop_apply(manager, index)
+    }
+    let .Some(entry) = manager.active[index].history.undo.try_pop() else {
+        return edit_state_noop_apply(manager, index)
+    }
+    let previous = edit_state_apply_history_spans(
+        manager.active[index].doc,
+        entry.spans.view_of(),
+        true,
+    )
+    let new_selections = edit_state_map_selections(
+        manager.active[index].selections.view_of(),
+        entry.spans.view_of(),
+        true,
+        previous,
+    )
+    manager.active[index].doc = move previous
+    manager.active[index].selections = move new_selections
+    manager.active[index].history.redo.push(move entry)
+    let next_revision = manager.active[index].document_revision + 1
+    manager.active[index].document_revision = next_revision
+    EditStateApply {
+        document_revision: next_revision
+        source_revision: manager.active[index].source_revision
+        changed: true
+    }
+}
+
+/// Undo the last retained edit entry. Empty history is a no-op returning
+/// `changed = false`; a stale owner fails with `StaleOwner`.
+pub fn EditStateManager.undo(
+    mut manager: EditStateManager,
+    owner: EditStateOwner,
+) -> EditStateApply fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, owner) else { fail .StaleOwner }
+    edit_state_undo_index(mut manager, index)?
+}
+
+/// Undo only when `stamp` is current.
+pub fn EditStateManager.undo_at(
+    mut manager: EditStateManager,
+    stamp: EditStateStamp,
+) -> EditStateApply fails { EditStateError } {
+    let index = edit_state_require_stamp(manager, stamp)?
+    edit_state_undo_index(mut manager, index)?
+}
+
+priv fn edit_state_redo_index(
+    mut manager: EditStateManager,
+    index: u64,
+) -> EditStateApply fails { EditStateError } {
+    if manager.active[index].document_revision == std.u64.MAX {
+        fail .RevisionExhausted
+    }
+    if manager.active[index].history.redo.is_empty() {
+        return edit_state_noop_apply(manager, index)
+    }
+    let .Some(entry) = manager.active[index].history.redo.try_pop() else {
+        return edit_state_noop_apply(manager, index)
+    }
+    let next_doc = edit_state_apply_history_spans(
+        manager.active[index].doc,
+        entry.spans.view_of(),
+        false,
+    )
+    let new_selections = edit_state_map_selections(
+        manager.active[index].selections.view_of(),
+        entry.spans.view_of(),
+        false,
+        next_doc,
+    )
+    manager.active[index].doc = move next_doc
+    manager.active[index].selections = move new_selections
+    manager.active[index].history.undo.push(move entry)
+    let next_revision = manager.active[index].document_revision + 1
+    manager.active[index].document_revision = next_revision
+    EditStateApply {
+        document_revision: next_revision
+        source_revision: manager.active[index].source_revision
+        changed: true
+    }
+}
+
+/// Redo the last undone edit entry. Empty redo is a no-op returning
+/// `changed = false`; a stale owner fails with `StaleOwner`.
+pub fn EditStateManager.redo(
+    mut manager: EditStateManager,
+    owner: EditStateOwner,
+) -> EditStateApply fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, owner) else { fail .StaleOwner }
+    edit_state_redo_index(mut manager, index)?
+}
+
+/// Redo only when `stamp` is current.
+pub fn EditStateManager.redo_at(
+    mut manager: EditStateManager,
+    stamp: EditStateStamp,
+) -> EditStateApply fails { EditStateError } {
+    let index = edit_state_require_stamp(manager, stamp)?
+    edit_state_redo_index(mut manager, index)?
+}
+
+priv fn edit_state_replace_source_index(
+    mut manager: EditStateManager,
+    index: u64,
+    open: EditStateOpen,
+) -> EditStateApply fails { EditStateError } {
+    let matches = edit_state_source_matches(manager.active[index], open)
+    if !matches {
+        let selections = edit_state_prepare_selections(open.contents, open.selections.view_of())?
+        let current_revision = manager.active[index].document_revision
+        if current_revision == std.u64.MAX { fail .RevisionExhausted }
+        let scroll_top: u64 = if manager.active[index].owns_vertical {
+            open.view.scroll_top
+        } else {
+            0u64
+        }
+        manager.active[index].source_revision = open.revision
+        manager.active[index].name = open.name.clone()
+        manager.active[index].language = open.language.clone()
+        manager.active[index].baseline = open.baseline.clone()
+        manager.active[index].doc = open.contents.clone()
+        let next_revision = current_revision + 1
+        manager.active[index].document_revision = next_revision
+        manager.active[index].selections = move selections
+        manager.active[index].view = EditStateView {
+            scroll_left: open.view.scroll_left
+            scroll_top
+        }
+        edit_state_history_clear(mut manager.active[index].history)
+        return EditStateApply {
+            document_revision: next_revision
+            source_revision: manager.active[index].source_revision
+            changed: true
+        }
+    }
+    if manager.active[index].doc == open.contents {
+        return edit_state_noop_apply(manager, index)
+    }
+    let old_end = manager.active[index].doc.len()
+    let replacement = open.contents.clone()
+    let edit = EditStateEdit { start: 0, end: old_end, text: replacement }
+    edit_state_apply_index(mut manager, index, [edit])?
+}
+
+/// Update the active session from an external source. When revision, name,
+/// language or baseline changed, retained history is cleared and the document,
+/// selections and view reset fresh from `open` (old stamps become stale). When
+/// the source identity matches but contents changed, the new contents replace
+/// the document as one undoable edit with history retained.
+pub fn EditStateManager.replace_source(
+    mut manager: EditStateManager,
+    owner: EditStateOwner,
+    open: EditStateOpen,
+) -> EditStateApply fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, owner) else { fail .StaleOwner }
+    edit_state_replace_source_index(mut manager, index, open)?
+}
+
+/// Replace the source only when `stamp` is current.
+pub fn EditStateManager.replace_source_at(
+    mut manager: EditStateManager,
+    stamp: EditStateStamp,
+    open: EditStateOpen,
+) -> EditStateApply fails { EditStateError } {
+    let index = edit_state_require_stamp(manager, stamp)?
+    edit_state_replace_source_index(mut manager, index, open)?
+}
+
+/// Remove an inactive retained session when its stored source revision or
+/// baseline differs from the supplied ones. Active sessions are never mutated;
+/// returns true only when an inactive entry was removed.
+pub fn EditStateManager.invalidate_source(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+    revision: u64,
+    baseline: str,
+) -> bool {
+    if edit_state_active_key_index(manager, kind, key).is_some() { return false }
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        let .Some(index) = index_opt else { return false }
+        if manager.file_inactive[index].source_revision == revision &&
+            manager.file_inactive[index].baseline == baseline {
+            return false
+        }
+        let _ = manager.file_inactive.try_remove(index)
+        return true
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    let .Some(index) = index_opt else { return false }
+    if manager.diff_inactive[index].source_revision == revision &&
+        manager.diff_inactive[index].baseline == baseline {
+        return false
+    }
+    let _ = manager.diff_inactive.try_remove(index)
+    true
+}
+
+/// Remove a complete inactive retained entry for `(kind, key)`. Returns false
+/// without touching state when the identity is active or not stored.
+pub fn EditStateManager.clear(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> bool {
+    if edit_state_active_key_index(manager, kind, key).is_some() { return false }
+    edit_state_remove_inactive_key(mut manager, kind, key)
+}
+
+priv fn edit_state_clear_entry(
+    mut entries: Vec<EditStateStoreEntry>,
+    index: u64,
+    options: EditStateClearOptions,
+) -> bool {
+    let none_selected = !options.history && !options.selections && !options.view && !options.editor
+    if options.document || none_selected {
+        let _ = entries.try_remove(index)
+        return true
+    }
+    if options.history {
+        edit_state_history_clear(mut entries[index].history)
+    }
+    if options.selections || options.editor {
+        entries[index].selections.clear()
+    }
+    if options.view || options.editor {
+        entries[index].view = EditStateView {}
+    }
+    true
+}
+
+/// Selectively clear an inactive retained session. `history` clears undo/redo
+/// while keeping the draft; `selections` clears selections/cursor; `view`
+/// clears scroll; `editor` clears both selections and view; `document` (or no
+/// flags at all) removes the complete entry. Active or missing identities
+/// return false and are never mutated.
+pub fn EditStateManager.clear_selected(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+    options: EditStateClearOptions,
+) -> bool {
+    if edit_state_active_key_index(manager, kind, key).is_some() { return false }
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        let .Some(index) = index_opt else { return false }
+        return edit_state_clear_entry(mut manager.file_inactive, index, options)
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    let .Some(index) = index_opt else { return false }
+    edit_state_clear_entry(mut manager.diff_inactive, index, options)
+}
+
+/// Clear every inactive retained session in both kind namespaces without
+/// touching active sessions. Returns the number of inactive entries removed.
+pub fn EditStateManager.clear_all(mut manager: EditStateManager) -> u64 {
+    let removed = manager.file_inactive.len().saturating_add(manager.diff_inactive.len())
+    manager.file_inactive.clear()
+    manager.diff_inactive.clear()
+    removed
+}
+
+/// Change the per-kind inactive capacity and evict least-recently-used inactive
+/// entries immediately. Active sessions are never evicted.
+pub fn EditStateManager.set_capacity(mut manager: EditStateManager, capacity: u64) {
+    manager.capacity = capacity
+    edit_state_trim_inactive(mut manager)
+}
+
+/// Configured maximum number of inactive entries retained per kind namespace.
+pub fn EditStateManager.capacity(manager: EditStateManager) -> u64 {
+    manager.capacity
+}
+
+/// Number of active sessions currently owned by editors.
+pub fn EditStateManager.active_count(manager: EditStateManager) -> u64 {
+    manager.active.len()
+}
+
+/// Number of inactive retained sessions for one kind namespace.
+pub fn EditStateManager.inactive_count(
+    manager: EditStateManager,
+    kind: EditStateKind,
+) -> u64 {
+    if kind == .File { manager.file_inactive.len() } else { manager.diff_inactive.len() }
+}
+
+/// Update history limits for future sessions and trim every active and inactive
+/// session immediately. Documents, selections and views are never changed.
+pub fn EditStateManager.set_history_limits(
+    mut manager: EditStateManager,
+    max_entries: u64,
+    max_bytes: u64,
+) {
+    manager.history_max_entries = max_entries
+    manager.history_max_bytes = max_bytes
+    for entry in mut manager.active {
+        edit_state_history_set_limits(mut entry.history, max_entries, max_bytes)
+    }
+    for entry in mut manager.file_inactive {
+        edit_state_history_set_limits(mut entry.history, max_entries, max_bytes)
+    }
+    for entry in mut manager.diff_inactive {
+        edit_state_history_set_limits(mut entry.history, max_entries, max_bytes)
+    }
+}

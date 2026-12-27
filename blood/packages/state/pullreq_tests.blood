@@ -611,7 +611,7 @@ test "pullreq selection loads details/files/diff/threads/stack and discards stal
     assert accepted(mut c, diff43, 200, diff_reply())
     p.update(mut c)
     assert p.detail_files.len() == 2 && p.detail_files[0].path == "src/a.ts"
-    assert p.patch.source.contains("+new") && !p.patch.lines.is_empty() && p.content_ready == false
+    assert p.patch.doc.source.contains("+new") && !p.patch.doc.lines.is_empty() && p.content_ready == false
     let .Some(stack43) = c.take() else { assert false; return }
     assert protocol.call_name(stack43.body)? == "forgeGetPrStack"
     assert accepted(mut c, stack43, 200, stack_reply_none())

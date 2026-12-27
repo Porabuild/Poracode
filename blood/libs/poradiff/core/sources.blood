@@ -1,0 +1,168 @@
+namespace poradiff
+
+@derive(Copy)
+struct SourceSpan { start:u64,end:u64 }
+
+fn source_spans(text:str,limit:u64) -> Vec<SourceSpan> fails {ViewError} {
+    let spans:Vec<SourceSpan>=[]
+    let start=0u64
+    while start<text.len() {
+        if spans.len()>=limit {fail .Limit}
+        let newline=text.find_from("\n",start)??text.len()
+        let end=if newline<text.len() && newline>start && text.byte(newline-1)==13 {newline-1} else {newline}
+        spans.push(SourceSpan {start,end})
+        start=newline+1
+    }
+    move spans
+}
+
+/// Compare complete sources with Blood's line differ. Build the line
+/// index once. Expanding context never needs to diff these files again.
+pub fn FileDiff.from_files(name:str,before:str,after:str,context:u64=3,language:str="",limits:Limits=Limits {}) -> FileDiff fails {ViewError} {
+    if before.len()>limits.bytes || after.len()>limits.bytes-before.len() {fail .Limit}
+    let a=source_spans(before,limits.lines)?
+    let b=source_spans(after,limits.lines)?
+    let edits=diff.diff_lines(before,after)
+    let f=FileDiff {name:name.clone(),language:if language.is_empty() {language_for(name)} else {language.clone()},context,limits}
+    for edit in edits {
+        let remove=edit.op==.Delete
+        let insert=edit.op==.Insert
+        let n=if remove {edit.a_len} else {edit.b_len}
+        if n>limits.lines-f.lines.len() {fail .Limit}
+        if insert {f.additions+=n}
+        if remove {f.deletions+=n}
+        for i in 0..n {
+            let at=if remove {edit.a_start+i} else {edit.b_start+i}
+            let span=if remove {a[at]} else {b[at]}
+            let text=if remove {"-"} else if insert {"+"} else {" "}
+            if remove {text.push(before[span.start..span.end])}
+            else {text.push(after[span.start..span.end])}
+            f.lines.push(new_row(if remove {.Delete} else if insert {.Add} else {.Context},move text,
+                if insert {0u64} else {edit.a_start+i+1},if remove {0u64} else {edit.b_start+i+1},1))
+        }
+    }
+    f.finish()
+    move f
+}
+
+/// Read a single unified patch. Never invent contents for an omitted
+/// range. A partial diff can be hydrated later with both original files.
+pub fn FileDiff.from_patch(name:str,move patch:str,language:str="",limits:Limits=Limits {}) -> FileDiff fails {ViewError} {
+    read_patch(name,move patch,language,limits,false)?
+}
+
+/// Read a possibly multi-file patch as one continuous, indexed document.
+/// Each section retains its byte range and syntax. Use section_file to get
+/// an isolated FileDiff for line selection or context expansion.
+pub fn FileDiff.from_patch_series(name:str,move patch:str,limits:Limits=Limits {}) -> FileDiff fails {ViewError} {
+    read_patch(name,move patch,"",limits,true)?
+}
+
+priv fn PatchSection.read_label(mut part:PatchSection,label:str) {
+    // Preserve names containing spaces. A tab separates a GNU timestamp.
+    let stop=label.find("\t")??label.len()
+    let stripped=label[0..stop]
+    if stripped.is_empty() || stripped=="/dev/null" {return}
+    let at=if stripped.starts_with("a/") || stripped.starts_with("b/") {2u64} else {0u64}
+    part.name=stripped[at..stripped.len()].clone()
+}
+
+priv fn PatchSection.set_bounds(mut part:PatchSection,fallback:str,line_end:u64,byte_end:u64) {
+    if part.name.is_empty() {part.name=fallback.clone()}
+    part.language=language_for(part.name)
+    part.end=line_end
+    part.end_byte=byte_end
+}
+
+priv fn read_patch(name:str,move patch:str,language:str,limits:Limits,multi:bool) -> FileDiff fails {ViewError} {
+    if patch.len()>limits.bytes {fail .Limit}
+    let f=FileDiff {name:name.clone(),language:if language.is_empty() {language_for(name)} else {language.clone()},partial:true,limits}
+    let cursor=diff.patch_rows(patch)
+    let old_header=false
+    let new_header=false
+    let file_marker=false
+    let in_file=false
+    let section=PatchSection {}
+    while cursor.next() is .Some(row) {
+        if f.lines.len()>=limits.lines {fail .Limit}
+        let raw=row.raw()
+        let end=raw.end
+        if end>raw.start && patch.byte(end-1)==10 {
+            end-=1
+            if end>raw.start && patch.byte(end-1)==13 {end-=1}
+        }
+        let text=patch[raw.start..end].clone()
+        let kind=LineKind.Meta
+        let a=0u64
+        let b=0u64
+        let prefix=0u64
+        let next=match row {
+            .OldFile {..}=>old_header || new_header || in_file
+            .NewFile {..}=>new_header || in_file
+            .Meta {..}=>text.starts_with("diff --git ") && (file_marker || old_header || new_header || in_file)
+            _=>false
+        }
+        if next {
+            if !multi {fail .MultiFile}
+            section.set_bounds(name,f.lines.len(),raw.start)
+            f.sections.push(move section)
+            section=PatchSection {first:f.lines.len(),start_byte:raw.start}
+            old_header=false
+            new_header=false
+            file_marker=false
+            in_file=false
+        }
+        match row {
+            .OldFile {label,..}=>{
+                if multi {section.read_label(patch[label.start..label.end].clone())}
+                old_header=true
+                kind=.Header
+            }
+            .NewFile {label,..}=>{
+                if multi {section.read_label(patch[label.start..label.end].clone())}
+                new_header=true
+                kind=.Header
+            }
+            .HunkHeader {header,..}=>{
+                in_file=true
+                kind=.Hunk
+                f.hunks.push(Hunk {
+                    row:f.lines.len(),old_start:header.a_start,new_start:header.b_start
+                    old_count:header.a_count,new_count:header.b_count
+                })
+            }
+            .Add {new_line,..}=>{kind=.Add;b=new_line;prefix=1;f.additions+=1}
+            .Delete {old_line,..}=>{kind=.Delete;a=old_line;prefix=1;f.deletions+=1}
+            .Context {old_line,new_line,..}=>{kind=.Context;a=old_line;b=new_line;prefix=if text.is_empty() {0u64} else {1u64}}
+            .NoNewline {..}=>kind=.NoNewline
+            .Meta {..}=>{
+                if text.starts_with("diff --git ") {file_marker=true}
+            }
+        }
+        f.lines.push(new_row(kind,move text,a,b,prefix))
+    }
+    if multi && !f.lines.is_empty() {
+        section.set_bounds(name,f.lines.len(),patch.len())
+        f.sections.push(move section)
+    }
+    f.source=move patch
+    f.finish()
+    move f
+}
+
+/// Require a byte-for-byte match before exposing hidden context in a
+/// partial patch. Failed or stale loads leave the previous view intact.
+pub fn FileDiff.hydrate(mut f:FileDiff,revision:u64,before:str,after:str) fails {ViewError} {
+    if revision!=f.revision {fail .Stale}
+    if !f.partial {return}
+    if f.sections.len()>1 {fail .MultiFile}
+    if before.len()>f.limits.bytes || after.len()>f.limits.bytes-before.len() {fail .Limit}
+    let applied:Option<std.bytes.Bytes>=try diff.apply_unified(before,f.source)
+    let .Some(contents)=applied else {fail .InvalidPatch}
+    if !contents.view_of().eq(after) {fail .ContentMismatch}
+    let next=FileDiff.from_files(f.name,before,after,f.context,f.language,f.limits)?
+    next.set_line_diff_type(f.line_diff_type)
+    next.source=std.mem.replace(mut f.source,"")
+    next.revision=f.revision+1
+    f=move next
+}

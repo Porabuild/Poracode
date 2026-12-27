@@ -116,8 +116,8 @@ test "pullreq changes keep every line addressable after the first page and fence
     model.pullreq.patch=state.Patch.parse("",false,move patch)?
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,1260.0,true)
     h.redraw()
-    let last=h.model.pullreq.patch.lines.len()-1
-    assert last>400 && h.model.pullreq.patch.lines[last].text=="+line 450"
+    let last=h.model.pullreq.patch.doc.lines.len()-1
+    assert last>400 && h.model.pullreq.patch.doc.lines[last].text=="+line 450"
     let path="surface/pullreq/desktop/detail/detail-pane/content/changes/diff-lines"
     assert h.find("$path/continue/action").is_some() && h.find("$path/#$last/line/source").is_none()
     let version=h.model.pullreq.detail_generation
@@ -127,6 +127,6 @@ test "pullreq changes keep every line addressable after the first page and fence
     h.redraw()
     assert h.find("$path/continue/action").is_none()
     assert h.find("$path/#$last/line/source").is_some()
-    assert h.model.pullreq.patch.lines[last].after=="451"
+    assert h.model.pullreq.patch.doc.lines[last].after=="451"
     assert h.model.connection.take().is_none()
 }

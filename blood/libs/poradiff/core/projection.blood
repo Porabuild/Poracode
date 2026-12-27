@@ -1,0 +1,188 @@
+namespace poradiff
+
+/// An index into FileDiff.lines on one or both sides of a rendered row.
+/// A gap is a real row with no source indices. Metadata is never paired
+/// with a source line.
+@derive(Copy, Eq)
+pub struct Row {
+    pub left:Option<u64>=.None
+    pub right:Option<u64>=.None
+    pub gap:Option<u64>=.None
+}
+
+/// A contiguous unchanged range, expressed as zero-based script indices.
+/// Reveal increments from either edge without changing line coordinates.
+@derive(Copy, Eq)
+pub struct Gap {
+    pub first:u64
+    pub end:u64
+    pub head:u64=0
+    pub tail:u64=0
+}
+
+/// Which edge of a gap becomes visible.
+@derive(Copy, Eq)
+pub enum Edge { Start, End, All }
+
+/// Cached line and split indices. The active layout is a presentation
+/// option. Switching it does not allocate or rerun the diff.
+pub struct Projection {
+    pub unified:Vec<Row>=[]
+    pub split:Vec<Row>=[]
+    pub gaps:Vec<Gap>=[]
+}
+
+/// Number of rows to pass to the viewport.
+@budget(max_heap_allocs:0)
+pub fn Projection.count(p:Projection,layout:Layout) -> u64 {
+    if layout==.Split {p.split.len()} else {p.unified.len()}
+}
+
+/// Get a row without copying source strings or syntax tokens.
+@budget(max_heap_allocs:0)
+pub fn Projection.row(p:Projection,layout:Layout,index:u64) -> Option<Row> {
+    if index>=p.count(layout) {return .None}
+    .Some(if layout==.Split {p.split[index]} else {p.unified[index]})
+}
+
+/// Current hidden row count, or zero when fully expanded.
+pub fn Gap.remaining(g:Gap) -> u64 {g.end.saturating_sub(g.first).saturating_sub(g.head).saturating_sub(g.tail)}
+
+fn Projection.index(mut p:Projection,lines:Vec<Line>,partial:bool,context:u64) {
+    p.gaps.clear()
+    if !partial && context<lines.len() {
+        let i=0u64
+        while i<lines.len() {
+            if lines[i].kind!=.Context {i+=1;continue}
+            let start=i
+            while i<lines.len() && lines[i].kind==.Context {i+=1}
+            let left=if start>0 {context} else {0u64}
+            let right=if i<lines.len() {context} else {0u64}
+            if i-start>left+right {
+                p.gaps.push(Gap {first:start+left,end:i-right})
+            }
+        }
+    }
+    p.rebuild(lines)
+}
+
+priv fn Projection.rebuild(mut p:Projection,lines:Vec<Line>) {
+    p.unified.clear()
+    p.split.clear()
+    let i=0u64
+    let gap=0u64
+    while i<lines.len() {
+        if gap<p.gaps.len() {
+            let g=p.gaps[gap]
+            if i==g.first+g.head {
+                let left=g.remaining()
+                if left!=0 {
+                    let row=Row {gap:.Some(gap)}
+                    p.unified.push(row)
+                    p.split.push(row)
+                    i+=left
+                }
+                gap+=1
+                continue
+            }
+        }
+        let kind=lines[i].kind
+        if kind==.Delete || kind==.Add {
+            let from=i
+            while i<lines.len() && lines[i].kind==.Delete {
+                p.unified.push(Row {left:.Some(i)})
+                i+=1
+            }
+            let middle=i
+            while i<lines.len() && lines[i].kind==.Add {
+                p.unified.push(Row {right:.Some(i)})
+                i+=1
+            }
+            let old_count=middle-from
+            let new_count=i-middle
+            for j in 0..std.num.max(old_count,new_count) {
+                p.split.push(Row {
+                    left:if j<old_count {.Some(from+j)} else {.None}
+                    right:if j<new_count {.Some(middle+j)} else {.None}
+                })
+            }
+        } else {
+            let pair=Row {left:.Some(i),right:.Some(i)}
+            p.unified.push(pair)
+            p.split.push(pair)
+            i+=1
+        }
+    }
+}
+
+/// Expand a collapsed hunk boundary from either end. Require a matching
+/// revision so delayed controls never affect a replacement file.
+pub fn FileDiff.expand_hunk(mut f:FileDiff,revision:u64,index:u64,edge:Edge,count:u64) -> bool fails {ViewError} {
+    if revision!=f.revision {fail .Stale}
+    if f.partial {fail .MissingContents}
+    if index>=f.view.gaps.len() {fail .UnknownGap}
+    let left=f.view.gaps[index].remaining()
+    let taken=if edge==.All {left} else {std.num.min(left,count)}
+    if taken==0 {return false}
+    if edge==.End {f.view.gaps[index].tail+=taken}
+    else {f.view.gaps[index].head+=taken}
+    f.revision+=1
+    f.view.rebuild(f.lines)
+    true
+}
+
+/// Reveal the entire source. Partial patches must first be hydrated.
+pub fn FileDiff.expand_unchanged(mut f:FileDiff,revision:u64) -> bool fails {ViewError} {
+    if revision!=f.revision {fail .Stale}
+    if f.partial {fail .MissingContents}
+    let changed=false
+    for gap in mut f.view.gaps {
+        let n=gap.remaining()
+        if n>0 {gap.head+=n;changed=true}
+    }
+    if changed {f.revision+=1;f.view.rebuild(f.lines)}
+    changed
+}
+
+/// One active selection, oriented from anchor to focus. Selection is
+/// independent of the visible row numbers and may span either side.
+@derive(Copy, Eq)
+pub struct Position {
+    pub side:Side
+    pub line:u64
+}
+
+/// Two source positions retain the direction of a range selection.
+@derive(Copy, Eq)
+pub struct LineRange {
+    pub anchor:Position
+    pub focus:Position
+}
+
+/// Associate caller-owned metadata with one source line. A zero line is
+/// a file-level annotation above the first displayed row.
+@derive(Copy)
+pub struct LineAnnotation<T> {
+    pub line:u64
+    pub metadata:T
+}
+
+/// Place a typed slot on the original or revised side.
+@derive(Copy)
+pub struct DiffLineAnnotation<T> {
+    pub side:Side
+    pub line:u64
+    pub metadata:T
+}
+
+/// Resolve a source coordinate in the current layout. Collapsed lines
+/// have no visual index until a caller reveals the enclosing range.
+pub fn FileDiff.index_of(f:FileDiff,layout:Layout,position:Position) -> Option<u64> {
+    if position.line==0 {return .None}
+    for i in 0..f.view.count(layout) {
+        let .Some(row)=f.view.row(layout,i) else {continue}
+        let slot=if position.side==.Deletions {row.left} else {row.right}
+        if slot is .Some(k) && f.lines[k].number(position.side)==.Some(position.line) {return .Some(i)}
+    }
+    .None
+}

@@ -6,48 +6,6 @@ pub fn can_commit(s: Model) -> bool {
         (!s.git.commit_doc.value().trim_view().is_empty() || s.can_generate_commit()) && s.connection.can_call("gitCommit")
 }
 
-priv fn mobile_diff(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let patch = s.git.repo.patch
-    let first = true
-    let n = std.num.min(s.git.limit, patch.lines.len())
-    for i in 0..n {
-        let line = patch.lines[i]
-        if line.kind == .Header { continue }
-        if line.kind == .Meta && (line.text.starts_with("diff --git ") || line.text.starts_with("index ")) { continue }
-        if first && line.kind == .Hunk { first = false; continue }
-        let plus = line.kind == .Add
-        let minus = line.kind == .Delete
-        let marked = plus || minus || line.kind == .Context
-        let bg = if plus { hero.core.rgba32(if t.is_dark() { 0x18271FFF } else { 0xDCFCE7FF }) }
-            else if minus { hero.core.rgba32(if t.is_dark() { 0x321D22FF } else { 0xFEE2E2FF }) }
-            else { t.surface }
-        let gutter = if plus { hero.core.rgba32(if t.is_dark() { 0x284228FF } else { 0xBBF7D0FF }) }
-            else if minus { hero.core.rgba32(if t.is_dark() { 0x53242EFF } else { 0xFECACAFF }) }
-            else { t.surface }
-        let font = ui.Font { size_pt: 12.0, face: ui.FACE_MONO, explicit_face: true, line_height: 19.2 }
-        v.row_ix(i, ui.Box { align: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(bg)) }) }) { mut v =>
-            let number = if minus { line.before } else { line.after }
-            let digits = v.style(ui.Style {
-                color: .Some(hero.ink(t.muted)), font: ui.Font { align: .Right, ..font }, text_align: .Some(.Right)
-            })
-            v.col("gutter", ui.Box { w: .Fixed(34.0), h: .Fill, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(gutter)) }) }) { mut v =>
-                v.text_box("line", number, .Fill, .Fixed(19.2), digits)
-            }
-            let ink = v.style(ui.Style { color: .Some(hero.ink(if marked { t.foreground } else { t.muted })), font })
-            v.spacer("indent", .Fixed(6.0), .Hug)
-            v.text_box("sign", if plus { "+" } else if minus { "-" } else { "" }, .Fixed(18.0), .Fixed(19.2), ink)
-            let start: u64 = if marked && !line.text.is_empty() { 1 } else { 0 }
-            v.text_box("code", line.text[start..line.text.len()], .Fill, .Hug, ink)
-        }
-    }
-    if n < patch.lines.len() {
-        hero.button(mut v, "more", s.catalog.text("Show more"), t,
-            hero.Button { variant: .Ghost, full_width: true }, .Git(.ContinueDiff))
-    } else if n == 0 {
-        hero.text(mut v, "empty", s.catalog.text("Binary file or no diff available"), t, hero.Text { muted: true, size: 12.0, width: .Fill })
-    }
-}
-
 priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: protocol.FileChange, slot: FileSlot) {
     let patch = s.git.repo.patch
     let open = patch.staged == file.staged && patch.path == file.path
@@ -70,7 +28,10 @@ priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: pr
                 })
             }
         }
-        if open { mobile_diff(s, mut v, t) }
+        if open {
+            let width=std.f32.max(1.0,v.width()-23.0)
+            git_patch_body(s,mut v,t,width,true)
+        }
     }
 }
 
@@ -125,8 +86,12 @@ pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             }
             return
         }
-        action(mut v, "branch", s.catalog.text("Switch branch"), status.branch, t,
-            ActionStyle { icon: .Some(.GitBranch), height: 28.0, glyph: 12.0, muted: true, inset: 0.0, face: ui.FACE_REGULAR }, .Git(.Show(.Branch)))
+        v.row("review-tools",ui.Box {align:.Center,gap:4.0}) {mut v=>
+            action(mut v, "branch", s.catalog.text("Switch branch"), status.branch, t,
+                ActionStyle { icon: .Some(.GitBranch), height: 28.0, glyph: 12.0, muted: true, inset: 0.0, face: ui.FACE_REGULAR }, .Git(.Show(.Branch)))
+            let width=v.width()-23.0
+            git_layout(s,mut v,width)
+        }
         v.scroll("content", ui.Box { h: .Fill, pad: ui.Insets { right: 7.0 } }) { mut v =>
             mobile_group(s, mut v, t, true, status.staged)
             mobile_group(s, mut v, t, false, status.unstaged)

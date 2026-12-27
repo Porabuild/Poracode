@@ -1,0 +1,210 @@
+namespace poradiff.ui
+
+/// User intent emitted by the view. A caller chooses when to mutate the
+/// model, hydrate a partial patch or dispatch an external review action.
+@derive(Copy)
+pub enum Action {
+    Scroll {top:f32,column:u64}
+    Layout {next:poradiff.Layout}
+    Select {revision:u64,item:u64,position:poradiff.Position,extend:bool}
+    Expand {revision:u64,item:u64,gap:Option<u64>}
+    Resolve {generation:u64,index:u64,choice:poradiff.Resolution}
+}
+
+/// A caller-supplied string table keeps the adapter independent of a
+/// particular localization system. Values are borrowed while drawing.
+pub struct Labels {
+    pub unified:str="Unified"
+    pub split:str="Split"
+    pub expand:str="Expand unchanged lines"
+    pub current:str="Accept current"
+    pub incoming:str="Accept incoming"
+    pub both:str="Accept both"
+}
+
+/// A viewport receives scroll offsets in points. The caller retains them
+/// with its own view state, independently from the file revision.
+@derive(Copy)
+pub struct Viewport {
+    pub width:f32
+    pub height:f32
+    pub top:f32=0.0
+    pub metrics:Metrics=Metrics {}
+}
+
+/// A custom slot is called for the visible row only. A missing position
+/// identifies a file header or a fold. The index is local to this file.
+@derive(Copy)
+pub struct Slot {
+    pub item:u64
+    pub row:Option<u64>
+    pub position:Option<poradiff.Position>
+    pub selected:bool
+}
+
+/// A two-way HeroUI switch. Selection changes the projection, leaving
+/// the caller's document, scroll anchor and edit history intact.
+pub fn layout_control<Msg>(mut v:ui.View<Msg>,layout:poradiff.Layout,labels:Labels,t:hero.theme.Theme,send:(Action)->Msg) {
+    v.row("layout",ui.Box {h:.Fixed(32.0),align:.Center,gap:4.0}) {mut v=>
+        let left=layout==.Unified
+        hero.button(mut v,"unified",labels.unified,t,hero.Button {
+            size:.Sm,variant:if left {.Tertiary} else {.Ghost}
+        },send(.Layout(.Unified)))
+        v.describe(ui.SELECTABLE | (if left {ui.SELECTED} else {0u8}),"")
+        hero.button(mut v,"split",labels.split,t,hero.Button {
+            size:.Sm,variant:if left {.Ghost} else {.Tertiary}
+        },send(.Layout(.Split)))
+        v.describe(ui.SELECTABLE | (if !left {ui.SELECTED} else {0u8}),"")
+    }
+}
+
+priv fn range_hit(selection:Option<poradiff.Selection>,key:str,position:poradiff.Position) -> bool {
+    let .Some(s)=selection else {return false}
+    if s.key!=key {return false}
+    let a=s.range.anchor
+    let b=s.range.focus
+    if a.side==b.side && position.side!=a.side {return false}
+    position.line>=std.num.min(a.line,b.line) && position.line<=std.num.max(a.line,b.line)
+}
+
+priv fn wheel<Msg>(move input:ui.InputEvent,frame:Viewport,window:poradiff.Window,send:(Action)->Msg) -> ui.Reply<Msg> {
+    let .Wheel {dx,dy}=input.kind else {return .Pass}
+    if !dx.is_finite() || !dy.is_finite() {return .Pass}
+    let horizontal=if input.mods.shift && dx==0.0 {dy} else {dx}
+    let vertical=if input.mods.shift {0.0f32} else {dy}
+    let top=std.f32.clamp(window.offset+vertical,0.0,std.f32.max(window.height-frame.height,0.0))
+    let jump=horizontal/std.f32.max(frame.metrics.font*0.60,1.0)
+    let column=std.f32.clamp(std.f32.round(frame.metrics.column.to_f32()+jump),0.0,1000000.0).to_u64()
+    if top==window.offset && column==frame.metrics.column {return .Pass}
+    .Send(send(.Scroll {top,column}))
+}
+
+priv fn interactive_row<Msg>(mut v:ui.View<Msg>,key:str,file:poradiff.CodeItem,line:poradiff.Line,
+    revision:u64,move slot:Slot,side:Option<poradiff.Side>,width:f32,frame:Viewport,window:poradiff.Window,
+    t:hero.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
+    let m=frame.metrics.for_file(file.file)
+    let position=slot.position
+    let metrics=if file.plain {Metrics {compact:true,indicators:false,..m}} else {m}
+    v.stack(key,ui.Box {w:.Fixed(width),h:.Fixed(m.height),style:v.style(ui.Style {clip_children:true})}) {mut v=>
+        if position is .Some(pos) {
+            let style=v.style(ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero()})
+            let pick=Action.Select {revision,item:slot.item,position:pos,extend:false}
+            let extend=Action.Select {revision,item:slot.item,position:pos,extend:true}
+            v.button_box("select",line.text,.Fill,.Fill,style,send(pick))
+            let number=if pos.side==.Deletions {line.before} else {line.after}
+            v.describe(ui.SELECTABLE | (if slot.selected {ui.SELECTED} else {0u8}),number)
+            v.on_key(.Enter,ui.Mods {shift:true},send(extend))
+            v.on_input {move e=>
+                if e.kind is .Down {..} && e.mods.shift {return .Send(send(extend))}
+                wheel(move e,frame,window,send)
+            }
+        }
+        code_line(mut v,"line",line,t,metrics,width,side,slot.selected)
+        if position.is_some() {v.decorative()}
+        extras(mut v,slot)
+    }
+}
+
+priv fn paint_side<Msg>(mut v:ui.View<Msg>,view:poradiff.CodeView,address:poradiff.Address,
+   file:poradiff.CodeItem,key:str,index:Option<u64>,side:Option<poradiff.Side>,width:f32,
+   frame:Viewport,window:poradiff.Window,t:hero.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
+    let .Some(i)=index else {v.spacer(key,.Fixed(width),.Fill);return}
+    let row=file.file.lines[i]
+    let base=side??(if row.kind==.Delete {poradiff.Side.Deletions} else {poradiff.Side.Additions})
+    let pos:Option<poradiff.Position>=if row.number(base) is .Some(n) {
+        .Some(poradiff.Position {side:base,line:n})
+    } else {.None}
+    let selected=pos is .Some(n) && range_hit(view.selection,file.key,n)
+    let slot=Slot {item:address.item,row:address.row,position:pos,selected}
+    interactive_row(mut v,key,file,row,view.revision,move slot,side,width,frame,window,t,send,extras)
+}
+
+/// Render only the visible rows of a mixed list with a keyed header for
+/// each item. The slots can project review notes and actions. State and
+/// external effects remain entirely with the caller.
+pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Viewport,labels:Labels,
+    t:hero.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
+    let pitch=frame.metrics.height
+    let w=frame.width
+    if !w.is_finite() || w<=0.0 {return}
+    let window=poradiff.visible_rows(view.count(),pitch,frame.height,frame.top)
+    if window.count==0 {return}
+    let at=ui.ListAt {
+        first:window.first,end:window.end,anchor:window.first,top:window.top,sticky:.None,count:window.count
+    }
+    v.list(key,ui.Box {h:.Fixed(frame.height),w:.Fixed(w),style:v.style(ui.Style {
+        bg:.Some(hero.ink(t.surface)),clip_children:true,snap_children:true
+    })},at) {mut v=>
+        for i in window.first..window.end {
+            let .Some(address)=view.address(i) else {continue}
+            let .Some(item)=view.item(address.item) else {continue}
+            v.row_ix(i,ui.Box {h:.Fixed(pitch),align:.Center}) {mut v=>
+                let .Some(n)=address.row else {
+                    hero.text(mut v,"file",item.file.name,t,hero.Text {size:frame.metrics.font,face:ui.FACE_MEDIUM,width:.Fill})
+                    extras(mut v,Slot {item:address.item,row:.None,position:.None,selected:false})
+                    return
+                }
+                let .Some(row)=item.file.view.row(view.layout,n) else {return}
+                if row.gap is .Some(gap) {
+                    let style=ui.Style {
+                        color:.Some(hero.ink(t.muted)),bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default))
+                        pad:ui.Insets.zero(),font:ui.Font {size_pt:frame.metrics.font}
+                    }
+                    v.button_box("expand",labels.expand,.Fill,.Fill,v.style(style),
+                        send(.Expand {revision:view.revision,item:address.item,gap:.Some(gap)}))
+                    v.on_input {move e=>wheel(move e,frame,window,send)}
+                } else if view.layout==.Split && !item.plain {
+                    paint_side(mut v,view,address,item,"left",row.left,.Some(.Deletions),w/2.0,frame,window,t,send,extras)
+                    paint_side(mut v,view,address,item,"right",row.right,.Some(.Additions),w/2.0,frame,window,t,send,extras)
+                } else {
+                    let active=if row.right.is_some() {row.right} else {row.left}
+                    paint_side(mut v,view,address,item,"single",active,.None,w,frame,window,t,send,extras)
+                }
+            }
+        }
+    }
+    // Headers, gaps and the blank side of an unpaired row also scroll.
+    v.on_input {move input=>wheel(move input,frame,window,send)}
+}
+
+/// A virtualized inline diff without file headings or a separate scroll
+/// owner. Give the first visible script row after the parent file header.
+/// The caller stores offsets and can supply a typed slot at a gap.
+pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layout:poradiff.Layout,
+    frame:Viewport,first:u64,t:hero.theme.Theme,send:(Action)->Msg,gap:(mut ui.View<Msg>,u64)->()) {
+    let count=doc.view.count(layout).saturating_sub(first)
+    let pitch=frame.metrics.height
+    let window=poradiff.visible_rows(count,pitch,frame.height,frame.top)
+    if window.count==0 || !frame.width.is_finite() || frame.width<=0.0 {return}
+    let start=window.first.saturating_sub(15)
+    let end=std.num.min(window.end+15,count)
+    let at=ui.ListAt {
+        first:start,end,anchor:window.first,top:window.top,sticky:.None,count
+    }
+    v.list(key,ui.Box {h:.Fixed(frame.height),w:.Fixed(frame.width),style:v.style(ui.Style {
+        bg:.Some(hero.ink(t.surface)),clip_children:true,snap_children:true
+    })},at) {mut v=>
+        for i in start..end {
+            v.row_ix(i,ui.Box {h:.Fixed(pitch)}) {mut v=>
+                let .Some(row)=doc.view.row(layout,first+i) else {return}
+                if row.gap is .Some(id) {gap(mut v,id)}
+                else {diff_row(mut v,doc,layout,first+i,frame.width,t,frame.metrics)}
+            }
+        }
+    }
+    v.on_input {move input=>wheel(move input,frame,window,send)}
+}
+
+/// Render explicit, generation-fenced choices for a parsed conflict.
+/// Applying a choice returns to the caller, which can retain undo state.
+pub fn conflict_actions<Msg>(mut v:ui.View<Msg>,file:poradiff.UnresolvedFile,index:u64,labels:Labels,
+    t:hero.theme.Theme,send:(Action)->Msg) {
+    if index>=file.conflicts.len() {return}
+    let generation=file.generation
+    let style=hero.Button {size:.Sm,variant:.Tertiary}
+    v.row_at("resolve",index,ui.Box {align:.Center,gap:4.0}) {mut v=>
+        hero.button(mut v,"current",labels.current,t,style,send(.Resolve {generation,index,choice:.Current}))
+        hero.button(mut v,"incoming",labels.incoming,t,style,send(.Resolve {generation,index,choice:.Incoming}))
+        hero.button(mut v,"both",labels.both,t,style,send(.Resolve {generation,index,choice:.Both}))
+    }
+}

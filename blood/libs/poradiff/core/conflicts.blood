@@ -1,0 +1,239 @@
+namespace poradiff
+
+/// Which side(s) of a conflict block to keep when resolving it.
+@derive(Copy, Eq)
+pub enum Resolution {
+    /// Keep only the current (ours) side.
+    Current,
+    /// Keep only the incoming (theirs) side.
+    Incoming,
+    /// Keep the current side followed by the incoming side.
+    Both,
+}
+
+/// A one-based inclusive line range in `UnresolvedFile.source`.
+///
+/// For an empty side, `start_line` is the first line after its opening marker and
+/// `end_line` is the line before its closing marker, so `end_line < start_line`.
+@derive(Copy, Eq)
+pub struct ConflictRange {
+    /// First line number in the range, counted from 1.
+    pub start_line: u64,
+    /// Last line number in the range, counted from 1 and inclusive.
+    pub end_line: u64,
+}
+
+/// One complete conflict block found in a file, with line metadata for highlighting
+/// and private byte spans used by the resolver.
+pub struct MergeConflict {
+    /// One-based line number of the `<<<<<<<` opening marker.
+    pub current_header_line: u64,
+    /// One-based line number of the `|||||||` base marker, or `None` for a two-way block.
+    pub base_header_line: Option<u64>,
+    /// One-based line number of the `=======` separator.
+    pub separator_line: u64,
+    /// One-based line number of the `>>>>>>>` incoming footer.
+    pub incoming_footer_line: u64,
+    /// Lines holding the current side only; excludes the base marker and base text.
+    pub current_range: ConflictRange,
+    /// Lines holding the base side for diff3/zdiff3 blocks, or `None` for two-way blocks.
+    pub base_range: Option<ConflictRange>,
+    /// Lines holding the incoming side only.
+    pub incoming_range: ConflictRange,
+    /// All lines from the opening marker through the incoming footer, inclusive.
+    pub full_range: ConflictRange,
+    /// Current-side label after trimming surrounding whitespace, or "".
+    pub current_label: str,
+    /// Base-side label after trimming surrounding whitespace, or "" without a base side.
+    pub base_label: str,
+    /// Incoming-side label after trimming surrounding whitespace, or "".
+    pub incoming_label: str,
+    /// Number of repeated marker bytes (at least 7) used by all markers in this block.
+    pub marker_length: u64,
+    priv replace_start: u64,
+    priv replace_end: u64,
+    priv footer_has_newline: bool,
+    priv current_start: u64,
+    priv current_end: u64,
+    priv incoming_start: u64,
+    priv incoming_end: u64,
+}
+
+/// Append `text[start..end]` to `out` when the span is non-empty.
+priv fn conflict_push_range(mut out: str, text: str, start: u64, end: u64) {
+    if end > start {
+        out.push(text[start..end])
+    }
+}
+
+/// End of `text[start..end]` with one trailing LF or CRLF removed when present.
+priv fn conflict_trimmed_end(text: str, start: u64, end: u64) -> u64 {
+    if end <= start { return end }
+    if end >= start + 2 {
+        if text.byte(end - 1) == '\n' && text.byte(end - 2) == '\r' {
+            return end - 2
+        }
+    }
+    if text.byte(end - 1) == '\n' {
+        return end - 1
+    }
+    end
+}
+
+/// Build the exact replacement text for one conflict without re-diffing either side.
+///
+/// `Both` concatenates current then incoming. A conflict whose footer has no final
+/// newline drops the replacement's final terminator so EOF newline state is preserved.
+priv fn conflict_build_replacement(
+    text: str,
+    current_start: u64,
+    current_end: u64,
+    incoming_start: u64,
+    incoming_end: u64,
+    footer_has_newline: bool,
+    resolution: Resolution,
+) -> str {
+    let include_current = (resolution == Resolution.Current) || (resolution == Resolution.Both)
+    let include_incoming = (resolution == Resolution.Incoming) || (resolution == Resolution.Both)
+    let current_present = current_end > current_start
+    let incoming_present = incoming_end > incoming_start
+    let current_stop = current_end
+    let incoming_stop = incoming_end
+    if !footer_has_newline {
+        if include_incoming && incoming_present {
+            incoming_stop = conflict_trimmed_end(text, incoming_start, incoming_end)
+        } else if include_current && current_present {
+            current_stop = conflict_trimmed_end(text, current_start, current_end)
+        }
+    }
+    let out = ""
+    if include_current {
+        conflict_push_range(mut out, text, current_start, current_stop)
+    }
+    if include_incoming {
+        conflict_push_range(mut out, text, incoming_start, incoming_stop)
+    }
+    out
+}
+
+/// Replace `text[replace_start..replace_end]` with `replacement`, keeping both flanks verbatim.
+priv fn conflict_splice(text: str, replace_start: u64, replace_end: u64, replacement: str) -> str {
+    let out = ""
+    conflict_push_range(mut out, text, 0, replace_start)
+    out.push(replacement)
+    conflict_push_range(mut out, text, replace_end, text.len())
+    out
+}
+
+/// A parsed conflict-marked file snapshot and its current text.
+pub struct UnresolvedFile {
+    /// Current file text, starting as the input to `parse`; untouched text stays byte-for-byte.
+    pub source: str,
+    /// Complete conflict blocks in `source` in top-to-bottom order.
+    pub conflicts: Vec<MergeConflict>,
+    /// Snapshot generation: 0 after `parse`, incremented by one on each successful edit.
+    pub generation: u64,
+}
+
+/// Parse complete merge-conflict blocks from `text`.
+///
+/// Recognizes ordinary two-way blocks and diff3/zdiff3 blocks (`|||||||` base).
+/// Marker runs must be at least seven bytes and match the opener's length. Labels
+/// follow optional whitespace; separator lines allow trailing whitespace. Malformed
+/// blocks and stray markers are ignored, while a nested opener abandons the incomplete
+/// outer block and is rescanned on its own. Returns a snapshot with `generation == 0`.
+pub fn UnresolvedFile.parse(text: str) -> UnresolvedFile {
+    let conflicts = conflict_parse_lines(text)
+    let source = text.clone()
+    UnresolvedFile { source: source, conflicts: conflicts, generation: 0 }
+}
+
+/// True when the snapshot contains at least one complete conflict block.
+pub fn UnresolvedFile.has_conflicts(file: UnresolvedFile) -> bool {
+    file.conflicts.len() > 0
+}
+
+/// Resolve conflict `index` with `resolution` when `expected_generation` is current.
+///
+/// Signature: `resolve_at(index: u64, resolution: Resolution, expected_generation: u64) -> bool`.
+/// Returns `false` and leaves `file` unchanged when `expected_generation` does not match
+/// `file.generation` (a stale handle) or `index` is out of range. On success it replaces the
+/// conflict block with the chosen side(s) from the original text without re-diffing, reparses
+/// remaining conflicts and increments `generation`. `Both` keeps current then incoming; a
+/// diff3/zdiff3 base section is always dropped. Surrounding bytes, CRLF line endings and
+/// final-newline state are preserved.
+pub fn UnresolvedFile.resolve_at(
+    mut file: UnresolvedFile,
+    index: u64,
+    resolution: Resolution,
+    expected_generation: u64,
+) -> bool {
+    if expected_generation != file.generation { return false }
+    if index >= file.conflicts.len() { return false }
+    let replace_start = file.conflicts[index].replace_start
+    let replace_end = file.conflicts[index].replace_end
+    let footer_has_newline = file.conflicts[index].footer_has_newline
+    let current_start = file.conflicts[index].current_start
+    let current_end = file.conflicts[index].current_end
+    let incoming_start = file.conflicts[index].incoming_start
+    let incoming_end = file.conflicts[index].incoming_end
+    let replacement = conflict_build_replacement(
+        file.source,
+        current_start,
+        current_end,
+        incoming_start,
+        incoming_end,
+        footer_has_newline,
+        resolution,
+    )
+    let new_source = conflict_splice(file.source, replace_start, replace_end, replacement)
+    file.source = new_source
+    file.conflicts = conflict_parse_lines(file.source)
+    file.generation += 1
+    true
+}
+
+/// Resolve every complete conflict in `file` with `resolution` when `expected_generation` is current.
+///
+/// Signature: `resolve_all(resolution: Resolution, expected_generation: u64) -> bool`.
+/// Returns `false` and leaves `file` unchanged on a stale `expected_generation`. With no
+/// conflicts it returns `true` without changing `source` or `generation`. Otherwise it
+/// replaces every conflict in one pass using the same side rules as `resolve_at`, reparses
+/// the result and increments `generation` by one.
+pub fn UnresolvedFile.resolve_all(
+    mut file: UnresolvedFile,
+    resolution: Resolution,
+    expected_generation: u64,
+) -> bool {
+    if expected_generation != file.generation { return false }
+    let count = file.conflicts.len()
+    if count == 0 { return true }
+    let out = ""
+    let cursor: u64 = 0
+    for index in 0..count {
+        let replace_start = file.conflicts[index].replace_start
+        let replace_end = file.conflicts[index].replace_end
+        let footer_has_newline = file.conflicts[index].footer_has_newline
+        let current_start = file.conflicts[index].current_start
+        let current_end = file.conflicts[index].current_end
+        let incoming_start = file.conflicts[index].incoming_start
+        let incoming_end = file.conflicts[index].incoming_end
+        conflict_push_range(mut out, file.source, cursor, replace_start)
+        let replacement = conflict_build_replacement(
+            file.source,
+            current_start,
+            current_end,
+            incoming_start,
+            incoming_end,
+            footer_has_newline,
+            resolution,
+        )
+        out.push(replacement)
+        cursor = replace_end
+    }
+    conflict_push_range(mut out, file.source, cursor, file.source.len())
+    file.source = out
+    file.conflicts = conflict_parse_lines(file.source)
+    file.generation += 1
+    true
+}
