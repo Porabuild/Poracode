@@ -16,7 +16,7 @@ pub fn servers_import(handle:u64,id:u64,status:u32,bytes:[u8]) -> bool {
     defer {std.hot.box_put<State>(handle,move s)}
     let data=if status==1 && bytes.len()<=protocol.MCP_MAX_JSON {std.text.from_utf8_slice(bytes)??""} else {""}
     if !s.model.server_page.import_document(mut s.model.connection,id,status,data) {return false}
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     true
 }
 

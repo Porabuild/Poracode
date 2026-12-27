@@ -21,5 +21,5 @@ pub fn copied(handle: u64, serial: u64, ok: bool) {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
     defer { std.hot.box_put<State>(handle, move s) }
     s.model.selection.finish(serial,ok)
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
 }

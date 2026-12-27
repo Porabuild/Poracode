@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
-import { captureControls } from "./visual-controls.mjs";
+import { captureControls, settingsDestination } from "./visual-controls.mjs";
 
 await test("the control tree follows the browser's real fixed, transformed and scrolling clips", async (t) => {
   const root = new URL("../../tmp/blood/", import.meta.url);
@@ -130,4 +130,25 @@ await test("HeroUI native inputs use the visible switch and range bounds without
     { role: "switch", label: "Colorful project badges", text: "", x: 300, y: 80, w: 40, h: 20 },
     { role: "slider", label: "Contrast", text: "", x: 300, y: 120, w: 220, h: 20 },
   ]);
+});
+
+await test("reference settings navigation ignores identically named controls in a covered pane", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <button aria-label="Terminal" onclick="window.clicked='pane'">+</button>
+      <div id="wide"><div><label data-poracode-find-scope="settings"><input/></label></div>
+        <div><button onclick="window.clicked='wide'">Terminal</button></div>
+      </div>
+      <div class="m-settings-group"><div class="m-more-list">
+        <button onclick="window.clicked='phone'"><span>Terminal</span><span>Fonts and scrolling</span></button>
+      </div></div>`);
+    for (const compact of [false, true]) {
+      await settingsDestination(page, "Terminal", compact).click();
+      assert.equal(await page.evaluate(() => window.clicked), compact ? "phone" : "wide");
+    }
+  } finally {
+    await browser.close();
+  }
 });

@@ -9,7 +9,7 @@ pub fn terminal_fonts_mode(handle:u64,mode:u32) -> bool {
     if mode>3 {return false}
     let access=match mode {2=>"granted",3=>"denied",_=>"prompt"}
     s.model.terminal_prefs_configure_fonts(if mode==0 {"unsupported"} else {"browser"},access)
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     true
 }
 
@@ -35,7 +35,7 @@ pub fn terminal_fonts_reply(handle:u64,id:u64,ok:bool,bytes:[u8]) -> bool {
     let accepted=if names is .Some(values) && values.len()<=8192 {
         s.model.terminal_prefs_fonts_result(id-1,true,values)
     } else {s.model.terminal_prefs_fonts_failed(id-1)}
-    if accepted {s.surface.win.invalidate()}
+    if accepted {invalidate_frame(mut s)}
     accepted
 }
 
@@ -48,6 +48,6 @@ pub fn terminal_metric(handle:u64,agent_size:u32,panel_size:u32,agent:f32,panel:
     let prefs=s.model.terminal_prefs.values
     if prefs.agent_font_size!=agent_size.to_u64() || prefs.panel_font_size!=panel_size.to_u64() {return false}
     if !s.model.terminal_metrics(agent,panel) {return false}
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     true
 }

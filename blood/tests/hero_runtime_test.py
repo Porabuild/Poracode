@@ -29,6 +29,9 @@ class RuntimeTest(unittest.TestCase):
         frame = hero.FRAME_PATH.read_text()
         self.assertEqual(frame.count(".win.step("), 1)
         self.assertIn("s.model.metrics)", frame)
+        self.assertIn("bloodhero_interaction", frame)
+        self.assertIn("s.last_header", frame)
+        self.assertIn("s.has_frame && !s.dirty", frame)
         with self.assertRaisesRegex(ValueError, "Review BloodHeroUI"):
             hero.frame_source(b"unexpected change")
 
@@ -47,6 +50,14 @@ class RuntimeTest(unittest.TestCase):
         for filename in ("host.js", "window.js", "render.js"):
             self.assertEqual((web / filename).read_text(), build.runtime(filename))
         host = (web / "host.js").read_text()
+        window = (web / "window.js").read_text()
+        self.assertIn("compileSurfaceModule(",host)
+        self.assertIn("updateCursor(frame)",host)
+        self.assertIn("frameSeq === lastFrameSeq && e.memory.buffer === lastMemBuf",window)
+        self.assertIn("e.bloodhero_interaction(",window)
+        self.assertNotIn("paintTile(",host)
+        self.assertNotIn("bloodhero_studio",window)
+        self.assertNotIn("bloodhero_configure",window)
         self.assertNotIn("ui.studio(", host)
         self.assertNotIn("ui.configure(", host)
         self.assertNotIn("BloodInter", host)

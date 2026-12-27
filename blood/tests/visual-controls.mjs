@@ -219,3 +219,16 @@ export async function captureControls(page, image, reference) {
       JSON.stringify(snapshot.layout, null, 2) + "\n",
     );
 }
+
+// A background pane can expose a button called Terminal, Git or Search
+// even while the settings layer prevents the user from clicking it.
+export function settingsDestination(page, label, compact) {
+  const menu = compact
+    ? page.locator(".m-settings-group .m-more-list")
+    : page.locator('div:has(> div > label[data-poracode-find-scope="settings"])');
+  return menu
+    .getByText(label, { exact: true })
+    .or(menu.getByRole("button", { name: label, exact: true }))
+    .filter({ visible: true })
+    .first();
+}

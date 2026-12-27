@@ -9,7 +9,7 @@ import { sheet, webScale } from "./compare.mjs";
 import { verifyFork } from "./fork.mjs";
 import { exchangeBudget } from "./capture-budget.mjs";
 import { encodeMetalCapture } from "./metal-capture.mjs";
-import { captureControls } from "./visual-controls.mjs";
+import { captureControls, settingsDestination } from "./visual-controls.mjs";
 
 const [manifest, scenes, dimensions, themes] = process.argv.slice(2);
 const session = JSON.parse(await readFile(manifest, "utf8"));
@@ -601,7 +601,7 @@ async function browserCapture(client, dir, scene, resized = false) {
       await select("Return to app");
     const { label, hint, control } = settingsTarget(scene);
     const destination = reference
-      ? referenceThread(page, label)
+      ? settingsDestination(page, label, compact)
       : button(page, compact ? [label, hint].join(" ") : label);
     if (!reference && compact && !(await destination.isVisible())) {
       await page.mouse.move(viewport.width * 0.6, viewport.height * 0.7);

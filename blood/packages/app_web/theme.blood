@@ -63,7 +63,7 @@ pub fn theme_import(handle:u64,id:u64,status:u32,bytes:[u8]) -> bool {
     let _=if status==0 {s.model.appearance_import_cancelled(id)}
         else if status!=1 || bytes.len()>protocol.THEME_BYTES {s.model.appearance_import_failed(id)}
         else {s.model.appearance_import_file(id,std.text.from_utf8_slice(bytes)??"")}
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     true
 }
 

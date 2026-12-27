@@ -18,7 +18,7 @@ pub fn release_document(handle:u64,mode:u32,input:[u8]) -> bool {
     } else if mode==3 {
         if !s.model.releases.replace(text) { return false }
     } else { return false }
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     true
 }
 

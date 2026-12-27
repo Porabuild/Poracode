@@ -2,38 +2,24 @@
 
 
 def window(source, replace):
-    source = replace(source, "      const flags = d.getUint8(A11Y.flags)", """
-      const flags = d.getUint8(A11Y.flags)
-      const bits = d.getUint16(A11Y.reserved, true)
-      const field = d.getUint8(A11Y.role) === 8
-      const inset = d.getUint32(A11Y.pad, true)""")
-    # Low bits 0..6 follow the v0.1.4 field ABI. Application-specific
-    # metadata above bit six is discriminated by the actual control role.
-    source = replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
-        passive: !!(bits & 2),
-        invalid: !!(flags & 64),
-        multiline: field && !!(bits & 1),
-        textAlign: (bits >>> 2) & 3,
-        hiddenInk: field && !!(bits & 16),
-        pad: field && (bits & 32) ? [inset & 255, (inset >>> 8) & 255, (inset >>> 16) & 255, inset >>> 24] : null,
-        rtl: field && !!(bits & 64),
-        radioGroup: field ? 0 : (bits >> 7) & 3,
-        familyInput: field && !!(bits & 4096),
-        callbackInput: field && !!(bits & 16384),
-        expandable: !field && !!(bits & 8192),
-        choiceOption: !field && !!(bits & 2048),
-        rangeKind: field ? 0 : (bits >> 9) & 3,
-        workspaceTab: !field && !!(bits & 8),
-        commit: field && !!(bits & 128),
-        editor: field && !!(bits & 256),
-        collapsed: field && !!(bits & 512),
-        composer: field && !!(bits & 32768),
+    source = replace(source, "      const padWord = d.getUint32(A11Y.pad, true)", """
+      const padWord = d.getUint32(A11Y.pad, true)
+      const field = d.getUint8(A11Y.role) === 8""")
+    # Low bits 0..6 and the passive label projection belong to the pinned
+    # adapter. The application discriminates the remaining bits by role.
+    return replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
+        radioGroup: field ? 0 : (reserved >> 7) & 3,
+        familyInput: field && !!(reserved & 4096),
+        callbackInput: field && !!(reserved & 16384),
+        expandable: !field && !!(reserved & 8192),
+        choiceOption: !field && !!(reserved & 2048),
+        rangeKind: field ? 0 : (reserved >> 9) & 3,
+        workspaceTab: !field && !!(reserved & 8),
+        commit: field && !!(reserved & 128),
+        editor: field && !!(reserved & 256),
+        collapsed: field && !!(reserved & 512),
+        composer: field && !!(reserved & 32768),
         overlay: !!(flags & CTRL_OVERLAY),""")
-    source = replace(source, "const controls = readControls(buffer, nctrl, nnames)", """
-        const all = readControls(buffer, nctrl, nnames)
-        const controls = all.filter(item => !item.passive)
-        const labels = all.filter(item => item.passive && (item.overlay || !(flags & FLAG_MODAL)))""")
-    return replace(source, "          controls,\n          surfaces,", "          controls, labels,\n          surfaces,")
 
 
 def host(source, replace):

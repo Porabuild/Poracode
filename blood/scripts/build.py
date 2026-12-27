@@ -45,7 +45,7 @@ def runtime(name):
     if name == "render.js":
         src = hero_runtime.render(CACHE, src, replace)
     if name == "window.js":
-        src = web_controls.window(src, replace)
+        src = web_controls.window(hero_runtime.window(CACHE, src, replace), replace)
         src = 'import { bridge } from "./transport.js";\n' + src
         src = replace(src, "    get dead() { return dead },", """
     port: bridge(e, handle, guard, (size) => {
@@ -57,14 +57,18 @@ def runtime(name):
         src = web_controls.host(hero_runtime.host(CACHE, src, replace), replace)
         src = 'import { transport } from "./transport.js";\n' + src
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
-        src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame(frame)")
+        # No-change frames reuse the rendering and accessible tree. The
+        # transport must still drain due reads and pending input.
+        src = replace(src, "      updateCursor(frame)\n      opts.onFrame", "      remote?.frame(frame)\n      updateCursor(frame)\n      opts.onFrame")
         # Fonts and storage can finish during async contract/catalog loading.
         # Apply their model changes immediately. The host's initial resize
         # paints them once the semantic synchronizer exists.
         src = replace(src, "    const hasTabIndex =",
                       "    remote = await transport(ui.port, () => { if (sync && !tornDown) send() }, opts)\n    const hasTabIndex =")
 
-        src = replace(src, "load('surface.wasm')", "load(new URL('surface.wasm', import.meta.url))")
+        # Resolve the module inside the versioned app bundle.
+        src = replace(src, "compileSurfaceModule(opts?.wasmUrl ?? new URL('surface.wasm', import.meta.url).href)",
+                      "compileSurfaceModule(new URL('surface.wasm', import.meta.url).href)")
     return src
 
 

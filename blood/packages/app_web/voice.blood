@@ -25,7 +25,7 @@ pub fn voice_result(handle:u64,serial:u32,kind:u32,now:u64,bytes:[u8]) -> bool {
     let code = if bytes.len()>1048576 || (!bytes.is_empty() && text.is_empty()) { 9u32 } else { kind }
     s.model.connection.advance(now)
     let changed = s.model.voice_result(serial,code,text)
-    if changed { s.surface.win.invalidate() }
+    if changed { invalidate_frame(mut s) }
     changed
 }
 
@@ -37,6 +37,6 @@ pub fn voice_audio(handle:u64,serial:u32,now:u64,bytes:[u8]) -> bool {
     let id=std.text.from_utf8_slice(bytes[0..36])??""
     s.model.connection.advance(now)
     let accepted=s.model.voice_audio(serial,id,bytes[36..bytes.len()])
-    if accepted {s.surface.win.invalidate()}
+    if accepted {invalidate_frame(mut s)}
     accepted
 }

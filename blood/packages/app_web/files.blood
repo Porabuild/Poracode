@@ -22,6 +22,6 @@ pub fn stage_file(handle:u64,grant:u32,input:[u8]) -> bool {
     let source=std.text.from_utf8_slice(input)??""
     let .Ok(file)=try std.json.decode<state.LocalFile>(source) else {return false}
     let accepted=s.model.attach(grant,move file)
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     accepted
 }

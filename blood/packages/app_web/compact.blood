@@ -38,7 +38,7 @@ pub fn hold(handle: u64, x: f32, y: f32, activate: bool) -> u64 {
         if activate {
             s.surface.win.input(mut s.model, .Focus(ui.Id { bits: id }))
             s.surface.win.input(mut s.model, .Key { key: .Enter, mods: ui.Mods { shift: true } })
-            s.surface.win.invalidate()
+            invalidate_frame(mut s)
         }
         return id ^ revision
     }

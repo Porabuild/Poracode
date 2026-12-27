@@ -14,9 +14,9 @@ Align the Rust and TypeScript definitions through the shared contract review bef
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      183 of 813 |     116 |     514 |
-| Reference suites                       |    118 of 1,510 |      70 |   1,322 |
-| Individual test declarations           | 1,490 of 14,739 |         |         |
+| Feature inventory                      |      184 of 813 |     120 |     509 |
+| Reference suites                       |    124 of 1,510 |      70 |   1,316 |
+| Individual test declarations           | 1,547 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -48,6 +48,12 @@ Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- The [BloodHeroUI v0.1.6 release](https://github.com/Porabuild/BloodHeroUI/releases/tag/v0.1.6) resolves all five dependencies to commit `4d72603daabf532558d41bc1eba0c6756e89f92a`. The locked browser adapter reuses idle frames only when the surface revision and Wasm memory are unchanged. The offscreen gallery and example entry points are removed. A regression test exercises independent surfaces, theme changes and resize.
+- With Blood v0.0.23 on macOS, `cd blood && blood pkg fetch --offline && blood load . && blood check --all-errors && blood lint && blood test --guard && blood build live.main -o ../tmp/blood/live` verified 25 packages, found zero lint issues and passed 2,084 guarded tests with no skipped or refused cases. From the repository root, `python3 blood/scripts/build.py all` produced a 17,659,925-byte desktop executable and an 11,930,583-byte Wasm module. `python3 blood/tests/hero_runtime_test.py` passed four packaging assertions, `node blood/tests/hero-gpu.mjs` recorded WebGPU atlas uploads and passes and `node --test --test-concurrency=1 blood/tests/*.test.mjs` passed 116 tests. The managed owner suite, native shortcuts, font inventory, visual fixture and parity integrity tests also passed. The PTY probe received 532,480 bytes. Logs are `tmp/blood/hero016-real-a.log`, `tmp/blood/hero016-frame-a.log` and `tmp/blood/hero016-full-a.log`.
+- `9774e5c9043` keeps installed terminal fonts on the local device and routes Windows shell configuration to the paired host. Four renderer suites passed 47 reference cases, the targeted guarded run passed 24 cases, and 21 browser tests passed. A delayed font could redraw before browser accessibility initialization. The new startup regression failed on the previous build and passes with the fix. See `tmp/blood/terminal-final-015.log` and `tmp/blood/font-overlap-red.log`.
+- `fb7e5cc103e` and `18db33731ac` share device and host settings rows, switches, and the footer inset. The 130 guarded tests and 34 live browser tests passed. All 36 Git, Threads and Appearance captures had zero missing pixel regions. Two narrow native captures expose additional host controls above the fold after improving the label layout. Several control names still differ where the React button repeats its value. Full-resolution before/after and amplified views are in `tmp/pr-shots/blood-settings-scoped/`. See `shared-callers.md` there for separate open items.
+- `f469c55d631` shares the Git commit form, lock and generator across the resizable dock, drawer and compact phone. The 12 focused footer comparisons found zero missing or extra pixel boxes. The before/after view is `tmp/pr-shots/blood-commit-control/comparison.png`, with control trees and detailed crops in `after/`.
 
 - `99f2d949198` pins all five HeroUI dependencies to v0.1.5, commit `e4f3a383c13719b5e69359a77885b15ddd275e3d`. The two wrapping and font-width tests and four packaging checks passed. The frame and host adapter hashes were reverified.
 - `87e27ec9152` adds independent control-group comparisons. The full-screen native CLI result and trend remain intact. Eight tests passed for the CLI and foreground theme probes, including a full-height difference hiding a missing generator at the bottom of the Git panel.

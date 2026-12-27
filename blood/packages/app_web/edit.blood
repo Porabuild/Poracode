@@ -227,6 +227,6 @@ pub fn multiline(mut s: State, id: u64, basis: u64, command: u32,
         selection: ui.FieldSelection { anchor: a.to_u64(), caret: b.to_u64() }
     }
     if !s.model.edit_document(ui.Id {bits:id},change) {return false}
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     true
 }

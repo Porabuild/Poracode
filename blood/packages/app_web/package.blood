@@ -1,14 +1,14 @@
 Package {
     name: "app_web"
     caps: []
-    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "poracode_*"] }
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "poracode_*", "bloodhero_theme", "bloodhero_interaction"] }
     deps: [
         Dep { name: "protocol" }
         Dep { name: "state" }
         Dep { name: "ui_app" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.web", source: .Blood }
-        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.1.5", path: "packages/components" } }
-        Dep { name: "hero.scene", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.1.5", path: "packages/scene" } }
+        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.1.6", path: "packages/components" } }
+        Dep { name: "hero.scene", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.1.6", path: "packages/scene" } }
     ]
 }

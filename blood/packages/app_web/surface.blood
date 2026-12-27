@@ -1,12 +1,26 @@
 /// ui.web ABI adapted from Blood 0.0.23 tools/ui-preview/frame.blood (MIT, 2026 Anomaly).
 namespace app_web
 
+/// Changes arriving outside the event router must refresh all projections,
+/// including accessibility labels and IME state on an otherwise idle tick.
+priv fn invalidate_frame(mut s: State) {
+    s.dirty = true
+    s.surface.win.invalidate()
+}
+
+/// A second pass for focus or geometry always needs a fresh projection.
+priv fn relayout(mut s: State, now_ns:u64) -> ui.web.FrameHeader {
+    s.dirty = true
+    let (h, _) = step_web_surface(mut s, now_ns, 0, 0, 0, 0)
+    move h
+}
+
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let surface = ui.web.Surface.open<ui_app.Msg>(width, height, reduced)
     surface.win.escape_keeps_pointer_focus=true
     hero.scene.reserve_motion(mut surface.win)
-    std.hot.box_new<State>(State { model: ui_app.new(.Browser, true), surface: move surface })
+    std.hot.box_new<State>(State { model: ui_app.new(.Browser, true), surface: move surface, last_header: web_quit_header() })
 }
 
 @export("close_surface")
@@ -18,19 +32,23 @@ pub fn close_surface(handle: u64) -> bool {
 pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
+    let dark = s.model.theme.is_dark()
     s.surface.shell.core.theme = hero.kit(s.model.theme)
     let expanding = !s.model.composer.expanded
     let drafting = s.model.page != .Draft
-    let h = step_web_surface(mut s, now_ns, kind, mods, a, b)
+    let (h, changed) = step_web_surface(mut s, now_ns, kind, mods, a, b)
+    // An unchanged header already contains the application labels. Never
+    // append them twice, and still forward the revised wakeup deadline.
+    if !changed || h.quit {return ui.web.write_header(h, mut header)}
     if s.model.resume_wide_settings(s.surface.win) {
-        s.surface.win.invalidate()
-        h=step_web_surface(mut s,now_ns,0,0,0,0)
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
     }
     if !s.model.composer.expanded && s.model.page==.Conversation &&
         s.surface.win.focused()==ui_app.compact_editor() && s.model.can_edit() {
         s.model.composer.expanded=true
-        s.surface.win.invalidate()
-        h=step_web_surface(mut s,now_ns,0,0,0,0)
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
     }
     // Browser IMEs require focus inside the initiating gesture. A newly
     // exposed field only has a valid route after its first committed frame.
@@ -42,7 +60,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             else {s.model.prompt_for(true)}
         if s.model.can_edit() && s.surface.win.focused()!=prompt && s.surface.win.control(prompt).is_some() {
             s.surface.win.input(mut s.model, .Focus(prompt))
-            h = step_web_surface(mut s, now_ns, 0, 0, 0, 0)
+            h = relayout(mut s, now_ns)
         }
     }
     // An attachment or an error changes the position of the whole dock.
@@ -55,12 +73,21 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     }
     if std.f32.abs(s.model.composer.scrim_height-top)>=0.5 {
         s.model.composer.scrim_height=top
-        s.surface.win.invalidate()
-        h=step_web_surface(mut s,now_ns,0,0,0,0)
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
     }
     s.model.fit_terminal(s.surface.win)
     s.model.track_controls(s.surface.win)
     project_controls(mut s, mut h)
+    let theme_changed = dark != s.model.theme.is_dark()
+    if theme_changed {
+        invalidate_frame(mut s)
+        h.wakeup = .Now
+    }
+    s.has_frame = !h.quit
+    s.dirty = theme_changed
+    s.last_header = clone_header(h)
+    s.frame_seq = (s.frame_seq + 1u32) & 0x0fffffffu32
     ui.web.write_header(h, mut header)
 }
 
@@ -77,6 +104,7 @@ pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32
         (command==ui.web.EDIT_TYPE || command==ui.web.EDIT_PASTE || command==ui.web.EDIT_COMMIT) {
         s.model.terminal_prefs.picker.validate_insert(data)
     }
+    if ok {s.dirty=true}
     if ok && s.sel_override && s.sel_focus.bits==id {s.sel_override=false}
     ok
 }

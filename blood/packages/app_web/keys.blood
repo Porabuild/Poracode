@@ -12,7 +12,7 @@ pub fn shortcuts(handle: u64, bytes: [u8]) -> u32 {
     let platform = s.model.keys.platform.clone()
     let protocol.ShortcutDocument { entries, .. } = move file
     s.model.keys = ui_app.ShortcutMap.compile(platform, move entries)
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     if changed { 2u32 } else { 1u32 }
 }
 
@@ -40,6 +40,6 @@ pub fn shortcut(handle: u64, flags: u32, bytes: [u8]) -> bool {
     let .Some(action) = s.model.key_action(chord, s.surface.win.focused(), (flags & 16u32) != 0) else { return false }
     let cmds = ui.Cmds.new<ui_app.Msg>()
     ui.App.on(mut s.model, action, mut cmds)
-    s.surface.win.invalidate()
+    invalidate_frame(mut s)
     true
 }
