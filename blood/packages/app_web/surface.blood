@@ -11,6 +11,7 @@ priv struct State {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     let surface = ui.web.Surface.open<ui_app.Msg>(width, height, reduced)
+    surface.win.escape_keeps_pointer_focus=true
     hero.scene.reserve_motion(mut surface.win)
     std.hot.box_new<State>(State { model: ui_app.new(.Browser, true), surface: move surface })
 }

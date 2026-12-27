@@ -40,8 +40,9 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
             },.Profile(.BreakdownPicker(true)))
         } else {
             let picker=hero.Picker {width:if stacked {width} else {176.0},rows:4}
+            let field=v.scope_id().child("options")
             hero.select(mut v,"options",labels.text("Cost breakdown"),s.profile.dimension,t,picker) {move event=>
-                .ProfileBreakdown(move event)
+                .ProfileBreakdown(picker_event(field,s.profile.dimension,move event))
             }
         }
         v.end(header)

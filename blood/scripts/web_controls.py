@@ -2,19 +2,30 @@
 
 
 def window(source, replace):
+    source = replace(source, "      const flags = d.getUint8(A11Y.flags)", """
+      const flags = d.getUint8(A11Y.flags)
+      const bits = d.getUint16(A11Y.reserved, true)
+      const field = d.getUint8(A11Y.role) === 8
+      const inset = d.getUint32(A11Y.pad, true)""")
+    # Low bits 0..6 follow the v0.1.3 field ABI. Application-specific
+    # metadata above bit six is discriminated by the actual control role.
     source = replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
-        radioGroup: (d.getUint16(A11Y.reserved, true) >> 7) & 3,
-        familyInput: !!(d.getUint16(A11Y.reserved,true) & 4096),
-        expandable: !!(d.getUint16(A11Y.reserved,true) & 8192),
-        choiceOption: !!(d.getUint16(A11Y.reserved,true) & 2048),
-        rangeKind: (d.getUint16(A11Y.reserved, true) >> 9) & 3,
-        multiline: (d.getUint16(A11Y.reserved, true) & 1) !== 0,
-        leading: (d.getUint16(A11Y.reserved, true) & 4) !== 0,
-        workspaceTab: !!(d.getUint16(A11Y.reserved, true) & 8),
-        commit: !!(d.getUint16(A11Y.reserved, true) & 16),
-        editor: !!(d.getUint16(A11Y.reserved, true) & 32),
-        collapsed: !!(d.getUint16(A11Y.reserved, true) & 64),
-        passive: (d.getUint16(A11Y.reserved, true) & 2) !== 0,
+        passive: !!(bits & 2),
+        invalid: !!(flags & 64),
+        multiline: field && !!(bits & 1),
+        textAlign: (bits >>> 2) & 3,
+        hiddenInk: field && !!(bits & 16),
+        pad: field && (bits & 32) ? [inset & 255, (inset >>> 8) & 255, (inset >>> 16) & 255, inset >>> 24] : null,
+        rtl: field && !!(bits & 64),
+        radioGroup: field ? 0 : (bits >> 7) & 3,
+        familyInput: field && !!(bits & 4096),
+        expandable: !field && !!(bits & 8192),
+        choiceOption: !field && !!(bits & 2048),
+        rangeKind: field ? 0 : (bits >> 9) & 3,
+        workspaceTab: !field && !!(bits & 8),
+        commit: field && !!(bits & 128),
+        editor: field && !!(bits & 256),
+        collapsed: field && !!(bits & 512),
         overlay: !!(flags & CTRL_OVERLAY),""")
     source = replace(source, "const controls = readControls(buffer, nctrl, nnames)", """
         const all = readControls(buffer, nctrl, nnames)
@@ -28,7 +39,10 @@ def host(source, replace):
     source = replace(source, "    const hasTabIndex =", """
     cleanups.push(installHolds(surface, ui.port, () => {releasePointer();send(ev.cancel)}, () => send()))
     const hasTabIndex =""")
-    source = replace(source, "        const desc = !input", """
+    source = replace(source, "const name = c.name || c.value", "const name = input ? c.name : c.name || c.value")
+    source = replace(source, "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable)) || c.value === 'Collapsed'",
+                     "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable))")
+    source = replace(source, "        const desc = isPlainButton", """
         if(c.expandable || c.familyInput)b.ariaExpanded=String(!!(c.flags & A11Y_FLAG.expanded))
         if(c.familyInput){
           b.role='combobox'
@@ -64,17 +78,7 @@ def host(source, replace):
           if(c.editor){b.spellcheck=false;b.autocapitalize='off';b.autocomplete='off';b.wrap='off'}
           if(c.editor||c.commit)b.enterKeyHint='enter'
         }
-        const desc = !input""")
-    # The published ABI omits multiline targets. Retain the package's native
-    # IME, selection, clipboard, browser-focus and undo implementation.
-    source = replace(source, "const isInputElement = node => !!node && (typeof HTMLInputElement !== 'undefined' ? node instanceof HTMLInputElement : node.tagName === 'INPUT')",
-                     "const isInputElement = node => node?.tagName === 'INPUT' || node?.tagName === 'TEXTAREA'")
-    source = replace(source, "function create(id, input) {", "function create(id, input, multiline) {")
-    source = replace(source, "document.createElement(input ? 'input' : 'button')",
-                     "document.createElement(multiline ? 'textarea' : input ? 'input' : 'button')")
-    source = replace(source, "b ??= create(c.id, input)", "b ??= create(c.id, input, c.multiline)")
-    source = replace(source, "if (b && input !== isInputElement(b))",
-                     "if (b && (input !== isInputElement(b) || (b.tagName === 'TEXTAREA') !== c.multiline))")
+        const desc = isPlainButton""")
     # Chromium can dispatch focus *inside* input.select(), before publishing
     # the new range. Synchronous focus would write the previous caret back
     # over it. Read the final UTF-16 range and commit it against the same node.
@@ -102,12 +106,6 @@ def host(source, replace):
         if (nodes.get(id) === b && document.activeElement === b)
           commit(id, EDIT_OP.select, back ? z : a, back ? a : z, '', b.syncEditor.rev())
       })""")
-    source = replace(source, "          return commit(cid, op, anchor, caret, text, basis)", """
-          if (lastFocus !== id && document.activeElement === b && b.isConnected && !b.disabled && !b.readOnly) {
-            action(focus, id)
-            if (nodes.get(id) !== b || lastFocus !== id) return false
-          }
-          return commit(cid, op, anchor, caret, text, basis)""")
     source = replace(source, "      if (e.target.isComposing?.()) return", """
       const field = e.target
       if (field.isComposing?.() || e.keyCode === 229) return

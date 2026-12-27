@@ -88,9 +88,10 @@ html.light {
   pointer-events: none;
 }
 
-#surface input[data-leading] {
-  padding-inline-start: 36px;
-  padding-inline-end: 32px;
+#surface :is(input, textarea)[data-hidden-ink="1"],
+#surface :is(input, textarea)[data-hidden-ink="1"]::placeholder {
+  color: transparent;
+  caret-color: transparent;
 }
 @media (width >= 768px) {
   #surface input {

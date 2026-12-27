@@ -1,0 +1,14 @@
+namespace shell_desktop
+
+test "capture roles distinguish choice markers without inferring roles from editable text" {
+    assert choice_role(.Switch,ui.CHECKED,"")=="checkbox"
+    assert choice_role(.Switch,0,"mixed")=="checkbox"
+    assert choice_role(.Switch,ui.CHECKED,"On")=="switch"
+    assert choice_role(.Switch,0,"Off")=="switch"
+    assert choice_role(.Button,ui.SELECTABLE,"Radio option")=="radio"
+    assert choice_role(.Button,0,"Radio option")=="button"
+    assert choice_role(.TextField,ui.SELECTABLE,"")=="combobox"
+    assert choice_role(.TextField,ui.EXPANDED,"")=="combobox"
+    assert choice_role(.TextField,0,"Collapsed")=="textbox"
+    assert choice_role(.TextField,0,"Radio option")=="textbox"
+}

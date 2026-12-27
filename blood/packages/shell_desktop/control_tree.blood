@@ -11,6 +11,19 @@ priv struct Control {
     h: f32
 }
 
+// v0.1.3 distinguishes Hero checkboxes, switches and radios using
+// semantic state. Only read state markers on choices, never field text.
+priv fn choice_role(role:ui.engine.Role,flags:u8,value:str) -> str {
+    if role is .TextField {
+        return if (flags & (ui.SELECTABLE | ui.EXPANDED))!=0 {"combobox"} else {"textbox"}
+    }
+    if role is .Switch {
+        return if value.is_empty() || value=="mixed" {"checkbox"} else {"switch"}
+    }
+    if (flags & ui.SELECTABLE)!=0 && value=="Radio option" {return "radio"}
+    "button"
+}
+
 /// Project the same visible hit rectangles and semantic names as ui.web.
 /// Exclude field values and inherited controls underneath modal backdrops.
 priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32,profile:bool) -> Vec<Control> {
@@ -30,7 +43,15 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32,profile:bool) -> Ve
         let form_tab=profile && !modal && node.role is .Button && node.label_len>0 && node.value_len>0 &&
             (node.flags & ui.SELECTABLE)!=0
         let option=node.role is .ListItem && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
-        let role = if node.role is .TextField && ui_app.appearance_font(hit.id.bits) {"combobox"} else if option {"option"} else if tab || form_tab { "tab" } else if node.role is .Button && node.value_len>0 && ui_app.appearance_slider(hit.id.bits)>0 {"slider"} else if (node.flags & ui.SELECTABLE)!=0 && ui_app.appearance_group(hit.id.bits)>0 {"radio"} else { match node.role { .TextField => "textbox", .Switch => "switch", _ => "button" } }
+        let marker=if node.role is .Switch || (node.role is .Button && (node.flags&ui.SELECTABLE)!=0) {
+            let from=node.value_at.to_u64()
+            let to=from+node.value_len.to_u64()
+            if to<=bytes.len() {std.text.from_utf8_slice(bytes[from..to]) ?? ""} else {""}
+        } else {""}
+        let role = if option {"option"} else if tab || form_tab { "tab" }
+            else if node.role is .Button && node.value_len>0 && ui_app.appearance_slider(hit.id.bits)>0 {"slider"}
+            else if (node.flags & ui.SELECTABLE)!=0 && ui_app.appearance_group(hit.id.bits)>0 {"radio"}
+            else {choice_role(node.role,node.flags,marker)}
         let first = if tab || option { node.value_at.to_u64() } else { node.label_at.to_u64() }
         let end = first + (if tab || option { node.value_len.to_u64() } else { node.label_len.to_u64() })
         if end > bytes.len() { continue }

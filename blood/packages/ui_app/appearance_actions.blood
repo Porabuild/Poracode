@@ -146,11 +146,13 @@ pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui
             if s.prefs.pending || !s.appearance.queue.is_empty() {return}
             let label=s.catalog.text("My theme").to_owned()
             let mode=appearance_mode_name(s)
+            s.appearance_ui.editor_trigger=s.keys.focus
             s.appearance.begin_create(label,mode)
             s.appearance_editor_ui()
         }
         .Import=>{
             if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            s.appearance_ui.editor_trigger=s.keys.focus
             s.appearance.begin_import()
             s.appearance_ui.color_key=""
             s.appearance_ui.color_state=.None
@@ -158,7 +160,10 @@ pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui
         .Edit=>{
             if s.prefs.pending || !s.appearance.queue.is_empty() {return}
             let mode=appearance_mode_name(s)
-            if s.appearance.begin_edit(mode) {s.appearance_editor_ui()}
+            if s.appearance.begin_edit(mode) {
+                s.appearance_ui.editor_trigger=s.keys.focus
+                s.appearance_editor_ui()
+            }
         }
         .DeleteOpen { id }=>{
             if protocol.find_theme(s.appearance.custom,id) is .Some(_) {s.appearance.delete_id=id.clone()}
@@ -172,6 +177,8 @@ pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui
         .EditorClose=>{
             s.appearance.close_editor()
             s.appearance_editor_ui()
+            let target=std.mem.replace(mut s.appearance_ui.editor_trigger,ui.Id.none())
+            if !target.is_none() {cmds.focus(target)}
         }
         .EditorName { value }=>{
             let editor=std.mem.replace(mut s.appearance.editor,.None)

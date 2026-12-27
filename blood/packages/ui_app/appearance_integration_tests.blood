@@ -99,3 +99,28 @@ test "desktop settings preserve the visible navigation rows above the anchored f
         assert list.y+list.h==703.0 && back.y==724.0
     }
 }
+
+test "dismissing the theme editor with escape restores the initiating control on both surfaces" {
+    let trigger=hero.scene.id("surface/settings/detail/page/appearance/sections/theme/actions/custom/create/action")
+    let name=hero.scene.id("surface/theme-editor/place/panel/form/name/input/edit")
+    for surface in [Surface.Browser, Surface.Desktop] {
+        let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
+        h.input(.Focus(trigger))
+        h.redraw()
+        h.model.track_controls(h.scene)
+        assert h.scene.focused()==trigger
+        h.key(.Enter)
+        h.redraw()
+        let _=h.settle(120)
+        assert h.model.appearance.editor.is_some()
+        h.input(.Focus(name))
+        h.redraw()
+        h.model.track_controls(h.scene)
+        assert h.scene.focused()==name
+        h.key(.Escape)
+        h.redraw()
+        let _=h.settle(120)
+        assert h.model.appearance.editor.is_none()
+        assert h.scene.focused()==trigger
+    }
+}

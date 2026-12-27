@@ -112,11 +112,11 @@ priv fn gh_ui_dispatch_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
                 }
             } else if selected_def is .None {
                 let message = if a.definition_error.is_empty() { gh_ui_own(s, "Could not load the workflow inputs.") } else { a.definition_error.clone() }
-                hero.alert(mut v, "definition-error", t, hero.Alert { title: message, color: .Danger, radius: 12.0 }, .None)
+                hero.alert(mut v, "definition-error", t, hero.Alert { title: message, color: .Danger, radius: .Some(12.0) }, .None)
             } else if selected_def is .Some(def) {
                 if !def.dispatchable {
                     hero.alert(mut v, "definition-warning", t, hero.Alert {
-                        title: gh_ui_own(s, "This workflow cannot be started manually."), color: .Warning, radius: 12.0
+                        title: gh_ui_own(s, "This workflow cannot be started manually."), color: .Warning, radius: .Some(12.0)
                     }, .None)
                 } else {
                     v.col("inputs", ui.Box { gap: 12.0 }) { mut v =>

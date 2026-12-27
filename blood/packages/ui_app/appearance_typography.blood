@@ -1,28 +1,35 @@
 namespace ui_app
 
+// The combo owns its chevron now. Give that icon-only button the same
+// localized accessible name on desktop and in the browser's semantic tree.
+priv fn name_font_button(mut v:ui.View<Msg>,field:ui.Id,name:str) {
+    let toggle=field.child("field").child("control").child("icon").child("mark").child("toggle")
+    let .Some(node)=v.decl.find(toggle) else {return}
+    let i=node.to_u64()
+    v.decl.text_at[i]=v.decl.bytes.len().to_u32()
+    v.decl.text_len[i]=name.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items,name)
+}
+
 priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.PickerState,width:f32,busy:bool,kind:str) {
     if kind!="font_ui" && kind!="font_code" {
+        let field=v.scope_id().child(key)
         hero.select(mut v,key,label,picker,s.theme,hero.Picker {width,rows:6,disabled:busy}) {move event=>
-            .Appearance(.Picker {kind:kind.clone(),event:move event})
+            .Appearance(.Picker {kind:kind.clone(),event:picker_event(field,picker,move event)})
         }
         return
     }
-    let spec=hero.Picker {width:std.f32.max(64.0,width-24.0),rows:6,disabled:busy,
+    let spec=hero.Picker {width,rows:6,disabled:busy,
         invalid:!protocol.valid_font_family(picker.data.query().to_owned())}
     v.row("family",ui.Box {w:.Fixed(width),h:.Fixed(36.0),align:.Center}) {mut v=>
         let field=v.scope_id().child(key)
-        let trigger=field.child("field").child("control").child("action")
-        let first=field.child("place").child("panel").child("menu").child("rows").index(0)
         hero.combo_box(mut v,key,label,picker,s.theme,spec) {move event=>
-            .Appearance(.Picker {kind:kind.clone(),event:move event})
+            .Appearance(.Picker {kind:kind.clone(),event:picker_event(field,picker,move event)})
         }
+        name_font_button(mut v,field,s.catalog.text("Show font suggestions"))
         if picker.overlay.open && picker.data.len()==0 {
             v.key(.Enter,ui.Mods {},.Appearance(.FontCommit {kind:kind.clone()}))
         }
-        let event=if picker.overlay.open {hero.PickerEvent.Close} else {hero.PickerEvent.Open {trigger,first,active:.Some(0)}}
-        action(mut v,"suggestions",s.catalog.text("Show font suggestions"),"",s.theme,
-            ActionStyle {icon:.Some(.ChevronDown),height:36.0,width:24.0,center:true,label:false,inset:0.0,muted:true,disabled:busy},
-            .Appearance(.Picker {kind:kind.clone(),event}))
     }
 }
 

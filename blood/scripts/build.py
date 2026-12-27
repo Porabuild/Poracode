@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 import catalogs
+import hero_runtime
 import web_controls
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,13 +42,7 @@ def runtime(name):
     """Adapt only the browser host, keeping the pinned frame and editor ABI."""
     src = (package("ui.web") / "js" / name).read_text()
     if name == "render.js":
-        src = 'import { paintParagraph } from "./text.js";\n' + src
-        src = replace(src, "ink.fillText(text, tx, cy)", "paintParagraph(ink, r, tx, cy, scale)")
-        src = replace(src, "ink.fillText(text, tx, 0)", "paintParagraph(ink, r, tx, 0, scale)")
-        src = 'import { faceStack } from "./themes.js";\n' + src
-        src = replace(src, """ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))""",
-                      """ink.font = (FACES[face] ?? FACES[0]).split(' ', 1)[0] + ' ' + size + 'px ' +
-        faceStack(face === FACE.mono || face === FACE.tabularMono)""")
+        src = hero_runtime.render(CACHE, src, replace)
     if name == "window.js":
         src = web_controls.window(src, replace)
         src = 'import { bridge } from "./transport.js";\n' + src
@@ -58,7 +53,7 @@ def runtime(name):
     }),
     get dead() { return dead },""")
     if name == "host.js":
-        src = web_controls.host(src, replace)
+        src = web_controls.host(hero_runtime.host(CACHE, src, replace), replace)
         src = 'import { transport } from "./transport.js";\n' + src
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
         src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame(frame)")
@@ -67,11 +62,7 @@ def runtime(name):
         src = replace(src, "    const hasTabIndex =",
                       "    remote = await transport(ui.port, () => send(), opts)\n    const hasTabIndex =")
 
-        boot = "if (typeof document !== 'undefined' && document.getElementById('surface')) {\n  start().catch(fail)\n}"
-        src = replace(src, boot, "")
         src = replace(src, "load('surface.wasm')", "load(new URL('surface.wasm', import.meta.url))")
-        src = replace(src, "if (input) b.syncEditor(c, frame)",
-                      "if (input) { b.toggleAttribute('data-leading', c.leading); b.placeholder = c.name; b.syncEditor(c, frame) }")
     return src
 
 
@@ -92,6 +83,7 @@ def web():
     with tempfile.TemporaryDirectory(prefix=".web-blood-", dir=destination.parent) as tmp:
         stage = Path(tmp) / "web"
         stage.mkdir()
+        hero_runtime.assets(CACHE, stage)
         artwork(stage)
         subprocess.run(["node", str(ROOT / "scripts/speech.mjs"), str(stage)], cwd=REPO, check=True)
         public_content(stage)
@@ -158,6 +150,7 @@ def desktop():
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
     blood("build", "shell_desktop.main", "-o", str(output))
     stage_helpers(dest)
+    hero_runtime.notices(CACHE, dest)
     artwork(dest)
     public_content(dest)
     shutil.copyfile(ROOT / "LUCIDE-LICENSE.txt", dest / "LUCIDE-LICENSE.txt")

@@ -581,7 +581,10 @@ test "typography font pickers, custom family dialog, font size and word wrap per
     assert h.speak("$code_path/head/family/font/field/control/action").contains("Geist Mono (Default)")
     assert h.find("$ui_path/preview").is_some() && h.find("$code_path/preview").is_some()
     assert h.find("$ui_path/head/controls/family/font/place/panel").is_none()
-    assert h.click("$ui_path/head/controls/family/suggestions/action")
+    assert h.find("$ui_path/head/controls/family/suggestions/action").is_none()
+    assert h.speak("$ui_path/head/controls/family/font/field/control/icon/mark/toggle").contains("Show font suggestions")
+    assert h.speak("$code_path/head/family/font/field/control/icon/mark/toggle").contains("Show font suggestions")
+    assert h.click("$ui_path/head/controls/family/font/field/control/icon/mark/toggle")
     h.redraw()
     let _=h.settle(120)
     h.redraw()
@@ -596,7 +599,7 @@ test "typography font pickers, custom family dialog, font size and word wrap per
     raw=commit_pending(mut h,raw)?
     assert h.model.appearance.ui_font=="system"
     assert h.speak("$ui_path/head/controls/family/font/field/control/action").contains("System UI")
-    assert h.click("$ui_path/head/controls/family/suggestions/action")
+    assert h.click("$ui_path/head/controls/family/font/field/control/icon/mark/toggle")
     h.redraw()
     let _=h.settle(120)
     h.redraw()
@@ -639,7 +642,7 @@ test "typography font pickers, custom family dialog, font size and word wrap per
     assert h.model.prefs.pending && h.model.prefs.key=="guiChatFontSize"
     raw=commit_pending(mut h,raw)?
     assert h.model.chat_size==9.0
-    assert h.click("$code_path/head/family/suggestions/action")
+    assert h.click("$code_path/head/family/font/field/control/icon/mark/toggle")
     h.redraw()
     let _=h.settle(120)
     h.redraw()

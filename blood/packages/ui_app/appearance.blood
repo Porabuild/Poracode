@@ -40,6 +40,7 @@ pub enum AppearanceAction {
 }
 
 pub struct AppearanceUi {
+    pub editor_trigger:ui.Id=ui.Id.none()
     pub faces:u8=0
     pub sidebar_color:Option<hero.core.RgbaColor> = .None
     pub system_dark:bool = true
@@ -195,6 +196,7 @@ pub fn Model.appearance_editor_ui(mut s:Model) {
 }
 
 pub fn Model.appearance_leave(mut s:Model) {
+    s.appearance_ui.editor_trigger=ui.Id.none()
     s.appearance.close_editor()
     s.appearance.close_font()
     s.appearance.delete_id=""

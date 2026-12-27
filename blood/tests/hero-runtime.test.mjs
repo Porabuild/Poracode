@@ -1,0 +1,114 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { openWeb, waitForSurface } from "./web.mjs";
+import { session } from "./settings-session.mjs";
+
+await test("the HeroUI host uses the physical viewport, respects the texture budget and paints without WebGPU", async () => {
+  await openWeb(async (browser, endpoint) => {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 4,
+      reducedMotion: "reduce",
+    });
+    await page.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined }));
+    await page.goto(endpoint);
+    await waitForSurface(page);
+    const sizes = () =>
+      page
+        .locator("#surface canvas")
+        .evaluateAll((nodes) => nodes.map(({ width, height }) => [width, height]));
+    assert.deepEqual(await sizes(), Array(4).fill([1560, 3376]));
+    assert.equal(
+      await page
+        .locator("#back")
+        .evaluate((node) => node.getContext("2d").getImageData(1, 1, 1, 1).data[3]),
+      255,
+    );
+    const scale = Math.sqrt(8388608 / (1280 * 800));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole("button", { name: "Connect", exact: true }).waitFor();
+    assert.deepEqual(
+      await sizes(),
+      Array(4).fill([Math.round(1280 * scale), Math.round(800 * scale)]),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Other ways to connect" }).waitFor();
+    assert.deepEqual(await sizes(), Array(4).fill([1560, 3376]));
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const assets = await page.evaluate(async () =>
+      (await (await caches.open((await caches.keys())[0])).keys()).map((r) =>
+        new URL(r.url).pathname.split("/").at(-1),
+      ),
+    );
+    for (const name of ["atlas.js", "frost.js", "host.js", "render.js", "surface.wasm"])
+      assert.ok(assets.includes(name), name);
+    await page.close();
+  });
+});
+
+await test("the setting search input gives the clear target its own hit area and preserves the text origin", async () => {
+  await session(async ({ page, link, target, press }) => {
+    await page.goto(link);
+    await press("Settings");
+    const field = target("Search settings", "textbox");
+    const geometry = () =>
+      field.evaluate((input) => {
+        const rect = input.getBoundingClientRect();
+        const style = getComputedStyle(input);
+        return {
+          x: rect.x,
+          right: rect.right,
+          leftInset: parseFloat(style.paddingLeft),
+          rightInset: parseFloat(style.paddingRight),
+        };
+      });
+    const empty = await geometry();
+    assert.equal(empty.leftInset, 36);
+    await field.fill("Appear");
+    const clear = target("Clear text");
+    await clear.waitFor();
+    const filled = await geometry();
+    const button = await clear.boundingBox();
+    assert.ok(button && button.width > 0 && button.height > 0);
+    assert.equal(filled.leftInset, 0);
+    assert.equal(filled.rightInset, 0);
+    assert.equal(filled.x, empty.x + empty.leftInset);
+    assert.ok(filled.right <= button.x && button.x + button.width <= empty.right);
+    await press("Clear text");
+    assert.equal(await field.inputValue(), "");
+    assert.deepEqual(await geometry(), empty);
+    assert.equal(await clear.count(), 0);
+    await field.focus();
+    await page.keyboard.type("Search");
+    await page.keyboard.press("Escape");
+    assert.equal(await field.inputValue(), "");
+    await target("Appearance").waitFor();
+  });
+});
+
+await test("modal keyboard focus wraps in both directions and returns after dismissal", async () => {
+  await session(async ({ page, link, press, target }) => {
+    await page.goto(link);
+    await press("Settings");
+    await press("Appearance");
+    const trigger = target("Create custom theme");
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await target("Theme name", "textbox").waitFor();
+    const overlay = page.locator("#access-overlay");
+    const controls = overlay.locator(
+      ":scope > :is(button,input,textarea):not([hidden],[disabled],[aria-hidden=true],[data-offscreen='1'],[tabindex='-1'])",
+    );
+    assert.ok((await controls.count()) > 2);
+    const first = controls.first();
+    const last = controls.last();
+    await first.focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await last.evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("Tab");
+    assert.ok(await first.evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("Escape");
+    await target("Theme name", "textbox").waitFor({ state: "detached" });
+    assert.ok(await trigger.evaluate((button) => button === document.activeElement));
+  });
+});

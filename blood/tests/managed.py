@@ -105,11 +105,11 @@ def exercise_preferences(folder, env, root):
     script = folder / "preference.json"
     script.write_text(json.dumps({"events": [{
         "t": 0.01, "type": "activate",
-        "key": "surface/settings/detail/page/setting/#3/toggle/action",
+        "key": "surface/settings/detail/page/appearance/sections/typography/rows/word-wrap/toggle/action",
     }]}))
     for enabled in (True, False):
         result = subprocess.run(
-            [APP, "--scene", "settings-appearance", "--size", "1280x800",
+            [APP, "--scene", "settings-appearance", "--size", "1280x1440",
              "--frames", "5", "--script", script, "--snap", folder / "preference.png"],
             cwd=folder, env=env, capture_output=True, timeout=50)
         assert result.returncode == 0, result.stderr[:250]
