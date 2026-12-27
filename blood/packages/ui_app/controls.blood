@@ -53,7 +53,8 @@ pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.them
     }
     v.stack(key, ui.Box { w: width, h: .Fixed(spec.height) }) { mut v =>
         v.button_box("action", name, .Fill, .Fill, v.style(style), move message)
-        v.describe(if spec.disabled { ui.DISABLED } else { 0u8 }, if name == value { "" } else { value })
+        let flags=if spec.disabled { ui.DISABLED } else { 0u8 }
+        if name==value { v.describe(flags,"") } else { v.describe(flags,value) }
         let inner = ui.Style { clip_children: true, opacity: if spec.disabled { 0.58 } else { 1.0 } }
         v.row("content", ui.Box {
             h: .Fill, gap: 6.0, pad: ui.Insets.xy(spec.inset, 0.0), align: .Center

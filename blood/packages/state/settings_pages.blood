@@ -1,0 +1,99 @@
+namespace state
+
+/// The shell declares capabilities once. Labels are resolved on inventory
+/// changes so drawing a settings list never allocates or reads the host.
+pub struct Destination {
+    pub id:str
+    pub group:str
+    pub label:str
+    pub search:str
+    pub pin:str
+    pub agent:Option<u64> = .None
+}
+
+pub struct Directory {
+    pub pages:Vec<Destination> = []
+    pub query:str = ""
+    pub host:str = ""
+    pub revision:u64 = 0
+    pub language:str = ""
+    pub active:str = "general"
+    pub detail:bool = false
+    pub direct:bool = false
+    pub limit:u64 = 4
+    pub generation:u64 = 0
+    pub expanded:bool = true
+    pub local:bool = false
+    pub paired:bool = false
+    pub device_pages:Vec<PhonePage> = []
+    pub host_pages:Vec<PhonePage> = []
+    pub link:u32 = 0
+}
+
+priv fn Directory.add(mut d:Directory,id:str,group:str,label:str,agent:Option<u64>) {
+    d.pages.push(Destination { id:id.clone(),group:group.clone(),label:label.clone(),agent,
+        pin:"settings:$id",search:std.text.lower("$group $label $id") })
+}
+
+pub fn Directory.index(d:Directory, id:str) -> Option<u64> {
+    d.pages.find_index { page => page.id==id }
+}
+
+pub fn Directory.entries(d:Directory) -> Vec<str> {
+    let ids=protocol.core_actions()
+    for page in d.pages { ids.push(page.pin.clone()) }
+    move ids
+}
+
+pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool) {
+    if !d.pages.is_empty() && c.host_id==d.host && c.model_revision==d.revision &&
+        locale.locale==d.language && d.local==local { return }
+    d.pages.clear()
+    d.generation+=1
+    d.revision=c.model_revision
+    d.host=c.host_id.clone()
+    d.language=locale.locale.clone()
+    d.local=local
+    for (group,id,label) in [
+        ("Personal","profile","Profile"),("Personal","workspaces","Workspaces"),
+        ("Personal","general","General"),("Personal","appearance","Appearance"),
+        ("Personal","audio","Audio"),("Personal","notifications","Notifications"),
+        ("Personal","privacy","Privacy"),("Personal","shortcuts","Shortcuts"),
+        ("Workspace","terminal","Terminal"),("Workspace","threads","Threads"),
+        ("Workspace","git","Git"),("Workspace","worktrees","Worktrees"),
+        ("Workspace","search","Search"),("Workspace","browser","Browser"),("Workspace","archived","Archived Threads"),
+        ("Agents","agentsGeneral","Agents · General"),("Agents","acpRegistry","Agent Registry"),
+        ("Agents","ai","AI Helpers"),("Agents","skills","Skills"),("Agents","memory","Memory"),
+        ("Agents","mcpServers","MCP Servers"),("Agents","plugins","Plugins"),("Agents","crews","Crews"),
+        ("Agents","usage","Provider Usage"),("Agents","import","Import"),
+        ("Remote","remoteAccess","Remote Access"),("Remote","remoteServers","Remote Environments"),
+        ("About","changelog","Changelog"),("About","about","About")
+    ] {
+        if !local && (id=="privacy" || id=="remoteAccess" || id=="browser" || id=="about") {continue}
+        if id=="ai" {
+            let shown=Set.new<str>()
+            for i in 0..c.providers.len() {
+                let item=c.providers[i]
+                if !item.installed || !shown.insert(item.kind.clone()) {continue}
+                d.add("agents:${item.kind}",locale.text(group).to_owned(),item.name,.Some(i))
+            }
+        }
+        d.add(id,locale.text(group).to_owned(),locale.text(label).to_owned(),.None)
+    }
+    d.phone_pages(locale)
+    if d.index(d.active).is_none() { d.active="general";d.detail=false }
+}
+
+pub fn Directory.select(mut d:Directory,id:str,direct:bool) -> bool {
+    if d.index(id).is_none() {return false}
+    d.query=""
+    d.active=id.clone()
+    d.detail=true
+    d.direct=direct
+    d.limit=4
+    true
+}
+
+pub fn Directory.filter(mut d:Directory, query:str) {
+    d.query=std.text.lower(protocol.trim_js(query))
+}

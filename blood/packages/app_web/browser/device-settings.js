@@ -1,0 +1,86 @@
+const key = "poracode-shared-settings";
+const localFields = [
+  "themeMode",
+  "codeWordWrap",
+  "guiChatFontSize",
+  "locale",
+  "chatWidth",
+  "usageDisplayMode",
+  "sidebarShortcutOrder",
+  "sidebarHiddenShortcuts",
+  "homeScopeEnabled",
+  "newThreadMode",
+  "notificationsEnabled",
+  "autoShowTerminalPanel",
+  "autoMarkDoneOnPrMerge",
+  "terminalFontFamily",
+  "agentTerminalFontSize",
+  "terminalPanelFontSize",
+];
+function values(doc) {
+  return Object.fromEntries(
+    localFields.filter((name) => Object.hasOwn(doc, name)).map((name) => [name, doc[name]]),
+  );
+}
+function latest() {
+  const data = JSON.parse(localStorage.getItem(key) ?? "{}");
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw Error("Invalid device preferences");
+  return data;
+}
+
+export function deviceSettings(port, redraw, appearance, loadLanguage) {
+  function read(event) {
+    if (event?.key && event.key !== key) return;
+    let current = {};
+    try {
+      current = latest();
+    } catch {
+      /* use only memory */
+    }
+    const { providerConfigs, providerModelPreferences } = current;
+    port.preferences(
+      JSON.stringify({ ...values(current), providerConfigs, providerModelPreferences }),
+    );
+    if (event) {
+      appearance();
+      void loadLanguage(current.locale);
+      redraw();
+    }
+    return current;
+  }
+  const opts = read();
+  window.addEventListener("storage", read);
+  return {
+    initial: opts.locale,
+    commit(change) {
+      let current = {},
+        ok = false;
+      try {
+        const { key: field, patch, base } = change;
+        if (
+          !localFields.includes(field) ||
+          Object.keys(patch).length !== 1 ||
+          !Object.hasOwn(patch, field)
+        )
+          throw Error("Invalid local setting");
+        current = latest();
+        if ((JSON.stringify(current[field]) ?? "") === base) {
+          const updated = { ...current, [field]: patch[field] };
+          localStorage.setItem(key, JSON.stringify(updated));
+          current = latest();
+          ok = JSON.stringify(current[field]) === JSON.stringify(patch[field]);
+        }
+      } catch {
+        /* Return failure without overwriting an unreadable document. */
+      }
+      port.deviceReply(change.revision, ok, JSON.stringify(values(current)));
+      appearance();
+      if (change.key === "locale") void loadLanguage(current.locale);
+      redraw();
+    },
+    close() {
+      window.removeEventListener("storage", read);
+    },
+  };
+}

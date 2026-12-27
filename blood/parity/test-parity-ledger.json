@@ -18673,9 +18673,14 @@
         "surfaces What's New in the sidebar without opening it on later version bumps",
         "does not reopen What's New after the running version was acknowledged"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["release-state"],
+        "2": ["release-state"],
+        "3": ["release-state"],
+        "4": ["release-state"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/chatRuntimePersister.boundary.test.ts",

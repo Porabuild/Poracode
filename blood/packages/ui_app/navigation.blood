@@ -59,6 +59,7 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
             action(mut v, "project", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t, ActionStyle { icon: .Some(.FolderPlus) }, .AddProject)
             action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t, ActionStyle { icon: .Some(.GitBranch) }, .Git(.Toggle))
             action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle { icon: .Some(.Terminal) }, .ToggleTerminal)
+            release_link(s,mut v,false)
             action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t, ActionStyle { icon: .Some(.Settings) }, .Settings)
         }
     }

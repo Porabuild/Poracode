@@ -45,6 +45,13 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 copy.draft(id)
             }
         }
+        if shot.scene=="settings" || shot.scene=="settings-appearance" || shot.scene=="whats-new" {
+            // The paired capture is a second client of the Electron-owned
+            // desktop. Include the same machine-specific destinations.
+            copy.managed=true
+            if shot.scene=="whats-new" {copy.release_action(.Open)}
+            else {copy.open_options(if shot.scene=="settings" {"general"} else {"appearance"},false)}
+        }
         let options = hero.capture.Options {
             scene: "remote", size: .Some(size), snap: shot.file.clone(), script: shot.script.clone()
             dark, scale: 2, motion: .Instant, frames: if shot.script.is_empty() { 1 } else { 5 }

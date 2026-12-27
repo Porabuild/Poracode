@@ -1,0 +1,78 @@
+namespace protocol
+
+pub fn core_actions() -> Vec<str> { ["pullRequests","githubActions","schedules"] }
+
+/// v1 consumers can edit the common Settings destinations. Preserve any
+/// unavailable IDs in their original slots, including unknown future pages.
+pub fn home_catalog() -> Vec<str> {
+    let ids = core_actions()
+    for name in ["profile","workspaces","general","appearance","audio","notifications","shortcuts",
+        "terminal","git","worktrees","archived","agentsGeneral","ai","crews","usage","import","remoteServers","changelog"] {
+        ids.push("settings:$name")
+    }
+    move ids
+}
+
+@derive(std.Json)
+pub struct HomePins {
+    pub hidden: Vec<str>
+    pub order: Vec<str>
+}
+
+priv fn normalize_ids(mut ids:Vec<str>) {
+    let seen=Set.new<str>()
+    ids.retain { value => seen.insert(value.clone()) }
+}
+
+pub fn HomePins.load(raw:str,available:Vec<str>) -> HomePins {
+    let initial=HomePins { hidden:["githubActions"],order:core_actions() }
+    let decoded:Option<HomePins> = if raw.len()<=1048576 { try std.json.decode<HomePins>(raw) } else { .None }
+    let pins=decoded ?? move initial
+    normalize_ids(mut pins.order)
+    normalize_ids(mut pins.hidden)
+    for id in available {
+        if pins.order.contains(id) { continue }
+        pins.order.push(id.clone())
+        if id.starts_with("settings:") && !pins.hidden.contains(id) { pins.hidden.push(id.clone()) }
+    }
+    pins.hidden.sort()
+    move pins
+}
+
+@derive(Copy, Eq)
+pub enum PinList { Visible, More, All }
+
+pub fn HomePins.project(pins:HomePins, available:Vec<str>,mode:PinList) -> Vec<str> {
+    let result: Vec<str> = []
+    for id in pins.order {
+        if !available.contains(id) { continue }
+        if mode == .All || (mode == .More && !id.starts_with("settings:")) || !pins.hidden.contains(id) { result.push(id.clone()) }
+    }
+    move result
+}
+
+pub fn HomePins.toggle(mut pins:HomePins, id:str, show:bool) {
+    if !pins.order.contains(id) { return }
+    if show { pins.hidden.retain { value => value!=id } }
+    else if !pins.hidden.contains(id) { pins.hidden.push(id.clone()); pins.hidden.sort() }
+}
+
+pub fn HomePins.toggle_all(mut pins:HomePins,available:Vec<str>,show:bool) {
+    for value in available { pins.toggle(value,show) }
+}
+
+pub fn HomePins.reorder(mut pins:HomePins, available:Vec<str>, source:u64, destination:u64) {
+    let indices: Vec<u64> = []
+    for i in 0..pins.order.len() {
+        if available.contains(pins.order[i]) { indices.push(i) }
+    }
+    if source>=indices.len() || destination>=indices.len() || source==destination { return }
+    let i=source
+    while i!=destination {
+        let next=if i<destination { i+1 } else { i-1 }
+        let value=std.mem.replace(mut pins.order[indices[i]],"")
+        let other=std.mem.replace(mut pins.order[indices[next]],move value)
+        pins.order[indices[i]]=move other
+        i=next
+    }
+}

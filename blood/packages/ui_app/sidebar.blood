@@ -126,6 +126,7 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
             }
         }
         compact_action(mut v, "add", s.catalog.text("Add Project"), .FolderPlus, t, side, .AddProject)
+        release_link(s,mut v,true)
         compact_action(mut v, "settings", s.catalog.text("Settings"), .SlidersHorizontal, t, side, .Settings)
         compact_action(mut v, "expand", s.catalog.text("Show sidebar"), .PanelLeft, t, side,
             if v.width() < 890.0 { .ExpandRail } else { .Sidebar })
@@ -170,6 +171,7 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
         let entry = ActionStyle { muted: true, size: 14.0, glyph: 16.0 }
         action(mut v, "workspace", s.catalog.text("Switch workspace"), s.catalog.text("Work"), t,
             ActionStyle { icon: .Some(.Briefcase), trailing: .Some(.ChevronsUpDown), width: 100.0, ..entry }, .Home)
+        release_link(s,mut v,false)
         action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
             ActionStyle { icon: .Some(.SlidersHorizontal), ..entry }, .Settings)
         action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), t,

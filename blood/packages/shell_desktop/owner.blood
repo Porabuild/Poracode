@@ -65,8 +65,28 @@ pub fn backend_args(p: Paths, generation: str) -> Vec<str> {
     ]
 }
 
+priv fn admit(mut model:ui_app.Model, line:str,generation:str,p:Paths,key:str) -> transport_native.Stream
+    needs { std.sys.Clock,std.sys.Env,std.sys.Fs,Installation,transport_native.Network }
+    fails { Startup,std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,transport_native.Failure } {
+    let channel = control(line, generation)?
+    errdefer { transport_native.Stream.close(move channel) }
+    let link = bootstrap(mut channel, p, generation, key)?
+    errdefer { let _ = request(mut channel, "4", "dispose", "{}") ?? "" }
+    let saved=snapshot(mut channel,"5")?
+    let preferences=protocol.field_json(std.json.Cursor.new(saved),"settings")?
+    if !model.prefs.accept_local(preferences) {fail .IPC}
+    model.device_values()
+    model.preferences = protocol.composer_preferences(preferences) ?? "{}"
+    let local = std.json.Cursor.new(preferences)
+    let lang=local.str_or("locale","system")??"system"
+    if lang!="system" {model.catalog=dictionary(lang)?}
+    let begun = try model.connection.start(move link, "desktop")
+    if begun.is_err() { fail .Bootstrap }
+    move channel
+}
+
 pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
-    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, transport_native.Network, ui.WindowHost, Wake, std.tasks.Tasks }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, std.tasks.Tasks }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let lease = spawn_helper(p, "poracode-hostd", ["--own-desktop-v2", p.root.clone(), "$SCHEMA", REGISTRY_DIGEST])?
     defer { retire(move lease) }
@@ -80,21 +100,14 @@ pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     prepare(p)?
     let key = desktop_key(p)?
     read_shortcuts(mut model, p.base)?
+    restore_releases(mut model,p.base)
     if lease.try_wait()?.is_some() { fail .Admission }
     let backend = spawn_helper(p, "poracode-hostd", backend_args(p, generation))?
     defer { retire(move backend) }
-    let channel = control(read_line(mut backend)?, generation)?
-    defer { transport_native.Stream.close(move channel) }
-    let link = bootstrap(mut channel, p, generation, key)?
-    defer { let _ = request(mut channel, "4", "dispose", "{}") ?? "" }
+    let channel = admit(mut model,read_line(mut backend)?,generation,p,key)?
+    let authority=std.sync.Mutex.new<Option<transport_native.Stream>>(.Some(move channel))
+    defer {release_control(move authority)}
     if lease.try_wait()?.is_some() || backend.try_wait()?.is_some() { fail .Admission }
     publish(p, generation, "ready")?
-    let preferences = request(mut channel,"5","call-service","{\"name\":\"getSharedSettings\",\"payload\":{}}")?
-    model.preferences = protocol.composer_preferences(preferences) ?? "{}"
-    let local = std.json.Cursor.new(preferences)
-    model.code_wrap = local.bool_or("codeWordWrap",false) ?? false
-    model.chat_size = std.f32.clamp((local.u64_or("guiChatFontSize",13) ?? 13u64).to_f32(),8.0,20.0)
-    let begun = try model.connection.start(move link, "desktop")
-    if begun.is_err() { fail .Bootstrap }
-    run_workspace(mut model, lease.pid(), backend.pid())?
+    run_workspace(mut model, lease.pid(), backend.pid(),p.base,authority)?
 }

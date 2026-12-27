@@ -1,0 +1,71 @@
+namespace state
+
+test "device edits retain the last committed projection and reject stale acknowledgements" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    assert prefs.accept_local("{\"codeWordWrap\":false,\"privacy\":true,\"token\":\"private\",\"providerConfigs\":{},\"searchUseIgnoreFiles\":true}")
+    assert prefs.local=="{\"codeWordWrap\":false}"
+    assert !prefs.start(mut c,"privacy","true")
+    assert !prefs.start(mut c,"unknown","true")
+    assert prefs.start(mut c,"codeWordWrap","true")
+    let edit=prefs.take()
+    assert prefs.take()==""
+    let before=prefs.revision
+    assert std.json.Cursor.new(edit).field("base")?.as_str()?=="false"
+    assert !prefs.start(mut c,"locale","\"ja\"")
+    assert !prefs.commit_local(before-1,true,"{\"codeWordWrap\":true}")
+    assert prefs.pending && !std.json.Cursor.new(prefs.local).field("codeWordWrap")?.as_bool()?
+    assert prefs.commit_local(before,true,"{\"codeWordWrap\":true}")
+    assert !prefs.pending && !prefs.failed
+    assert !prefs.commit_local(before,true,"{}")
+    assert prefs.start(mut c,"codeWordWrap","false")
+    let rev=prefs.revision
+    assert prefs.accept_local("{\"codeWordWrap\":true,\"locale\":\"ja\"}")
+    assert !prefs.commit_local(rev,true,"{}") && prefs.failed && !prefs.pending
+    assert prefs.start(mut c,"locale","\"en\"")
+    assert prefs.commit_local(prefs.revision,true,"{\"locale\":\"de\"}") && prefs.failed
+    assert prefs.start(mut c,"locale","\"ja\"")
+    c.host_id="another"
+    prefs.bind(c)
+    assert !prefs.pending && prefs.take().is_empty()
+    assert prefs.local=="{\"locale\":\"de\"}"
+}
+
+test "managed preferences emit one authority-scoped revision and reject conflicting base values" {
+    let snap="{\"settings\":{\"codeWordWrap\":true,\"privacy\":false},\"authorityId\":\"host\",\"revisions\":{\"[\\\"field\\\",\\\"codeWordWrap\\\"]\":\"rev\"}}"
+    let change="{\"key\":\"codeWordWrap\",\"base\":\"true\",\"patch\":{\"codeWordWrap\":false,\"privacy\":true}}"
+    let command=device_transaction(change,snap)?
+    let body=std.json.Cursor.new(command)
+    assert !command.contains("privacy")
+    assert body.field("authorityId")?.as_str()?=="host" && body.field("version")?.as_u64()?==1
+    let edits=body.field("edits")?
+    let .Some(edit)=edits.next_elem()? else {assert false;return}
+    assert edit.field("subject")?.field("field")?.as_str()?=="codeWordWrap"
+    assert edit.field("operation")?.as_str()?=="set" && !edit.field("value")?.as_bool()?
+    assert edit.field("expectedRevision")?.as_str()?=="rev"
+    assert edits.next_elem()?.is_none()
+    assert device_transaction(change,snap.replace("true","false"))?.is_empty()
+    assert device_transaction(change.replace("codeWordWrap","privacy"),snap)?.is_empty()
+    let fresh=device_transaction("{\"key\":\"locale\",\"base\":\"\",\"patch\":{\"locale\":\"uk\"}}",snap)?
+    assert fresh.contains("\"expectedRevision\":\"missing\"")
+}
+
+test "appearance form rejects stale menus, out of range fonts and concurrent submits" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    let form=SettingsForm {}
+    form.populate(c,prefs,"appearance")
+    let before=form.revision
+    assert form.rows[1].selected==13
+    form.submit(mut prefs,mut c,before,1,7)
+    form.submit(mut prefs,mut c,before,1,21)
+    assert !prefs.pending
+    form.submit(mut prefs,mut c,before,1,14)
+    form.submit(mut prefs,mut c,before,1,15)
+    assert prefs.pending && prefs.value=="14"
+    assert prefs.commit_local(prefs.revision,true,"{\"guiChatFontSize\":14}")
+    form.populate(c,prefs,"appearance")
+    assert form.rows[1].selected==14 && !prefs.pending
+    form.submit(mut prefs,mut c,before,1,20)
+    assert !prefs.pending
+}

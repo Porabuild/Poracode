@@ -101,6 +101,23 @@ def exercise_loss(folder, env, record):
                 process.wait()
 
 
+def exercise_preferences(folder, env, root):
+    script = folder / "preference.json"
+    script.write_text(json.dumps({"events": [{
+        "t": 0.01, "type": "activate",
+        "key": "surface/settings/detail/page/setting/#3/toggle/action",
+    }]}))
+    for enabled in (True, False):
+        result = subprocess.run(
+            [APP, "--scene", "settings-appearance", "--size", "1280x800",
+             "--frames", "5", "--script", script, "--snap", folder / "preference.png"],
+            cwd=folder, env=env, capture_output=True, timeout=50)
+        assert result.returncode == 0, result.stderr[:250]
+        stored = read_record(root / "settings.json")
+        assert stored["codeWordWrap"] is enabled
+    print("PASS  managed setting commits through the owner and survives restart")
+
+
 def exercise(folder, window):
     namespace = folder / "Desktop Ω"
     root = Path(str(namespace) + ".host-v1")
@@ -119,6 +136,7 @@ def exercise(folder, window):
     assert read_record(record)["generation"] != first["generation"]
     assert state.read_bytes() == provenance
     print("PASS  desktop admission, delegated grant, HTTP, WS, clean stop and restart")
+    exercise_preferences(folder, env, root)
     if window:
         exercise_loss(folder, env, record)
         run(folder, env)

@@ -73,6 +73,12 @@ def runtime(name):
     return src
 
 
+def public_content(stage):
+    document = json.loads((REPO / "website/public/changelog.json").read_text())
+    document["current"] = json.loads((REPO / "package.json").read_text())["version"]
+    (stage / "changelog.json").write_text(json.dumps(document, ensure_ascii=False, separators=(",", ":")))
+
+
 def artwork(stage):
     subprocess.run(["node", str(ROOT / "scripts/artwork.mjs"), str(stage / "artwork.json")],
                    cwd=REPO, check=True)
@@ -85,6 +91,7 @@ def web():
         stage = Path(tmp) / "web"
         stage.mkdir()
         artwork(stage)
+        public_content(stage)
         blood("build", "app_web", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
               "-o", str(stage / "surface.wasm"))
         for name in ("abi.js", "editor.js", "host.js", "render.js", "trap.js", "window.js"):
@@ -148,6 +155,7 @@ def desktop():
     blood("build", "shell_desktop.main", "-o", str(output))
     stage_helpers(dest)
     artwork(dest)
+    public_content(dest)
     shutil.copyfile(ROOT / "LUCIDE-LICENSE.txt", dest / "LUCIDE-LICENSE.txt")
     shutil.copyfile(ROOT / "contracts/v3.schema", dest / "contract.json")
     catalogs.export(dest / "locales")

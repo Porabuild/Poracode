@@ -81,8 +81,8 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
     fail .Bootstrap
 }
 
-pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32) -> u8
-    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost, Wake, std.tasks.Tasks }
+pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, std.tasks.Tasks }
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
     let options = hero.capture.Options.parse(std.os.args(), "workspace") catch { hero.capture.Error { .. } => fail .Install }
     if options.offscreen() {
@@ -90,13 +90,26 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32) -> u8
         let panel = if options.scene == "remote" { std.sys.Env.var("PORACODE_CAPTURE_PANE") ?? "" } else { "" }
         let socket = synchronize(mut model, thread, panel)?
         defer { transport_native.Socket.close(move socket) }
+        if options.scene=="settings-appearance" {model.open_options("appearance",true)}
         if !options.script.is_empty() { prime_layout(mut model, options.size ?? hero.capture.Size { width: 1440, height: 900 })? }
         std.sys.Stdio.write_out("Managed session connected. Protocol ${protocol.VERSION}, snapshot ${model.connection.cursor}.\n")?
         if options.scene == "remote" && std.sys.Env.var("PORACODE_CAPTURE_SET") is .Some(plan) {
             let bytes = std.sys.Fs.read_regular_bounded(plan, 1048576)?
             return capture_set(model, bytes.to_str()?)?
         }
-        return hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
+        let status=hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
+        // Capture is read-only except scripted interaction with the
+        // isolated credential vault in the managed lifecycle test.
+        if status==0 && model.managed && !options.script.is_empty() && !model.prefs.outgoing.is_empty() &&
+            std.sys.Env.var("PORACODE_MOCK_AGENTS")==.Some("1") &&
+            std.sys.Env.var("PORACODE_CREDSTORE_TEST_VAULT_DIR").is_some() {
+            let revision=model.prefs.revision
+            let change=model.prefs.take()
+            let reply=update_preferences(control,revision,change)
+            model.device_result(reply.serial,reply.status==200,reply.data)
+            if model.prefs.failed || model.prefs.pending {fail .IPC}
+        }
+        return status
     }
-    interactive(mut model, lease, backend)?
+    interactive(mut model, lease, backend,base,control)?
 }

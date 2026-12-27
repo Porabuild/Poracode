@@ -126,6 +126,7 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
     match name {
         "palette.open" => .Some(.Navigate(.Search))
         "settings.open" => .Some(.Settings)
+        "changelog.open"=>.Some(.Releases(.History))
         "sidebar.toggle" => .Some(.Sidebar)
         "project.add" => .Some(.AddProject)
         "thread.new" => if repo { .Some(.NewThread) } else { .None }
@@ -145,7 +146,7 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
 }
 
 pub fn Model.key_action(s: Model, chord: str, id: ui.Id, input: bool) -> Option<Msg> {
-    if s.keys.capturing || s.workflow.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
+    if s.keys.capturing || s.releases.open || s.workflow.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
         s.composer.menu != .Closed || s.git.dialog != .Closed || s.explorer.dialog != .Closed ||
         s.connection.phase != .Live || chord.is_empty() || !s.keys.chords.contains(chord) { return .None }
     let context = input_context(s, id, input)

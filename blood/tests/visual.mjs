@@ -16,6 +16,7 @@ assert.equal(session.state, "ready");
 assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
 const root = join(repo, "tmp/pr-shots/blood");
+const settingsScene = (scene) => scene === "settings" || scene === "settings-appearance";
 const rich = (scene) => scene === "tools";
 const threadName = (scene) =>
   scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
@@ -208,6 +209,11 @@ async function browserCapture(client, dir, scene) {
     if (reference) await target.click({ timeout: 7000 });
     else await press(page, target);
   };
+  if (settingsScene(client.current) && !settingsScene(scene)) {
+    if (compact && client.current === "settings-appearance") await select("Return to app");
+    await select("Return to app");
+    client.current = "home";
+  }
   if (client.current === "workflow") {
     await page.keyboard.press("Escape");
   }
@@ -224,7 +230,36 @@ async function browserCapture(client, dir, scene) {
     await select(back);
     if (!compact) await button(page, back).waitFor({ state: "hidden", timeout: 7000 });
   }
-  if (onThread(scene)) {
+  if (settingsScene(scene)) {
+    if (!settingsScene(client.current)) {
+      if (onThread(client.current) && compact) await select("Return to app");
+      if (compact) await select("More");
+      if (reference) await referenceThread(page, "Settings").click({ timeout: 7000 });
+      else await select("Settings");
+    } else if (compact && client.current !== scene && client.current !== "settings") {
+      await select("Return to app");
+    }
+    const label = scene === "settings-appearance" ? "Appearance" : "General";
+    const destination = reference
+      ? referenceThread(page, label)
+      : button(
+          page,
+          compact
+            ? label === "Appearance"
+              ? "Appearance Theme and chat font size"
+              : "General Language, home scope, and shortcuts"
+            : label,
+        );
+    await destination.waitFor({ timeout: 7000 });
+    if (!compact || scene !== "settings") {
+      if (reference) await destination.click({ timeout: 7000 });
+      else await press(page, destination);
+      const body = reference
+        ? page.locator('[data-settings-scroll-area="true"]').first()
+        : button(page, scene === "settings-appearance" ? "Color scheme" : "Language");
+      await body.waitFor({ timeout: 7000 });
+    }
+  } else if (onThread(scene)) {
     if (compact && client.current === "thread-open" && scene !== "thread-open") {
       await page.mouse.click(viewport.width / 2, 80);
       await button(page, "Collapse composer").waitFor({ state: "hidden", timeout: 7000 });
@@ -393,7 +428,16 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await hidePanel.click({ timeout: 7000 });
       await hidePanel.waitFor({ state: "hidden", timeout: 7000 });
     }
-    if (onThread(scene)) {
+    if (settingsScene(scene)) {
+      await electron.evaluate(
+        (section) => window.__poracodeDev.stores.panel.getState().openSettingsSection(section),
+        scene === "settings-appearance" ? "appearance" : "general",
+      );
+      await electron
+        .locator('[data-settings-scroll-area="true"]')
+        .first()
+        .waitFor({ timeout: 7000 });
+    } else if (onThread(scene)) {
       await electron.evaluate(async (name) => {
         const navigation = await window.__poracodeDev.loadThreadNavigation();
         const thread = window.__poracodeDev.stores.app

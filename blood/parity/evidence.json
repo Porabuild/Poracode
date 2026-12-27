@@ -1863,5 +1863,110 @@
         "cases": [14, 15, 18]
       }
     }
+  },
+  "fixture:client-changelog": {
+    "complete": true,
+    "features": ["fixture:client-changelog"],
+    "implementation": ["packages/protocol/changelog.blood"],
+    "checks": ["packages/protocol/changelog_tests.blood#client-changelog:"],
+    "inputHash": "2b7167e444fc13feb3b5f2d8fe6b1e4ef786373d1518ec8cb768c9458b03468d"
+  },
+  "fixture:client-home-shortcuts": {
+    "complete": true,
+    "features": ["fixture:client-home-shortcuts"],
+    "implementation": ["packages/protocol/home_shortcuts.blood"],
+    "checks": ["packages/protocol/home_shortcuts_tests.blood#client-home-shortcuts:"],
+    "inputHash": "968acba2fff7e2bf0b07a60a3dab6da26fb9964b054ded0f50720d1f7a220c17"
+  },
+  "preference-transport": {
+    "complete": false,
+    "features": ["http:settings-read", "http:settings-write"],
+    "implementation": [
+      "packages/state/json_calls.blood",
+      "packages/state/preferences.blood",
+      "packages/state/transaction.blood",
+      "packages/ui_app/device_settings.blood",
+      "packages/shell_desktop/preferences.blood",
+      "packages/app_web/browser/device-settings.js"
+    ],
+    "checks": [
+      "packages/state/contract_tests.blood#redaction and schema identity",
+      "packages/state/preferences_tests.blood#device edits retain",
+      "packages/state/preferences_tests.blood#managed preferences emit",
+      "tests/settings-browser.test.mjs#host settings publish",
+      "tests/settings-browser.test.mjs#device controls persist",
+      "tests/managed.py#exercise_preferences"
+    ]
+  },
+  "preference-pages": {
+    "complete": false,
+    "features": [
+      "view:SettingsOverlay",
+      "shortcut:settings.open",
+      "catalog:settings:general",
+      "catalog:settings:search",
+      "catalog:settings:usage",
+      "catalog:settings:shortcuts",
+      "catalog:settings:terminal",
+      "catalog:settings:threads",
+      "catalog:settings:notifications",
+      "catalog:settings:archived"
+    ],
+    "implementation": [
+      "packages/state/settings_pages.blood",
+      "packages/state/compact_settings.blood",
+      "packages/state/setting_rows.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/compact_settings.blood"
+    ],
+    "checks": [
+      "packages/state/settings_pages_tests.blood#settings destinations expose",
+      "packages/state/settings_pages_tests.blood#profile settings deduplicate",
+      "packages/state/preferences_tests.blood#appearance form rejects",
+      "packages/ui_app/settings_tests.blood#phone settings separate",
+      "packages/ui_app/settings_tests.blood#desktop settings keep",
+      "tests/settings-browser.test.mjs#compact settings drill"
+    ]
+  },
+  "release-state": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/releases.blood",
+      "packages/app_web/browser/releases.js",
+      "packages/shell_desktop/device.blood"
+    ],
+    "checks": [
+      "packages/state/releases_tests.blood#fresh install and legacy-only",
+      "packages/state/releases_tests.blood#late notes resurface",
+      "tests/settings-browser.test.mjs#release history keeps",
+      "tests/settings-browser.test.mjs#compact settings drill"
+    ],
+    "suites": {
+      "src/renderer/state/changelogStore.test.ts": {
+        "digest": "9bbfa539f68f7016c4c624b13f02539deef8625bffabf1371175a88bf901ee5a",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "release-ui": {
+    "complete": false,
+    "features": [
+      "view:WhatsNewOverlay",
+      "component:changelog",
+      "catalog:settings:changelog",
+      "shortcut:changelog.open"
+    ],
+    "implementation": [
+      "packages/state/releases.blood",
+      "packages/ui_app/whats_new.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/app_web/releases.blood"
+    ],
+    "checks": [
+      "packages/state/releases_tests.blood#all packaged release notes validate",
+      "tests/settings-browser.test.mjs#compact settings drill"
+    ]
   }
 }

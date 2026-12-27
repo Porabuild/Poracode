@@ -29,6 +29,8 @@ pub enum Msg {
     ExpandSegment { index: u64, revision: u64, part: u64 }
     ExpandTool { position: u64, revision: u64 }
     ToolRows { position: u64, revision: u64, row: Option<u64> }
+    Options { action:OptionsAction }
+    Releases { action:ReleaseAction }
     Workflow { event:WorkflowAction }
     Meter { action:MeterAction }
     ExpandError
@@ -66,6 +68,8 @@ pub struct Model {
     pub theme: hero.theme.Theme
     pub code_wrap: bool = false
     pub coarse_pointer: bool = false
+    pub chat_width:str = "standard"
+    pub usage_remaining:bool = false
     pub chat_size: f32 = 13.0
     pub keys: ShortcutMap
     pub managed: bool = false
@@ -78,6 +82,11 @@ pub struct Model {
     pub navigation: Navigation = Navigation {}
     pub sidebar: bool = true
     pub title: str = "Home"
+    pub prefs:state.Preferences = state.Preferences {}
+    pub form:state.SettingsForm = state.SettingsForm {}
+    pub directory:state.Directory = state.Directory {}
+    pub return_page:Page = .Start
+    pub releases:state.Releases = state.Releases {}
     pub meter: Meter = Meter {}
     pub workflow:state.Workflow = state.Workflow.new()
     pub phases:WorkflowTabs = WorkflowTabs {}
@@ -226,6 +235,8 @@ impl ui.App<Msg> for Model {
             }
             .ExpandTool { position, revision } => s.connection.expand_tool(position,revision)
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
+            .Options(action) => s.options_action(action)
+            .Releases(action) => s.release_action(action)
             .Workflow(event) => s.workflow_action(event)
             .Meter(action) => s.meter_action(action)
             .ExpandError => {
@@ -296,7 +307,7 @@ impl ui.App<Msg> for Model {
             }
             .Dismiss => { s.git.dialog = .Closed; s.git.removal = .None; s.close_navigation(); s.add_project = false; s.composer.menu = .Closed }
             .Home => { s.git.visible = false; s.connection.focus_git(""); s.close_navigation(); s.terminal_open = false; s.page = .Home; s.title = "Home" }
-            .Settings => { s.git.visible = false; s.close_navigation(); s.terminal_open = false; s.page = .Settings; s.title = "Settings" }
+            .Settings => s.open_options("general",false)
             .Project(i) => {
                 if i < s.connection.workspace.projects.len() {
                     let id = s.connection.workspace.projects[i].id.clone()

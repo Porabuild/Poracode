@@ -1,0 +1,31 @@
+namespace app_web
+
+@export("poracode_device_patch")
+pub fn device_patch(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer { std.hot.box_put<State>(handle,move s) }
+    if s.device_patch.is_empty() {s.device_patch=s.model.prefs.take()}
+    let n=s.device_patch.len()
+    if n>0 && out.len()>=n {
+        for i in 0..n {out[i]=s.device_patch.byte(i)}
+        s.device_patch=""
+    }
+    n.to_u32()
+}
+
+@export("poracode_device_reply")
+pub fn device_reply(handle:u64,revision:u64,ok:bool,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer { std.hot.box_put<State>(handle,move s) }
+    let raw=if bytes.len()<=4194304 {std.text.from_utf8_slice(bytes)??""} else {""}
+    s.model.device_result(revision,ok,raw)
+    s.surface.win.invalidate()
+    true
+}
+
+@export("poracode_public_link")
+pub fn public_link(handle:u64) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer { std.hot.box_put<State>(handle,move s) }
+    std.mem.replace(mut s.model.directory.link,0)
+}

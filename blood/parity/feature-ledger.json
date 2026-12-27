@@ -54,13 +54,13 @@
     },
     {
       "id": "catalog:settings:archived",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:settings:changelog",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["release-ui"]
     },
     {
       "id": "catalog:settings:dev",
@@ -69,8 +69,8 @@
     },
     {
       "id": "catalog:settings:general",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:settings:memory",
@@ -79,8 +79,8 @@
     },
     {
       "id": "catalog:settings:notifications",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:settings:privacy",
@@ -94,28 +94,28 @@
     },
     {
       "id": "catalog:settings:search",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:settings:shortcuts",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:settings:terminal",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:settings:threads",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:settings:usage",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "catalog:sidebar:githubActions",
@@ -182,8 +182,8 @@
     {
       "id": "component:changelog",
       "source": "src/renderer/components/changelog",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["release-ui"]
     },
     {
       "id": "component:common",
@@ -569,8 +569,8 @@
     {
       "id": "fixture:client-changelog",
       "digest": "2b7167e444fc13feb3b5f2d8fe6b1e4ef786373d1518ec8cb768c9458b03468d",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:client-changelog"]
     },
     {
       "id": "fixture:client-composer-preferences",
@@ -587,8 +587,8 @@
     {
       "id": "fixture:client-home-shortcuts",
       "digest": "968acba2fff7e2bf0b07a60a3dab6da26fb9964b054ded0f50720d1f7a220c17",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:client-home-shortcuts"]
     },
     {
       "id": "fixture:client-keyboard-shortcuts",
@@ -1702,15 +1702,15 @@
       "id": "http:settings-read",
       "method": "GET",
       "path": "/api/settings",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-transport"]
     },
     {
       "id": "http:settings-write",
       "method": "POST",
       "path": "/api/settings",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-transport"]
     },
     {
       "id": "http:shell-snapshot",
@@ -5149,8 +5149,8 @@
     },
     {
       "id": "shortcut:changelog.open",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["release-ui"]
     },
     {
       "id": "shortcut:chat.command.${command.id}",
@@ -5294,8 +5294,8 @@
     },
     {
       "id": "shortcut:settings.open",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "shortcut:sidebar.toggle",
@@ -5479,8 +5479,8 @@
     {
       "id": "view:SettingsOverlay",
       "source": "src/renderer/views/SettingsOverlay",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["preference-pages"]
     },
     {
       "id": "view:WelcomeOverlay",
@@ -5491,8 +5491,8 @@
     {
       "id": "view:WhatsNewOverlay",
       "source": "src/renderer/views/WhatsNewOverlay.tsx",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["release-ui"]
     },
     {
       "id": "ws-client:agent-vision-unwatch",

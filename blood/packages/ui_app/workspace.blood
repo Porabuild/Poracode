@@ -96,6 +96,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let small = compact(s.surface, v.width())
     install_keys(s, mut v)
+    if s.page==.Settings { settings_view(s,mut v); return }
     let width = v.width()
     if small && s.workflow.open { workflow_view(s,mut v,width) }
     else if small && s.git.visible { mobile_workspace(s, mut v) }
@@ -153,7 +154,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             v.button_box("collapse", s.catalog.text("Collapse composer"), .Fill, .Fixed(blank), v.style(hit), Msg.CloseComposer)
         }
     }
-    if s.meter.detail { usage_dialog(s,mut v) }
+    if s.releases.open { whats_new(s,mut v) }
+    else if s.meter.detail { usage_dialog(s,mut v) }
     else if s.fork.stage != .Closed { fork_dialog(s,mut v) }
     else if s.add_project { project_dialog(s, mut v) }
     else if s.explorer.dialog != .Closed { file_dialog(s, mut v) }

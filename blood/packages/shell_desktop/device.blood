@@ -1,0 +1,60 @@
+namespace shell_desktop
+
+priv enum DeviceJob {
+    Releases
+    ReadMarker { value:str }
+    Preference { revision:u64,change:str }
+}
+
+priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
+    let .Ok(bytes)=try std.sys.Fs.read_regular_bounded_nofollow(path,limit) else { return "" }
+    bytes.to_str() ?? ""
+}
+
+pub fn restore_releases(mut model:ui_app.Model,base:str) needs { std.sys.Fs } {
+    let cached=local_value(local_path(base,"changelog-cache.json"),8388608)
+    if !cached.is_empty() { let _=model.releases.replace(cached) }
+    model.releases.boot(APP_VERSION,local_value(local_path(base,"changelog-position.json"),65536))
+}
+
+/// A public document is a fixed unauthenticated GET. Never reuse the
+/// selected host's endpoint, certificate pin, cookies or bearer grant.
+priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
+    let request=protocol.Request {
+        operation:"changelog",method:"GET",endpoint:"https://poracode.com",path:"/changelog.json"
+        epoch:0,serial:0
+    }
+    let .Ok(reply)=try transport_native.http(request) else { return "" }
+    if reply.status!=200 || reply.body.len()>8388608 { return "" }
+    let body=std.bytes.Bytes.into_str(move reply.body) ?? ""
+    let checked:Option<Vec<protocol.Release>> = try protocol.changelog(body)
+    if checked.is_some() { move body } else { "" }
+}
+
+priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<transport_native.Stream>>)
+    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake } {
+    loop {
+        let .Ok(job)=try jobs.recv() else { return }
+        match job {
+            .Preference {revision,change}=>{
+                let _ = emit(window,out,update_preferences(control,revision,change))
+            }
+            .ReadMarker(value)=>{
+                if !base.is_empty() && (try std.sys.Fs.write_atomic(local_path(base,"changelog-position.json"),value)).is_err() {
+                    let _ = emit(window,out,Delivery { epoch:0,serial:0,status:507,public_notes:true })
+                }
+            }
+            .Releases=>{
+                if jobs.is_closed() { continue }
+                let raw=public_notes()
+                if !base.is_empty() && !raw.is_empty() {
+                    if (try std.sys.Fs.write_atomic(local_path(base,"changelog-cache.json"),raw)).is_err() {
+                        let _ = emit(window,out,Delivery { epoch:0,serial:0,status:507,public_notes:true,data:move raw })
+                        continue
+                    }
+                }
+                let _ = emit(window,out,Delivery { epoch:0,serial:0,status:200,public_notes:true,data:move raw })
+            }
+        }
+    }
+}

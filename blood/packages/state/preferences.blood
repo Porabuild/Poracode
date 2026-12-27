@@ -1,0 +1,120 @@
+namespace state
+
+/// Client values and host values can travel through different transports.
+/// Never serialize an entire preferences store in response to a field edit.
+pub struct Preferences {
+    pub local:str = "{}"
+    pub outgoing:str = ""
+    pub revision:u64 = 0
+    pub failed:bool = false
+    pub ticket:u64 = 0
+    pub key:str = ""
+    pub value:str = ""
+    pub base:str = ""
+    pub pending:bool = false
+    pub host:str = ""
+}
+
+pub fn host_field(key:str) -> bool {
+    match key {
+        "searchUseIgnoreFiles" | "searchExclude" | "prMergeMethod" | "prAutomationDefault" |
+        "worktreeStorageMode" | "worktreeBasePath" | "wslWorktreeBasePath" |
+        "hiddenModels" | "disabledAgents" | "providerOrder" | "usage" | "enabledMcpServers" |
+        "disabledBuiltInMcpServers" | "titleGenFast" | "commitGenFast" | "conflictResolverFast" => true
+        _ => false
+    }
+}
+
+pub fn device_field(key:str) -> bool {
+    match key {
+        "themeMode" | "codeWordWrap" | "guiChatFontSize" | "locale" | "chatWidth" | "usageDisplayMode" |
+        "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
+        "notificationsEnabled" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
+        "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" => true
+        _ => false
+    }
+}
+
+/// An untrusted storage document may contain user secrets. Project only
+/// device preferences. Remote-private and consent fields stay out.
+pub fn device_fields(raw:str) -> str fails { std.json.Bad,protocol.Rejection } {
+    if raw.len()>4194304 { fail .Limit }
+    let root=std.json.Cursor.new(raw)
+    let accepted="{"
+    while root.next_field()? is .Some(field) {
+        let key=field.key_str()?
+        if !device_field(key) { continue }
+        if accepted.len()>1 { accepted.push(",") }
+        accepted.push(std.json.encode(key))
+        accepted.push(":")
+        accepted.push(std.text.from_utf8_slice(field.value.raw()?)??"null")
+    }
+    accepted.push("}")
+    move accepted
+}
+
+pub fn Preferences.bind(mut p:Preferences,s:Connection) {
+    if p.host==s.host_id {return}
+    let local=std.mem.replace(mut p.local,"{}")
+    p=Preferences { local:move local,host:s.host_id.clone(),revision:p.revision+1 }
+}
+
+pub fn Preferences.accept_local(mut p:Preferences, raw:str) -> bool {
+    let checked:Option<str> = try device_fields(raw)
+    let .Some(safe)=checked else {return false}
+    if p.pending && p.ticket==0 {
+        p.outgoing=""
+        p.pending=false
+        p.failed=true
+    }
+    p.local=move safe
+    p.revision+=1
+    true
+}
+
+pub fn Preferences.start(mut p:Preferences, mut s:Connection, key:str, value:str) -> bool {
+    if p.pending || s.phase!=.Live || value.is_empty() || value.len()>1048576 ||
+        !(host_field(key) || device_field(key)) || (try std.json.Value.parse(value)).is_err() {return false}
+    let body="{${std.json.encode(key)}:$value}"
+    if host_field(key) {
+        let .Ok(token)=try s.request_json("settings-write",Command {body:move body}) else {return false}
+        p.ticket=token
+    } else {
+        p.outgoing=move body
+        p.base=protocol.field_json(std.json.Cursor.new(p.local),key)??""
+    }
+    p.failed=false
+    p.key=key.clone()
+    p.value=value.clone()
+    p.pending=true
+    p.host=s.host_id.clone()
+    p.revision+=1
+    true
+}
+
+pub fn Preferences.complete(mut p:Preferences, mut s:Connection) {
+    p.bind(s)
+    if p.ticket==0 {return}
+    let .Some(reply)=s.receipt(p.ticket) else {return}
+    p.ticket=0
+    p.pending=false
+    let ok:Option<()> = if reply.ok() {try s.publish_settings("settings-write",reply.data)} else {.None}
+    p.failed=ok.is_none()
+    p.revision+=1
+}
+
+pub fn Preferences.commit_local(mut p:Preferences, revision:u64,ok:bool,raw:str) -> bool {
+    if !p.pending || revision!=p.revision || p.ticket!=0 || !device_field(p.key) {return false}
+    let accepted=if !raw.is_empty() { p.accept_local(raw) } else {false}
+    p.pending=false
+    p.failed=!ok || !accepted || (protocol.field_json(std.json.Cursor.new(p.local),p.key)??"")!=p.value
+    p.outgoing=""
+    p.revision+=1
+    accepted
+}
+
+pub fn Preferences.take(mut p:Preferences) -> str {
+    if !p.pending || p.outgoing.is_empty() { return "" }
+    let patch=std.mem.replace(mut p.outgoing,"")
+    "{\"revision\":${p.revision},\"key\":${std.json.encode(p.key)},\"base\":${std.json.encode(p.base)},\"patch\":$patch}"
+}

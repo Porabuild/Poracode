@@ -1,0 +1,130 @@
+namespace ui_app
+
+pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
+    if index>=s.form.rows.len() {return}
+    let t=s.theme
+    let field=s.form.rows[index]
+    let small=compact(s.surface,v.width())
+    let max_height=std.f32.max(64.0,v.height()-132.0)
+    modal(s,mut v,"settings-pick",s.catalog.text(field.label),t,hero.Panel {width:380.0},.Options(.Cancel)) { mut v =>
+        v.scroll("choices",ui.Box {max_h:max_height,gap:4.0}) { mut v =>
+            for i in 0..field.items.len() {
+                let name=s.catalog.text(field.items[i].name)
+                v.col_ix(i,ui.Box {}) { mut v =>
+                    action(mut v,"pick",name,name,t,ActionStyle {
+                        active:field.selected==i,height:if small {48.0} else {34.0},size:14.0
+                        trailing:if field.selected==i {.Some(.Check)} else {.None}
+                    },.Options(.Commit {index,revision:s.form.revision,target:i}))
+                }
+            }
+        }
+    }
+}
+
+priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
+    let t=s.theme
+    let field=s.form.rows[index]
+    let label=s.catalog.text(field.label)
+    let disabled=s.prefs.pending || field.read_only
+    let revision=s.form.revision
+    v.row_at("setting",index,ui.Box {
+        gap:10.0,align:.Center,pad:ui.Insets.xy(12.0,12.0)
+        style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})
+    }) { mut v =>
+        hero.text(mut v,"label",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
+        match field.kind {
+            .Flag=>hero.switch(mut v,"toggle",label,field.checked,t,hero.Choice { compact:true,disabled },
+                .Options(.Commit { index,revision,target:0 }))
+            .Options=>{
+                action(mut v,"value",label,s.catalog.text(field.value),t,ActionStyle {
+                    width:std.f32.min(width*0.49,210.0),size:13.0,active:true,disabled,trailing:.Some(.ChevronDown)
+                },.Options(.Pick {index,revision}))
+            }
+            .Number=>{
+                hero.button(mut v,"minus",s.catalog.text("Decrease"),t,
+                    hero.Button { variant:.Tertiary,icon:.Some(.Minus),icon_only:true,size:.Sm,disabled:disabled || field.selected<=8 },
+                    .Options(.Commit {index,revision,target:field.selected-1}))
+                hero.text(mut v,"value",field.value,t,hero.Text { width:.Fixed(24.0),size:13.0,align:.Center })
+                hero.button(mut v,"plus",s.catalog.text("Increase"),t,
+                    hero.Button {variant:.Tertiary,icon:.Some(.Plus),icon_only:true,size:.Sm,disabled:disabled || field.selected>=20},
+                    .Options(.Commit {index,revision,target:field.selected+1}))
+            }
+        }
+    }
+}
+
+priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
+    if index>=s.connection.providers.len() {return}
+    let agent=s.connection.providers[index]
+    let t=s.theme
+    v.row("identity",ui.Box {gap:8.0,align:.Center}) {mut v=>
+        agent_mark(s,mut v,"icon",agent.kind,20.0,t.foreground)
+        hero.text(mut v,"label",agent.name,t,hero.Text {size:16.0,face:ui.FACE_SEMIBOLD})
+    }
+    for i in 0..agent.surfaces.len() {
+        let surface=agent.surfaces[i]
+        v.col_at("runtime",i,ui.Box {gap:6.0}) {mut v=>
+            let label=if surface.presentation=="terminal" {"Terminal"} else {"Chat"}
+            hero.text(mut v,"mode",s.catalog.text(label),t,hero.Text {muted:true,size:12.0})
+            for j in 0..surface.choices.len() {
+                v.col_ix(j,ui.Box {}) {mut v=>
+                    hero.text(mut v,"model",surface.choices[j].label,t,hero.Text {size:13.0,width:.Fill})
+                }
+            }
+        }
+    }
+}
+
+pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let d=s.directory
+    let t=s.theme
+    if s.prefs.failed {
+        hero.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
+    }
+    for i in 0..s.form.rows.len() { setting(s,mut v,i,width) }
+    if d.active=="changelog" { release_history(s,mut v);return }
+    if d.active=="usage" {
+        for i in 0..s.connection.usage.accounts.len() {
+            let item=s.connection.usage.accounts[i]
+            v.col_ix(i,ui.Box {gap:8.0}) {mut v=>
+                hero.text(mut v,"label",item.account,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM})
+                windows(s,mut v,t,item.account,width)
+            }
+        }
+        hero.button(mut v,"refresh",s.catalog.text("Refresh"),t,hero.Button {
+            variant:.Tertiary,pending:s.connection.usage.token!=0
+        },.Meter(.Refresh))
+    }
+    if d.active=="shortcuts" {
+        for i in 0..s.keys.file.len() {
+            let key=s.keys.file[i]
+            v.row_ix(i,ui.Box {align:.Center,gap:6.0}) {mut v=>
+                hero.text(mut v,"command",key.command,t,hero.Text { width:.Fill,size:13.0 })
+                hero.text(mut v,"key",key.key,t,hero.Text { size:12.0,face:ui.FACE_MONO,muted:true })
+            }
+        }
+    }
+    if d.active=="archived" {
+        let count=0u64
+        for i in 0..s.connection.workspace.threads.len() {
+            let row=s.connection.workspace.threads[i]
+            if !row.archived {continue}
+            count+=1
+            v.col_ix(i,ui.Box {}) {mut v=>
+                action(mut v,"open",row.title,row.title,t,ActionStyle {icon:.Some(.Archive)},.Options(.OpenThread(i)))
+            }
+        }
+        if count==0 {hero.text(mut v,"empty",s.catalog.text("No results"),t,hero.Text { muted:true })}
+    }
+    if d.active=="agentsGeneral" {
+        for i in 0..d.pages.len() {
+            let row=d.pages[i]
+            if row.agent.is_none() {continue}
+            v.col_ix(i,ui.Box {}) {mut v=>
+                action(mut v,"open",row.label,row.label,t,ActionStyle {icon:.Some(.Bot),trailing:.Some(.ChevronRight)},
+                    .Options(.Select {index:i,generation:d.generation}))
+            }
+        }
+    }
+    if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
+}

@@ -125,6 +125,7 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
     let parsed: Option<state.Catalog> = try state.Catalog.parse(text, lang)
     let .Some(value) = parsed else { return false }
     s.model.catalog = move value
+    if s.model.page==.Settings {s.model.directory.refresh(s.model.connection,s.model.catalog,false)}
     s.surface.win.invalidate()
     true
 }
@@ -194,6 +195,9 @@ pub fn local_preferences(handle: u64, bytes: [u8]) -> bool {
     let source = std.text.from_utf8_slice(bytes) ?? ""
     let prefs: Option<str> = try protocol.composer_preferences(source)
     let .Some(data) = prefs else { return false }
+    if !s.model.prefs.accept_local(source) {return false}
+    s.model.device_values()
     s.model.preferences = move data
+    s.surface.win.invalidate()
     true
 }

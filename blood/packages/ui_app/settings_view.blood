@@ -1,0 +1,195 @@
+namespace ui_app
+
+pub enum OptionsAction {
+    Select { index:u64,generation:u64 }
+    Search { query:str }
+    Back
+    Close
+    Pick { index:u64,revision:u64 }
+    Cancel
+    Commit { index:u64,revision:u64,target:u64 }
+    Expand
+    Host, PrivacyPolicy, Support
+    OpenThread { index:u64 }
+}
+
+pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
+    s.close_navigation()
+    if s.workflow.open { s.workflow_action(.Close) }
+    if s.page!=.Settings {s.return_page=s.page}
+    s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
+    if !s.directory.select(section,direct) {return}
+    s.directory.detail=direct
+    s.directory.paired=false
+    s.page=.Settings
+    s.form.populate(s.connection,s.prefs,section)
+    if section=="changelog" {s.releases.acknowledge(false)}
+}
+
+pub fn Model.options_action(mut s:Model, action:OptionsAction) {
+    if s.page!=.Settings {return}
+    match action {
+        .Select { index,generation }=>{
+            if generation!=s.directory.generation || index>=s.directory.pages.len() {return}
+            let id=s.directory.pages[index].id.clone()
+            let _=s.directory.select(id,false)
+            s.form.populate(s.connection,s.prefs,id)
+            if id=="changelog" {s.releases.acknowledge(false);s.releases.reload=true}
+        }
+        .Host=>if !s.connection.host_id.is_empty() {s.directory.paired=true;s.directory.detail=false}
+        .PrivacyPolicy=>s.directory.link=1
+        .Support=>s.directory.link=2
+        .Search(value)=>s.directory.filter(value)
+        .Cancel=>s.form.pick=.None
+        .Back=>{
+            if s.form.pick.is_some() {s.form.pick=.None}
+            else if !s.directory.back() {s.page=s.return_page}
+        }
+        .Close=>{s.page=s.return_page;s.form.pick=.None}
+        .Pick {index,revision}=>{
+            if revision==s.form.revision && index<s.form.rows.len() && !s.form.rows[index].read_only {s.form.pick=.Some(index)}
+        }
+        .Commit {index,revision,target}=>{
+            s.form.submit(mut s.prefs,mut s.connection,revision,index,target)
+            s.form.populate(s.connection,s.prefs,s.directory.active)
+        }
+        .Expand=>s.directory.expanded=!s.directory.expanded
+        .OpenThread(index)=>s.conversation(index)
+    }
+}
+
+priv fn option_symbol(id:str) -> Option<Glyph> {
+    match id {
+        "desktop"=>.Some(.MonitorCog), "support"=>.Some(.LifeBuoy), "schedules"=>.Some(.CalendarClock)
+        "terminal"=>.Some(.SquareTerminal), "git"=>.Some(.GitFork), "memory"=>.Some(.Brain)
+        "mcpServers"=>.Some(.Cable), "worktrees"=>.Some(.FolderGit2), "usage"=>.Some(.Gauge)
+        "changelog"=>.Some(.Megaphone), _=>.None
+    }
+}
+
+priv fn option_icon(id:str) -> hero.theme.IconName {
+    match id {
+        "desktop"=>.Monitor, "policy"=>.ShieldCheck, "support"=>.Info, "schedules"=>.Clock
+        "profile" => .User, "workspaces" => .Layers, "general" => .Settings2, "appearance" => .Palette
+        "audio" => .Mic, "notifications" => .Bell, "privacy" => .ShieldCheck, "shortcuts" => .Keyboard
+        "terminal" => .Terminal, "threads" => .MessageSquare, "git" => .GitBranch, "worktrees" => .Folder
+        "search" => .Search, "browser" => .Globe, "archived" => .Archive, "agentsGeneral" => .Bot
+        "acpRegistry" => .Box, "ai" => .Sparkles, "memory" => .Cpu, "skills" => .Package
+        "mcpServers" => .Server, "plugins" => .Puzzle, "crews" => .Users, "usage" => .Activity
+        "import" => .Download, "remoteAccess" => .Monitor, "remoteServers" => .Server
+        "changelog" => .History, "about" => .Info, _ => .Bot
+    }
+}
+
+priv fn option_title(s:Model) -> view str from { s } {
+    if s.directory.index(s.directory.active) is .Some(i) {return s.directory.pages[i].label}
+    s.catalog.text("Settings")
+}
+
+priv fn option_label(s:Model,item:state.Destination) -> view str from {s,item} {
+    if item.id=="agentsGeneral" && s.directory.query.is_empty() {return s.catalog.text("Agents")}
+    item.label
+}
+
+priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
+    let d=s.directory
+    let t=s.theme
+    let expanded=small || (d.expanded && !(s.surface==.Desktop && v.width()<890.0))
+    if expanded {
+        hero.search_field(mut v,"search",s.catalog.text("Search settings"),d.query,t,hero.Input {
+            size:if small {.Lg} else {.Sm}
+        }) { move query=>.Options(.Search(move query)) }
+    }
+    v.scroll("sections",ui.Box { h:.Fill,gap:2.0 }) { mut v =>
+        let shown=0u64
+        let last=0u64
+        for i in 0..d.pages.len() {
+            let item=d.pages[i]
+            if d.query.is_empty() && (item.agent.is_some() || item.id=="acpRegistry") {continue}
+            if !d.query.is_empty() && !item.search.contains(d.query) { continue }
+            let start=shown==0 || d.pages[last].group!=item.group
+            v.col_ix(i,ui.Box {gap:5.0}) { mut v =>
+                if start && !expanded && i>0 { v.spacer("air",.Hug,.Fixed(3.0)) }
+                if start && expanded {
+                    v.spacer("air",.Hug,.Fixed(if small {14.0} else {10.0}))
+                    hero.text(mut v,"header",item.group,t,hero.Text { size:12.0,face:ui.FACE_MEDIUM,muted:true })
+                }
+                let text=option_label(s,item)
+                action(mut v,"open",text,text,t,ActionStyle {
+                    icon:.Some(option_icon(item.id)),extra:option_symbol(item.id),trailing:if small {.Some(.ChevronRight)} else {.None}
+                    height:28.0,muted:d.active!=item.id,active:!small && d.active==item.id
+                    label:expanded,center:!expanded,glyph:16.0,size:if small {15.0} else {14.0}
+                    face:if d.active==item.id {ui.FACE_MEDIUM} else {ui.FACE_REGULAR}
+                },.Options(.Select {index:i,generation:d.generation}))
+            }
+            last=i
+            shown+=1
+        }
+        if shown==0 {hero.text(mut v,"empty",s.catalog.text("No results"),t,hero.Text { muted:true })}
+    }
+}
+
+priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
+    let t=s.theme
+    let close=if small { Msg.Options(.Back) } else { Msg.Options(.Close) }
+    if small {
+        let title=if !root {option_title(s)} else if s.directory.paired {s.catalog.text("Desktop Settings")} else {s.catalog.text("Settings")}
+        let face=ui.Font {size_pt:14.0,face:ui.FACE_SEMIBOLD,explicit_face:true}
+        let width=std.f32.min(v.width()-6.4,v.measure_text(title,face)+48.0)
+        v.row("header",ui.Box {h:.Fixed(48.0),align:.Center,pad:ui.Insets {left:3.2}}) {mut v=>
+            v.stack("back",ui.Box {h:.Fixed(44.0),w:.Fixed(width)}) {mut v=>
+                action(mut v,"nav",s.catalog.text("Return to app"),title,t,ActionStyle {height:44.0,label:false},close)
+                v.row("body",ui.Box {h:.Fill,gap:12.0,align:.Center,pad:ui.Insets {left:12.0}}) {mut v=>
+                    v.decorative()
+                    hero.hero_icon(mut v,"icon",.ChevronLeft,16.0,t.foreground,"")
+                    hero.text(mut v,"title",title,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+                }
+            }
+        }
+        return
+    }
+    let expanded=s.directory.expanded && !(s.surface==.Desktop && v.width()<890.0)
+    v.row("header",ui.Box {h:.Fixed(32.0),align:.Center,pad:ui.Insets {left:if s.surface==.Desktop {78.0} else {0.0}}}) {mut v=>
+        if expanded {hero.text(mut v,"title",s.catalog.text("Settings"),t,hero.Text {width:.Fill,size:12.0,face:ui.FACE_SEMIBOLD,muted:true})}
+    }
+}
+
+pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
+    let small=compact(s.surface,v.width())
+    let t=if small {mobile_theme(s.theme)} else {s.theme}
+    let root=!s.directory.detail
+    let sidebar=if small {v.width()} else if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {48.0f32} else {350.0f32}
+    let view_width=std.f32.max(1.0,if small {v.width()} else {v.width()-sidebar})
+    v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.background))}) }) { mut v =>
+        if s.form.pick.is_none() {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !small || root {
+            v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
+                pad:ui.Insets.xy(if small {0.0} else {8.0},0.0) }) { mut v =>
+                options_header(s,mut v,small,root)
+                if small {phone_settings(s,mut v,t)} else {
+                    options_list(s,mut v,false)
+                    let collapsed=sidebar==48.0
+                    let label=s.catalog.text("Return to app")
+                    action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),height:32.0,label:!collapsed,center:collapsed,muted:true},.Options(.Close))
+                    let side=if collapsed {s.catalog.text("Show sidebar")} else {s.catalog.text("Hide sidebar")}
+                    action(mut v,"expand",side,side,t,ActionStyle {extra:if collapsed {.Some(.PanelLeftOpen)} else {.Some(.PanelLeftClose)},height:32.0,label:!collapsed,center:collapsed,muted:true},.Options(.Expand))
+                    v.spacer("air",.Hug,.Fixed(8.0))
+                }
+            }
+        }
+        if !small || !root {
+            v.col("detail",ui.Box {h:.Fill,align:.Center,style:v.style(ui.Style {
+                bg:.Some(hero.ink(t.background))
+            })}) { mut v =>
+                if small {options_header(s,mut v,true,false)}
+                let pad:f32=if small {14.0} else {24.0}
+                let width=std.f32.min(view_width,1008.0)
+                v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap:14.0,pad:ui.Insets {left:pad,right:pad,top:if small {4.0} else {16.0},bottom:pad}}) { mut v =>
+                    if !small {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})}
+                    settings_content(s,mut v,width-2.0*pad)
+                }
+            }
+        }
+    }
+    if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
+}

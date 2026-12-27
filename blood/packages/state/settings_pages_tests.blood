@@ -1,0 +1,46 @@
+namespace state
+
+test "settings destinations expose all shared web sections and restrict machine-only pages to desktop" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let d=Directory {}
+    let labels=Catalog.source()
+    d.refresh(c,labels,false)
+    for id in ["threads","search","shortcuts","acpRegistry","skills","mcpServers","plugins","remoteServers","agentsGeneral","profile","memory"] {
+        assert d.index(id).is_some()
+    }
+    for id in ["privacy","browser","remoteAccess","about"] { assert d.index(id).is_none() }
+    let raw=provide {std.sys.Host} {read_case("client-home-shortcuts")?}
+    let expected=std.json.Cursor.new(raw).field("remoteSettings")?.decode<Vec<str>>()?
+    let common=protocol.home_catalog()
+    let actual:Vec<str> = []
+    for page in d.pages {
+        if common.contains(page.pin) && page.id!="shortcuts" {actual.push(page.id.clone())}
+    }
+    assert actual==expected
+    d.refresh(c,labels,true)
+    for id in ["privacy","browser","remoteAccess","about"] {assert d.index(id).is_some()}
+    assert d.select("appearance",false) && d.detail && d.active=="appearance"
+    assert !d.select("settings:future",true) && d.active=="appearance"
+}
+
+test "profile settings deduplicate accounts across environments and refresh on inventory replacement" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let row=c.providers[0].clone()
+    row.kind="sample:work"
+    row.name="Work"
+    c.providers.push(row.clone())
+    row.environment="wsl"
+    row.distro="guest"
+    c.providers.push(move row)
+    let d=Directory {}
+    let labels=Catalog.source()
+    d.refresh(c,labels,false)
+    let found=0u64
+    for page in d.pages {if page.id=="agents:sample:work" {found+=1}}
+    assert found==1 && d.select("agents:sample:work",false)
+    let previous=d.generation
+    c.providers.clear()
+    c.refresh_picker()?
+    d.refresh(c,labels,false)
+    assert d.generation>previous && d.active=="general" && !d.detail
+}

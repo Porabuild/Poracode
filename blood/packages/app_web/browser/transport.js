@@ -1,3 +1,5 @@
+import { deviceSettings } from "./device-settings.js";
+import { releases } from "./releases.js";
 const limit = 64 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -94,8 +96,34 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_preferences(handle, ptr, n),
       );
     },
-    preferred() {
-      const input = encoder.encode(JSON.stringify(navigator.languages));
+    publicLink() {
+      return guard(() => exports.poracode_public_link(handle));
+    },
+    devicePatch() {
+      return guard(() => {
+        const n = exports.poracode_device_patch(handle, 0, 0) >>> 0;
+        if (!n) return null;
+        if (n > 4194304) throw Error("Invalid device setting");
+        const ptr = reserve(n);
+        if (exports.poracode_device_patch(handle, ptr, n) !== n)
+          throw Error("Stale device setting");
+        const data = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(data));
+        } finally {
+          data.fill(0);
+        }
+      });
+    },
+    deviceReply(revision, ok, data) {
+      return transfer(encoder.encode(data), (ptr, n) =>
+        exports.poracode_device_reply(handle, BigInt(revision), ok, ptr, n),
+      );
+    },
+    preferred(locale) {
+      const explicit =
+        typeof locale === "string" && locale.length <= 64 && locale !== "system" ? [locale] : [];
+      const input = encoder.encode(JSON.stringify([...explicit, ...navigator.languages]));
       return guard(() => {
         if (input.length > 4096) return "en";
         const ptr = reserve(4160);
@@ -115,6 +143,21 @@ export function bridge(exports, handle, guard, reserve) {
     },
     visible(visible) {
       return guard(() => exports.poracode_visibility(handle, visible));
+    },
+    releaseDocument(mode, bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_release_document(handle, mode, ptr, n));
+    },
+    reloadReleases() {
+      return guard(() => exports.poracode_refresh_releases(handle));
+    },
+    releaseMarker() {
+      return guard(() => {
+        const n = exports.poracode_release_marker(handle, 0, 0) >>> 0;
+        if (!n || n > 65536) return null;
+        const ptr = reserve(n);
+        if (exports.poracode_release_marker(handle, ptr, n) !== n) return null;
+        return JSON.parse(decoder.decode(new Uint8Array(exports.memory.buffer, ptr, n)));
+      });
     },
     artwork(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_artwork(handle, ptr, n));
@@ -192,8 +235,8 @@ export function bridge(exports, handle, guard, reserve) {
   };
 }
 
-async function bounded(response) {
-  if (Number(response.headers.get("content-length")) > limit)
+async function bounded(response, maxBytes = limit) {
+  if (Number(response.headers.get("content-length")) > maxBytes)
     throw Error("Oversized host response");
   if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
@@ -204,7 +247,7 @@ async function bounded(response) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > limit) {
+      if (size > maxBytes) {
         await reader.cancel();
         throw Error("Oversized host response");
       }
@@ -398,17 +441,27 @@ export async function transport(port, redraw, options) {
   }
   const initial = options.appearance();
   port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches);
-  function preferences() {
+  let languageRequest = 0;
+  async function loadLanguage(locale) {
+    const n = ++languageRequest;
+    const lang = port.preferred(locale);
+    if (lang === document.documentElement.lang) return;
     try {
-      const data = JSON.parse(localStorage.getItem("poracode-shared-settings") ?? "{}");
-      const { providerConfigs, providerModelPreferences } = data;
-      port.preferences(JSON.stringify({ providerConfigs, providerModelPreferences }));
+      const response = await fetch(new URL("./locales/" + lang + ".json", import.meta.url), {
+        redirect: "error",
+        credentials: "omit",
+      });
+      if (!response.ok) return;
+      const bytes = await bounded(response, 4194304);
+      if (!closed && n === languageRequest && port.catalog(bytes)) {
+        document.documentElement.lang = lang;
+        redraw();
+      }
     } catch {
-      // The client may have no storage or be reading an incomplete profile.
-      port.preferences("{}");
+      /* Keep the previous complete dictionary offline. */
     }
   }
-  preferences();
+  const settings = deviceSettings(port, redraw, appearance, loadLanguage);
   const storageKey = "poracode.browser.keybindings.v1";
   try {
     const stored = localStorage.getItem(storageKey);
@@ -418,8 +471,9 @@ export async function transport(port, redraw, options) {
   } catch {
     // Private storage may be inaccessible. Keep the in-memory bindings.
   }
-  const language = port.preferred();
-  const [contract, response, art] = await Promise.all([
+  const language = port.preferred(settings.initial);
+  const [changes, contract, response, art] = await Promise.all([
+    fetch(new URL("./changelog.json", import.meta.url), { redirect: "error", credentials: "omit" }),
     fetch(new URL("./contract.json", import.meta.url), { redirect: "error", credentials: "omit" }),
     fetch(new URL("./locales/" + language + ".json", import.meta.url), {
       redirect: "error",
@@ -432,6 +486,9 @@ export async function transport(port, redraw, options) {
     throw Error("Invalid local protocol contract");
   if (!response.ok || !port.catalog(await bounded(response)))
     throw Error("Invalid message catalog");
+  if (!changes.ok || !port.releaseDocument(1, await bounded(changes, 8388608)))
+    throw Error("Invalid packaged changelog");
+  const updates = releases(port, redraw, bounded);
   document.documentElement.lang = language;
   if (options.link) {
     port.pair(options.link);
@@ -461,8 +518,6 @@ export async function transport(port, redraw, options) {
   }
   options.system.addEventListener("change", appearance);
   pointer.addEventListener("change", appearance);
-  window.addEventListener("storage", appearance);
-  window.addEventListener("storage", preferences);
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("keydown", keydown, true);
   window.addEventListener("paste", paste);
@@ -483,6 +538,16 @@ export async function transport(port, redraw, options) {
     frame() {
       if (closed) return;
       scheduleRead();
+      updates.frame();
+      const link = port.publicLink();
+      if (link === 1 || link === 2)
+        window.open(
+          link === 1 ? "https://poracode.com/privacy" : "https://poracode.com/support",
+          "_blank",
+          "noopener,noreferrer",
+        );
+      const patch = port.devicePatch();
+      if (patch) settings.commit(patch);
       const offer = port.copy();
       if (offer) void copy(offer);
       if (scheduled) return;
@@ -497,11 +562,11 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      updates.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);
       pointer.removeEventListener("change", appearance);
-      window.removeEventListener("storage", appearance);
-      window.removeEventListener("storage", preferences);
+      settings.close();
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", keydown, true);
       window.removeEventListener("paste", paste);

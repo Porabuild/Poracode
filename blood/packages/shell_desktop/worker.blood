@@ -11,6 +11,8 @@ priv struct Delivery {
     serial: u64
     status: u64
     socket: bool = false
+    public_notes:bool = false
+    preferences:bool = false
     data: str = ""
     pin: str = ""
 }
@@ -101,16 +103,38 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
 }
 
 priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native.Watch,
-    inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>) -> u8
-    needs { ui.WindowHost, transport_native.Network, std.sys.Clock } {
+    inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>) -> u8
+    needs { ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
     let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
     defer scene.close()
     hero.scene.reserve_motion(mut scene)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     let armed = false
+    let reading_notes=false
     while sh.is_open() {
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if reply.preferences {
+                let lang=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
+                model.device_result(reply.serial,reply.status==200,reply.data)
+                let updated=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
+                if lang!=updated {
+                    let changed:Option<state.Catalog> = try dictionary(updated)
+                    if changed is .Some(labels) {
+                        model.catalog=labels.clone()
+                        model.directory.refresh(model.connection,model.catalog,model.managed)
+                        message_times(mut model)
+                    } else {model.prefs.failed=true}
+                }
+                scene.invalidate()
+                continue
+            }
+            if reply.public_notes {
+                if reply.status==507 { model.releases.storage_failed=true }
+                reading_notes=false
+                if !reply.data.is_empty() && model.releases.replace(reply.data) { scene.invalidate() }
+                continue
+            }
             if reply.epoch == 0 { return 1 }
             model.connection.wall_ms = std.sys.Clock.wall().ns / 1000000
             model.connection.advance(std.sys.Clock.now() / 1000000)
@@ -125,6 +149,15 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             let copied = sh.clipboard_write(text)
             model.selection.finish(serial,copied)
             scene.invalidate()
+        }
+        if !model.prefs.outgoing.is_empty() && jobs.len()<16 {
+            let revision=model.prefs.revision
+            let change=model.prefs.take()
+            if jobs.try_send(.Preference {revision,change:move change}).is_err() {model.device_result(revision,false,"")}
+        }
+        if model.releases.dirty && jobs.try_send(.ReadMarker(std.json.encode(model.releases.marker))).is_ok() { model.releases.dirty=false }
+        if model.releases.reload {
+            if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
         model.tick_reads(std.sys.Clock.now()/1000000)
         let frame = scene.step_host(model, mut sh)
@@ -147,8 +180,8 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     0
 }
 
-pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32) -> u8
-    needs { Wake, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks }
+pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
+    needs { Wake, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
     fails { Startup, transport_native.Failure } {
     let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard {})
     if !sh.is_open() { fail .Install }
@@ -160,14 +193,19 @@ pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32) -> u8
     let out = std.sync.Channel.new<Delivery>(32)
     defer { std.sync.Channel.release(move out) }
     defer { std.sync.Channel.release(move inbox) }
+    let jobs=std.sync.Channel.new<DeviceJob>(16)
+    defer { std.sync.Channel.release(move jobs) }
     let observer = watch.observer()
     scope {
         let work = fork { worker(handle, observer, inbox, out) }
-        let status = pump(mut sh, mut model, watch, inbox, out)
+        let storage = fork { device_worker(handle,base,jobs,out,control) }
+        let status = pump(mut sh, mut model, watch, inbox, out,jobs)
+        jobs.close()
         inbox.close()
         out.close()
         watch.signal()
         std.tasks.Task.join_ok(move work)
+        std.tasks.Task.join_ok(move storage)
         status
     }
 }
