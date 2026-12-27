@@ -1,0 +1,392 @@
+namespace state
+
+priv fn pr_actions_review_t_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    s.nonce = "device"
+    s.phase = .Live
+    s.host_id = "desktop-fixture-001"
+    s.epoch = 3
+    s.scopes = protocol.ALL_SCOPES
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    s.contract = .Some(protocol.Schema.load(source)?)
+    move s
+}
+
+priv fn pr_actions_review_t_strings(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    move out
+}
+
+priv fn pr_actions_review_t_source_with(repository: str, login: str, decisions: [str]) -> protocol.Source {
+    protocol.Source {
+        forge: "github", host: "https://github.com", repository: repository.clone(), remote: "origin"
+        account: .Some(protocol.PrAccount {
+            forge: "github", host: "https://github.com", login: login.clone()
+        })
+        capabilities: protocol.Capabilities {
+            review_decisions: pr_actions_review_t_strings(decisions)
+        }
+    }
+}
+
+priv fn pr_actions_review_t_source() -> protocol.Source {
+    pr_actions_review_t_source_with("owner/repo", "viewer", ["comment", "approve", "request-changes"])
+}
+
+priv fn pr_actions_review_t_scope(source: protocol.Source) -> protocol.PrActionsScope {
+    protocol.PrActionsScope {
+        location: r#"{"kind":"posix","path":"/repo"}"#
+        number: 42, source: .Some(source.clone()), head_sha: "abcdef1234567"
+    }
+}
+
+priv fn pr_actions_review_t_actions(mut c: Connection, drafts_supported: bool) -> PrReviewActions {
+    let a = PrReviewActions.new(pr_actions_review_t_scope(pr_actions_review_t_source()),
+        "project-1#42", drafts_supported)
+    a.details_ready = true
+    a.bind(mut c)
+    move a
+}
+
+priv fn pr_actions_review_t_actions_from(mut c: Connection, source: protocol.Source,
+    drafts_supported: bool) -> PrReviewActions {
+    let a = PrReviewActions.new(pr_actions_review_t_scope(source), "project-1#42", drafts_supported)
+    a.details_ready = true
+    a.bind(mut c)
+    move a
+}
+
+priv fn pr_actions_review_t_payload(req: protocol.Request) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field("payload")?
+}
+
+priv fn pr_actions_review_t_draft_actions(mut a: PrReviewActions, line: u64, side: protocol.PrActionsSide,
+    path: str, body: str, head: str) -> str {
+    a.drafts.add("project-1#42", protocol.PrActionsNewDraft {
+        path: path.clone(), side, line, body: body.clone(), head_sha: head.clone()
+    })
+}
+
+test "offers a review on open and draft reviews and hides it on closed and merged" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    for state_text in ["open", "draft", "closed", "merged"] {
+        a.pr_state = .Some(state_text.clone())
+        let expected = state_text == "open" || state_text == "draft"
+        assert a.trigger_visible() == expected
+    }
+    a.pr_state = .None
+    assert a.trigger_visible()
+    a.hidden = true
+    assert !a.trigger_visible()
+    assert !a.open_panel()
+}
+
+test "hides the review for the author and disables it while read-only" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    a.hidden = true
+    assert !a.trigger_visible() && !a.open_panel()
+    a.hidden = false
+    a.disabled = true
+    assert a.trigger_visible() && a.trigger_disabled() && !a.open_panel()
+    a.disabled = false
+    a.read_only = true
+    assert a.trigger_visible() && a.trigger_disabled() && !a.open_panel()
+    a.read_only = false
+    assert a.open_panel()
+}
+
+test "review decision choices stay in composer order and respect source capabilities" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let decisions = protocol.pr_actions_review_decisions()
+    assert decisions.len() == 3
+    assert decisions[0] == "comment" && decisions[1] == "approve" && decisions[2] == "request-changes"
+    let a = pr_actions_review_t_actions(mut c, true)
+    assert a.decision == "comment"
+    assert a.set_decision("approve") && a.decision == "approve"
+    assert a.set_decision("request-changes") && a.decision == "request-changes"
+    assert a.set_decision("comment") && a.decision == "comment"
+    assert !a.set_decision("dismiss") && a.decision == "comment"
+    let limited = pr_actions_review_t_source_with("owner/repo", "viewer", ["comment"])
+    let limited_actions = pr_actions_review_t_actions_from(mut c, limited, true)
+    assert !limited_actions.set_decision("approve")
+    assert limited_actions.decision == "comment"
+    let none = pr_actions_review_t_source_with("owner/repo", "viewer", [])
+    let none_actions = pr_actions_review_t_actions_from(mut c, none, true)
+    assert none_actions.trigger_disabled()
+    assert !none_actions.open_panel()
+}
+
+test "plain review submits through the legacy call when nothing is drafted" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    assert a.open_panel()
+    assert a.set_body(.Some("Looks fine"))
+    assert a.can_submit()
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "forgeSubmitPrReview"
+    let payload = pr_actions_review_t_payload(req)?
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert payload.field("prNumber")?.as_u64()? == 42
+    assert payload.field("decision")?.as_str()? == "comment"
+    assert payload.field("body")?.as_str()? == "Looks fine"
+    assert payload.field("forgeRepository")?.as_str()? == "owner/repo"
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.submitted == 1 && a.notice == "Comment posted" && a.notice_seq == 1
+    assert !a.open && a.body().is_empty() && a.error.is_empty()
+    assert c.take().is_none()
+}
+
+test "review submit readiness requires a body for comments and change requests but not approvals" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    assert a.open_panel()
+    assert a.decision == "comment" && !a.can_submit()
+    assert a.set_decision("approve") && a.can_submit()
+    assert a.set_decision("request-changes") && !a.can_submit()
+    assert a.set_body(.Some("Needs work"))
+    assert a.can_submit()
+    assert a.set_body(.Some("   "))
+    assert !a.can_submit()
+    assert a.set_decision("approve")
+    assert a.can_submit()
+}
+
+test "counts the drafts and submits them with the decision, the head and every comment" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    assert pr_actions_review_t_draft_actions(mut a, 2, .Right, "src/a.ts", "Use a constant", "abcdef1234567") == "draft-1"
+    assert pr_actions_review_t_draft_actions(mut a, 5, .Left, "src/lib/b.ts", "Why remove?", "abcdef1234567") == "draft-2"
+    assert a.open_panel()
+    assert a.draft_count() == 2 && a.notice.is_empty()
+    assert a.set_decision("request-changes")
+    assert a.set_body(.Some("See inline"))
+    assert a.can_submit()
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "forgeSubmitPrReviewDraft"
+    let payload = pr_actions_review_t_payload(req)?
+    assert payload.field("decision")?.as_str()? == "request-changes"
+    assert payload.field("body")?.as_str()? == "See inline"
+    assert payload.field("expectedHeadSha")?.as_str()? == "abcdef1234567"
+    assert payload.field("forgeRepository")?.as_str()? == "owner/repo"
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    let list = payload.field("comments")?
+    let .Some(first) = list.next_elem()? else { assert false; return }
+    assert first.field("path")?.as_str()? == "src/a.ts"
+    assert first.field("side")?.as_str()? == "RIGHT"
+    assert first.field("line")?.as_u64()? == 2
+    assert first.field("body")?.as_str()? == "Use a constant"
+    let .Some(second) = list.next_elem()? else { assert false; return }
+    assert second.field("path")?.as_str()? == "src/lib/b.ts"
+    assert second.field("side")?.as_str()? == "LEFT"
+    assert second.field("line")?.as_u64()? == 5
+    assert second.field("body")?.as_str()? == "Why remove?"
+    assert list.next_elem()?.is_none()
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.submitted == 1 && a.notice == "Changes requested"
+    assert a.drafts.count("project-1#42") == 0 && a.draft_count() == 0
+    assert a.body().is_empty() && !a.open && a.decision == "comment"
+    assert c.take().is_none()
+}
+
+test "lets a drafted review be a bare comment without a summary" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    let _ = pr_actions_review_t_draft_actions(mut a, 2, .Right, "src/a.ts", "Use a constant", "abcdef1234567")
+    assert a.open_panel()
+    assert a.draft_count() == 1 && a.decision == "comment" && a.body().is_empty()
+    assert a.can_submit()
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = pr_actions_review_t_payload(req)?
+    assert payload.field("decision")?.as_str()? == "comment"
+    assert payload.field("body")?.as_str()? == ""
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.submitted == 1 && a.notice == "Review submitted"
+    assert a.draft_count() == 0
+}
+
+test "keeps every draft and says why when the host refuses the submission" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    let _ = pr_actions_review_t_draft_actions(mut a, 2, .Right, "src/a.ts", "Use a constant", "abcdef1234567")
+    assert a.open_panel()
+    assert a.set_body(.Some("Keep me"))
+    assert a.submit(mut c)
+    let .Some(first) = c.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "forgeSubmitPrReviewDraft"
+    let failure = "{\"error\":{\"code\":\"head_changed\",\"message\":\"The pull request changed after these line comments were drafted. Refresh and check them before submitting.\"}}"
+    assert c.accept(first, 409, failure, "")
+    assert a.update(mut c)
+    assert a.error == "The pull request changed after these line comments were drafted. Refresh and check them before submitting."
+    assert a.error_seq == 1 && !a.submitting && a.open
+    assert a.draft_count() == 1 && a.body() == "Keep me" && a.submitted == 0
+    assert a.can_submit()
+    assert a.submit(mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert protocol.call_name(second.body)? == "forgeSubmitPrReviewDraft"
+    assert c.accept(second, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.submitted == 1 && a.notice == "Review submitted"
+    assert a.draft_count() == 0 && a.body().is_empty() && a.error.is_empty()
+}
+
+test "does not send drafts from another head and can discard them" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    let _ = pr_actions_review_t_draft_actions(mut a, 2, .Right, "src/a.ts", "Use a constant", "abcdef1234567")
+    let _ = pr_actions_review_t_draft_actions(mut a, 9, .Right, "src/a.ts", "stale", "0000000aaaaaa")
+    assert a.open_panel()
+    assert a.draft_count() == 1 && a.outdated_count() == 1 && a.stored_draft_count() == 2
+    assert a.can_submit()
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    let payload = pr_actions_review_t_payload(req)?
+    let list = payload.field("comments")?
+    let .Some(only) = list.next_elem()? else { assert false; return }
+    assert only.field("body")?.as_str()? == "Use a constant"
+    assert list.next_elem()?.is_none()
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.submitted == 1
+    assert a.draft_count() == 0 && a.outdated_count() == 1 && a.stored_draft_count() == 1
+    assert a.drafts.stored("project-1#42")[0].body == "stale"
+    assert a.discard_outdated()
+    assert a.stored_draft_count() == 0 && a.outdated_count() == 0
+    assert !a.discard_outdated()
+}
+
+test "ignores drafts and uses the plain review on a host without draft reviews" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, false)
+    let _ = pr_actions_review_t_draft_actions(mut a, 2, .Right, "src/a.ts", "Use a constant", "abcdef1234567")
+    assert a.draft_count() == 0 && a.outdated_count() == 0 && a.stored_draft_count() == 0
+    assert a.drafts.count("project-1#42") == 1
+    assert a.open_panel()
+    assert !a.can_submit()
+    assert a.set_body(.Some("Plain"))
+    assert a.can_submit()
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "forgeSubmitPrReview"
+    assert protocol.call_name(req.body)? != "forgeSubmitPrReviewDraft"
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.submitted == 1 && a.notice == "Comment posted"
+    assert a.drafts.count("project-1#42") == 1
+}
+
+test "refuses more than one hundred line comments" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    let last_id = ""
+    for line in 1..=101u64 {
+        let id = pr_actions_review_t_draft_actions(mut a, line, .Right, "src/a.ts", "c$line", "abcdef1234567")
+        if line == 101 { last_id = id }
+    }
+    assert a.draft_count() == 101 && a.too_many()
+    assert a.open_panel()
+    assert a.set_decision("approve")
+    assert !a.can_submit()
+    assert !a.submit(mut c)
+    assert c.take().is_none()
+    assert a.drafts.remove("project-1#42", last_id)
+    assert a.draft_count() == 100 && !a.too_many() && a.can_submit()
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "forgeSubmitPrReviewDraft"
+    let payload = pr_actions_review_t_payload(req)?
+    let list = payload.field("comments")?
+    let count = 0u64
+    while list.next_elem()? is .Some(_) { count += 1 }
+    assert count == 100
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.submitted == 1 && a.draft_count() == 0
+}
+
+test "review trigger counts current drafts and removes them after submission" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    let first = pr_actions_review_t_draft_actions(mut a, 2, .Right, "src/a.ts", "one", "abcdef1234567")
+    let _ = pr_actions_review_t_draft_actions(mut a, 3, .Right, "src/a.ts", "two", "abcdef1234567")
+    assert a.draft_count() == 2
+    assert a.drafts.remove("project-1#42", first)
+    assert a.draft_count() == 1
+    assert a.open_panel()
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.draft_count() == 0 && a.notice == "Review submitted"
+}
+
+test "review summary text survives closing the composer and clears only after success" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    assert a.open_panel()
+    assert a.set_body(.Some("Draft summary"))
+    a.close_panel()
+    assert !a.open && a.body() == "Draft summary"
+    assert a.open_panel() && a.body() == "Draft summary"
+    assert a.submit(mut c)
+    let .Some(first) = c.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "forgeSubmitPrReview"
+    assert c.accept(first, 403, "{\"error\":{\"code\":\"forbidden\",\"message\":\"Permission denied\"}}", "")
+    assert a.update(mut c)
+    assert a.body() == "Draft summary" && a.open && a.error == "Permission denied"
+    assert a.submit(mut c)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 200, "{}", "")
+    assert a.update(mut c)
+    assert a.body().is_empty() && !a.open && a.submitted == 1
+}
+
+test "review submission fences host, epoch and permission changes without losing drafts" {
+    let c = provide { std.sys.Host } { pr_actions_review_t_connection()? }
+    let a = pr_actions_review_t_actions(mut c, true)
+    let _ = pr_actions_review_t_draft_actions(mut a, 2, .Right, "src/a.ts", "Keep me", "abcdef1234567")
+    assert a.open_panel()
+    c.scopes = 0
+    assert !a.submit(mut c)
+    assert a.error == "Permission denied" && a.error_seq == 1
+    assert c.take().is_none()
+    assert a.draft_count() == 1
+    c.scopes = protocol.ALL_SCOPES
+    assert a.submit(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    c.epoch += 1
+    assert a.update(mut c)
+    assert !a.submitting && a.submitted == 0 && a.draft_count() == 1
+    assert a.error == "Connection changed. Refresh before submitting again."
+    assert a.drafts.count("project-1#42") == 1
+    let _ = req
+    // A different host rejects the write before any call is enqueued.
+    c.epoch -= 1
+    let b = pr_actions_review_t_actions(mut c, true)
+    assert b.open_panel()
+    assert b.set_body(.Some("Body"))
+    c.host_id = "other-host"
+    assert !b.submit(mut c)
+    assert b.error == "Connection changed. Refresh before submitting again."
+    assert c.take().is_none()
+}

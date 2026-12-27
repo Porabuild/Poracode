@@ -1,0 +1,25 @@
+/// Panel detail hydration guard: request missing PR details once per cache key
+/// while the pull request is live and no refresh is already running.
+namespace state
+
+pub struct PrFlowPanelDetailsRequest {
+    pub requested_key: str = ""
+    pub requests: u64 = 0
+}
+
+@derive(Copy)
+pub struct PrFlowPanelDetailsFlags {
+    pub has_details: bool = false
+    pub has_refresh: bool = false
+    pub is_refreshing: bool = false
+}
+
+pub fn PrFlowPanelDetailsRequest.sync(mut s: PrFlowPanelDetailsRequest, cache_key: str,
+    flags: PrFlowPanelDetailsFlags, state: str) -> bool {
+    if cache_key.is_empty() || flags.has_details || !flags.has_refresh || flags.is_refreshing { return false }
+    if state == "merged" || state == "closed" { return false }
+    if s.requested_key == cache_key { return false }
+    s.requested_key = cache_key.clone()
+    s.requests += 1
+    true
+}

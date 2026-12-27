@@ -1,0 +1,345 @@
+/// Panel stack loader and stack mutation controller. Reads are folded by
+/// request inputs, cached per cache key, keep the last known stack on failure,
+/// and release superseded replies on refresh, push, retarget, epoch change or
+/// cleanup. Mutations use the native stack procedures through host receipts.
+namespace state
+
+pub struct PrFlowStackInput {
+    pub enabled: bool = false
+    pub cache_key: str = ""
+    pub pr_number: Option<u64> = .None
+    pub head_sha: Option<str> = .None
+    pub base_branch: Option<str> = .None
+    pub source: Option<protocol.Source> = .None
+    pub location: str = ""
+    pub refresh_key: str = ""
+}
+
+pub struct PrFlowStackEntry {
+    pub key: str = ""
+    pub stack: Option<protocol.StackInfo> = .None
+}
+
+pub struct PrFlowStackPending {
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub cache_key: str = ""
+}
+
+pub struct PrFlowPanelStack {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub enabled: bool = false
+    pub cache_key: str = ""
+    pub pr_number: Option<u64> = .None
+    pub head_sha: Option<str> = .None
+    pub base_branch: Option<str> = .None
+    pub source: Option<protocol.Source> = .None
+    pub location: str = ""
+    pub refresh_key: str = ""
+    pub entries: Vec<PrFlowStackEntry> = []
+    pub pending: Option<PrFlowStackPending> = .None
+    pub last_request_key: str = ""
+    pub requests: u64 = 0
+    pub failures: u64 = 0
+    pub late_replies: u64 = 0
+    pub last_error: str = ""
+    pub revision: u64 = 0
+}
+
+priv fn prf_stl_entry_index(entries: Vec<PrFlowStackEntry>, key: str) -> i64 {
+    for i in 0..entries.len() {
+        if entries[i].key == key { return i.to_i64() }
+    }
+    -1
+}
+
+pub fn PrFlowPanelStack.stored_stack(s: PrFlowPanelStack, cache_key: str) -> Option<protocol.StackInfo> {
+    let idx = prf_stl_entry_index(s.entries, cache_key)
+    if idx < 0 { return .None }
+    let .Some(value) = s.entries[idx.to_u64()].stack else { return .None }
+    .Some(value.clone())
+}
+
+pub fn PrFlowPanelStack.current_stack(s: PrFlowPanelStack) -> Option<protocol.StackInfo> {
+    s.stored_stack(s.cache_key)
+}
+
+priv fn prf_stl_set_entry(mut s: PrFlowPanelStack, cache_key: str, stack: Option<protocol.StackInfo>) {
+    let idx = prf_stl_entry_index(s.entries, cache_key)
+    if idx < 0 {
+        s.entries.push(PrFlowStackEntry { key: cache_key.clone(), stack: stack.clone() })
+        return
+    }
+    let entry = s.entries[idx.to_u64()].clone()
+    entry.stack = stack.clone()
+    s.entries[idx.to_u64()] = PrFlowStackEntry { key: entry.key.clone(), stack: entry.stack.clone() }
+}
+
+priv fn prf_stl_cancel_pending(mut s: PrFlowPanelStack, mut c: Connection, same_host: bool) {
+    if s.pending is .Some(pending) {
+        if same_host && pending.host == c.host_id && pending.epoch == c.epoch &&
+            pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+            let _ = c.retract(pending.token)
+        }
+        s.pending = .None
+        s.revision += 1
+    }
+}
+
+priv fn prf_stl_reset_owner(mut s: PrFlowPanelStack, c: Connection) {
+    s.host = c.host_id.clone()
+    s.epoch = c.epoch
+    s.nonce = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    s.entries.clear()
+    s.pending = .None
+    s.last_request_key = ""
+    s.last_error = ""
+    s.revision += 1
+}
+
+pub fn PrFlowPanelStack.sync(mut s: PrFlowPanelStack, mut c: Connection, input: PrFlowStackInput) -> bool {
+    if s.host != c.host_id {
+        if !s.host.is_empty() { prf_stl_cancel_pending(mut s, mut c, false) }
+        prf_stl_reset_owner(mut s, c)
+    } else if s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint {
+        if s.nonce == c.nonce && s.endpoint == c.endpoint && s.host == c.host_id {
+            prf_stl_cancel_pending(mut s, mut c, true)
+            s.epoch = c.epoch
+        } else {
+            prf_stl_cancel_pending(mut s, mut c, false)
+            prf_stl_reset_owner(mut s, c)
+        }
+        s.last_request_key = ""
+    }
+    s.enabled = input.enabled
+    s.cache_key = input.cache_key.clone()
+    s.pr_number = input.pr_number
+    s.head_sha = input.head_sha.clone()
+    s.base_branch = input.base_branch.clone()
+    s.source = input.source.clone()
+    s.location = input.location.clone()
+    s.refresh_key = input.refresh_key.clone()
+    let mut_active = input.enabled
+    if input.source is .Some(src) {
+        if !src.capabilities.stacks { mut_active = false }
+    } else { mut_active = false }
+    let source_host: Option<str> = if input.source is .Some(src) { .Some(src.host.clone()) } else { .None }
+    let source_repo: Option<str> = if input.source is .Some(src) { .Some(src.repository.clone()) } else { .None }
+    let key = protocol.pr_flow_stack_request_key(mut_active, .Some(input.cache_key.clone()),
+        input.head_sha, input.base_branch, source_host, source_repo,
+        input.location, input.refresh_key)
+    if s.last_request_key == key { return false }
+    // Inputs changed: supersede the previous request, if any.
+    prf_stl_cancel_pending(mut s, mut c, true)
+    s.last_request_key = key.clone()
+    if !mut_active || input.cache_key.is_empty() { return false }
+    let .Some(pr_number) = input.pr_number else { return false }
+    if input.location.is_empty() || c.phase != .Live { return false }
+    if !c.can_call("forgeGetPrStack") {
+        s.last_error = "Permission denied"
+        s.revision += 1
+        return false
+    }
+    let payload_opt: Option<str> = try protocol.pr_flow_stack_payload(input.source, input.location, pr_number)
+    let .Some(payload) = payload_opt else { s.last_error = "Invalid request"; s.revision += 1; return false }
+    let ticket: Option<u64> = try c.call("forgeGetPrStack", payload)
+    let .Some(token) = ticket else { s.last_error = "Permission denied"; s.revision += 1; return false }
+    s.requests += 1
+    s.pending = .Some(PrFlowStackPending {
+        token, host: c.host_id.clone(), epoch: c.epoch, nonce: c.nonce.clone(),
+        endpoint: c.endpoint.clone(), cache_key: input.cache_key.clone()
+    })
+    s.last_error = ""
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowPanelStack.update(mut s: PrFlowPanelStack, mut c: Connection) {
+    let .Some(pending) = s.pending.clone() else { return }
+    if s.host != c.host_id || s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint ||
+        pending.host != c.host_id || pending.epoch != c.epoch || pending.nonce != c.nonce || pending.endpoint != c.endpoint {
+        s.late_replies += 1
+        if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+            let _ = c.retract(pending.token)
+        }
+        s.pending = .None
+        s.last_request_key = ""
+        s.revision += 1
+        return
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return }
+    s.pending = .None
+    if !reply.ok() {
+        s.failures += 1
+        if !reply.message.is_empty() { s.last_error = reply.message.clone() }
+        else { s.last_error = failure_text(reply.error) }
+        s.revision += 1
+        return
+    }
+    let parsed: Option<protocol.StackResult> = try protocol.decode_stack(reply.data)
+    let .Some(values) = parsed else {
+        s.failures += 1
+        s.last_error = "Invalid response"
+        s.revision += 1
+        return
+    }
+    // A successful read replaces the cached stack, including a null stack.
+    let next_stack: Option<protocol.StackInfo> = if values.stack is .Some(value) { .Some(value.clone()) } else { .None }
+    prf_stl_set_entry(mut s, pending.cache_key, next_stack)
+    s.last_error = ""
+    s.revision += 1
+}
+
+pub fn PrFlowPanelStack.close(mut s: PrFlowPanelStack, mut c: Connection) {
+    prf_stl_cancel_pending(mut s, mut c, true)
+    s.last_request_key = ""
+    s.revision += 1
+}
+
+// ---- Stack mutations ----
+
+pub struct PrFlowStackActionPending {
+    pub token: u64 = 0
+    pub kind: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub pr_number: u64 = 0
+}
+
+pub struct PrFlowStackActions {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub busy: bool = false
+    pub pending: Option<PrFlowStackActionPending> = .None
+    pub error: str = ""
+    pub merge_result: Option<protocol.PrFlowMergeStackResult> = .None
+    pub restack_result: Option<protocol.PrFlowRestackResult> = .None
+    pub stack: Option<protocol.StackInfo> = .None
+    pub revision: u64 = 0
+}
+
+priv fn prf_sta_bind(mut s: PrFlowStackActions, mut c: Connection) -> bool {
+    if s.host != c.host_id {
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.busy = false
+        s.pending = .None
+    } else if s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint {
+        if s.pending is .Some(pending) {
+            if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+                let _ = c.retract(pending.token)
+            }
+        }
+        s.pending = .None
+        s.busy = false
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.revision += 1
+    }
+    true
+}
+
+priv fn prf_sta_send(mut s: PrFlowStackActions, mut c: Connection, operation: str, payload: Option<str>,
+    kind: str, pr_number: u64) -> bool {
+    if s.busy || c.phase != .Live { return false }
+    let _ = prf_sta_bind(mut s, mut c)
+    let .Some(body) = payload else { s.error = "Invalid request"; s.revision += 1; return false }
+    if !c.can_call(operation) { s.error = "Permission denied"; s.revision += 1; return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else { s.error = "Permission denied"; s.revision += 1; return false }
+    s.pending = .Some(PrFlowStackActionPending {
+        token, kind: kind.clone(), host: c.host_id.clone(), epoch: c.epoch,
+        nonce: c.nonce.clone(), endpoint: c.endpoint.clone(), pr_number
+    })
+    s.busy = true
+    s.error = ""
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowStackActions.request_merge_stack(mut s: PrFlowStackActions, mut c: Connection,
+    source: Option<protocol.Source>, location: str, pr_number: u64, pins: Vec<protocol.PrFlowStackPin>,
+    method: str, stack_number: Option<u64>) -> bool {
+    let payload: Option<str> = try protocol.pr_flow_merge_stack_payload(source, location, pr_number, pins, method, stack_number)
+    prf_sta_send(mut s, mut c, "forgeMergePrStack", payload, "merge-stack", pr_number)
+}
+
+pub fn PrFlowStackActions.request_restack(mut s: PrFlowStackActions, mut c: Connection,
+    source: Option<protocol.Source>, location: str, pr_number: u64, pins: Vec<protocol.PrFlowStackPin>,
+    target_base_branch: str) -> bool {
+    let payload: Option<str> = try protocol.pr_flow_restack_payload(source, location, pr_number, pins, target_base_branch)
+    prf_sta_send(mut s, mut c, "forgeRestackPr", payload, "restack", pr_number)
+}
+
+pub fn PrFlowStackActions.request_link_stack(mut s: PrFlowStackActions, mut c: Connection,
+    source: Option<protocol.Source>, location: str, pr_number: u64) -> bool {
+    let payload: Option<str> = try protocol.pr_flow_stack_payload(source, location, pr_number)
+    prf_sta_send(mut s, mut c, "forgeLinkPrStack", payload, "link-stack", pr_number)
+}
+
+pub fn PrFlowStackActions.update(mut s: PrFlowStackActions, mut c: Connection) {
+    let .Some(pending) = s.pending.clone() else { return }
+    if s.host != c.host_id || s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint ||
+        pending.host != c.host_id || pending.epoch != c.epoch || pending.nonce != c.nonce || pending.endpoint != c.endpoint {
+        if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+            let _ = c.retract(pending.token)
+        }
+        s.pending = .None
+        s.busy = false
+        s.revision += 1
+        return
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return }
+    s.pending = .None
+    s.busy = false
+    if !reply.ok() {
+        if !reply.message.is_empty() { s.error = reply.message.clone() }
+        else { s.error = failure_text(reply.error) }
+        s.revision += 1
+        return
+    }
+    if pending.kind == "merge-stack" {
+        let parsed = protocol.pr_flow_decode_merge_stack_result(reply.data)
+        if parsed is .Some(value) { s.merge_result = .Some(value); s.error = "" }
+        else { s.error = "Invalid response" }
+    } else if pending.kind == "restack" {
+        let parsed = protocol.pr_flow_decode_restack_result(reply.data)
+        if parsed is .Some(value) {
+            if value.stack is .Some(stack) { s.stack = .Some(stack.clone()) }
+            s.restack_result = .Some(value)
+            s.error = ""
+        } else { s.error = "Invalid response" }
+    } else if pending.kind == "link-stack" {
+        let parsed: Option<protocol.StackResult> = try protocol.decode_stack(reply.data)
+        if parsed is .Some(value) {
+            s.stack = if value.stack is .Some(stack) { .Some(stack.clone()) } else { .None }
+            s.error = ""
+        } else { s.error = "Invalid response" }
+    }
+    s.revision += 1
+}
+
+pub fn PrFlowStackActions.close(mut s: PrFlowStackActions, mut c: Connection) {
+    if s.pending is .Some(pending) {
+        if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+            let _ = c.retract(pending.token)
+        }
+        s.pending = .None
+    }
+    s.busy = false
+    s.revision += 1
+}

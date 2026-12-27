@@ -1,0 +1,595 @@
+namespace protocol
+
+priv fn pr_actions_t_strings(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    move out
+}
+
+priv fn pr_actions_t_source(forge: str, host: str, login: str, repository: str) -> Source {
+    let account: Option<PrAccount> = if login.is_empty() {
+        Option.None
+    } else {
+        .Some(PrAccount { forge: forge.clone(), host: host.clone(), login: login.clone() })
+    }
+    let decisions = pr_actions_t_strings(["comment", "approve", "request-changes"])
+    Source {
+        forge: forge.clone(), host: host.clone(), repository: repository.clone(), remote: "origin"
+        account, capabilities: Capabilities { review_decisions: move decisions }
+    }
+}
+
+priv fn pr_actions_t_scope(source: Option<Source>) -> PrActionsScope {
+    PrActionsScope {
+        location: r#"{"kind":"posix","path":"/repo"}"#
+        number: 42, source: source.clone(), head_sha: "abcdef1234567"
+    }
+}
+
+priv fn pr_actions_t_thread(id: str, line: Option<u64>, side: str) -> ReviewThread {
+    ReviewThread { id: id.clone(), path: "src/a.ts", line, side: side.clone() }
+}
+
+priv fn pr_actions_t_guide_json(diff_hash: str, stale: bool, with_questions: bool) -> str {
+    let questions = if with_questions {
+        "[\"Why does this change behavior?\"]"
+    } else { "[]" }
+    "{\"status\":\"ready\",\"stale\":${std.json.encode(stale)},\"diffHash\":\"$diff_hash\",\"guide\":{\"version\":1,\"fingerprint\":\"one\",\"createdAt\":\"2026-10-20T00:00:00Z\",\"model\":\"writer-model\",\"summary\":\"The complete change\",\"stops\":[{\"title\":\"First stop\",\"body\":\"Read behavior\",\"lookClosely\":true,\"files\":[\"a.ts\"],\"excerpts\":[{\"path\":\"a.ts\",\"side\":\"RIGHT\",\"startLine\":1,\"endLine\":1,\"text\":\"currentCode()\"}],\"questions\":$questions},{\"title\":\"Mechanical changes\",\"body\":\"Generated snapshots\",\"lookClosely\":false,\"files\":[\"snapshot.txt\"],\"excerpts\":[],\"questions\":[]}]}}"
+}
+
+priv fn pr_actions_t_guide_empty() -> str {
+    "{\"status\":\"empty\",\"stale\":false,\"guide\":null}"
+}
+
+priv fn pr_actions_t_writer_caps(qualified: bool, mini: bool) -> str {
+    let extra = if qualified { ",\"supportsReadOnlyOneShotWorkspace\":true" } else { "" }
+    if mini {
+        return "{\"supportsOneShot\":true$extra,\"models\":[{\"id\":\"solo-model\",\"label\":\"Solo\"},{\"id\":\"alpha-mini\",\"label\":\"Alpha Mini\"}],\"efforts\":[\"low\",\"high\"],\"defaultEffort\":\"low\",\"modelEfforts\":{\"alpha-mini\":[\"medium\",\"high\"]},\"fastModels\":[\"alpha-mini\"]}"
+    }
+    "{\"supportsOneShot\":true$extra,\"models\":[{\"id\":\"writer-model\",\"label\":\"Writer model\"}],\"efforts\":[],\"modelEfforts\":{}}"
+}
+
+test "review guide hashes displayed diffs purely and hides excerpts unless the displayed diff matches" {
+    assert pr_actions_guide_sha256_hex("displayed diff") == "2f44ad320c0aff7c8796efc0877e1ead38e4fb4486c6f5254db2d460412b69fa"
+    assert pr_actions_guide_sha256_hex("newer diff") == "fda71c3a603f11ca6817115509170e9acf435b68ffb2f2ddacaeae7958f3c21f"
+    let good = pr_actions_decode_guide_result(pr_actions_t_guide_json("2f44ad320c0aff7c8796efc0877e1ead38e4fb4486c6f5254db2d460412b69fa", false, false))
+    let .Some(result) = good else { assert false; return }
+    assert result.status == .Ready && !result.stale
+    let .Some(guide) = result.guide else { assert false; return }
+    assert guide.version == 1 && guide.summary == "The complete change" && guide.stops.len() == 2
+    assert guide.stops[0].title == "First stop" && guide.stops[0].look_closely
+    assert guide.stops[0].excerpts.len() == 1 && guide.stops[0].excerpts[0].side == .Right
+    assert guide.stops[1].title == "Mechanical changes" && !guide.stops[1].look_closely
+    assert !pr_actions_guide_stale(result, .Some("displayed diff"))
+    assert pr_actions_guide_excerpts_visible(.Some(result.clone()), .Some("displayed diff"))
+    // A newer guide or a changed displayed diff hides every excerpt.
+    assert pr_actions_guide_stale(result, .Some("newer diff"))
+    assert !pr_actions_guide_excerpts_visible(.Some(result.clone()), .Some("newer diff"))
+    // Stale flag and missing diff hash both hide excerpts while keeping the guide text.
+    let stale_result = pr_actions_decode_guide_result(pr_actions_t_guide_json("2f44ad320c0aff7c8796efc0877e1ead38e4fb4486c6f5254db2d460412b69fa", true, false))
+    let .Some(stale_value) = stale_result else { assert false; return }
+    assert pr_actions_guide_stale(stale_value, .Some("displayed diff"))
+    assert !pr_actions_guide_excerpts_visible(.Some(stale_value.clone()), .Some("displayed diff"))
+    let .Some(fresh) = stale_value.guide else { assert false; return }
+    assert fresh.stops[0].title == "First stop"
+    let no_hash = pr_actions_decode_guide_result(pr_actions_t_guide_empty())
+    let .Some(empty) = no_hash else { assert false; return }
+    assert empty.status == .Empty && empty.guide is .None && pr_actions_guide_stale(empty, .Some("displayed diff"))
+    assert !pr_actions_guide_excerpts_visible(.Some(empty), .Some("displayed diff"))
+    assert pr_actions_guide_stale(result, .None)
+    // Rewrite is enabled for stale cached guides when a qualified writer is present.
+    let ready_flags = PrActionsGuideRewriteFlags { writer_present: true }
+    assert pr_actions_guide_rewrite_enabled(.Some(result.clone()), ready_flags)
+    assert pr_actions_guide_rewrite_enabled(.Some(stale_value.clone()), ready_flags)
+    assert !pr_actions_guide_rewrite_enabled(.Some(stale_value.clone()), PrActionsGuideRewriteFlags {})
+    assert !pr_actions_guide_rewrite_enabled(.Some(stale_value.clone()), PrActionsGuideRewriteFlags {
+        writer_present: true, read_only: true
+    })
+    assert !pr_actions_guide_rewrite_enabled(.Some(stale_value.clone()), PrActionsGuideRewriteFlags {
+        writer_present: true, disabled: true
+    })
+    assert !pr_actions_guide_rewrite_enabled(.Some(stale_value.clone()), PrActionsGuideRewriteFlags {
+        writer_present: true, loading: true
+    })
+    // Malformed guide results are refused whole.
+    for bad in [
+        "{\"status\":\"future\",\"stale\":false,\"guide\":null}",
+        "{\"status\":\"empty\",\"guide\":null}",
+        "{\"status\":\"ready\",\"stale\":false,\"diffHash\":\"short\",\"guide\":null}",
+        "{\"status\":\"ready\",\"stale\":false,\"guide\":{\"version\":2,\"fingerprint\":\"x\",\"createdAt\":\"t\",\"model\":\"m\",\"summary\":\"s\",\"stops\":[]}}",
+        "{\"status\":\"ready\",\"stale\":false,\"guide\":{\"version\":1,\"fingerprint\":\"x\",\"createdAt\":\"t\",\"model\":\"m\",\"summary\":\"s\",\"stops\":[{\"title\":\"t\",\"body\":\"b\",\"lookClosely\":false,\"files\":[\"a\"],\"excerpts\":[{\"path\":\"a\",\"side\":\"SIDE\",\"startLine\":1,\"endLine\":1,\"text\":\"x\"}],\"questions\":[]}]}}"
+    ] {
+        assert pr_actions_decode_guide_result(bad).is_none()
+    }
+    let _ = pr_actions_t_guide_json("2f44ad320c0aff7c8796efc0877e1ead38e4fb4486c6f5254db2d460412b69fa", false, true)
+    let empty_s = pr_actions_decode_guide_result("{\"status\":\"generating\",\"stale\":false,\"guide\":null}")
+    let .Some(generating) = empty_s else { assert false; return }
+    assert generating.status == .Generating
+    assert pr_actions_guide_poll_active(.Some(generating.clone()), PrActionsGuideSurface {})
+    assert !pr_actions_guide_poll_active(.Some(generating.clone()), PrActionsGuideSurface { disabled: true })
+    assert !pr_actions_guide_poll_active(.Some(generating), PrActionsGuideSurface { read_only: true })
+    assert !pr_actions_guide_poll_active(.Some(result), PrActionsGuideSurface {})
+}
+
+test "review guide navigates stops, finish, ask contexts and writer selection" {
+    let hash = pr_actions_guide_sha256_hex("displayed diff")
+    let decoded = pr_actions_decode_guide_result(pr_actions_t_guide_json(hash, false, true))
+    let .Some(result) = decoded else { assert false; return }
+    let .Some(guide) = result.guide else { assert false; return }
+    assert pr_actions_guide_effective_index(0, 2) == 0
+    assert pr_actions_guide_effective_index(5, 2) == 1
+    assert pr_actions_guide_effective_index(3, 0) == 0
+    assert guide.stops[0].files == pr_actions_t_strings(["a.ts"])
+    let stop = guide.stops[0].clone()
+    let stop_json = pr_actions_guide_ask_stop(stop)
+    let stop_root = std.json.Cursor.new(stop_json)
+    assert stop_root.field("title")?.as_str()? == "First stop"
+    assert stop_root.field("body")?.as_str()? == "Read behavior"
+    let stop_files = stop_root.field("files")?
+    let first_file = stop_files.next_elem()?
+    let .Some(file) = first_file else { assert false; return }
+    assert file.as_str()? == "a.ts"
+    let question_json = pr_actions_guide_ask_question(stop, "Why does this change behavior?")
+    let question_root = std.json.Cursor.new(question_json)
+    assert question_root.field("question")?.as_str()? == "Why does this change behavior?"
+    assert question_root.field("title")?.as_str()? == "First stop"
+    let excerpt_json = pr_actions_guide_ask_excerpt(stop, guide.stops[0].excerpts[0])
+    let excerpt_root = std.json.Cursor.new(excerpt_json)
+    let excerpt = excerpt_root.field("excerpt")?
+    assert excerpt.field("path")?.as_str()? == "a.ts"
+    assert excerpt.field("side")?.as_str()? == "RIGHT"
+    assert excerpt.field("startLine")?.as_u64()? == 1
+    assert excerpt.field("endLine")?.as_u64()? == 1
+    assert excerpt.field("text")?.as_str()? == "currentCode()"
+    // Writer qualification refuses agents that cannot enforce a read-only workspace.
+    let caps = pr_actions_t_writer_caps(true, false)
+    let writer_opt = pr_actions_guide_writer("fixture-writer", "Remote desktop writer", true, "authenticated", caps)
+    let .Some(writer) = writer_opt else { assert false; return }
+    let unqualified = pr_actions_guide_writer("other-writer", "Other desktop writer", true, "authenticated", pr_actions_t_writer_caps(false, false))
+    assert unqualified.is_none()
+    let writers: Vec<PrActionsGuideWriter> = [writer.clone()]
+    let chosen = pr_actions_guide_choose_writer(writers, "auto")
+    let .Some(chosen_writer) = chosen else { assert false; return }
+    assert chosen_writer.kind == "fixture-writer"
+    let preferred = pr_actions_guide_choose_writer([writer.clone()], "missing-writer")
+    assert preferred is .Some(value) && value.kind == "fixture-writer"
+    let remote_source = pr_actions_t_source("github", "https://github.com", "viewer", "owner/repo")
+    let scope = PrActionsScope {
+        location: "{\"kind\":\"posix\",\"path\":\"/repo\",\"remoteServerId\":\"review-desktop\"}"
+        number: 7, source: .Some(remote_source), head_sha: ""
+    }
+    let payload = pr_actions_guide_write_payload(scope, writer, "auto", .None, .None,
+        "", "", "", false, "Show risks first", "")?
+    let root = std.json.Cursor.new(payload)
+    let location = root.field("projectLocation")?
+    assert location.field("remoteServerId")?.as_str()? == "review-desktop"
+    assert root.field("prNumber")?.as_u64()? == 7
+    assert root.field("agentKind")?.as_str()? == "fixture-writer"
+    let selection = root.field("selection")?
+    assert selection.field("model")?.as_str()? == "writer-model"
+    assert selection.field("effort")?.as_str()? == ""
+    assert !selection.field("fast")?.as_bool()?
+    assert root.field("instructions")?.as_str()? == "Show risks first"
+    assert root.get_field("language")?.is_none()
+    let blank = pr_actions_guide_write_payload(pr_actions_t_scope(.Some(pr_actions_t_source("github", "https://github.com", "viewer", "owner/repo"))), writer, "auto", .None, .None, "", "", "", false, "   ", "French")?
+    let blank_root = std.json.Cursor.new(blank)
+    assert blank_root.get_field("instructions")?.is_none()
+    assert blank_root.field("language")?.as_str()? == "French"
+}
+
+test "review guide writer resolves model effort fast fallbacks and canonical selections" {
+    let mini_caps = pr_actions_t_writer_caps(true, true)
+    let writer_opt = pr_actions_guide_writer("fixture-writer", "Writer", true, "authenticated", mini_caps)
+    let .Some(writer) = writer_opt else { assert false; return }
+    let config = pr_actions_guide_config(writer, "", "")
+    assert config.model == "alpha-mini" && config.effort == "medium"
+    assert config.available_efforts == pr_actions_t_strings(["medium", "high"])
+    let high = pr_actions_guide_config(writer, "solo-model", "medium")
+    assert high.model == "solo-model" && high.effort == "low"
+    assert pr_actions_guide_fast_allowed(writer, "alpha-mini")
+    assert !pr_actions_guide_fast_allowed(writer, "solo-model")
+    let plain = pr_actions_guide_selection_json(writer, "", "", "", true)
+    let plain_root = std.json.Cursor.new(plain)
+    assert plain_root.field("model")?.as_str()? == "alpha-mini"
+    assert plain_root.field("effort")?.as_str()? == "medium"
+    assert plain_root.field("fast")?.as_bool()?
+    let canonical = "{\"model\":\"chosen\",\"effort\":\"high\",\"fast\":false,\"thinking\":true,\"contextSize\":\"256k\"}"
+    let preserved = pr_actions_guide_selection_json(writer, canonical, "seed", "low", true)
+    let preserved_root = std.json.Cursor.new(preserved)
+    assert preserved_root.field("model")?.as_str()? == "chosen"
+    assert preserved_root.field("effort")?.as_str()? == "high"
+    assert !preserved_root.field("fast")?.as_bool()?
+    assert preserved_root.field("thinking")?.as_bool()?
+    assert preserved_root.field("contextSize")?.as_str()? == "256k"
+    let binding = "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture\",\"presentationMode\":\"terminal\"},\"model\":\"family-1\",\"inertValues\":{\"effort\":\"high\"}}"
+    let with_binding = "{\"model\":\"chosen\",\"effort\":\"high\",\"selectionBinding\":$binding}"
+    let bound = pr_actions_guide_selection_json(writer, with_binding, "", "", false)
+    let bound_root = std.json.Cursor.new(bound)
+    let saved_binding = bound_root.field("selectionBinding")?
+    assert saved_binding.field("version")?.as_u64()? == 1
+    assert saved_binding.field("kind")?.as_str()? == "family-member"
+    assert saved_binding.field("owner")?.field("agentKind")?.as_str()? == "fixture"
+    assert saved_binding.field("inertValues")?.field("effort")?.as_str()? == "high"
+    let empty_model = "{\"model\":\"\",\"effort\":\"high\",\"fast\":true}"
+    let filled = pr_actions_guide_selection_json(writer, empty_model, "ignored", "low", false)
+    let filled_root = std.json.Cursor.new(filled)
+    assert filled_root.field("model")?.as_str()? == "alpha-mini"
+    assert filled_root.field("effort")?.as_str()? == "high"
+    assert filled_root.field("fast")?.as_bool()?
+    // Invalid canonical objects fall back to the legacy scalar tuple.
+    for invalid in [
+        "{\"model\":\"chosen\",\"bogus\":1}",
+        "{\"model\":\"chosen\",\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\"}}",
+        "[]"
+    ] {
+        let fallback = pr_actions_guide_selection_json(writer, invalid, "solo-model", "high", false)
+        let root = std.json.Cursor.new(fallback)
+        assert root.field("model")?.as_str()? == "solo-model"
+        assert root.field("effort")?.as_str()? == "high"
+        assert !root.field("fast")?.as_bool()?
+    }
+    // Fast mode is refused when the host reports it disabled.
+    let disabled_caps = "{\"supportsOneShot\":true,\"supportsReadOnlyOneShotWorkspace\":true,\"models\":[{\"id\":\"solo-model\",\"label\":\"Solo\"}],\"efforts\":[],\"modelEfforts\":{},\"fastModels\":[\"solo-model\"],\"fastDisabledReason\":\"plan\"}"
+    let disabled_writer = pr_actions_guide_writer("fixture-writer", "Writer", true, "authenticated", disabled_caps)
+    assert disabled_writer is .Some(holder) && !pr_actions_guide_fast_allowed(holder, "solo-model")
+    // Missing one-shot, missing models or missing auth disqualifies the writer.
+    let no_models = pr_actions_guide_writer("fixture-writer", "Writer", true, "authenticated", "{\"supportsOneShot\":true,\"supportsReadOnlyOneShotWorkspace\":true,\"models\":[]}")
+    assert no_models.is_none()
+    let missing_auth = pr_actions_guide_writer("fixture-writer", "Writer", true, "missing", pr_actions_t_writer_caps(true, false))
+    assert missing_auth.is_none()
+}
+
+test "viewed marks keep reviewed fingerprints and scope identity per source" {
+    let source = pr_actions_t_source("gitlab", "https://git.example/gitlab", "alice", "team/app")
+    let other_account = pr_actions_t_source("gitlab", "https://git.example/gitlab", "bob", "team/app")
+    let other_repository = pr_actions_t_source("gitlab", "https://git.example/gitlab", "alice", "other/app")
+    let base = pr_actions_viewed_scope(.Some(source.clone()), "project-1", 12)
+    assert base == r#"["gitlab","https://git.example/gitlab","team/app","gitlab","https://git.example/gitlab","alice"]#12"#
+    assert pr_actions_viewed_scope(.Some(other_account.clone()), "project-1", 12) != base
+    assert pr_actions_viewed_scope(.Some(other_repository), "project-1", 12) != base
+    assert pr_actions_viewed_scope(.None, "project-1", 12) != base
+    assert pr_actions_viewed_scope(.None, "project-1", 12) == "legacy:project-1#12"
+    assert !pr_actions_viewed_cache_matches(.Some(other_account), .Some(source.clone()))
+    assert pr_actions_viewed_cache_matches(.Some(source.clone()), .Some(source))
+    assert pr_actions_viewed_cache_matches(.None, .None)
+    let first_patch = "diff --git a/file b/file\n+one"
+    let same = pr_actions_viewed_fingerprint(.Some(first_patch.clone()), 2, 1)
+    let changed = pr_actions_viewed_fingerprint(.Some("diff --git a/file b/file\n+two"), 2, 1)
+    assert same == "ready:2:1:29:1500415844"
+    assert changed == "ready:2:1:29:2491294330"
+    assert pr_actions_viewed_fingerprint(.Some(first_patch), 2, 1) == same
+    let unicode = pr_actions_viewed_fingerprint(.Some("diff --git a/f b/f\n+é😀"), 1, 0)
+    assert unicode == "ready:1:0:23:3085605676"
+    let pending = pr_actions_viewed_fingerprint(.None, 2, 1)
+    assert pending == "pending:2:1"
+    let empty = PrActionsViewedMarks {}
+    assert pr_actions_viewed_file_state(empty, "scope", "file", same) == .Unread
+    let marks = pr_actions_viewed_with_mark(empty, "scope", "file", .Some(same.clone()))
+    assert pr_actions_viewed_lookup(marks, "scope", "file") is .Some(value) && value == same
+    assert pr_actions_viewed_file_state(marks, "scope", "file", same) == .Viewed
+    assert pr_actions_viewed_file_state(marks, "scope", "file", changed) == .Changed
+    let cleared = pr_actions_viewed_with_mark(marks, "scope", "file", .None)
+    assert pr_actions_viewed_file_state(cleared, "scope", "file", same) == .Unread
+    let pending_marks = pr_actions_viewed_with_mark(empty, "scope", "file", .Some(pending.clone()))
+    assert pr_actions_viewed_file_state(pending_marks, "scope", "file", same) == .Viewed
+    let resized = pr_actions_viewed_fingerprint(.Some("diff --git a/file b/file\n+two\n+three"), 3, 1)
+    assert resized == "ready:3:1:36:3451198607"
+    assert pr_actions_viewed_file_state(pending_marks, "scope", "file", resized) == .Changed
+    assert pr_actions_viewed_file_state(marks, "scope", "file", pending) == .Viewed
+    assert pr_actions_viewed_file_state(marks, "scope", "file", "pending:6:0") == .Changed
+    let absorbed = pr_actions_viewed_absorb_ready(pending_marks, "scope", [PrActionsViewedFile { path: "file", fingerprint: same.clone() }])
+    assert absorbed.changed && pr_actions_viewed_lookup(absorbed.marks, "scope", "file") is .Some(value) && value == same
+    let again = pr_actions_viewed_absorb_ready(absorbed.marks, "scope", [PrActionsViewedFile { path: "file", fingerprint: same }])
+    assert !again.changed
+}
+
+test "viewed marks ignore malformed or older stores and drop the oldest scopes past the cap" {
+    assert PR_ACTIONS_VIEWED_STORAGE_KEY == "poracode.pr-viewed-files.v2"
+    assert PR_ACTIONS_VIEWED_STORAGE_KEY != "poracode.pr-viewed-files.v1"
+    assert pr_actions_viewed_read(.None).scopes.is_empty()
+    let older: PrActionsViewedMarks = pr_actions_viewed_read(.Some("{\"scope\":{\"file\":\"ready:1:0:1:1\"}}"))
+    assert older.scopes.len() == 1
+    assert pr_actions_viewed_read(.Some("{")).scopes.is_empty()
+    assert pr_actions_viewed_read(.Some("{\"scope\":{\"file\":1}}")).scopes.is_empty()
+    assert pr_actions_viewed_read(.Some("{\"scope\":[]}")).scopes.is_empty()
+    assert pr_actions_viewed_read(.Some("[]")).scopes.is_empty()
+    let raw = pr_actions_viewed_write(older)
+    assert raw == "{\"scope\":{\"file\":\"ready:1:0:1:1\"}}"
+    let restored = pr_actions_viewed_read(.Some(raw))
+    assert pr_actions_viewed_lookup(restored, "scope", "file") is .Some(value) && value == "ready:1:0:1:1"
+    let marks = PrActionsViewedMarks {}
+    for i in 0..205u64 {
+        marks = pr_actions_viewed_with_mark(marks, "scope-$i", "file", .Some("1:0:0:1"))
+    }
+    assert marks.scopes.len() == 200
+    assert pr_actions_viewed_lookup(marks, "scope-0", "file").is_none()
+    assert pr_actions_viewed_lookup(marks, "scope-204", "file") is .Some(value) && value == "1:0:0:1"
+    let stored = pr_actions_viewed_write(marks)
+    let reread = pr_actions_viewed_read(.Some(stored))
+    assert pr_actions_viewed_lookup(reread, "scope-204", "file") is .Some(value) && value == "1:0:0:1"
+    // Updating an existing mark keeps the scope at the end of the bounded list.
+    let touched = pr_actions_viewed_with_mark(reread, "scope-204", "other", .Some("ready:0:0:0:1"))
+    assert touched.scopes.len() == 200
+    assert pr_actions_viewed_lookup(touched, "scope-5", "file") is .Some(value) && value == "1:0:0:1"
+    assert pr_actions_viewed_lookup(touched, "scope-204", "other") is .Some(value) && value == "ready:0:0:0:1"
+}
+
+test "viewed result decoding and scoped payloads preserve storage and ownership" {
+    let source = pr_actions_t_source("github", "https://github.com", "viewer", "owner/repo")
+    let scope = pr_actions_t_scope(.Some(source))
+    let hash = pr_actions_guide_sha256_hex("displayed diff")
+    let data = "{\"storage\":\"host\",\"files\":[{\"path\":\"file.ts\",\"fingerprint\":\"one\"}],\"currentFiles\":[{\"path\":\"file.ts\",\"fingerprint\":\"$hash\"}],\"diffHash\":\"$hash\"}"
+    let parsed = pr_actions_decode_viewed_result(data)
+    let .Some(result) = parsed else { assert false; return }
+    assert result.storage == "host" && result.files.len() == 1
+    assert result.files[0].path == "file.ts" && result.files[0].fingerprint == "one"
+    assert result.current_files is .Some(items) && items.len() == 1 && items[0].fingerprint == hash
+    assert result.diff_hash is .Some(value) && value == hash
+    let forge = pr_actions_decode_viewed_result("{\"storage\":\"forge\",\"files\":[{\"path\":\"file.ts\",\"fingerprint\":\"VIEWED\"}]}")
+    assert forge is .Some(f) && f.storage == "forge" && f.files[0].fingerprint == "VIEWED"
+    assert pr_actions_decode_viewed_result("{\"storage\":\"other\",\"files\":[]}").is_none()
+    assert pr_actions_decode_viewed_result("{\"storage\":\"host\",\"files\":[],\"diffHash\":\"bad\"}").is_none()
+    assert pr_actions_decode_viewed_result("{\"storage\":\"host\"}").is_none()
+    assert pr_actions_decode_viewed_result("{\"storage\":\"host\",\"files\":[{\"path\":\"a\"}]}").is_none()
+    let read = pr_actions_viewed_read_payload(scope)?
+    let read_root = std.json.Cursor.new(read)
+    assert read_root.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert read_root.field("prNumber")?.as_u64()? == 42
+    assert read_root.field("forgeRepository")?.as_str()? == "owner/repo"
+    assert read_root.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    let set_mark = pr_actions_viewed_set_payload(scope, "file.ts", .Some("one"))?
+    let set_root = std.json.Cursor.new(set_mark)
+    assert set_root.field("path")?.as_str()? == "file.ts"
+    assert set_root.field("fingerprint")?.as_str()? == "one"
+    let clear = pr_actions_viewed_set_payload(scope, "file.ts", .None)?
+    let clear_root = std.json.Cursor.new(clear)
+    assert clear_root.field("fingerprint")?.kind()? is .Null
+    let bad_path: Option<str> = try pr_actions_viewed_set_payload(scope, "", .None)
+    assert bad_path.is_none()
+    let bad_fp: Option<str> = try pr_actions_viewed_set_payload(scope, "file.ts", .Some(""))
+    assert bad_fp.is_none()
+    let unscoped = PrActionsScope { location: r#"{"kind":"posix","path":"/repo"}"#, number: 42 }
+    let no_account: Option<str> = try pr_actions_viewed_read_payload(unscoped)
+    assert no_account.is_none()
+}
+
+test "review policy gates triggers, decisions, bodies and details readiness" {
+    let decisions = pr_actions_review_decisions()
+    assert decisions.len() == 3 && decisions[0] == "comment" && decisions[1] == "approve"
+    assert decisions[2] == "request-changes"
+    assert pr_actions_is_pr_active("open") && pr_actions_is_pr_active("draft")
+    assert !pr_actions_is_pr_active("closed") && !pr_actions_is_pr_active("merged")
+    for state in ["open", "draft", "closed", "merged"] {
+        let expected = state == "open" || state == "draft"
+        assert pr_actions_review_trigger_visible(false, .Some(state.clone())) == expected
+        assert !pr_actions_review_trigger_visible(true, .Some(state.clone()))
+    }
+    assert pr_actions_review_trigger_visible(false, .None)
+    let source = pr_actions_t_source("github", "https://github.com", "viewer", "owner/repo")
+    let compact = pr_actions_t_source("github", "https://github.com", "viewer", "owner/repo")
+    let limited = Source { capabilities: Capabilities { review_decisions: pr_actions_t_strings(["comment"]) }, ..compact }
+    assert pr_actions_review_decision_allowed(.None, "approve")
+    assert pr_actions_review_decision_allowed(.Some(source.clone()), "request-changes")
+    assert !pr_actions_review_decision_allowed(.Some(limited.clone()), "approve")
+    assert !pr_actions_review_decision_allowed(.Some(source.clone()), "dismiss")
+    let base = PrActionsReviewSubmitInput { details_ready: true }
+    assert !pr_actions_review_can_submit(base)
+    let approve = PrActionsReviewSubmitInput { details_ready: true, decision: "approve" }
+    assert pr_actions_review_can_submit(approve)
+    let change = PrActionsReviewSubmitInput { details_ready: true, decision: "request-changes" }
+    assert !pr_actions_review_can_submit(change)
+    let change_body = PrActionsReviewSubmitInput { details_ready: true, decision: "request-changes", body: "Needs work" }
+    assert pr_actions_review_can_submit(change_body)
+    let drafted_comment = PrActionsReviewSubmitInput { details_ready: true, sends_drafts: true, scoped: true, has_head: true }
+    assert pr_actions_review_can_submit(drafted_comment)
+    let drafted_change = PrActionsReviewSubmitInput { details_ready: true, sends_drafts: true, scoped: true, has_head: true, decision: "request-changes" }
+    assert !pr_actions_review_can_submit(drafted_change)
+    let unscoped_drafts = PrActionsReviewSubmitInput { details_ready: true, sends_drafts: true }
+    assert !pr_actions_review_can_submit(unscoped_drafts)
+    let no_head_drafts = PrActionsReviewSubmitInput { details_ready: true, sends_drafts: true, scoped: true }
+    assert !pr_actions_review_can_submit(no_head_drafts)
+    let too_many = PrActionsReviewSubmitInput { details_ready: true, decision: "approve", too_many: true }
+    assert !pr_actions_review_can_submit(too_many)
+    let denied = PrActionsReviewSubmitInput { details_ready: true, decision: "approve", decision_allowed: false }
+    assert !pr_actions_review_can_submit(denied)
+    let submitting = PrActionsReviewSubmitInput { details_ready: true, decision: "approve", submitting: true }
+    assert !pr_actions_review_can_submit(submitting)
+    assert pr_actions_review_requires_body("comment", false)
+    assert !pr_actions_review_requires_body("comment", true)
+    assert pr_actions_review_requires_body("request-changes", true)
+    assert !pr_actions_review_requires_body("approve", false)
+    assert !pr_actions_review_too_many(100) && pr_actions_review_too_many(101)
+    assert pr_actions_review_notice("approve", false) == "Approved"
+    assert pr_actions_review_notice("request-changes", true) == "Changes requested"
+    assert pr_actions_review_notice("comment", true) == "Review submitted"
+    assert pr_actions_review_notice("comment", false) == "Comment posted"
+    let matching = PrActionsReviewDetails {
+        pr_row_number: .Some(42), details_number: .Some(42)
+        pr_row_source_id: "[a]", details_source_id: "[a]", pr_number: 42
+    }
+    assert pr_actions_review_details_ready(matching)
+    assert !pr_actions_review_details_ready(PrActionsReviewDetails { disabled: true, ..matching.clone() })
+    assert !pr_actions_review_details_ready(PrActionsReviewDetails { pr_row_is_null: true, ..matching.clone() })
+    assert !pr_actions_review_details_ready(PrActionsReviewDetails { pr_row_number: .Some(7), ..matching.clone() })
+    assert !pr_actions_review_details_ready(PrActionsReviewDetails { details_number: .None, ..matching.clone() })
+    assert !pr_actions_review_details_ready(PrActionsReviewDetails { details_number: .Some(7), ..matching.clone() })
+    assert !pr_actions_review_details_ready(PrActionsReviewDetails { details_source_id: "[b]", ..matching.clone() })
+    assert pr_actions_review_details_ready(PrActionsReviewDetails { pr_row_number: .None, ..matching })
+    let caps_json = "{\"capabilities\":{\"mergeMethods\":[\"merge\"],\"reviewDecisions\":[\"comment\",\"approve\"],\"draft\":false,\"reopen\":false,\"updateBranch\":false,\"rebaseBranch\":false,\"edit\":false,\"checks\":false,\"reviewThreads\":true,\"expectedHeadMerge\":false,\"adminMerge\":false,\"reviewDrafts\":true,\"viewedFiles\":\"forge\",\"reviewGuides\":true,\"commitDiffs\":true}}"
+    let caps = pr_actions_review_capabilities(caps_json)
+    let .Some(parsed_caps) = caps else { assert false; return }
+    assert parsed_caps.review_drafts && parsed_caps.review_guides && parsed_caps.commit_diffs
+    assert parsed_caps.viewed_files == "forge" && parsed_caps.review_decisions.len() == 2
+    assert pr_actions_review_capabilities("{\"capabilities\":{\"reviewDecisions\":[\"comment\"],\"viewedFiles\":\"bogus\"}}").is_none()
+}
+
+test "draft review payloads, jumps and comment gates follow the composer contract" {
+    let source = pr_actions_t_source("github", "https://github.com", "viewer", "owner/repo")
+    let scope = PrActionsScope {
+        location: "{\"kind\":\"posix\",\"path\":\"/repo\"}", number: 42
+        source: .Some(source.clone()), head_sha: "abcdef1234567"
+    }
+    let first = PrActionsDraftComment {
+        id: "draft-1", path: "src/a.ts", side: .Right, line: 2
+        body: "Use a constant", head_sha: "abcdef1234567"
+    }
+    let second = PrActionsDraftComment {
+        id: "draft-2", path: "src/lib/b.ts", side: .Left, line: 5
+        body: "Why remove?", head_sha: "abcdef1234567"
+    }
+    let comments: Vec<PrActionsDraftComment> = [first.clone(), second]
+    let payload = pr_actions_draft_submit_payload(scope, "request-changes", "See inline", "abcdef1234567", comments)?
+    let root = std.json.Cursor.new(payload)
+    assert root.field("decision")?.as_str()? == "request-changes"
+    assert root.field("body")?.as_str()? == "See inline"
+    assert root.field("expectedHeadSha")?.as_str()? == "abcdef1234567"
+    assert root.field("forgeRepository")?.as_str()? == "owner/repo"
+    assert root.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    assert !payload.contains("draft-1") && !payload.contains("head_sha")
+    let list = root.field("comments")?
+    let .Some(item) = list.next_elem()? else { assert false; return }
+    assert item.field("path")?.as_str()? == "src/a.ts"
+    assert item.field("side")?.as_str()? == "RIGHT"
+    assert item.field("line")?.as_u64()? == 2
+    assert item.field("body")?.as_str()? == "Use a constant"
+    let .Some(next) = list.next_elem()? else { assert false; return }
+    assert next.field("path")?.as_str()? == "src/lib/b.ts"
+    assert next.field("side")?.as_str()? == "LEFT"
+    assert next.field("line")?.as_u64()? == 5
+    assert list.next_elem()?.is_none()
+    let legacy_scope = pr_actions_t_scope(.Some(source))
+    assert pr_actions_legacy_review_operation(legacy_scope) == "forgeSubmitPrReview"
+    let legacy = pr_actions_legacy_review_payload(legacy_scope, "comment", "Looks fine")?
+    let legacy_root = std.json.Cursor.new(legacy)
+    assert legacy_root.field("decision")?.as_str()? == "comment"
+    assert legacy_root.field("body")?.as_str()? == "Looks fine"
+    assert legacy_root.field("forgeAccount")?.field("login")?.as_str()? == "viewer"
+    let unscoped = PrActionsScope { location: r#"{"kind":"posix","path":"/repo"}"#, number: 42 }
+    assert pr_actions_legacy_review_operation(unscoped) == "ghSubmitPrReview"
+    let gh = pr_actions_legacy_review_payload(unscoped, "approve", "")?
+    let gh_root = std.json.Cursor.new(gh)
+    assert gh_root.get_field("forgeAccount")?.is_none()
+    assert gh_root.get_field("forgeRepository")?.is_none()
+    let too_many: Vec<PrActionsDraftComment> = []
+    for i in 0..101u64 {
+        too_many.push(PrActionsDraftComment {
+            id: "d", path: "a.ts", side: .Right, line: i + 1
+            body: "note", head_sha: "abcdef1234567"
+        })
+    }
+    let refused: Option<str> = try pr_actions_draft_submit_payload(scope, "comment", "", "abcdef1234567", too_many)
+    assert refused.is_none()
+    let bad_head: Option<str> = try pr_actions_draft_submit_payload(scope, "comment", "", "abc", [first.clone()])
+    assert bad_head.is_none()
+    let no_account = PrActionsScope { location: r#"{"kind":"posix","path":"/repo"}"#, number: 42, source: .None }
+    let unscoped: Option<str> = try pr_actions_draft_submit_payload(no_account, "comment", "", "abcdef1234567", [first.clone()])
+    assert unscoped.is_none()
+}
+
+test "draft preview rows jump to their anchor and comment controls gate drafting" {
+    let right = PrActionsDraftComment { id: "d1", path: "src/a.ts", side: .Right, line: 2, body: "note", head_sha: "head" }
+    let left = PrActionsDraftComment { id: "d2", path: "src/lib/b.ts", side: .Left, line: 5, body: "old", head_sha: "head" }
+    let right_jump = pr_actions_draft_jump(right)
+    assert right_jump.path == "src/a.ts" && right_jump.line is .Some(2) && right_jump.tab == "changes"
+    let left_jump = pr_actions_draft_jump(left)
+    assert left_jump.path == "src/lib/b.ts" && left_jump.line is .None && left_jump.tab == "changes"
+    assert pr_actions_comment_body("   ").is_none()
+    assert pr_actions_comment_body("  Use a constant  ") is .Some(trimmed) && trimmed == "Use a constant"
+    let disabled = PrActionsCommentGate {}
+    assert !pr_actions_comments_enabled(disabled)
+    let base = PrActionsCommentGate { drafts_available: true, has_head: true }
+    assert pr_actions_comments_enabled(base)
+    assert !pr_actions_comments_enabled(PrActionsCommentGate { read_only: true, ..base.clone() })
+    assert !pr_actions_comments_enabled(PrActionsCommentGate { commit_scope: true, ..base.clone() })
+    assert !pr_actions_comments_enabled(PrActionsCommentGate { pr_state: .Some("closed"), ..base.clone() })
+    assert !pr_actions_comments_enabled(PrActionsCommentGate { viewer_did_author: true, ..base.clone() })
+    assert !pr_actions_comments_enabled(PrActionsCommentGate { has_head: false, ..base.clone() })
+    assert pr_actions_comments_enabled(PrActionsCommentGate { pr_state: .Some("draft"), ..base.clone() })
+    let commit_gate = PrActionsCommentGate { drafts_available: true, commit_scope: true }
+    assert pr_actions_comments_off_for_commit(commit_gate)
+    assert !pr_actions_comments_off_for_commit(PrActionsCommentGate { drafts_available: false, commit_scope: true })
+    // Drafts from another head are not current and are never placed.
+    let draft = PrActionsDraftComment { id: "d1", path: "src/a.ts", side: .Right, line: 2, body: "note", head_sha: "head" }
+    assert pr_actions_draft_is_current(draft, .Some("head"))
+    assert !pr_actions_draft_is_current(draft, .Some("other"))
+    assert !pr_actions_draft_is_current(draft, .None)
+    let current = pr_actions_current_drafts([draft.clone()], .Some("head"))
+    assert current.len() == 1 && current[0].id == "d1"
+    let unknown_head = pr_actions_current_drafts([draft], .None)
+    assert unknown_head.is_empty()
+}
+
+test "place comments anchors threads by host side and drafts by their own side" {
+    let visible = PrActionsVisibleLines { old: [1, 2, 3, 4], new: [1, 2, 3, 4] }
+    let base = PrActionsDraftComment { id: "d1", path: "src/a.ts", side: .Right, line: 2, body: "note", head_sha: "head" }
+    let left_draft = PrActionsDraftComment { id: "d2", side: .Left, ..base.clone() }
+    let threads: Vec<ReviewThread> = [pr_actions_t_thread("thread-1", .Some(3), "")]
+    let drafts: Vec<PrActionsDraftComment> = [base, left_draft]
+    let placed = pr_actions_place_comments(visible, threads, drafts, .Some("head"))
+    let new_three = placed.new_at(3)
+    assert new_three is .Some(slot) && slot.threads.len() == 1 && slot.threads[0].id == "thread-1"
+    let new_two = placed.new_at(2)
+    assert new_two is .Some(slot) && slot.drafts.len() == 1 && slot.drafts[0].id == "d1"
+    let old_two = placed.old_at(2)
+    assert old_two is .Some(slot) && slot.drafts.len() == 1 && slot.drafts[0].id == "d2"
+    assert placed.unplaced_threads.is_empty() && placed.unplaced_drafts.is_empty()
+}
+
+test "place comments uses the old line for old-side threads and new side for unknown sides" {
+    let visible = PrActionsVisibleLines { old: [1, 2, 3, 4], new: [1, 2, 3, 4] }
+    let threads: Vec<ReviewThread> = [
+        pr_actions_t_thread("removed", .Some(2), "LEFT"),
+        pr_actions_t_thread("added", .Some(2), ""),
+        pr_actions_t_thread("right", .Some(3), "RIGHT"),
+        pr_actions_t_thread("future", .Some(4), "a-side-from-the-future")
+    ]
+    let placed = pr_actions_place_comments(visible, threads, [], .Some("head"))
+    let old_two = placed.old_at(2)
+    assert old_two is .Some(slot) && slot.threads.len() == 1 && slot.threads[0].id == "removed"
+    let new_two = placed.new_at(2)
+    assert new_two is .Some(slot) && slot.threads.len() == 1 && slot.threads[0].id == "added"
+    let new_three = placed.new_at(3)
+    assert new_three is .Some(slot) && slot.threads[0].id == "right"
+    let new_four = placed.new_at(4)
+    assert new_four is .Some(slot) && slot.threads[0].id == "future"
+    let old_three = placed.old_at(3)
+    assert old_three.is_none()
+    assert placed.unplaced_threads.is_empty()
+}
+
+test "place comments lists threads whose anchored side does not show the line" {
+    // The second hunk touches old lines 10..11 and new lines 10..13.
+    let visible = PrActionsVisibleLines { old: [10, 11], new: [10, 11, 12, 13] }
+    let threads: Vec<ReviewThread> = [
+        pr_actions_t_thread("old-only", .Some(13), "LEFT"),
+        pr_actions_t_thread("new-only", .Some(13), ""),
+        pr_actions_t_thread("context", .Some(11), "LEFT")
+    ]
+    let placed = pr_actions_place_comments(visible, threads, [], .Some("head"))
+    assert placed.unplaced_threads.len() == 1 && placed.unplaced_threads[0].id == "old-only"
+    let new_thirteen = placed.new_at(13)
+    assert new_thirteen is .Some(slot) && slot.threads.len() == 1 && slot.threads[0].id == "new-only"
+    let old_eleven = placed.old_at(11)
+    assert old_eleven is .Some(slot) && slot.threads.len() == 1 && slot.threads[0].id == "context"
+}
+
+test "place comments lists hidden comments, unanchored threads and drafts from another head" {
+    let visible = PrActionsVisibleLines { old: [1, 2, 3, 4], new: [1, 2, 3, 4] }
+    let no_line = ReviewThread { id: "no-line" }
+    let threads: Vec<ReviewThread> = [
+        pr_actions_t_thread("thread-1", .Some(40), ""),
+        no_line
+    ]
+    let base = PrActionsDraftComment { id: "d1", path: "src/a.ts", side: .Right, line: 2, body: "note", head_sha: "head" }
+    let old_draft = PrActionsDraftComment { id: "old", head_sha: "other", ..base.clone() }
+    let gone = PrActionsDraftComment { id: "gone", line: 40, ..base }
+    let drafts: Vec<PrActionsDraftComment> = [old_draft, gone]
+    let placed = pr_actions_place_comments(visible, threads, drafts, .Some("head"))
+    assert placed.unplaced_threads.len() == 2
+    assert placed.unplaced_threads[0].id == "thread-1" && placed.unplaced_threads[1].id == "no-line"
+    assert placed.unplaced_drafts.len() == 2
+    assert placed.unplaced_drafts[0].id == "old" && placed.unplaced_drafts[1].id == "gone"
+    assert placed.old_lines.is_empty() && placed.new_lines.is_empty()
+    let no_head = pr_actions_place_comments(visible, [], [PrActionsDraftComment { id: "d1", path: "src/a.ts", side: .Right, line: 2, body: "note", head_sha: "head" }], .None)
+    assert no_head.unplaced_drafts.len() == 1 && no_head.new_lines.is_empty()
+}

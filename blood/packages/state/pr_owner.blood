@@ -1,0 +1,18 @@
+namespace state
+
+/// A host may reconnect with a new epoch, or be paired again on a
+/// different endpoint that reuses the same receipt serial. Only release
+/// a request still owned by the original authenticated connection.
+priv fn pr_retire(mut c:Connection,token:u64,host:str,epoch:u64,client:str,endpoint:str) {
+    if token==0 || host!=c.host_id || client!=c.nonce || endpoint!=c.endpoint {return}
+    if epoch==c.epoch {let _=c.retract(token)}
+    else {c.retire_epoch(token,epoch)}
+}
+
+/// Stop observing a submitted write without pulling the operation from
+/// the transport queue. A reused token on a fresh pairing is unrelated.
+priv fn pr_detach(mut c:Connection,token:u64,host:str,epoch:u64,client:str,endpoint:str) {
+    if token==0 || host!=c.host_id || client!=c.nonce || endpoint!=c.endpoint {return}
+    if epoch==c.epoch {c.release_read(token)}
+    else {c.retire_epoch(token,epoch)}
+}

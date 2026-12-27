@@ -1,0 +1,230 @@
+namespace state
+
+priv fn prf_test_conn() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = Connection.new()
+    let graph = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(graph) { fail .Invalid }
+    c.nonce = "device"
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = c.take() else { fail .Invalid }
+    c.answer(discover.epoch, discover.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = c.take() else { fail .Invalid }
+    c.answer(grant.epoch, grant.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = c.take() else { fail .Invalid }
+    c.answer(shell.epoch, shell.serial, 200, std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn prf_loc() -> str { "{\"kind\":\"posix\",\"path\":\"/repo\"}" }
+
+priv fn prf_pr(number: u64, state: str, checks: str) -> protocol.PrData {
+    protocol.PrData {
+        number, state: state.clone(), title: "Improve PR summary",
+        url: "https://example.test/example/poracode/pull/$number", base_branch: "main",
+        is_draft: false, checks_status: checks.clone(), updated_at: "2026-07-13T12:00:00Z"
+    }
+}
+
+priv fn prf_check(name: str, state: str, conclusion: str) -> protocol.Check {
+    protocol.Check { name: name.clone(), state: state.clone(), conclusion: conclusion.clone() }
+}
+
+priv fn prf_check_timed(name: str, state: str, conclusion: str, started: str, completed: str) -> protocol.Check {
+    protocol.Check {
+        name: name.clone(), state: state.clone(), conclusion: conclusion.clone(),
+        started_at: started.clone(), completed_at: completed.clone()
+    }
+}
+
+priv fn prf_details(number: u64, head: str) -> protocol.Details {
+    protocol.Details {
+        number, title: "Improve PR summary", body: "", author: .None,
+        base_branch: "main", head_branch: head.clone(), additions: 0, deletions: 0,
+        changed_files: 0, created_at: "", merged_at: ""
+    }
+}
+
+priv fn prf_summary(repository: str, number: u64, title: str, head: str) -> protocol.PrSummary {
+    protocol.PrSummary {
+        pr: protocol.PrData {
+            number, state: "open", title: title.clone(),
+            url: "https://example.test/$repository/pull/$number", base_branch: "main",
+            is_draft: false, updated_at: "2026-10-01T00:00:00.000Z"
+        },
+        head_branch: head.clone(), repository: repository.clone(), additions: 10, deletions: 2
+    }
+}
+
+priv fn prf_source(caps: protocol.Capabilities, account: bool) -> protocol.Source {
+    let account_value: Option<protocol.PrAccount> = if account {
+        .Some(protocol.PrAccount { forge: "gitlab", host: "https://git.example", login: "alice" })
+    } else { .None }
+    protocol.Source {
+        forge: "gitlab", host: "https://git.example", repository: "example/poracode",
+        remote: "origin", account: account_value, capabilities: caps.clone()
+    }
+}
+
+priv fn prf_stack_source() -> protocol.Source {
+    prf_source(protocol.Capabilities {
+        merge_methods: ["squash"], draft: true, reopen: true, update_branch: true, rebase_branch: true,
+        edit: true, checks: true, review_threads: true, expected_head_merge: true, admin_merge: true,
+        merge_queue: true, stacks: true, stack_actions: true
+    }, false)
+}
+
+priv fn prf_layer(number: u64, base: str, state: str) -> protocol.StackLayer {
+    protocol.StackLayer {
+        number, head_branch: "layer-$number", base_branch: base.clone(), head_sha: "sha-$number",
+        title: "Layer $number", state: state.clone()
+    }
+}
+
+priv fn prf_stack(base: str, layers: Vec<protocol.StackLayer>) -> protocol.StackInfo {
+    protocol.StackInfo { kind: "derived", base: base.clone(), layers: layers.clone() }
+}
+
+priv fn prf_panel_base(pr: protocol.PrData, details: Option<protocol.Details>,
+    source: Option<protocol.Source>, preferred: str) -> protocol.PrFlowPanelInput {
+    let ready = pr_flow_readiness(pr, details, source, preferred)
+    let caps_draft: Option<bool> = match source.clone() {
+        .Some(src) => .Some(src.capabilities.draft),
+        .None => .None
+    }
+    let stack_actions = match source.clone() {
+        .Some(src) => src.capabilities.stack_actions,
+        .None => false
+    }
+    protocol.PrFlowPanelInput {
+        pr: pr.clone(), ready, details: details.clone(), caps_draft, stack_actions
+    }
+}
+
+priv fn prf_agent(kind: str, models: Vec<str>) -> protocol.PrFlowWatchAgent {
+    let entries = ""
+    for i in 0..models.len() {
+        if i > 0 { entries.push(",") }
+        entries.push("{\"id\":${std.json.encode(models[i])},\"label\":${std.json.encode(models[i])}}")
+    }
+    let model_efforts = "{"
+    for i in 0..models.len() {
+        if i > 0 { model_efforts.push(",") }
+        model_efforts.push("${std.json.encode(models[i])}:[\"low\",\"high\"]")
+    }
+    model_efforts.push("}")
+    let caps = "{\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"models\":[$entries],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":$model_efforts,\"defaultEffort\":\"high\",\"fastModels\":[$entries],\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"settingDefs\":[]}"
+    protocol.PrFlowWatchAgent { kind: kind.clone(), installed: true, auth_state: "authenticated", capabilities_json: caps }
+}
+
+priv fn prf_settings(provider: str, model: str) -> protocol.PrFlowWatchSettings {
+    protocol.PrFlowWatchSettings { provider: provider.clone(), model: model.clone(), effort: "high", fast: false }
+}
+
+priv fn prf_watch_obj(project_id: str, pr_number: u64, head: str, enabled: bool, auto_merge: bool,
+    agent_kind: str, config_json: str, review_scope: str, extra: str) -> str {
+    let out = "{\"projectId\":${std.json.encode(project_id)},\"prNumber\":$pr_number,\"headBranch\":${std.json.encode(head)},\"watchEnabled\":$enabled,\"autoMerge\":$auto_merge"
+    if !agent_kind.is_empty() && !config_json.is_empty() {
+        out.push(",\"agentKind\":${std.json.encode(agent_kind)},\"config\":$config_json")
+    }
+    if !review_scope.is_empty() { out.push(",\"reviewScope\":$review_scope") }
+    out.push(",\"lastCommentCursor\":null,\"lastReviewCommentCursor\":null,\"lastReviewCursor\":null,\"lastCheckKey\":null")
+    if extra.contains("activeThreadId") == false { out.push(",\"activeThreadId\":null") }
+    if extra.contains("lastError") == false { out.push(",\"lastError\":null") }
+    if extra.contains("blockedReason") == false { out.push(",\"blockedReason\":null") }
+    if !extra.is_empty() { out.push(extra) }
+    out.push("}")
+    move out
+}
+
+priv fn prf_watch_read(watch_json: str) -> str { "{\"watch\":$watch_json}" }
+priv fn prf_watch_upsert_reply(watch_json: str) -> str { "{\"watch\":$watch_json}" } // route response / procedure result
+
+priv fn prf_result(inner: str) -> str { "{\"result\":$inner}" }
+priv fn prf_list_reply(entries_json: str) -> str {
+    "{\"pullRequests\":[$entries_json],\"viewerLogin\":\"viewer\"}"
+}
+
+priv fn prf_scope_json() -> str {
+    "{\"version\":1,\"forge\":\"gitlab\",\"host\":\"https://git.example\",\"repository\":\"team/app\",\"account\":{\"forge\":\"gitlab\",\"host\":\"https://git.example\",\"login\":\"alice\"}}"
+}
+
+priv fn prf_run_json(id: u64, workflow_id: u64, workflow_name: str, status: str, conclusion: str,
+    created: str, started: str, updated: str, jobs_json: str) -> str {
+    "{\"id\":$id,\"workflowId\":$workflow_id,\"workflowName\":\"$workflow_name\",\"name\":\"$workflow_name\",\"number\":$id,\"attempt\":1,\"title\":\"Run $id\",\"event\":\"pull_request\",\"headBranch\":\"feature\",\"headSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"$status\",\"conclusion\":\"$conclusion\",\"createdAt\":\"$created\",\"startedAt\":\"$started\",\"updatedAt\":\"$updated\",\"url\":\"https://example.test/actions/runs/$id\",\"jobs\":[$jobs_json]}"
+}
+
+
+priv fn prf_status_pr(number: u64, state: str, checks: str, review: str,
+    mergeable: str, merge_state: str) -> protocol.PrData {
+    let pr = prf_pr(number, state, checks)
+    pr.review_decision = review.clone()
+    pr.mergeable = mergeable.clone()
+    pr.merge_state_status = merge_state.clone()
+    pr
+}
+
+priv fn prf_details_with(number: u64, head: str, checks: Vec<protocol.Check>) -> protocol.Details {
+    let details = prf_details(number, head)
+    details.checks = checks.clone()
+    details
+}
+
+priv fn prf_watch_source() -> protocol.Source {
+    prf_source(protocol.Capabilities {
+        merge_methods: ["merge", "squash", "rebase"], draft: true, reopen: true,
+        update_branch: true, rebase_branch: true, edit: true, checks: true,
+        review_threads: true, convert_to_draft: true, merge_queue: true,
+        expected_head_merge: true, admin_merge: true, stacks: true, stack_actions: true
+    }, true)
+}
+
+priv fn prf_scope_source_json() -> str {
+    "{\"version\":1,\"forge\":\"gitlab\",\"host\":\"https://git.example\",\"repository\":\"example/poracode\",\"account\":{\"forge\":\"gitlab\",\"host\":\"https://git.example\",\"login\":\"alice\"}}"
+}
+
+priv fn prf_watch_accept_read(mut c: Connection, watch_json: str) -> bool {
+    let .Some(req) = c.take() else { return false }
+    if req.operation != "pr-watch-read" { return false }
+    let actual = if watch_json.is_empty() { "null" } else { watch_json.clone() }
+    c.accept(req, 200, "{\"watch\":$actual}", "")
+}
+
+priv fn prf_sync_project(project_id: str, agents: Vec<protocol.PrFlowWatchAgent>) -> PrFlowAgentSyncProject {
+    let windows = agents.clone()
+    let empty: Vec<protocol.PrFlowWatchAgent> = []
+    PrFlowAgentSyncProject {
+        project_id: project_id.clone(), location_kind: "posix", windows_agents: windows, wsl_agents: empty
+    }
+}
+
+priv fn prf_sync_configure(mut s: PrFlowWatchAgentSyncState, mut c: Connection,
+    projects: Vec<PrFlowAgentSyncProject>, settings: protocol.PrFlowWatchSettings, now_ms: u64) {
+    s.configure(mut c, PrFlowAgentSyncFlags { enabled: true, hydrated: true }, projects, settings, now_ms)
+}
+
+priv fn prf_tlink(number: u64, state: str) -> protocol.PrFlowThreadLink {
+    protocol.PrFlowThreadLink {
+        project_id: "p1", repository: "owner/repo", number, url: "https://example.test/owner/repo/pull/$number",
+        source: "manual", title: "PR title $number", state: state.clone(),
+        additions: .Some(number.to_i64()), deletions: .Some(1),
+        linked_at: "2026-10-01T00:00:00.000Z", updated_at: "2026-10-01T00:00:00.000Z"
+    }
+}
+
+priv fn prf_menu_context() -> protocol.PrFlowThreadMenuContext {
+    protocol.PrFlowThreadMenuContext {
+        project_id: "p1", current_repository: "owner/repo",
+        has_on_mark_ready: true, has_on_convert_to_draft: true, has_on_close: true,
+        has_on_reopen: true, has_on_update_branch: true, has_on_merge: true,
+        has_on_enqueue: true, has_on_dequeue: true, has_on_unlink: true,
+        supports_merge_queue: true, merge_methods_set: true,
+        merge_methods: [.Merge, .Squash, .Rebase],
+        preferred_merge_method: .Some(.Squash)
+    }
+}

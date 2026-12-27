@@ -1,0 +1,201 @@
+/// Client-owned review drafts: line comments keyed by review scope and text
+/// drafts that survive tab unmounts. Closing the app drops them so a draft
+/// never outlives the head it was drawn on.
+namespace state
+
+pub struct PrReviewDraftBucket {
+    pub key: str = ""
+    pub drafts: Vec<protocol.PrActionsDraftComment> = []
+}
+
+/// In-memory line draft store. Every mutation returns whether state changed;
+/// a no-op never bumps `revision`.
+pub struct PrReviewDrafts {
+    pub buckets: Vec<PrReviewDraftBucket> = []
+    pub revision: u64 = 0
+    priv next_id: u64 = 0
+}
+
+pub fn PrReviewDrafts.new() -> PrReviewDrafts { PrReviewDrafts {} }
+
+priv fn pr_review_drafts_bucket(drafts: PrReviewDrafts, key: str) -> Option<u64> {
+    for i in 0..drafts.buckets.len() {
+        if drafts.buckets[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pr_review_drafts_replace(mut drafts: PrReviewDrafts, key: str,
+    move next: Vec<protocol.PrActionsDraftComment>) {
+    if pr_review_drafts_bucket(drafts, key) is .Some(index) {
+        if next.is_empty() {
+            let _ = drafts.buckets.try_remove(index)
+        } else {
+            drafts.buckets[index].drafts = move next
+        }
+        return
+    }
+    if !next.is_empty() {
+        drafts.buckets.push(PrReviewDraftBucket { key: key.clone(), drafts: move next })
+    }
+}
+
+/// Add one draft under its review key and return its stable client id.
+pub fn PrReviewDrafts.add(mut d: PrReviewDrafts, key: str,
+    draft: protocol.PrActionsNewDraft) -> str {
+    d.next_id += 1
+    let id = "draft-${d.next_id}"
+    let stored = protocol.PrActionsDraftComment {
+        id: id.clone(), path: draft.path.clone(), side: draft.side, line: draft.line
+        body: draft.body.clone(), head_sha: draft.head_sha.clone()
+    }
+    if pr_review_drafts_bucket(d, key) is .Some(index) {
+        d.buckets[index].drafts.push(stored)
+    } else {
+        d.buckets.push(PrReviewDraftBucket { key: key.clone(), drafts: [stored] })
+    }
+    d.revision += 1
+    move id
+}
+
+/// Edit a draft body; missing drafts and identical bodies are no-ops.
+pub fn PrReviewDrafts.update(mut d: PrReviewDrafts, key: str, id: str,
+    body: str) -> bool {
+    let .Some(bucket_index) = pr_review_drafts_bucket(d, key) else { return false }
+    let found = false
+    for i in 0..d.buckets[bucket_index].drafts.len() {
+        if d.buckets[bucket_index].drafts[i].id == id {
+            found = true
+            if d.buckets[bucket_index].drafts[i].body == body { return false }
+            d.buckets[bucket_index].drafts[i].body = body.clone()
+            break
+        }
+    }
+    if !found { return false }
+    d.revision += 1
+    true
+}
+
+/// Delete one draft; removing the last draft drops the review bucket.
+pub fn PrReviewDrafts.remove(mut d: PrReviewDrafts, key: str, id: str) -> bool {
+    let .Some(bucket_index) = pr_review_drafts_bucket(d, key) else { return false }
+    let current = d.buckets[bucket_index].drafts.clone()
+    let present = current.any { draft => draft.id == id }
+    if !present { return false }
+    let kept: Vec<protocol.PrActionsDraftComment> = []
+    for draft in current {
+        if draft.id != id { kept.push(draft.clone()) }
+    }
+    pr_review_drafts_replace(mut d, key, move kept)
+    d.revision += 1
+    true
+}
+
+/// Remove the listed drafts, typically the ones a submission carried.
+pub fn PrReviewDrafts.remove_many(mut d: PrReviewDrafts, key: str,
+    ids: Vec<str>) -> bool {
+    let .Some(bucket_index) = pr_review_drafts_bucket(d, key) else { return false }
+    let current = d.buckets[bucket_index].drafts.clone()
+    let removed = false
+    let kept: Vec<protocol.PrActionsDraftComment> = []
+    for draft in current {
+        if ids.contains(draft.id) { removed = true } else { kept.push(draft.clone()) }
+    }
+    if !removed { return false }
+    pr_review_drafts_replace(mut d, key, move kept)
+    d.revision += 1
+    true
+}
+
+/// Remove drafts drawn on another head. An unknown head is never treated as
+/// "everything is outdated".
+pub fn PrReviewDrafts.remove_outdated(mut d: PrReviewDrafts, key: str,
+    head_sha: Option<str>) -> bool {
+    let .Some(head) = head_sha else { return false }
+    let .Some(bucket_index) = pr_review_drafts_bucket(d, key) else { return false }
+    let current = d.buckets[bucket_index].drafts.clone()
+    let removed = false
+    let kept: Vec<protocol.PrActionsDraftComment> = []
+    for draft in current {
+        if draft.head_sha != head {
+            removed = true
+        } else {
+            kept.push(draft.clone())
+        }
+    }
+    if !removed { return false }
+    pr_review_drafts_replace(mut d, key, move kept)
+    d.revision += 1
+    true
+}
+
+/// All stored drafts for one review, current or outdated.
+pub fn PrReviewDrafts.stored(d: PrReviewDrafts, key: str) -> Vec<protocol.PrActionsDraftComment> {
+    let .Some(index) = pr_review_drafts_bucket(d, key) else { return [] }
+    d.buckets[index].drafts.clone()
+}
+
+/// Drafts a submission may carry: those drawn on the head now under review.
+pub fn PrReviewDrafts.current(d: PrReviewDrafts, key: str,
+    head_sha: Option<str>) -> Vec<protocol.PrActionsDraftComment> {
+    protocol.pr_actions_current_drafts(d.stored(key), head_sha)
+}
+
+pub fn PrReviewDrafts.count(d: PrReviewDrafts, key: str) -> u64 {
+    let .Some(index) = pr_review_drafts_bucket(d, key) else { return 0 }
+    d.buckets[index].drafts.len()
+}
+
+/// Text drafts keyed by review scope and field. The tabs unmount when another
+/// one is shown, so the draft lives outside them.
+pub struct PrReviewTextDraft {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+pub struct PrReviewTextDrafts {
+    pub entries: Vec<PrReviewTextDraft> = []
+    pub revision: u64 = 0
+}
+
+pub fn PrReviewTextDrafts.new() -> PrReviewTextDrafts { PrReviewTextDrafts {} }
+
+priv fn pr_review_text_key(draft_key: str, field: str) -> str {
+    "${draft_key}:$field"
+}
+
+pub fn PrReviewTextDrafts.get(d: PrReviewTextDrafts, draft_key: str,
+    field: str) -> Option<str> {
+    let key = pr_review_text_key(draft_key, field)
+    for entry in d.entries {
+        if entry.key == key { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+pub fn PrReviewTextDrafts.set(mut d: PrReviewTextDrafts, draft_key: str, field: str,
+    value: Option<str>) -> bool {
+    let key = pr_review_text_key(draft_key, field)
+    for i in 0..d.entries.len() {
+        if d.entries[i].key != key { continue }
+        let .Some(next) = value else {
+            let _ = d.entries.try_remove(i)
+            d.revision += 1
+            return true
+        }
+        if d.entries[i].value == next { return false }
+        d.entries[i].value = next.clone()
+        d.revision += 1
+        return true
+    }
+    let .Some(next) = value else { return false }
+    d.entries.push(PrReviewTextDraft { key, value: next.clone() })
+    d.revision += 1
+    true
+}
+
+pub fn PrReviewTextDrafts.reset(mut d: PrReviewTextDrafts) {
+    if d.entries.is_empty() { return }
+    d.entries.clear()
+    d.revision += 1
+}

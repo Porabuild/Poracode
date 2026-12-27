@@ -1,0 +1,379 @@
+/// Pull-request automation popover controller. Reads the host watch, polls
+/// while visible, submits scoped/unscoped upserts and deletes through the
+/// native watch routes, keeps the last visible watch across read errors, and
+/// tracks initial-watch reconciliation and refresh requests from receipts.
+namespace state
+
+pub struct PrFlowWatchResolutionContext {
+    pub location_kind: str = "posix"
+    pub distro: str = ""
+    pub windows_agents: Vec<protocol.PrFlowWatchAgent> = []
+    pub wsl_agents: Vec<protocol.PrFlowWatchAgent> = []
+    pub settings: protocol.PrFlowWatchSettings = protocol.PrFlowWatchSettings {}
+}
+
+pub struct PrFlowWatchWritePending {
+    pub token: u64 = 0
+    pub kind: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+}
+
+pub struct PrFlowWatchState {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub project_id: str = ""
+    pub pr_number: u64 = 0
+    pub head_branch: str = ""
+    pub worktree_path: str = ""
+    pub source: Option<protocol.Source> = .None
+    pub auto_fix_available: Option<bool> = .None
+    pub auto_merge_available: Option<bool> = .None
+    pub watch: Option<protocol.PrFlowWatch> = .None
+    pub watch_loaded: bool = false
+    pub busy: bool = false
+    pub popover_open: bool = false
+    pub toast_error: str = ""
+    pub toast_warning: str = ""
+    pub initial_watch_used: u64 = 0
+    pub refresh_requests: u64 = 0
+    pub watch_present_ref: bool = false
+    pub poll_due: u64 = 0
+    pub poll_interval: u64 = 30000
+    pub revision: u64 = 0
+    priv read_token: u64 = 0
+    priv read_host: str = ""
+    priv read_epoch: u64 = 0
+    priv read_nonce: str = ""
+    priv read_endpoint: str = ""
+    priv write_pending: Option<PrFlowWatchWritePending> = .None
+    priv generation: u64 = 0
+}
+
+priv fn prf_wch_error_text(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return failure_text(reply.error) }
+    "Request failed"
+}
+
+priv fn prf_wch_retire(mut s: PrFlowWatchState, mut c: Connection) {
+    pr_retire(mut c,s.read_token,s.read_host,s.read_epoch,s.read_nonce,s.read_endpoint)
+    if s.write_pending is .Some(pending) {
+        pr_retire(mut c,pending.token,pending.host,pending.epoch,pending.nonce,pending.endpoint)
+    }
+    s.read_token = 0
+    s.write_pending = .None
+    s.busy = false
+}
+
+priv fn prf_wch_bind(mut s: PrFlowWatchState, mut c: Connection) {
+    let owner = s.host == c.host_id && s.nonce == c.nonce && s.endpoint == c.endpoint
+    if owner && s.epoch == c.epoch { return }
+    prf_wch_retire(mut s, mut c)
+    if !owner {
+        let rev = s.revision
+        s = PrFlowWatchState { revision: rev }
+    }
+    s.host = c.host_id.clone()
+    s.epoch = c.epoch
+    s.nonce = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    // A cached value can remain visible during recovery. A fresh read
+    // must establish the active owner's state before any new operation.
+    s.watch_loaded = false
+    s.poll_due = 0
+    s.popover_open = false
+    s.revision += 1
+}
+
+priv fn prf_wch_read_mut(mut s: PrFlowWatchState, mut c: Connection) -> bool {
+    if s.project_id.is_empty() || s.pr_number == 0 || c.phase != .Live { return false }
+    if s.read_token != 0 { return false }
+    if !c.permits("pr-watch-read") { return false }
+    let path = protocol.pr_flow_watch_read_path(s.project_id, s.pr_number)
+    let ticket: Option<u64> = try c.request_json("pr-watch-read", Command { path })
+    let .Some(token) = ticket else { return false }
+    s.read_token = token
+    s.read_host = c.host_id.clone()
+    s.read_epoch = c.epoch
+    s.read_nonce = c.nonce.clone()
+    s.read_endpoint = c.endpoint.clone()
+    s.generation += 1
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowWatchState.open(mut s: PrFlowWatchState, mut c: Connection, project_id: str,
+    pr_number: u64, head_branch: str, source: Option<protocol.Source>, worktree_path: str,
+    initial_watch: Option<protocol.PrFlowWatch>, auto_fix_available: Option<bool>,
+    auto_merge_available: Option<bool>, now_ms: u64) {
+    prf_wch_bind(mut s, mut c)
+    prf_wch_retire(mut s, mut c)
+    s.project_id = project_id.clone()
+    s.pr_number = pr_number
+    s.head_branch = head_branch.clone()
+    s.source = source.clone()
+    s.worktree_path = worktree_path.clone()
+    s.auto_fix_available = auto_fix_available
+    s.auto_merge_available = auto_merge_available
+    s.watch = initial_watch.clone()
+    s.watch_loaded = initial_watch is .Some(_)
+    s.initial_watch_used = if initial_watch is .Some(_) { 1 } else { 0 }
+    s.watch_present_ref = false
+    s.busy = false
+    s.read_token = 0
+    s.write_pending = .None
+    s.popover_open = false
+    s.toast_error = ""
+    s.toast_warning = ""
+    s.refresh_requests = 0
+    s.poll_due = now_ms + s.poll_interval
+    s.generation += 1
+    s.revision += 1
+    let _ = prf_wch_read_mut(mut s, mut c)
+}
+
+pub fn PrFlowWatchState.tick(mut s: PrFlowWatchState, mut c: Connection, now_ms: u64) {
+    prf_wch_bind(mut s, mut c)
+    if s.project_id.is_empty() || s.pr_number == 0 || s.busy { return }
+    if s.poll_due == 0 {
+        s.poll_due = now_ms + s.poll_interval
+        let _ = prf_wch_read_mut(mut s, mut c)
+        return
+    }
+    if now_ms >= s.poll_due {
+        s.poll_due = now_ms + s.poll_interval
+        let _ = prf_wch_read_mut(mut s, mut c)
+    }
+}
+
+pub fn PrFlowWatchState.update(mut s: PrFlowWatchState, mut c: Connection) {
+    prf_wch_bind(mut s, mut c)
+    if s.read_token != 0 {
+        if s.read_host == c.host_id && s.read_epoch == c.epoch && s.read_nonce == c.nonce && s.read_endpoint == c.endpoint {
+            if c.receipt(s.read_token) is .Some(reply) {
+                s.read_token = 0
+                if reply.ok() {
+                    let parsed = protocol.pr_flow_decode_watch_read(reply.data)
+                    if parsed is .Some(lookup) {
+                        let previous = s.watch_present_ref
+                        let result = lookup.watch.clone()
+                        let present = result is .Some(_)
+                        s.watch_present_ref = present
+                        s.watch = result
+                        s.watch_loaded = true
+                        if present || previous { s.refresh_requests += 1 }
+                        s.revision += 1
+                    }
+                } else {
+                    // Keep the last visible watch state when the read is temporarily unavailable.
+                    s.revision += 1
+                }
+            }
+        } else {
+            s.read_token = 0
+        }
+    }
+    let .Some(pending) = s.write_pending.clone() else { return }
+    if pending.host != c.host_id || pending.epoch != c.epoch || pending.nonce != c.nonce || pending.endpoint != c.endpoint {
+        return
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return }
+    s.write_pending = .None
+    s.busy = false
+    if reply.ok() {
+        if pending.kind == "delete" {
+            s.watch = .None
+            s.watch_present_ref = false
+            s.watch_loaded = true
+            s.toast_error = ""
+            s.toast_warning = ""
+            s.revision += 1
+        } else if pending.kind == "upsert" {
+            let parsed = protocol.pr_flow_decode_watch_upsert(reply.data)
+            if parsed is .Some(updated) {
+                s.watch = .Some(updated)
+                s.watch_present_ref = true
+                s.watch_loaded = true
+                s.toast_error = ""
+                s.toast_warning = ""
+            } else {
+                s.toast_error = "Invalid response"
+            }
+            s.revision += 1
+        }
+    } else {
+        s.toast_error = prf_wch_error_text(reply)
+        s.revision += 1
+    }
+}
+
+pub fn PrFlowWatchState.set_mode(mut s: PrFlowWatchState, mut c: Connection, mode: str,
+    ctx: PrFlowWatchResolutionContext) -> bool {
+    prf_wch_bind(mut s, mut c)
+    if !s.watch_loaded {
+        if !c.permits("pr-watch-read") { s.toast_error = "Permission denied" }
+        return false
+    }
+    if mode != "off" && mode != "fix" && mode != "merge" { return false }
+    if s.busy || s.project_id.is_empty() || s.pr_number == 0 { return false }
+    if s.watch is .Some(value) {
+        if value.review_scope_unsupported && mode != "off" { return false }
+    }
+    if mode != "off" && s.auto_fix_available is .Some(false) { return false }
+    if mode == "merge" && s.auto_merge_available is .Some(false) { return false }
+    if mode == "off" {
+        let body = protocol.pr_flow_watch_key_body(s.project_id.clone(), s.pr_number)
+        let ticket: Option<u64> = try c.request_json("pr-watch-delete", Command { body })
+        let .Some(token) = ticket else {
+            s.toast_error = "Permission denied"
+            s.revision += 1
+            return false
+        }
+        s.write_pending = .Some(PrFlowWatchWritePending {
+            token, kind: "delete", host: c.host_id.clone(), epoch: c.epoch,
+            nonce: c.nonce.clone(), endpoint: c.endpoint.clone()
+        })
+        s.busy = true
+        s.toast_error = ""
+        s.toast_warning = ""
+        s.generation += 1
+        s.revision += 1
+        return true
+    }
+    let resolved = protocol.pr_flow_resolve_watch_agent(ctx.location_kind, ctx.distro,
+        ctx.windows_agents, ctx.wsl_agents, ctx.settings)
+    let mut_agent_kind = ""
+    let mut_config = ""
+    if resolved is .Some(value) {
+        mut_agent_kind = value.agent_kind.clone()
+        mut_config = value.config_json.clone()
+    } else if s.watch is .Some(stored) {
+        if !stored.agent_kind.is_empty() && !stored.config_json.is_empty() {
+            mut_agent_kind = stored.agent_kind.clone()
+            mut_config = stored.config_json.clone()
+        }
+    }
+    if mut_agent_kind.is_empty() || mut_config.is_empty() {
+        s.toast_warning = "Connect an agent before watching PRs."
+        s.revision += 1
+        return false
+    }
+    let review_scope = protocol.pr_flow_review_scope_json(s.source.clone())
+    let operation = protocol.pr_flow_watch_upsert_operation(review_scope)
+    let body_opt: Option<str> = try protocol.pr_flow_watch_input_body(protocol.PrFlowWatchInput {
+        project_id: s.project_id.clone(), pr_number: s.pr_number, head_branch: s.head_branch.clone(),
+        worktree_path: s.worktree_path.clone(), watch_enabled: true, auto_merge: mode == "merge",
+        agent_kind: mut_agent_kind, config_json: mut_config, review_scope_json: review_scope
+    })
+    let .Some(body) = body_opt else {
+        s.toast_error = "Invalid request"
+        s.revision += 1
+        return false
+    }
+    let ticket: Option<u64> = try c.request_json(operation, Command { body })
+    let .Some(token) = ticket else {
+        s.toast_error = "Permission denied"
+        s.revision += 1
+        return false
+    }
+    s.write_pending = .Some(PrFlowWatchWritePending {
+        token, kind: "upsert", host: c.host_id.clone(), epoch: c.epoch,
+        nonce: c.nonce.clone(), endpoint: c.endpoint.clone()
+    })
+    s.busy = true
+    s.toast_error = ""
+    s.toast_warning = ""
+    s.generation += 1
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowWatchState.rearm(mut s: PrFlowWatchState, mut c: Connection, ctx: PrFlowWatchResolutionContext) -> bool {
+    if !s.rearm_available() { return false }
+    let mode = s.mode()
+    s.set_mode(mut c, mode, ctx)
+}
+
+pub fn PrFlowWatchState.toggle_popover(mut s: PrFlowWatchState) {
+    s.popover_open = !s.popover_open
+    s.revision += 1
+}
+
+pub fn PrFlowWatchState.close_popover(mut s: PrFlowWatchState) {
+    if !s.popover_open { return }
+    s.popover_open = false
+    s.revision += 1
+}
+
+pub fn PrFlowWatchState.mode(s: PrFlowWatchState) -> str {
+    protocol.pr_flow_watch_mode(s.watch)
+}
+
+pub fn PrFlowWatchState.trigger(s: PrFlowWatchState) -> protocol.PrFlowWatchTriggerView {
+    protocol.pr_flow_watch_trigger(s.watch)
+}
+
+pub fn PrFlowWatchState.status(s: PrFlowWatchState) -> protocol.PrFlowWatchStatusView {
+    protocol.pr_flow_watch_status(s.watch)
+}
+
+pub fn PrFlowWatchState.scope_warning(s: PrFlowWatchState) -> str {
+    protocol.pr_flow_watch_scope_warning(s.watch)
+}
+
+pub fn PrFlowWatchState.blocked(s: PrFlowWatchState) -> bool {
+    protocol.pr_flow_watch_blocked(s.watch)
+}
+
+pub fn PrFlowWatchState.slider_max(s: PrFlowWatchState) -> u64 {
+    protocol.pr_flow_watch_slider_max(s.auto_merge_available)
+}
+
+pub fn PrFlowWatchState.slider_value(s: PrFlowWatchState) -> u64 {
+    protocol.pr_flow_watch_mode_value(s.mode())
+}
+
+pub fn PrFlowWatchState.slider_disabled(s: PrFlowWatchState) -> bool {
+    if s.busy || !s.watch_loaded { return true }
+    if s.auto_fix_available is .Some(false) && s.mode() == "off" { return true }
+    false
+}
+
+pub fn PrFlowWatchState.rearm_available(s: PrFlowWatchState) -> bool {
+    let has_account = match s.source.clone() {
+        .Some(src) => src.account is .Some(_),
+        .None => false
+    }
+    let auto_fix_ok = match s.auto_fix_available {
+        .Some(false) => false,
+        _ => true
+    }
+    let available = protocol.pr_flow_watch_rearm_available(s.watch, has_account)
+    available && !s.busy && auto_fix_ok
+}
+
+pub fn PrFlowWatchState.current_watch(s: PrFlowWatchState) -> Option<protocol.PrFlowWatch> {
+    s.watch.clone()
+}
+
+pub fn PrFlowWatchState.clear_toast(mut s: PrFlowWatchState) {
+    s.toast_error = ""
+    s.toast_warning = ""
+}
+
+pub fn PrFlowWatchState.close(mut s: PrFlowWatchState, mut c: Connection) {
+    prf_wch_retire(mut s, mut c)
+    s.project_id = ""
+    s.pr_number = 0
+    s.watch = .None
+    s.watch_loaded = false
+    s.popover_open = false
+    s.poll_due = 0
+    s.generation += 1
+    s.revision += 1
+}

@@ -1,0 +1,114 @@
+/// Pure placement policy for review threads and drafts on visible diff
+/// lines. The diff renderer owns parsing; this module only decides which
+/// side and line each existing item belongs to.
+namespace protocol
+
+/// Line numbers visible in the hunks currently shown for one file.
+pub struct PrActionsVisibleLines {
+    pub old: Vec<u64> = []
+    pub new: Vec<u64> = []
+}
+
+/// Threads and drafts anchored to one visible line.
+pub struct PrActionsLineComments {
+    pub line: u64 = 0
+    pub threads: Vec<ReviewThread> = []
+    pub drafts: Vec<PrActionsDraftComment> = []
+}
+
+/// Placement result for one file. Lines are sorted; unplaced items keep
+/// their input order.
+pub struct PrActionsPlacedComments {
+    pub old_lines: Vec<PrActionsLineComments> = []
+    pub new_lines: Vec<PrActionsLineComments> = []
+    pub unplaced_threads: Vec<ReviewThread> = []
+    pub unplaced_drafts: Vec<PrActionsDraftComment> = []
+}
+
+/// A thread sits on the side its host anchored it to; hosts that do not say
+/// anchor on the new side.
+pub fn pr_actions_thread_side(thread: ReviewThread) -> PrActionsSide {
+    if thread.side == "LEFT" { .Left } else { .Right }
+}
+
+pub fn pr_actions_placed_slot(slots: Vec<PrActionsLineComments>, line: u64) -> Option<PrActionsLineComments> {
+    for slot in slots {
+        if slot.line == line { return .Some(slot.clone()) }
+    }
+    .None
+}
+
+pub fn PrActionsPlacedComments.old_at(p: PrActionsPlacedComments, line: u64) -> Option<PrActionsLineComments> {
+    pr_actions_placed_slot(p.old_lines, line)
+}
+
+pub fn PrActionsPlacedComments.new_at(p: PrActionsPlacedComments, line: u64) -> Option<PrActionsLineComments> {
+    pr_actions_placed_slot(p.new_lines, line)
+}
+
+priv fn pr_actions_line_slot(mut slots: Vec<PrActionsLineComments>, line: u64) -> u64 {
+    for i in 0..slots.len() {
+        if slots[i].line == line { return i }
+    }
+    slots.push(PrActionsLineComments { line })
+    slots.len() - 1
+}
+
+priv fn pr_actions_sort_slots(mut slots: Vec<PrActionsLineComments>) {
+    slots.sort_by { left, right =>
+        if left.line < right.line { std.Ordering.Less }
+        else if left.line > right.line { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    }
+}
+
+/// Places each thread and draft of one file. A thread sits on the side of its
+/// line that the host reports (the new side when it reports none). A draft
+/// sits on its own side only when drawn on `head_sha`. Anything whose line is
+/// not visible on that side is listed as unplaced above the file.
+pub fn pr_actions_place_comments(visible: PrActionsVisibleLines, threads: Vec<ReviewThread>,
+    drafts: Vec<PrActionsDraftComment>, head_sha: Option<str>) -> PrActionsPlacedComments {
+    let placed = PrActionsPlacedComments {}
+    for thread in threads {
+        let side = pr_actions_thread_side(thread)
+        let line_opt = thread.line
+        let visible_line = if line_opt is .Some(line) {
+            if side == .Left { visible.old.contains(line) } else { visible.new.contains(line) }
+        } else { false }
+        if !visible_line {
+            placed.unplaced_threads.push(thread.clone())
+            continue
+        }
+        let .Some(line) = line_opt else { continue }
+        if side == .Left {
+            let index = pr_actions_line_slot(mut placed.old_lines, line)
+            placed.old_lines[index].threads.push(thread.clone())
+        } else {
+            let index = pr_actions_line_slot(mut placed.new_lines, line)
+            placed.new_lines[index].threads.push(thread.clone())
+        }
+    }
+    for draft in drafts {
+        let visible_line = if draft.side == .Left {
+            visible.old.contains(draft.line)
+        } else {
+            visible.new.contains(draft.line)
+        }
+        let current = if head_sha is .Some(head) { draft.head_sha == head } else { false }
+        if !current || !visible_line {
+            placed.unplaced_drafts.push(draft.clone())
+            continue
+        }
+        if draft.side == .Left {
+            let index = pr_actions_line_slot(mut placed.old_lines, draft.line)
+            placed.old_lines[index].drafts.push(draft.clone())
+        } else {
+            let line = draft.line
+            let index = pr_actions_line_slot(mut placed.new_lines, line)
+            placed.new_lines[index].drafts.push(draft.clone())
+        }
+    }
+    pr_actions_sort_slots(mut placed.old_lines)
+    pr_actions_sort_slots(mut placed.new_lines)
+    move placed
+}

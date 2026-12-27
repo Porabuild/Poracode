@@ -1,0 +1,355 @@
+/// PR review guide read/write state on the active Connection. One writer job
+/// is fenced by generation, host and epoch; leaving the review releases the
+/// consumer without cancelling a guide the host already started.
+namespace state
+
+/// Scoped review guide address.
+pub struct PrGuideInput {
+    pub location: str = ""
+    pub source: Option<protocol.Source> = .None
+    pub number: u64 = 0
+}
+
+priv struct PrGuideJob {
+    token: u64 = 0
+    ticket: u64 = 0
+    host: str = ""
+    epoch: u64 = 0
+    kind: str = ""
+}
+
+/// Guide writer candidate parsed from a host agent descriptor.
+pub fn pr_actions_guide_agent_writer(agent: Agent) -> Option<protocol.PrActionsGuideWriter> {
+    protocol.pr_actions_guide_writer(agent.kind, agent.name,
+        agent.installed, agent.auth, agent.capabilities)
+}
+
+/// Every qualified guide writer among host agent descriptors, in host order.
+pub fn pr_actions_guide_agents_writers(agents: Vec<Agent>) -> Vec<protocol.PrActionsGuideWriter> {
+    let out: Vec<protocol.PrActionsGuideWriter> = []
+    for agent in agents {
+        let writer = pr_actions_guide_agent_writer(agent)
+        if writer is .Some(value) { out.push(value) }
+    }
+    move out
+}
+
+/// Surface flags for mounting the guide tab.
+@derive(Copy)
+pub struct PrGuideSurface {
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
+pub struct PrGuide {
+    pub input: Option<PrGuideInput> = .None
+    pub disabled: bool = false
+    pub read_only: bool = false
+    pub result: Option<protocol.PrActionsGuideResult> = .None
+    pub error: str = ""
+    pub loading: bool = true
+    pub stop_index: u64 = 0
+    pub writer_override: Option<str> = .None
+    pub model_override: Option<str> = .None
+    pub instructions: str = ""
+    /// Shared preset settings consumed when no explicit override is set.
+    pub provider: str = "auto"
+    pub saved_selection: str = ""
+    pub saved_model: str = ""
+    pub saved_effort: str = ""
+    pub saved_fast: bool = false
+    pub language: str = ""
+    priv client:str=""
+    priv endpoint:str=""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub disposed: bool = false
+    priv generation: u64 = 0
+    priv pending: Option<PrGuideJob> = .None
+}
+
+pub fn PrGuide.new(input: Option<PrGuideInput>) -> PrGuide {
+    PrGuide { input: input.clone() }
+}
+
+priv fn pr_guide_drop_pending(mut s: PrGuide, mut c: Connection) {
+    if s.pending is .Some(job) {
+        pr_detach(mut c,job.token,job.host,job.epoch,s.client,s.endpoint)
+    }
+    s.pending = .None
+}
+
+priv fn pr_guide_sync_owner(mut s: PrGuide, mut c: Connection) {
+    if s.host.is_empty() {
+        s.client=c.nonce.clone()
+        s.endpoint=c.endpoint.clone()
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        return
+    }
+    if s.host != c.host_id || s.client!=c.nonce || s.endpoint!=c.endpoint {
+        s.pending = .None
+        s.input = .None
+        s.writer_override=.None
+        s.model_override=.None
+        s.instructions=""
+        s.saved_selection=""
+        s.saved_model=""
+        s.saved_effort=""
+        s.saved_fast=false
+        s.provider="auto"
+        s.result = .None
+        s.error = ""
+        s.loading = true
+        s.stop_index = 0
+        s.generation += 1
+        s.client=c.nonce.clone()
+        s.endpoint=c.endpoint.clone()
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        return
+    }
+    if s.epoch != c.epoch {
+        pr_guide_drop_pending(mut s,mut c)
+        s.result=.None
+        s.stop_index=0
+        s.error=""
+        s.loading = false
+        s.generation += 1
+        s.epoch = c.epoch
+    }
+}
+
+priv fn pr_guide_same_input(a: PrGuideInput, b: PrGuideInput) -> bool {
+    a.location == b.location && a.number == b.number &&
+        protocol.source_identity(a.source) == protocol.source_identity(b.source)
+}
+
+/// Bind the guide to a review input and its surface flags. A different review
+/// resets the result; the same review keeps stale navigation available.
+pub fn PrGuide.configure(mut s: PrGuide, mut c: Connection, input: PrGuideInput,
+    surface: PrGuideSurface) {
+    s.disposed = false
+    pr_guide_sync_owner(mut s, mut c)
+    let same = if s.input is .Some(current) { pr_guide_same_input(current, input) } else { false }
+    if !same {
+        pr_guide_drop_pending(mut s, mut c)
+        s.input = .Some(input.clone())
+        s.result = .None
+        s.error = ""
+        s.loading = true
+        s.stop_index = 0
+        s.generation += 1
+    }
+    s.disabled = surface.disabled
+    s.read_only = surface.read_only
+}
+
+pub fn PrGuide.set_writer_override(mut s: PrGuide, value: Option<str>) {
+    s.writer_override = value.clone()
+    s.model_override = .None
+}
+
+pub fn PrGuide.set_model_override(mut s: PrGuide, value: Option<str>) {
+    s.model_override = value.clone()
+}
+
+pub fn PrGuide.set_instructions(mut s: PrGuide, value: str) {
+    s.instructions = value.clone()
+}
+
+/// Start a guide read. A new read retires the previous consumer; late
+/// replies never overwrite the rendered guide.
+pub fn PrGuide.refresh(mut s: PrGuide, mut c: Connection) -> bool {
+    if s.disposed || s.disabled { return false }
+    pr_guide_sync_owner(mut s, mut c)
+    if c.phase != .Live { return false }
+    let .Some(input) = s.input.clone() else { return false }
+    let payload: Option<str> = try protocol.pr_actions_guide_read_payload(protocol.PrActionsScope {
+        location: input.location, number: input.number, source: input.source, head_sha: ""
+    })
+    let .Some(body) = payload else {
+        s.error = "Invalid request"
+        s.loading = false
+        return false
+    }
+    pr_guide_drop_pending(mut s, mut c)
+    s.generation += 1
+    let ticket = s.generation
+    let ticket_opt: Option<u64> = try c.call("forgeGetPrReviewGuide", body)
+    let .Some(token) = ticket_opt else {
+        s.error = "Permission denied"
+        s.loading = false
+        return false
+    }
+    s.pending = .Some(PrGuideJob {
+        token, ticket, host: c.host_id.clone(), epoch: c.epoch, kind: "read"
+    })
+    true
+}
+
+/// Start one scoped guide writer. Refused while loading, read-only, disabled,
+/// already generating or when no qualified writer exists.
+pub fn PrGuide.write(mut s: PrGuide, mut c: Connection,
+    writer: Option<protocol.PrActionsGuideWriter>) -> bool {
+    if s.disposed || s.read_only || s.disabled || s.loading || writer is .None { return false }
+    if s.result is .Some(value) && value.status == .Generating { return false }
+    let .Some(chosen) = writer else { return false }
+    if !s.host.is_empty() && (s.epoch!=c.epoch || s.host!=c.host_id ||
+        s.client!=c.nonce || s.endpoint!=c.endpoint) {return false}
+    pr_guide_sync_owner(mut s, mut c)
+    if c.phase != .Live { return false }
+    let .Some(input) = s.input.clone() else { return false }
+    let payload: Option<str> = try protocol.pr_actions_guide_write_payload(
+        protocol.PrActionsScope {
+            location: input.location, number: input.number, source: input.source, head_sha: ""
+        }, chosen, s.provider, s.writer_override, s.model_override,
+        s.saved_selection, s.saved_model, s.saved_effort,
+        s.saved_fast, s.instructions, s.language)
+    let .Some(body) = payload else {
+        s.error = "Invalid request"
+        return false
+    }
+    pr_guide_drop_pending(mut s, mut c)
+    s.generation += 1
+    let ticket = s.generation
+    s.loading = true
+    s.error = ""
+    let ticket_opt: Option<u64> = try c.call("forgeWritePrReviewGuide", body)
+    let .Some(token) = ticket_opt else {
+        s.loading = false
+        s.error = "Permission denied"
+        return false
+    }
+    s.pending = .Some(PrGuideJob {
+        token, ticket, host: c.host_id.clone(), epoch: c.epoch, kind: "write"
+    })
+    true
+}
+
+/// Poll a generating guide while the reviewer may still interact with it.
+pub fn PrGuide.poll(mut s: PrGuide, mut c: Connection) -> bool {
+    if s.disposed || s.disabled || s.read_only { return false }
+    let .Some(value) = s.result else { return false }
+    if value.status != .Generating { return false }
+    s.refresh(mut c)
+}
+
+pub fn PrGuide.update(mut s: PrGuide, mut c: Connection) -> bool {
+    if s.disposed { return false }
+    pr_guide_sync_owner(mut s, mut c)
+    let .Some(job) = s.pending.clone() else { return false }
+    if job.host != c.host_id || job.epoch != c.epoch { return false }
+    let reply_opt = c.receipt(job.token)
+    let .Some(reply) = reply_opt else { return false }
+    s.pending = .None
+    if job.ticket != s.generation { return true }
+    if !reply.ok() {
+        s.loading = false
+        s.error = pr_actions_failure_text(reply)
+        return true
+    }
+    let parsed = protocol.pr_actions_decode_guide_result(reply.data)
+    let .Some(result) = parsed else {
+        s.loading = false
+        s.error = "The source host returned an invalid response."
+        return true
+    }
+    s.result = .Some(result)
+    s.error = ""
+    s.loading = false
+    if job.kind == "write" { s.stop_index = 0 }
+    true
+}
+
+pub fn PrGuide.guide(s: PrGuide) -> Option<protocol.PrActionsReviewGuide> {
+    let .Some(result) = s.result else { return .None }
+    result.guide.clone()
+}
+
+pub fn PrGuide.stop_count(s: PrGuide) -> u64 {
+    let .Some(guide) = s.guide() else { return 0 }
+    guide.stops.len()
+}
+
+pub fn PrGuide.current_index(s: PrGuide) -> u64 {
+    protocol.pr_actions_guide_effective_index(s.stop_index, s.stop_count())
+}
+
+pub fn PrGuide.current_stop(s: PrGuide) -> Option<protocol.PrActionsGuideStop> {
+    let .Some(guide) = s.guide() else { return .None }
+    let index = protocol.pr_actions_guide_effective_index(s.stop_index, guide.stops.len())
+    if index >= guide.stops.len() { return .None }
+    .Some(guide.stops[index].clone())
+}
+
+pub fn PrGuide.can_back(s: PrGuide) -> bool {
+    s.stop_count() > 0 && s.current_index() > 0
+}
+
+pub fn PrGuide.can_next(s: PrGuide) -> bool {
+    let count = s.stop_count()
+    count > 0 && s.current_index() + 1 < count
+}
+
+pub fn PrGuide.on_last_stop(s: PrGuide) -> bool {
+    let count = s.stop_count()
+    count > 0 && s.current_index() + 1 == count
+}
+
+pub fn PrGuide.set_stop(mut s: PrGuide, index: u64) -> bool {
+    let count = s.stop_count()
+    if count == 0 { return false }
+    s.stop_index = protocol.pr_actions_guide_effective_index(index, count)
+    true
+}
+
+pub fn PrGuide.next_stop(mut s: PrGuide) -> bool {
+    if !s.can_next() { return false }
+    s.stop_index = s.current_index() + 1
+    true
+}
+
+pub fn PrGuide.back_stop(mut s: PrGuide) -> bool {
+    if !s.can_back() { return false }
+    s.stop_index = s.current_index() - 1
+    true
+}
+
+pub fn PrGuide.stale(s: PrGuide, raw_diff: Option<str>) -> bool {
+    let .Some(result) = s.result else { return true }
+    protocol.pr_actions_guide_stale(result, raw_diff)
+}
+
+pub fn PrGuide.excerpts_visible(s: PrGuide, raw_diff: Option<str>) -> bool {
+    protocol.pr_actions_guide_excerpts_visible(s.result, raw_diff)
+}
+
+/// Whether the stop/question/excerpt ask actions are offered at all. The
+/// button itself is still disabled while `disabled` or `read_only`.
+pub fn PrGuide.ask_enabled(s: PrGuide, raw_diff: Option<str>, has_callback: bool) -> bool {
+    has_callback && s.current_stop() is .Some(_) && !s.stale(raw_diff)
+}
+
+pub fn PrGuide.rewrite_enabled(s: PrGuide, writer_present: bool) -> bool {
+    protocol.pr_actions_guide_rewrite_enabled(s.result,
+        protocol.PrActionsGuideRewriteFlags {
+            disabled: s.disabled, read_only: s.read_only, loading: s.loading,
+            writer_present
+        })
+}
+
+pub fn PrGuide.poll_active(s: PrGuide) -> bool {
+    protocol.pr_actions_guide_poll_active(s.result,
+        protocol.PrActionsGuideSurface { disabled: s.disabled, read_only: s.read_only })
+}
+
+/// Leave the surface: stop consuming replies but let a started host write
+/// finish on its source.
+pub fn PrGuide.dispose(mut s: PrGuide, mut c: Connection) {
+    if s.disposed { return }
+    pr_guide_drop_pending(mut s, mut c)
+    s.loading = false
+    s.generation += 1
+    s.disposed = true
+}

@@ -1,0 +1,630 @@
+/// PR review guide wire payloads, result decoding, writer qualification and
+/// display policy. Hashing is pure Blood so plaintext LAN origins never need
+/// WebCrypto.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum PrActionsGuideStatus { Empty, Generating, Ready, Failed }
+
+pub fn PrActionsGuideStatus.wire(s: PrActionsGuideStatus) -> str {
+    match s {
+        .Empty => "empty"
+        .Generating => "generating"
+        .Ready => "ready"
+        .Failed => "failed"
+    }
+}
+
+pub struct PrActionsGuideExcerpt {
+    pub path: str = ""
+    pub side: PrActionsSide = .Right
+    pub start_line: u64 = 0
+    pub end_line: u64 = 0
+    pub text: str = ""
+}
+
+pub struct PrActionsGuideStop {
+    pub title: str = ""
+    pub body: str = ""
+    pub look_closely: bool = false
+    pub files: Vec<str> = []
+    pub excerpts: Vec<PrActionsGuideExcerpt> = []
+    pub questions: Vec<str> = []
+}
+
+pub struct PrActionsReviewGuide {
+    pub version: u64 = 0
+    pub fingerprint: str = ""
+    pub created_at: str = ""
+    pub model: str = ""
+    pub summary: str = ""
+    pub stops: Vec<PrActionsGuideStop> = []
+}
+
+pub struct PrActionsGuideResult {
+    pub status: PrActionsGuideStatus = .Empty
+    pub guide: Option<PrActionsReviewGuide> = .None
+    pub stale: bool = false
+    pub diff_hash: Option<str> = .None
+}
+
+/// One selectable guide writer parsed from host agent capabilities.
+pub struct PrActionsGuideModel {
+    pub id: str = ""
+    pub label: str = ""
+}
+
+pub struct PrActionsGuideModelEffort {
+    pub model: str = ""
+    pub efforts: Vec<str> = []
+}
+
+pub struct PrActionsGuideWriter {
+    pub kind: str = ""
+    pub label: str = ""
+    pub models: Vec<PrActionsGuideModel> = []
+    pub efforts: Vec<str> = []
+    pub default_effort: str = ""
+    pub model_efforts: Vec<PrActionsGuideModelEffort> = []
+    pub fast_models: Vec<str> = []
+    pub fast_disabled: bool = false
+}
+
+pub struct PrActionsGuideConfig {
+    pub model: str = ""
+    pub effort: str = ""
+    pub available_efforts: Vec<str> = []
+}
+
+priv struct PrActionsGuideCanonical {
+    model: str = ""
+    effort: Option<str> = .None
+    fast: Option<bool> = .None
+    thinking: Option<bool> = .None
+    context_size: Option<str> = .None
+    binding: Option<str> = .None
+}
+
+/// SHA-256 hex digest of the displayed diff.
+pub fn pr_actions_guide_sha256_hex(text: str) -> str {
+    std.enc.hex_str(std.crypto.sha256(text))
+}
+
+pub fn pr_actions_guide_parse_status(value: str) -> Option<PrActionsGuideStatus> {
+    if value == "empty" { return .Some(.Empty) }
+    if value == "generating" { return .Some(.Generating) }
+    if value == "ready" { return .Some(.Ready) }
+    if value == "failed" { return .Some(.Failed) }
+    .None
+}
+
+priv fn pr_actions_guide_text(row: std.json.Cursor, key: str, min_len: u64,
+    max_len: u64) -> str fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?.as_str()?
+    if value.len() < min_len || value.len() > max_len { fail .Invalid }
+    move value
+}
+
+priv fn pr_actions_guide_parse_excerpt(row: std.json.Cursor) -> PrActionsGuideExcerpt
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let path = pr_actions_guide_text(row, "path", 1, 4096)?
+    let side_text = row.field("side")?.as_str()?
+    let .Some(side) = pr_actions_side_parse(side_text) else { fail .Invalid }
+    let start = row.field("startLine")?.as_u64()?
+    let end = row.field("endLine")?.as_u64()?
+    if start == 0 || end == 0 || start > 9007199254740991 || end > 9007199254740991 { fail .Invalid }
+    let text = pr_actions_guide_text(row, "text", 1, 32000)?
+    PrActionsGuideExcerpt { path, side, start_line: start, end_line: end, text }
+}
+
+priv fn pr_actions_guide_parse_stop(row: std.json.Cursor) -> PrActionsGuideStop
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let title = pr_actions_guide_text(row, "title", 1, 500)?
+    let body = pr_actions_guide_text(row, "body", 1, 16000)?
+    let look_closely = row.field("lookClosely")?.as_bool()?
+    let files: Vec<str> = []
+    let file_list = row.field("files")?
+    if !(file_list.kind()? is .Array) { fail .Invalid }
+    while file_list.next_elem()? is .Some(item) {
+        if files.len() >= 10000 { fail .Limit }
+        let path = item.as_str()?
+        if path.is_empty() { fail .Invalid }
+        files.push(move path)
+    }
+    if files.is_empty() { fail .Invalid }
+    let excerpts: Vec<PrActionsGuideExcerpt> = []
+    let excerpt_list = row.field("excerpts")?
+    if !(excerpt_list.kind()? is .Array) { fail .Invalid }
+    while excerpt_list.next_elem()? is .Some(item) {
+        if excerpts.len() >= 30 { fail .Limit }
+        excerpts.push(pr_actions_guide_parse_excerpt(item)?)
+    }
+    let questions: Vec<str> = []
+    let question_list = row.field("questions")?
+    if !(question_list.kind()? is .Array) { fail .Invalid }
+    while question_list.next_elem()? is .Some(item) {
+        if questions.len() >= 5 { fail .Limit }
+        let question = item.as_str()?
+        if question.len() < 1 || question.len() > 1000 { fail .Invalid }
+        questions.push(move question)
+    }
+    PrActionsGuideStop {
+        title, body, look_closely, files, excerpts, questions
+    }
+}
+
+priv fn pr_actions_guide_parse_document(row: std.json.Cursor) -> PrActionsReviewGuide
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let version = row.field("version")?.as_u64()?
+    if version != 1 { fail .Invalid }
+    let fingerprint = pr_actions_guide_text(row, "fingerprint", 1, 4096)?
+    let created_at = row.field("createdAt")?.as_str()?
+    let model = row.field("model")?.as_str()?
+    let summary = pr_actions_guide_text(row, "summary", 1, 16000)?
+    let stops: Vec<PrActionsGuideStop> = []
+    let stop_list = row.field("stops")?
+    if !(stop_list.kind()? is .Array) { fail .Invalid }
+    while stop_list.next_elem()? is .Some(item) {
+        if stops.len() >= 500 { fail .Limit }
+        stops.push(pr_actions_guide_parse_stop(item)?)
+    }
+    if stops.is_empty() { fail .Invalid }
+    PrActionsReviewGuide {
+        version, fingerprint, created_at, model, summary, stops
+    }
+}
+
+priv fn pr_actions_guide_parse_result(data: str) -> PrActionsGuideResult
+    fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let status_text = root.field("status")?.as_str()?
+    let .Some(status) = pr_actions_guide_parse_status(status_text) else { fail .Invalid }
+    let guide_field = root.get_field("guide")?
+    let .Some(guide_value) = guide_field else { fail .Invalid }
+    let guide: Option<PrActionsReviewGuide> = .None
+    if !(guide_value.kind()? is .Null) {
+        guide = .Some(pr_actions_guide_parse_document(guide_value)?)
+    }
+    let stale = root.field("stale")?.as_bool()?
+    let hash: Option<str> = .None
+    if root.opt_field("diffHash")? is .Some(value) && !(value.kind()? is .Null) {
+        let text = value.as_str()?
+        if !pr_actions_viewed_is_sha256_hex(text) { fail .Invalid }
+        hash = .Some(text)
+    }
+    PrActionsGuideResult { status, guide, stale, diff_hash: hash }
+}
+
+pub fn pr_actions_decode_guide_result(data: str) -> Option<PrActionsGuideResult> {
+    let parsed: Option<PrActionsGuideResult> = try pr_actions_guide_parse_result(data)
+    parsed
+}
+
+/// Scoped read payload for one review's guide.
+pub fn pr_actions_guide_read_payload(scope: PrActionsScope) -> str fails { Rejection } {
+    pr_actions_base_payload(scope)?
+}
+
+priv fn pr_actions_guide_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn pr_actions_guide_has_mini_word(value: str) -> bool {
+    if value.len() < 4 { return false }
+    let lower = std.text.ascii_lower_str(value)
+    let i = 0u64
+    while i + 4 <= lower.len() {
+        if lower.byte(i) == 109 && lower.byte(i + 1) == 105 &&
+            lower.byte(i + 2) == 110 && lower.byte(i + 3) == 105 {
+            let before = i == 0 || !pr_actions_guide_is_word_byte(lower.byte(i - 1))
+            let after = i + 4 == lower.len() || !pr_actions_guide_is_word_byte(lower.byte(i + 4))
+            if before && after { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn pr_actions_guide_string_list(row: std.json.Cursor, key: str) -> Vec<str>
+    fails { std.json.Bad, Rejection } {
+    let out: Vec<str> = []
+    let .Some(list) = row.opt_field(key)? else { return move out }
+    if list.kind()? is .Null { return move out }
+    if !(list.kind()? is .Array) { fail .Invalid }
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= 512 { fail .Limit }
+        out.push(item.as_str()?)
+    }
+    move out
+}
+
+priv fn pr_actions_guide_parse_writer(kind: str, label: str, installed: bool, auth: str,
+    capabilities_json: str) -> PrActionsGuideWriter fails { std.json.Bad, Rejection } {
+    if kind.is_empty() || !installed || auth == "missing" { fail .Invalid }
+    let caps = std.json.Cursor.new(capabilities_json)
+    if !(caps.kind()? is .Object) { fail .Invalid }
+    if !caps.bool_or("supportsOneShot", false)? ||
+        !caps.bool_or("supportsReadOnlyOneShotWorkspace", false)? { fail .Invalid }
+    let models: Vec<PrActionsGuideModel> = []
+    let model_list = caps.field("models")?
+    if !(model_list.kind()? is .Array) { fail .Invalid }
+    while model_list.next_elem()? is .Some(item) {
+        if models.len() >= 2048 { fail .Limit }
+        if item.kind()? is .Str {
+            let id = item.as_str()?
+            if id.is_empty() { fail .Invalid }
+            models.push(PrActionsGuideModel { id: id.clone(), label: id })
+        } else if item.kind()? is .Object {
+            let id = item.field("id")?.as_str()?
+            if id.is_empty() { fail .Invalid }
+            let label_text = item.str_or("label", id)?
+            models.push(PrActionsGuideModel { id, label: label_text })
+        } else { fail .Invalid }
+    }
+    if models.is_empty() { fail .Invalid }
+    let efforts = pr_actions_guide_string_list(caps, "efforts")?
+    let default_effort = caps.str_or("defaultEffort", "")?
+    let fast_models = pr_actions_guide_string_list(caps, "fastModels")?
+    let fast_disabled = caps.opt_field("fastDisabledReason")? is .Some(reason) &&
+        !(reason.kind()? is .Null)
+    let model_efforts: Vec<PrActionsGuideModelEffort> = []
+    if caps.opt_field("modelEfforts")? is .Some(found) && !(found.kind()? is .Null) {
+        let map = found
+        if !(map.kind()? is .Object) { fail .Invalid }
+        while map.next_field()? is .Some(field) {
+            if model_efforts.len() >= 2048 { fail .Limit }
+            let model = field.key_str()?
+            let list = field.value
+            if !(list.kind()? is .Array) { fail .Invalid }
+            let values: Vec<str> = []
+            while list.next_elem()? is .Some(item) {
+                if values.len() >= 512 { fail .Limit }
+                values.push(item.as_str()?)
+            }
+            model_efforts.push(PrActionsGuideModelEffort { model, efforts: values })
+        }
+    }
+    PrActionsGuideWriter {
+        kind: kind.clone(), label: label.clone(), models, efforts, default_effort
+        model_efforts, fast_models, fast_disabled
+    }
+}
+
+/// Build a qualified guide writer from one host status. Agents that cannot
+/// run a one-shot enforced read-only workspace are refused.
+pub fn pr_actions_guide_writer(kind: str, label: str, installed: bool, auth: str,
+    capabilities_json: str) -> Option<PrActionsGuideWriter> {
+    let parsed: Option<PrActionsGuideWriter> = try pr_actions_guide_parse_writer(
+        kind, label, installed, auth, capabilities_json)
+    parsed
+}
+
+/// Pick the requested writer kind, falling back to the first qualified one.
+pub fn pr_actions_guide_choose_writer(writers: Vec<PrActionsGuideWriter>,
+    preferred: str) -> Option<PrActionsGuideWriter> {
+    if !preferred.is_empty() {
+        for writer in writers {
+            if writer.kind == preferred { return .Some(writer.clone()) }
+        }
+    }
+    for writer in writers {
+        return .Some(writer.clone())
+    }
+    .None
+}
+
+pub fn pr_actions_guide_has_model(writer: PrActionsGuideWriter, model: str) -> bool {
+    for choice in writer.models {
+        if choice.id == model { return true }
+    }
+    false
+}
+
+priv fn pr_actions_guide_mini_model(writer: PrActionsGuideWriter) -> Option<str> {
+    for choice in writer.models {
+        if pr_actions_guide_has_mini_word(choice.id) ||
+            pr_actions_guide_has_mini_word(choice.label) { return .Some(choice.id.clone()) }
+    }
+    .None
+}
+
+priv fn pr_actions_guide_model_efforts(writer: PrActionsGuideWriter, model: str) -> Option<Vec<str>> {
+    for row in writer.model_efforts {
+        if row.model == model { return .Some(row.efforts.clone()) }
+    }
+    .None
+}
+
+pub fn pr_actions_guide_config(writer: PrActionsGuideWriter, model: str,
+    effort: str) -> PrActionsGuideConfig {
+    if writer.models.is_empty() {
+        return PrActionsGuideConfig {}
+    }
+    let next_model = if pr_actions_guide_has_model(writer, model) {
+        model.clone()
+    } else if pr_actions_guide_mini_model(writer) is .Some(mini) {
+        mini
+    } else {
+        writer.models[0].id.clone()
+    }
+    let available = if pr_actions_guide_model_efforts(writer, next_model) is .Some(list) {
+        list
+    } else {
+        writer.efforts.clone()
+    }
+    if available.is_empty() {
+        return PrActionsGuideConfig { model: next_model, effort: "", available_efforts: available }
+    }
+    if available.contains(effort) {
+        return PrActionsGuideConfig { model: next_model, effort: effort.clone(), available_efforts: available }
+    }
+    let chosen = ""
+    if !writer.default_effort.is_empty() && available.contains(writer.default_effort) {
+        chosen = writer.default_effort.clone()
+    } else {
+        for value in available {
+            if !value.is_empty() {
+                chosen = value.clone()
+                break
+            }
+        }
+    }
+    PrActionsGuideConfig { model: next_model, effort: chosen, available_efforts: available }
+}
+
+pub fn pr_actions_guide_fast_allowed(writer: PrActionsGuideWriter, model: str) -> bool {
+    !writer.fast_disabled && writer.fast_models.contains(model)
+}
+
+priv fn pr_actions_guide_parse_binding(value: std.json.Cursor) -> str
+    fails { std.json.Bad, Rejection } {
+    if !(value.kind()? is .Object) { fail .Invalid }
+    let version_ok = false
+    let kind_ok = false
+    let owner_ok = false
+    let model_ok = false
+    let inert_ok = false
+    let fields = std.json.Cursor.new(value.raw()?)
+    while fields.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        let item = entry.value
+        if key == "version" {
+            if item.as_u64()? == 1 { version_ok = true }
+        } else if key == "kind" {
+            if item.as_str()? == "family-member" { kind_ok = true }
+        } else if key == "owner" {
+            if !(item.kind()? is .Object) { fail .Invalid }
+            let agent_kind = false
+            let mode = ""
+            let owner_fields = std.json.Cursor.new(item.raw()?)
+            while owner_fields.next_field()? is .Some(field) {
+                let name = field.key_str()?
+                if name == "agentKind" {
+                    let text = field.value.as_str()?
+                    if text.is_empty() { fail .Invalid }
+                    agent_kind = true
+                } else if name == "agentInstanceId" {
+                    let text = field.value.as_str()?
+                    if text.is_empty() { fail .Invalid }
+                } else if name == "presentationMode" {
+                    mode = field.value.as_str()?
+                } else { fail .Invalid }
+            }
+            if agent_kind && (mode == "terminal" || mode == "gui") { owner_ok = true }
+        } else if key == "model" {
+            let text = item.as_str()?
+            if text.is_empty() { fail .Invalid }
+            model_ok = true
+        } else if key == "inertValues" {
+            if !(item.kind()? is .Object) { fail .Invalid }
+            let any = false
+            let inert_fields = std.json.Cursor.new(item.raw()?)
+            while inert_fields.next_field()? is .Some(field) {
+                let name = field.key_str()?
+                if name == "effort" {
+                    let _ = field.value.as_str()?
+                    any = true
+                } else if name == "fast" || name == "thinking" {
+                    let _ = field.value.as_bool()?
+                    any = true
+                } else if name == "contextSize" {
+                    let _ = field.value.as_str()?
+                    any = true
+                } else { fail .Invalid }
+            }
+            if any { inert_ok = true }
+        } else { fail .Invalid }
+    }
+    if !version_ok || !kind_ok || !owner_ok || !model_ok || !inert_ok { fail .Invalid }
+    std.text.from_utf8_slice(value.raw()?) ?? ""
+}
+
+priv fn pr_actions_guide_parse_canonical(json: str) -> PrActionsGuideCanonical
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(json)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let has_model = false
+    let model = ""
+    let effort: Option<str> = .None
+    let fast: Option<bool> = .None
+    let thinking: Option<bool> = .None
+    let context_size: Option<str> = .None
+    let binding: Option<str> = .None
+    let fields = std.json.Cursor.new(json)
+    while fields.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        let value = entry.value
+        if key == "model" {
+            model = value.as_str()?
+            has_model = true
+        } else if key == "effort" {
+            effort = .Some(value.as_str()?)
+        } else if key == "fast" {
+            fast = .Some(value.as_bool()?)
+        } else if key == "thinking" {
+            thinking = .Some(value.as_bool()?)
+        } else if key == "contextSize" {
+            context_size = .Some(value.as_str()?)
+        } else if key == "selectionBinding" {
+            binding = .Some(pr_actions_guide_parse_binding(value)?)
+        } else { fail .Invalid }
+    }
+    if !has_model { fail .Invalid }
+    PrActionsGuideCanonical { model, effort, fast, thinking, context_size, binding }
+}
+
+/// Resolve the complete writer selection tuple. A valid canonical selection is
+/// preserved verbatim and only an empty model falls back to the writer's
+/// default; otherwise the legacy scalar preset resolves through the writer's
+/// declared models, efforts and fast capability.
+pub fn pr_actions_guide_selection_json(writer: PrActionsGuideWriter, canonical_json: str,
+    model_seed: str, effort_seed: str, fast_seed: bool) -> str {
+    if !canonical_json.is_empty() {
+        let parsed: Option<PrActionsGuideCanonical> = try pr_actions_guide_parse_canonical(canonical_json)
+        if parsed is .Some(canon) {
+            let model = if canon.model.is_empty() {
+                pr_actions_guide_config(writer, "", "").model
+            } else {
+                canon.model.clone()
+            }
+            let out = "{\"model\":${std.json.encode(model)}"
+            if canon.effort is .Some(value) { out.push(",\"effort\":${std.json.encode(value)}") }
+            if canon.fast is .Some(value) { out.push(",\"fast\":${std.json.encode(value)}") }
+            if canon.thinking is .Some(value) { out.push(",\"thinking\":${std.json.encode(value)}") }
+            if canon.context_size is .Some(value) { out.push(",\"contextSize\":${std.json.encode(value)}") }
+            if canon.binding is .Some(value) { out.push(",\"selectionBinding\":$value") }
+            out.push("}")
+            return move out
+        }
+    }
+    let config = pr_actions_guide_config(writer, model_seed, effort_seed)
+    let fast = fast_seed && pr_actions_guide_fast_allowed(writer, config.model)
+    "{\"model\":${std.json.encode(config.model)},\"effort\":${std.json.encode(config.effort)},\"fast\":${std.json.encode(fast)}}"
+}
+
+/// Complete write payload for one scoped review guide. `writer_override` and
+/// `model_override` are explicit UI choices; preset seeding only applies when
+/// neither overrides the writer and the provider setting matches it.
+pub fn pr_actions_guide_write_payload(scope: PrActionsScope, writer: PrActionsGuideWriter,
+    provider: str, writer_override: Option<str>, model_override: Option<str>,
+    saved_selection: str, saved_model: str, saved_effort: str, saved_fast: bool,
+    instructions: str, language: str) -> str fails { Rejection } {
+    if writer.kind.is_empty() { fail .Invalid }
+    if instructions.len() > 16000 { fail .Invalid }
+    let uses_preset = writer_override is .None && model_override is .None &&
+        (provider == "auto" || provider == writer.kind)
+    let canonical_valid: Option<PrActionsGuideCanonical> =
+        if uses_preset && !saved_selection.is_empty() {
+            try pr_actions_guide_parse_canonical(saved_selection)
+        } else { Option.None }
+    let model_seed = if model_override is .Some(value) {
+        value.clone()
+    } else if uses_preset {
+        if canonical_valid is .Some(canon) { canon.model.clone() } else { saved_model.clone() }
+    } else { "" }
+    let selection = if uses_preset {
+        pr_actions_guide_selection_json(writer, saved_selection, model_seed, saved_effort, saved_fast)
+    } else {
+        pr_actions_guide_selection_json(writer, "", model_seed, "", false)
+    }
+    let location = scope.location.clone()
+    let number = scope.number
+    let fields = pr_actions_scoped_fields(scope.source)?
+    if location.is_empty() || number == 0 { fail .Invalid }
+    let out = "{\"projectLocation\":$location,\"prNumber\":$number$fields,\"agentKind\":${std.json.encode(writer.kind)},\"selection\":$selection"
+    if !trim_js(instructions).is_empty() {
+        out.push(",\"instructions\":${std.json.encode(instructions)}")
+    }
+    if !language.is_empty() {
+        out.push(",\"language\":${std.json.encode(language)}")
+    }
+    out.push("}")
+    move out
+}
+
+/// A guide is hidden (excerpts) when the host marks it stale, when it carries
+/// no diff hash, or when the displayed diff's hash differs.
+pub fn pr_actions_guide_stale(result: PrActionsGuideResult, raw_diff: Option<str>) -> bool {
+    if result.stale { return true }
+    let .Some(expected) = result.diff_hash else { return true }
+    let .Some(diff) = raw_diff else { return true }
+    pr_actions_guide_sha256_hex(diff) != expected
+}
+
+pub fn pr_actions_guide_effective_index(index: u64, stops: u64) -> u64 {
+    let last = if stops == 0 { 0 } else { stops - 1 }
+    std.num.min(index, last)
+}
+
+pub fn pr_actions_guide_excerpts_visible(result: Option<PrActionsGuideResult>,
+    raw_diff: Option<str>) -> bool {
+    let .Some(value) = result else { return false }
+    if value.guide is .None { return false }
+    !pr_actions_guide_stale(value, raw_diff)
+}
+
+/// Surface availability flags for guide controls.
+@derive(Copy)
+pub struct PrActionsGuideSurface {
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
+/// Flags controlling whether the guide write/rewrite button is enabled.
+@derive(Copy)
+pub struct PrActionsGuideRewriteFlags {
+    pub disabled: bool = false
+    pub read_only: bool = false
+    pub loading: bool = false
+    pub writer_present: bool = false
+}
+
+pub fn pr_actions_guide_rewrite_enabled(result: Option<PrActionsGuideResult>,
+    flags: PrActionsGuideRewriteFlags) -> bool {
+    if flags.read_only || flags.disabled || flags.loading || !flags.writer_present { return false }
+    let .Some(value) = result else { return true }
+    value.status != .Generating
+}
+
+pub fn pr_actions_guide_poll_active(result: Option<PrActionsGuideResult>,
+    surface: PrActionsGuideSurface) -> bool {
+    if surface.disabled || surface.read_only { return false }
+    let .Some(value) = result else { return false }
+    value.status == .Generating
+}
+
+priv fn pr_actions_json_string_array(values: Vec<str>) -> str {
+    let out = "["
+    let first = true
+    for value in values {
+        if !first { out.push(",") }
+        first = false
+        out.push(std.json.encode(value))
+    }
+    out.push("]")
+    move out
+}
+
+/// JSON context for asking about the current guide stop.
+pub fn pr_actions_guide_ask_stop(stop: PrActionsGuideStop) -> str {
+    let files = pr_actions_json_string_array(stop.files)
+    "{\"title\":${std.json.encode(stop.title)},\"body\":${std.json.encode(stop.body)},\"files\":$files}"
+}
+
+/// JSON context for asking one suggested question about the current stop.
+pub fn pr_actions_guide_ask_question(stop: PrActionsGuideStop, question: str) -> str {
+    let files = pr_actions_json_string_array(stop.files)
+    "{\"question\":${std.json.encode(question)},\"title\":${std.json.encode(stop.title)},\"body\":${std.json.encode(stop.body)},\"files\":$files}"
+}
+
+/// JSON context for asking about one exact guide excerpt.
+pub fn pr_actions_guide_ask_excerpt(stop: PrActionsGuideStop,
+    excerpt: PrActionsGuideExcerpt) -> str {
+    let excerpt_json = "{\"path\":${std.json.encode(excerpt.path)},\"side\":\"${excerpt.side.wire()}\",\"startLine\":${excerpt.start_line},\"endLine\":${excerpt.end_line},\"text\":${std.json.encode(excerpt.text)}}"
+    "{\"title\":${std.json.encode(stop.title)},\"body\":${std.json.encode(stop.body)},\"excerpt\":$excerpt_json}"
+}

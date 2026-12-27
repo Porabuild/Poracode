@@ -1,0 +1,184 @@
+/// Helper-agent resolution for pull-request automation watches. Portable
+/// inputs mirror the host-declared agent statuses and conflict-resolver
+/// settings; no provider names are encoded here.
+namespace protocol
+
+pub struct PrFlowWatchAgent {
+    pub kind: str
+    pub installed: bool = true
+    pub auth_state: str = "authenticated"
+    pub gui_auth_state: str = ""
+    pub env_distro: str = ""
+    pub capabilities_json: str = "{}"
+}
+
+pub struct PrFlowWatchSettings {
+    pub provider: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+    pub wsl_provider: str = "auto"
+    pub wsl_model: str = ""
+    pub wsl_effort: str = ""
+    pub wsl_fast: bool = false
+    pub selection_json: str = ""
+    pub wsl_selection_json: str = ""
+}
+
+pub struct PrFlowWatchAgentResolution {
+    pub agent_kind: str
+    pub config_json: str
+}
+
+priv fn prf_wa_model_ids(caps_json: str) -> Vec<str> {
+    let parsed: Option<Vec<CrewPolicyModelChoice>> = try crew_policy_capability_models(caps_json)
+    let .Some(models) = parsed else { return [] }
+    let ids: Vec<str> = []
+    for model in models { ids.push(model.id.clone()) }
+    move ids
+}
+
+priv fn prf_wa_modes(caps_json: str) -> Vec<str> {
+    let parsed: Option<Vec<str>> = try crew_policy_capability_presentation_modes(caps_json)
+    let .Some(modes) = parsed else { return [] }
+    modes
+}
+
+priv fn prf_wa_available(agents: Vec<PrFlowWatchAgent>) -> Vec<PrFlowWatchAgent> {
+    let out: Vec<PrFlowWatchAgent> = []
+    for agent in agents {
+        if !agent.installed { continue }
+        let auth = if !agent.gui_auth_state.is_empty() { agent.gui_auth_state.clone() } else { agent.auth_state.clone() }
+        if auth == "missing" { continue }
+        let modes = prf_wa_modes(agent.capabilities_json)
+        if !modes.contains("gui") { continue }
+        let ids = prf_wa_model_ids(agent.capabilities_json)
+        if ids.is_empty() { continue }
+        out.push(agent.clone())
+    }
+    move out
+}
+
+priv fn prf_wa_pool(location_kind: str, distro: str, windows_agents: Vec<PrFlowWatchAgent>,
+    wsl_agents: Vec<PrFlowWatchAgent>) -> Vec<PrFlowWatchAgent> {
+    if location_kind != "wsl" { return windows_agents.clone() }
+    let exact: Vec<PrFlowWatchAgent> = []
+    for agent in wsl_agents.clone() {
+        if !agent.env_distro.is_empty() && agent.env_distro == distro { exact.push(agent.clone()) }
+    }
+    if !exact.is_empty() { return move exact }
+    let fallback: Vec<PrFlowWatchAgent> = []
+    for agent in wsl_agents {
+        if agent.env_distro.is_empty() { fallback.push(agent.clone()) }
+    }
+    move fallback
+}
+
+priv fn prf_wa_choose(available: Vec<PrFlowWatchAgent>, provider: str) -> Option<PrFlowWatchAgent> {
+    if provider == "disabled" { return .None }
+    if provider == "auto" {
+        if available.is_empty() { return .None }
+        return .Some(available[0].clone())
+    }
+    for agent in available {
+        if agent.kind == provider { return .Some(agent.clone()) }
+    }
+    .None
+}
+
+priv fn prf_wa_is_object(raw: str) -> bool {
+    if raw.is_empty() { return false }
+    let kind: Option<std.json.Kind> = try std.json.Cursor.new(raw).kind()
+    kind is .Some(.Object)
+}
+
+priv fn prf_wa_canonical_config(selection_json: str, ids: Vec<str>) -> Option<str> {
+    if !prf_wa_is_object(selection_json) { return .None }
+    let stripped = model_choice_config_strip_binding(selection_json)
+    let parsed = model_choice_config_parse(selection_json)
+    let mut_model = parsed.model.clone()
+    if mut_model.is_empty() {
+        if ids.is_empty() { return .None }
+        mut_model = ids[0].clone()
+        let updated = model_choice_json_set(stripped, "model", std.json.encode(mut_model))
+        return .Some(updated)
+    }
+    .Some(stripped)
+}
+
+priv fn prf_wa_legacy_config(agent: PrFlowWatchAgent, provider: str, model: str, effort: str, fast: bool) -> Option<str> {
+    let ids = prf_wa_model_ids(agent.capabilities_json)
+    if ids.is_empty() { return .None }
+    let trimmed_model = model.trim().clone()
+    let resolved_model = if !trimmed_model.is_empty() && ids.contains(trimmed_model.clone()) {
+        trimmed_model.clone()
+    } else { ids[0].clone() }
+    let final_model = if provider != "auto" && provider != "disabled" && !trimmed_model.is_empty() {
+        trimmed_model
+    } else { resolved_model.clone() }
+    let resolved_effort: Option<str> = try crew_policy_capability_resolve_effort(agent.capabilities_json, resolved_model, .Some(effort.clone()))
+    let final_effort = resolved_effort ?? ""
+    let usable_fast: Option<bool> = try crew_policy_capability_usable_fast(agent.capabilities_json, resolved_model)
+    let final_fast = fast && (usable_fast ?? false)
+    if final_model.is_empty() { return .None }
+    let out = "{\"model\":${std.json.encode(final_model)}"
+    if !final_effort.is_empty() { out.push(",\"effort\":${std.json.encode(final_effort)}") }
+    if final_fast { out.push(",\"fast\":true") }
+    out.push("}")
+    .Some(out)
+}
+
+pub fn pr_flow_resolve_watch_agent(location_kind: str, distro: str,
+    windows_agents: Vec<PrFlowWatchAgent>, wsl_agents: Vec<PrFlowWatchAgent>,
+    settings: PrFlowWatchSettings) -> Option<PrFlowWatchAgentResolution> {
+    let use_wsl = location_kind == "wsl" &&
+        !(settings.wsl_provider == "auto" && settings.wsl_model.trim().is_empty() &&
+            settings.wsl_selection_json.is_empty())
+    let provider = if use_wsl { settings.wsl_provider.clone() } else { settings.provider.clone() }
+    let model = if use_wsl { settings.wsl_model.clone() } else { settings.model.clone() }
+    let effort = if use_wsl { settings.wsl_effort.clone() } else { settings.effort.clone() }
+    let fast = if use_wsl { settings.wsl_fast } else { settings.fast }
+    let selection_json = if use_wsl { settings.wsl_selection_json.clone() } else { settings.selection_json.clone() }
+    let pool = prf_wa_pool(location_kind, distro, windows_agents, wsl_agents)
+    let available = prf_wa_available(pool)
+    let chosen = prf_wa_choose(available, provider)
+    let .Some(agent) = chosen else { return .None }
+    let ids = prf_wa_model_ids(agent.capabilities_json)
+    let canonical: Option<str> = if !selection_json.is_empty() { prf_wa_canonical_config(selection_json, ids) } else { .None }
+    let config: Option<str> = if canonical is .Some(value) {
+        .Some(value)
+    } else {
+        prf_wa_legacy_config(agent, provider, model, effort, fast)
+    }
+    let .Some(config_json) = config else { return .None }
+    .Some(PrFlowWatchAgentResolution { agent_kind: agent.kind.clone(), config_json })
+}
+
+pub fn pr_flow_watch_agent_from_raw(raw: str) -> Option<PrFlowWatchAgent> {
+    if raw.len() > 1048576 { return .None }
+    let parsed: Option<PrFlowWatchAgent> = try prf_wa_from_raw(raw)
+    parsed
+}
+
+priv fn prf_wa_from_raw(raw: str) -> PrFlowWatchAgent fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    let kind = required(row, "kind")?
+    let capabilities = field_json(row, "capabilities")?
+    let caps = if capabilities.is_empty() || capabilities == "null" { "{}" } else { capabilities }
+    let mut_gui_auth = ""
+    if row.opt_field("presentationAuthStates")? is .Some(map) {
+        if map.kind()? is .Object {
+            if map.get_field("gui")? is .Some(value) {
+                if value.kind()? is .Str { mut_gui_auth = value.as_str()? }
+            }
+        }
+    }
+    PrFlowWatchAgent {
+        kind,
+        installed: row.bool_or("installed", false)?,
+        auth_state: row.str_or("authState", "unknown")?,
+        gui_auth_state: mut_gui_auth,
+        env_distro: row.str_or("envDistro", "")?,
+        capabilities_json: caps
+    }
+}

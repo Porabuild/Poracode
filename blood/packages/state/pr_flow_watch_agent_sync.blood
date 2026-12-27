@@ -1,0 +1,267 @@
+/// App-scoped pull-request watch helper synchronization: resolves the current
+/// helper per project, pushes only changed resolutions, serializes newer
+/// resolutions behind in-flight syncs per project, and retries only failed
+/// projects after the five-second backoff.
+namespace state
+
+pub struct PrFlowAgentSyncProject {
+    pub project_id: str = ""
+    pub location_kind: str = "posix"
+    pub distro: str = ""
+    pub windows_agents: Vec<protocol.PrFlowWatchAgent> = []
+    pub wsl_agents: Vec<protocol.PrFlowWatchAgent> = []
+}
+
+pub struct PrFlowAgentSyncRequest {
+    pub generation: u64 = 0
+    pub project_id: str = ""
+    pub agent_kind: str = ""
+    pub config_json: str = ""
+}
+
+pub struct PrFlowAgentSyncEntry {
+    pub project_id: str = ""
+    pub queue: Vec<PrFlowAgentSyncRequest> = []
+    pub in_flight: bool = false
+    pub token: u64 = 0
+    pub token_host: str = ""
+    pub token_epoch: u64 = 0
+    pub token_nonce: str = ""
+    pub token_endpoint: str = ""
+    pub in_flight_req: Option<PrFlowAgentSyncRequest> = .None
+    pub retry_due: u64 = 0
+    pub retry_req: Option<PrFlowAgentSyncRequest> = .None
+    pub completed: u64 = 0
+    pub failures: u64 = 0
+}
+
+pub struct PrFlowWatchAgentSyncState {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub enabled: bool = false
+    pub hydrated: bool = false
+    pub projects: Vec<PrFlowAgentSyncProject> = []
+    pub settings: protocol.PrFlowWatchSettings = protocol.PrFlowWatchSettings {}
+    pub signature: str = ""
+    pub entries: Vec<PrFlowAgentSyncEntry> = []
+    pub now_ms: u64 = 0
+    pub generation: u64 = 0
+    pub sends: u64 = 0
+    pub retries: u64 = 0
+    pub failures: u64 = 0
+    pub last_error: str = ""
+    pub revision: u64 = 0
+}
+
+pub const PR_FLOW_AGENT_SYNC_RETRY_MS: u64 = 5000
+
+priv fn prf_was_entry_index(entries: Vec<PrFlowAgentSyncEntry>, project_id: str) -> i64 {
+    for i in 0..entries.len() {
+        if entries[i].project_id == project_id { return i.to_i64() }
+    }
+    -1
+}
+
+priv fn prf_was_error_text(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return failure_text(reply.error) }
+    "Request failed"
+}
+
+priv fn prf_was_bind(mut s: PrFlowWatchAgentSyncState, mut c: Connection) {
+    if s.host==c.host_id && s.epoch==c.epoch && s.nonce==c.nonce && s.endpoint==c.endpoint {return}
+    // An old retry must never select an agent or project after a reconnect.
+    // The new owner's authenticated snapshot will configure a fresh queue.
+    for entry in s.entries {
+        if entry.in_flight {
+            pr_retire(mut c,entry.token,entry.token_host,entry.token_epoch,entry.token_nonce,entry.token_endpoint)
+        }
+    }
+    s=PrFlowWatchAgentSyncState {
+        host:c.host_id.clone(),epoch:c.epoch,nonce:c.nonce.clone(),endpoint:c.endpoint.clone(),
+        generation:s.generation+1,revision:s.revision+1
+    }
+}
+
+priv fn prf_was_pump(mut s: PrFlowWatchAgentSyncState, mut c: Connection) {
+    if c.phase != .Live || !s.enabled || !s.hydrated {return}
+    for i in 0..s.entries.len() {
+        if s.entries[i].in_flight || s.entries[i].queue.is_empty() { continue }
+        let request = s.entries[i].queue.try_remove(0)
+        let .Some(item) = request else { continue }
+        let body_opt: Option<str> = try protocol.pr_flow_watch_agent_sync_body(item.project_id, item.agent_kind, item.config_json)
+        let .Some(body) = body_opt else {
+            s.entries[i].failures += 1
+            s.failures += 1
+            s.last_error = "Invalid request"
+            if item.generation == s.generation {
+                s.entries[i].retry_due = s.now_ms + PR_FLOW_AGENT_SYNC_RETRY_MS
+                s.entries[i].retry_req = .Some(item)
+            }
+            s.revision += 1
+            continue
+        }
+        if !c.permits("pr-watch-agent-sync") {
+            s.entries[i].failures += 1
+            s.failures += 1
+            s.last_error = "Permission denied"
+            if item.generation == s.generation {
+                s.entries[i].retry_due = s.now_ms + PR_FLOW_AGENT_SYNC_RETRY_MS
+                s.entries[i].retry_req = .Some(item)
+            }
+            s.revision += 1
+            continue
+        }
+        let ticket: Option<u64> = try c.request_json("pr-watch-agent-sync", Command { body })
+        let .Some(token) = ticket else {
+            s.entries[i].failures += 1
+            s.failures += 1
+            s.last_error = "Permission denied"
+            if item.generation == s.generation {
+                s.entries[i].retry_due = s.now_ms + PR_FLOW_AGENT_SYNC_RETRY_MS
+                s.entries[i].retry_req = .Some(item)
+            }
+            s.revision += 1
+            continue
+        }
+        s.entries[i].in_flight = true
+        s.entries[i].token = token
+        s.entries[i].token_host = c.host_id.clone()
+        s.entries[i].token_epoch = c.epoch
+        s.entries[i].token_nonce = c.nonce.clone()
+        s.entries[i].token_endpoint = c.endpoint.clone()
+        s.entries[i].in_flight_req = .Some(item)
+        s.sends += 1
+        s.revision += 1
+    }
+}
+
+@derive(Copy)
+pub struct PrFlowAgentSyncFlags {
+    pub enabled: bool = false
+    pub hydrated: bool = false
+}
+
+pub fn PrFlowWatchAgentSyncState.configure(mut s: PrFlowWatchAgentSyncState, mut c: Connection,
+    flags: PrFlowAgentSyncFlags, projects: Vec<PrFlowAgentSyncProject>,
+    settings: protocol.PrFlowWatchSettings, now_ms: u64) {
+    prf_was_bind(mut s, mut c)
+    s.enabled = flags.enabled
+    s.hydrated = flags.hydrated
+    s.projects = projects.clone()
+    s.settings = settings.clone()
+    s.now_ms = now_ms
+    let resolved: Vec<PrFlowAgentSyncRequest> = []
+    if flags.enabled && flags.hydrated {
+        for project in projects {
+            let found = protocol.pr_flow_resolve_watch_agent(project.location_kind, project.distro,
+                project.windows_agents, project.wsl_agents, settings)
+            if found is .Some(value) {
+                resolved.push(PrFlowAgentSyncRequest {
+                    generation: 0, project_id: project.project_id.clone(),
+                    agent_kind: value.agent_kind.clone(), config_json: value.config_json.clone()
+                })
+            }
+        }
+    }
+    let signature = ""
+    for item in resolved {
+        signature.push(std.json.encode(item.project_id))
+        signature.push(std.json.encode(item.agent_kind))
+        signature.push(std.json.encode(item.config_json))
+    }
+    if signature == s.signature {return}
+    s.signature = move signature
+    s.generation += 1
+    // A new resolution cancels old retry timers. In-flight promises keep
+    // serializing; new resolutions queue behind them per project.
+    for entry in mut s.entries {
+        entry.retry_due = 0
+        entry.retry_req = .None
+    }
+    for item in resolved {
+        let idx = prf_was_entry_index(s.entries, item.project_id)
+        let request = PrFlowAgentSyncRequest {
+            generation: s.generation, project_id: item.project_id.clone(),
+            agent_kind: item.agent_kind.clone(), config_json: item.config_json.clone()
+        }
+        if idx < 0 {
+            let queue: Vec<PrFlowAgentSyncRequest> = [request]
+            s.entries.push(PrFlowAgentSyncEntry { project_id: item.project_id.clone(), queue })
+        } else {
+            s.entries[idx.to_u64()].queue.push(request)
+        }
+    }
+    s.revision += 1
+    prf_was_pump(mut s, mut c)
+}
+
+pub fn PrFlowWatchAgentSyncState.update(mut s: PrFlowWatchAgentSyncState, mut c: Connection) {
+    prf_was_bind(mut s, mut c)
+    let mut_processed = false
+    for i in 0..s.entries.len() {
+        if !s.entries[i].in_flight { continue }
+        if s.entries[i].token_host != c.host_id || s.entries[i].token_epoch != c.epoch ||
+            s.entries[i].token_nonce != c.nonce || s.entries[i].token_endpoint != c.endpoint {
+            continue
+        }
+        let token = s.entries[i].token
+        let .Some(reply) = c.receipt(token) else { continue }
+        s.entries[i].in_flight = false
+        s.entries[i].token = 0
+        let request = s.entries[i].in_flight_req.clone()
+        s.entries[i].in_flight_req = .None
+        mut_processed = true
+        if reply.ok() {
+            s.entries[i].completed += 1
+            s.last_error = ""
+        } else {
+            s.entries[i].failures += 1
+            s.failures += 1
+            s.last_error = prf_was_error_text(reply)
+            if request is .Some(item) {
+                if item.generation == s.generation {
+                    s.entries[i].retry_due = s.now_ms + PR_FLOW_AGENT_SYNC_RETRY_MS
+                    s.entries[i].retry_req = .Some(item)
+                }
+            }
+        }
+        s.revision += 1
+    }
+    if mut_processed { prf_was_pump(mut s, mut c) }
+}
+
+pub fn PrFlowWatchAgentSyncState.tick(mut s: PrFlowWatchAgentSyncState, mut c: Connection, now_ms: u64) {
+    prf_was_bind(mut s, mut c)
+    s.now_ms = now_ms
+    for i in 0..s.entries.len() {
+        if s.entries[i].in_flight { continue }
+        if s.entries[i].retry_req is .Some(request) && s.entries[i].retry_due != 0 && now_ms >= s.entries[i].retry_due {
+            let item = request.clone()
+            s.entries[i].retry_req = .None
+            s.entries[i].retry_due = 0
+            s.entries[i].queue.push(item)
+            s.retries += 1
+        }
+    }
+    prf_was_pump(mut s, mut c)
+}
+
+pub fn PrFlowWatchAgentSyncState.close(mut s: PrFlowWatchAgentSyncState, mut c: Connection) {
+    for entry in mut s.entries {
+        if entry.in_flight {
+            pr_retire(mut c,entry.token,entry.token_host,entry.token_epoch,entry.token_nonce,entry.token_endpoint)
+            entry.in_flight = false
+            entry.token = 0
+            entry.in_flight_req = .None
+        }
+        entry.queue.clear()
+        entry.retry_due = 0
+        entry.retry_req = .None
+    }
+    s.generation += 1
+    s.signature = ""
+    s.revision += 1
+}

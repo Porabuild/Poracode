@@ -1,0 +1,387 @@
+/// Pull-request checks completion estimator controller: records check history,
+/// fetches host workflow runs when local history cannot estimate, hydrates
+/// completed run details, and exposes a pure view model for the indicator.
+namespace state
+
+pub struct PrFlowChecksDetailPending {
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub run_id: u64 = 0
+}
+
+pub struct PrFlowChecksViewModel {
+    pub summary: protocol.ChecksSummary = protocol.ChecksSummary {}
+    pub sorted: Vec<protocol.Check> = []
+    pub sorted_names: Vec<str> = []
+    pub trigger_label: str = ""
+    pub progress_ratio: f64 = 0.0
+    pub percent_text: str = ""
+    pub ring_complete: str = ""
+    pub remaining_text: str = ""
+    pub remaining_short: str = ""
+    pub clock_text: str = ""
+    pub estimate_line: str = ""
+    pub overdue: bool = false
+    pub has_estimate: bool = false
+    pub show_estimate_line: bool = false
+    pub failed_text: str = ""
+    pub skipped_text: str = ""
+    pub header_counts: str = ""
+    pub header_mode: str = "empty"
+    pub empty_text: str = ""
+    pub scrollable: bool = true
+}
+
+pub struct PrFlowChecksEta {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub history: protocol.PrFlowChecksHistory = protocol.PrFlowChecksHistory {}
+    pub history_key: str = ""
+    pub location: str = ""
+    pub checks: Vec<protocol.Check> = []
+    pub runs: Vec<protocol.PrFlowWorkflowRun> = []
+    pub runs_at: i64 = 0
+    pub loading_runs: bool = false
+    pub failed_details: Vec<u64> = []
+    pub pending_details: Vec<PrFlowChecksDetailPending> = []
+    pub list_requests: u64 = 0
+    pub detail_requests: u64 = 0
+    pub revision: u64 = 0
+    pub last_error: str = ""
+    priv runs_token: u64 = 0
+    priv generation: u64 = 0
+    priv last_now_ms: i64 = 0
+}
+
+pub const PR_FLOW_CHECK_RUNS_TTL_MS: i64 = 120000
+pub const PR_FLOW_CHECK_MAX_HYDRATED_RUNS: u64 = 2
+
+priv fn prf_ce_cancel(mut s: PrFlowChecksEta, mut c: Connection) {
+    pr_retire(mut c,s.runs_token,s.host,s.epoch,s.nonce,s.endpoint)
+    s.runs_token=0
+    for item in s.pending_details {
+        pr_retire(mut c,item.token,item.host,item.epoch,item.nonce,item.endpoint)
+    }
+    s.pending_details.clear()
+    s.loading_runs=false
+    s.generation+=1
+}
+
+priv fn prf_ce_reset(mut s: PrFlowChecksEta, c: Connection) {
+    s.host = c.host_id.clone()
+    s.epoch = c.epoch
+    s.nonce = c.nonce.clone()
+    s.endpoint = c.endpoint.clone()
+    s.history = protocol.PrFlowChecksHistory {}
+    s.history_key = ""
+    s.location = ""
+    s.checks.clear()
+    s.runs.clear()
+    s.runs_at = 0
+    s.loading_runs = false
+    s.runs_token = 0
+    s.failed_details.clear()
+    s.pending_details.clear()
+    s.revision += 1
+}
+
+pub fn PrFlowChecksEta.sync(mut s: PrFlowChecksEta, mut c: Connection, project_id: str,
+    location: str, has_source: bool, forge: str, source_host: str, source_repository: str,
+    checks: Vec<protocol.Check>, now_ms: i64) -> bool {
+    if s.host != c.host_id {
+        if !s.host.is_empty() { prf_ce_cancel(mut s, mut c) }
+        prf_ce_reset(mut s, c)
+    } else if s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint {
+        if s.nonce == c.nonce && s.endpoint == c.endpoint {
+            prf_ce_cancel(mut s, mut c)
+            s.epoch = c.epoch
+            s.runs_token = 0
+            s.runs_at = 0
+        } else {
+            prf_ce_cancel(mut s, mut c)
+            prf_ce_reset(mut s, c)
+        }
+    }
+    s.last_now_ms = now_ms
+    let history_key = protocol.pr_flow_checks_history_key(project_id, has_source, forge, source_host, source_repository)
+    if s.history_key != history_key {
+        prf_ce_cancel(mut s, mut c)
+        s.history_key = history_key.clone()
+        s.location = location.clone()
+        s.runs.clear()
+        s.runs_at = 0
+        s.revision += 1
+    }
+    s.location = location.clone()
+    s.checks = checks.clone()
+    if protocol.pr_flow_checks_history_record(mut s.history, history_key, checks, now_ms) {
+        s.revision += 1
+    }
+    let mut_active = for check in checks.clone() {
+        if check.display().active() { break true }
+    } else { false }
+    if !mut_active {
+        if s.runs_token != 0 || !s.pending_details.is_empty() { prf_ce_cancel(mut s, mut c) }
+        return false
+    }
+    if has_source && forge != "github" { return false }
+    if location.is_empty() { return false }
+    if c.phase != .Live || !c.can_call("ghListWorkflowRuns") { return false }
+    if s.runs_at != 0 && now_ms >= s.runs_at && now_ms - s.runs_at < PR_FLOW_CHECK_RUNS_TTL_MS {
+        return false
+    }
+    if s.loading_runs { return false }
+    let payload = "{\"projectLocation\":$location}"
+    let ticket: Option<u64> = try c.call("ghListWorkflowRuns", payload)
+    let .Some(token) = ticket else { s.last_error = "Permission denied"; return false }
+    s.runs_token = token
+    s.loading_runs = true
+    s.list_requests += 1
+    s.generation += 1
+    true
+}
+
+struct PrfCeActive {
+    run_ids: Vec<u64> = []
+    names: Vec<str> = []
+    workflow_ids: Vec<u64> = []
+}
+
+priv fn prf_ce_active_workflows(checks: Vec<protocol.Check>, runs: Vec<protocol.PrFlowWorkflowRun>) -> PrfCeActive {
+    let active_run_ids: Vec<u64> = []
+    let active_names: Vec<str> = []
+    for check in checks.clone() {
+        if !check.display().active() { continue }
+        let parsed_run = protocol.pr_flow_parse_run_id(check.url)
+        if parsed_run is .Some(value) {
+            if !active_run_ids.contains(value) { active_run_ids.push(value) }
+        }
+        if !check.workflow_name.is_empty() && !active_names.contains(check.workflow_name.clone()) {
+            active_names.push(check.workflow_name.clone())
+        }
+    }
+    let active_workflow_ids: Vec<u64> = []
+    let mut_names = active_names.clone()
+    for run in runs.clone() {
+        let mut_match = active_run_ids.contains(run.id)
+        if !mut_match && !run.workflow_name.is_empty() && mut_names.contains(run.workflow_name.clone()) { mut_match = true }
+        if !mut_match { continue }
+        if run.workflow_id > 0 && !active_workflow_ids.contains(run.workflow_id) {
+            active_workflow_ids.push(run.workflow_id)
+        }
+        if !run.workflow_name.is_empty() && !mut_names.contains(run.workflow_name.clone()) {
+            mut_names.push(run.workflow_name.clone())
+        }
+    }
+    PrfCeActive { run_ids: active_run_ids, names: mut_names, workflow_ids: active_workflow_ids }
+}
+
+priv fn prf_ce_issue_details(mut s: PrFlowChecksEta, mut c: Connection, candidates: Vec<protocol.PrFlowWorkflowRun>) {
+    for run in candidates {
+        if s.pending_details.len() >= 4 { break }
+        let mut_pending = for item in s.pending_details.clone() {
+            if item.run_id == run.id { break true }
+        } else { false }
+        if mut_pending { continue }
+        let payload = "{\"projectLocation\":${s.location.clone()},\"runId\":${run.id}}"
+        let ticket: Option<u64> = try c.call("ghGetWorkflowRun", payload)
+        if ticket is .Some(token) {
+            s.pending_details.push(PrFlowChecksDetailPending {
+                token, host: s.host.clone(), epoch: s.epoch, nonce: s.nonce.clone(),
+                endpoint: s.endpoint.clone(), run_id: run.id
+            })
+            s.detail_requests += 1
+        } else {
+            if !s.failed_details.contains(run.id) { s.failed_details.push(run.id) }
+        }
+    }
+}
+
+pub fn PrFlowChecksEta.update(mut s: PrFlowChecksEta, mut c: Connection, now_ms: i64) {
+    s.last_now_ms = now_ms
+    if s.host != c.host_id {
+        if !s.host.is_empty() { prf_ce_cancel(mut s, mut c) }
+        prf_ce_reset(mut s, c)
+        return
+    }
+    if s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint {
+        if s.nonce == c.nonce && s.endpoint == c.endpoint && s.epoch != c.epoch {
+            prf_ce_cancel(mut s, mut c)
+            s.epoch = c.epoch
+            s.runs_token = 0
+            s.runs_at = 0
+        } else {
+            prf_ce_cancel(mut s, mut c)
+            prf_ce_reset(mut s, c)
+        }
+        return
+    }
+    if s.runs_token != 0 {
+        if c.receipt(s.runs_token) is .Some(reply) {
+            s.runs_token = 0
+            s.loading_runs = false
+            if reply.ok() {
+                let parsed = protocol.pr_flow_decode_workflow_runs(reply.data)
+                if parsed is .Some(runs) {
+                    s.runs = runs.clone()
+                    s.runs_at = now_ms
+                    s.last_error = ""
+                    s.revision += 1
+                    let active = prf_ce_active_workflows(s.checks, runs)
+                    let candidates: Vec<protocol.PrFlowWorkflowRun> = []
+                    for run in runs.clone() {
+                        if std.text.lower(run.status) != "completed" { continue }
+                        if s.history.recorded_runs.contains(run.id) { continue }
+                        if s.failed_details.contains(run.id) { continue }
+                        if active.workflow_ids.is_empty() && active.names.is_empty() { continue }
+                        let matched = active.workflow_ids.contains(run.workflow_id) ||
+                            (!run.workflow_name.is_empty() && active.names.contains(run.workflow_name.clone())) ||
+                            active.run_ids.contains(run.id)
+                        if !matched { continue }
+                        candidates.push(run.clone())
+                    }
+                    // Sort success first, then newest updatedAt first.
+                    let count = candidates.len()
+                    let i = 1u64
+                    while i < count {
+                        let current = candidates[i].clone()
+                        let cur_success = if std.text.lower(current.conclusion) == "success" { 0u64 } else { 1u64 }
+                        let cur_updated = protocol.timestamp_ms(current.updated_at)
+                        let mut_j = i
+                        while mut_j > 0 {
+                            let prev = candidates[mut_j - 1].clone()
+                            let prev_success = if std.text.lower(prev.conclusion) == "success" { 0u64 } else { 1u64 }
+                            let prev_updated = protocol.timestamp_ms(prev.updated_at)
+                            let before = prev_success < cur_success ||
+                                (prev_success == cur_success && prev_updated >= cur_updated)
+                            if before { break }
+                            candidates[mut_j] = prev
+                            mut_j -= 1
+                        }
+                        candidates[mut_j] = current
+                        i += 1
+                    }
+                    let chosen: Vec<protocol.PrFlowWorkflowRun> = []
+                    for idx in 0..candidates.len() {
+                        if chosen.len() >= PR_FLOW_CHECK_MAX_HYDRATED_RUNS { break }
+                        chosen.push(candidates[idx].clone())
+                    }
+                    prf_ce_issue_details(mut s, mut c, chosen)
+                } else {
+                    s.last_error = "invalid-response"
+                }
+            } else {
+                s.last_error = receipt_error_text(reply)
+            }
+        }
+    }
+    let mut_index = 0u64
+    while mut_index < s.pending_details.len() {
+        let item = s.pending_details[mut_index].clone()
+        let .Some(reply) = c.receipt(item.token) else { mut_index += 1; continue }
+        let _ = s.pending_details.try_remove(mut_index)
+        if item.host != s.host || item.epoch != s.epoch || item.nonce != s.nonce || item.endpoint != s.endpoint {
+            continue
+        }
+        if reply.ok() {
+            let parsed = protocol.pr_flow_decode_workflow_run(reply.data)
+            if parsed is .Some(run) {
+                if protocol.pr_flow_checks_history_record_run(mut s.history, s.history_key.clone(), run, now_ms) {
+                    s.revision += 1
+                } else {
+                    if !s.failed_details.contains(item.run_id) { s.failed_details.push(item.run_id) }
+                }
+            } else {
+                if !s.failed_details.contains(item.run_id) { s.failed_details.push(item.run_id) }
+            }
+        } else {
+            if !s.failed_details.contains(item.run_id) { s.failed_details.push(item.run_id) }
+        }
+    }
+}
+
+pub fn PrFlowChecksEta.close(mut s: PrFlowChecksEta, mut c: Connection) {
+    prf_ce_cancel(mut s, mut c)
+    s.revision += 1
+}
+
+pub fn PrFlowChecksEta.estimate_for(s: PrFlowChecksEta, checks: Vec<protocol.Check>, now_ms: i64) -> Option<protocol.PrFlowChecksEtaEstimate> {
+    protocol.pr_flow_checks_history_estimate(s.history, s.history_key, checks, s.runs, now_ms)
+}
+
+priv fn prf_ce_remaining_text(ms: i64) -> str {
+    if ms < 1000 { return "<1s" }
+    let seconds = (ms + 999) / 1000
+    protocol.format_elapsed(seconds.to_u64())
+}
+
+pub fn PrFlowChecksEta.view(s: PrFlowChecksEta, checks: Vec<protocol.Check>, now_ms: i64, locale: str) -> PrFlowChecksViewModel {
+    let summary = protocol.summarize_checks(checks.clone())
+    let sorted = protocol.sorted_checks(checks.clone())
+    let names: Vec<str> = []
+    for check in sorted.clone() { names.push(check.name.clone()) }
+    let estimate = s.estimate_for(checks, now_ms)
+    let mut_end_text = ""
+    let mut_remaining = ""
+    let mut_remaining_short = ""
+    let mut_clock = ""
+    let mut_overdue = false
+    let mut_has_estimate = false
+    if estimate is .Some(value) {
+        mut_has_estimate = true
+        mut_overdue = value.overdue
+        if !value.overdue {
+            mut_clock = pr_flow_clock_time(value.estimated_end_ms, locale)
+            mut_end_text = mut_clock.clone()
+            mut_remaining = prf_ce_remaining_text(value.remaining_ms)
+            mut_remaining_short = "~$mut_remaining"
+        }
+    }
+    let mut_estimate_line = ""
+    if summary.active > 0 && estimate is .Some(value) {
+        if value.overdue {
+            mut_estimate_line = "Taking longer than average"
+        } else {
+            mut_estimate_line = "Est. end $mut_clock (~$mut_remaining left)"
+        }
+    }
+    let trigger = protocol.pr_flow_checks_trigger_label(summary, mut_end_text)
+    let mut_header_counts = ""
+    let mut_header_mode = "empty"
+    if summary.total > 0 {
+        if summary.relevant == 0 {
+            mut_header_mode = "skipped"
+            mut_header_counts = "${summary.skipped} skipped"
+        } else {
+            mut_header_mode = "counts"
+            mut_header_counts = "${summary.passed}/${summary.relevant}"
+        }
+    }
+    let skipped_text = if summary.skipped > 0 { "${summary.skipped} skipped" } else { "" }
+    let failed_text = if summary.failed > 0 { "${summary.failed} failed" } else { "" }
+    PrFlowChecksViewModel {
+        summary: summary.clone(), sorted, sorted_names: names, trigger_label: trigger,
+        progress_ratio: protocol.pr_flow_checks_progress_ratio(summary),
+        percent_text: protocol.pr_flow_checks_percent(summary),
+        ring_complete: protocol.pr_flow_checks_ring_complete(summary),
+        remaining_text: mut_remaining, remaining_short: mut_remaining_short,
+        clock_text: mut_clock, estimate_line: mut_estimate_line,
+        overdue: mut_overdue, has_estimate: mut_has_estimate,
+        show_estimate_line: summary.active > 0 && mut_has_estimate,
+        failed_text, skipped_text, header_counts: mut_header_counts,
+        header_mode: mut_header_mode,
+        empty_text: if summary.total == 0 { "No checks reported for this PR." } else { "" },
+        scrollable: true
+    }
+}
+
+fn receipt_error_text(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return failure_text(reply.error) }
+    "Request failed"
+}

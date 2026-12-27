@@ -1,0 +1,348 @@
+/// Thread pull-request link/unlink and row control commands. All mutations use
+/// the host thread-command route or native pull-request procedures through
+/// Connection receipts, guarded by host/epoch authority and repository scope.
+namespace state
+
+pub struct PrFlowThreadPending {
+    pub token: u64 = 0
+    pub kind: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+}
+
+pub struct PrFlowThreadLinker {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub busy: bool = false
+    pub error: str = ""
+    pub pending: Option<PrFlowThreadPending> = .None
+    pub pending_link: Option<protocol.PrFlowThreadLink> = .None
+    pub pending_project_id: str = ""
+    pub pending_repository: str = ""
+    pub pending_pr_number: u64 = 0
+    pub last_result_kind: str = ""
+    pub last_result_ok: bool = false
+    pub last_linked: Option<protocol.PrFlowThreadLink> = .None
+    pub last_unlinked_key: str = ""
+    pub failed_link: Option<protocol.PrFlowThreadLink> = .None
+    pub revision: u64 = 0
+    priv generation: u64 = 0
+}
+
+pub fn pr_flow_thread_link_send(mut c: Connection, thread_id: str, link: protocol.PrFlowThreadLink, force: bool) -> Option<u64> {
+    if thread_id.is_empty() || c.phase != .Live || !c.permits("thread-command") { return .None }
+    let body = protocol.pr_flow_thread_link_command(thread_id, link, force)
+    let path = protocol.pr_flow_thread_command_path(thread_id)
+    let ticket: Option<u64> = try c.request_json("thread-command", Command { path, body })
+    ticket
+}
+
+pub fn pr_flow_thread_unlink_send(mut c: Connection, thread_id: str, project_id: str,
+    repository: str, pr_number: u64) -> Option<u64> {
+    if thread_id.is_empty() || project_id.is_empty() || repository.is_empty() || pr_number == 0 { return .None }
+    if c.phase != .Live || !c.permits("thread-command") { return .None }
+    let body = protocol.pr_flow_thread_unlink_command(thread_id, project_id, repository, pr_number)
+    let path = protocol.pr_flow_thread_command_path(thread_id)
+    let ticket: Option<u64> = try c.request_json("thread-command", Command { path, body })
+    ticket
+}
+
+priv fn prf_tpr_error_text(reply: Receipt) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return failure_text(reply.error) }
+    "Request failed"
+}
+
+priv fn prf_tpr_bind(mut s: PrFlowThreadLinker, mut c: Connection) {
+    if s.host != c.host_id {
+        if s.pending is .Some(pending) {
+            if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+                let _ = c.retract(pending.token)
+            }
+        }
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.pending = .None
+        s.busy = false
+        s.pending_link = .None
+        s.revision += 1
+    } else if s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint {
+        if s.pending is .Some(pending) {
+            if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+                let _ = c.retract(pending.token)
+            }
+        }
+        s.pending = .None
+        s.busy = false
+        s.pending_link = .None
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.revision += 1
+    }
+}
+
+pub fn PrFlowThreadLinker.link(mut s: PrFlowThreadLinker, mut c: Connection, thread_id: str,
+    link: protocol.PrFlowThreadLink, force: bool) -> bool {
+    prf_tpr_bind(mut s, mut c)
+    if s.busy { return false }
+    if thread_id.is_empty() || link.repository.is_empty() || link.project_id.is_empty() || link.number == 0 {
+        s.error = "Invalid link"
+        s.revision += 1
+        return false
+    }
+    let ticket = pr_flow_thread_link_send(mut c, thread_id, link, force)
+    let .Some(token) = ticket else {
+        s.error = "Permission denied"
+        s.revision += 1
+        return false
+    }
+    s.generation += 1
+    s.pending = .Some(PrFlowThreadPending {
+        token, kind: "link", host: c.host_id.clone(), epoch: c.epoch,
+        nonce: c.nonce.clone(), endpoint: c.endpoint.clone()
+    })
+    s.busy = true
+    s.error = ""
+    s.pending_link = .Some(link.clone())
+    s.pending_project_id = ""
+    s.pending_repository = ""
+    s.pending_pr_number = 0
+    s.failed_link = .None
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowThreadLinker.unlink(mut s: PrFlowThreadLinker, mut c: Connection, thread_id: str,
+    project_id: str, repository: str, pr_number: u64) -> bool {
+    prf_tpr_bind(mut s, mut c)
+    if s.busy { return false }
+    let repo = std.text.lower(repository.trim())
+    let ticket = pr_flow_thread_unlink_send(mut c, thread_id, project_id, repo, pr_number)
+    let .Some(token) = ticket else {
+        s.error = "Permission denied"
+        s.revision += 1
+        return false
+    }
+    s.generation += 1
+    s.pending = .Some(PrFlowThreadPending {
+        token, kind: "unlink", host: c.host_id.clone(), epoch: c.epoch,
+        nonce: c.nonce.clone(), endpoint: c.endpoint.clone()
+    })
+    s.busy = true
+    s.error = ""
+    s.pending_link = .None
+    s.pending_project_id = project_id.clone()
+    s.pending_repository = repo.clone()
+    s.pending_pr_number = pr_number
+    s.failed_link = .None
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowThreadLinker.update(mut s: PrFlowThreadLinker, mut c: Connection) {
+    prf_tpr_bind(mut s, mut c)
+    let .Some(pending) = s.pending.clone() else { return }
+    if pending.host != c.host_id || pending.epoch != c.epoch || pending.nonce != c.nonce || pending.endpoint != c.endpoint {
+        return
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return }
+    s.pending = .None
+    s.busy = false
+    s.last_result_kind = pending.kind.clone()
+    if reply.ok() {
+        s.last_result_ok = true
+        s.error = ""
+        if pending.kind == "link" {
+            s.last_linked = s.pending_link.clone()
+            s.failed_link = .None
+        } else if pending.kind == "unlink" {
+            s.last_unlinked_key = "${s.pending_project_id}\x00${s.pending_repository}#${s.pending_pr_number}"
+        }
+    } else {
+        s.last_result_ok = false
+        s.error = prf_tpr_error_text(reply)
+        if pending.kind == "link" { s.failed_link = s.pending_link.clone() }
+    }
+    s.pending_link = .None
+    s.pending_project_id = ""
+    s.pending_repository = ""
+    s.pending_pr_number = 0
+    s.revision += 1
+}
+
+pub fn PrFlowThreadLinker.close(mut s: PrFlowThreadLinker, mut c: Connection) {
+    if s.pending is .Some(pending) {
+        if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+            let _ = c.retract(pending.token)
+        }
+        s.pending = .None
+    }
+    s.busy = false
+    s.pending_link = .None
+    s.generation += 1
+    s.revision += 1
+}
+
+// ---- Thread row pull-request controls ----
+
+pub struct PrFlowThreadControlPending {
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub kind: str = ""
+    pub pr_number: u64 = 0
+    pub project_id: str = ""
+    pub repository: str = ""
+}
+
+pub struct PrFlowThreadControlResult {
+    pub ok: bool = false
+    pub kind: str = ""
+    pub pr_number: u64 = 0
+    pub error: str = ""
+    pub needs_refresh: bool = false
+}
+
+pub struct PrFlowThreadControl {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub busy: bool = false
+    pub pending: Option<PrFlowThreadControlPending> = .None
+    pub last: PrFlowThreadControlResult = PrFlowThreadControlResult {}
+    pub error: str = ""
+    pub revision: u64 = 0
+    priv generation: u64 = 0
+}
+
+priv fn prf_tpc_bind(mut s: PrFlowThreadControl, mut c: Connection) {
+    if s.host != c.host_id {
+        if s.pending is .Some(pending) {
+            if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+                let _ = c.retract(pending.token)
+            }
+        }
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.pending = .None
+        s.busy = false
+        s.revision += 1
+    } else if s.epoch != c.epoch || s.nonce != c.nonce || s.endpoint != c.endpoint {
+        if s.pending is .Some(pending) {
+            if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+                let _ = c.retract(pending.token)
+            }
+        }
+        s.pending = .None
+        s.busy = false
+        s.epoch = c.epoch
+        s.nonce = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.revision += 1
+    }
+}
+
+pub struct PrFlowThreadControlRequest {
+    pub source: Option<protocol.Source> = .None
+    pub location: str = ""
+    pub project_id: str = ""
+    pub current_project: str = ""
+    pub current_repository: str = ""
+    pub repository: str = ""
+    pub pr_number: u64 = 0
+    pub head_sha: str = ""
+    pub action: protocol.PrFlowThreadControlAction = protocol.PrFlowThreadControlAction { kind: "" }
+}
+
+pub fn PrFlowThreadControl.request(mut s: PrFlowThreadControl, mut c: Connection,
+    request: PrFlowThreadControlRequest) -> bool {
+    prf_tpc_bind(mut s, mut c)
+    if s.busy { return false }
+    // Fail closed when the linked PR belongs to another project/repository.
+    if request.project_id != request.current_project { return false }
+    if !protocol.pr_flow_repositories_match(request.repository, request.current_repository) { return false }
+    if request.location.is_empty() || request.pr_number == 0 { return false }
+    if request.action.kind == "merge" && (request.action.method != "merge" && request.action.method != "squash" && request.action.method != "rebase") { return false }
+    if request.action.kind == "draft" && !protocol.pr_flow_thread_control_scoped_draft_allowed(request.source) { return false }
+    if request.action.kind == "update-branch" {
+        if request.source is .Some(src) {
+            if !src.capabilities.update_branch && !src.capabilities.rebase_branch { return false }
+        }
+    }
+    if request.action.admin {
+        if request.source is .Some(src) {
+            if !src.capabilities.admin_merge { return false }
+        }
+    }
+    let operation = protocol.pr_flow_thread_control_operation(request.source, request.action, request.head_sha)
+    if operation.is_empty() { return false }
+    if !c.can_call(operation) {
+        s.error = "Permission denied"
+        s.revision += 1
+        return false
+    }
+    let payload_opt: Option<str> = try protocol.pr_flow_thread_control_payload(request.source, request.location, request.pr_number, request.action, request.head_sha)
+    let .Some(payload) = payload_opt else { s.error = "Invalid request"; s.revision += 1; return false }
+    let ticket: Option<u64> = try c.call(operation, payload)
+    let .Some(token) = ticket else { s.error = "Permission denied"; s.revision += 1; return false }
+    s.generation += 1
+    s.pending = .Some(PrFlowThreadControlPending {
+        token, host: c.host_id.clone(), epoch: c.epoch, nonce: c.nonce.clone(),
+        endpoint: c.endpoint.clone(), kind: request.action.kind.clone(), pr_number: request.pr_number,
+        project_id: request.project_id.clone(), repository: std.text.lower(request.repository.trim())
+    })
+    s.busy = true
+    s.error = ""
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowThreadControl.update(mut s: PrFlowThreadControl, mut c: Connection) {
+    prf_tpc_bind(mut s, mut c)
+    let .Some(pending) = s.pending.clone() else { return }
+    if pending.host != c.host_id || pending.epoch != c.epoch || pending.nonce != c.nonce || pending.endpoint != c.endpoint {
+        return
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return }
+    s.pending = .None
+    s.busy = false
+    if reply.ok() {
+        s.error = ""
+        s.last = PrFlowThreadControlResult {
+            ok: true, kind: pending.kind.clone(), pr_number: pending.pr_number,
+            error: "", needs_refresh: true
+        }
+    } else {
+        let message = prf_tpr_error_text(reply)
+        s.error = message.clone()
+        s.last = PrFlowThreadControlResult {
+            ok: false, kind: pending.kind.clone(), pr_number: pending.pr_number,
+            error: message, needs_refresh: false
+        }
+    }
+    s.revision += 1
+}
+
+pub fn PrFlowThreadControl.close(mut s: PrFlowThreadControl, mut c: Connection) {
+    if s.pending is .Some(pending) {
+        if pending.host == c.host_id && pending.epoch == c.epoch && pending.nonce == c.nonce && pending.endpoint == c.endpoint {
+            let _ = c.retract(pending.token)
+        }
+        s.pending = .None
+    }
+    s.busy = false
+    s.generation += 1
+    s.revision += 1
+}

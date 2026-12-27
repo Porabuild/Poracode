@@ -1,0 +1,345 @@
+/// Viewed-file fingerprints, host result decoding and the device-local mark
+/// store shared by every client. The fingerprint format is byte-compatible
+/// with older releases so persisted ticks keep working.
+namespace protocol
+
+/// Device-local storage key for review viewed marks. Bump only when the
+/// persisted shape changes; an older key is ignored.
+pub const PR_ACTIONS_VIEWED_STORAGE_KEY: str = "poracode.pr-viewed-files.v2"
+
+/// Oldest scopes are dropped past this cap.
+pub const PR_ACTIONS_VIEWED_MAX_SCOPES: u64 = 200
+
+@derive(Copy, Eq)
+pub enum PrActionsViewedState { Viewed, Changed, Unread }
+
+pub fn PrActionsViewedState.wire(s: PrActionsViewedState) -> str {
+    match s {
+        .Viewed => "viewed"
+        .Changed => "changed"
+        .Unread => "unread"
+    }
+}
+
+pub struct PrActionsViewedFile {
+    pub path: str = ""
+    pub fingerprint: str = ""
+}
+
+pub struct PrActionsViewedResult {
+    pub storage: str = "host"
+    pub files: Vec<PrActionsViewedFile> = []
+    pub current_files: Option<Vec<PrActionsViewedFile>> = .None
+    pub diff_hash: Option<str> = .None
+}
+
+pub struct PrActionsViewedScope {
+    pub scope: str = ""
+    pub marks: Vec<PrActionsViewedFile> = []
+}
+
+pub struct PrActionsViewedMarks {
+    pub scopes: Vec<PrActionsViewedScope> = []
+}
+
+pub struct PrActionsViewedAbsorb {
+    pub marks: PrActionsViewedMarks = PrActionsViewedMarks {}
+    pub changed: bool = false
+}
+
+priv fn pr_actions_fnv1a32_utf16(value: str) -> u32 {
+    let hash = 0x811c9dc5u32
+    for cp in value.chars() {
+        let digit: u32 = cp
+        if cp >= 0x10000 {
+            let pair = cp - 0x10000
+            hash = (hash ^ (0xd800u32 + (pair >> 10u32))).wrapping_mul(0x01000193u32)
+            digit = 0xdc00u32 + (pair & 0x3ffu32)
+        }
+        hash = (hash ^ digit).wrapping_mul(0x01000193u32)
+    }
+    hash
+}
+
+priv fn pr_actions_utf16_len(value: str) -> u64 {
+    let count = 0u64
+    for cp in value.chars() {
+        if cp >= 0x10000 { count += 2 } else { count += 1 }
+    }
+    count
+}
+
+/// Fingerprint of one file's patch and line stats. Kept byte-for-byte
+/// compatible with the version-two device-local viewed marks.
+pub fn pr_actions_viewed_fingerprint(patch: Option<str>, additions: i64,
+    deletions: i64) -> str {
+    let .Some(text) = patch else {
+        return "pending:$additions:$deletions"
+    }
+    let length = pr_actions_utf16_len(text)
+    let hash = pr_actions_fnv1a32_utf16(text)
+    "ready:$additions:$deletions:$length:$hash"
+}
+
+/// Device-local viewed scope: sourced reviews never share the legacy key.
+pub fn pr_actions_viewed_scope(source: Option<Source>, project_id: str,
+    number: u64) -> str {
+    let identity = source_identity(source)
+    if !identity.is_empty() { return "$identity#$number" }
+    "legacy:$project_id#$number"
+}
+
+/// Cached files and diffs stay hidden until they belong to the row on screen.
+pub fn pr_actions_viewed_cache_matches(row: Option<Source>, cached: Option<Source>) -> bool {
+    source_identity(row) == source_identity(cached)
+}
+
+pub fn pr_actions_viewed_lookup(marks: PrActionsViewedMarks, scope: str,
+    path: str) -> Option<str> {
+    for entry in marks.scopes {
+        if entry.scope != scope { continue }
+        for item in entry.marks {
+            if item.path == path { return .Some(item.fingerprint.clone()) }
+        }
+    }
+    .None
+}
+
+/// Replace, add or clear one file mark. Touching a scope moves it to the end
+/// of the bounded scope list; an empty scope disappears.
+pub fn pr_actions_viewed_with_mark(marks: PrActionsViewedMarks, scope: str, path: str,
+    fingerprint: Option<str>) -> PrActionsViewedMarks {
+    let out: Vec<PrActionsViewedScope> = []
+    let target: Vec<PrActionsViewedFile> = []
+    for entry in marks.scopes {
+        if entry.scope == scope {
+            for item in entry.marks { target.push(item.clone()) }
+        } else {
+            out.push(entry.clone())
+        }
+    }
+    let next_marks: Vec<PrActionsViewedFile> = []
+    let replaced = false
+    for item in target {
+        if item.path == path {
+            replaced = true
+            if fingerprint is .Some(value) {
+                next_marks.push(PrActionsViewedFile { path: item.path.clone(), fingerprint: value.clone() })
+            }
+        } else {
+            next_marks.push(item.clone())
+        }
+    }
+    if !replaced && fingerprint is .Some(value) {
+        next_marks.push(PrActionsViewedFile { path: path.clone(), fingerprint: value.clone() })
+    }
+    if !next_marks.is_empty() {
+        out.push(PrActionsViewedScope { scope: scope.clone(), marks: move next_marks })
+    }
+    if out.len() > PR_ACTIONS_VIEWED_MAX_SCOPES {
+        let drop = out.len() - PR_ACTIONS_VIEWED_MAX_SCOPES
+        let kept: Vec<PrActionsViewedScope> = []
+        for i in drop..out.len() { kept.push(out[i].clone()) }
+        out = move kept
+    }
+    PrActionsViewedMarks { scopes: move out }
+}
+
+priv fn pr_actions_viewed_change_stats(fingerprint: str) -> Option<str> {
+    let body = ""
+    if fingerprint.starts_with("pending:") {
+        body = fingerprint[8..fingerprint.len()].clone()
+    } else if fingerprint.starts_with("ready:") {
+        body = fingerprint[6..fingerprint.len()].clone()
+    } else {
+        return .None
+    }
+    let colon_opt: Option<u64> = try body.find(":")
+    let .Some(colon) = colon_opt else { return .None }
+    let additions = body[0..colon].clone()
+    let rest = body[colon + 1..body.len()].clone()
+    let next_opt: Option<u64> = try rest.find(":")
+    let deletions = if next_opt is .Some(next) {
+        rest[0..next].clone()
+    } else {
+        rest.clone()
+    }
+    .Some("$additions:$deletions")
+}
+
+/// State of one file against its saved mark. A pending mark matches a ready
+/// fingerprint with identical additions/deletions, and vice versa.
+pub fn pr_actions_viewed_file_state(marks: PrActionsViewedMarks, scope: str, path: str,
+    fingerprint: str) -> PrActionsViewedState {
+    let saved_opt = pr_actions_viewed_lookup(marks, scope, path)
+    let .Some(saved) = saved_opt else { return .Unread }
+    if saved == fingerprint { return .Viewed }
+    if fingerprint.starts_with("pending:") {
+        return if pr_actions_viewed_change_stats(saved) ==
+            pr_actions_viewed_change_stats(fingerprint) { .Viewed } else { .Changed }
+    }
+    if saved.starts_with("pending:") && fingerprint.starts_with("ready:") {
+        return if pr_actions_viewed_change_stats(saved) ==
+            pr_actions_viewed_change_stats(fingerprint) { .Viewed } else { .Changed }
+    }
+    .Changed
+}
+
+/// Replace a pre-diff pending tick with its loaded patch fingerprint when the
+/// stats still match, so a later push can show Changed.
+pub fn pr_actions_viewed_absorb_ready(marks: PrActionsViewedMarks, scope: str,
+    entries: Vec<PrActionsViewedFile>) -> PrActionsViewedAbsorb {
+    let current = marks.clone()
+    let changed = false
+    for entry in entries {
+        let saved = pr_actions_viewed_lookup(current, scope, entry.path)
+        let .Some(value) = saved else { continue }
+        if !value.starts_with("pending:") || !entry.fingerprint.starts_with("ready:") { continue }
+        if pr_actions_viewed_file_state(current, scope, entry.path, entry.fingerprint) != .Viewed {
+            continue
+        }
+        current = pr_actions_viewed_with_mark(current, scope, entry.path, .Some(entry.fingerprint.clone()))
+        changed = true
+    }
+    PrActionsViewedAbsorb { marks: current, changed }
+}
+
+priv fn pr_actions_viewed_parse(raw: str) -> PrActionsViewedMarks fails { std.json.Bad, Rejection } {
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let result = PrActionsViewedMarks {}
+    while root.next_field()? is .Some(field) {
+        let scope_name = field.key_str()?
+        let scope_cursor = field.value
+        if !(scope_cursor.kind()? is .Object) { fail .Invalid }
+        let marks: Vec<PrActionsViewedFile> = []
+        while scope_cursor.next_field()? is .Some(item) {
+            let path = item.key_str()?
+            let value_cursor = item.value
+            if !(value_cursor.kind()? is .Str) { fail .Invalid }
+            let fingerprint = value_cursor.as_str()?
+            let found = for i in 0..marks.len() {
+                if marks[i].path == path {
+                    marks[i].fingerprint = fingerprint.clone()
+                    break true
+                }
+            } else { false }
+            if !found {
+                marks.push(PrActionsViewedFile { path, fingerprint })
+            }
+        }
+        let replaced = for i in 0..result.scopes.len() {
+            if result.scopes[i].scope == scope_name {
+                result.scopes[i].marks = marks.clone()
+                break true
+            }
+        } else { false }
+        if !replaced {
+            result.scopes.push(PrActionsViewedScope { scope: scope_name, marks })
+        }
+    }
+    move result
+}
+
+/// Read marks from the stored value under `PR_ACTIONS_VIEWED_STORAGE_KEY`.
+/// Missing, malformed or older-shape data degrades to no marks.
+pub fn pr_actions_viewed_read(raw: Option<str>) -> PrActionsViewedMarks {
+    let .Some(value) = raw else { return PrActionsViewedMarks {} }
+    let parsed: Option<PrActionsViewedMarks> = try pr_actions_viewed_parse(value)
+    let .Some(marks) = parsed else { return PrActionsViewedMarks {} }
+    marks
+}
+
+/// Serialize marks for device storage; keys keep insertion order.
+pub fn pr_actions_viewed_write(marks: PrActionsViewedMarks) -> str {
+    let out = "{"
+    let first_scope = true
+    for entry in marks.scopes {
+        if !first_scope { out.push(",") }
+        first_scope = false
+        out.push("${std.json.encode(entry.scope)}:{")
+        let first_path = true
+        for item in entry.marks {
+            if !first_path { out.push(",") }
+            first_path = false
+            out.push("${std.json.encode(item.path)}:${std.json.encode(item.fingerprint)}")
+        }
+        out.push("}")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn pr_actions_viewed_is_sha256_hex(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    true
+}
+
+priv fn pr_actions_viewed_parse_files(list: std.json.Cursor) -> Vec<PrActionsViewedFile>
+    fails { std.json.Bad, Rejection } {
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let items = list
+    let out: Vec<PrActionsViewedFile> = []
+    while items.next_elem()? is .Some(item) {
+        if out.len() >= 50000 { fail .Limit }
+        if !(item.kind()? is .Object) { fail .Invalid }
+        out.push(PrActionsViewedFile {
+            path: item.field("path")?.as_str()?
+            fingerprint: item.field("fingerprint")?.as_str()?
+        })
+    }
+    move out
+}
+
+priv fn pr_actions_viewed_parse_result(data: str) -> PrActionsViewedResult
+    fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let root = std.json.Cursor.new(data)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let storage = root.field("storage")?.as_str()?
+    if storage != "forge" && storage != "host" { fail .Invalid }
+    let files = pr_actions_viewed_parse_files(root.field("files")?)?
+    let current: Option<Vec<PrActionsViewedFile>> = .None
+    if root.opt_field("currentFiles")? is .Some(list) && !(list.kind()? is .Null) {
+        current = .Some(pr_actions_viewed_parse_files(list)?)
+    }
+    let hash: Option<str> = .None
+    if root.opt_field("diffHash")? is .Some(value) && !(value.kind()? is .Null) {
+        let text = value.as_str()?
+        if !pr_actions_viewed_is_sha256_hex(text) { fail .Invalid }
+        hash = .Some(text)
+    }
+    PrActionsViewedResult {
+        storage, files, current_files: current, diff_hash: hash
+    }
+}
+
+pub fn pr_actions_decode_viewed_result(data: str) -> Option<PrActionsViewedResult> {
+    let parsed: Option<PrActionsViewedResult> = try pr_actions_viewed_parse_result(data)
+    parsed
+}
+
+/// Scoped payload for reading every viewed mark of one review.
+pub fn pr_actions_viewed_read_payload(scope: PrActionsScope) -> str fails { Rejection } {
+    pr_actions_base_payload(scope)?
+}
+
+/// Scoped payload for setting or clearing one file's viewed mark.
+pub fn pr_actions_viewed_set_payload(scope: PrActionsScope, path: str,
+    fingerprint: Option<str>) -> str fails { Rejection } {
+    if path.is_empty() || path.len() > 4096 { fail .Invalid }
+    let fp = if fingerprint is .Some(value) {
+        if value.is_empty() || value.len() > 256 { fail .Invalid }
+        std.json.encode(value)
+    } else { "null" }
+    let base = pr_actions_base_payload(scope)?
+    let body = base[0..base.len() - 1].clone()
+    "${body},\"path\":${std.json.encode(path)},\"fingerprint\":$fp}"
+}

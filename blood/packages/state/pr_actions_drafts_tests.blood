@@ -1,0 +1,94 @@
+namespace state
+
+priv fn pr_actions_drafts_t_new() -> protocol.PrActionsNewDraft {
+    protocol.PrActionsNewDraft {
+        path: "a.ts", side: .Right, line: 3, body: "note", head_sha: "aaaaaaa"
+    }
+}
+
+test "review drafts add, edit and delete drafts per review" {
+    let store = PrReviewDrafts.new()
+    let first = store.add("r#1", pr_actions_drafts_t_new())
+    assert first == "draft-1"
+    let second = store.add("r#2", protocol.PrActionsNewDraft { body: "other review", ..pr_actions_drafts_t_new() })
+    assert second == "draft-2"
+    assert store.update("r#1", first, "edited")
+    let first_review = store.stored("r#1")
+    assert first_review.len() == 1
+    assert first_review[0].id == first && first_review[0].body == "edited"
+    assert first_review[0].path == "a.ts" && first_review[0].side == .Right
+    assert first_review[0].line == 3 && first_review[0].head_sha == "aaaaaaa"
+    assert store.stored("r#2").len() == 1
+    assert store.remove("r#1", first)
+    assert store.stored("r#1").is_empty()
+    assert store.stored("r#2").len() == 1
+    assert store.count("r#2") == 1
+}
+
+test "review drafts ignore no-op edits, removals and outdated sweeps" {
+    let store = PrReviewDrafts.new()
+    let id = store.add("r#1", pr_actions_drafts_t_new())
+    let before_revision = store.revision
+    let before = store.stored("r#1")
+    assert !store.update("r#1", id, "note")
+    assert !store.remove("r#1", "missing")
+    assert !store.remove_many("r#1", ["missing"])
+    assert !store.remove_outdated("r#1", .Some("aaaaaaa"))
+    assert store.revision == before_revision
+    let after = store.stored("r#1")
+    assert after.len() == before.len() && after[0].body == before[0].body
+}
+
+test "review drafts tell current drafts from outdated ones and remove only outdated" {
+    let store = PrReviewDrafts.new()
+    store.add("r#1", pr_actions_drafts_t_new())
+    store.add("r#1", protocol.PrActionsNewDraft { head_sha: "bbbbbbb", body: "old", ..pr_actions_drafts_t_new() })
+    let all = store.stored("r#1")
+    assert all.len() == 2
+    let current = protocol.pr_actions_current_drafts(all, .Some("aaaaaaa"))
+    assert current.len() == 1 && current[0].body == "note"
+    assert protocol.pr_actions_current_drafts(all, .None).is_empty()
+    assert store.current("r#1", .Some("aaaaaaa")).len() == 1
+    assert store.remove_outdated("r#1", .Some("aaaaaaa"))
+    let remaining = store.stored("r#1")
+    assert remaining.len() == 1 && remaining[0].body == "note"
+    assert !store.remove_outdated("r#1", .None)
+    assert store.stored("r#1").len() == 1
+}
+
+test "review drafts remove the drafts a submission carried" {
+    let store = PrReviewDrafts.new()
+    let one = store.add("r#1", pr_actions_drafts_t_new())
+    store.add("r#1", protocol.PrActionsNewDraft { body: "kept", ..pr_actions_drafts_t_new() })
+    assert store.remove_many("r#1", [one])
+    let remaining = store.stored("r#1")
+    assert remaining.len() == 1 && remaining[0].body == "kept"
+}
+
+test "review drafts keep drafts from another source for the same review number" {
+    let store = PrReviewDrafts.new()
+    store.add("r#1@github.com/acct-a", pr_actions_drafts_t_new())
+    store.add("r#1@gitlab.example", protocol.PrActionsNewDraft { body: "other host", ..pr_actions_drafts_t_new() })
+    assert store.stored("r#1@github.com/acct-a").len() == 1
+    assert store.stored("r#1@gitlab.example").len() == 1
+    assert store.remove_outdated("r#1@gitlab.example", .Some("bbbbbbb"))
+    assert store.stored("r#1@gitlab.example").is_empty()
+    assert store.stored("r#1@github.com/acct-a").len() == 1
+}
+
+test "review text drafts persist per review field until cleared" {
+    let texts = PrReviewTextDrafts.new()
+    assert texts.get("r#1", "review").is_none()
+    assert texts.set("r#1", "review", .Some("Keep the summary"))
+    assert texts.get("r#1", "review") is .Some(value) && value == "Keep the summary"
+    assert !texts.set("r#1", "review", .Some("Keep the summary"))
+    assert texts.set("r#1", "comment", .Some("Separate field"))
+    let revision = texts.revision
+    assert texts.set("r#1", "review", .None)
+    assert texts.get("r#1", "review").is_none()
+    assert texts.get("r#1", "comment") is .Some(value) && value == "Separate field"
+    assert !texts.set("r#1", "missing", .None)
+    assert texts.revision == revision + 1
+    texts.reset()
+    assert texts.get("r#1", "comment").is_none()
+}

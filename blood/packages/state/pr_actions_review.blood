@@ -1,0 +1,285 @@
+/// Review submission and comment action state on the active Connection.
+/// Drafts are removed only after the host accepts them; a failure or changed
+/// head keeps every draft and the summary so the reviewer can retry.
+namespace state
+
+/// One review composer: decision, summary draft, line draft store and the
+/// active host receipt. Parent views read these fields and call the methods.
+pub struct PrReviewActions {
+    pub scope: protocol.PrActionsScope = protocol.PrActionsScope {}
+    pub draft_key: str = ""
+    /// Whether this source advertises draft review submission.
+    pub drafts_supported: bool = false
+    pub disabled: bool = false
+    pub hidden: bool = false
+    pub pr_state: Option<str> = .None
+    pub read_only: bool = false
+    /// True when the review row and details are loaded for this scope.
+    pub details_ready: bool = false
+    pub open: bool = false
+    pub decision: str = "comment"
+    pub error: str = ""
+    pub error_seq: u64 = 0
+    pub notice: str = ""
+    pub notice_seq: u64 = 0
+    pub submitting: bool = false
+    pub submitted: u64 = 0
+    priv client:str=""
+    priv endpoint:str=""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub drafts: PrReviewDrafts = PrReviewDrafts {}
+    pub texts: PrReviewTextDrafts = PrReviewTextDrafts {}
+    priv pending_token: u64 = 0
+    priv pending_host: str = ""
+    priv pending_epoch: u64 = 0
+    priv pending_drafted: bool = false
+    priv pending_ids: Vec<str> = []
+    priv pending_draft_key: str = ""
+    priv pending_decision: str = ""
+}
+
+pub fn PrReviewActions.new(scope: protocol.PrActionsScope, draft_key: str,
+    drafts_supported: bool) -> PrReviewActions {
+    PrReviewActions { scope: scope.clone(), draft_key: draft_key.clone(), drafts_supported }
+}
+
+/// Bind the state to its host generation. A switch drops any pending waiter
+/// instead of applying an old host's reply to a new connection.
+pub fn PrReviewActions.bind(mut s: PrReviewActions, mut c: Connection) {
+    if s.host.is_empty() {
+        s.client=c.nonce.clone()
+        s.endpoint=c.endpoint.clone()
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+        return
+    }
+    if s.host == c.host_id && s.client==c.nonce && s.endpoint==c.endpoint && s.epoch == c.epoch { return }
+    if s.pending_token != 0 {
+        pr_detach(mut c,s.pending_token,s.pending_host,s.pending_epoch,s.client,s.endpoint)
+        s.error = "Connection changed. Refresh before submitting again."
+        s.error_seq += 1
+    }
+    s.pending_token = 0
+    s.submitting = false
+    s.pending_ids.clear()
+    // Drafts stay with their authenticated owner. Only a reconnect of
+    // this same client can rebind their consumer to a new epoch.
+    if s.host==c.host_id && s.client==c.nonce && s.endpoint==c.endpoint {s.epoch=c.epoch}
+}
+
+pub fn PrReviewActions.head_sha(s: PrReviewActions) -> Option<str> {
+    if s.scope.head_sha.is_empty() { return .None }
+    .Some(s.scope.head_sha.clone())
+}
+
+/// Drafts a submission may carry: current-head drafts when the host supports
+/// review drafts, otherwise nothing.
+pub fn PrReviewActions.current_drafts(s: PrReviewActions) -> Vec<protocol.PrActionsDraftComment> {
+    if !s.drafts_supported { return [] }
+    s.drafts.current(s.draft_key, s.head_sha())
+}
+
+pub fn PrReviewActions.draft_count(s: PrReviewActions) -> u64 {
+    s.current_drafts().len()
+}
+
+pub fn PrReviewActions.stored_draft_count(s: PrReviewActions) -> u64 {
+    if !s.drafts_supported { return 0 }
+    s.drafts.count(s.draft_key)
+}
+
+pub fn PrReviewActions.outdated_count(s: PrReviewActions) -> u64 {
+    if !s.drafts_supported { return 0 }
+    let total = s.drafts.count(s.draft_key)
+    let current = s.draft_count()
+    if total > current { total - current } else { 0 }
+}
+
+pub fn PrReviewActions.sends_drafts(s: PrReviewActions) -> bool {
+    s.drafts_supported && s.draft_count() > 0
+}
+
+pub fn PrReviewActions.too_many(s: PrReviewActions) -> bool {
+    protocol.pr_actions_review_too_many(s.current_drafts().len())
+}
+
+pub fn PrReviewActions.body(s: PrReviewActions) -> str {
+    let value = s.texts.get(s.draft_key, "review")
+    let .Some(text) = value else { return "" }
+    text
+}
+
+pub fn PrReviewActions.set_body(mut s: PrReviewActions, value: Option<str>) -> bool {
+    s.texts.set(s.draft_key, "review", value)
+}
+
+pub fn PrReviewActions.trigger_visible(s: PrReviewActions) -> bool {
+    protocol.pr_actions_review_trigger_visible(s.hidden, s.pr_state)
+}
+
+pub fn PrReviewActions.trigger_disabled(s: PrReviewActions) -> bool {
+    if s.disabled || s.read_only || !s.details_ready { return true }
+    let .Some(source) = s.scope.source else { return false }
+    source.capabilities.review_decisions.is_empty()
+}
+
+pub fn PrReviewActions.open_panel(mut s: PrReviewActions) -> bool {
+    if !s.trigger_visible() || s.trigger_disabled() { return false }
+    s.open = true
+    true
+}
+
+pub fn PrReviewActions.close_panel(mut s: PrReviewActions) {
+    s.open = false
+}
+
+pub fn PrReviewActions.decision_allowed(s: PrReviewActions) -> bool {
+    protocol.pr_actions_review_decision_allowed(s.scope.source, s.decision)
+}
+
+pub fn PrReviewActions.requires_body(s: PrReviewActions) -> bool {
+    protocol.pr_actions_review_requires_body(s.decision, s.sends_drafts())
+}
+
+/// Set the decision when the source advertises it; disallowed radios cannot
+/// change the decision.
+pub fn PrReviewActions.set_decision(mut s: PrReviewActions, value: str) -> bool {
+    if !protocol.pr_actions_review_decision_valid(value) { return false }
+    if !protocol.pr_actions_review_decision_allowed(s.scope.source, value) {
+        return false
+    }
+    s.decision = value.clone()
+    true
+}
+
+priv fn pr_review_scoped(source: Option<protocol.Source>) -> bool {
+    let .Some(src) = source else { return false }
+    src.account is .Some(_)
+}
+
+pub fn PrReviewActions.can_submit(s: PrReviewActions) -> bool {
+    if !s.trigger_visible() { return false }
+    let drafts = s.current_drafts()
+    let sends = s.drafts_supported && !drafts.is_empty()
+    let scoped = pr_review_scoped(s.scope.source)
+    let has_head = !s.scope.head_sha.is_empty()
+    protocol.pr_actions_review_can_submit(protocol.PrActionsReviewSubmitInput {
+        details_ready: s.details_ready && !s.disabled && !s.read_only
+        submitting: s.submitting
+        decision: s.decision.clone()
+        body: s.body()
+        sends_drafts: sends
+        scoped
+        has_head
+        decision_allowed: s.decision_allowed()
+        too_many: protocol.pr_actions_review_too_many(drafts.len())
+    })
+}
+
+/// Discard drafts drawn on another head.
+pub fn PrReviewActions.discard_outdated(mut s: PrReviewActions) -> bool {
+    if !s.drafts_supported { return false }
+    s.drafts.remove_outdated(s.draft_key, s.head_sha())
+}
+
+/// Submit the drafted review (with its head and line comments) or the plain
+/// legacy review when no drafts are carried.
+pub fn PrReviewActions.submit(mut s: PrReviewActions, mut c: Connection) -> bool {
+    if !s.can_submit() { return false }
+    if s.host.is_empty() {
+        s.client=c.nonce.clone()
+        s.endpoint=c.endpoint.clone()
+        s.host = c.host_id.clone()
+        s.epoch = c.epoch
+    }
+    if c.phase != .Live || s.host != c.host_id || s.client!=c.nonce || s.endpoint!=c.endpoint || s.epoch != c.epoch {
+        s.error = "Connection changed. Refresh before submitting again."
+        s.error_seq += 1
+        return false
+    }
+    if s.pending_token != 0 { return false }
+    let drafts = s.current_drafts()
+    let drafted = s.drafts_supported && !drafts.is_empty()
+    let ids: Vec<str> = []
+    for draft in drafts.clone() { ids.push(draft.id.clone()) }
+    let body = s.body()
+    let decision = s.decision.clone()
+    let operation = if drafted {
+        "forgeSubmitPrReviewDraft"
+    } else {
+        protocol.pr_actions_legacy_review_operation(s.scope)
+    }
+    let payload: Option<str> = if drafted {
+        try protocol.pr_actions_draft_submit_payload(s.scope, decision,
+            body, s.scope.head_sha, drafts)
+    } else {
+        try protocol.pr_actions_legacy_review_payload(s.scope, decision, body)
+    }
+    let .Some(body_text) = payload else {
+        s.error = "Invalid review"
+        s.error_seq += 1
+        return false
+    }
+    let ticket_opt: Option<u64> = try c.call(operation, body_text)
+    let .Some(token) = ticket_opt else {
+        s.error = "Permission denied"
+        s.error_seq += 1
+        return false
+    }
+    s.submitting = true
+    s.error = ""
+    s.pending_token = token
+    s.pending_host = c.host_id.clone()
+    s.pending_epoch = c.epoch
+    s.pending_drafted = drafted
+    s.pending_ids = ids
+    s.pending_draft_key = s.draft_key.clone()
+    s.pending_decision = decision
+    true
+}
+
+/// Consume the one pending submission receipt. A failure keeps every draft
+/// and the summary; success removes only the carried drafts and clears the
+/// summary for this review.
+pub fn PrReviewActions.update(mut s: PrReviewActions, mut c: Connection) -> bool {
+    if s.pending_token == 0 { return false }
+    if s.pending_host != c.host_id || s.pending_epoch != c.epoch ||
+        s.client!=c.nonce || s.endpoint!=c.endpoint {
+        pr_detach(mut c,s.pending_token,s.pending_host,s.pending_epoch,s.client,s.endpoint)
+        s.pending_token = 0
+        s.submitting = false
+        s.pending_ids.clear()
+        s.error = "Connection changed. Refresh before submitting again."
+        s.error_seq += 1
+        return true
+    }
+    if c.phase != .Live { return false }
+    let reply_opt = c.receipt(s.pending_token)
+    let .Some(reply) = reply_opt else { return false }
+    s.pending_token = 0
+    if !reply.ok() {
+        s.submitting = false
+        s.error = pr_actions_failure_text(reply)
+        s.error_seq += 1
+        return true
+    }
+    let drafted = s.pending_drafted
+    let ids = s.pending_ids.clone()
+    let draft_key = s.pending_draft_key.clone()
+    let decision = s.pending_decision.clone()
+    if drafted {
+        let _ = s.drafts.remove_many(draft_key, ids)
+    }
+    let _ = s.texts.set(draft_key, "review", .None)
+    let same_review = s.draft_key == draft_key
+    s.submitting = false
+    s.error = ""
+    if !same_review { return true }
+    s.decision = "comment"
+    s.open = false
+    s.notice = protocol.pr_actions_review_notice(decision, drafted)
+    s.notice_seq += 1
+    s.submitted += 1
+    true
+}

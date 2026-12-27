@@ -1,0 +1,406 @@
+/// Pull-request review panel action planning and section projection. Mirrors
+/// the footer split button, row menu, blocked banner and stack controls.
+namespace protocol
+
+pub struct PrFlowPanelInput {
+    pub pr: PrData
+    pub ready: PrReadiness
+    pub details: Option<Details> = .None
+    pub caps_draft: Option<bool> = .None
+    pub stack_actions: bool = false
+    pub stack: Option<StackInfo> = .None
+    pub pr_loading: bool = false
+    pub pending_action: str = ""
+    pub bypass: bool = false
+    pub footer_owns_next_step: bool = false
+    pub has_on_bypass_change: bool = false
+    pub has_link_pr: bool = false
+    pub has_refresh_pr: bool = false
+    pub has_refresh_stack: bool = false
+    pub is_refreshing_pr: bool = false
+    pub opens_in_app: bool = true
+}
+
+pub struct PrFlowPanelAction {
+    pub id: str = ""
+    pub label: str = ""
+    pub disabled: bool = false
+    pub pending: bool = false
+    pub danger: bool = false
+    pub intent_kind: str = ""
+    pub method: str = ""
+    pub admin: bool = false
+    pub rebase: bool = false
+    pub pins: Vec<PrFlowStackPin> = []
+    pub stack_number: Option<u64> = .None
+    pub calls_refresh_stack: bool = false
+}
+
+pub struct PrFlowPanelActions {
+    pub primary: Option<PrFlowPanelAction> = .None
+    pub alternatives: Vec<PrFlowPanelAction> = []
+    pub maintenance: Vec<PrFlowPanelAction> = []
+    pub row_menu: Vec<PrFlowPanelAction> = []
+    pub menu_busy: bool = false
+    pub effective_bypass: bool = false
+    pub merge_scope: Option<PrFlowStackMergeScope> = .None
+    pub stack: Option<StackInfo> = .None
+    pub stack_blocker_message: str = ""
+    pub blocked_banner_visible: bool = false
+    pub blocked_label: str = ""
+    pub blocked_tone: str = ""
+    pub blocked_reason: str = ""
+    pub bypass_toggle_visible: bool = false
+    pub bypass_selected: bool = false
+    pub bypass_toggle_disabled: bool = false
+    pub title_text: str = ""
+    pub fallback_title: str = ""
+    pub target_branch: str = ""
+    pub target_branch_aria: str = ""
+    pub can_review: bool = false
+    pub watch_controls_visible: bool = false
+    pub watch_head_branch: str = ""
+    pub can_refresh: bool = false
+    pub checks_visible: bool = false
+    pub checks_trigger_label: str = ""
+    pub additions: i64 = 0
+    pub deletions: i64 = 0
+    pub stack_toggle_visible: bool = false
+    pub stack_toggle_label: str = ""
+}
+
+priv fn prf_pan_flag_false(value: Option<bool>) -> bool {
+    match value {
+        .Some(false) => true,
+        _ => false
+    }
+}
+
+priv fn prf_pan_action(id: str, label: str, intent: str) -> PrFlowPanelAction {
+    PrFlowPanelAction { id: id.clone(), label: label.clone(), intent_kind: intent.clone() }
+}
+
+priv fn prf_pan_find(actions: Vec<PrFlowPanelAction>, id: str) -> i64 {
+    for i in 0..actions.len() {
+        if actions[i].id == id { return i.to_i64() }
+    }
+    -1
+}
+
+priv fn prf_pan_merge_label(method: str) -> str {
+    match method {
+        "merge" => "Merge PR: Commit"
+        "squash" => "Merge PR: Squash"
+        "rebase" => "Merge PR: Rebase"
+        _ => ""
+    }
+}
+
+pub fn pr_flow_panel_title_text(title: str, state: str, number: u64) -> str {
+    let fallback = if !title.is_empty() { title.clone() }
+        else if state == "merged" { "Merged" }
+        else if state == "closed" { "Closed" }
+        else if state == "draft" { "Draft" }
+        else { "Open" }
+    "#$number - $fallback"
+}
+
+pub fn pr_flow_panel_actions(input: PrFlowPanelInput) -> PrFlowPanelActions {
+    let pr = input.pr.clone()
+    let ready = input.ready.clone()
+    let state = if pr.state.is_empty() { "open" } else { pr.state.clone() }
+    let number = pr.number
+    let effective_bypass = input.bypass && ready.can_bypass
+    let mut_stack: Option<StackInfo> = .None
+    if input.stack is .Some(raw_stack) { mut_stack = pr_flow_isolate_stack(raw_stack, number) }
+    let stack = mut_stack
+    let mut_scope: Option<PrFlowStackMergeScope> = .None
+    if stack is .Some(value) {
+        if input.stack_actions { mut_scope = .Some(pr_flow_compute_stack_merge_scope(value, number)) }
+    }
+    let merge_scope = mut_scope
+    let mut_blocker = ""
+    if state == "open" {
+        if merge_scope is .Some(scope) {
+            if !scope.blocker.is_empty() { mut_blocker = pr_flow_stack_blocker_message(scope.blocker) }
+        }
+    }
+    let stack_blocker_message = mut_blocker
+    let facts = MergeFacts {
+        state: state.clone(),
+        checks_status: ready.combined_checks.clone(),
+        review_decision: pr.review_decision.clone(),
+        mergeable: pr.mergeable.clone(),
+        merge_state: pr.merge_state_status.clone()
+    }
+    let pending_checks = is_blocked_only_by_pending_checks(facts)
+    let awaiting_review = is_blocked_only_by_pending_review(facts)
+    let blocked_visible = state == "open" && ready.is_blocked && !ready.is_in_merge_queue
+    let blocked_label = if pending_checks { "Checks pending" }
+        else if awaiting_review { "Awaiting review" }
+        else { "Merging is blocked" }
+    let blocked_tone = if ready.is_soft_block { "warning" } else { "danger" }
+    let blocked_reason = if blocked_visible && !ready.is_soft_block { ready.block_reason.clone() } else { "" }
+    let bypass_visible = blocked_visible && ready.can_bypass && input.has_on_bypass_change
+    let fallback_title = if !pr.title.is_empty() { pr.title.clone() }
+        else if state == "merged" { "Merged" }
+        else if state == "closed" { "Closed" }
+        else if state == "draft" { "Draft" }
+        else { "Open" }
+    let title_text = "#$number - $fallback_title"
+    let base_branch = pr.base_branch.clone()
+    let target_branch_aria = if base_branch.is_empty() { "" } else { "Target branch: $base_branch" }
+    let can_review = number != 0 && state != "merged" && state != "closed"
+    let mut_watch_visible = false
+    let mut_watch_head = ""
+    if input.opens_in_app && can_review {
+        if input.details is .Some(details) {
+            if !details.head_branch.is_empty() {
+                mut_watch_visible = true
+                mut_watch_head = details.head_branch.clone()
+            }
+        }
+    }
+    let can_refresh = input.has_refresh_pr && state != "merged" && state != "closed"
+    let mut_checks_visible = false
+    let mut_checks_label = ""
+    let mut_additions = 0i64
+    let mut_deletions = 0i64
+    if input.details is .Some(details) {
+        mut_checks_visible = true
+        mut_additions = details.additions
+        mut_deletions = details.deletions
+        let summary = summarize_checks(details.checks.clone())
+        mut_checks_label = pr_flow_checks_trigger_label(summary, "")
+    }
+    let mut_stack_visible = false
+    let mut_stack_label = ""
+    if stack is .Some(value) {
+        mut_stack_visible = true
+        mut_stack_label = pr_flow_stack_toggle_label(value, number)
+    }
+    let mut_primary: Option<PrFlowPanelAction> = .None
+    let alternatives: Vec<PrFlowPanelAction> = []
+    let maintenance: Vec<PrFlowPanelAction> = []
+    if state == "open" || state == "draft" {
+        let mut_close = prf_pan_action("close", "Close PR", "close")
+        mut_close.danger = true
+        mut_close.disabled = input.pr_loading
+        if state == "open" && ready.is_in_merge_queue {
+            let mut_dequeue = prf_pan_action("dequeue", "Remove from merge queue", "dequeue")
+            mut_dequeue.disabled = input.pr_loading
+            mut_dequeue.pending = input.pending_action == "dequeue"
+            maintenance.push(mut_dequeue)
+            maintenance.push(mut_close)
+        } else if state == "draft" {
+            let mut_ready = prf_pan_action("ready", "Ready for Review", "ready")
+            mut_ready.disabled = input.pr_loading || prf_pan_flag_false(input.caps_draft)
+            mut_ready.pending = input.pending_action == "ready"
+            let mut_pins: Vec<PrFlowStackPin> = []
+            if stack is .Some(value) && merge_scope is .Some(_) { mut_pins = pr_flow_stack_restack_pins(value) }
+            if stack is .Some(value) && !mut_pins.is_empty() {
+                let mut_restack = prf_pan_action("restack",
+                    if mut_pins.len() > 1 { "Restack ${mut_pins.len()} PRs" } else { "Restack" },
+                    "restack")
+                mut_restack.disabled = input.pr_loading
+                mut_restack.pending = input.pending_action == "restack"
+                mut_restack.pins = mut_pins.clone()
+                let mut_needs_restack = pr_flow_stack_needs_restack(value)
+                let is_restack_next = !effective_bypass && mut_needs_restack
+                if is_restack_next {
+                    mut_primary = .Some(mut_restack)
+                    alternatives.push(mut_ready.clone())
+                    maintenance.push(mut_close)
+                } else {
+                    mut_primary = .Some(mut_ready.clone())
+                    maintenance.push(mut_restack)
+                    maintenance.push(mut_close)
+                }
+            } else {
+                mut_primary = .Some(mut_ready)
+                maintenance.push(mut_close)
+            }
+        } else {
+            // landStep
+            let merge_actions: Vec<PrFlowPanelAction> = []
+            for method in ["merge", "squash", "rebase"] {
+                let mut_action = prf_pan_action(method, prf_pan_merge_label(method), "merge")
+                mut_action.method = method.clone()
+                mut_action.admin = effective_bypass
+                mut_action.disabled = input.pr_loading ||
+                    ((ready.is_blocked && !effective_bypass) || !ready.merge_methods.contains(method.clone()))
+                mut_action.pending = method == ready.preferred && input.pending_action == "merge"
+                merge_actions.push(mut_action)
+            }
+            let mut_has_enqueue = false
+            let mut_enqueue = prf_pan_action("enqueue", "Add to merge queue", "enqueue")
+            if ready.supports_merge_queue {
+                mut_has_enqueue = true
+                mut_enqueue.disabled = input.pr_loading || ready.is_enqueue_blocked
+                mut_enqueue.pending = input.pending_action == "enqueue"
+            }
+            let uses_queue = mut_has_enqueue && ready.is_merge_queue_enabled && !effective_bypass
+            let mut_land: Option<PrFlowPanelAction> = .None
+            if uses_queue {
+                mut_land = .Some(mut_enqueue.clone())
+            } else {
+                let idx = prf_pan_find(merge_actions, ready.preferred)
+                if idx >= 0 { mut_land = .Some(merge_actions[idx.to_u64()].clone()) }
+                else if !merge_actions.is_empty() { mut_land = .Some(merge_actions[0].clone()) }
+            }
+            let mut_others: Vec<PrFlowPanelAction> = []
+            if mut_has_enqueue {
+                let land_id = if mut_land is .Some(value) { value.id.clone() } else { "" }
+                if land_id != "enqueue" { mut_others.push(mut_enqueue.clone()) }
+            }
+            let land_id = if mut_land is .Some(value) { value.id.clone() } else { "" }
+            for action in merge_actions.clone() {
+                if action.id != land_id { mut_others.push(action.clone()) }
+            }
+            let can_update = ready.can_update_branch
+            let can_rebase = ready.can_rebase_branch
+            let is_behind = ready.merge_state == "BEHIND"
+            let mut_land_step_primary: Option<PrFlowPanelAction> = .None
+            let mut_land_step_alts: Vec<PrFlowPanelAction> = []
+            if !is_behind || (!can_update && !can_rebase) {
+                mut_land_step_primary = mut_land.clone()
+                for item in mut_others.clone() { mut_land_step_alts.push(item.clone()) }
+            } else {
+                let mut_update = prf_pan_action("update", "Update branch", "update")
+                mut_update.disabled = input.pr_loading
+                mut_update.pending = input.pending_action == "update"
+                mut_update.rebase = !can_update
+                let mut_rebase: Vec<PrFlowPanelAction> = []
+                if can_update && can_rebase {
+                    let mut_action = prf_pan_action("update-rebase", "Update with rebase", "update")
+                    mut_action.rebase = true
+                    mut_action.disabled = input.pr_loading
+                    mut_rebase.push(mut_action)
+                }
+                if uses_queue || effective_bypass {
+                    mut_land_step_primary = mut_land.clone()
+                    for item in mut_others.clone() { mut_land_step_alts.push(item.clone()) }
+                    mut_land_step_alts.push(mut_update.clone())
+                    for item in mut_rebase.clone() { mut_land_step_alts.push(item.clone()) }
+                } else {
+                    mut_land_step_primary = .Some(mut_update.clone())
+                    for item in mut_rebase.clone() { mut_land_step_alts.push(item.clone()) }
+                    if mut_land is .Some(value) { mut_land_step_alts.push(value) }
+                    for item in mut_others.clone() { mut_land_step_alts.push(item.clone()) }
+                }
+            }
+            // nextStep with stack scope.
+            let mut_step_primary = mut_land_step_primary.clone()
+            let mut_step_alts = mut_land_step_alts.clone()
+            if merge_scope is .Some(scope) {
+                if scope.layers.len() >= 2 {
+                    let waits_in_queue = ready.is_merge_queue_enabled && ready.is_soft_block
+                    let mut_merge_stack = prf_pan_action("merge-stack", "Merge ${scope.layers.len()} PRs", "merge-stack")
+                    mut_merge_stack.disabled = input.pr_loading ||
+                        (ready.is_blocked && !waits_in_queue) || !scope.blocker.is_empty() ||
+                        ready.merge_methods.is_empty()
+                    mut_merge_stack.method = ready.preferred.clone()
+                    mut_merge_stack.pins = scope.expected.clone()
+                    if stack is .Some(value) && value.number > 0 { mut_merge_stack.stack_number = .Some(value.number) }
+                    mut_merge_stack.pending = input.pending_action == "merge-stack"
+                    if effective_bypass {
+                        let mut_alts: Vec<PrFlowPanelAction> = [mut_merge_stack.clone()]
+                        for item in mut_land_step_alts.clone() { mut_alts.push(item.clone()) }
+                        mut_step_alts = move mut_alts
+                    } else {
+                        let mut_alts: Vec<PrFlowPanelAction> = [mut_merge_stack.clone()]
+                        if mut_land_step_primary is .Some(value) { mut_alts.push(value) }
+                        for item in mut_land_step_alts.clone() { mut_alts.push(item.clone()) }
+                        mut_step_primary = mut_alts.try_remove(0)
+                        mut_step_alts = move mut_alts
+                    }
+                }
+            }
+            // restack placement.
+            let mut_pins: Vec<PrFlowStackPin> = []
+            if stack is .Some(value) && merge_scope is .Some(_) { mut_pins = pr_flow_stack_restack_pins(value) }
+            let mut_primary_final = mut_step_primary.clone()
+            let mut_alts_final = mut_step_alts.clone()
+            let mut_maint_final: Vec<PrFlowPanelAction> = [mut_close.clone()]
+            if stack is .Some(value) && !mut_pins.is_empty() {
+                let mut_restack = prf_pan_action("restack",
+                    if mut_pins.len() > 1 { "Restack ${mut_pins.len()} PRs" } else { "Restack" },
+                    "restack")
+                mut_restack.disabled = input.pr_loading
+                mut_restack.pending = input.pending_action == "restack"
+                mut_restack.pins = mut_pins.clone()
+                let mut_needs_restack = pr_flow_stack_needs_restack(value)
+                let mut_multi_behind = false
+                if ready.merge_state == "BEHIND" {
+                    if merge_scope is .Some(scope) {
+                        if scope.layers.len() > 1 { mut_multi_behind = true }
+                    }
+                }
+                let is_restack_next = !effective_bypass && (mut_needs_restack || mut_multi_behind)
+                if is_restack_next {
+                    let mut_alts: Vec<PrFlowPanelAction> = [mut_restack.clone()]
+                    if mut_primary_final is .Some(value) { mut_alts.push(value) }
+                    for item in mut_alts_final.clone() { mut_alts.push(item.clone()) }
+                    mut_primary_final = mut_alts.try_remove(0)
+                    mut_alts_final = move mut_alts
+                    mut_maint_final = [mut_close.clone()]
+                } else {
+                    mut_maint_final = [mut_restack.clone(), mut_close.clone()]
+                }
+            }
+            mut_primary = mut_primary_final
+            for item in mut_alts_final.clone() { alternatives.push(item.clone()) }
+            for item in mut_maint_final.clone() { maintenance.push(item.clone()) }
+        }
+    }
+    // Row menu groups.
+    let row_menu: Vec<PrFlowPanelAction> = []
+    if !input.footer_owns_next_step {
+        if mut_primary is .Some(value) { row_menu.push(value.clone()) }
+        for item in alternatives.clone() { row_menu.push(item.clone()) }
+    }
+    if input.has_link_pr {
+        row_menu.push(prf_pan_action("link-pr", "Link PR…", "link-pr"))
+    }
+    if can_refresh {
+        let mut_refresh = prf_pan_action("refresh", "Refresh", "refresh")
+        mut_refresh.disabled = input.is_refreshing_pr
+        mut_refresh.calls_refresh_stack = input.has_refresh_stack
+        row_menu.push(mut_refresh)
+    }
+    for item in maintenance.clone() { row_menu.push(item.clone()) }
+    let mut_menu_busy = input.is_refreshing_pr
+    for item in row_menu.clone() { if item.pending { mut_menu_busy = true } }
+    PrFlowPanelActions {
+        primary: mut_primary,
+        alternatives,
+        maintenance,
+        row_menu,
+        menu_busy: mut_menu_busy,
+        effective_bypass,
+        merge_scope,
+        stack,
+        stack_blocker_message,
+        blocked_banner_visible: blocked_visible,
+        blocked_label,
+        blocked_tone,
+        blocked_reason,
+        bypass_toggle_visible: bypass_visible,
+        bypass_selected: effective_bypass,
+        bypass_toggle_disabled: input.pr_loading,
+        title_text,
+        fallback_title,
+        target_branch: base_branch.clone(),
+        target_branch_aria,
+        can_review,
+        watch_controls_visible: mut_watch_visible,
+        watch_head_branch: mut_watch_head,
+        can_refresh,
+        checks_visible: mut_checks_visible,
+        checks_trigger_label: mut_checks_label,
+        additions: mut_additions,
+        deletions: mut_deletions,
+        stack_toggle_visible: mut_stack_visible,
+        stack_toggle_label: mut_stack_label
+    }
+}

@@ -1,0 +1,264 @@
+namespace state
+
+priv fn prf_thread_row(rows: Vec<protocol.PrFlowThreadRowModel>, number: u64) -> Option<protocol.PrFlowThreadRowModel> {
+    for row in rows {
+        if row.link.number == number { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn prf_menu_find(items: Vec<protocol.PrFlowThreadMenuItem>, label: str) -> Option<protocol.PrFlowThreadMenuItem> {
+    for item in items {
+        if item.label == label { return .Some(item.clone()) }
+        for child in item.children {
+            if child.label == label { return .Some(child.clone()) }
+        }
+    }
+    .None
+}
+
+test "collapses by default and expands to a scrollable rounded panel of all linked PRs" {
+    let l1 = prf_tlink(1, "open")
+    let l2 = prf_tlink(2, "open")
+    let l3 = prf_tlink(3, "open")
+    let l4 = prf_tlink(4, "open")
+    let l5 = prf_tlink(5, "open")
+    let l6 = prf_tlink(6, "open")
+    l6.is_in_merge_queue = true
+    l6.merge_queue = .Some(protocol.PrFlowMergeQueueEntry { state: "awaiting-checks", position: .Some(1) })
+    l6.stack = .Some(protocol.StackMembership { kind: "derived", position: 1, size: 3, base: "main" })
+    let links: Vec<protocol.PrFlowThreadLink> = [l1, l2, l3, l4, l5, l6]
+    let collapsed = protocol.pr_flow_thread_list_model(links.clone(), "p1", "owner/repo", .None,
+        protocol.PrFlowThreadListOptions { expanded: false, has_link_pr: false })
+    assert !collapsed.expanded && collapsed.count == 6 && collapsed.rows.len() == 6
+    assert collapsed.primary_number == 6 && collapsed.primary_queued
+    assert collapsed.primary_queue_position is .Some(1) && collapsed.primary_queue_label == "Queued #1"
+    assert collapsed.collapsed_queue_label == "Queued #1" && collapsed.collapsed_number_label == ""
+    assert collapsed.collapsed_state_items.is_empty()
+    assert collapsed.scrollable && collapsed.row_radius == "3xl"
+    assert !collapsed.link_pr_available && collapsed.link_pr_label == "Link PR…"
+    let .Some(row6) = prf_thread_row(collapsed.rows, 6) else { assert false; return }
+    assert row6.title_text == "PR title 6" && row6.queue_label == "Queued #1"
+    assert row6.stack_label == "1/3" && row6.stack_position is .Some(1) && row6.stack_size is .Some(3)
+    assert row6.additions_text == "+6" && row6.deletions_text == "−1" && row6.has_diff
+    let .Some(row1) = prf_thread_row(collapsed.rows, 1) else { assert false; return }
+    assert row1.title_text == "PR title 1" && row1.additions_text == "+1"
+    let expanded = protocol.pr_flow_thread_list_model(links, "p1", "owner/repo", .None,
+        protocol.PrFlowThreadListOptions { expanded: true, has_link_pr: false })
+    assert expanded.expanded && expanded.count == 6 && expanded.rows.len() == 6
+    let .Some(expanded6) = prf_thread_row(expanded.rows, 6) else { assert false; return }
+    assert expanded6.stack_label == "1/3" && expanded6.queue_label == "Queued #1"
+}
+
+test "invokes enqueue, dequeue, and unlink actions from the right-click context menu after expanding" {
+    let open_link = prf_tlink(10, "open")
+    let queued_link = prf_tlink(11, "open")
+    queued_link.is_in_merge_queue = true
+    queued_link.merge_queue = .Some(protocol.PrFlowMergeQueueEntry { state: "awaiting-checks", position: .Some(2) })
+    let external_link = prf_tlink(12, "open")
+    external_link.project_id = "other-project"
+    external_link.repository = "other/repo"
+    let links: Vec<protocol.PrFlowThreadLink> = [open_link.clone(), queued_link.clone(), external_link.clone()]
+    let list = protocol.pr_flow_thread_list_model(links, "p1", "owner/repo", .None,
+        protocol.PrFlowThreadListOptions { expanded: true, has_link_pr: false })
+    let .Some(row11) = prf_thread_row(list.rows, 11) else { assert false; return }
+    assert row11.queue_label == "Queued #2"
+    let ctx = prf_menu_context()
+    let open_menu = protocol.pr_flow_thread_row_menu(open_link, ctx)
+    let .Some(enqueue) = prf_menu_find(open_menu, "Add to merge queue") else { assert false; return }
+    assert enqueue.action_kind == "enqueue" && !enqueue.disabled
+    assert protocol.pr_flow_thread_menu_has(open_menu, "Open review")
+    assert protocol.pr_flow_thread_menu_has(open_menu, "Unlink from thread")
+    let .Some(open_item) = prf_menu_find(open_menu, "Open review") else { assert false; return }
+    assert open_item.action_kind == "open"
+    let .Some(squash_item) = prf_menu_find(open_menu, "Squash and merge") else { assert false; return }
+    assert squash_item.action_kind == "merge" && squash_item.method == "squash"
+
+    let queued_menu = protocol.pr_flow_thread_row_menu(queued_link, ctx)
+    let .Some(dequeue) = prf_menu_find(queued_menu, "Remove from merge queue") else { assert false; return }
+    assert dequeue.action_kind == "dequeue" && !dequeue.disabled
+    assert !protocol.pr_flow_thread_menu_has(queued_menu, "Add to merge queue")
+
+    let external_menu = protocol.pr_flow_thread_row_menu(external_link, ctx)
+    assert protocol.pr_flow_thread_menu_has(external_menu, "Open review")
+    assert !protocol.pr_flow_thread_menu_has(external_menu, "Add to merge queue")
+    assert !protocol.pr_flow_thread_menu_has(external_menu, "Close pull request")
+    let .Some(external_open) = prf_menu_find(external_menu, "Open review") else { assert false; return }
+    assert external_open.action_kind == "open"
+
+    let local_target = protocol.pr_flow_thread_open_target(open_link, "p1", "/wt/a")
+    assert local_target.kind == "review" && local_target.worktree_path == "/wt/a" && local_target.pr_number == 10
+    let external_target = protocol.pr_flow_thread_open_target(external_link, "p1", "/wt/a")
+    assert external_target.kind == "external" && external_target.project_id == "other-project"
+    assert external_target.worktree_path.is_empty() && external_target.url.contains("/pull/12")
+
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let linker = PrFlowThreadLinker {}
+    assert linker.unlink(mut c, "thread-1", "p1", "Owner/Repo", 10)
+    assert linker.busy
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-command" && req.path == "/api/threads/thread-1/command"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("kind")?.as_str()? == "unlink-pull-request"
+    assert body.field("projectId")?.as_str()? == "p1"
+    assert body.field("repository")?.as_str()? == "owner/repo"
+    assert body.field("prNumber")?.as_u64()? == 10
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    linker.update(mut c)
+    assert !linker.busy && linker.last_result_kind == "unlink" && linker.last_result_ok
+    assert linker.last_unlinked_key == "p1\x00owner/repo#10"
+}
+
+test "deduplicates collapsed queue label when primary matches activePrNumber and exposes Link PR button" {
+    let queued = prf_tlink(6, "open")
+    queued.is_in_merge_queue = true
+    queued.merge_queue = .Some(protocol.PrFlowMergeQueueEntry { state: "awaiting-checks", position: .Some(1) })
+    let merged = prf_tlink(5, "merged")
+    let links: Vec<protocol.PrFlowThreadLink> = [queued, merged]
+    let model = protocol.pr_flow_thread_list_model(links, "p1", "owner/repo", .Some(6),
+        protocol.PrFlowThreadListOptions { expanded: false, has_link_pr: true })
+    assert model.primary_number == 6 && model.matches_active_pr
+    assert model.primary_queue_label == "Queued #1"
+    assert model.collapsed_queue_label.is_empty() && model.collapsed_number_label.is_empty()
+    assert model.collapsed_state_items.len() == 2
+    assert model.collapsed_state_items[0].key == "queued" && model.collapsed_state_items[1].key == "merged"
+    assert model.link_pr_available && model.link_pr_label == "Link PR…"
+
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let linker = PrFlowThreadLinker {}
+    let link = prf_tlink(6, "open")
+    link.repository = "Owner/Repo"
+    assert linker.link(mut c, "thread-1", link, false)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-command" && req.path == "/api/threads/thread-1/command"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("kind")?.as_str()? == "link-pull-request"
+    assert body.get_field("threadId")? is .None
+    let link_json = body.field("link")?
+    assert link_json.field("repository")?.as_str()? == "owner/repo"
+    assert link_json.field("number")?.as_u64()? == 6
+    assert body.get_field("force")? is .None
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    linker.update(mut c)
+    assert !linker.busy && linker.last_result_kind == "link" && linker.last_result_ok
+    assert linker.last_linked is .Some(_) && linker.failed_link is .None
+}
+
+test "exposes draft ready, close, convert to draft, update branch, and reopen actions by PR state" {
+    let draft_link = prf_tlink(20, "open")
+    draft_link.is_draft = true
+    let behind_link = prf_tlink(21, "open")
+    behind_link.merge_state_status = "BEHIND"
+    let closed_link = prf_tlink(22, "closed")
+    let ctx = prf_menu_context()
+    let draft_menu = protocol.pr_flow_thread_row_menu(draft_link, ctx)
+    let .Some(ready) = prf_menu_find(draft_menu, "Ready for review") else { assert false; return }
+    assert ready.action_kind == "mark-ready" && !ready.disabled
+    assert protocol.pr_flow_thread_menu_has(draft_menu, "Close pull request")
+    assert !protocol.pr_flow_thread_menu_has(draft_menu, "Add to merge queue")
+
+    let open_menu = protocol.pr_flow_thread_row_menu(behind_link, ctx)
+    let .Some(update) = prf_menu_find(open_menu, "Update branch") else { assert false; return }
+    assert update.action_kind == "update-branch" && !update.disabled
+    let .Some(convert) = prf_menu_find(open_menu, "Convert to draft") else { assert false; return }
+    assert convert.action_kind == "convert-to-draft" && !convert.disabled
+    let .Some(close) = prf_menu_find(open_menu, "Close pull request") else { assert false; return }
+    assert close.action_kind == "close" && close.danger && !close.disabled
+
+    let closed_menu = protocol.pr_flow_thread_row_menu(closed_link, ctx)
+    let .Some(reopen) = prf_menu_find(closed_menu, "Reopen pull request") else { assert false; return }
+    assert reopen.action_kind == "reopen" && !reopen.disabled
+    assert !protocol.pr_flow_thread_menu_has(closed_menu, "Ready for review")
+    assert !protocol.pr_flow_thread_menu_has(closed_menu, "Close pull request")
+
+    let source = prf_watch_source()
+    let ready_action = protocol.PrFlowThreadControlAction { kind: "ready" }
+    let close_action = protocol.PrFlowThreadControlAction { kind: "close" }
+    let reopen_action = protocol.PrFlowThreadControlAction { kind: "reopen" }
+    let draft_action = protocol.PrFlowThreadControlAction { kind: "draft" }
+    let update_action = protocol.PrFlowThreadControlAction { kind: "update-branch", rebase: true }
+    assert protocol.pr_flow_thread_control_operation(.None, ready_action, "") == "ghMarkPrReady"
+    assert protocol.pr_flow_thread_control_operation(.Some(source.clone()), ready_action, "") == "forgeMarkPrReady"
+    assert protocol.pr_flow_thread_control_operation(.None, close_action, "") == "ghClosePr"
+    assert protocol.pr_flow_thread_control_operation(.Some(source.clone()), close_action, "") == "forgeClosePr"
+    assert protocol.pr_flow_thread_control_operation(.None, reopen_action, "") == "ghReopenPr"
+    assert protocol.pr_flow_thread_control_operation(.Some(source.clone()), reopen_action, "") == "forgeReopenPr"
+    assert protocol.pr_flow_thread_control_operation(.None, draft_action, "") == "forgeConvertPrToDraft"
+    assert protocol.pr_flow_thread_control_scoped_draft_allowed(.Some(source.clone()))
+    assert !protocol.pr_flow_thread_control_scoped_draft_allowed(.None)
+    assert protocol.pr_flow_thread_control_operation(.None, update_action, "") == "ghUpdatePrBranch"
+    assert protocol.pr_flow_thread_control_operation(.Some(source.clone()), update_action, "") == "forgeUpdatePrBranch"
+    let payload = protocol.pr_flow_thread_control_payload(.None, prf_loc(), 21, update_action, "")?
+    let row = std.json.Cursor.new(payload)
+    assert row.field("prNumber")?.as_u64()? == 21 && row.field("rebase")?.as_bool()?
+}
+
+test "handles closed draft PRs, blocks cross-repo PR controls, and opens the menu via Shift+F10" {
+    assert protocol.pr_flow_thread_menu_key_opens("F10", true)
+    assert !protocol.pr_flow_thread_menu_key_opens("F10", false)
+    assert protocol.pr_flow_thread_menu_key_opens("ContextMenu", false)
+    let closed_draft = prf_tlink(30, "closed")
+    closed_draft.is_draft = true
+    let cross_repo = prf_tlink(31, "draft")
+    cross_repo.is_draft = true
+    cross_repo.repository = "other/repo"
+    let ctx = prf_menu_context()
+    let closed_menu = protocol.pr_flow_thread_row_menu(closed_draft, ctx)
+    assert protocol.pr_flow_thread_menu_has(closed_menu, "Reopen pull request")
+    assert !protocol.pr_flow_thread_menu_has(closed_menu, "Ready for review")
+    assert !protocol.pr_flow_thread_menu_has(closed_menu, "Close pull request")
+    let cross_menu = protocol.pr_flow_thread_row_menu(cross_repo, ctx)
+    assert protocol.pr_flow_thread_menu_has(cross_menu, "Open review")
+    assert !protocol.pr_flow_thread_menu_has(cross_menu, "Ready for review")
+    assert !protocol.pr_flow_thread_menu_has(cross_menu, "Close pull request")
+    assert !protocol.pr_flow_thread_menu_has(cross_menu, "Convert to draft")
+
+    let links: Vec<protocol.PrFlowThreadLink> = [closed_draft, cross_repo]
+    let list = protocol.pr_flow_thread_list_model(links, "p1", "owner/repo", .None,
+        protocol.PrFlowThreadListOptions { expanded: true, has_link_pr: false })
+    let .Some(cross_row) = prf_thread_row(list.rows, 31) else { assert false; return }
+    assert cross_row.show_repository && cross_row.repository_display == "other/repo"
+    let has_cross_repo = for row in list.rows {
+        if row.repository_display == "other/repo" { break true }
+    } else { false }
+    assert has_cross_repo
+
+    let c = provide { std.sys.Host } { prf_test_conn()? }
+    let control = PrFlowThreadControl {}
+    let base_request = PrFlowThreadControlRequest {
+        source: .None, location: prf_loc(), project_id: "p1", current_project: "p1",
+        current_repository: "owner/repo", repository: "owner/repo", pr_number: 21,
+        head_sha: "", action: protocol.PrFlowThreadControlAction { kind: "ready" }
+    }
+    let wrong_project = PrFlowThreadControlRequest {
+        source: .None, location: prf_loc(), project_id: "other-project", current_project: "p1",
+        current_repository: "owner/repo", repository: "owner/repo", pr_number: 21,
+        head_sha: "", action: protocol.PrFlowThreadControlAction { kind: "ready" }
+    }
+    assert !control.request(mut c, wrong_project)
+    let wrong_repo = PrFlowThreadControlRequest {
+        source: .None, location: prf_loc(), project_id: "p1", current_project: "p1",
+        current_repository: "owner/repo", repository: "other/repo", pr_number: 21,
+        head_sha: "", action: protocol.PrFlowThreadControlAction { kind: "ready" }
+    }
+    assert !control.request(mut c, wrong_repo)
+    let no_caps = prf_source(protocol.Capabilities { merge_methods: ["squash"], admin_merge: false }, true)
+    let unsupported_update = PrFlowThreadControlRequest {
+        source: .Some(no_caps.clone()), location: prf_loc(), project_id: "p1", current_project: "p1",
+        current_repository: "owner/repo", repository: "owner/repo", pr_number: 21,
+        head_sha: "", action: protocol.PrFlowThreadControlAction { kind: "update-branch" }
+    }
+    assert !control.request(mut c, unsupported_update)
+    let unsupported_admin = PrFlowThreadControlRequest {
+        source: .Some(no_caps), location: prf_loc(), project_id: "p1", current_project: "p1",
+        current_repository: "owner/repo", repository: "owner/repo", pr_number: 21,
+        head_sha: "", action: protocol.PrFlowThreadControlAction { kind: "merge", method: "squash", admin: true }
+    }
+    assert !control.request(mut c, unsupported_admin)
+    assert c.take() is .None
+    assert control.request(mut c, base_request)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "ghMarkPrReady"
+    control.close(mut c)
+    assert !control.busy && control.pending is .None
+}

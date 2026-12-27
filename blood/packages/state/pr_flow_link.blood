@@ -1,0 +1,261 @@
+/// Link-pull-request dialog controller: loads candidate pull requests, filters
+/// locally, resolves manual numbers/URLs, submits the host thread command and
+/// closes only after the receipt succeeds. Failures keep the draft for retry.
+namespace state
+
+pub struct PrFlowLinkPending {
+    pub token: u64 = 0
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+}
+
+pub struct PrFlowLinkState {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub open: bool = false
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub location: str = ""
+    pub repository: str = ""
+    pub linked_numbers: Vec<u64> = []
+    pub list_items: Vec<protocol.PrSummary> = []
+    pub list_loading: bool = false
+    pub list_error: str = ""
+    pub query: str = ""
+    pub manual_value: str = ""
+    pub submitting: bool = false
+    pub error: str = ""
+    pub last_linked: Option<protocol.PrFlowThreadLink> = .None
+    pub pending_link: Option<protocol.PrFlowThreadLink> = .None
+    pub failed_link: Option<protocol.PrFlowThreadLink> = .None
+    pub revision: u64 = 0
+    priv list_token: u64 = 0
+    priv link_pending: Option<PrFlowLinkPending> = .None
+    priv generation: u64 = 0
+}
+
+priv fn prf_lnk_error_text(reply: Receipt, fallback: str) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    if !reply.error.is_empty() { return failure_text(reply.error) }
+    fallback.clone()
+}
+
+priv fn prf_lnk_bind(mut s: PrFlowLinkState, mut c: Connection) {
+    let owner=s.host==c.host_id && s.nonce==c.nonce && s.endpoint==c.endpoint
+    if owner && s.epoch==c.epoch {return}
+    prf_lnk_cancel_mut(mut s,mut c)
+    if !owner {s=PrFlowLinkState {revision:s.revision}}
+    s.host=c.host_id.clone()
+    s.epoch=c.epoch
+    s.nonce=c.nonce.clone()
+    s.endpoint=c.endpoint.clone()
+    s.revision+=1
+}
+
+priv fn prf_lnk_cancel_mut(mut s: PrFlowLinkState, mut c: Connection) {
+    pr_retire(mut c,s.list_token,s.host,s.epoch,s.nonce,s.endpoint)
+    s.list_token=0
+    if s.link_pending is .Some(pending) {
+        pr_retire(mut c,pending.token,pending.host,pending.epoch,pending.nonce,pending.endpoint)
+        s.link_pending=.None
+    }
+    s.list_loading = false
+    s.submitting = false
+    s.generation += 1
+}
+
+priv fn prf_lnk_start_list(mut s: PrFlowLinkState, mut c: Connection) -> bool {
+    if s.location.is_empty() { s.list_loading = false; return false }
+    if !c.can_call("forgeListPullRequestsInState") {
+        s.list_error = "Permission denied"
+        s.list_loading = false
+        return false
+    }
+    let payload = protocol.list_payload(.All, s.location)
+    let ticket: Option<u64> = try c.call("forgeListPullRequestsInState", payload)
+    let .Some(token) = ticket else {
+        s.list_error = "Permission denied"
+        s.list_loading = false
+        s.revision += 1
+        return false
+    }
+    s.list_token = token
+    s.list_loading = true
+    s.list_error = ""
+    s.generation += 1
+    s.revision += 1
+    true
+}
+
+pub struct PrFlowLinkOpenRequest {
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub location: str = ""
+    pub repository: str = ""
+    pub linked_numbers: Vec<u64> = []
+}
+
+pub fn PrFlowLinkState.open(mut s: PrFlowLinkState, mut c: Connection, request: PrFlowLinkOpenRequest) {
+    prf_lnk_bind(mut s, mut c)
+    prf_lnk_cancel_mut(mut s, mut c)
+    s.open = true
+    s.thread_id = request.thread_id.clone()
+    s.project_id = request.project_id.clone()
+    s.location = request.location.clone()
+    s.repository = request.repository.clone()
+    s.linked_numbers = request.linked_numbers.clone()
+    s.list_items.clear()
+    s.query = ""
+    s.manual_value = ""
+    s.submitting = false
+    s.error = ""
+    s.last_linked = .None
+    s.pending_link = .None
+    s.failed_link = .None
+    s.revision += 1
+    let _ = prf_lnk_start_list(mut s, mut c)
+}
+
+pub fn PrFlowLinkState.set_query(mut s: PrFlowLinkState, value: str) {
+    s.query = value.clone()
+    s.error = ""
+    s.revision += 1
+}
+
+pub fn PrFlowLinkState.set_manual_value(mut s: PrFlowLinkState, value: str) {
+    s.manual_value = value.clone()
+    s.error = ""
+    s.revision += 1
+}
+
+pub fn PrFlowLinkState.set_linked_numbers(mut s: PrFlowLinkState, values: Vec<u64>) {
+    s.linked_numbers = values.clone()
+    s.revision += 1
+}
+
+pub fn PrFlowLinkState.visible_items(s: PrFlowLinkState) -> Vec<protocol.PrSummary> {
+    protocol.pr_flow_link_visible(s.list_items, s.linked_numbers, s.query)
+}
+
+pub fn PrFlowLinkState.show_empty_search(s: PrFlowLinkState) -> bool {
+    let visible = s.visible_items()
+    protocol.pr_flow_link_empty_search(s.list_items.len(), visible.len(), s.query)
+}
+
+priv fn prf_lnk_start_link(mut s: PrFlowLinkState, mut c: Connection, link: protocol.PrFlowThreadLink) -> bool {
+    if s.submitting { return false }
+    if s.thread_id.is_empty() {
+        s.error = "Could not link pull request."
+        s.revision += 1
+        return false
+    }
+    let ticket = pr_flow_thread_link_send(mut c, s.thread_id, link, false)
+    let .Some(token) = ticket else {
+        s.error = "Could not link pull request."
+        s.revision += 1
+        return false
+    }
+    s.generation += 1
+    s.link_pending = .Some(PrFlowLinkPending {
+        token, host: c.host_id.clone(), epoch: c.epoch, nonce: c.nonce.clone(), endpoint: c.endpoint.clone()
+    })
+    s.submitting = true
+    s.error = ""
+    s.pending_link = .Some(link.clone())
+    s.failed_link = .None
+    s.revision += 1
+    true
+}
+
+pub fn PrFlowLinkState.select_existing(mut s: PrFlowLinkState, mut c: Connection, index: u64, now: str) -> bool {
+    prf_lnk_bind(mut s, mut c)
+    if !s.open || s.submitting || index >= s.list_items.len() { return false }
+    let summary = s.list_items[index].clone()
+    let link = protocol.pr_flow_link_from_summary(s.project_id, summary, "manual", now)
+    prf_lnk_start_link(mut s, mut c, link)
+}
+
+pub fn PrFlowLinkState.submit_manual(mut s: PrFlowLinkState, mut c: Connection, now: str) -> bool {
+    prf_lnk_bind(mut s, mut c)
+    if !s.open || s.submitting { return false }
+    let resolved = protocol.pr_flow_manual_link(s.project_id, s.list_items,
+        s.repository, s.manual_value, now)
+    if !resolved.error.is_empty() {
+        s.error = resolved.error.clone()
+        s.revision += 1
+        return false
+    }
+    let .Some(link) = resolved.link else {
+        s.error = "Could not link pull request."
+        s.revision += 1
+        return false
+    }
+    prf_lnk_start_link(mut s, mut c, link)
+}
+
+pub fn PrFlowLinkState.submit_on_enter(mut s: PrFlowLinkState, mut c: Connection, now: str) -> bool {
+    if !protocol.pr_flow_link_enter_allowed(s.manual_value, s.submitting) { return false }
+    s.submit_manual(mut c, now)
+}
+
+pub fn PrFlowLinkState.close(mut s: PrFlowLinkState, mut c: Connection) {
+    prf_lnk_cancel_mut(mut s, mut c)
+    s.open = false
+    s.query = ""
+    s.manual_value = ""
+    s.error = ""
+    s.list_error = ""
+    s.revision += 1
+}
+
+pub fn PrFlowLinkState.handle_open_change(mut s: PrFlowLinkState, mut c: Connection, open: bool) {
+    if !open { s.close(mut c); return }
+    s.open = true
+    s.revision += 1
+}
+
+pub fn PrFlowLinkState.update(mut s: PrFlowLinkState, mut c: Connection) {
+    prf_lnk_bind(mut s, mut c)
+    if s.list_token != 0 {
+        if c.receipt(s.list_token) is .Some(reply) {
+            s.list_token = 0
+            s.list_loading = false
+            if reply.ok() {
+                let parsed: Option<protocol.ListResult> = try protocol.decode_list(reply.data)
+                if parsed is .Some(result) {
+                    s.list_items = result.entries.clone()
+                    s.list_error = ""
+                } else {
+                    s.list_error = "Invalid response"
+                }
+            } else {
+                s.list_error = prf_lnk_error_text(reply, "Could not load pull requests.")
+            }
+            s.revision += 1
+        }
+    }
+    let .Some(pending) = s.link_pending.clone() else { return }
+    if pending.host != c.host_id || pending.epoch != c.epoch || pending.nonce != c.nonce || pending.endpoint != c.endpoint {
+        return
+    }
+    let .Some(reply) = c.receipt(pending.token) else { return }
+    s.link_pending = .None
+    s.submitting = false
+    if reply.ok() {
+        s.error = ""
+        s.last_linked = s.pending_link.clone()
+        s.failed_link = .None
+        s.open = false
+        s.query = ""
+        s.manual_value = ""
+    } else {
+        s.error = prf_lnk_error_text(reply, "Could not link pull request.")
+        s.failed_link = s.pending_link.clone()
+    }
+    s.pending_link = .None
+    s.revision += 1
+}

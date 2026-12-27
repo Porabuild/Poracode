@@ -1,0 +1,206 @@
+/// Create-pull-request form policy, target-branch candidates and host payloads.
+namespace protocol
+
+pub struct PrFlowBranchInfo {
+    pub name: str
+    pub is_remote: bool = false
+    pub remote: str = ""
+}
+
+pub struct PrFlowCreateModalModel {
+    pub create_phase: str = ""
+    pub create_label: str = "Create PR"
+    pub create_status_text: str = ""
+    pub create_disabled: bool = false
+    pub create_pending: bool = false
+    pub show_create_spinner: bool = false
+    pub generate_disabled: bool = false
+    pub generate_pending: bool = false
+    pub show_generate_spinner: bool = false
+    pub draft_option_disabled: bool = false
+    pub target_branches: Vec<str> = []
+    pub target_value: str = ""
+}
+
+pub struct PrFlowSummaryResult {
+    pub title: str
+    pub description: str
+}
+
+
+@derive(Copy)
+pub struct PrFlowCreateFlags {
+    pub pr_loading: bool = false
+    pub is_generating_pr: bool = false
+    pub can_generate: bool = false
+    pub ctrl: bool = false
+    pub meta: bool = false
+}
+
+pub struct PrFlowCreateRequest {
+    pub source: Option<Source> = .None
+    pub location: str = ""
+    pub branch: str = ""
+    pub base_branch: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub is_draft: bool = false
+}
+
+pub struct PrFlowSummaryRequest {
+    pub location: str = ""
+    pub agent_kind: str = ""
+    pub branch: str = ""
+    pub base_branch: str = ""
+    pub selection_json: str = ""
+    pub language: str = ""
+}
+
+pub fn pr_flow_phase_label(phase: str) -> str {
+    match phase {
+        "generating-message" => "Generating…"
+        "committing" => "Committing…"
+        "pushing" => "Pushing…"
+        "pulling" => "Pulling…"
+        "syncing" => "Syncing…"
+        "generating-pr-summary" => "Summarizing…"
+        "creating-pr" => "Creating PR…"
+        _ => ""
+    }
+}
+
+pub fn pr_flow_create_target_branches(branches: Vec<PrFlowBranchInfo>, effective_branch: str,
+    default_target_branch: str) -> Vec<str> {
+    let local_names: Vec<str> = []
+    for branch in branches.clone() {
+        if !branch.is_remote { local_names.push(branch.name.clone()) }
+    }
+    let remote_names: Vec<str> = []
+    for branch in branches.clone() {
+        if !branch.is_remote { continue }
+        let name = if !branch.remote.is_empty() && branch.name.starts_with("${branch.remote}/") {
+            branch.name[branch.remote.len() + 1..branch.name.len()].clone()
+        } else { branch.name.clone() }
+        if name == effective_branch || local_names.contains(name.clone()) { continue }
+        if !remote_names.contains(name.clone()) { remote_names.push(name) }
+    }
+    let out: Vec<str> = []
+    if !default_target_branch.is_empty() && default_target_branch != effective_branch {
+        out.push(default_target_branch.clone())
+    }
+    for branch in branches.clone() {
+        if branch.is_remote || branch.name == effective_branch { continue }
+        if !out.contains(branch.name.clone()) { out.push(branch.name.clone()) }
+    }
+    for remote_name in remote_names {
+        if !out.contains(remote_name.clone()) { out.push(remote_name.clone()) }
+    }
+    move out
+}
+
+pub fn pr_flow_create_modal_model(branches: Vec<PrFlowBranchInfo>, effective_branch: str,
+    default_target_branch: str, target_branch: str, flags: PrFlowCreateFlags,
+    action_phase: str) -> PrFlowCreateModalModel {
+    let phase_label = if flags.pr_loading { pr_flow_phase_label(action_phase) } else { "" }
+    let has_phase = !action_phase.is_empty()
+    let create_disabled = flags.pr_loading || flags.is_generating_pr || has_phase
+    let create_label = if phase_label.is_empty() { "Create PR" } else { phase_label.clone() }
+    let target_value = if !target_branch.is_empty() {
+        target_branch.clone()
+    } else if !default_target_branch.is_empty() {
+        default_target_branch.clone()
+    } else { "..." }
+    PrFlowCreateModalModel {
+        create_phase: if flags.pr_loading { action_phase.clone() } else { "" },
+        create_label: create_label.clone(),
+        create_status_text: phase_label,
+        create_disabled,
+        create_pending: flags.pr_loading,
+        show_create_spinner: flags.pr_loading,
+        generate_disabled: flags.is_generating_pr || has_phase || !flags.can_generate,
+        generate_pending: flags.is_generating_pr,
+        show_generate_spinner: flags.is_generating_pr,
+        draft_option_disabled: create_disabled,
+        target_branches: pr_flow_create_target_branches(branches, effective_branch, default_target_branch),
+        target_value
+    }
+}
+
+pub fn pr_flow_create_controls_disabled(flags: PrFlowCreateFlags, action_phase: str) -> bool {
+    flags.pr_loading || flags.is_generating_pr || !action_phase.is_empty()
+}
+
+pub fn pr_flow_generate_summary_disabled(flags: PrFlowCreateFlags, action_phase: str) -> bool {
+    flags.is_generating_pr || !action_phase.is_empty() || !flags.can_generate
+}
+
+pub fn pr_flow_create_shortcut_allowed(key: str, flags: PrFlowCreateFlags, action_phase: str) -> bool {
+    key == "Enter" && (flags.ctrl || flags.meta) && !flags.pr_loading && !flags.is_generating_pr && action_phase.is_empty()
+}
+
+pub fn pr_flow_create_should_close(created: bool) -> bool { created }
+
+pub fn pr_flow_create_should_generate_summary(title: str, flags: PrFlowCreateFlags) -> bool {
+    title.trim().is_empty() && flags.can_generate && !flags.is_generating_pr
+}
+
+pub fn pr_flow_summary_base_branch(target_branch: str, source_branch: str, default_target: str) -> str {
+    if !target_branch.is_empty() { return target_branch.clone() }
+    if !source_branch.is_empty() { return source_branch.clone() }
+    default_target.clone()
+}
+
+pub fn pr_flow_create_operation(source: Option<Source>) -> str {
+    if source.is_some() { "forgeCreatePr" } else { "ghCreatePr" }
+}
+
+pub fn pr_flow_create_payload(request: PrFlowCreateRequest) -> str fails { Rejection } {
+    if request.location.is_empty() || request.branch.is_empty() || request.base_branch.is_empty() { fail .Invalid }
+    let final_title = if request.title.trim().is_empty() { request.branch.clone() } else { request.title.trim().clone() }
+    let final_body = request.body.trim()
+    let out = "{\"projectLocation\":${request.location},\"branch\":${std.json.encode(request.branch)},\"baseBranch\":${std.json.encode(request.base_branch)},\"title\":${std.json.encode(final_title)},\"body\":${std.json.encode(final_body)},\"isDraft\":${request.is_draft}"
+    out.push(scope_fields(request.source)?)
+    out.push("}")
+    move out
+}
+
+pub fn pr_flow_summary_payload(request: PrFlowSummaryRequest) -> str fails { std.json.Bad, Rejection } {
+    if request.location.is_empty() || request.agent_kind.is_empty() || request.branch.is_empty() || request.base_branch.is_empty() {
+        fail .Invalid
+    }
+    let out = "{\"projectLocation\":${request.location},\"agentKind\":${std.json.encode(request.agent_kind)},\"branch\":${std.json.encode(request.branch)},\"baseBranch\":${std.json.encode(request.base_branch)}"
+    if !request.selection_json.is_empty() {
+        let row = std.json.Cursor.new(request.selection_json)
+        if !(row.kind()? is .Object) { fail .Invalid }
+        out.push(",\"selection\":${std.json.Value.parse(request.selection_json)?.encode()}")
+    }
+    if !request.language.is_empty() { out.push(",\"language\":${std.json.encode(request.language)}") }
+    out.push("}")
+    move out
+}
+
+pub fn pr_flow_decode_summary(data: str) -> Option<PrFlowSummaryResult> {
+    if data.len() > 1048576 { return .None }
+    let parsed: Option<PrFlowSummaryResult> = try prf_create_summary(data)
+    parsed
+}
+
+priv fn prf_create_summary(data: str) -> PrFlowSummaryResult fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let title = required(row, "title")?
+    let description = row.field("description")?.as_str()?
+    PrFlowSummaryResult { title, description }
+}
+
+pub fn pr_flow_decode_created_pr(data: str) -> Option<PrData> {
+    if data.len() > DECODE_LIMIT { return .None }
+    let parsed: Option<PrData> = try prf_create_pair(data)
+    parsed
+}
+
+priv fn prf_create_pair(data: str) -> PrData fails { Rejection } {
+    let row = std.json.Cursor.new(data)
+    let parsed: Option<PrData> = try pr_data(row)
+    let .Some(value) = parsed else { fail .Invalid }
+    move value
+}
