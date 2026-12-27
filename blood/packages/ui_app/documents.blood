@@ -1,0 +1,16 @@
+namespace ui_app
+
+/// Dispatch a committed browser edit to the current document only. Focus,
+/// selection revision, disabled state and the live field route are checked
+/// by the surface before this call. Unrecognized fields cannot edit a draft.
+pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
+    if id==memory_editor_id() {return s.edit_memory(change)}
+    if is_commit_field(id.bits) {return s.git.edit_commit(change)}
+    if id==editor_id(s.explorer.generation) {
+        return s.git.files && s.git.visible && s.explorer.edit(change)
+    }
+    if !s.is_prompt(id) && id!=compact_editor() {return false}
+    if !s.can_edit() || !s.composer.current.doc.apply(change) {return false}
+    s.composer.current.invalid=false
+    true
+}

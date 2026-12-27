@@ -146,12 +146,17 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
     true
 }
 
-/// Only consume events for a currently visible, focused terminal. The
-/// browser's DOM edit controls retain their own IME and keyboard behavior.
+/// Only consume shortcuts belonging to live controls or a focused terminal.
+/// The browser's DOM fields own ordinary edits and IME composition.
 @export("poracode_key")
 pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if code==13 && (mods==1 || mods==8) && s.surface.win.field_route(ui_app.memory_editor_id()).is_some() &&
+        s.model.memory_page.state.editor.is_some() && !s.model.memory_page.state.saving_editor {
+        s.surface.win.input(mut s.model,.Key {key:.Enter,mods:ui.engine.mac_mods(mods)})
+        return true
+    }
     if s.model.page==.Settings && s.model.directory.active=="appearance" && mods==0 &&
         (code==13 || code==27 || code>=63232 && code<=63235 || code==63273 || code==63275 || code==63276 || code==63277) {
         let id=s.surface.win.focused().bits

@@ -1,0 +1,13 @@
+namespace shell_desktop
+
+test "memory command admission rebuilds an allowlisted action and rejects malformed sync or undo requests" {
+    let job=state.MemoryDeviceRequest {id:1,host:"sample",epoch:1,kind:.Dream,payload:"{\"action\":\"delete\"}"}
+    assert memory_payload(job)==.Some("{\"action\":\"dream\"}")
+    assert memory_payload(job)!=.Some(job.payload.clone())
+    assert memory_payload(state.MemoryDeviceRequest {kind:.Undo,..job.clone()}).is_none()
+    let approved=state.MemoryDeviceRequest {kind:.Undo,run_id:"run-1",..job.clone()}
+    assert memory_payload(approved)==.Some("{\"action\":\"undo\",\"runId\":\"run-1\"}")
+    assert memory_payload(state.MemoryDeviceRequest {kind:.SyncMerge,..job.clone()}).is_none()
+    let sync=state.MemoryDeviceRequest {kind:.SyncMerge,payload:r#"{"action":"sync-merge","state":{"entries":[],"tombstones":[]},"projectRepoKeys":{}}"#,..job}
+    assert memory_payload(sync)==.Some(sync.payload.clone())
+}

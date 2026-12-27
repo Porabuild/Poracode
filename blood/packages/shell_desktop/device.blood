@@ -12,6 +12,7 @@ priv enum DeviceJob {
     WriteTheme {ticket:u64,path:str,data:str}
     Learning {job:state.LearningJob}
     WslSources {id:u64,epoch:u64}
+    Memory {job:state.MemoryDeviceRequest}
 }
 
 priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
@@ -68,6 +69,9 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             }
             .WslSources {id,epoch}=>{
                 if !jobs.is_closed() {let _=emit(window,out,distributions(control,id,epoch))}
+            }
+            .Memory(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,memory_authority(control,job))}
             }
             .Learning(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,read_learning(control,job))}

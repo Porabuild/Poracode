@@ -1,0 +1,190 @@
+namespace state
+
+// Memory settings and catalog page state. One owner per selected host
+// generation: reads carry receipts and are scoped to host, epoch and
+// project; stale replies are consumed without touching the active page.
+
+@derive(Copy, Eq)
+pub enum MemoryRequestKind { Status, List, Save, Delete }
+
+pub struct MemoryPending {
+    pub token: u64
+    pub kind: MemoryRequestKind
+    pub host: str
+    pub epoch: u64
+    pub generation: u64 = 0
+    pub from_editor: bool = false
+    pub is_add: bool = false
+    pub scope_key: str = ""
+    pub entry_id: str = ""
+}
+
+pub struct MemoryEditor {
+    pub mode: str = "add"
+    pub entry: Option<protocol.MemoryEntry> = .None
+    pub scope_value: str = "__global__"
+    pub pinned: bool = false
+    pub default_project_id: str = ""
+}
+
+pub struct MemoryNotice {
+    pub kind: str
+    pub text: str
+    pub code: str = ""
+    pub arg: str = ""
+    pub count: u64 = 0
+    pub changed: bool = false
+    pub skipped: str = ""
+    pub failed: str = ""
+}
+
+pub struct MemoryProjectOption {
+    pub id: str
+    pub name: str
+}
+
+pub struct MemoryScopeOption {
+    pub id: str
+    pub label: str
+    pub kind: u8
+}
+
+@derive(Copy, Eq)
+pub enum MemoryDeviceKind { Dream, Undo, SyncExport, SyncMerge }
+
+pub struct MemoryDeviceRequest {
+    pub id: u64
+    pub host: str
+    pub epoch: u64
+    pub kind: MemoryDeviceKind
+    pub run_id: str = ""
+    pub payload: str
+}
+
+pub enum MemoryChange {
+    Enabled(bool)
+    Learning(bool)
+    SuggestSkills(bool)
+    SuppressNative(bool)
+    SyncEnabled(bool)
+    CaptureTiming(str)
+    CaptureMinutes(u64)
+    DeletePolicy(str)
+    DreamCadence(str)
+    CaptureModel { provider: str, model: str, effort: str, fast: bool }
+    DreamModel { provider: str, model: str, effort: str, fast: bool }
+}
+
+pub struct MemoryPageState {
+    pub client:str=""
+    pub active: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub local: bool = true
+    pub project_id: str = ""
+    pub settings_raw: str = ""
+    pub settings: protocol.MemorySettings = protocol.MemorySettings {}
+    pub settings_ready: bool = false
+    pub can_manage: bool = false
+    pub status: Option<protocol.MemoryStatus> = .None
+    pub status_error: bool = false
+    pub status_loading: bool = false
+    pub status_started: bool = false
+    pub status_generation: u64 = 0
+    pub catalog_open: bool = false
+    pub entries: Option<Vec<protocol.MemoryEntry>> = .None
+    pub catalog_error: bool = false
+    pub catalog_loading: bool = false
+    pub list_generation: u64 = 0
+    pub query: str = ""
+    pub search_term: str = ""
+    pub scope_filter: str = "__all__"
+    pub active_scope: str = "__all__"
+    pub filter_key: str = ""
+    pub page_key: str = ""
+    pub page_limit: u64 = 100
+    pub visible_indices: Vec<u64> = []
+    pub labels: Vec<Option<str>> = []
+    pub visible_count: u64 = 0
+    pub total_count: u64 = 0
+    pub filtered_active: bool = false
+    pub focus_revealed: Option<u64> = .None
+    pub mobile_search_open: bool = false
+    pub editor: Option<MemoryEditor> = .None
+    pub editor_revision: u64 = 0
+    pub saving_editor: bool = false
+    pub editor_error: bool = false
+    pub mobile_actions_id: str = ""
+    pub mobile_confirm_delete: bool = false
+    pub delete_confirm_id: str = ""
+    pub delete_error: bool = false
+    pub return_focus_kind: str = ""
+    pub return_focus_id: str = ""
+    pub focus_target: str = ""
+    pub notice: Option<MemoryNotice> = .None
+    pub syncing: bool = false
+    pub sync_phase: str = ""
+    pub sync_current: u64 = 0
+    pub sync_total: u64 = 0
+    pub sync_host: str = ""
+    pub dream_started_ms: u64 = 0
+    pub dream_tick_ms: u64 = 0
+    pub dreaming: bool = false
+    pub undoing: bool = false
+    pub picker: str = ""
+    pub picker_query: str = ""
+    pub agents: Vec<MemoryAgentModels> = []
+    pub hidden: Vec<MemoryHiddenModels> = []
+    pub capture_view: Option<MemoryModelPickerView> = .None
+    pub dream_view: Option<MemoryModelPickerView> = .None
+    pub cached_settings: str = ""
+    pub cached_model_revision: u64 = 0
+    pub models_cached: bool = false
+    pub cached_workspace_revision: u64 = 0
+    pub labels_revision: u64 = 0
+    pub labels_ready: bool = false
+    pub pending: Vec<MemoryPending> = []
+    pub next_generation: u64 = 1
+    pub device_queue: Vec<MemoryDeviceRequest> = []
+    pub device_inflight: Vec<MemoryDeviceRequest> = []
+    pub next_device_id: u64 = 1
+    pub sync_exported: str = ""
+}
+
+pub fn MemoryPageState.new() -> MemoryPageState { MemoryPageState {} }
+
+pub fn memory_apply_change(base: protocol.MemorySettings, change: MemoryChange) -> protocol.MemorySettings {
+    let next = base.clone()
+    match change {
+        .Enabled(value) => { next.enabled = value }
+        .Learning(value) => { next.learning = value }
+        .SuggestSkills(value) => { next.suggest_skills = value }
+        .SuppressNative(value) => { next.suppress_native = value }
+        .SyncEnabled(value) => { next.sync_enabled = value }
+        .CaptureTiming(value) => {
+            if protocol.memory_timing_valid(value) { next.capture_timing = value.clone() }
+        }
+        .CaptureMinutes(value) => {
+            if value >= 1u64 && value <= 240u64 { next.capture_custom_minutes = value }
+        }
+        .DeletePolicy(value) => {
+            if protocol.memory_policy_valid(value) { next.delete_policy = value.clone() }
+        }
+        .DreamCadence(value) => {
+            if protocol.memory_cadence_valid(value) { next.dream_cadence = value.clone() }
+        }
+        .CaptureModel { provider, model, effort, fast } => {
+            next.capture_provider = provider.clone()
+            next.capture_model = model.clone()
+            next.capture_effort = effort.clone()
+            next.capture_fast = fast
+        }
+        .DreamModel { provider, model, effort, fast } => {
+            next.dream_provider = provider.clone()
+            next.dream_model = model.clone()
+            next.dream_effort = effort.clone()
+            next.dream_fast = fast
+        }
+    }
+    move next
+}

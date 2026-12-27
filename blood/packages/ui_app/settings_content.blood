@@ -83,6 +83,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if s.prefs.failed {
         hero.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
+    if d.active=="memory" {memory_page_content(s,mut v,width);return}
     if d.active=="mcpServers" {server_page_content(s,mut v,width);return}
     if d.active=="profile" {profile_view(s,mut v,width);return}
     if d.active=="appearance" {appearance_content(s,mut v,width);return}

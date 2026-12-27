@@ -79,9 +79,7 @@ pub fn install_keys(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
-    let stage = ui.Id.root().child("surface").child("workspace").child("body").child("stage")
-    let entry = stage.child("compose").child("card").child("entry").index(s.composer.generation).child("prompt")
-    let composer = id == entry || id == s.prompt_id()
+    let composer = s.is_prompt(id)
     let editor = s.git.visible && s.git.files && s.explorer.data.file.is_some()
     let editing = editor && id == editor_id(s.explorer.generation)
     let terminal = s.terminal_open && id == screen_id()

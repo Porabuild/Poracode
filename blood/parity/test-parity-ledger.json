@@ -20827,9 +20827,12 @@
         "exchanges states with online paired servers and skips offline ones",
         "reports skipped peers and live sync progress via useMemoryOperationsStore"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["memory-operations"],
+        "3": ["memory-operations"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/nativeVisualUiStore.test.ts",
@@ -30256,9 +30259,18 @@
         "uses the modal textarea editor for add and edit and confirms delete in compact mobile layout",
         "chunks large catalogs to 100 rows with Show more while searching across all entries"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["memory-catalog"],
+        "3": ["memory-catalog"],
+        "4": ["memory-catalog"],
+        "5": ["memory-catalog"],
+        "7": ["memory-catalog"],
+        "8": ["memory-catalog"],
+        "1": ["memory-row-display"],
+        "6": ["memory-row-display"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/MemorySettings.test.tsx",
@@ -30272,9 +30284,16 @@
         "reads and patches memory settings for a selected paired host",
         "keeps a hidden or default-hidden capture and dream model labeled instead of raw id"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["memory-choices"],
+        "2": ["memory-choices"],
+        "3": ["memory-choices"],
+        "6": ["memory-choices"],
+        "4": ["memory-operations"],
+        "5": ["memory-operations"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.realStore.test.tsx",

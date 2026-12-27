@@ -439,6 +439,23 @@ export async function transport(port, redraw, options) {
     const mods = (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0);
     const field = editing(e);
     if (
+      e.key === "Enter" &&
+      (e.ctrlKey || e.metaKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.target instanceof HTMLTextAreaElement &&
+      document.activeElement === e.target &&
+      !e.target.disabled &&
+      !e.target.readOnly &&
+      !e.repeat &&
+      port.key(13, mods | (e.metaKey ? 1 : 0))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      redraw();
+      return;
+    }
+    if (
       (!field || e.metaKey || e.ctrlKey || e.altKey || e.key === "Tab" || /^F\d+$/u.test(e.key)) &&
       port.shortcut(e.key, mods | (e.metaKey ? 1 : 0) | (field ? 16 : 0))
     ) {

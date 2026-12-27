@@ -15,6 +15,7 @@ priv struct Delivery {
     preferences:bool = false
     learning:bool=false
     wsls:bool=false
+    memory_command:bool=false
     tool_access:bool=false
     server_document:bool=false
     server_write:bool=false
@@ -134,6 +135,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
                     model.wsls.receive(model.connection,reply.serial,reply.data) {scene.invalidate()}
                 continue
             }
+            if reply.memory_command {
+                if memory_receipt(mut model,reply) {scene.invalidate()}
+                continue
+            }
             if reply.tool_access {
                 if model.managed && model.server_page.tool_access_result(reply.serial,reply.status==200,reply.data) {
                     scene.invalidate()
@@ -232,6 +237,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
                 }
             }
         }
+        if dispatch_memory(mut model,jobs) {scene.invalidate()}
         if server_documents(mut model,jobs) {scene.invalidate()}
         if theme_io(mut model,jobs) {scene.invalidate()}
         if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}

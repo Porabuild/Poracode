@@ -1,0 +1,205 @@
+namespace ui_app
+
+priv fn mp_apply_change(change: state.MemoryChange, mut s: Model) -> bool {
+    if memory_project_view(s) {return false}
+    s.memory_page.state.change_settings(mut s.connection, mut s.prefs, change)
+}
+
+priv fn mp_capture_minutes(mut s: Model, delta: i64) -> bool {
+    s.memory_page.state.set_capture_minutes(mut s.connection, mut s.prefs, delta)
+}
+
+priv fn mp_picker_focus_path(s: Model) -> ui.Id {
+    ui.Id.root().child("surface").child("memory-catalog").child("place").child("panel")
+        .child("body").child("toolbar").child("add").child("action")
+}
+
+pub fn memory_editor_id() -> ui.Id {
+    ui.Id.root().child("surface").child("memory-editor").child("place")
+        .child("panel").child("field").child("entry").child("input")
+}
+
+pub fn Model.edit_memory(mut s:Model,change:ui.FieldChange) -> bool {
+    if !memory_mounted(s) || !s.memory_page.state.active || !s.memory_page.state.owns(s.connection) ||
+        s.memory_page.state.project_id!=memory_scope(s) || s.memory_page.state.editor.is_none() ||
+        s.memory_page.state.saving_editor {return false}
+    s.memory_page.editor_text.apply(change)
+}
+
+pub fn Model.memory_page_action(mut s: Model, mut cmds: ui.Cmds<Msg>, event: MemoryPageAction) {
+    if !memory_mounted(s) || !s.memory_page.state.active || !s.memory_page.state.owns(s.connection) ||
+        s.memory_page.state.project_id!=memory_scope(s) {return}
+    match event {
+        .Global=>{
+            if !memory_project_view(s) {return}
+            s.memory_page_leave()
+            s.close_project_options()
+            s.open_options("memory",true)
+            return
+        }
+        .ChangeEnabled { value } => { let _ = mp_apply_change(.Enabled(value), mut s) }
+        .ChangeLearning { value } => { let _ = mp_apply_change(.Learning(value), mut s) }
+        .ChangeSuggestSkills { value } => { let _ = mp_apply_change(.SuggestSkills(value), mut s) }
+        .ChangeSuppressNative { value } => { let _ = mp_apply_change(.SuppressNative(value), mut s) }
+        .ChangeSyncEnabled { value } => { let _ = mp_apply_change(.SyncEnabled(value), mut s) }
+        .OpenPicker { kind } => s.memory_page.state.open_picker(kind)
+        .PickerSearch { query } => s.memory_page.state.set_picker_query(query)
+        .PickerClose => s.memory_page.state.close_picker()
+        .PickerPick { index } => {
+            let kind = s.memory_page.state.picker.clone()
+            match kind {
+                "capture-model" => {
+                    let entries = s.memory_page.state.picker_model_entries(.Capture)
+                    if index < entries.len() {
+                        let family = entries[index].family
+                        let _ = s.memory_page.state.apply_model_pick(mut s.connection, mut s.prefs,
+                            .Capture, index, family)
+                    }
+                }
+                "dream-model" => {
+                    let entries = s.memory_page.state.picker_model_entries(.Dream)
+                    if index < entries.len() {
+                        let family = entries[index].family
+                        let _ = s.memory_page.state.apply_model_pick(mut s.connection, mut s.prefs,
+                            .Dream, index, family)
+                    }
+                }
+                "capture-effort" => {
+                    let _ = s.memory_page.state.apply_effort_pick(mut s.connection, mut s.prefs, .Capture, index)
+                }
+                "dream-effort" => {
+                    let _ = s.memory_page.state.apply_effort_pick(mut s.connection, mut s.prefs, .Dream, index)
+                }
+                "capture-timing" => {
+                    let ids = memory_timing_ids()
+                    if index < ids.len() {
+                        let _ = s.memory_page.state.change_settings(mut s.connection, mut s.prefs,
+                            .CaptureTiming(ids[index].clone()))
+                    }
+                    s.memory_page.state.close_picker()
+                }
+                "capture-delete-policy" => {
+                    let ids = memory_policy_ids()
+                    if index < ids.len() {
+                        let _ = s.memory_page.state.change_settings(mut s.connection, mut s.prefs,
+                            .DeletePolicy(ids[index].clone()))
+                    }
+                    s.memory_page.state.close_picker()
+                }
+                "dream-cadence" => {
+                    let ids = memory_cadence_ids()
+                    if index < ids.len() {
+                        let _ = s.memory_page.state.change_settings(mut s.connection, mut s.prefs,
+                            .DreamCadence(ids[index].clone()))
+                    }
+                    s.memory_page.state.close_picker()
+                }
+                "catalog-scope" => {
+                    let options = state.memory_scope_options(s.memory_page.state, s.connection)
+                    if index < options.len() {
+                        let id = options[index].id.clone()
+                        s.memory_page.state.set_scope_filter(s.connection, id)
+                    }
+                    s.memory_page.state.close_picker()
+                }
+                "editor-scope" => {
+                    let options = state.memory_editor_scope_options(s.memory_page.state, s.connection)
+                    if index < options.len() {
+                        let id = options[index].id.clone()
+                        s.memory_page.state.set_editor_scope(id)
+                    }
+                    s.memory_page.state.close_picker()
+                }
+                _ => s.memory_page.state.close_picker()
+            }
+        }
+        .SetCaptureMinutes { delta } => { let _ = mp_capture_minutes(mut s, delta) }
+        .ResetModel { capture } => {
+            let purpose = if capture { state.MemoryPickerPurpose.Capture } else { state.MemoryPickerPurpose.Dream }
+            let _ = s.memory_page.state.reset_model(mut s.connection, mut s.prefs, purpose)
+        }
+        .OpenCatalog => { let _ = s.memory_page.state.open_catalog(mut s.connection) }
+        .CloseCatalog => { let _ = s.memory_page.state.close_catalog(mut s.connection) }
+        .CatalogSearch { query } => s.memory_page.state.set_query(s.connection, query)
+        .CatalogClearSearch => s.memory_page.state.clear_search(s.connection)
+        .CatalogClearFilters => s.memory_page.state.clear_filters(s.connection)
+        .CatalogShowMore => s.memory_page.state.show_more(s.connection)
+        .CatalogToggleSearch { open } => s.memory_page.state.set_mobile_search(open)
+        .CatalogAdd => {
+            let _ = s.memory_page.state.open_editor_add(s.connection)
+        }
+        .CatalogRowEdit { id } => {
+            let _ = s.memory_page.state.open_editor_edit(s.connection, id)
+        }
+        .CatalogRowPin { id } => { let _ = s.memory_page.state.toggle_pin(mut s.connection, id) }
+        .CatalogRowDelete { id } => s.memory_page.state.ask_delete(id)
+        .CatalogActions { id } => s.memory_page.state.open_mobile_actions(id)
+        .CatalogActionsClose => s.memory_page.state.close_mobile_actions()
+        .CatalogMobileDeleteAsk => s.memory_page.state.ask_mobile_delete()
+        .CatalogMobileDeleteCancel => s.memory_page.state.cancel_mobile_delete()
+        .CatalogMobileDeleteConfirm => { let _ = s.memory_page.state.confirm_mobile_delete(mut s.connection) }
+        .CatalogDeleteCancel => s.memory_page.state.cancel_delete()
+        .CatalogDeleteConfirm => { let _ = s.memory_page.state.confirm_delete(mut s.connection) }
+        .EditorClose => {
+            let _ = s.memory_page.state.close_editor()
+            s.memory_page.state.close_picker()
+        }
+        .EditorDraft { change } => {
+            let _ = s.edit_memory(change)
+        }
+        .EditorSubmit => {
+            let summary = s.memory_page.editor_text.value().to_owned()
+            let _ = s.memory_page.state.submit_editor(mut s.connection, summary)
+        }
+        .EditorTogglePin { value } => s.memory_page.state.set_editor_pinned(value)
+        .EditorScopeOpen => s.memory_page.state.open_picker("editor-scope")
+        .DreamNow => {
+            let now = if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { 0u64 }
+            let _ = s.memory_page.state.start_dream(mut s.connection, now)
+        }
+        .UndoDream => { let _ = s.memory_page.state.start_undo(mut s.connection) }
+        .SyncNow => { let _ = s.memory_page.state.sync_now(mut s.connection) }
+    }
+    s.sync_memory_editor()
+    let target = s.memory_page.state.take_focus_target()
+    if target.is_empty() { return }
+    if target == "editor" {
+        cmds.focus(memory_editor_id())
+        return
+    }
+    if target == "add" {
+        cmds.focus(mp_picker_focus_path(s))
+        return
+    }
+    if target.starts_with("memory-reveal:") {
+        let pos_text = target[14..target.len()].clone()
+        let pos = std.num.parse_u64(pos_text) catch {
+            std.Malformed { .. } => 0u64
+            std.Overflow { .. } => 0u64
+        }
+        let path = ui.Id.root().child("surface").child("memory-catalog").child("place")
+            .child("panel").child("body").child("list-area").child("list")
+            .child("row").index(pos).child("open")
+        cmds.focus(path)
+        return
+    }
+    if target.starts_with("edit:") {
+        let id = target[5..target.len()].clone()
+        let st = s.memory_page.state
+        let .Some(entries) = st.entries.clone() else { return }
+        let count = st.visible_len()
+        for pos in 0..count {
+            let index = st.visible_indices[pos]
+            if index < entries.len() && entries[index].id == id {
+                let desktop = ui.Id.root().child("surface").child("memory-catalog").child("place")
+                    .child("panel").child("body").child("list-area").child("list")
+                    .child("row").index(pos).child("content").child("actions").child("edit").child("action")
+                let compact = ui.Id.root().child("surface").child("memory-catalog").child("place")
+                    .child("panel").child("body").child("list-area").child("list")
+                    .child("row").index(pos).child("content").child("menu").child("action")
+                cmds.focus(if s.surface == .Desktop { desktop } else { compact })
+                return
+            }
+        }
+    }
+}

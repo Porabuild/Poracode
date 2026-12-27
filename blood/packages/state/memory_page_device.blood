@@ -1,0 +1,174 @@
+namespace state
+
+// Local desktop memory actions that cannot travel over the v3 catalog route.
+// They are emitted as typed device requests (desktop IPC memoryCommand) and
+// completed by `device_complete` with the host reply. Results are applied only
+// while the page's host and epoch still match.
+
+priv fn mp_queue_device(mut s: MemoryPageState, kind: MemoryDeviceKind, run_id: str, payload: str) -> Option<u64> {
+    if s.device_queue.len() + s.device_inflight.len() >= 8u64 || payload.is_empty() { return .None }
+    let id = s.next_device_id
+    s.next_device_id += 1
+    s.device_queue.push(MemoryDeviceRequest { id, host: s.host.clone(), epoch: s.epoch,
+        kind, run_id: run_id.clone(), payload: payload.clone() })
+    .Some(id)
+}
+
+pub fn MemoryPageState.start_dream(mut s: MemoryPageState, mut c: Connection, now_ms: u64) -> bool {
+    if !s.active || !s.owns(c) || !s.local || !s.project_id.is_empty() || c.phase != .Live || s.dreaming || s.undoing || !s.settings_ready || !s.settings.enabled {
+        return false
+    }
+    let payload = protocol.memory_device_dream_body()
+    let queued = mp_queue_device(mut s, .Dream, "", payload)
+    if queued is .None { return false }
+    s.dreaming = true
+    s.dream_started_ms = now_ms
+    s.dream_tick_ms = now_ms
+    s.status_error = false
+    s.notice = .None
+    true
+}
+
+pub fn MemoryPageState.start_undo(mut s: MemoryPageState, mut c: Connection) -> bool {
+    if !s.active || !s.owns(c) || !s.local || !s.project_id.is_empty() || c.phase != .Live || s.undoing || s.dreaming { return false }
+    let .Some(status) = s.status.clone() else { return false }
+    if status.last_dream_run_id.is_empty() { return false }
+    let .Some(payload) = protocol.memory_device_undo_body(status.last_dream_run_id) else {
+        return false
+    }
+    let queued = mp_queue_device(mut s, .Undo, status.last_dream_run_id, payload)
+    if queued is .None { return false }
+    s.undoing = true
+    s.status_error = false
+    s.notice = .None
+    true
+}
+
+pub fn MemoryPageState.sync_now(mut s: MemoryPageState, mut c: Connection) -> bool {
+    if !s.active || !s.owns(c) || !s.local || !s.project_id.is_empty() || c.phase != .Live || s.syncing || !s.settings_ready { return false }
+    if !s.settings.enabled || !s.settings.sync_enabled { return false }
+    s.status_error = false
+    s.notice = .Some(memory_sync_notice(0, 0, false, [], []))
+    s.start_status(mut c)
+    true
+}
+
+pub fn MemoryPageState.start_sync_export(mut s: MemoryPageState, mut c: Connection, project_repo_keys: str) -> bool {
+    if !s.active || !s.owns(c) || !s.local || !s.project_id.is_empty() || c.phase != .Live || s.syncing || !s.settings_ready { return false }
+    if !s.settings.enabled || !s.settings.sync_enabled { return false }
+    let .Some(payload) = protocol.memory_device_sync_export_body(project_repo_keys) else { return false }
+    let queued = mp_queue_device(mut s, .SyncExport, "", payload)
+    if queued is .None { return false }
+    s.syncing = true
+    s.sync_phase = "exporting"
+    s.sync_current = 0
+    s.sync_total = 1
+    s.sync_host = ""
+    s.status_error = false
+    s.notice = .None
+    s.sync_exported = ""
+    true
+}
+
+pub fn MemoryPageState.start_sync_merge(mut s: MemoryPageState, mut c: Connection, state_json: str, project_repo_keys: str) -> Option<u64> {
+    if !s.active || !s.owns(c) || !s.local || !s.project_id.is_empty() || c.phase != .Live || !s.syncing || !s.settings_ready { return .None }
+    let .Some(payload) = protocol.memory_device_sync_merge_body(state_json, project_repo_keys) else { return .None }
+    mp_queue_device(mut s, .SyncMerge, "", payload)
+}
+
+pub fn MemoryPageState.set_sync_progress(mut s: MemoryPageState, phase: str, current: u64, total: u64, host: str) {
+    s.sync_phase = phase.clone()
+    s.sync_current = current
+    s.sync_total = total
+    s.sync_host = host.clone()
+}
+
+pub fn MemoryPageState.device_complete(mut s: MemoryPageState, mut c: Connection, id: u64,
+    ok: bool, data: str, now_ms: u64) -> bool {
+    let found: Option<u64> = s.device_inflight.find_index { item => item.id == id }
+    let .Some(index) = found else { return false }
+    let request = s.device_inflight[index].clone()
+    let _ = s.device_inflight.try_remove(index)
+    if !s.active || !s.owns(c) || !s.local || request.host != s.host || request.epoch != s.epoch || request.host != c.host_id || request.epoch != c.epoch {
+        return false
+    }
+    let friendly = protocol.memory_error_text(data)
+    match request.kind {
+        .Dream => {
+            s.dreaming = false
+            if ok {
+                let fetched = protocol.memory_device_dream_report(data)
+                let report: str = fetched ?? ""
+                let text = if report.is_empty() { "Dream finished." } else { "Dream finished: $report" }
+                s.notice = .Some(MemoryNotice { kind: "success", text, code: "dream-ok", arg: report })
+                s.start_status(mut c)
+            } else {
+                s.notice = .Some(MemoryNotice { kind: "error", text: "Dream failed: $friendly",
+                    code: "dream-fail", arg: friendly })
+            }
+            true
+        }
+        .Undo => {
+            s.undoing = false
+            if ok {
+                s.notice = .Some(MemoryNotice { kind: "info", text: "Undid the last Dream run.", code: "undo-ok" })
+                s.start_status(mut c)
+            } else {
+                s.notice = .Some(MemoryNotice { kind: "error",
+                    text: "Couldn't undo the last Dream run: $friendly", code: "undo-fail", arg: friendly })
+            }
+            true
+        }
+        .SyncExport => {
+            if ok {
+                let parsed = protocol.memory_device_sync_export_state(data)
+                if parsed is .Some(exported) {
+                    s.sync_exported = exported
+                    s.syncing = false
+                    s.sync_phase = ""
+                    s.sync_current = 0
+                    s.sync_total = 0
+                    s.sync_host = ""
+                    s.notice = .Some(memory_sync_notice(0, 0, false, [], []))
+                    s.start_status(mut c)
+                } else {
+                    s.syncing = false
+                    s.sync_phase = ""
+                    s.notice = .Some(MemoryNotice { kind: "error",
+                        text: "Couldn't sync memories: invalid-response", code: "sync-fail", arg: "invalid-response" })
+                }
+            } else {
+                s.syncing = false
+                s.sync_phase = ""
+                s.notice = .Some(MemoryNotice { kind: "error",
+                    text: "Couldn't sync memories: $friendly", code: "sync-fail", arg: friendly })
+            }
+            true
+        }
+        .SyncMerge => {
+            if ok {
+                let parsed = protocol.memory_device_sync_merge_parse(data)
+                if parsed is .Some(merged) {
+                    s.sync_exported = merged.state.clone()
+                    s.syncing = false
+                    s.sync_phase = ""
+                    s.sync_current = 0
+                    s.sync_total = 0
+                    s.sync_host = ""
+                    if merged.changed { s.refresh_catalog(mut c) } else { s.start_status(mut c) }
+                } else {
+                    s.syncing = false
+                    s.sync_phase = ""
+                    s.notice = .Some(MemoryNotice { kind: "error",
+                        text: "Couldn't sync memories: invalid-response", code: "sync-fail", arg: "invalid-response" })
+                }
+            } else {
+                s.syncing = false
+                s.sync_phase = ""
+                s.notice = .Some(MemoryNotice { kind: "error",
+                    text: "Couldn't sync memories: $friendly", code: "sync-fail", arg: friendly })
+            }
+            true
+        }
+    }
+}

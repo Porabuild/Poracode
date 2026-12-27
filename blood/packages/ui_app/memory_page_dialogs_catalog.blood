@@ -1,0 +1,162 @@
+namespace ui_app
+
+priv fn mp_catalog_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let compact_mode = compact(s.surface, v.width())
+    let dialog_width = v.width()
+    let viewport_height = v.height()
+    modal(s, mut v, "memory-catalog", s.catalog.text("Memories"), t,
+        hero.Panel { width: 672.0, padding: 20.0, gap: 12.0 }, .MemoryPage(.CloseCatalog)) { mut v =>
+        let body_h: ui.Sizing = if compact_mode { .Fill } else {
+            .Fixed(std.f32.clamp(viewport_height * 0.8 - 120.0, 220.0, 560.0))
+        }
+        v.col("body", ui.Box { w: .Fill, h: body_h, gap: 10.0 }) { mut v =>
+            let st = s.memory_page.state
+            if st.entries is .Some(_) {
+                let count_text = if st.filtered_active { "${st.visible_count} / ${st.total_count}" }
+                    else { "${st.total_count}" }
+                hero.text(mut v, "count", count_text, t, hero.Text { size: 12.0, muted: true })
+            }
+            if st.catalog_error {
+                hero.field_error(mut v, "error", s.catalog.text("Couldn't load memory."), t)
+            }
+            if !compact_mode {
+                let options = state.memory_scope_options(st, s.connection)
+                let show_scope = options.len() > 2u64
+                v.row("toolbar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.col("search-cell", ui.Box { w: .Fill }) { mut v => mp_search_field(s, mut v, t) }
+                    if show_scope {
+                        let scope_value = memory_active_scope_label(s)
+                        let scope_width = std.f32.min(176.0, dialog_width * 0.3)
+                        action(mut v, "scope", s.catalog.text("Filter by scope"), scope_value, t, ActionStyle {
+                            width: scope_width, height: 32.0, size: 13.0, active: true, trailing: .Some(.ChevronDown)
+                        }, .MemoryPage(.OpenPicker { kind: "catalog-scope" }))
+                    }
+                    hero.button(mut v, "add", s.catalog.text("Add"), t,
+                        hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Plus) }, .MemoryPage(.CatalogAdd))
+                }
+            } else {
+                let options = state.memory_scope_options(st, s.connection)
+                if options.len() > 2u64 {
+                    let scope_value = memory_active_scope_label(s)
+                    action(mut v, "scope", s.catalog.text("Filter by scope"), scope_value, t, ActionStyle {
+                        width: std.f32.max(120.0, v.width() - 24.0), height: 36.0, size: 13.0, active: true,
+                        trailing: .Some(.ChevronDown)
+                    }, .MemoryPage(.OpenPicker { kind: "catalog-scope" }))
+                }
+                if !st.search_term.is_empty() {
+                    let label = s.catalog.text("Search: {0}").to_owned()
+                        .replace("{0}", protocol.trim_js(st.query.clone()))
+                    v.row("search-summary", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0),
+                        style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }) }) { mut v =>
+                        hero.text(mut v, "label", label, t,
+                            hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 16.0 })
+                        hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
+                            hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
+                            .MemoryPage(.CatalogClearSearch))
+                    }
+                }
+            }
+            v.col("list-area", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                if st.entries is .None {
+                    if !st.catalog_error {
+                        hero.text(mut v, "loading", s.catalog.text("Loading…"), t,
+                            hero.Text { size: 14.0, muted: true, width: .Fill })
+                    }
+                } else if st.entries is .Some(list) && list.len() == 0u64 {
+                    mp_empty_state(s, mut v, t)
+                } else if st.visible_count == 0u64 {
+                    mp_no_results(s, mut v, t)
+                } else {
+                    mp_catalog_rows(s, mut v, t, compact_mode)
+                }
+            }
+            if compact_mode {
+                v.row("toolbar", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                    hero.button(mut v, "search", s.catalog.text("Search memories"), t,
+                        hero.Button { variant: .Tertiary, size: .Sm, icon_only: true, icon: .Some(.Search) },
+                        .MemoryPage(.CatalogToggleSearch { open: true }))
+                    hero.button(mut v, "add", s.catalog.text("Add a memory"), t,
+                        hero.Button { variant: .Tertiary, size: .Sm, icon_only: true, icon: .Some(.Plus) },
+                        .MemoryPage(.CatalogAdd))
+                }
+            }
+        }
+    }
+}
+
+priv fn mp_delete_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    modal(s, mut v, "memory-delete", s.catalog.text("Delete memory?"), t,
+        hero.Panel { width: 400.0, padding: 20.0, gap: 14.0 }, .MemoryPage(.CatalogDeleteCancel)) { mut v =>
+        hero.text(mut v, "detail", s.catalog.text("This memory will be permanently removed."), t,
+            hero.Text { size: 13.0, muted: true, width: .Fill, line_height: 18.0 })
+        v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
+                hero.Button { size: .Sm, variant: .Ghost }, .MemoryPage(.CatalogDeleteCancel))
+            hero.button(mut v, "confirm", s.catalog.text("Delete"), t,
+                hero.Button { size: .Sm, variant: .Danger }, .MemoryPage(.CatalogDeleteConfirm))
+        }
+    }
+}
+
+priv fn mp_search_sheet(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    compact_layer(s, mut v, "memory-search", s.catalog.text("Search memories"), t,
+        hero.Panel { height: 172.0, gap: 10.0 }, true, .MemoryPage(.CatalogToggleSearch { open: false })) { mut v =>
+        v.col("content", ui.Box { pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 8.0 } }) { mut v =>
+            mp_search_field(s, mut v, t)
+        }
+    }
+}
+
+priv fn mp_find_entry(s: Model, id: str) -> Option<protocol.MemoryEntry> {
+    if s.memory_page.state.entries is .Some(list) {
+        for i in 0..list.len() {
+            if list[i].id == id { return .Some(list[i].clone()) }
+        }
+    }
+    .None
+}
+
+priv fn mp_actions_sheet(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let st = s.memory_page.state
+    let id = st.mobile_actions_id.clone()
+    let .Some(entry) = mp_find_entry(s, id) else { return }
+    compact_layer(s, mut v, "memory-actions", s.catalog.text("Memory actions"), t,
+        hero.Panel { height: 280.0, gap: 8.0 }, true, .MemoryPage(.CatalogActionsClose)) { mut v =>
+        v.col("content", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, top: 2.0, bottom: 10.0 }, gap: 8.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                hero.text(mut v, "summary", entry.summary, t,
+                    hero.Text { size: 13.0, muted: true, width: .Fill, line_height: 18.0 })
+            }
+            if st.mobile_confirm_delete {
+                v.col("confirm", ui.Box { gap: 10.0, pad: ui.Insets { left: 4.0, right: 4.0, top: 4.0 } }) { mut v =>
+                    hero.text(mut v, "title", s.catalog.text("Delete memory?"), t,
+                        hero.Text { size: 14.0, face: ui.FACE_MEDIUM, width: .Fill })
+                    hero.text(mut v, "detail", s.catalog.text("This memory will be permanently removed."), t,
+                        hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 16.0 })
+                    v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                        hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
+                            hero.Button { size: .Sm, variant: .Ghost }, .MemoryPage(.CatalogMobileDeleteCancel))
+                        hero.button(mut v, "confirm", s.catalog.text("Delete"), t,
+                            hero.Button { size: .Sm, variant: .Danger }, .MemoryPage(.CatalogMobileDeleteConfirm))
+                    }
+                }
+            } else {
+                let pin_label = if entry.pinned { s.catalog.text("Unpin") } else { s.catalog.text("Pin to top") }
+                v.col("menu", ui.Box { gap: 4.0 }) { mut v =>
+                    action(mut v, "pin", pin_label, pin_label, t, ActionStyle { icon: .Some(.Pin), height: 44.0, size: 14.0 },
+                        .MemoryPage(.CatalogRowPin { id: id.clone() }))
+                    action(mut v, "edit", s.catalog.text("Edit"), s.catalog.text("Edit"), t,
+                        ActionStyle { icon: .Some(.Pencil), height: 44.0, size: 14.0 },
+                        .MemoryPage(.CatalogRowEdit { id: id.clone() }))
+                    action(mut v, "delete", s.catalog.text("Delete"), s.catalog.text("Delete"), t,
+                        ActionStyle { icon: .Some(.Trash2), height: 44.0, size: 14.0 },
+                        .MemoryPage(.CatalogMobileDeleteAsk))
+                }
+            }
+        }
+    }
+}

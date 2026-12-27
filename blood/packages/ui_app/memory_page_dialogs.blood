@@ -1,0 +1,208 @@
+namespace ui_app
+
+// Memory catalog, editor, scope picker and compact action-sheet dialogs.
+
+priv fn mp_hit_style() -> ui.Style {
+    let clear = ui.Color.clear()
+    ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear),
+        pressed_bg: .Some(clear), pad: ui.Insets.zero(), radius: 8.0 }
+}
+
+priv fn mp_search_field(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let query = s.memory_page.state.query.clone()
+    v.col("search-box", ui.Box { w: .Fill }) { mut v =>
+        v.row("inner", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.col("field", ui.Box { w: .Fill }) { mut v =>
+                hero.input(mut v, "search", s.catalog.text("Search memories"), query, t,
+                    hero.Input { size: .Sm, icon: .Some(.Search) }) { move value =>
+                    .MemoryPage(.CatalogSearch { query: move value })
+                }
+            }
+            if !query.is_empty() {
+                hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
+                    hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
+                    .MemoryPage(.CatalogClearSearch))
+            }
+        }
+    }
+}
+
+priv fn mp_age_seconds(updated: str, wall_ms: i64) -> Option<u64> {
+    if updated.is_empty() || wall_ms <= 0 { return .None }
+    let .Ok(parsed) = try std.time.parse_rfc3339(updated) else { return .None }
+    let stamp_ms = parsed.ns / 1000000i64
+    if wall_ms <= stamp_ms { return .None }
+    .Some((wall_ms - stamp_ms).to_u64() / 1000u64)
+}
+
+priv fn mp_row_meta(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, entry: protocol.MemoryEntry, compact_mode: bool) {
+    let scope_label = if entry.scope == "project" {
+        state.memory_row_label(s.memory_page.state, s.connection, entry)
+    } else { s.catalog.text("Global").to_owned() }
+    let age_seconds = mp_age_seconds(entry.updated_at, s.connection.wall_ms)
+    if compact_mode {
+        v.col("meta-group", ui.Box { gap: 2.0 }) { mut v =>
+            v.row("meta", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                if entry.pinned {
+                    hero.chip(mut v, "pinned", s.catalog.text("Pinned"), t,
+                        hero.Chip { color: .Accent, size: .Sm, icon: .Some(.Pin) })
+                }
+                v.row("scope", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    if entry.scope == "project" { hero.hero_icon(mut v, "icon", .Folder, 12.0, t.muted, "") }
+                    else { hero.hero_icon(mut v, "icon", .Globe, 12.0, t.muted, "") }
+                    hero.text(mut v, "label", scope_label, t, hero.Text { size: 12.0, muted: true })
+                }
+                if entry.category == "feedback" {
+                    hero.text(mut v, "category", s.catalog.text("Feedback"), t, hero.Text { size: 12.0, muted: true })
+                } else if entry.category == "reference" {
+                    hero.text(mut v, "category", s.catalog.text("Reference"), t, hero.Text { size: 12.0, muted: true })
+                }
+            }
+            if entry.locked_by_user || age_seconds is .Some(_) {
+                v.row("meta-extra", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    if entry.locked_by_user {
+                        hero.text(mut v, "locked", s.catalog.text("Edited by you"), t, hero.Text { size: 12.0, muted: true })
+                    }
+                    if age_seconds is .Some(seconds) {
+                        let age = state.relative(seconds)
+                        v.row("updated", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                            hero.hero_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
+                            hero.text(mut v, "age", age, t, hero.Text { size: 12.0, muted: true })
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    v.row("meta", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        if entry.pinned {
+            hero.chip(mut v, "pinned", s.catalog.text("Pinned"), t,
+                hero.Chip { color: .Accent, size: .Sm, icon: .Some(.Pin) })
+        }
+        v.row("scope", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            if entry.scope == "project" { hero.hero_icon(mut v, "icon", .Folder, 12.0, t.muted, "") }
+            else { hero.hero_icon(mut v, "icon", .Globe, 12.0, t.muted, "") }
+            hero.text(mut v, "label", scope_label, t, hero.Text { size: 12.0, muted: true })
+        }
+        if entry.category == "feedback" {
+            hero.text(mut v, "dot-feedback", "·", t, hero.Text { size: 12.0, muted: true })
+            hero.text(mut v, "category", s.catalog.text("Feedback"), t, hero.Text { size: 12.0, muted: true })
+        } else if entry.category == "reference" {
+            hero.text(mut v, "dot-reference", "·", t, hero.Text { size: 12.0, muted: true })
+            hero.text(mut v, "category", s.catalog.text("Reference"), t, hero.Text { size: 12.0, muted: true })
+        }
+        if entry.locked_by_user {
+            hero.text(mut v, "dot-locked", "·", t, hero.Text { size: 12.0, muted: true })
+            hero.text(mut v, "locked", s.catalog.text("Edited by you"), t, hero.Text { size: 12.0, muted: true })
+        }
+        if age_seconds is .Some(seconds) {
+            let age = state.relative(seconds)
+            hero.text(mut v, "dot-updated", "·", t, hero.Text { size: 12.0, muted: true })
+            v.row("updated", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                hero.hero_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
+                hero.text(mut v, "age", age, t, hero.Text { size: 12.0, muted: true })
+            }
+        }
+    }
+}
+
+priv fn mp_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, pos: u64,
+    entry: protocol.MemoryEntry, compact_mode: bool) {
+    let id = entry.id.clone()
+    let summary = entry.summary.clone()
+    let surface = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0, border_w: 1.0,
+        border: .Some(hero.ink(hero.core.mix_oklab(t.surface, t.foreground, 0.08))) }
+    let click = Msg.MemoryPage(.CatalogRowEdit { id: id.clone() })
+    let hit = mp_hit_style()
+    v.stack_at("row", pos, ui.Box { w: .Fill, style: v.style(surface) }) { mut v =>
+        v.button_box("open", summary, .Fill, .Fill, v.style(hit), click)
+        v.row("content", ui.Box { w: .Fill, gap: 10.0, align: .Start,
+            pad: ui.Insets { left: 14.0, right: 10.0, top: 10.0, bottom: 10.0 } }) { mut v =>
+            v.col("text", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
+                hero.text(mut v, "summary", entry.summary, t,
+                    hero.Text { size: 14.0, line_height: 20.0, width: .Fill })
+                mp_row_meta(s, mut v, t, entry.clone(), compact_mode)
+            }
+            if compact_mode {
+                hero.button(mut v, "menu", s.catalog.text("Memory actions"), t,
+                    hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Ellipsis) },
+                    .MemoryPage(.CatalogActions { id: id.clone() }))
+            } else {
+                v.row("actions", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                    let pin_label = if entry.pinned { s.catalog.text("Unpin") } else { s.catalog.text("Pin to top") }
+                    hero.button(mut v, "pin", pin_label, t,
+                        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Pin) },
+                        .MemoryPage(.CatalogRowPin { id: id.clone() }))
+                    hero.button(mut v, "edit", s.catalog.text("Edit"), t,
+                        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Pencil) },
+                        .MemoryPage(.CatalogRowEdit { id: id.clone() }))
+                    hero.button(mut v, "delete", s.catalog.text("Delete"), t,
+                        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Trash2) },
+                        .MemoryPage(.CatalogRowDelete { id: id.clone() }))
+                }
+            }
+        }
+    }
+}
+
+priv fn mp_empty_state(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0,
+        pad: ui.Insets { left: 16.0, right: 16.0, top: 32.0, bottom: 32.0 } }) { mut v =>
+        v.row("badge", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center,
+            style: v.style(ui.Style { bg: .Some(hero.ink(t.default)), radius: 20.0 }) }) { mut v =>
+            v.decorative()
+            glyph(mut v, "icon", .Brain, 20.0, t.muted)
+        }
+        v.col("copy", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            hero.text(mut v, "title", s.catalog.text("No memories yet."), t,
+                hero.Text { size: 14.0, face: ui.FACE_MEDIUM, width: .Fill, align: .Center })
+            hero.text(mut v, "description",
+                s.catalog.text("Save preferences, workflows, or project conventions to share across threads."), t,
+                hero.Text { size: 12.0, muted: true, width: .Fixed(280.0), align: .Center, line_height: 16.0 })
+        }
+        hero.button(mut v, "add", s.catalog.text("Add a memory"), t,
+            hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Plus) }, .MemoryPage(.CatalogAdd))
+    }
+}
+
+priv fn mp_no_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let st = s.memory_page.state
+    let clear_all = st.active_scope != "__all__"
+    v.col("noresults", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0,
+        pad: ui.Insets { left: 16.0, right: 16.0, top: 32.0, bottom: 32.0 } }) { mut v =>
+        v.row("badge", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center,
+            style: v.style(ui.Style { bg: .Some(hero.ink(t.default)), radius: 20.0 }) }) { mut v =>
+            v.decorative()
+            hero.hero_icon(mut v, "icon", .Search, 20.0, t.muted, "")
+        }
+        hero.text(mut v, "title", s.catalog.text("No results"), t,
+            hero.Text { size: 14.0, face: ui.FACE_MEDIUM, width: .Fill, align: .Center })
+        if clear_all {
+            hero.button(mut v, "clear", s.catalog.text("Clear filters"), t,
+                hero.Button { size: .Sm, variant: .Tertiary }, .MemoryPage(.CatalogClearFilters))
+        } else {
+            hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
+                hero.Button { size: .Sm, variant: .Tertiary }, .MemoryPage(.CatalogClearSearch))
+        }
+    }
+}
+
+priv fn mp_catalog_rows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    let st = s.memory_page.state
+    let .Some(entries) = st.entries.clone() else { return }
+    let limit = st.visible_len()
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        for pos in 0..limit {
+            let idx = st.visible_indices[pos]
+            if idx >= entries.len() { continue }
+            mp_row(s, mut v, t, pos, entries[idx].clone(), compact_mode)
+        }
+        if st.chunked() {
+            v.row("more-row", ui.Box { justify: .Center, pad: ui.Insets { top: 4.0, bottom: 2.0 } }) { mut v =>
+                hero.button(mut v, "more", s.catalog.text("Show more"), t,
+                    hero.Button { size: .Sm, variant: .Tertiary }, .MemoryPage(.CatalogShowMore))
+            }
+        }
+    }
+}

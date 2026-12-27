@@ -8,6 +8,7 @@ priv const MULTILINE:u16=1
 priv const COMMIT:u16=128
 priv const DOCUMENT:u16=256
 priv const COLLAPSED:u16=512
+priv const COMPOSER:u16=32768
 
 priv fn inset_byte(value:f32) -> u32 {
     if !value.is_finite() || value<=0.0 {return 0}
@@ -56,6 +57,7 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             if target.id != entry.id || !(target.kind is .Button) { continue }
             let control = semantic.to_abi(semantic.label_at, semantic.value_at)
             control.reserved = MULTILINE | (if entry.id == ui_app.compact_editor() {COLLAPSED}
+                else if s.model.is_prompt(entry.id) {COMPOSER}
                 else if ui_app.is_commit_field(entry.id.bits) {COMMIT}
                 else if entry.id == ui_app.editor_id(s.model.explorer.generation) {DOCUMENT}
                 else {0u16})
@@ -160,14 +162,7 @@ pub fn multiline(mut s: State, id: u64, basis: u64, command: u32,
         operation, text: move value, basis: .Some(basis), time_ns: time
         selection: ui.FieldSelection { anchor: a.to_u64(), caret: b.to_u64() }
     }
-    if ui_app.is_commit_field(id) {
-        if !s.model.git.edit_commit(change) { return false }
-    } else if id == ui_app.editor_id(s.model.explorer.generation).bits {
-        if !s.model.git.files || !s.model.git.visible || !s.model.explorer.edit(change) { return false }
-    } else {
-        if !s.model.can_edit() || !s.model.composer.current.doc.apply(change) { return false }
-        s.model.composer.current.invalid = false
-    }
+    if !s.model.edit_document(ui.Id {bits:id},change) {return false}
     s.surface.win.invalidate()
     true
 }

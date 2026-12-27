@@ -1,0 +1,187 @@
+namespace state
+
+pub fn memory_model_agents(providers: Vec<Agent>, settings_raw: str) -> Vec<MemoryAgentModels> {
+    let disabled = memory_disabled_agents(settings_raw)
+    let out: Vec<MemoryAgentModels> = []
+    for agent in providers {
+        if disabled.contains(agent.kind.clone()) { continue }
+        let .Some(parsed) = mpm_agent(agent) else { continue }
+        if parsed.models.is_empty() { continue }
+        out.push(move parsed)
+    }
+    move out
+}
+
+pub fn memory_agent_for(agents: Vec<MemoryAgentModels>, kind: str) -> Option<MemoryAgentModels> {
+    for i in 0..agents.len() {
+        if agents[i].kind == kind { return .Some(agents[i].clone()) }
+    }
+    .None
+}
+
+priv fn mpm_agent_hidden(agents: [MemoryAgentModels], hidden_list: [MemoryHiddenModels], kind: str) -> Vec<str> {
+    for entry in hidden_list {
+        if entry.kind == kind { return entry.ids.clone() }
+    }
+    for i in 0..agents.len() {
+        if agents[i].kind == kind { return agents[i].default_hidden.clone() }
+    }
+    []
+}
+
+priv fn mpm_raw_label(agent: MemoryAgentModels, model: str) -> str {
+    for i in 0..agent.models.len() {
+        if agent.models[i].id == model { return agent.models[i].label.clone() }
+    }
+    ""
+}
+
+pub fn memory_candidates(agents: Vec<MemoryAgentModels>, hidden_list: Vec<MemoryHiddenModels>,
+    explicit_provider: str, explicit_model: str) -> Vec<MemoryCandidate> {
+    let out: Vec<MemoryCandidate> = []
+    for i in 0..agents.len() {
+        let agent = agents[i].clone()
+        let hidden = mpm_agent_hidden(agents, hidden_list, agent.kind)
+        let visible: Vec<MemoryModelOption> = []
+        for j in 0..agent.models.len() {
+            let option = agent.models[j].clone()
+            if !hidden.contains(option.id.clone()) ||
+                (agent.kind == explicit_provider && option.id == explicit_model) {
+                visible.push(option)
+            }
+        }
+        let source = if visible.is_empty() { agent.models.clone() } else { move visible }
+        for option in source {
+            out.push(MemoryCandidate { agent_kind: agent.kind.clone(), model: option.id.clone(),
+                label: option.label.clone(), rank: agent.rank })
+        }
+    }
+    move out
+}
+
+priv fn mpm_ascii_word(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+        (byte >= '0' && byte <= '9') || byte == '_'
+}
+
+priv fn mpm_word_match(haystack: str, keyword: str) -> bool {
+    let keyword_len = keyword.len()
+    if keyword_len == 0 || haystack.len() < keyword_len { return false }
+    let lower = std.text.lower(haystack)
+    let key = std.text.lower(keyword)
+    let start = 0u64
+    loop {
+        if start + keyword_len > lower.len() { return false }
+        let .Ok(at) = try lower.find_from(key, start) else { return false }
+        let before_ok = if at == 0 { true } else {
+            !mpm_ascii_word(lower.byte(at - 1))
+        }
+        let after = at + keyword_len
+        let after_ok = if after >= lower.len() { true } else {
+            !mpm_ascii_word(lower.byte(after))
+        }
+        if before_ok && after_ok { return true }
+        start = at + 1
+    }
+}
+
+/// Shared modelTier.ts vocabulary matches whole words from a host model
+/// descriptor. No per-agent model table is used for automatic selection.
+priv fn mpm_tier(model: str, label: str) -> u8 {
+    let haystack = "$model $label"
+    for keyword in ["haiku", "mini", "nano", "lite", "flash", "small", "spark", "fast", "luna"] {
+        if mpm_word_match(haystack, keyword) { return 0u8 }
+    }
+    for keyword in ["opus", "fable", "pro", "max", "ultra", "big", "terra", "astra"] {
+        if mpm_word_match(haystack, keyword) { return 2u8 }
+    }
+    1u8
+}
+
+pub fn memory_pick_model(candidates: Vec<MemoryCandidate>, purpose: MemoryPickerPurpose) -> Option<MemoryCandidate> {
+    if candidates.is_empty() { return .None }
+    let order: Vec<u64> = []
+    for i in 0..candidates.len() { order.push(i) }
+    let k = 1u64
+    while k < order.len() {
+        let key_idx = order[k]
+        let key_rank = candidates[key_idx].rank
+        let j = k
+        while j > 0u64 {
+            let a = order[j - 1]
+            let a_rank = candidates[a].rank
+            if a_rank < key_rank || (a_rank == key_rank && a < key_idx) { break }
+            order[j] = a
+            j -= 1
+        }
+        order[j] = key_idx
+        k += 1
+    }
+    let tiers = if purpose == .Capture { [0u8, 1, 2] } else { [2u8, 1, 0] }
+    for tier in tiers {
+        for index in order.clone() {
+            let item = candidates[index]
+            if mpm_tier(item.model, item.label) == tier { return .Some(item.clone()) }
+        }
+    }
+    .Some(candidates[order[0]].clone())
+}
+
+priv fn mpm_model_efforts_for(agent: MemoryAgentModels, model: str) -> Vec<str> {
+    for i in 0..agent.model_efforts.len() {
+        if agent.model_efforts[i].model == model { return agent.model_efforts[i].efforts.clone() }
+    }
+    agent.efforts.clone()
+}
+
+priv fn mpm_family_member(family: MemoryFamily, model: str) -> Option<MemoryFamilyMember> {
+    for i in 0..family.members.len() {
+        if family.members[i].model == model { return .Some(family.members[i].clone()) }
+    }
+    .None
+}
+
+priv fn mpm_family_for(agent: MemoryAgentModels, model: str) -> Option<MemoryFamily> {
+    for i in 0..agent.families.len() {
+        let family = agent.families[i].clone()
+        if mpm_family_member(family, model).is_some() { return .Some(family) }
+    }
+    .None
+}
+
+priv fn mpm_canonical_effort(id: str) -> str {
+    let key = std.text.lower(id.trim())
+    if key == "extra-high" || key == "extra_high" { return "xhigh" }
+    move key
+}
+
+priv fn mpm_effort_rank(id: str) -> u64 {
+    let key = mpm_canonical_effort(id)
+    let ladder = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    for i in 0..ladder.len() {
+        if ladder[i] == key { return i }
+    }
+    ladder.len()
+}
+
+pub fn memory_format_effort(id: str) -> str {
+    let key = mpm_canonical_effort(id)
+    match key {
+        "auto" => { return "Auto" }
+        "none" => { return "None" }
+        "minimal" => { return "Minimal" }
+        "low" => { return "Low" }
+        "medium" => { return "Medium" }
+        "high" => { return "High" }
+        "xhigh" => { return "Extra High" }
+        "max" => { return "Max" }
+        _ => ()
+    }
+    if id == "ultracode" { return "Ultracode" }
+    let trimmed = id.trim()
+    if trimmed.is_empty() { return "" }
+    let first = std.text.next_grapheme(trimmed, 0)
+    let head = trimmed[0..first]
+    let rest = trimmed[first..trimmed.len()]
+    "${std.text.upper(head)}$rest"
+}

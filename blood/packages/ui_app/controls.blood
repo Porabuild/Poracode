@@ -48,6 +48,12 @@ pub struct ActionStyle {
 /// A single accessible hit target with a leading icon, start-aligned text
 /// and optional trailing affordance, shared by menus and navigation rows.
 pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.theme.Theme, spec: ActionStyle, move message: Msg) {
+    action_with_leading(mut v,key,name,value,t,spec,move message) {mut _v=>()}
+}
+
+/// An owner-supplied icon shares the row's label, focus and press target.
+pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.theme.Theme,
+    spec:ActionStyle,move message:Msg,leading:(mut ui.View<Msg>)->()) {
     let width: ui.Sizing = if spec.width > 0.0 { .Fixed(spec.width) } else { .Fill }
     let ink = if spec.muted || spec.disabled { t.muted } else { t.foreground }
     let icon_ink=if spec.muted_icon {t.muted} else {ink}
@@ -68,6 +74,7 @@ pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.them
             justify: if spec.center { .Center } else { .Start }, style: v.style(inner)
         }) { mut v =>
             v.decorative()
+            leading(mut v)
             if spec.extra is .Some(symbol) { glyph(mut v,"icon",symbol,spec.glyph,icon_ink) }
             else if spec.icon is .Some(icon) { hero.hero_icon(mut v, "icon", icon, spec.glyph, icon_ink, "") }
             if spec.label {

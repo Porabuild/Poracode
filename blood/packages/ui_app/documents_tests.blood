@@ -1,0 +1,58 @@
+namespace ui_app
+
+test "multiline changes are scoped to one current document and never fall back to the thread composer" {
+    let h=provide {std.sys.Host} {mput_open_memory(.Desktop,1280.0,mput_memory(true),mput_test_agent())?}
+    let .Some(status)=h.model.connection.take() else {assert false;return}
+    assert h.model.connection.accept(status,200,mput_status(0,0,0,"",""),"")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    assert h.click("surface/settings/detail/page/memory/catalog/card/actions/manage/action")
+    mput_draw(mut h)
+    let .Some(list)=h.model.connection.take() else {assert false;return}
+    assert h.model.connection.accept(list,200,mput_list([]),"")
+    h.model.update_memory_page()
+    mput_draw(mut h)
+    let edit=ui.FieldChange {operation:.Type,text:"Unsent draft",selection:ui.FieldSelection {anchor:0,caret:0}}
+    assert h.model.composer.current.doc.apply(edit)
+    assert h.click("surface/memory-catalog/place/panel/body/list-area/empty/add/action")
+    mput_draw(mut h)
+    assert h.scene.focused()==memory_editor_id()
+    let rev=h.model.memory_page.editor_text.revision()
+    let change=ui.FieldChange {operation:.Type,text:"Private note",basis:.Some(rev),selection:ui.FieldSelection {anchor:0,caret:0}}
+    assert h.model.edit_document(memory_editor_id(),change)
+    assert h.model.memory_page.editor_text.value()=="Private note"
+    assert h.model.composer.current.doc.value()=="Unsent draft"
+    assert !h.model.edit_document(memory_editor_id(),change)
+    assert h.model.memory_page.editor_text.value()=="Private note"
+    h.model.connection.epoch+=1
+    assert !h.model.edit_document(memory_editor_id(),edit)
+    assert h.model.composer.current.doc.value()=="Unsent draft"
+    let chat=provide {std.sys.Host} {ready_model(.Browser)?}
+    assert chat.can_edit()
+    assert !chat.edit_document(ui.Id.root().child("unknown"),edit)
+    assert !chat.edit_document(memory_editor_id(),edit)
+    assert chat.composer.current.doc.value().is_empty()
+    assert chat.edit_document(chat.prompt_id(),edit)
+    assert chat.composer.current.doc.value()=="Unsent draft"
+}
+
+test "desktop and compact drafts dispatch only the prompt mounted for their layout and current generation" {
+    for width in [390.0f32,768.0f32,1280.0f32] {
+        let model=provide {std.sys.Host} {ready_model(.Browser)?}
+        model.composer.switch("draft:previous")
+        let old=model.prompt_id()
+        model.draft("project-fixture-001")
+        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        let id=h.model.prompt_for(width<768.0)
+        let other=h.model.prompt_for(width>=768.0)
+        assert h.scene.rect_of(id).is_some() && h.scene.rect_of(other).is_none()
+        h.input(.Focus(id))
+        h.redraw()
+        assert h.scene.field_route(id).is_some() && h.scene.field_route(other).is_none()
+        assert h.model.is_prompt(id) && !h.model.is_prompt(old)
+        let text=ui.FieldChange {operation:.Type,text:"New",selection:ui.FieldSelection {anchor:0,caret:0}}
+        assert !h.model.edit_document(old,text)
+        assert h.model.edit_document(id,text) && h.model.composer.current.doc.value()=="New"
+    }
+}

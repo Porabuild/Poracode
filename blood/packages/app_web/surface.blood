@@ -36,8 +36,11 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     // exposed field only has a valid route after its first committed frame.
     if (expanding && s.model.composer.expanded && s.model.page == .Conversation) ||
         (drafting && s.model.page == .Draft) {
-        let prompt = s.model.prompt_id()
-        if s.surface.win.focused() != prompt && s.surface.win.field_route(prompt).is_some() {
+        // field_route is only defined for a field that already has focus.
+        // Select the actual live declaration before changing focus.
+        let prompt=if s.surface.win.rect_of(s.model.prompt_id()).is_some() {s.model.prompt_id()}
+            else {s.model.prompt_for(true)}
+        if s.model.can_edit() && s.surface.win.focused()!=prompt && s.surface.win.control(prompt).is_some() {
             s.surface.win.input(mut s.model, .Focus(prompt))
             h = step_web_surface(mut s, now_ns, 0, 0, 0, 0)
         }

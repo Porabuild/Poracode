@@ -1,0 +1,185 @@
+namespace state
+
+pub fn memory_model_efforts(agent: MemoryAgentModels, model: str) -> Vec<str> {
+    let .Some(family) = mpm_family_for(agent, model) else {
+        return mpm_model_efforts_for(agent, model)
+    }
+    if !family.effort_model { return mpm_model_efforts_for(agent, model) }
+    let .Some(current) = mpm_family_member(family, model) else { return [] }
+    let values: Vec<str> = []
+    for i in 0..family.members.len() {
+        let member = family.members[i]
+        if family.fast_model && member.fast != current.fast { continue }
+        if !member.effort.is_empty() && !values.contains(member.effort.clone()) { values.push(member.effort.clone()) }
+    }
+    let order: Vec<u64> = []
+    for i in 0..values.len() { order.push(i) }
+    let k = 1u64
+    while k < order.len() {
+        let key_idx = order[k]
+        let key_rank = mpm_effort_rank(values[key_idx])
+        let j = k
+        while j > 0u64 {
+            let a = order[j - 1]
+            let a_rank = mpm_effort_rank(values[a])
+            if a_rank < key_rank || (a_rank == key_rank && a < key_idx) { break }
+            order[j] = a
+            j -= 1
+        }
+        order[j] = key_idx
+        k += 1
+    }
+    let sorted: Vec<str> = []
+    for index in order { sorted.push(values[index].clone()) }
+    move sorted
+}
+
+priv fn mpm_inert_effort(value: str) -> bool {
+    value.is_empty() || value == "default"
+}
+
+priv fn mpm_shown_effort(agent: MemoryAgentModels, model: str, effort: str) -> str {
+    let .Some(family) = mpm_family_for(agent, model) else { return effort.clone() }
+    if !family.effort_model { return effort.clone() }
+    if !mpm_inert_effort(effort) { return effort.clone() }
+    let .Some(member) = mpm_family_member(family, model) else { return effort.clone() }
+    if member.effort.is_empty() { effort.clone() } else { member.effort.clone() }
+}
+
+pub fn memory_model_picker(agents: Vec<MemoryAgentModels>, hidden_list: Vec<MemoryHiddenModels>,
+    provider: str, model: str, effort: str, fast: bool, purpose: MemoryPickerPurpose) -> Option<MemoryModelPickerView> {
+    if agents.is_empty() { return .None }
+    let candidates = memory_candidates(agents, hidden_list, provider, model)
+    let scoped: Vec<MemoryCandidate> = []
+    if provider != "auto" {
+        for i in 0..candidates.len() {
+            if candidates[i].agent_kind == provider { scoped.push(candidates[i].clone()) }
+        }
+    }
+    let pool = if provider == "auto" { candidates.clone() } else if !scoped.is_empty() { scoped } else { candidates.clone() }
+    let fallback = memory_pick_model(pool, purpose)
+    let .Some(picked) = fallback else { return .None }
+    let agent_kind = if !model.is_empty() && provider != "auto" { provider.clone() } else { picked.agent_kind.clone() }
+    let chosen_model = if !model.is_empty() { model.clone() } else { picked.model.clone() }
+    if agent_kind.is_empty() || chosen_model.is_empty() { return .None }
+    let .Some(agent) = memory_agent_for(agents, agent_kind) else { return .None }
+    let has_model = agent.models.any { item => item.id == chosen_model }
+    let efforts = if has_model { memory_model_efforts(agent, chosen_model) } else { [] }
+    let family: Option<MemoryFamily> = if has_model { mpm_family_for(agent, chosen_model) } else { .None }
+    let effort_bound = if family is .Some(found) { found.effort_model } else { false }
+    let shown_effort = if has_model { mpm_shown_effort(agent, chosen_model, effort) } else { effort.clone() }
+    let raw_label = mpm_raw_label(agent, chosen_model)
+    let label = if raw_label.is_empty() { chosen_model.clone() } else { raw_label }
+    .Some(MemoryModelPickerView {
+        agent_kind, model: chosen_model, label: move label, effort: effort.clone(), fast
+        shown_effort, effort_bound, show_effort: efforts.len() > 1u64, efforts
+        customized: provider != "auto" || !model.is_empty()
+    })
+}
+
+pub fn memory_effort_options(view: MemoryModelPickerView) -> Vec<MemoryEffortOption> {
+    let out: Vec<MemoryEffortOption> = []
+    if !view.effort_bound {
+        out.push(MemoryEffortOption { id: "", label: "Default" })
+    }
+    for i in 0..view.efforts.len() {
+        let id = view.efforts[i].clone()
+        out.push(MemoryEffortOption { id: id.clone(), label: memory_format_effort(id) })
+    }
+    move out
+}
+
+pub fn memory_model_picker_entries(agents: Vec<MemoryAgentModels>, hidden_list: Vec<MemoryHiddenModels>,
+    current_kind: str, current_model: str) -> Vec<MemoryPickerModel> {
+    let out: Vec<MemoryPickerModel> = []
+    for i in 0..agents.len() {
+        let agent = agents[i].clone()
+        let hidden = mpm_agent_hidden(agents, hidden_list, agent.kind)
+        let visible: Vec<MemoryModelOption> = []
+        for j in 0..agent.models.len() {
+            let option = agent.models[j].clone()
+            if !hidden.contains(option.id.clone()) ||
+                (agent.kind == current_kind && option.id == current_model) {
+                visible.push(option)
+            }
+        }
+        let source = if visible.is_empty() { agent.models.clone() } else { move visible }
+        let members: Vec<str> = []
+        let roots: Vec<MemoryFamily> = []
+        for f in 0..agent.families.len() {
+            let family = agent.families[f].clone()
+            let root_present = source.any { item => item.id == family.model }
+            if !root_present { continue }
+            roots.push(family.clone())
+            for m in 0..family.members.len() {
+                if family.members[m].model != family.model { members.push(family.members[m].model.clone()) }
+            }
+        }
+        for j in 0..source.len() {
+            let option = source[j].clone()
+            if members.contains(option.id.clone()) { continue }
+            let match_index=roots.find_index {entry=>entry.model==option.id}
+            let chosen=if match_index is .Some(k) {roots[k].label.clone()} else {option.label.clone()}
+            let family_row=match_index.is_some()
+            let search = std.text.lower("${agent.kind} ${agent.name} $chosen ${option.id}")
+            out.push(MemoryPickerModel { kind: agent.kind.clone(), model: option.id.clone(),
+                label: move chosen, search, family: family_row })
+        }
+    }
+    move out
+}
+
+@derive(Copy,Eq)
+pub enum MemoryModelTarget { Family, Exact }
+
+pub fn memory_apply_model_pick(agents: Vec<MemoryAgentModels>, hidden_list: Vec<MemoryHiddenModels>,
+    provider: str, model: str, effort: str, fast: bool, purpose: MemoryPickerPurpose,
+    target_kind: str, target_model: str, target:MemoryModelTarget) -> Option<MemoryModelSelection> {
+    let .Some(view) = memory_model_picker(agents, hidden_list, provider, model, effort, fast, purpose) else {
+        return .None
+    }
+    let .Some(current_agent) = memory_agent_for(agents, view.agent_kind) else { return .None }
+    let current_family = mpm_family_for(current_agent, view.model)
+    let next_model = target_model.clone()
+    let keep_member = target==.Family && target_kind == view.agent_kind &&
+        (current_family is .Some(found) && target_model == found.model)
+    if keep_member { next_model = view.model.clone() }
+    let same = target_kind == view.agent_kind && next_model == view.model
+    .Some(MemoryModelSelection {
+        provider: target_kind.clone(), model: next_model
+        effort: if same { effort.clone() } else { "" }
+        fast: if same { fast } else { false }
+    })
+}
+
+pub fn memory_apply_effort_pick(agents: Vec<MemoryAgentModels>, hidden_list: Vec<MemoryHiddenModels>,
+    provider: str, model: str, effort: str, fast: bool, purpose: MemoryPickerPurpose,
+    value: str) -> Option<MemoryModelSelection> {
+    let .Some(view) = memory_model_picker(agents, hidden_list, provider, model, effort, fast, purpose) else {
+        return .None
+    }
+    if value == view.shown_effort { return .None }
+    let .Some(agent) = memory_agent_for(agents, view.agent_kind) else {
+        return .Some(MemoryModelSelection { provider: view.agent_kind.clone(), model: view.model.clone(), effort: value.clone(), fast })
+    }
+    let family = mpm_family_for(agent, view.model)
+    if family is .Some(found) {
+        if found.effort_model {
+            let .Some(current) = mpm_family_member(found, view.model) else { return .None }
+            let target: Option<MemoryFamilyMember> = .None
+            for i in 0..found.members.len() {
+                let member = found.members[i]
+                let fast_ok = if found.fast_model { member.fast == current.fast } else { true }
+                if fast_ok && member.effort == value { target = .Some(member.clone()); break }
+            }
+            let .Some(member) = target else { return .None }
+            return .Some(MemoryModelSelection {
+                provider: view.agent_kind.clone(), model: member.model.clone(), effort: ""
+                fast: if found.fast_model { false } else { fast }
+            })
+        }
+    }
+    .Some(MemoryModelSelection {
+        provider: view.agent_kind.clone(), model: view.model.clone(), effort: value.clone(), fast
+    })
+}

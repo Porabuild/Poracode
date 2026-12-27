@@ -1,0 +1,144 @@
+namespace protocol
+
+pub fn memory_error_text(raw: str) -> str {
+    if raw.len() > 4096 { return "host-error" }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "host-error" }
+    if trimmed.byte(0) == '{' {
+        let .Ok(text) = try mp_error_field(trimmed) else { return "host-error" }
+        if !text.is_empty() { return text }
+        return "host-error"
+    }
+    if trimmed.len() <= 300 { return trimmed.clone() }
+    "host-error"
+}
+
+priv fn mp_error_field(raw: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    let message = row.str_or("message", "")?
+    if !message.is_empty() { return message }
+    let code = row.str_or("code", "")?
+    if !code.is_empty() { return code }
+    ""
+}
+
+priv fn mp_parse_entry(row: std.json.Cursor) -> MemoryEntry fails { std.json.Bad, Rejection } {
+    let id = required(row, "id")?
+    let scope = required(row, "scope")?
+    if !memory_scope_valid(scope) { fail .Invalid }
+    let category = row.str_or("category", "user")?
+    if !memory_category_valid(category) { fail .Invalid }
+    let summary = required(row, "summary")?
+    let body = row.str_or("body", "")?
+    let polarity = row.str_or("polarity", "positive")?
+    if !mp_polarity_valid(polarity) { fail .Invalid }
+    MemoryEntry {
+        id: move id, scope: move scope, project_id: row.opt_str("projectId")?
+        repo_key: row.opt_str("repoKey")?, category: move category, summary: move summary
+        body: move body, polarity: move polarity, quote: row.opt_str("quote")?
+        locked_by_user: row.bool_or("lockedByUser", false)?
+        pinned: row.bool_or("pinned", false)?, archived: row.bool_or("archived", false)?
+        created_at: row.str_or("createdAt", "")?, updated_at: row.str_or("updatedAt", "")?
+    }
+}
+
+pub fn memory_entry_parse(raw: str) -> Option<MemoryEntry> {
+    if raw.is_empty() || raw.len() > 4194304 { return .None }
+    let parsed: Option<MemoryEntry> = try mp_parse_entry(std.json.Cursor.new(raw))
+    parsed
+}
+
+pub fn memory_entries_parse(raw: str) -> Option<Vec<MemoryEntry>> {
+    if raw.is_empty() || raw.len() > 33554432 { return .None }
+    let parsed: Option<Vec<MemoryEntry>> = try mp_entries(raw)
+    parsed
+}
+
+priv fn mp_entries(raw: str) -> Vec<MemoryEntry> fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    let list = root.field("result")?
+    let out: Vec<MemoryEntry> = []
+    while list.next_elem()? is .Some(item) {
+        if out.len() >= 8192 { fail .Limit }
+        out.push(mp_parse_entry(item)?)
+    }
+    move out
+}
+
+pub fn memory_list_response(raw: str) -> Option<Vec<MemoryEntry>> {
+    if raw.is_empty() || raw.len() > 33554432 { return .None }
+    let parsed: Option<Vec<MemoryEntry>> = try mp_list_response(raw)
+    parsed
+}
+
+priv fn mp_list_response(raw: str) -> Vec<MemoryEntry> fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if required(root, "action")? != "list" { fail .Invalid }
+    mp_entries(raw)?
+}
+
+pub fn memory_save_response(raw: str) -> Option<MemoryEntry> {
+    if raw.is_empty() || raw.len() > 4194304 { return .None }
+    let parsed: Option<MemoryEntry> = try mp_save_response(raw)
+    parsed
+}
+
+priv fn mp_save_response(raw: str) -> MemoryEntry fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if required(root, "action")? != "save" { fail .Invalid }
+    mp_parse_entry(root.field("result")?)?
+}
+
+pub fn memory_delete_response(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 1048576 { return false }
+    let ok: Option<()> = try mp_delete_response(raw)
+    ok.is_some()
+}
+
+priv fn mp_delete_response(raw: str) -> () fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if required(root, "action")? != "delete" { fail .Invalid }
+    if !root.field("result")?.field("ok")?.as_bool()? { fail .Invalid }
+}
+
+priv fn mp_parse_status(row: std.json.Cursor) -> MemoryStatus fails { std.json.Bad, Rejection } {
+    let timing = required(row, "captureTiming")?
+    if !mp_timing_valid(timing) { fail .Invalid }
+    let thread_mode = row.opt_str("threadMode")? ?? ""
+    if !thread_mode.is_empty() {
+        if thread_mode != "learn" && thread_mode != "recall" && thread_mode != "incognito" { fail .Invalid }
+    }
+    let counts: Option<DreamCounts> = .None
+    if row.opt_field("lastDreamCounts")? is .Some(value) {
+        counts = .Some(DreamCounts {
+            promoted: value.field("promoted")?.as_u64()?, suggested: value.field("suggested")?.as_u64()?
+            retired: value.field("retired")?.as_u64()?
+        })
+    }
+    MemoryStatus {
+        enabled: row.field("enabled")?.as_bool()?
+        learning: row.field("learning")?.as_bool()?
+        sync_enabled: row.field("syncEnabled")?.as_bool()?
+        capture_timing: move timing
+        pending_candidates: row.field("pendingCandidates")?.as_u64()?
+        entry_count: row.field("entryCount")?.as_u64()?
+        suggestion_count: row.field("suggestionCount")?.as_u64()?
+        last_dream_at: row.str_or("lastDreamAt", "")?
+        last_dream_summary: row.str_or("lastDreamSummary", "")?
+        last_dream_run_id: row.str_or("lastDreamRunId", "")?
+        last_dream_counts: counts
+        thread_mode: move thread_mode
+    }
+}
+
+pub fn memory_status_response(raw: str) -> Option<MemoryStatus> {
+    if raw.is_empty() || raw.len() > 4194304 { return .None }
+    let parsed: Option<MemoryStatus> = try mp_status_response(raw)
+    parsed
+}
+
+priv fn mp_status_response(raw: str) -> MemoryStatus fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if required(root, "action")? != "status" { fail .Invalid }
+    mp_parse_status(root.field("result")?)?
+}

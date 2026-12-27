@@ -1,0 +1,322 @@
+namespace ui_app
+
+// Memory settings page view. Pure rendering of state.MemoryPageState; all
+// mutations travel through MemoryPageAction.
+
+priv fn mp_hairline(t: hero.theme.Theme) -> hero.core.RgbaColor {
+    hero.core.mix_oklab(t.surface, t.foreground, 0.03)
+}
+
+priv fn mp_card_style(mut v: ui.View<Msg>, t: hero.theme.Theme) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0, border_w: 1.0,
+        border: .Some(hero.ink(mp_hairline(t))), clip_children: true })
+}
+
+priv fn mp_section(mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        hero.text(mut v, "heading", std.text.upper(title), t,
+            hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, line_height: 16.0 })
+        body(mut v)
+    }
+}
+
+priv fn mp_row_frame(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str,
+    disabled: bool, compact: bool, stack_control: bool, body: (mut ui.View<Msg>) -> ()) {
+    let t = s.theme
+    let pad = if compact {
+        ui.Insets { left: 14.0, right: 14.0, top: 11.0, bottom: 11.0 }
+    } else {
+        ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
+    }
+    let title_size: f32 = if compact { 13.0 } else { 14.0 }
+    let title_lh: f32 = if compact { 16.0 } else { 20.0 }
+    let desc_size: f32 = if compact { 11.0 } else { 12.0 }
+    let desc_lh: f32 = if compact { 15.0 } else { 16.0 }
+    let row_style = v.style(ui.Style { opacity: if disabled { 0.55 } else { 1.0 } })
+    if compact && stack_control {
+        v.col(key, ui.Box { gap: 4.0, pad, style: row_style }) { mut v =>
+            v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                hero.text(mut v, "label", title, t,
+                    hero.Text { size: title_size, face: ui.FACE_MEDIUM, width: .Fill, line_height: title_lh })
+                hero.text(mut v, "description", description, t,
+                    hero.Text { size: desc_size, muted: true, width: .Fill, line_height: desc_lh })
+            }
+            body(mut v)
+        }
+        return
+    }
+    v.row(key, ui.Box { gap: 12.0, align: .Center, pad, style: row_style }) { mut v =>
+        v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+            hero.text(mut v, "label", title, t,
+                hero.Text { size: title_size, face: ui.FACE_MEDIUM, width: .Fill, line_height: title_lh })
+            hero.text(mut v, "description", description, t,
+                hero.Text { size: desc_size, muted: true, width: .Fill, line_height: desc_lh })
+        }
+        body(mut v)
+    }
+}
+
+priv fn mp_toggle_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str,
+    checked: bool, disabled: bool, change: MemoryPageAction) {
+    let t = s.theme
+    let toggle_msg = Msg.MemoryPage(change.clone())
+    mp_row_frame(s, mut v, key, title, description, disabled, false, false) { mut v =>
+        hero.switch(mut v, "toggle", title, checked, t, hero.Choice { compact: true, disabled },
+            toggle_msg.clone())
+    }
+}
+
+priv fn mp_option_button(s: Model, mut v: ui.View<Msg>, key: str, title: str, value: str,
+    width: f32, disabled: bool, change: MemoryPageAction) {
+    let t = s.theme
+    action(mut v, key, title, value, t, ActionStyle {
+        width, height: 36.0, size: 13.0, active: true, disabled, trailing: .Some(.ChevronDown)
+    }, Msg.MemoryPage(change.clone()))
+}
+
+priv fn mp_model_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str,
+    view: state.MemoryModelPickerView, capture: bool, disabled: bool, compact: bool, width: f32) {
+    let t = s.theme
+    let picker_title = title
+    let reset_msg = MemoryPageAction.ResetModel { capture }
+    let picker_msg = MemoryPageAction.OpenPicker { kind: if capture { "capture-model" } else { "dream-model" } }
+    let effort_msg = MemoryPageAction.OpenPicker { kind: if capture { "capture-effort" } else { "dream-effort" } }
+    let reset_label = s.catalog.text("Reset")
+    let reasoning_label = s.catalog.text("Reasoning")
+    let effort_text=if view.shown_effort.is_empty() {s.catalog.text("Default").to_owned()}
+        else {s.catalog.text(state.memory_format_effort(view.shown_effort)).to_owned()}
+    let show_reset = view.customized
+    let show_effort = view.show_effort
+    let face=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+    let effort_width=std.f32.clamp(advance(s,mut v,effort_text,face)+60.0,98.0,132.0)
+    let controls=if compact {width-28.0} else {(width-32.0)*0.65}
+    let room=controls-(if show_reset {68.0} else {0.0})-(if show_effort {effort_width+8.0} else {0.0})
+    let model_width=std.f32.min(std.f32.max(48.0,room),std.f32.clamp(advance(s,mut v,view.label,face)+60.0,78.0,196.0))
+    mp_row_frame(s, mut v, key, title, description, disabled, compact, true) { mut v =>
+        v.row("controls", ui.Box {w:.Hug,gap:8.0,align:.Center}) {mut v=>
+            if show_reset {
+                hero.button(mut v, "reset", reset_label, t,
+                    hero.Button { size: .Sm, variant: .Ghost, disabled },
+                    Msg.MemoryPage(reset_msg.clone()))
+            }
+            action_with_leading(mut v, "picker", picker_title, view.label, t, ActionStyle {
+                width:model_width,height:32.0,size:12.0,inset:10.0, active: true, disabled, trailing: .Some(.ChevronDown)
+            }, Msg.MemoryPage(picker_msg.clone())) {mut v=>
+                agent_mark(s,mut v,"agent",view.agent_kind,14.0,t.muted)
+            }
+            if show_effort {
+                action(mut v, "reasoning", reasoning_label, effort_text, t, ActionStyle {
+                    width:effort_width,height:32.0,size:12.0,inset:10.0,extra:.Some(.Brain), active: true, disabled, trailing: .Some(.ChevronDown)
+                }, Msg.MemoryPage(effort_msg.clone()))
+            }
+        }
+    }
+}
+
+priv fn mp_general(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let st = s.memory_page.state
+    let locked = st.settings_disabled(s.connection, s.prefs)
+    let child = locked || !st.settings.enabled
+    let group_style = mp_card_style(mut v, t)
+    mp_section(mut v, "general", s.catalog.text("General"), t) { mut v =>
+        v.col("rows", ui.Box { gap: 0.0, style: group_style }) { mut v =>
+            mp_toggle_row(s, mut v, "enabled", s.catalog.text("Use memory").to_owned(),
+                s.catalog.text("Include memory when a thread starts.").to_owned(), st.settings.enabled, locked,
+                .ChangeEnabled { value: !st.settings.enabled })
+            mp_toggle_row(s, mut v, "learning", s.catalog.text("Learn from chats").to_owned(),
+                s.catalog.text("Capture new notes after turns finish.").to_owned(), st.settings.learning, child,
+                .ChangeLearning { value: !st.settings.learning })
+            mp_toggle_row(s, mut v, "skills", s.catalog.text("Suggest skills").to_owned(),
+                s.catalog.text("Suggest reusable skills from repeated workflows.").to_owned(), st.settings.suggest_skills, child,
+                .ChangeSuggestSkills { value: !st.settings.suggest_skills })
+            mp_toggle_row(s, mut v, "native", s.catalog.text("Prefer Poracode memory").to_owned(),
+                s.catalog.text("Ask agents to use Poracode memory instead of their own.").to_owned(), st.settings.suppress_native, child,
+                .ChangeSuppressNative { value: !st.settings.suppress_native })
+            mp_toggle_row(s, mut v, "sync", s.catalog.text("Sync across environments").to_owned(),
+                s.catalog.text("Share global and linked-project memories with paired hosts and WSL.").to_owned(), st.settings.sync_enabled, child,
+                .ChangeSyncEnabled { value: !st.settings.sync_enabled })
+        }
+    }
+}
+
+priv fn mp_capture(s: Model, mut v: ui.View<Msg>, width: f32, compact: bool) {
+    let t = s.theme
+    let st = s.memory_page.state
+    let locked = st.settings_disabled(s.connection, s.prefs)
+    let child = locked || !st.settings.enabled
+    let group_style = mp_card_style(mut v, t)
+    mp_section(mut v, "capture", s.catalog.text("Capture & Dream"), t) { mut v =>
+        v.col("rows", ui.Box { gap: 0.0, style: group_style }) { mut v =>
+            if st.capture_view is .Some(view) {
+                mp_model_row(s, mut v, "capture-model", s.catalog.text("Capture model").to_owned(),
+                    s.catalog.text("Model that extracts notes from finished turns.").to_owned(), view, true, child, compact, width)
+            }
+            let timing_ids = memory_timing_ids()
+            let timing_labels = memory_timing_labels()
+            let timing_index = memory_option_index(timing_ids, st.settings.capture_timing.clone())
+            let timing_label = s.catalog.text(timing_labels[timing_index])
+            let control_width = if compact { std.f32.min(240.0, width - 28.0) } else { 240.0 }
+            let timing_name = s.catalog.text("When to capture")
+            let timing_desc = s.catalog.text("Delay after a turn finishes before capturing notes.")
+            mp_row_frame(s, mut v, "timing", timing_name, timing_desc, child, compact, true) { mut v =>
+                v.col("controls", ui.Box { w: .Fixed(control_width) }) { mut v =>
+                    mp_option_button(s, mut v, "value", timing_name, timing_label, control_width, child,
+                        .OpenPicker { kind: "capture-timing" })
+                }
+            }
+            if st.settings.capture_timing == "custom" {
+                let minutes_label = s.catalog.text("Decrease")
+                let increase_label = s.catalog.text("Increase")
+                let minutes_value = "${st.settings.capture_custom_minutes}"
+                let minutes = st.settings.capture_custom_minutes
+                mp_row_frame(s, mut v, "minutes", s.catalog.text("Custom idle minutes"),
+                    s.catalog.text("Wait this long after a turn finishes."), child, compact, true) { mut v =>
+                    v.row("controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        hero.button(mut v, "minus", minutes_label, t,
+                            hero.Button { variant: .Tertiary, icon: .Some(.Minus), icon_only: true, size: .Sm, disabled: child || minutes <= 1 },
+                            .MemoryPage(.SetCaptureMinutes { delta: -1 }))
+                        hero.text(mut v, "value", minutes_value, t, hero.Text { size: 13.0, width: .Fixed(28.0), align: .Center })
+                        hero.button(mut v, "plus", increase_label, t,
+                            hero.Button { variant: .Tertiary, icon: .Some(.Plus), icon_only: true, size: .Sm, disabled: child || minutes >= 240 },
+                            .MemoryPage(.SetCaptureMinutes { delta: 1 }))
+                    }
+                }
+            }
+            let policy_ids = memory_policy_ids()
+            let policy_labels = memory_policy_labels()
+            let policy_index = memory_option_index(policy_ids, st.settings.delete_policy.clone())
+            let policy_label = s.catalog.text(policy_labels[policy_index])
+            let policy_name = s.catalog.text("When a thread is deleted")
+            let policy_desc = s.catalog.text("Whether to save notes from deleted threads.")
+            mp_row_frame(s, mut v, "policy", policy_name, policy_desc, child, compact, true) { mut v =>
+                v.col("controls", ui.Box { w: .Fixed(control_width) }) { mut v =>
+                    mp_option_button(s, mut v, "value", policy_name, policy_label, control_width, child,
+                        .OpenPicker { kind: "capture-delete-policy" })
+                }
+            }
+            if st.dream_view is .Some(view) {
+                mp_model_row(s, mut v, "dream-model", s.catalog.text("Dream model").to_owned(),
+                    s.catalog.text("Model that merges and consolidates notes.").to_owned(), view, false, child, compact, width)
+            }
+            let cadence_ids = memory_cadence_ids()
+            let cadence_labels = memory_cadence_labels()
+            let cadence_index = memory_option_index(cadence_ids, st.settings.dream_cadence)
+            let cadence_label = s.catalog.text(cadence_labels[cadence_index])
+            let cadence_name = s.catalog.text("Dream schedule")
+            let cadence_desc = s.catalog.text("How often to consolidate captured notes.")
+            mp_row_frame(s, mut v, "dream-cadence", cadence_name, cadence_desc, child, compact, true) { mut v =>
+                v.col("controls", ui.Box { w: .Fixed(control_width) }) { mut v =>
+                    mp_option_button(s, mut v, "value", cadence_name, cadence_label, control_width, child,
+                        .OpenPicker { kind: "dream-cadence" })
+                }
+            }
+        }
+    }
+}
+
+priv fn mp_catalog(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    let st = s.memory_page.state
+    mp_section(mut v, "catalog", s.catalog.text("Catalog"), t) { mut v =>
+        if !st.can_manage {
+            hero.alert(mut v, "unavailable", t, hero.Alert {
+                title: s.catalog.text("Memory catalog management is unavailable on this connection.").to_owned()
+                color: .Default, icon: .Some(.Info), radius: .Some(8.0)
+            }, .None)
+            return
+        }
+        let card_style = mp_card_style(mut v, t)
+        v.col("card", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0), style: card_style }) { mut v =>
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                hero.button(mut v, "manage", s.catalog.text("Manage memories"), t,
+                    hero.Button {size:if compact(s.surface,v.width()) {.Md} else {.Sm},radius:.Sm,variant:.Tertiary},.MemoryPage(.OpenCatalog))
+                v.spacer("space", .Fill, .Hug)
+                if st.local {
+                    v.row("local", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        if st.status is .Some(status) && !status.last_dream_run_id.is_empty() {
+                            hero.button(mut v, "undo",
+                                if st.undoing { s.catalog.text("Undoing…") } else { s.catalog.text("Undo") },
+                                t, hero.Button { size: .Sm, variant: .Ghost, pending: st.undoing,
+                                    disabled: st.undoing || st.dreaming }, .MemoryPage(.UndoDream))
+                        }
+                        hero.button(mut v, "sync",
+                            if st.syncing { s.catalog.text("Syncing…") } else { s.catalog.text("Sync now") },
+                            t, hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.RefreshCw), pending: st.syncing,
+                                disabled: st.child_disabled() || !st.settings.sync_enabled || st.syncing },
+                            .MemoryPage(.SyncNow))
+                        hero.button(mut v, "dream",
+                            if st.dreaming { s.catalog.text("Dreaming…") } else { s.catalog.text("Dream now") },
+                            t, hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Sparkles), pending: st.dreaming,
+                                disabled: st.child_disabled() || st.dreaming || st.undoing }, .MemoryPage(.DreamNow))
+                    }
+                }
+            }
+            let progress = memory_progress_text(s)
+            if !progress.is_empty() {
+                v.col("progress", ui.Box { gap: 6.0 }) { mut v =>
+                    v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        hero.spinner(mut v, "busy", "", t, .Accent, 14.0)
+                        hero.text(mut v, "text", progress, t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 16.0 })
+                    }
+                    if st.syncing && st.sync_total > 0u64 {
+                        let fraction = std.f32.clamp(st.sync_current.to_f32() / st.sync_total.to_f32(), 0.08, 1.0)
+                        let bar_w = std.f32.min(320.0, std.f32.max(80.0, width - 32.0) * 0.55)
+                        let track = v.style(ui.Style { bg: .Some(hero.ink(t.default)), radius: 2.0, clip_children: true })
+                        v.row("track", ui.Box { h: .Fixed(4.0), w: .Fixed(bar_w), style: track }) { mut v =>
+                            v.rect("fill", ui.Box { w: .Fixed(bar_w * fraction), h: .Fill,
+                                style: v.style(ui.Style { bg: .Some(hero.ink(t.accent)), radius: 2.0 }) })
+                        }
+                    }
+                }
+            }
+            if st.local && progress.is_empty() {
+                if st.notice is .Some(notice) {
+                    let tint = if notice.kind == "error" { t.danger }
+                        else if notice.kind == "warning" { t.warning } else { t.muted }
+                    hero.text(mut v, "notice", memory_notice_text(s), t,
+                        hero.Text { size: 12.0, color: .Some(tint), width: .Fill, line_height: 16.0 })
+                }
+            }
+            if st.status is .Some(_) {
+                hero.text(mut v, "status", memory_status_line(s), t,
+                    hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 16.0 })
+            }
+            if st.status_error {
+                hero.text(mut v, "error", s.catalog.text("Couldn't load memory."), t,
+                    hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill, line_height: 16.0 })
+            }
+        }
+    }
+}
+
+pub fn memory_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    let st = s.memory_page.state
+    let compact_mode = compact(s.surface, v.width())
+    v.col("memory", ui.Box { gap: 0.0 }) { mut v =>
+        hero.text(mut v, "description", s.catalog.text("Remember preferences and corrections across providers."), t,
+            hero.Text { size: if compact_mode { 11.0 } else { 12.0 }, muted: true, width: .Fill,
+                line_height: if compact_mode { 15.0 } else { 16.0 } })
+        v.spacer("head-gap", .Hug, .Fixed(if compact_mode { 12.0 } else { 20.0 }))
+        if memory_project_view(s) {
+            hero.button(mut v,"global",s.catalog.text("Memory settings"),t,
+                hero.Button {size:if compact_mode {.Md} else {.Sm},radius:.Sm,variant:.Tertiary},.MemoryPage(.Global))
+        } else if st.settings_loading(s.connection) {
+            v.row("loading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                hero.skeleton(mut v,"loader",t,14.0,14.0)
+                hero.text(mut v, "text", s.catalog.text("Loading memory settings…"), t,
+                    hero.Text { size: 12.0, muted: true })
+            }
+        } else if st.settings_unavailable(s.connection) {
+            hero.text(mut v, "unavailable", s.catalog.text("Settings unavailable"), t,
+                hero.Text { size: 12.0, muted: true })
+        } else {
+            mp_general(s, mut v)
+            v.spacer("section-gap-1", .Hug, .Fixed(20.0))
+            mp_capture(s, mut v, width, compact_mode || width<420.0)
+        }
+        v.spacer("section-gap-2", .Hug, .Fixed(20.0))
+        mp_catalog(s, mut v, width)
+    }
+}

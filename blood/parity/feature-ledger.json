@@ -1464,8 +1464,8 @@
       "id": "http:memory-catalog",
       "method": "POST",
       "path": "/api/memory/catalog",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["memory-catalog"]
     },
     {
       "id": "http:memory-sync",

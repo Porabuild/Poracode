@@ -1,0 +1,272 @@
+namespace ui_app
+
+// Memory settings and catalog controller. View lives in memory_page_view.
+// All host reads and writes are owned by state.MemoryPageState; this module
+// translates user gestures, localizes view strings and restores focus.
+
+pub enum MemoryPageAction {
+    Global
+    ChangeEnabled { value: bool }
+    ChangeLearning { value: bool }
+    ChangeSuggestSkills { value: bool }
+    ChangeSuppressNative { value: bool }
+    ChangeSyncEnabled { value: bool }
+    OpenPicker { kind: str }
+    PickerSearch { query: str }
+    PickerClose
+    PickerPick { index: u64 }
+    SetCaptureMinutes { delta: i64 }
+    ResetModel { capture: bool }
+    OpenCatalog
+    CloseCatalog
+    CatalogSearch { query: str }
+    CatalogClearSearch
+    CatalogClearFilters
+    CatalogShowMore
+    CatalogToggleSearch { open: bool }
+    CatalogAdd
+    CatalogRowEdit { id: str }
+    CatalogRowPin { id: str }
+    CatalogRowDelete { id: str }
+    CatalogActions { id: str }
+    CatalogActionsClose
+    CatalogMobileDeleteAsk
+    CatalogMobileDeleteCancel
+    CatalogMobileDeleteConfirm
+    CatalogDeleteCancel
+    CatalogDeleteConfirm
+    EditorClose
+    EditorDraft { change: ui.FieldChange }
+    EditorSubmit
+    EditorTogglePin { value: bool }
+    EditorScopeOpen
+    DreamNow
+    UndoDream
+    SyncNow
+}
+
+pub struct MemoryPage {
+    pub state: state.MemoryPageState = state.MemoryPageState.new()
+    pub editor_text: hero.TextAreaState = hero.TextAreaState.new("")
+    pub editor_revision: u64 = 0
+}
+
+pub fn Model.sync_memory_editor(mut s: Model) {
+    let revision = s.memory_page.state.editor_revision
+    if s.memory_page.editor_revision == revision { return }
+    s.memory_page.editor_revision = revision
+    let initial = ""
+    if s.memory_page.state.editor is .Some(editor) {
+        if editor.mode == "edit" {
+            if editor.entry is .Some(entry) { initial = entry.summary.clone() }
+        }
+    }
+    s.memory_page.editor_text = hero.TextAreaState.new(initial)
+}
+
+pub fn memory_project_view(s:Model) -> bool {
+    s.project_options.open && s.project_options.compact_section && s.project_options.section==.Memory
+}
+
+priv fn memory_mounted(s:Model) -> bool {
+    memory_project_view(s) || (s.page==.Settings && s.directory.active=="memory" && !s.directory.suspended)
+}
+
+priv fn memory_owner_actions(s:Model) -> bool {
+    !memory_project_view(s) && s.managed && !appearance_remote(s)
+}
+
+priv fn memory_scope(s:Model) -> view str from {s} {
+    if memory_project_view(s) {return s.project_options.project_id}
+    ""
+}
+
+pub fn Model.memory_page_enter(mut s: Model) {
+    let local=memory_owner_actions(s)
+    let id=memory_scope(s).to_owned()
+    s.memory_page.state.enter(mut s.connection,local,id)
+    s.sync_memory_editor()
+}
+
+pub fn Model.memory_page_leave(mut s: Model) {
+    s.memory_page.state.leave(mut s.connection)
+    s.memory_page.editor_text=hero.TextAreaState.new("")
+    s.memory_page.editor_revision=0
+}
+
+pub fn Model.poll_memory_page(mut s: Model) {
+    s.prefs.complete(mut s.connection)
+    s.update_memory_page()
+}
+
+pub fn Model.update_memory_page(mut s: Model) {
+    if !memory_mounted(s) {
+        if s.memory_page.state.active {s.memory_page_leave()}
+        return
+    }
+    let local=memory_owner_actions(s)
+    let id=memory_scope(s).to_owned()
+    let page=s.memory_page.state
+    if !page.active || !page.owns(s.connection) || page.local!=local || page.project_id!=id {
+        if page.active {s.memory_page_leave()}
+        s.memory_page_enter()
+        return
+    }
+    let now=if s.connection.wall_ms>0 {s.connection.wall_ms.to_u64()} else {0u64}
+    s.memory_page.state.update(mut s.connection,s.prefs,local,id,now)
+    s.sync_memory_editor()
+}
+
+pub fn memory_timing_ids() -> Vec<str> {
+    ["settle-2m", "settle-90s", "custom", "lifecycle"]
+}
+
+pub fn memory_timing_labels() -> Vec<str> {
+    ["After the turn settles (2 min)", "After the turn settles (90 sec)",
+     "Custom idle delay", "Only when a thread is done or archived"]
+}
+
+pub fn memory_policy_ids() -> Vec<str> {
+    ["spool", "lifecycle", "never"]
+}
+
+pub fn memory_policy_labels() -> Vec<str> {
+    ["Save learnings before deleting", "Only on archive or done", "Never capture deleted threads"]
+}
+
+pub fn memory_cadence_ids() -> Vec<str> {
+    ["daily", "3d", "weekly", "manual"]
+}
+
+pub fn memory_cadence_labels() -> Vec<str> {
+    ["Once per day", "Every 3 days", "Weekly", "Manual only"]
+}
+
+pub fn memory_option_index(ids: Vec<str>, value: str) -> u64 {
+    for i in 0..ids.len() {
+        if ids[i] == value { return i }
+    }
+    0u64
+}
+
+pub fn memory_picker_title(s: Model) -> str {
+    let kind = s.memory_page.state.picker.clone()
+    match kind {
+        "capture-model" => s.catalog.text("Capture model").to_owned(),
+        "capture-effort" => s.catalog.text("Reasoning").to_owned(),
+        "capture-timing" => s.catalog.text("When to capture").to_owned(),
+        "capture-delete-policy" => s.catalog.text("When a thread is deleted").to_owned(),
+        "dream-model" => s.catalog.text("Dream model").to_owned(),
+        "dream-effort" => s.catalog.text("Reasoning").to_owned(),
+        "dream-cadence" => s.catalog.text("Dream schedule").to_owned(),
+        "catalog-scope" => s.catalog.text("Filter by scope").to_owned(),
+        "editor-scope" => s.catalog.text("Scope").to_owned(),
+        _ => s.catalog.text("Select").to_owned()
+    }
+}
+
+pub fn memory_status_line(s: Model) -> str {
+    let .Some(status) = s.memory_page.state.status.clone() else { return "" }
+    let template = s.catalog.text("{0} memories · {1} waiting · {2} skill suggestions").to_owned()
+    let text = template.replace("{0}", "${status.entry_count}")
+        .replace("{1}", "${status.pending_candidates}")
+        .replace("{2}", "${status.suggestion_count}")
+    if !status.last_dream_summary.is_empty() { text.push(" · "); text.push(status.last_dream_summary) }
+    move text
+}
+
+pub fn memory_progress_text(s: Model) -> str {
+    let st = s.memory_page.state
+    if !st.local {
+        return ""
+    }
+    if st.dreaming {
+        let now = if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { 0u64 }
+        let elapsed = st.dream_elapsed_sec(now)
+        if elapsed > 0u64 {
+            return s.catalog.text("Consolidating memories… ({dreamElapsedSec}s)").to_owned()
+                .replace("{dreamElapsedSec}", "${elapsed}")
+        }
+        return s.catalog.text("Consolidating memories…").to_owned()
+    }
+    if st.undoing { return s.catalog.text("Undoing last Dream run…").to_owned() }
+    if st.syncing {
+        if st.sync_phase == "syncing" && !st.sync_host.is_empty() {
+            return s.catalog.text("Syncing with {0} ({1}/{2})…").to_owned()
+                .replace("{0}", st.sync_host)
+                .replace("{1}", "${st.sync_current}").replace("{2}", "${st.sync_total}")
+        }
+        if st.sync_phase == "propagating" && !st.sync_host.is_empty() {
+            return s.catalog.text("Updating {0} ({1}/{2})…").to_owned()
+                .replace("{0}", st.sync_host)
+                .replace("{1}", "${st.sync_current}").replace("{2}", "${st.sync_total}")
+        }
+        return s.catalog.text("Preparing local memories…").to_owned()
+    }
+    ""
+}
+
+pub fn memory_notice_text(s: Model) -> str {
+    let .Some(notice) = s.memory_page.state.notice.clone() else { return "" }
+    match notice.code {
+        "dream-ok" => {
+            if notice.arg.is_empty() { return s.catalog.text("Dream finished.").to_owned() }
+            s.catalog.text("Dream finished: {report}").to_owned().replace("{report}", notice.arg)
+        }
+        "dream-fail" => s.catalog.text("Dream failed: {0}").to_owned().replace("{0}", notice.arg),
+        "undo-ok" => s.catalog.text("Undid the last Dream run.").to_owned(),
+        "undo-fail" => s.catalog.text("Couldn't undo the last Dream run: {0}").to_owned().replace("{0}", notice.arg),
+        "sync-empty" => s.catalog.text("No online paired hosts to sync with.").to_owned(),
+        "sync-skip" => s.catalog.text("Skipped {skippedList} — memory or sync is turned off there.").to_owned()
+            .replace("{skippedList}", notice.arg),
+        "sync-updated" | "sync-current" => {
+            let head = if notice.code == "sync-updated" {
+                if notice.count == 1u64 { s.catalog.text("Synced with 1 host; memories updated.").to_owned() }
+                else { s.catalog.text("Synced with {count} hosts; memories updated.").to_owned()
+                    .replace("{count}", "${notice.count}") }
+            } else {
+                if notice.count == 1u64 { s.catalog.text("Up to date with 1 host.").to_owned() }
+                else { s.catalog.text("Up to date across {count} hosts.").to_owned()
+                    .replace("{count}", "${notice.count}") }
+            }
+            if !notice.skipped.is_empty() {
+                head.push(" ")
+                head.push(s.catalog.text("Skipped {skippedList} (memory or sync off).").to_owned()
+                    .replace("{skippedList}", notice.skipped))
+            }
+            if !notice.failed.is_empty() {
+                head.push(" ")
+                head.push(s.catalog.text("Failed: {failedList}.").to_owned()
+                    .replace("{failedList}", notice.failed))
+            }
+            head
+        }
+        "sync-fail" => s.catalog.text("Couldn't sync memories: {0}").to_owned().replace("{0}", notice.arg),
+        _ => notice.text
+    }
+}
+
+pub fn memory_scope_option_label(s: Model, option: state.MemoryScopeOption) -> str {
+    if option.label == "All" { return s.catalog.text("All").to_owned() }
+    if option.label == "Global" { return s.catalog.text("Global").to_owned() }
+    if option.label == "Project" { return s.catalog.text("Project").to_owned() }
+    if option.label == "Default" { return s.catalog.text("Default").to_owned() }
+    option.label.clone()
+}
+
+pub fn memory_active_scope_label(s: Model) -> str {
+    let options = state.memory_scope_options(s.memory_page.state, s.connection)
+    for option in options {
+        if option.id == s.memory_page.state.active_scope { return memory_scope_option_label(s, option) }
+    }
+    s.catalog.text("All").to_owned()
+}
+
+pub fn memory_editor_scope_label(s: Model) -> str {
+    let options = state.memory_editor_scope_options(s.memory_page.state, s.connection)
+    let .Some(editor) = s.memory_page.state.editor.clone() else { return "" }
+    for option in options {
+        if option.id == editor.scope_value { return memory_scope_option_label(s, option) }
+    }
+    s.catalog.text("Global").to_owned()
+}

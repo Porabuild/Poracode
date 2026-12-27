@@ -58,9 +58,15 @@ pub fn Composer.switch(mut c: Composer, move key: str) {
     else { c.current.key = move key }
 }
 
-pub fn Model.prompt_id(s: Model) -> ui.Id {
+pub fn Model.prompt_id(s:Model) -> ui.Id {s.prompt_for(false)}
+
+pub fn Model.is_prompt(s:Model,id:ui.Id) -> bool {
+    id==s.prompt_id() || (s.surface==.Browser && s.page==.Draft && id==s.prompt_for(true))
+}
+
+pub fn Model.prompt_for(s: Model, phone:bool) -> ui.Id {
     let root = ui.Id.root().child("surface").child("workspace").child("body").child("stage")
-    let owner = if s.page == .Draft { root.child("sheet") } else { root }
+    let owner = if phone && s.page == .Draft { root.child("sheet") } else { root }
     owner.child("compose")
         .child("card").child("entry").index(s.composer.generation).child("prompt")
 }
@@ -254,6 +260,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_automations()
     s.update_pullreq()
     s.update_server_page()
+    s.update_memory_page()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
     if s.connection.phase != .Live { return }

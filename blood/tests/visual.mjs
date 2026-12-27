@@ -30,6 +30,12 @@ const hostSections = {
     label: "MCP Servers",
     control: "Import MCP servers",
   },
+  "settings-memory": {
+    id: "memory",
+    label: "Memory",
+    hint: "Shared notes across providers",
+    control: "Manage memories",
+  },
   "settings-mcp": {
     id: "mcpServers",
     label: "MCP Servers",
@@ -65,11 +71,13 @@ const threadName = (scene) =>
   scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
 const onThread = (scene) =>
   rich(scene) || ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
-const projectScene = (scene) => scene === "project-settings" || scene === "project-mcp";
+const projectScene = (scene) =>
+  scene === "project-settings" || scene === "project-mcp" || scene === "project-memory";
 const utilityScenes = [
   "gh-actions",
   "project-settings",
   "project-mcp",
+  "project-memory",
   "automations",
   "pull-requests",
 ];
@@ -384,7 +392,11 @@ async function browserCapture(client, dir, scene, resized = false) {
         .first()
         .click({ timeout: 7000 });
     } else await select("Open Project Settings");
-    if (scene === "project-mcp") {
+    if (scene === "project-memory") {
+      if (reference) await referenceThread(page, "Memory").click({ timeout: 7000 });
+      else await select("Memory");
+      await button(page, "Manage memories").waitFor({ timeout: 7000 });
+    } else if (scene === "project-mcp") {
       if (reference) await referenceThread(page, "MCP Servers").click({ timeout: 7000 });
       else await select("MCP Servers");
       await button(page, "Edit Documents").waitFor({ timeout: 7000 });
@@ -427,6 +439,11 @@ async function browserCapture(client, dir, scene, resized = false) {
       if (reference) await destination.click({ timeout: 7000 });
       else await press(page, destination);
       if (profileScene(scene)) await waitProfile(page, scene, reference);
+      else if (scene === "settings-memory")
+        await page
+          .getByRole("switch", { name: "Use memory", exact: true })
+          .first()
+          .waitFor({ timeout: 7000 });
       else if (reference && scene === "settings-mcp")
         await page
           .getByRole("textbox", { name: "Search MCP servers", exact: true })
@@ -707,9 +724,11 @@ async function referenceCapture(dir, viewport, mode, scene) {
           window.__poracodeDev.stores.panel
             .getState()
             .openProjectSettings("smoke-project", section),
-        scene === "project-mcp" ? "mcp" : "general",
+        scene === "project-mcp" ? "mcp" : scene === "project-memory" ? "memory" : "general",
       );
-      if (scene === "project-mcp")
+      if (scene === "project-memory")
+        await button(electron, "Manage memories").waitFor({ timeout: 7000 });
+      else if (scene === "project-mcp")
         await button(electron, "Edit Documents").waitFor({ timeout: 7000 });
       else await referenceThread(electron, "Project icon").waitFor({ timeout: 7000 });
     } else if (scene === "gh-actions") {
@@ -728,6 +747,8 @@ async function referenceCapture(dir, viewport, mode, scene) {
         .first()
         .waitFor({ timeout: 7000 });
       if (profileScene(scene)) await waitProfile(electron, scene, true);
+      if (scene === "settings-memory")
+        await button(electron, "Manage memories").waitFor({ timeout: 7000 });
       if (scene === "settings-mcp" || scene === "settings-mcp-import")
         await button(electron, "Crossagent routing and ranking").waitFor({ timeout: 7000 });
       if (scene === "settings-mcp-import") {

@@ -1,0 +1,199 @@
+namespace state
+
+pub fn memory_sync_notice(online_hosts: u64, synced_hosts: u64, changed: bool,
+    skipped_disabled: [str], failed_hosts: [str]) -> MemoryNotice {
+    let skipped_list = ""
+    for i in 0..skipped_disabled.len() {
+        if i > 0u64 { skipped_list.push(", ") }
+        skipped_list.push(skipped_disabled[i].clone())
+    }
+    let failed_list = ""
+    for i in 0..failed_hosts.len() {
+        if i > 0u64 { failed_list.push(", ") }
+        failed_list.push(failed_hosts[i].clone())
+    }
+    if online_hosts == 0 {
+        return MemoryNotice { kind: "info", text: "No online paired hosts to sync with.", code: "sync-empty" }
+    }
+    if synced_hosts == 0 && !skipped_list.is_empty() {
+        return MemoryNotice { kind: "warning", text: "Skipped $skipped_list — memory or sync is turned off there.",
+            code: "sync-skip", arg: skipped_list }
+    }
+    if synced_hosts > 0 {
+        let head = if changed {
+            if synced_hosts == 1 { "Synced with 1 host; memories updated." }
+            else { "Synced with $synced_hosts hosts; memories updated." }
+        } else {
+            if synced_hosts == 1 { "Up to date with 1 host." }
+            else { "Up to date across $synced_hosts hosts." }
+        }
+        let text = head.clone()
+        if !skipped_list.is_empty() { text.push(" Skipped $skipped_list (memory or sync off).") }
+        if !failed_list.is_empty() { text.push(" Failed: $failed_list.") }
+        let kind = if !skipped_list.is_empty() || !failed_list.is_empty() { "warning" } else { "success" }
+        return MemoryNotice { kind, text: move text,
+            code: if changed { "sync-updated" } else { "sync-current" }, count: synced_hosts, changed,
+            skipped: skipped_list, failed: failed_list }
+    }
+    MemoryNotice { kind: "info", text: "No online paired hosts to sync with.", code: "sync-empty" }
+}
+
+pub fn MemoryPageState.dream_elapsed_sec(s: MemoryPageState, now_ms: u64) -> u64 {
+    if !s.dreaming || s.dream_started_ms == 0 || now_ms <= s.dream_started_ms { return 0 }
+    (now_ms - s.dream_started_ms) / 1000u64
+}
+
+pub fn MemoryPageState.settings_loading(s: MemoryPageState, c: Connection) -> bool {
+    !s.settings_ready && c.phase == .Live && c.permits("settings-read")
+}
+
+pub fn MemoryPageState.settings_unavailable(s: MemoryPageState, c: Connection) -> bool {
+    !s.settings_ready && !s.settings_loading(c)
+}
+
+pub fn MemoryPageState.settings_disabled(s: MemoryPageState, c: Connection, p: Preferences) -> bool {
+    !s.settings_ready || c.phase != .Live || p.pending || !c.permits("settings-write")
+}
+
+pub fn MemoryPageState.child_disabled(s: MemoryPageState) -> bool {
+    !s.settings.enabled
+}
+
+pub fn MemoryPageState.picker_scope(s: MemoryPageState) -> str {
+    s.active_scope.clone()
+}
+
+pub fn MemoryPageState.owns(s:MemoryPageState,c:Connection) -> bool {
+    s.host==c.host_id && s.client==c.nonce && s.epoch==c.epoch
+}
+
+priv fn mp_release_pending(mut s: MemoryPageState, mut c: Connection) {
+    if !s.owns(c) {s.pending.clear();return}
+    for i in 0..s.pending.len() {
+        let token = s.pending[i].token
+        if token != 0 { c.release_read(token) }
+    }
+    s.pending.clear()
+}
+
+pub fn MemoryPageState.bind(mut s: MemoryPageState, mut c: Connection, local: bool, project_id: str) {
+    let changed = !s.owns(c) || s.local != local || s.project_id != project_id
+    if changed {
+        mp_release_pending(mut s, mut c)
+        let active = s.active
+        s = MemoryPageState { active, next_device_id:s.next_device_id,client:c.nonce.clone(),host: c.host_id.clone(), epoch: c.epoch, local, project_id: project_id.clone() }
+    }
+    s.can_manage = c.phase == .Live && c.permits("memory-catalog")
+}
+
+pub fn MemoryPageState.enter(mut s: MemoryPageState, mut c: Connection, local: bool, project_id: str) {
+    s.bind(mut c, local, project_id)
+    s.active = true
+    let project = project_id.clone()
+    s.update(mut c, Preferences {}, local, project, 0)
+}
+
+pub fn MemoryPageState.leave(mut s: MemoryPageState, mut c: Connection) {
+    if s.active || !s.pending.is_empty() || !s.device_queue.is_empty() || !s.device_inflight.is_empty() {
+        mp_release_pending(mut s, mut c)
+        s.device_queue.clear()
+        s.device_inflight.clear()
+    }
+    if !s.active { return }
+    let host = s.host.clone()
+    let epoch = s.epoch
+    let local = s.local
+    let project_id = s.project_id.clone()
+    s = MemoryPageState { host, epoch, local, project_id,next_device_id:s.next_device_id,client:s.client.clone() }
+}
+
+priv fn mp_sync_settings(mut s: MemoryPageState, c: Connection) {
+    if s.settings_raw == c.settings && s.settings_ready == !c.settings.is_empty() { return }
+    s.settings_raw = c.settings.clone()
+    s.settings = protocol.memory_settings_parse(c.settings)
+    s.settings_ready = !c.settings.is_empty()
+}
+
+priv fn mp_rebuild_models(mut s: MemoryPageState, c: Connection) {
+    if s.models_cached && s.cached_settings == c.settings && s.cached_model_revision == c.model_revision { return }
+    s.cached_settings = c.settings.clone()
+    s.cached_model_revision = c.model_revision
+    s.models_cached = true
+    s.agents = memory_model_agents(c.providers, c.settings)
+    s.hidden = memory_hidden_models(c.settings)
+    s.capture_view = memory_model_picker(s.agents, s.hidden,
+        s.settings.capture_provider, s.settings.capture_model,
+        s.settings.capture_effort, s.settings.capture_fast, .Capture)
+    s.dream_view = memory_model_picker(s.agents, s.hidden,
+        s.settings.dream_provider, s.settings.dream_model,
+        s.settings.dream_effort, s.settings.dream_fast, .Dream)
+}
+
+pub fn MemoryPageState.refilter(mut s: MemoryPageState, c: Connection) {
+    let term = std.text.lower(protocol.trim_js(s.query))
+    let active = if memory_scope_option_exists(s, c, s.scope_filter.clone()) { s.scope_filter.clone() } else { "__all__" }
+    let key = "${s.host}\x00${s.epoch}\x00${s.project_id}\x00$active\x00$term"
+    let rebuild_labels = !s.labels_ready || s.cached_workspace_revision != c.revision
+    if !rebuild_labels && s.filter_key == key && s.search_term == term && s.active_scope == active && s.labels_ready {
+        return
+    }
+    let filter_changed = s.filter_key != key
+    s.search_term = move term
+    s.active_scope = active.clone()
+    s.filter_key = move key
+    if filter_changed {
+        s.page_key = s.filter_key.clone()
+        s.page_limit = 100u64
+    }
+    if rebuild_labels {
+        s.cached_workspace_revision = c.revision
+        s.labels_revision += 1
+        s.labels_ready = true
+        s.labels.clear()
+    }
+    let has_search = !s.search_term.is_empty()
+    s.filtered_active = has_search || active != "__all__"
+    s.visible_indices.clear()
+    s.total_count = 0
+    s.visible_count = 0
+    if s.entries is .Some(list) {
+        s.total_count = list.len()
+        let projects = memory_projects(c)
+        for i in 0..list.len() {
+            let entry = list[i]
+            let label_value: Option<str> = memory_resolve_label(entry, projects)
+            if rebuild_labels { s.labels.push(label_value.clone()) }
+            let label = ""
+            if i < s.labels.len() {
+                if s.labels[i] is .Some(value) { label = value.clone() }
+            }
+            if active != "__all__" && memory_entry_scope_key(entry) != active { continue }
+            if has_search && !memory_search_matches(entry, label, s.search_term.clone()) { continue }
+            s.visible_indices.push(i)
+        }
+        s.visible_count = s.visible_indices.len()
+    }
+    let limit = s.visible_limit()
+    if s.focus_revealed is .Some(index) {
+        if limit > index {
+            s.focus_revealed = .None
+            s.focus_target = if s.catalog_open { "memory-reveal:$index" } else { "" }
+        }
+    }
+}
+
+pub fn MemoryPageState.update(mut s: MemoryPageState, mut c: Connection, _p: Preferences,
+    local: bool, project_id: str, now_ms: u64) {
+    if !s.active { return }
+    s.bind(mut c, local, project_id)
+    s.can_manage = c.phase == .Live && c.permits("memory-catalog")
+    mp_sync_settings(mut s, c)
+    mp_rebuild_models(mut s, c)
+    if c.phase == .Live && s.can_manage && !s.status_started {
+        s.start_status(mut c)
+    }
+    s.consume_receipts(mut c)
+    if s.dreaming && now_ms > s.dream_started_ms { s.dream_tick_ms = now_ms }
+    s.refilter(c)
+    if s.settings_raw != s.cached_settings { mp_rebuild_models(mut s, c) }
+}

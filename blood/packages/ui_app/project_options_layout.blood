@@ -236,12 +236,33 @@ priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
 }
 
+// Sections backed by the common project scroll container use the entire
+// content column. General, worktree scripts, actions and search center their forms.
+fn project_full_column(section:state.ProjectOptionsSection) -> bool {
+    match section {
+        .Mcp | .Memory | .Skills | .Plugins | .Repositories => true
+        _=>false
+    }
+}
+
+fn project_section_width(s:Model,viewport:f32) -> f32 {
+    let full=project_full_column(s.project_options.section)
+    if compact(s.surface,viewport) {
+        return std.f32.max(1.0,viewport-(if full {70.4} else {22.4}))
+    }
+    let narrow=!s.project_options.sidebar || (s.surface==.Desktop && viewport<890.0)
+    let available=std.f32.max(1.0,viewport-(if narrow {48.0} else {350.0})-48.0)
+    if full {available} else {std.f32.min(720.0,available)}
+}
+
 priv fn po_compact_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let section = s.project_options.section
     let title = project_options_section_label(s, section)
     v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_compact_bg(t))) }) }) { mut v =>
         po_compact_header(s, mut v, t, title, s.catalog.text("Back"), .ProjectOptions(.Back))
-        v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets { left: 11.2, right: 11.2, top: 8.0, bottom: 40.0 } }) { mut v =>
+        let full=project_full_column(section)
+        let side:f32=if full {35.2} else {11.2}
+        v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets { left:side,right:side,top:if full {24.0} else {8.0},bottom:40.0 } }) { mut v =>
             project_options_sections(s, mut v, t, true)
         }
     }
@@ -270,7 +291,6 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     let p = s.project_options
     let collapsed = !p.sidebar || (s.surface == .Desktop && v.width() < 890.0)
     let sidebar_w: f32 = if collapsed { 48.0 } else { 350.0 }
-    let content_w = std.f32.max(1.0, v.width() - sidebar_w)
     v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>
         v.row("shell", ui.Box { h: .Fill }) { mut v =>
             v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_sidebar_surface(t))) }) }) { mut v =>
@@ -278,7 +298,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
             }
             v.col("content", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>
                 v.scroll("scroll", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, right: 24.0, top: 16.0, bottom: 32.0 } }) { mut v =>
-                    let inner = std.f32.min(720.0, std.f32.max(1.0, content_w - 48.0))
+                    let inner=project_section_width(s,v.width())
                     v.row("center", ui.Box { h: .Hug, justify: .Center }) { mut v =>
                         v.col("inner", ui.Box { w: .Fixed(inner), h: .Hug }) { mut v =>
                             project_options_sections(s, mut v, t, false)

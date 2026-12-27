@@ -27,6 +27,7 @@ def window(source, replace):
         commit: field && !!(bits & 128),
         editor: field && !!(bits & 256),
         collapsed: field && !!(bits & 512),
+        composer: field && !!(bits & 32768),
         overlay: !!(flags & CTRL_OVERLAY),""")
     source = replace(source, "const controls = readControls(buffer, nctrl, nnames)", """
         const all = readControls(buffer, nctrl, nnames)
@@ -83,8 +84,9 @@ def host(source, replace):
           b.toggleAttribute('data-commit', c.commit)
           b.toggleAttribute('data-editor', c.editor)
           b.toggleAttribute('data-collapsed', c.collapsed)
+          b.toggleAttribute('data-composer', c.composer)
           if(c.editor){b.spellcheck=false;b.autocapitalize='off';b.autocomplete='off';b.wrap='off'}
-          if(c.editor||c.commit)b.enterKeyHint='enter'
+          if(c.multiline&&!c.composer&&!c.collapsed)b.enterKeyHint='enter'
         }
         const desc = isPlainButton""")
     # Chromium can dispatch focus *inside* input.select(), before publishing
@@ -107,7 +109,7 @@ def host(source, replace):
         // Transfer focus on this gesture, before another key can be lost.
         if (compact && !b.isConnected && !destroyed &&
             (document.activeElement===document.body || document.activeElement===access.parentNode)) {
-          const field=access.querySelector('textarea:not([data-collapsed]):not([data-editor]):not([data-commit])')
+          const field=access.querySelector('textarea[data-composer]')
           if (field && !field.disabled && !access.inert) field.focus({preventScroll:true})
           return
         }
@@ -118,7 +120,7 @@ def host(source, replace):
       const field = e.target
       if (field.isComposing?.() || e.keyCode === 229) return
       if (e.key === 'Enter' && !e.shiftKey && !document.documentElement.hasAttribute('data-compact-layout') &&
-          field.tagName === 'TEXTAREA' && !field.hasAttribute('data-editor') && !field.hasAttribute('data-commit') &&
+          field.tagName === 'TEXTAREA' && field.hasAttribute('data-composer') &&
           document.activeElement === field && nodes.get(lastFocus) === field && !field.disabled && !field.readOnly) {
         e.preventDefault()
         if (!e.repeat) send(ev.key, 0, 13)

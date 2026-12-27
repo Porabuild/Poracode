@@ -1,0 +1,345 @@
+namespace protocol
+
+// Shared memory settings normalized per field, mirroring the host's
+// `memorySettingsSchema` defaults. Unknown values fall back to the default.
+pub struct MemorySettings {
+    pub enabled: bool = false
+    pub learning: bool = true
+    pub sync_enabled: bool = true
+    pub capture_timing: str = "settle-2m"
+    pub capture_custom_minutes: u64 = 10
+    pub delete_policy: str = "spool"
+    pub dream_cadence: str = "daily"
+    pub suggest_skills: bool = true
+    pub skill_threshold: u64 = 3
+    pub session_token_budget: u64 = 2000
+    pub archive_unused_days: u64 = 60
+    pub suppress_native: bool = false
+    pub capture_provider: str = "auto"
+    pub capture_model: str = ""
+    pub capture_effort: str = ""
+    pub capture_fast: bool = false
+    pub dream_provider: str = "auto"
+    pub dream_model: str = ""
+    pub dream_effort: str = ""
+    pub dream_fast: bool = false
+}
+
+@derive(Copy)
+pub struct DreamCounts {
+    pub promoted: u64
+    pub suggested: u64
+    pub retired: u64
+}
+
+pub struct MemoryStatus {
+    pub enabled: bool
+    pub learning: bool
+    pub sync_enabled: bool
+    pub capture_timing: str
+    pub pending_candidates: u64
+    pub entry_count: u64
+    pub suggestion_count: u64
+    pub last_dream_at: str = ""
+    pub last_dream_summary: str = ""
+    pub last_dream_run_id: str = ""
+    pub last_dream_counts: Option<DreamCounts> = .None
+    pub thread_mode: str = ""
+}
+
+pub struct MemoryEntry {
+    pub id: str
+    pub scope: str
+    pub project_id: Option<str> = .None
+    pub repo_key: Option<str> = .None
+    pub category: str
+    pub summary: str
+    pub body: str
+    pub polarity: str = "positive"
+    pub quote: Option<str> = .None
+    pub locked_by_user: bool = false
+    pub pinned: bool = false
+    pub archived: bool = false
+    pub created_at: str = ""
+    pub updated_at: str = ""
+}
+
+pub struct MemorySyncMerge {
+    pub synced: bool
+    pub changed: bool
+    pub state: str
+}
+
+priv fn mp_bool_text(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+priv fn mp_opt_text(value: Option<str>) -> str {
+    if value is .Some(text) { std.json.encode(text) } else { "null" }
+}
+
+priv fn mp_timing_valid(value: str) -> bool {
+    value == "settle-2m" || value == "settle-90s" || value == "custom" || value == "lifecycle"
+}
+
+priv fn mp_policy_valid(value: str) -> bool {
+    value == "spool" || value == "lifecycle" || value == "never"
+}
+
+priv fn mp_cadence_valid(value: str) -> bool {
+    value == "daily" || value == "3d" || value == "weekly" || value == "manual"
+}
+
+pub fn memory_category_valid(value: str) -> bool {
+    value == "user" || value == "feedback" || value == "project" || value == "reference"
+}
+
+pub fn memory_scope_valid(value: str) -> bool {
+    value == "global" || value == "project"
+}
+
+pub fn memory_timing_valid(value: str) -> bool {
+    mp_timing_valid(value)
+}
+
+pub fn memory_policy_valid(value: str) -> bool {
+    mp_policy_valid(value)
+}
+
+pub fn memory_cadence_valid(value: str) -> bool {
+    mp_cadence_valid(value)
+}
+
+priv fn mp_memory_settings_parse(raw: str) -> MemorySettings fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    let .Some(memory) = root.opt_field("memory")? else { return MemorySettings {} }
+    let timing = memory.str_or("captureTiming", "settle-2m")?
+    let timing = if mp_timing_valid(timing) { timing } else { "settle-2m" }
+    let minutes = memory.u64_or("captureCustomMinutes", 10)?
+    let minutes = if minutes >= 1u64 && minutes <= 240u64 { minutes } else { 10u64 }
+    let policy = memory.str_or("deletePolicy", "spool")?
+    let policy = if mp_policy_valid(policy) { policy } else { "spool" }
+    let cadence = memory.str_or("dreamCadence", "daily")?
+    let cadence = if mp_cadence_valid(cadence) { cadence } else { "daily" }
+    let threshold = memory.u64_or("skillThreshold", 3)?
+    let threshold = if threshold >= 2u64 && threshold <= 20u64 { threshold } else { 3u64 }
+    let budget = memory.u64_or("sessionTokenBudget", 2000)?
+    let budget = if budget >= 200u64 && budget <= 8000u64 { budget } else { 2000u64 }
+    let archive = memory.u64_or("archiveUnusedDays", 60)?
+    let archive = if archive <= 3650u64 { archive } else { 60u64 }
+    MemorySettings {
+        enabled: memory.bool_or("enabled", false)?
+        learning: memory.bool_or("learning", true)?
+        sync_enabled: memory.bool_or("syncEnabled", true)?
+        capture_timing: move timing
+        capture_custom_minutes: minutes
+        delete_policy: move policy
+        dream_cadence: move cadence
+        suggest_skills: memory.bool_or("suggestSkills", true)?
+        skill_threshold: threshold
+        session_token_budget: budget
+        archive_unused_days: archive
+        suppress_native: memory.bool_or("suppressNative", false)?
+        capture_provider: memory.str_or("captureProvider", "auto")?
+        capture_model: memory.str_or("captureModel", "")?
+        capture_effort: memory.str_or("captureEffort", "")?
+        capture_fast: memory.bool_or("captureFast", false)?
+        dream_provider: memory.str_or("dreamProvider", "auto")?
+        dream_model: memory.str_or("dreamModel", "")?
+        dream_effort: memory.str_or("dreamEffort", "")?
+        dream_fast: memory.bool_or("dreamFast", false)?
+    }
+}
+
+pub fn memory_settings_parse(raw: str) -> MemorySettings {
+    if raw.is_empty() || raw.len() > 4194304 { return MemorySettings {} }
+    let .Ok(parsed) = try mp_memory_settings_parse(raw) else { return MemorySettings {} }
+    parsed
+}
+
+pub fn memory_settings_json(m: MemorySettings) -> str {
+    let out = "{\"enabled\":${mp_bool_text(m.enabled)},"
+    out.push("\"learning\":${mp_bool_text(m.learning)},")
+    out.push("\"syncEnabled\":${mp_bool_text(m.sync_enabled)},")
+    out.push("\"captureTiming\":${std.json.encode(m.capture_timing)},")
+    out.push("\"captureCustomMinutes\":${m.capture_custom_minutes},")
+    out.push("\"deletePolicy\":${std.json.encode(m.delete_policy)},")
+    out.push("\"dreamCadence\":${std.json.encode(m.dream_cadence)},")
+    out.push("\"suggestSkills\":${mp_bool_text(m.suggest_skills)},")
+    out.push("\"skillThreshold\":${m.skill_threshold},")
+    out.push("\"sessionTokenBudget\":${m.session_token_budget},")
+    out.push("\"archiveUnusedDays\":${m.archive_unused_days},")
+    out.push("\"suppressNative\":${mp_bool_text(m.suppress_native)},")
+    out.push("\"captureProvider\":${std.json.encode(m.capture_provider)},")
+    out.push("\"captureModel\":${std.json.encode(m.capture_model)},")
+    out.push("\"captureEffort\":${std.json.encode(m.capture_effort)},")
+    out.push("\"captureFast\":${mp_bool_text(m.capture_fast)},")
+    out.push("\"dreamProvider\":${std.json.encode(m.dream_provider)},")
+    out.push("\"dreamModel\":${std.json.encode(m.dream_model)},")
+    out.push("\"dreamEffort\":${std.json.encode(m.dream_effort)},")
+    out.push("\"dreamFast\":${mp_bool_text(m.dream_fast)}}")
+    move out
+}
+
+priv fn mp_capturing_effect_timing(body: str, project: Option<str>) -> str {
+    let out = "{"
+    out.push(body)
+    if project is .Some(id) {
+        if !id.is_empty() { out.push(",\"projectId\":${std.json.encode(id)}") }
+    }
+    out.push("}")
+    move out
+}
+
+pub fn memory_catalog_status_body(project: str) -> str {
+    mp_capturing_effect_timing("\"action\":\"status\"", if project.is_empty() { .None } else { .Some(project.clone()) })
+}
+
+pub fn memory_catalog_list_body(project: str) -> str {
+    mp_capturing_effect_timing("\"action\":\"list\"", if project.is_empty() { .None } else { .Some(project.clone()) })
+}
+
+pub fn memory_catalog_delete_body(id: str, project: str) -> Option<str> {
+    if id.is_empty() || id.len() > 4096 || project.len() > 4096 { return .None }
+    let body = "\"action\":\"delete\",\"id\":${std.json.encode(id)}"
+    .Some(mp_capturing_effect_timing(body, if project.is_empty() { .None } else { .Some(project.clone()) }))
+}
+
+pub fn memory_catalog_save_create_body(scope: str, project: Option<str>, category: str, summary: str, pinned: bool) -> Option<str> {
+    if !memory_scope_valid(scope) || !memory_category_valid(category) || summary.trim().is_empty() || summary.len() > 65536 {
+        return .None
+    }
+    let entry = "{\"scope\":${std.json.encode(scope)}"
+    if scope == "project" {
+        if project is .Some(id) {
+            if !id.is_empty() { entry.push(",\"projectId\":${std.json.encode(id)}") }
+        }
+    }
+    entry.push(",\"category\":${std.json.encode(category)}")
+    entry.push(",\"summary\":${std.json.encode(summary)}")
+    entry.push(",\"body\":${std.json.encode(summary)}")
+    entry.push(",\"polarity\":\"positive\",\"pinned\":${mp_bool_text(pinned)}}")
+    .Some("{\"action\":\"save\",\"entry\":$entry}")
+}
+
+pub fn memory_catalog_save_edit_body(existing: MemoryEntry, scope: str, project: Option<str>, category: str, summary: str, pinned: bool) -> Option<str> {
+    if existing.id.is_empty() || !memory_scope_valid(scope) || !memory_category_valid(category) ||
+        !mp_polarity_valid(existing.polarity) || summary.trim().is_empty() || summary.len() > 65536 {
+        return .None
+    }
+    let body = if existing.body == existing.summary { summary.clone() } else { existing.body.clone() }
+    let entry = "{\"id\":${std.json.encode(existing.id)},\"scope\":${std.json.encode(scope)}"
+    if scope == "project" {
+        entry.push(",\"projectId\":${mp_opt_text(project)}")
+    } else {
+        entry.push(",\"projectId\":null")
+    }
+    entry.push(",\"category\":${std.json.encode(category)}")
+    entry.push(",\"summary\":${std.json.encode(summary)}")
+    entry.push(",\"body\":${std.json.encode(body)}")
+    entry.push(",\"polarity\":${std.json.encode(existing.polarity)}")
+    entry.push(",\"pinned\":${mp_bool_text(pinned)}")
+    entry.push(",\"quote\":${mp_opt_text(existing.quote)}}")
+    .Some("{\"action\":\"save\",\"entry\":$entry}")
+}
+
+pub fn memory_catalog_save_pin_body(existing: MemoryEntry, pinned: bool) -> Option<str> {
+    if existing.id.is_empty() || existing.summary.is_empty() { return .None }
+    let entry = "{\"id\":${std.json.encode(existing.id)},\"scope\":${std.json.encode(existing.scope)}"
+    if existing.scope == "project" {
+        entry.push(",\"projectId\":${mp_opt_text(existing.project_id)}")
+    } else {
+        entry.push(",\"projectId\":null")
+    }
+    entry.push(",\"category\":${std.json.encode(existing.category)}")
+    entry.push(",\"summary\":${std.json.encode(existing.summary)}")
+    entry.push(",\"body\":${std.json.encode(existing.body)}")
+    entry.push(",\"polarity\":${std.json.encode(existing.polarity)}")
+    entry.push(",\"pinned\":${mp_bool_text(pinned)}")
+    entry.push(",\"quote\":${mp_opt_text(existing.quote)}}")
+    .Some("{\"action\":\"save\",\"entry\":$entry}")
+}
+
+priv fn mp_polarity_valid(value: str) -> bool {
+    value == "positive" || value == "negative" || value == "fact"
+}
+
+pub fn memory_device_dream_body() -> str {
+    "{\"action\":\"dream\"}"
+}
+
+pub fn memory_device_undo_body(run_id: str) -> Option<str> {
+    if run_id.is_empty() || run_id.len() > 4096 { return .None }
+    .Some("{\"action\":\"undo\",\"runId\":${std.json.encode(run_id)}}")
+}
+
+pub fn memory_sync_state_valid(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 33554432 { return false }
+    let checked: Option<()> = try mp_sync_state_check(raw)
+    checked.is_some()
+}
+
+priv fn mp_sync_state_check(raw: str) -> () fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    if !(row.field("entries")?.kind()? is .Array) { fail .Invalid }
+    if !(row.field("tombstones")?.kind()? is .Array) { fail .Invalid }
+}
+
+pub fn memory_device_sync_export_body(project_repo_keys: str) -> Option<str> {
+    let keys = if project_repo_keys.is_empty() { "{}" } else { project_repo_keys }
+    if !mp_object_json(keys) { return .None }
+    .Some("{\"action\":\"sync-export\",\"projectRepoKeys\":$keys}")
+}
+
+pub fn memory_device_sync_merge_body(state: str, project_repo_keys: str) -> Option<str> {
+    if !memory_sync_state_valid(state) { return .None }
+    let keys = if project_repo_keys.is_empty() { "{}" } else { project_repo_keys }
+    if !mp_object_json(keys) { return .None }
+    .Some("{\"action\":\"sync-merge\",\"state\":$state,\"projectRepoKeys\":$keys}")
+}
+
+priv fn mp_object_json(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 4194304 || raw.byte(0) != '{' { return false }
+    let row = std.json.Cursor.new(raw)
+    let object: Option<()> = try mp_object_kind(row)
+    object.is_some()
+}
+
+priv fn mp_object_kind(row: std.json.Cursor) -> () fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+}
+
+pub fn memory_device_dream_report(raw: str) -> Option<str> {
+    if raw.is_empty() || raw.len() > 4194304 { return .None }
+    let .Ok(parsed) = try mp_dream_report(raw) else { return .None }
+    .Some(parsed)
+}
+
+priv fn mp_dream_report(raw: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    row.str_or("report", "")?
+}
+
+pub fn memory_device_sync_export_state(raw: str) -> Option<str> {
+    if !memory_sync_state_valid(raw) { return .None }
+    .Some(raw.clone())
+}
+
+pub fn memory_device_sync_merge_parse(raw: str) -> Option<MemorySyncMerge> {
+    if raw.is_empty() || raw.len() > 33554432 { return .None }
+    let parsed: Option<MemorySyncMerge> = try mp_sync_merge(raw)
+    parsed
+}
+
+priv fn mp_sync_merge(raw: str) -> MemorySyncMerge fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(raw)
+    if !row.field("synced")?.as_bool()? { fail .Invalid }
+    let changed = row.bool_or("changed", false)?
+    let state_raw = protocol_state_field(row)?
+    if !memory_sync_state_valid(state_raw) { fail .Invalid }
+    MemorySyncMerge { synced: true, changed, state: move state_raw }
+}
+
+priv fn protocol_state_field(row: std.json.Cursor) -> str fails { std.json.Bad } {
+    field_json(row, "state")?
+}
