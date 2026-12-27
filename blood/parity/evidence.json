@@ -9526,5 +9526,82 @@
         ]
       }
     }
+  },
+  "gallery-items-threadgalleryimages": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/gallery_items.blood",
+      "packages/state/gallery_items_attachments.blood",
+      "packages/state/gallery_items_collection.blood",
+      "packages/state/gallery_items_embedded.blood",
+      "packages/state/gallery_items_inline.blood",
+      "packages/state/gallery_items_markdown.blood",
+      "packages/state/gallery_items_mime.blood",
+      "packages/state/gallery_items_paths.blood",
+      "packages/state/gallery_items_readiness.blood",
+      "packages/state/gallery_items_sources.blood",
+      "packages/state/gallery_items_tools.blood",
+      "packages/state/gallery_items_types.blood",
+      "packages/state/gallery_items_view.blood"
+    ],
+    "checks": [
+      "packages/state/gallery_items_host_tests.blood#does not duplicate user-attached images when a tool call reads them back",
+      "packages/state/gallery_items_host_tests.blood#does not hide remote image resolver failures",
+      "packages/state/gallery_items_host_tests.blood#extracts markdown images and resolves project-relative targets",
+      "packages/state/gallery_items_host_tests.blood#includes the host-held ref once its resolver is ready",
+      "packages/state/gallery_items_host_tests.blood#keeps native Markdown paths outside byte-cache readiness",
+      "packages/state/gallery_items_host_tests.blood#reports a pending host-held ref separately instead of dropping or painting it",
+      "packages/state/gallery_items_host_tests.blood#retains Markdown and HTML image metadata through opaque remote URLs",
+      "packages/state/gallery_items_host_tests.blood#returns no gallery images for text without image syntax",
+      "packages/state/gallery_items_host_tests.blood#skips a markdown blob: target the transcript sanitizer strips",
+      "packages/state/gallery_items_host_tests.blood#skips a markdown data: target the transcript sanitizer strips",
+      "packages/state/gallery_items_host_tests.blood#skips a relative markdown target that is not an image",
+      "packages/state/gallery_items_host_tests.blood#skips images hidden inside fenced code blocks",
+      "packages/state/gallery_items_host_tests.blood#tracks ready and pending remote Markdown paths",
+      "packages/state/gallery_items_host_tests.blood#uses the host path decoder for ready Windows Markdown provenance",
+      "packages/state/gallery_items_markdown_tests.blood#builds local project image roots",
+      "packages/state/gallery_items_markdown_tests.blood#deduplicates equivalent file:// and bare POSIX paths in thread gallery collection",
+      "packages/state/gallery_items_markdown_tests.blood#emits mixed markdown and HTML images in document order",
+      "packages/state/gallery_items_markdown_tests.blood#gives each message its own local image URL",
+      "packages/state/gallery_items_markdown_tests.blood#keeps the host preview stand-in on a pending lightbox image",
+      "packages/state/gallery_items_markdown_tests.blood#keys the gallery revision by the environment connection key",
+      "packages/state/gallery_items_markdown_tests.blood#matches transcript pre-parse rewriting for unencoded-space file:// and Windows dot-folder paths",
+      "packages/state/gallery_items_markdown_tests.blood#resolves an absolute HTML img path (renderer parity)",
+      "packages/state/gallery_items_markdown_tests.blood#resolves file:// markdown images through remoteLocalImageUrl and lightboxReadiness",
+      "packages/state/gallery_items_markdown_tests.blood#resolves file:// markdown, reference, and HTML images and excludes videos and invalid file URLs",
+      "packages/state/gallery_items_markdown_tests.blood#returns an empty revision for an unknown connection key",
+      "packages/state/gallery_items_markdown_tests.blood#skips a root-relative HTML img path (renderer parity)",
+      "packages/state/gallery_items_markdown_tests.blood#skips client draft asset paths when collecting user attachment images",
+      "packages/state/gallery_items_markdown_tests.blood#skips images hidden inside inline code spans",
+      "packages/state/gallery_items_markdown_tests.blood#skips images in stripped raw HTML and ignores data-src",
+      "packages/state/gallery_items_markdown_tests.blood#skips tilde-fenced and HTML-commented image syntax",
+      "packages/state/gallery_items_markdown_tests.blood#uses parsed markdown destinations and reference images",
+      "packages/state/gallery_items_markdown_tests.blood#watches a separate cache coordinate for each message",
+      "packages/state/gallery_items_tests.blood#collects all distinct images within a tool row newest-first",
+      "packages/state/gallery_items_tests.blood#collects all images within a tool row newest-first",
+      "packages/state/gallery_items_tests.blood#collects assistant image blocks and markdown images newest-first",
+      "packages/state/gallery_items_tests.blood#collects generated image_view tool images",
+      "packages/state/gallery_items_tests.blood#collects later thread items before earlier items",
+      "packages/state/gallery_items_tests.blood#collects user attachment images newest-first",
+      "packages/state/gallery_items_tests.blood#deduplicates identical URLs while preserving order",
+      "packages/state/gallery_items_tests.blood#resolves remote attachment paths through the desktop endpoint",
+      "packages/state/gallery_items_tests.blood#retains a pending remote attachment path while its resolver returns an empty URL",
+      "packages/state/gallery_items_tests.blood#retains a remote attachment path as ready once its resolver returns a blob URL",
+      "packages/state/gallery_items_tests.blood#retains both ready coordinates when identical resolved URLs collapse to one gallery entry",
+      "packages/state/gallery_items_tests.blood#skips errored image_view rows like the transcript does",
+      "packages/state/gallery_items_tests.blood#skips host-held refs without a resolver (remote, no session)",
+      "packages/state/gallery_items_tests.blood#skips sub-agent children that render in the overlay",
+      "packages/state/gallery_items_tests.blood#tracks all pending and ready tool coordinates before URL deduplication"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/threadGalleryImages.test.ts": {
+        "digest": "9176ee3d99ba3bf0483e3815574f95d0189a504845449d0df3f6dae95acae843",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47
+        ]
+      }
+    }
   }
 }

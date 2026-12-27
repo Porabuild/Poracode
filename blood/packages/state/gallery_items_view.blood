@@ -1,0 +1,242 @@
+/// Gallery enumeration, chronological ordering, row navigation and stable
+/// selection across collection updates. Pure state; owner/epoch changes clear
+/// a carried selection instead of resolving it against another host.
+namespace state
+
+pub fn gallery_items_ordered_keys(
+    collection: GalleryItemsCollection,
+    order: GalleryItemsOrder,
+) -> Vec<str> {
+    let keys: Vec<str> = []
+    if order == .NewestFirst {
+        for image in collection.images { keys.push(gallery_items_image_key(image)) }
+    } else {
+        let i = collection.images.len()
+        while i > 0 {
+            i -= 1
+            keys.push(gallery_items_image_key(collection.images[i]))
+        }
+    }
+    move keys
+}
+
+pub fn gallery_items_ordered(
+    collection: GalleryItemsCollection,
+    order: GalleryItemsOrder,
+) -> Vec<GalleryItemsImage> {
+    let images: Vec<GalleryItemsImage> = []
+    if order == .NewestFirst {
+        for image in collection.images { images.push(image.clone()) }
+    } else {
+        let i = collection.images.len()
+        while i > 0 {
+            i -= 1
+            images.push(collection.images[i].clone())
+        }
+    }
+    move images
+}
+
+pub fn gallery_items_key_at(
+    collection: GalleryItemsCollection,
+    order: GalleryItemsOrder,
+    index: u64,
+) -> Option<str> {
+    let count = collection.images.len()
+    if index >= count { return .None }
+    let at = if order == .NewestFirst { index } else { count - 1 - index }
+    .Some(gallery_items_image_key(collection.images[at]))
+}
+
+pub fn gallery_items_index_of(
+    collection: GalleryItemsCollection,
+    order: GalleryItemsOrder,
+    key: str,
+) -> Option<u64> {
+    let count = collection.images.len()
+    for i in 0..count {
+        if gallery_items_image_key(collection.images[i]) == key {
+            return .Some(if order == .NewestFirst { i } else { count - 1 - i })
+        }
+    }
+    .None
+}
+
+/// Index conversion between the newest-first transcript gallery and the
+/// chronological dock/lightbox order. Out-of-range indices yield `None`.
+pub fn gallery_items_chronological_index(count: u64, newest_first_index: u64) -> Option<u64> {
+    if newest_first_index >= count { return .None }
+    .Some(count - 1 - newest_first_index)
+}
+
+/// Move by `delta` in the requested display order. Stops at both ends without
+/// wrapping; a miss or boundary returns `None` and leaves the caller's key.
+pub fn gallery_items_navigate(
+    collection: GalleryItemsCollection,
+    current_key: str,
+    order: GalleryItemsOrder,
+    delta: i64,
+) -> Option<str> {
+    let current = gallery_items_index_of(collection, order, current_key) ?? return .None
+    let count = collection.images.len()
+    if delta < 0 {
+        let back = (-delta).to_u64()
+        if back > current { return .None }
+        gallery_items_key_at(collection, order, current - back)
+    } else if delta > 0 {
+        let forward = delta.to_u64()
+        if current + forward >= count { return .None }
+        gallery_items_key_at(collection, order, current + forward)
+    } else {
+        .None
+    }
+}
+
+/// Two-row (or general `rows`) column-major media dock navigation. `index` is
+/// in the chronological dock order. Returns the destination index in bounds.
+pub fn gallery_items_grid_navigate(
+    count: u64,
+    index: u64,
+    rows: u64,
+    dx: i64,
+    dy: i64,
+) -> Option<u64> {
+    if count == 0 || index >= count || rows == 0 { return .None }
+    let column = index / rows
+    let row = index % rows
+    if dx != 0 {
+        let next_column = column.to_i64() + dx
+        if next_column < 0 { return .None }
+        let target = next_column.to_u64() * rows + row
+        if target >= count { return .None }
+        return .Some(target)
+    }
+    if dy != 0 {
+        let next_row = row.to_i64() + dy
+        if next_row < 0 || next_row.to_u64() >= rows { return .None }
+        let target = column * rows + next_row.to_u64()
+        if target >= count { return .None }
+        return .Some(target)
+    }
+    .None
+}
+
+/// Reconcile a previous selection with a new collection. Same thread/owner/
+/// epoch keeps the selected key when it still exists; any scope change or a
+/// removed key clears the selection instead of pointing at another image.
+pub fn gallery_items_reconcile_selection(
+    previous: GalleryItemsSelection,
+    collection: GalleryItemsCollection,
+) -> GalleryItemsSelection {
+    let same_scope = previous.scope.thread_id == collection.scope.thread_id &&
+        previous.scope.owner_key == collection.scope.owner_key &&
+        previous.scope.epoch == collection.scope.epoch
+    if !same_scope || previous.key.is_empty() {
+        return GalleryItemsSelection { key: "", scope: collection.scope.clone() }
+    }
+    for image in collection.images {
+        if gallery_items_image_key(image) == previous.key {
+            return GalleryItemsSelection {
+                key: previous.key.clone(), scope: collection.scope.clone(),
+            }
+        }
+    }
+    GalleryItemsSelection { key: "", scope: collection.scope.clone() }
+}
+
+pub fn gallery_items_view_new(scope: GalleryItemsScope) -> GalleryItemsView {
+    GalleryItemsView {
+        collection: GalleryItemsCollection { scope: scope.clone() },
+        selection: GalleryItemsSelection { key: "", scope: scope.clone() },
+        revision: 0,
+        applied: false,
+    }
+}
+
+/// Apply a new collection under epoch/owner authority. Stale epochs from the
+/// same owner are rejected; a different owner/thread or higher epoch clears
+/// the selection; a same-scope refresh keeps the selected key while it exists.
+pub fn GalleryItemsView.apply(mut view: GalleryItemsView, move collection: GalleryItemsCollection) -> bool {
+    let same_owner = view.applied &&
+        view.collection.scope.thread_id == collection.scope.thread_id &&
+        view.collection.scope.owner_key == collection.scope.owner_key
+    if same_owner && collection.scope.epoch < view.collection.scope.epoch { return false }
+    let same_scope = same_owner && collection.scope.epoch == view.collection.scope.epoch
+    let selection = if same_scope {
+        gallery_items_reconcile_selection(view.selection, collection)
+    } else {
+        GalleryItemsSelection { key: "", scope: collection.scope.clone() }
+    }
+    view.collection = move collection
+    view.selection = move selection
+    view.applied = true
+    view.revision += 1
+    true
+}
+
+pub fn GalleryItemsView.select(mut view: GalleryItemsView, key: str) -> bool {
+    if key.is_empty() {
+        let scope = view.collection.scope.clone()
+        view.selection = GalleryItemsSelection { key: "", scope: scope }
+        return true
+    }
+    for image in view.collection.images {
+        if gallery_items_image_key(image) == key {
+            let scope = view.collection.scope.clone()
+            view.selection = GalleryItemsSelection {
+                key: key.clone(), scope: scope,
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn GalleryItemsView.select_index(
+    mut view: GalleryItemsView,
+    order: GalleryItemsOrder,
+    index: u64,
+) -> bool {
+    let key_opt = gallery_items_key_at(view.collection, order, index)
+    let .Some(key) = key_opt else { return false }
+    view.select(key)
+}
+
+pub fn GalleryItemsView.clear_selection(mut view: GalleryItemsView) {
+    let scope = view.collection.scope.clone()
+    view.selection = GalleryItemsSelection { key: "", scope: scope }
+}
+
+pub fn GalleryItemsView.selected_image(view: GalleryItemsView) -> Option<GalleryItemsImage> {
+    if view.selection.key.is_empty() { return .None }
+    for image in view.collection.images {
+        if gallery_items_image_key(image) == view.selection.key {
+            return .Some(image.clone())
+        }
+    }
+    .None
+}
+
+pub fn GalleryItemsView.selected_index(
+    view: GalleryItemsView,
+    order: GalleryItemsOrder,
+) -> Option<u64> {
+    if view.selection.key.is_empty() { return .None }
+    gallery_items_index_of(view.collection, order, view.selection.key)
+}
+
+pub fn GalleryItemsView.step(
+    mut view: GalleryItemsView,
+    order: GalleryItemsOrder,
+    delta: i64,
+) -> Option<str> {
+    if view.selection.key.is_empty() { return .None }
+    let next = gallery_items_navigate(
+        view.collection, view.selection.key, order, delta,
+    ) ?? return .None
+    let scope = view.collection.scope.clone()
+    view.selection = GalleryItemsSelection {
+        key: next.clone(), scope: scope,
+    }
+    .Some(next)
+}

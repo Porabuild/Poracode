@@ -1,0 +1,336 @@
+/// Path, URL, MIME and file-name helpers for gallery collection. Pure string
+/// logic: no filesystem probes, no browser URL parsing and no agent-specific
+/// rules.
+namespace state
+
+priv fn gallery_items_is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn gallery_items_is_ascii_digit_byte(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn gallery_items_starts_with_ci(text: str, prefix: str) -> bool {
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if std.text.ascii_lower(text.byte(i)) != std.text.ascii_lower(prefix.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn gallery_items_file_name_from_path(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let b = path.byte(i)
+        if b == '/' || b == '\\' {
+            return path[i + 1..].clone()
+        }
+    }
+    path.clone()
+}
+
+priv fn gallery_items_path_extension(path: str) -> str {
+    let name = gallery_items_file_name_from_path(path)
+    let dot = name.len()
+    let found = false
+    let i = name.len()
+    while i > 0 {
+        i -= 1
+        if name.byte(i) == '.' {
+            dot = i
+            found = true
+            break
+        }
+    }
+    if !found || dot + 1 >= name.len() { return "" }
+    std.text.ascii_lower_str(name[dot + 1..].clone())
+}
+
+/// Extension-keyed MIME map mirroring the transcript attachment contract.
+pub fn gallery_items_mime_for_path(path: str) -> str {
+    let extension = gallery_items_path_extension(path)
+    match extension {
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "svg" => "image/svg+xml"
+        "bmp" => "image/bmp"
+        "ico" => "image/x-icon"
+        "avif" => "image/avif"
+        "mp3" => "audio/mpeg"
+        "wav" => "audio/wav"
+        "m4a" => "audio/mp4"
+        "ogg" | "oga" => "audio/ogg"
+        "flac" => "audio/flac"
+        "aac" => "audio/aac"
+        "opus" => "audio/opus"
+        "mp4" => "video/mp4"
+        "webm" => "video/webm"
+        "mov" => "video/quicktime"
+        "ogv" => "video/ogg"
+        "mkv" => "video/x-matroska"
+        "pdf" => "application/pdf"
+        "txt" => "text/plain"
+        "json" => "application/json"
+        "md" => "text/markdown"
+        "bash" | "c" | "cc" | "conf" | "cpp" | "cs" | "css" | "csv" | "cxx" | "diff" |
+            "env" | "go" | "graphql" | "h" | "hpp" | "html" | "java" | "js" | "jsx" | "kt" |
+            "log" | "lua" | "markdown" | "mjs" | "patch" | "php" | "ps1" | "py" | "rb" | "rs" |
+            "scss" | "sh" | "sql" | "svelte" | "swift" | "toml" | "ts" | "tsx" | "vue" | "xml" |
+            "yaml" | "yml" | "zsh" => "text/plain"
+        _ => ""
+    }
+}
+
+pub fn gallery_items_is_image_path(path: str, mime_type: str) -> bool {
+    if mime_type.starts_with("image/") { return true }
+    match gallery_items_path_extension(path) {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => true
+        _ => false
+    }
+}
+
+pub fn gallery_items_strip_url_suffix(src: str) -> str {
+    let cut = src.len()
+    let i = 0u64
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == '?' || b == '#' {
+            cut = i
+            break
+        }
+        i += 1
+    }
+    src[0..cut].clone()
+}
+
+pub fn gallery_items_is_video_path(path: str, mime_type: str) -> bool {
+    if mime_type.starts_with("video/") { return true }
+    let stripped = gallery_items_strip_url_suffix(path)
+    gallery_items_mime_for_path(stripped).starts_with("video/")
+}
+
+pub fn gallery_items_chat_video_file_path(src: str) -> Option<str> {
+    if gallery_items_starts_with_ci(src, "file://") {
+        return gallery_items_resolve_file_url_path(src)
+    }
+    if !gallery_items_starts_with_ci(src, "poracode-local://") {
+        return .Some(src.clone())
+    }
+    let path = gallery_items_resolve_local_file_url_path(src, false) ?? ""
+    if path.contains("\x00") { return .None }
+    if path.len() >= 4 && path.byte(0) == '/' && gallery_items_is_ascii_alpha(path.byte(1)) &&
+        path.byte(2) == ':' && path.byte(3) == '/' {
+        return .Some(path[1..].clone())
+    }
+    .Some(path)
+}
+
+pub fn gallery_items_is_chat_video_source(src: str) -> bool {
+    if src.is_empty() { return false }
+    for i in 0..src.len() {
+        if src.byte(i) < 32 { return false }
+    }
+    if gallery_items_has_scheme_prefix(src) && !gallery_items_is_drive_letter_path(src) {
+        if !gallery_items_starts_with_ci(src, "http://") &&
+            !gallery_items_starts_with_ci(src, "https://") &&
+            !gallery_items_starts_with_ci(src, "file://") &&
+            !gallery_items_starts_with_ci(src, "poracode-local://local/") {
+            return false
+        }
+    }
+    gallery_items_is_video_path(src, "")
+}
+
+priv fn gallery_items_is_drive_letter_path(value: str) -> bool {
+    value.len() >= 3 && gallery_items_is_ascii_alpha(value.byte(0)) && value.byte(1) == ':' &&
+        (value.byte(2) == '/' || value.byte(2) == '\\')
+}
+
+priv fn gallery_items_has_scheme_prefix(value: str) -> bool {
+    if value.is_empty() || !gallery_items_is_ascii_alpha(value.byte(0)) { return false }
+    let i = 1u64
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == ':' { return true }
+        if !(gallery_items_is_ascii_alpha(b) || gallery_items_is_ascii_digit_byte(b) ||
+            b == '+' || b == '.' || b == '-') { return false }
+        i += 1
+    }
+    false
+}
+
+pub fn gallery_items_is_absolute_fs_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    if path.starts_with("/") { return true }
+    if path.len() >= 2 && path.byte(0) == '\\' && path.byte(1) == '\\' { return true }
+    gallery_items_is_drive_letter_path(path)
+}
+
+pub fn gallery_items_is_draft_asset(path: str) -> bool {
+    path.starts_with("poracode-draft-asset:")
+}
+
+/// ECMAScript encodeURIComponent over UTF-8 bytes.
+pub fn gallery_items_encode_uri_component(value: str) -> str {
+    let out = ""
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if gallery_items_is_ascii_alpha(b) || gallery_items_is_ascii_digit_byte(b) ||
+            b == '-' || b == '_' || b == '.' || b == '!' || b == '~' || b == '*' ||
+            b == '\'' || b == '(' || b == ')' {
+            std.text.push_scalar(mut out, b.to_u32())
+        } else {
+            let hex = "0123456789ABCDEF"
+            out.push_byte('%')
+            std.text.push_scalar(mut out, hex.byte((b >> 4).to_u64()).to_u32())
+            std.text.push_scalar(mut out, hex.byte((b & 15).to_u64()).to_u32())
+        }
+    }
+    move out
+}
+
+pub fn gallery_items_to_local_file_url(absolute_path: str) -> str {
+    let normalized = absolute_path.replace("\\", "/")
+    let path = if normalized.starts_with("/") { normalized } else { "/$normalized" }
+    let out = "poracode-local://local"
+    let n = path.len()
+    let start = 0u64
+    let index = 0u64
+    while start <= n {
+        let end = path.find_from("/", start) ?? n
+        let segment = path[start..end].clone()
+        if index > 0 { out.push("/") }
+        if index == 1 && segment.len() == 2 && gallery_items_is_ascii_alpha(segment.byte(0)) &&
+            segment.byte(1) == ':' {
+            out.push(segment)
+        } else if !segment.is_empty() {
+            out.push(gallery_items_encode_uri_component(segment))
+        }
+        index += 1
+        if end == n { break }
+        start = end + 1
+    }
+    move out
+}
+
+priv fn gallery_items_has_control_char(value: str) -> bool {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < 32 || b == 127 { return true }
+    }
+    false
+}
+
+pub fn gallery_items_percent_decode_safe(value: str) -> Option<str> {
+    let out = ""
+    std.enc.push_percent_decode(mut out, value) catch { std.Malformed { .. } => return .None }
+    .Some(move out)
+}
+
+pub fn gallery_items_percent_decode_form_safe(value: str) -> Option<str> {
+    let out = ""
+    std.enc.push_percent_decode_form(mut out, value) catch { std.Malformed { .. } => return .None }
+    .Some(move out)
+}
+
+pub fn gallery_items_resolve_file_url_path(src: str) -> Option<str> {
+    if !gallery_items_starts_with_ci(src, "file://") || gallery_items_has_control_char(src) {
+        return .None
+    }
+    let rest = src[7..].clone()
+    let n = rest.len()
+    let cut = n
+    let i = 0u64
+    while i < n {
+        let b = rest.byte(i)
+        if b == '?' || b == '#' { cut = i; break }
+        i += 1
+    }
+    let body = rest[0..cut].clone()
+    let slash = body.find("/") ?? body.len()
+    let authority = if slash < body.len() { body[0..slash].clone() } else { body.clone() }
+    let path = if slash < body.len() { body[slash..].clone() } else { "/" }
+    let decoded = gallery_items_percent_decode_safe(path) ?? return .None
+    if gallery_items_has_control_char(decoded) { return .None }
+    let host_prefix = if !authority.is_empty() &&
+        std.text.ascii_lower_str(authority) != "localhost" {
+        "//$authority"
+    } else { "" }
+    let full = "$host_prefix$decoded"
+    if full.len() >= 4 && full.byte(0) == '/' && gallery_items_is_ascii_alpha(full.byte(1)) &&
+        full.byte(2) == ':' && (full.byte(3) == '/' || full.byte(3) == '\\') {
+        return .Some(full[1..].clone())
+    }
+    .Some(move full)
+}
+
+pub fn gallery_items_resolve_local_file_url_path(url: str, windows: bool) -> Option<str> {
+    let scheme = url.find("://") ?? return .None
+    let after = scheme + 3
+    let rest = url[after..].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let raw_path = if slash < rest.len() { rest[slash..].clone() } else { "/" }
+    let cut = raw_path.len()
+    let i = 0u64
+    while i < raw_path.len() {
+        let b = raw_path.byte(i)
+        if b == '?' || b == '#' { cut = i; break }
+        i += 1
+    }
+    let decoded = gallery_items_percent_decode_safe(raw_path[0..cut].clone()) ?? return .None
+    if windows && decoded.len() >= 3 && decoded.byte(0) == '/' &&
+        gallery_items_is_ascii_alpha(decoded.byte(1)) && decoded.byte(2) == ':' {
+        return .Some(decoded[1..].clone())
+    }
+    .Some(move decoded)
+}
+
+pub fn gallery_items_url_query_param(url: str, key: str) -> Option<str> {
+    let start = url.find("?") ?? return .None
+    let rest = url[start + 1..].clone()
+    let end = rest.find("#") ?? rest.len()
+    let query = rest[0..end].clone()
+    for pair in query.split("&") {
+        let eq = pair.find("=") ?? pair.len()
+        let raw_key = pair[0..eq].clone()
+        let raw_value = if eq < pair.len() { pair[eq + 1..].clone() } else { "" }
+        let decoded_key = gallery_items_percent_decode_form_safe(raw_key) ?? ""
+        if decoded_key == key {
+            return .Some(gallery_items_percent_decode_form_safe(raw_value) ?? raw_value)
+        }
+    }
+    .None
+}
+
+pub fn gallery_items_local_image_coordinate(url: str, windows: bool) -> str {
+    let path = gallery_items_resolve_local_file_url_path(url, windows) ?? ""
+    if path.is_empty() { return "" }
+    let revision = gallery_items_url_query_param(url, "rev") ?? ""
+    if !revision.is_empty() { return "$path\x00$revision" }
+    path
+}
+
+pub fn gallery_items_local_image_coordinate_posix(url: str) -> str {
+    gallery_items_local_image_coordinate(url, false)
+}
+
+pub fn gallery_items_local_image_coordinate_windows(url: str) -> str {
+    gallery_items_local_image_coordinate(url, true)
+}
+
+pub fn gallery_items_with_local_image_revision(url: str, revision: str) -> str {
+    if revision.is_empty() || !url.starts_with("poracode-local://") { return url.clone() }
+    let marker = if url.contains("?") { "&" } else { "?" }
+    "$url${marker}rev=${gallery_items_encode_uri_component(revision)}"
+}
+
+pub fn gallery_items_local_image_coordinate_path(coordinate: str) -> str {
+    let at = coordinate.find("\x00") ?? return coordinate.clone()
+    coordinate[0..at].clone()
+}

@@ -1,0 +1,269 @@
+/// Thread gallery collection: enumerates renderable images newest-first from
+/// user attachments, assistant blocks/markdown and tool rows, tracks host-only
+/// readiness coordinates, deduplicates by stable identity, and keeps pure
+/// resolver/owner state. No capabilities and no network/filesystem access.
+namespace state
+
+priv struct GalleryItemsUserAttachment {
+    path: str = ""
+    name: str = ""
+    mime_type: str = ""
+    is_file_block: bool = false
+}
+
+priv struct GalleryItemsAssistantImageBlock {
+    data_url_json: str = ""
+    name: Option<str> = .None
+}
+
+priv struct GalleryItemsAwaitedPath {
+    path: str = ""
+    message_ids: Vec<str> = []
+}
+
+priv struct GalleryItemsAwaitedScope {
+    scope: str = ""
+    paths: Vec<GalleryItemsAwaitedPath> = []
+}
+
+/// Default identity resolver for local display URLs.
+pub fn gallery_items_identity_url(url: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok(url.clone())
+}
+
+/// Explicit empty resolver used when an owner is unavailable or unconfigured:
+/// host refs/paths stay pending or unrendered and never fall through to
+/// another host or this machine's local files.
+pub fn gallery_items_unavailable_url(url: str) -> Result<str, GalleryItemsResolveError> {
+    .Ok("")
+}
+
+/// Explicit empty resolver for host-held refs.
+pub fn gallery_items_unavailable_ref_url(
+    ref: protocol.ImageRef,
+) -> Result<str, GalleryItemsResolveError> {
+    .Ok("")
+}
+
+/// Opaque host resource path for one host-held reference (existing opaque ids
+/// only: thread, item, payload path). Never accepts a filesystem path.
+pub fn gallery_items_host_ref_path(ref: protocol.ImageRef) -> str {
+    ref.resource()
+}
+
+priv fn gallery_items_attachment_name(name: Option<str>, path: str) -> str {
+    if name is .Some(value) && !value.is_empty() { return value.clone() }
+    gallery_items_file_name_from_path(path)
+}
+
+priv fn gallery_items_user_image_attachments(item: Item) -> Vec<GalleryItemsUserAttachment> {
+    let out: Vec<GalleryItemsUserAttachment> = []
+    if item.payload.is_empty() { return out }
+    let _parsed: Option<()> = try {
+        let row = std.json.Cursor.new(item.payload)
+        if row.kind()? is .Object {
+            if row.get_field("content")? is .Some(content) {
+                if content.kind()? is .Array {
+                    let blocks = content
+                    while blocks.next_elem()? is .Some(entry) {
+                        if !(entry.kind()? is .Object) { continue }
+                        let kind = gallery_items_read_opt_str(entry, "kind")? ?? ""
+                        let source = gallery_items_read_opt_str(entry, "source")? ?? ""
+                        let path_opt = gallery_items_read_opt_str(entry, "path")?
+                        let .Some(path) = path_opt else { continue }
+                        if path.is_empty() { continue }
+                        let mime_opt = gallery_items_read_opt_str(entry, "mimeType")?
+                        let mime_type = if mime_opt is .Some(value) { value } else { "" }
+                        if kind == "image" && source == "attachment" {
+                            if gallery_items_is_draft_asset(path) { continue }
+                            let name_opt = gallery_items_read_opt_str(entry, "name")?
+                            let name = gallery_items_attachment_name(name_opt, path)
+                            out.push(GalleryItemsUserAttachment {
+                                path: path.clone(), name: move name, mime_type: move mime_type,
+                                is_file_block: false,
+                            })
+                        } else if kind == "file" && source == "attachment" {
+                            if gallery_items_is_draft_asset(path) ||
+                                !gallery_items_is_image_path(path, mime_type) { continue }
+                            let name_opt = gallery_items_read_opt_str(entry, "name")?
+                            let name = gallery_items_attachment_name(name_opt, path)
+                            out.push(GalleryItemsUserAttachment {
+                                path: path.clone(), name: move name, mime_type: move mime_type,
+                                is_file_block: true,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        .Some(())
+    } catch { std.json.Bad { .. } => .None }
+    out
+}
+
+priv fn gallery_items_collect_user_attachment_paths(items: [Item]) -> Vec<str> {
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new<str>()
+    for item in items {
+        if !item.parent.is_empty() || item.kind != "user_message" || item.payload.is_empty() {
+            continue
+        }
+        let _parsed: Option<()> = try {
+            let row = std.json.Cursor.new(item.payload)
+            if row.kind()? is .Object {
+                if row.get_field("content")? is .Some(content) {
+                    if content.kind()? is .Array {
+                        let blocks = content
+                        while blocks.next_elem()? is .Some(entry) {
+                            if !(entry.kind()? is .Object) { continue }
+                            let kind = gallery_items_read_opt_str(entry, "kind")? ?? ""
+                            let mut_raw = ""
+                            let has_raw = false
+                            if kind == "image" {
+                                let path_opt = gallery_items_read_opt_str(entry, "path")?
+                                if path_opt is .Some(value) && !value.is_empty() {
+                                    mut_raw = value.clone()
+                                    has_raw = true
+                                }
+                            } else if kind == "file" {
+                                let source = gallery_items_read_opt_str(entry, "source")? ?? ""
+                                let path_opt = gallery_items_read_opt_str(entry, "path")?
+                                if source == "attachment" && path_opt is .Some(value) && !value.is_empty() {
+                                    let mime_opt = gallery_items_read_opt_str(entry, "mimeType")?
+                                    let mime_type = if mime_opt is .Some(m) { m } else { "" }
+                                    if gallery_items_is_image_path(value, mime_type) {
+                                        mut_raw = value.clone()
+                                        has_raw = true
+                                    }
+                                }
+                            }
+                            if has_raw {
+                                let normalized_opt = gallery_items_normalize_attachment_image_path(mut_raw)
+                                if normalized_opt is .Some(normalized) {
+                                    if seen.insert(normalized.clone()) {
+                                        paths.push(normalized.clone())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .Some(())
+        } catch { std.json.Bad { .. } => .None }
+    }
+    move paths
+}
+
+priv fn gallery_items_assistant_image_blocks(item: Item) -> Vec<GalleryItemsAssistantImageBlock> {
+    let out: Vec<GalleryItemsAssistantImageBlock> = []
+    if item.payload.is_empty() { return out }
+    let _parsed: Option<()> = try {
+        let row = std.json.Cursor.new(item.payload)
+        if row.kind()? is .Object {
+            if row.get_field("content")? is .Some(content) {
+                if content.kind()? is .Array {
+                    let blocks = content
+                    while blocks.next_elem()? is .Some(entry) {
+                        if !(entry.kind()? is .Object) { continue }
+                        let kind = gallery_items_read_opt_str(entry, "kind")? ?? ""
+                        if kind != "image" { continue }
+                        let data_url_json = ""
+                        if entry.get_field("dataUrl")? is .Some(value) {
+                            data_url_json = std.text.from_utf8_slice(value.raw()?) ?? ""
+                        }
+                        let name_opt = gallery_items_read_opt_str(entry, "name")?
+                        out.push(GalleryItemsAssistantImageBlock {
+                            data_url_json: move data_url_json,
+                            name: name_opt,
+                        })
+                    }
+                }
+            }
+        }
+        .Some(())
+    } catch { std.json.Bad { .. } => .None }
+    out
+}
+
+priv fn gallery_items_find_embedded_read(
+    reads: [GalleryItemsEmbeddedRead],
+    read_id: str,
+) -> Option<GalleryItemsEmbeddedRead> {
+    for read in reads {
+        if read.read_id == read_id { return .Some(read.clone()) }
+    }
+    .None
+}
+
+priv fn gallery_items_touched_files_text(item: Item) -> str {
+    if item.payload.is_empty() { return "" }
+    let parsed: Option<str> = try {
+        let row = std.json.Cursor.new(item.payload)
+        if row.kind()? is .Object {
+            if item.kind == "file_change" {
+                .Some(gallery_items_read_opt_str(row, "path")? ?? "")
+            } else {
+                let parts: Vec<str> = []
+                let command = gallery_items_read_opt_str(row, "command")?
+                if command is .Some(value) { parts.push(value.clone()) }
+                if row.get_field("args")? is .Some(args) {
+                    if args.kind()? is .Object {
+                        let arg_command = gallery_items_read_opt_str(args, "command")?
+                        if arg_command is .Some(value) { parts.push(value) }
+                    }
+                }
+                let targets = gallery_items_extract_tool_call_target_paths(row)?
+                for target in targets {
+                    parts.push(target.clone())
+                }
+                .Some(std.text.join(parts, "\n"))
+            }
+        } else {
+            .Some("")
+        }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+priv fn gallery_items_drop_rewritten_paths(
+    mut awaited: Vec<GalleryItemsAwaitedScope>,
+    text: str,
+) {
+    if text.is_empty() { return }
+    let haystack = std.text.lower(text)
+    for scope in mut awaited {
+        scope.paths.retain { entry =>
+            let name = std.text.lower(gallery_items_file_name_from_path(entry.path))
+            !name.is_empty() && !haystack.contains(name)
+        }
+    }
+}
+
+priv fn gallery_items_embedded_image_paths(
+    item: Item,
+    project_root: str,
+    extra_roots: [str],
+) -> Vec<str> fails { GalleryItemsResolveError } {
+    let paths: Vec<str> = []
+    let text = find_assistant_display_text(item)
+    if text.is_empty() { return paths }
+    let root_list: Vec<str> = []
+    for root in extra_roots { root_list.push(root.clone()) }
+    let resolvers = GalleryItemsResolvers {
+        project_root: project_root.clone(),
+        extra_roots: move root_list,
+        remote_local_image_url: .Some(gallery_items_identity_url),
+    }
+    let readiness = GalleryItemsReadiness {}
+    let unresolved: Vec<str> = []
+    let images = gallery_items_extract_markdown_internal(
+        text, resolvers, "", mut readiness, mut unresolved, false, item.id, item.kind,
+    )?
+    for image in images {
+        if gallery_items_normalize_attachment_image_path(image.src) is .Some(path) {
+            paths.push(move path)
+        }
+    }
+    move paths
+}

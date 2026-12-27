@@ -1,0 +1,239 @@
+namespace state
+
+/// Normalize a caller-supplied inline image into a decodable data URL and
+/// return the MIME read from its header bytes (or the declared image MIME when
+/// the header sniffer has no opinion). Returns `None` for non-image bytes.
+pub fn gallery_items_normalize_inline_image_data_url(
+    value: str,
+    declared_mime_type: str,
+) -> Option<GalleryItemsNormalizedImage> {
+    let split = gallery_items_split_data_url(value)
+    if split is .Some(data_url) && !data_url.base64 {
+        let sniff_opt = gallery_items_sniff_text_image_mime(data_url.body)
+        let sniffed = sniff_opt ?? (if data_url.has_mime_label { data_url.mime_label.clone() } else { "" })
+        let mime = if !sniffed.is_empty() { sniffed } else { declared_mime_type.clone() }
+        if !mime.starts_with("image/") { return .None }
+        return .Some(GalleryItemsNormalizedImage {
+            data_url: protocol.trim_js(value), mime: move mime,
+        })
+    }
+    let body = if split is .Some(data_url) { data_url.body.clone() } else { value.clone() }
+    let normalized = gallery_items_normalize_base64_body(body) ?? return .None
+    let sniffed = gallery_items_sniff_image_mime(normalized.bytes.view_of()) ?? ""
+    let mime = if !sniffed.is_empty() { sniffed } else { declared_mime_type.clone() }
+    if !mime.starts_with("image/") { return .None }
+    if split is .Some(data_url) {
+        let expected = "data:$mime;base64"
+        if data_url.head == expected && normalized.text == data_url.body {
+            return .Some(GalleryItemsNormalizedImage {
+                data_url: protocol.trim_js(value), mime: move mime,
+            })
+        }
+    }
+    .Some(GalleryItemsNormalizedImage {
+        data_url: "data:$mime;base64,${normalized.text}", mime: move mime,
+    })
+}
+
+priv fn gallery_items_build_inline_src(
+    value: str,
+    classification: GalleryItemsInlineClassification,
+) -> Option<GalleryItemsNormalizedImage> {
+    if classification.kind == .RawSvg {
+        let encoded = gallery_items_encode_uri_component(protocol.trim_js(value))
+        return .Some(GalleryItemsNormalizedImage {
+            data_url: "data:image/svg+xml;utf8,$encoded", mime: "image/svg+xml",
+        })
+    }
+    gallery_items_normalize_inline_image_data_url(value, classification.mime)
+}
+
+priv fn gallery_items_source_from_ref(
+    ref: protocol.ImageRef,
+    name: Option<str>,
+    resolvers: GalleryItemsResolvers,
+    pending_as_placeholder: bool,
+) -> Option<GalleryItemsImageViewSource> fails { GalleryItemsResolveError } {
+    if !resolvers.scope.thread_id.is_empty() && ref.thread != resolvers.scope.thread_id {
+        return .None
+    }
+    let src = ""
+    let has_resolver = false
+    if resolvers.remote_image_ref_url is .Some(resolve) {
+        has_resolver = true
+        match resolve(ref) {
+            .Ok(value) => { src = value.clone() }
+            .Err(error) => fail GalleryItemsResolveError { message: error.message.clone() }
+        }
+    }
+    if src.is_empty() && !(has_resolver && pending_as_placeholder) { return .None }
+    let extension = gallery_items_extension_by_mime(ref.mime)
+    let clean_name = gallery_items_clean_block_name(name)
+    let alt = ""
+    let file_base = ""
+    if clean_name is .Some(value) {
+        alt = value.clone()
+        file_base = value.clone()
+    } else {
+        alt = "Generated image"
+    }
+    let file_name = gallery_items_build_file_name(file_base, extension)
+    let pending = src.is_empty()
+    .Some(GalleryItemsImageViewSource {
+        src: move src,
+        alt: move alt,
+        mime: ref.mime.clone(),
+        extension: move extension,
+        file_name: move file_name,
+        preview: ref.preview.clone(),
+        remote_ref: .Some(ref.clone()),
+        pending,
+    })
+}
+
+priv fn gallery_items_source_from_string(
+    value: str,
+    name: Option<str>,
+    classification: GalleryItemsInlineClassification,
+) -> Option<GalleryItemsImageViewSource> {
+    let built = gallery_items_build_inline_src(value, classification) ?? return .None
+    let extension = gallery_items_extension_by_mime(built.mime)
+    let clean_name = gallery_items_clean_block_name(name)
+    let alt = ""
+    let file_base = ""
+    if clean_name is .Some(entry) {
+        alt = entry.clone()
+        file_base = entry.clone()
+    } else {
+        alt = "Generated image"
+    }
+    let file_name = gallery_items_build_file_name(file_base, extension)
+    .Some(GalleryItemsImageViewSource {
+        src: built.data_url.clone(),
+        alt: move alt,
+        mime: built.mime.clone(),
+        extension: move extension,
+        file_name: move file_name,
+        preview: "",
+        remote_ref: .None,
+        pending: false,
+    })
+}
+
+priv fn gallery_items_process_candidate(
+    value: std.json.Cursor,
+    payload: std.json.Cursor,
+    resolvers: GalleryItemsResolvers,
+    pending_as_placeholder: bool,
+    mut out: Vec<GalleryItemsImageViewSource>,
+) fails { std.json.Bad, GalleryItemsResolveError } {
+    let ref = gallery_items_read_remote_image_ref(value)
+    if ref is .Some(remote_ref) {
+        let prompt = gallery_items_read_prompt_text(payload)?
+        let source = gallery_items_source_from_ref(
+            remote_ref, prompt, resolvers, pending_as_placeholder,
+        )?
+        if source is .Some(image) { out.push(image) }
+        return
+    }
+    if value.kind()? is .Str {
+        let text = value.as_str()?
+        if text.is_empty() { return }
+        let classification = gallery_items_classify_inline_image_candidate(text) ?? return
+        let prompt = gallery_items_read_prompt_text(payload)?
+        let source = gallery_items_source_from_string(text, prompt, classification)
+        if source is .Some(image) { out.push(image) }
+    }
+}
+
+priv fn gallery_items_process_result_value(
+    result: std.json.Cursor,
+    payload: std.json.Cursor,
+    resolvers: GalleryItemsResolvers,
+    pending_as_placeholder: bool,
+    mut out: Vec<GalleryItemsImageViewSource>,
+) fails { std.json.Bad, GalleryItemsResolveError } {
+    let kind = result.kind()?
+    if kind is .Str {
+        gallery_items_process_candidate(result, payload, resolvers, pending_as_placeholder, mut out)?
+    } else if kind is .Object {
+        for key in ["dataUrl", "data_url", "image", "b64_json", "base64", "png", "data", "src", "content", "text"] {
+            if gallery_items_field_present(result, key)? {
+                let child = result.field(key)?
+                gallery_items_process_candidate(child, payload, resolvers, pending_as_placeholder, mut out)?
+            }
+        }
+        for key in ["images", "data", "content", "output"] {
+            if !gallery_items_field_present(result, key)? { continue }
+            let list = result.field(key)?
+            if !(list.kind()? is .Array) { continue }
+            let entries = list
+            while entries.next_elem()? is .Some(entry) {
+                gallery_items_process_candidate(entry, payload, resolvers, pending_as_placeholder, mut out)?
+                if entry.kind()? is .Object {
+                    for inner_key in ["dataUrl", "data_url", "image", "b64_json", "base64", "png", "data", "src", "content", "text"] {
+                        if gallery_items_field_present(entry, inner_key)? {
+                            let child = entry.field(inner_key)?
+                            gallery_items_process_candidate(child, payload, resolvers, pending_as_placeholder, mut out)?
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gallery_items_collect_payload_image_sources(
+    payload: std.json.Cursor,
+    resolvers: GalleryItemsResolvers,
+    pending_as_placeholder: bool,
+    user_attachment_paths: [str],
+) -> Vec<GalleryItemsImageViewSource> fails { std.json.Bad, GalleryItemsResolveError } {
+    let out: Vec<GalleryItemsImageViewSource> = []
+    if !(payload.kind()? is .Object) { return out }
+    if gallery_items_read_status(payload) is .Some(status) && status == "error" { return out }
+    if gallery_items_is_user_attachment_image_read_payload(payload, user_attachment_paths)? { return out }
+    if gallery_items_field_present(payload, "images")? {
+        let images = payload.field("images")?
+        if images.kind()? is .Array {
+            let entries = images
+            while entries.next_elem()? is .Some(entry) {
+                gallery_items_process_candidate(entry, payload, resolvers, pending_as_placeholder, mut out)?
+            }
+        }
+    }
+    if gallery_items_field_present(payload, "result")? {
+        let result = payload.field("result")?
+        gallery_items_process_result_value(result, payload, resolvers, pending_as_placeholder, mut out)?
+    }
+    move out
+}
+
+priv fn gallery_items_image_block_source(
+    data_url_json: str,
+    block_name: Option<str>,
+    resolvers: GalleryItemsResolvers,
+) -> Option<GalleryItemsImageViewSource> fails { GalleryItemsResolveError } {
+    if data_url_json.is_empty() { return .None }
+    let result: Option<GalleryItemsImageViewSource> = try {
+        let row = std.json.Cursor.new(data_url_json)
+        let ref_opt = gallery_items_read_remote_image_ref(row)
+        if ref_opt is .Some(remote_ref) {
+            let clean_name = gallery_items_clean_block_name(block_name)
+            gallery_items_source_from_ref(remote_ref, clean_name, resolvers, true)?
+        } else if row.kind()? is .Str {
+            let value = row.as_str()?
+            if value.is_empty() {
+                .None
+            } else if gallery_items_classify_inline_image_candidate(value) is .Some(classification) {
+                let clean_name = gallery_items_clean_block_name(block_name)
+                gallery_items_source_from_string(value, clean_name, classification)
+            } else {
+                .None
+            }
+        } else {
+            .None
+        }
+    } catch { std.json.Bad { .. } => .None, _ => ? }
+    result
+}

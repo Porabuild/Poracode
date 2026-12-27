@@ -1,0 +1,127 @@
+/// Pure readiness coordinates and resource descriptors for gallery images.
+/// The actual byte fetch/subscription stays with the host client; these
+/// helpers only compute stable keys and classify pending versus ready state.
+namespace state
+
+pub fn gallery_items_resource_ref_key(ref: protocol.ImageRef) -> str {
+    "ref:${ref.thread}/${ref.item}/${ref.path}"
+}
+
+pub fn gallery_items_resource_path_key(path: str) -> str {
+    "path:$path"
+}
+
+pub fn gallery_items_resource_from_path(path: str) -> GalleryItemsResource {
+    GalleryItemsResource {
+        key: gallery_items_resource_path_key(path),
+        preview_variant: "card",
+        path: path.clone(),
+        reference: .None,
+    }
+}
+
+pub fn gallery_items_resource_from_ref(ref: protocol.ImageRef) -> GalleryItemsResource {
+    let variant = if ref.bytes > GALLERY_ITEMS_CARD_VARIANT_MIN_SOURCE_BYTES { "card" } else { "" }
+    GalleryItemsResource {
+        key: gallery_items_resource_ref_key(ref),
+        preview_variant: move variant,
+        path: "",
+        reference: .Some(ref.clone()),
+    }
+}
+
+/// Key for the preview coordinate a resource's strip/card asks for. Falls
+/// back to the full coordinate when no downscaled variant applies.
+pub fn gallery_items_resource_preview_key(resource: GalleryItemsResource) -> str {
+    if resource.preview_variant.is_empty() { return resource.key.clone() }
+    if resource.reference is .Some(ref) {
+        return "${gallery_items_resource_ref_key(ref)}#${resource.preview_variant}"
+    }
+    "path-variant:${resource.preview_variant}:${resource.path}"
+}
+
+pub fn gallery_items_resource_is_ref(resource: GalleryItemsResource) -> bool {
+    resource.reference.is_some()
+}
+
+/// Stable identity of one gallery image across event updates: resource cache
+/// key when the host coordinate is retained, otherwise the display src.
+pub fn gallery_items_image_key(image: GalleryItemsImage) -> str {
+    if image.resource is .Some(resource) { return resource.key.clone() }
+    image.src.clone()
+}
+
+priv struct GalleryItemsReadiness {
+    ready_remote_refs: Vec<protocol.ImageRef> = []
+    pending_remote_refs: Vec<protocol.ImageRef> = []
+    ready_remote_paths: Vec<str> = []
+    pending_remote_paths: Vec<str> = []
+    ref_keys: Set<str> = Set.new<str>()
+    path_keys: Set<str> = Set.new<str>()
+}
+
+priv fn gallery_items_readiness_new() -> GalleryItemsReadiness {
+    GalleryItemsReadiness {}
+}
+
+priv fn gallery_items_readiness_record_ref(
+    mut readiness: GalleryItemsReadiness,
+    ref: protocol.ImageRef,
+    src: str,
+) {
+    let key = gallery_items_resource_ref_key(ref)
+    if !readiness.ref_keys.insert(key) { return }
+    if src.is_empty() {
+        readiness.pending_remote_refs.push(ref.clone())
+    } else {
+        readiness.ready_remote_refs.push(ref.clone())
+    }
+}
+
+priv fn gallery_items_readiness_record_path(
+    mut readiness: GalleryItemsReadiness,
+    path: str,
+    src: str,
+) {
+    if !src.is_empty() && !src.starts_with("blob:") { return }
+    if !readiness.path_keys.insert(path.clone()) { return }
+    if src.is_empty() {
+        readiness.pending_remote_paths.push(path.clone())
+    } else {
+        readiness.ready_remote_paths.push(path.clone())
+    }
+}
+
+priv fn gallery_items_local_url_resource(
+    url: str,
+    src: str,
+    local_image_path_for_url: Option<fn(str) -> str>,
+    windows: bool,
+) -> Option<GalleryItemsResource> {
+    if !src.is_empty() && !src.starts_with("blob:") { return .None }
+    if local_image_path_for_url is .Some(resolve) {
+        let path = resolve(url).clone()
+        return .Some(gallery_items_resource_from_path(path))
+    }
+    let path = gallery_items_local_image_coordinate(url, windows)
+    if path.is_empty() { return .None }
+    .Some(gallery_items_resource_from_path(path))
+}
+
+priv fn gallery_items_readiness_record_local_url(
+    mut readiness: GalleryItemsReadiness,
+    url: str,
+    src: str,
+    local_image_path_for_url: Option<fn(str) -> str>,
+    windows: bool,
+) {
+    if !src.is_empty() && !src.starts_with("blob:") { return }
+    let path: str = ""
+    if local_image_path_for_url is .Some(resolve) {
+        path = resolve(url).clone()
+    } else {
+        path = gallery_items_local_image_coordinate(url, windows)
+        if path.is_empty() { return }
+    }
+    gallery_items_readiness_record_path(mut readiness, path, src)
+}

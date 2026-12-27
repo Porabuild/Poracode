@@ -1,0 +1,158 @@
+namespace state
+
+/// Image-only wrapper for click-time collectors and gallery enumeration.
+pub fn gallery_items_collect_images(
+    items: [Item],
+    resolvers: GalleryItemsResolvers,
+) -> Vec<GalleryItemsImage> fails { GalleryItemsResolveError } {
+    let collection = gallery_items_collect(items, resolvers)?
+    collection.images.clone()
+}
+
+/// Parse a project location JSON record (`{"kind": "...", "path": "..."}`).
+pub fn gallery_items_parse_project_location(location_json: str) -> GalleryItemsProjectLocation {
+    let parsed: Option<GalleryItemsProjectLocation> = try {
+        let row = std.json.Cursor.new(location_json)
+        if row.kind()? is .Object {
+            .Some(GalleryItemsProjectLocation {
+                kind: row.str_or("kind", "")?,
+                path: row.str_or("path", "")?,
+            })
+        } else {
+            .Some(GalleryItemsProjectLocation {})
+        }
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? GalleryItemsProjectLocation {}
+}
+
+/// Build pure gallery resolvers from projected thread/project records. A
+/// thread with a remote owner key never falls through to this machine's
+/// local files or an unknown host; its resolvers stay explicitly pending until
+/// the caller binds the owning host's resolver.
+pub fn gallery_items_build_resolvers(
+    threads: [GalleryItemsThreadRecord],
+    projects: [GalleryItemsProject],
+    thread_id: str,
+) -> GalleryItemsResolvers {
+    let resolvers = GalleryItemsResolvers {
+        remote_image_ref_url: .Some(gallery_items_unavailable_ref_url),
+        scope: GalleryItemsScope { thread_id: thread_id.clone() },
+    }
+    let thread_opt: Option<GalleryItemsThreadRecord> = .None
+    for thread in threads {
+        if thread.id == thread_id { thread_opt = .Some(thread.clone()) }
+    }
+    let .Some(thread) = thread_opt else { return resolvers }
+    let has_remote = thread.remote_server_id.is_some()
+    let remote_id = if thread.remote_server_id is .Some(value) { value.clone() } else { "" }
+    let owner_key = if !has_remote {
+        "local"
+    } else if !remote_id.is_empty() {
+        remote_id.clone()
+    } else {
+        "unavailable"
+    }
+    resolvers.scope = GalleryItemsScope {
+        thread_id: thread_id.clone(), owner_key: owner_key.clone(), epoch: thread.epoch,
+    }
+    if !thread.extra_roots.is_empty() {
+        resolvers.extra_roots = thread.extra_roots.clone()
+    }
+    let project_opt: Option<GalleryItemsProject> = .None
+    for project in projects {
+        if project.id == thread.project_id { project_opt = .Some(project.clone()) }
+    }
+    if project_opt is .Some(project) {
+        let root = if !thread.worktree_path.is_empty() {
+            thread.worktree_path.clone()
+        } else {
+            project.location.path.clone()
+        }
+        resolvers.project_root = root
+        resolvers.windows_paths = project.location.kind == "windows"
+        if resolvers.windows_paths {
+            resolvers.local_image_path_for_url = .Some(gallery_items_local_image_coordinate_windows)
+        } else {
+            resolvers.local_image_path_for_url = .Some(gallery_items_local_image_coordinate_posix)
+        }
+    }
+    if has_remote {
+        // Present remote owner (including a malformed/empty connection key)
+        // with no live host resolver: explicit empty resolvers keep refs
+        // pending and attachments unrendered instead of leaking this machine's
+        // files.
+        resolvers.image_url_for_path = .Some(gallery_items_unavailable_url)
+        resolvers.remote_local_image_url = .Some(gallery_items_unavailable_url)
+    } else {
+        resolvers.remote_local_image_url = .Some(gallery_items_identity_url)
+    }
+    resolvers
+}
+
+pub fn gallery_items_remote_connection_key(connection: GalleryItemsRemoteConnection) -> str {
+    if connection.connection_id is .Some(value) { return value.clone() }
+    connection.desktop_id.clone()
+}
+
+/// Non-secret host selection: whether the connection key is known, its
+/// endpoint and runtime status. Never returns an access token.
+pub fn gallery_items_select_remote_host(
+    servers: [GalleryItemsRemoteConnection],
+    runtime: [GalleryItemsRemoteRuntime],
+    remote_server_id: str,
+) -> GalleryItemsHostChoice {
+    let found = false
+    let endpoint = ""
+    if !remote_server_id.is_empty() {
+        for connection in servers {
+            if gallery_items_remote_connection_key(connection) == remote_server_id {
+                found = true
+                endpoint = connection.endpoint.clone()
+                break
+            }
+        }
+    }
+    let status = "offline"
+    if !remote_server_id.is_empty() {
+        for entry in runtime {
+            if entry.connection_key == remote_server_id {
+                status = entry.status.clone()
+                break
+            }
+        }
+    }
+    GalleryItemsHostChoice {
+        found: found,
+        connection_key: if found { remote_server_id.clone() } else { "" },
+        endpoint: endpoint,
+        status: status,
+    }
+}
+
+/// Opaque cache revision for one host connection: endpoint, access token and
+/// runtime status separated by NUL. This exists only so cached galleries from
+/// different connections/credentials never collide; never render or log it.
+pub fn gallery_items_select_remote_revision(
+    servers: [GalleryItemsRemoteConnection],
+    runtime: [GalleryItemsRemoteRuntime],
+    remote_server_id: str,
+) -> str {
+    if remote_server_id.is_empty() { return "" }
+    let endpoint = ""
+    let token = ""
+    for connection in servers {
+        if gallery_items_remote_connection_key(connection) == remote_server_id {
+            endpoint = connection.endpoint.clone()
+            token = connection.access_token.clone()
+            break
+        }
+    }
+    let status = "offline"
+    for entry in runtime {
+        if entry.connection_key == remote_server_id {
+            status = entry.status.clone()
+            break
+        }
+    }
+    "$endpoint\x00$token\x00$status"
+}

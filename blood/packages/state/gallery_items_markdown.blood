@@ -1,0 +1,431 @@
+/// Parsed Markdown + raw-HTML image extraction for the gallery. Code blocks,
+/// inline code, HTML comments and stripped raw-HTML containers never produce
+/// candidates; Markdown image destinations resolve through project/session
+/// roots exactly like the transcript renderer.
+namespace state
+
+priv struct GalleryItemsMarkdownCandidate {
+    alt: str = ""
+    raw_url: str = ""
+    from_html: bool = false
+}
+
+priv struct GalleryItemsMarkdownInlineState {
+    active: bool = false
+    dest: str = ""
+    alt: str = ""
+}
+
+priv struct GalleryItemsMarkdownTarget {
+    src: str = ""
+    resource: Option<GalleryItemsResource> = .None
+}
+
+priv fn gallery_items_markdown_matches_ci(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() { return false }
+    for i in 0..needle.len() {
+        if std.text.ascii_lower(text.byte(at + i)) != std.text.ascii_lower(needle.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn gallery_items_markdown_word_boundary(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    let b = text.byte(at)
+    !(gallery_items_is_ascii_alpha(b) || gallery_items_is_ascii_digit_byte(b) || b == '_')
+}
+
+priv fn gallery_items_markdown_is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12
+}
+
+priv fn gallery_items_markdown_hidden_tag(text: str, at: u64) -> Option<u64> {
+    if at >= text.len() || text.byte(at) != '<' { return .None }
+    for tag in ["script", "style", "template", "textarea", "title", "noscript", "iframe", "object"] {
+        if !gallery_items_markdown_matches_ci(text, at + 1, tag) { continue }
+        let after = at + 1 + tag.len()
+        if !gallery_items_markdown_word_boundary(text, after) { continue }
+        // Find the matching closing tag; an unclosed tag masks to EOF.
+        let close_needle = "</$tag"
+        let mut_i = after
+        while mut_i + close_needle.len() <= text.len() {
+            if text.byte(mut_i) == '<' &&
+                gallery_items_markdown_matches_ci(text, mut_i, close_needle) {
+                let mut_k = mut_i + close_needle.len()
+                while mut_k < text.len() && gallery_items_markdown_is_space_byte(text.byte(mut_k)) {
+                    mut_k += 1
+                }
+                if mut_k < text.len() && text.byte(mut_k) == '>' {
+                    return .Some(mut_k + 1)
+                }
+            }
+            mut_i += 1
+        }
+        return .Some(text.len())
+    }
+    .None
+}
+
+priv fn gallery_items_markdown_html_attr(tag: str, attr: str) -> Option<str> {
+    let n = tag.len()
+    let i = 0u64
+    while i < n {
+        let b = tag.byte(i)
+        if b == '>' { break }
+        if !gallery_items_markdown_is_space_byte(b) {
+            i += 1
+            continue
+        }
+        while i < n && gallery_items_markdown_is_space_byte(tag.byte(i)) { i += 1 }
+        if i >= n { break }
+        if !gallery_items_markdown_matches_ci(tag, i, attr) {
+            // Skip an attribute token to avoid matching inside a name.
+            while i < n && !gallery_items_markdown_is_space_byte(tag.byte(i)) &&
+                tag.byte(i) != '>' { i += 1 }
+            continue
+        }
+        let mut_k = i + attr.len()
+        while mut_k < n && gallery_items_markdown_is_space_byte(tag.byte(mut_k)) { mut_k += 1 }
+        if mut_k >= n || tag.byte(mut_k) != '=' {
+            while mut_k < n && !gallery_items_markdown_is_space_byte(tag.byte(mut_k)) &&
+                tag.byte(mut_k) != '>' { mut_k += 1 }
+            i = mut_k
+            continue
+        }
+        mut_k += 1
+        while mut_k < n && gallery_items_markdown_is_space_byte(tag.byte(mut_k)) { mut_k += 1 }
+        if mut_k >= n { return .None }
+        let quote = tag.byte(mut_k)
+        if quote == '"' || quote == '\'' {
+            let quote_text = if quote == '"' { "\"" } else { "'" }
+            let close = tag.find_from(quote_text, mut_k + 1) ?? return .None
+            if close == mut_k + 1 { return .None }
+            let raw = protocol.trim_js(tag[mut_k + 1..close].clone())
+            return .Some(gallery_items_decode_html_attribute(raw))
+        }
+        let start = mut_k
+        while mut_k < n && !gallery_items_markdown_is_space_byte(tag.byte(mut_k)) &&
+            tag.byte(mut_k) != '>' { mut_k += 1 }
+        if mut_k == start { return .None }
+        let raw = protocol.trim_js(tag[start..mut_k].clone())
+        return .Some(gallery_items_decode_html_attribute(raw))
+    }
+    .None
+}
+
+priv fn gallery_items_markdown_scan_html(
+    text: str,
+    mut out: Vec<GalleryItemsMarkdownCandidate>,
+) {
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        if text.byte(i) != '<' {
+            i += 1
+            continue
+        }
+        if i + 3 < n && text.byte(i + 1) == '!' && text.byte(i + 2) == '-' &&
+            text.byte(i + 3) == '-' {
+            let close = text.find_from("-->", i + 4) ?? n
+            i = if close < n { close + 3 } else { n }
+            continue
+        }
+        let hidden = gallery_items_markdown_hidden_tag(text, i)
+        if hidden is .Some(end) {
+            i = end
+            continue
+        }
+        if gallery_items_markdown_matches_ci(text, i, "<img") &&
+            gallery_items_markdown_word_boundary(text, i + 4) {
+            let close = text.find_from(">", i + 4) ?? n
+            if close >= n { break }
+            let tag = text[i..close + 1].clone()
+            if gallery_items_markdown_html_attr(tag, "src") is .Some(src) {
+                let alt = gallery_items_markdown_html_attr(tag, "alt") ?? ""
+                out.push(GalleryItemsMarkdownCandidate {
+                    alt: move alt,
+                    raw_url: move src,
+                    from_html: true,
+                })
+            }
+            i = close + 1
+            continue
+        }
+        i += 1
+    }
+}
+
+priv fn gallery_items_markdown_inline_event(
+    event: md.Inline,
+    mut state: GalleryItemsMarkdownInlineState,
+    mut out: Vec<GalleryItemsMarkdownCandidate>,
+) {
+    match event {
+        .Image { dest, .. } => {
+            state.active = true
+            state.dest = std.text.from_utf8_slice(dest) ?? ""
+            state.alt = ""
+        }
+        .EndImage => {
+            if state.active {
+                out.push(GalleryItemsMarkdownCandidate {
+                    alt: protocol.trim_js(state.alt),
+                    raw_url: state.dest.clone(),
+                    from_html: false,
+                })
+            }
+            state.active = false
+            state.dest = ""
+            state.alt = ""
+        }
+        .Text { text } | .Code { text } => {
+            if state.active {
+                state.alt.push(std.text.from_utf8_slice(text) ?? "")
+            }
+        }
+        .Html { text } => {
+            let raw = std.text.from_utf8_slice(text) ?? ""
+            if state.active {
+                state.alt.push(raw)
+            } else {
+                gallery_items_markdown_scan_html(raw, mut out)
+            }
+        }
+        .Autolink { text, .. } => {
+            if state.active {
+                state.alt.push(std.text.from_utf8_slice(text) ?? "")
+            }
+        }
+        .Break { .. } => {
+            if state.active { state.alt.push(" ") }
+        }
+        .Open { .. } | .Close { .. } | .Link { .. } | .EndLink => {}
+    }
+}
+
+priv fn gallery_items_markdown_collect_inline(
+    data: [u8],
+    cell: bool,
+    mut parser: md.Inlines,
+    mut out: Vec<GalleryItemsMarkdownCandidate>,
+) {
+    let state = GalleryItemsMarkdownInlineState {}
+    if cell {
+        parser.parse_cell(data) { event =>
+            gallery_items_markdown_inline_event(event, mut state, mut out)
+        }
+    } else {
+        parser.parse(data) { event =>
+            gallery_items_markdown_inline_event(event, mut state, mut out)
+        }
+    }
+}
+
+priv fn gallery_items_markdown_candidates(
+    text: str,
+    project_root: str,
+    extra_roots: [str],
+) -> Vec<GalleryItemsMarkdownCandidate> {
+    let candidates: Vec<GalleryItemsMarkdownCandidate> = []
+    if text.is_empty() { return candidates }
+    let lower = std.text.ascii_lower_str(text)
+    if !text.contains("![") && !(text.contains("<") && lower.contains("<img")) {
+        return candidates
+    }
+    let rewritten = gallery_items_rewrite_markdown_local_images(text, project_root, extra_roots)
+    md.parse_events(rewritten, .Gfm) { batch, mut parser =>
+        for i in 0..batch.events.len() {
+            let event = batch.events[i]
+            match event {
+                .Para { text: span, .. } => {
+                    let data = span.slice(batch.text)
+                    gallery_items_markdown_collect_inline(data, false, mut parser, mut candidates)
+                }
+                .Heading { text: span, .. } => {
+                    let data = span.slice(batch.text)
+                    gallery_items_markdown_collect_inline(data, false, mut parser, mut candidates)
+                }
+                .Raw { text: span } => {
+                    let raw = std.text.from_utf8_slice(span.slice(batch.text)) ?? ""
+                    gallery_items_markdown_scan_html(raw, mut candidates)
+                }
+                .Table { text: span, layout } => {
+                    let data = span.slice(batch.text)
+                    let columns = layout.end - layout.start
+                    if columns > 0 {
+                        for j in layout.start..layout.end {
+                            let cell = batch.columns[j].cell.slice(data)
+                            gallery_items_markdown_collect_inline(cell, true, mut parser, mut candidates)
+                        }
+                        let offset = layout.body
+                        let cells: Vec<md.Span> = []
+                        while offset < data.len() {
+                            let end = offset
+                            while end < data.len() && data[end] != 10 { end += 1 }
+                            let row = data[offset..end]
+                            cells.clear()
+                            md.split_table_row(row, mut cells)
+                            for col in 0..columns {
+                                if col < cells.len() {
+                                    let cell = cells[col].slice(row)
+                                    gallery_items_markdown_collect_inline(cell, true, mut parser, mut candidates)
+                                }
+                            }
+                            offset = end + 1
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    move candidates
+}
+
+priv fn gallery_items_markdown_map_local(
+    url: str,
+    resolvers: GalleryItemsResolvers,
+    mut readiness: GalleryItemsReadiness,
+    mut unresolved: Vec<str>,
+    record: bool,
+) -> GalleryItemsMarkdownTarget fails { GalleryItemsResolveError } {
+    let src = ""
+    if resolvers.remote_local_image_url is .Some(resolve) {
+        match resolve(url) {
+            .Ok(value) => { src = value.clone() }
+            .Err(error) => fail GalleryItemsResolveError { message: error.message.clone() }
+        }
+    } else {
+        src = url.clone()
+    }
+    if record || resolvers.lightbox_readiness {
+        if record {
+            gallery_items_readiness_record_local_url(
+                mut readiness, url, src, resolvers.local_image_path_for_url, resolvers.windows_paths,
+            )
+            if src.is_empty() {
+                let normalized = gallery_items_normalize_attachment_image_path(url)
+                if normalized is .Some(path) {
+                    if !unresolved.contains(path.clone()) { unresolved.push(path.clone()) }
+                }
+            }
+        }
+        let resource: Option<GalleryItemsResource> = if resolvers.lightbox_readiness {
+            gallery_items_local_url_resource(
+                url, src, resolvers.local_image_path_for_url, resolvers.windows_paths,
+            )
+        } else {
+            .None
+        }
+        return GalleryItemsMarkdownTarget { src: move src, resource: move resource }
+    }
+    GalleryItemsMarkdownTarget { src: move src, resource: .None }
+}
+
+priv fn gallery_items_markdown_resolve_target(
+    raw_url: str,
+    resolvers: GalleryItemsResolvers,
+    from_html: bool,
+    revision: str,
+    mut readiness: GalleryItemsReadiness,
+    mut unresolved: Vec<str>,
+    record: bool,
+) -> Option<GalleryItemsMarkdownTarget> fails { GalleryItemsResolveError } {
+    let trimmed = protocol.trim_js(raw_url)
+    if trimmed.is_empty() || gallery_items_is_stripped_scheme(trimmed) ||
+        gallery_items_is_chat_video_source(trimmed) {
+        return .None
+    }
+    let rewritten: Option<str> = if from_html {
+        gallery_items_resolve_markdown_image_url(trimmed, "", [])
+    } else {
+        gallery_items_resolve_markdown_image_url(
+            trimmed, resolvers.project_root, resolvers.extra_roots,
+        )
+    }
+    if rewritten is .Some(value) {
+        let url = gallery_items_with_local_image_revision(value, revision)
+        let resolved = gallery_items_markdown_map_local(
+            url, resolvers, mut readiness, mut unresolved, record,
+        )?
+        return .Some(resolved)
+    }
+    if gallery_items_is_http_url(trimmed) {
+        return .Some(GalleryItemsMarkdownTarget { src: trimmed.clone(), resource: .None })
+    }
+    if trimmed.starts_with("poracode-local://") {
+        let url = gallery_items_with_local_image_revision(trimmed, revision)
+        let resolved = gallery_items_markdown_map_local(
+            url, resolvers, mut readiness, mut unresolved, record,
+        )?
+        return .Some(resolved)
+    }
+    .None
+}
+
+priv fn gallery_items_extract_markdown_internal(
+    text: str,
+    resolvers: GalleryItemsResolvers,
+    revision: str,
+    mut readiness: GalleryItemsReadiness,
+    mut unresolved: Vec<str>,
+    record: bool,
+    origin_item_id: str,
+    origin_item_kind: str,
+) -> Vec<GalleryItemsImage> fails { GalleryItemsResolveError } {
+    let images: Vec<GalleryItemsImage> = []
+    let candidates = gallery_items_markdown_candidates(
+        text, resolvers.project_root, resolvers.extra_roots,
+    )
+    let index = 0u64
+    for candidate in candidates {
+        let block_index = index
+        index += 1
+        if candidate.raw_url.is_empty() { continue }
+        let target = gallery_items_markdown_resolve_target(
+            candidate.raw_url, resolvers, candidate.from_html, revision,
+            mut readiness, mut unresolved, record,
+        )?
+        let .Some(resolved) = target else { continue }
+        if resolved.src.is_empty() && resolved.resource.is_none() { continue }
+        let alt = if !candidate.alt.is_empty() {
+            candidate.alt.clone()
+        } else {
+            gallery_items_file_name_from_path(candidate.raw_url)
+        }
+        let metadata = gallery_items_image_url_metadata(candidate.raw_url, alt)
+        images.push(GalleryItemsImage {
+            src: move resolved.src,
+            alt: move alt,
+            file_name: move metadata.file_name,
+            mime: move metadata.mime,
+            preview_src: .None,
+            strip_preview_src: .None,
+            source_url: .None,
+            resource: move resolved.resource,
+            origin: GalleryItemsOrigin {
+                kind: .AssistantMarkdown,
+                item_id: origin_item_id.clone(),
+                item_kind: origin_item_kind.clone(),
+                block_index,
+            },
+        })
+    }
+    move images
+}
+
+/// Extract parsed Markdown and raw-HTML images in document order. Local
+/// targets resolve through the project/extra roots; raw-HTML targets resolve
+/// absolute paths only. Host URL resolver failures propagate to the caller.
+pub fn gallery_items_extract_markdown_images(
+    text: str,
+    resolvers: GalleryItemsResolvers,
+) -> Vec<GalleryItemsImage> fails { GalleryItemsResolveError } {
+    let readiness = GalleryItemsReadiness {}
+    let unresolved: Vec<str> = []
+    gallery_items_extract_markdown_internal(
+        text, resolvers, "", mut readiness, mut unresolved, false, "", "assistant_message",
+    )?
+}

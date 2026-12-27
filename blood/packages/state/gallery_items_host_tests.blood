@@ -1,0 +1,210 @@
+namespace state
+
+test "tracks ready and pending remote Markdown paths" {
+    let items = gallery_items_test_items(gallery_items_test_assistant_item(
+        "image", [], "![first](images/ready.png) ![second](images/pending.png)",
+    ))
+    let resolvers = GalleryItemsResolvers {
+        project_root: "/project",
+        remote_local_image_url: .Some(gallery_items_test_local_ready_else_pending),
+    }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "blob:ready", "first", "ready.png", "image/png",
+    )
+    assert collection.pending_remote_refs.is_empty()
+    assert collection.pending_remote_paths == ["/project/images/pending.png\x00image"]
+    assert collection.ready_remote_refs.is_empty()
+    assert collection.ready_remote_paths == ["/project/images/ready.png\x00image"]
+}
+
+test "keeps native Markdown paths outside byte-cache readiness" {
+    let items = gallery_items_test_items(gallery_items_test_assistant_item(
+        "image", [], "![first](images/ready.png) ![second](images/pending.png)",
+    ))
+    let resolvers = GalleryItemsResolvers {
+        project_root: "/project",
+        remote_local_image_url: .Some(gallery_items_test_local_passthrough),
+    }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 2
+    gallery_items_test_assert_image_fields(
+        collection.images[0],
+        "poracode-local://local/project/images/pending.png?rev=image",
+        "second", "pending.png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        collection.images[1],
+        "poracode-local://local/project/images/ready.png?rev=image",
+        "first", "ready.png", "image/png",
+    )
+    assert collection.pending_remote_refs.is_empty()
+    assert collection.pending_remote_paths.is_empty()
+    assert collection.ready_remote_refs.is_empty() && collection.ready_remote_paths.is_empty()
+}
+
+test "uses the host path decoder for ready Windows Markdown provenance" {
+    let items = gallery_items_test_items(gallery_items_test_assistant_item(
+        "image", [], "![win](/images/ready.png)",
+    ))
+    let resolvers = GalleryItemsResolvers {
+        project_root: "/project",
+        remote_local_image_url: .Some(gallery_items_test_local_windows_ready),
+        local_image_path_for_url: .Some(gallery_items_test_win_path),
+    }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "blob:windows", "win", "ready.png", "image/png",
+    )
+    assert collection.pending_remote_refs.is_empty()
+    assert collection.pending_remote_paths.is_empty()
+    assert collection.ready_remote_refs.is_empty()
+    assert collection.ready_remote_paths == ["C:/project/ready.png"]
+}
+
+test "does not duplicate user-attached images when a tool call reads them back" {
+    let user_path = "/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png"
+    let dropped_path = "/Users/me/Desktop/bug.png"
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_user_item("user-1", [
+        gallery_items_test_user_image(user_path, "Image 1.png"),
+        gallery_items_test_user_image(dropped_path, "bug.png"),
+    ]))
+    let read_managed = "{\"name\":\"read_file\",\"kind\":\"read\",\"args\":{\"path\":${std.json.encode(user_path)}},\"status\":\"success\",\"images\":[\"data:image/webp;base64,UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoCAAEAAUAmJZQCdAFAAAD+/DeBV/fU6D4r4AAA\"]}"
+    items.push(gallery_items_test_tool_item("read-managed", "tool_call", read_managed))
+    let read_dropped = "{\"name\":\"Read\",\"args\":{\"file_path\":${std.json.encode(dropped_path)}},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}"
+    items.push(gallery_items_test_tool_item("read-dropped", "tool_call", read_dropped))
+    let read_agent = "{\"name\":\"read_file\",\"kind\":\"read\",\"args\":{\"path\":\"/tmp/agent-shot.png\"},\"status\":\"success\",\"images\":[\"${gallery_items_test_png}\"]}"
+    items.push(gallery_items_test_tool_item("read-agent-screenshot", "tool_call", read_agent))
+    let collection = gallery_items_collect(items, GalleryItemsResolvers {})?
+    assert collection.images.len() == 3
+    gallery_items_test_assert_image_fields(
+        collection.images[0], gallery_items_test_png, "Generated image", "generated-image.png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        collection.images[1], "poracode-local://local/Users/me/Desktop/bug.png",
+        "bug.png", "bug.png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        collection.images[2],
+        "poracode-local://local/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image%201.png",
+        "Image 1.png", "Image 1.png", "image/png",
+    )
+    assert collection.pending_remote_refs.is_empty() && collection.pending_remote_paths.is_empty()
+    assert collection.ready_remote_refs.is_empty() && collection.ready_remote_paths.is_empty()
+}
+
+test "reports a pending host-held ref separately instead of dropping or painting it" {
+    let ref = gallery_items_test_ref_json("t", "i", "[\"images\",0]", "image/png", 1u64, 4u64, 4u64, "")
+    let block = gallery_items_test_assistant_image(ref, "host.png")
+    let items = gallery_items_test_items(gallery_items_test_assistant_item("a1", [block], ""))
+    let resolvers = GalleryItemsResolvers { remote_image_ref_url: .Some(gallery_items_test_ref_empty) }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.is_empty()
+    assert collection.pending_remote_refs.len() == 1
+    let pending = collection.pending_remote_refs[0]
+    assert pending.bytes == 1 && pending.height == 4 && pending.item == "i" &&
+        pending.mime == "image/png" && pending.path == "[\"images\",0]" &&
+        pending.thread == "t" && pending.width == 4
+    assert collection.pending_remote_paths.is_empty() && collection.ready_remote_refs.is_empty() &&
+        collection.ready_remote_paths.is_empty()
+}
+
+test "includes the host-held ref once its resolver is ready" {
+    let ref = gallery_items_test_ref_json("t", "i", "[\"images\",0]", "image/png", 1u64, 4u64, 4u64, "")
+    let block = gallery_items_test_assistant_image(ref, "host.png")
+    let items = gallery_items_test_items(gallery_items_test_assistant_item("a1", [block], ""))
+    let resolvers = GalleryItemsResolvers { remote_image_ref_url: .Some(gallery_items_test_ref_ready) }
+    let collection = gallery_items_collect(items, resolvers)?
+    assert collection.images.len() == 1
+    gallery_items_test_assert_image_fields(
+        collection.images[0], "blob:ready", "host.png", "host-png.png", "image/png",
+    )
+    assert collection.pending_remote_refs.is_empty() && collection.pending_remote_paths.is_empty()
+    assert collection.ready_remote_refs.len() == 1
+    let ready = collection.ready_remote_refs[0]
+    assert ready.bytes == 1 && ready.height == 4 && ready.item == "i" &&
+        ready.mime == "image/png" && ready.path == "[\"images\",0]" &&
+        ready.thread == "t" && ready.width == 4
+    assert collection.ready_remote_paths.is_empty()
+}
+
+test "extracts markdown images and resolves project-relative targets" {
+    let resolvers = GalleryItemsResolvers { project_root: "/proj" }
+    let images = gallery_items_extract_markdown_images("See ![shot](images/a.png)", resolvers)?
+    assert images.len() == 1
+    gallery_items_test_assert_image_fields(
+        images[0], "poracode-local://local/proj/images/a.png", "shot", "a.png", "image/png",
+    )
+}
+
+test "does not hide remote image resolver failures" {
+    let resolvers = GalleryItemsResolvers {
+        project_root: "/proj",
+        remote_local_image_url: .Some(gallery_items_test_local_fail),
+    }
+    let outcome: Option<str> = try {
+        let _ = gallery_items_extract_markdown_images("![shot](images/a.png)", resolvers)?;
+        .None
+    } catch {
+        GalleryItemsResolveError { message } => .Some(message)
+    }
+    assert (outcome ?? "") == "resolver failed"
+}
+
+test "retains Markdown and HTML image metadata through opaque remote URLs" {
+    let text = "![preview](images/original.webp) <img src=\"/tmp/animation.gif\" alt=\"Animation\">"
+    let resolvers = GalleryItemsResolvers {
+        project_root: "/proj",
+        remote_local_image_url: .Some(gallery_items_test_local_opaque),
+    }
+    let images = gallery_items_extract_markdown_images(text, resolvers)?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], "https://desktop/images?token=opaque", "preview", "original.webp", "image/webp",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "https://desktop/images?token=opaque", "Animation", "animation.gif", "image/gif",
+    )
+}
+
+test "skips a relative markdown target that is not an image" {
+    let images = gallery_items_extract_markdown_images("See ![doc](notes/readme.md)", GalleryItemsResolvers {})?
+    assert images.is_empty()
+}
+
+test "returns no gallery images for text without image syntax" {
+    let images = gallery_items_extract_markdown_images("no images here", GalleryItemsResolvers {})?
+    assert images.is_empty()
+}
+
+test "skips a markdown data: target the transcript sanitizer strips" {
+    let images = gallery_items_extract_markdown_images("![inline](data:image/png;base64,AAA)", GalleryItemsResolvers {})?
+    assert images.is_empty()
+}
+
+test "skips a markdown blob: target the transcript sanitizer strips" {
+    let images = gallery_items_extract_markdown_images("![blob](blob:abc-123)", GalleryItemsResolvers {})?
+    assert images.is_empty()
+}
+
+test "skips images hidden inside fenced code blocks" {
+    let text = [
+        "Real ![one](https://example.test/one.png)",
+        "```",
+        "![hidden](https://tracker.example/pixel.png)",
+        "```",
+        "Tail ![two](https://example.test/two.png)",
+    ]
+    let joined = std.text.join(gallery_items_test_join_fixed(text), "\n")
+    let images = gallery_items_extract_markdown_images(joined, GalleryItemsResolvers {})?
+    assert images.len() == 2
+    gallery_items_test_assert_image_fields(
+        images[0], "https://example.test/one.png", "one", "one.png", "image/png",
+    )
+    gallery_items_test_assert_image_fields(
+        images[1], "https://example.test/two.png", "two", "two.png", "image/png",
+    )
+}

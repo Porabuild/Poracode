@@ -1,0 +1,304 @@
+/// Inline image classification, normalization and tool-call source resolution.
+/// Mirrors the transcript card's render decisions for self-contained images and
+/// host-held refs without ever promoting agent-supplied URLs or file paths.
+namespace state
+
+/// Normalized inline image: a data URL the renderer can decode plus the MIME
+/// read from the bytes (or a declared image MIME fallback).
+@derive(Eq)
+pub struct GalleryItemsNormalizedImage {
+    pub data_url: str = ""
+    pub mime: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum GalleryItemsInlineKind { DataUrl, RawSvg, Base64 }
+
+@derive(Eq)
+priv struct GalleryItemsInlineClassification {
+    kind: GalleryItemsInlineKind = .DataUrl
+    mime: str = ""
+}
+
+priv struct GalleryItemsNormalizedBase64 {
+    text: str = ""
+    bytes: Vec<u8> = []
+}
+
+priv struct GalleryItemsSplitDataUrl {
+    head: str = ""
+    body: str = ""
+    base64: bool = false
+    mime_label: str = ""
+    has_mime_label: bool = false
+}
+
+priv struct GalleryItemsImageViewSource {
+    src: str = ""
+    alt: str = ""
+    mime: str = ""
+    extension: str = ""
+    file_name: str = ""
+    preview: str = ""
+    remote_ref: Option<protocol.ImageRef> = .None
+    pending: bool = false
+}
+
+priv fn gallery_items_trim_start_js(value: str) -> str {
+    let i = 0u64
+    while i < value.len() {
+        let step = std.text.decode_char(value, i)
+        if !protocol.js_space(step.c) { return value[i..].clone() }
+        i += step.len
+    }
+    ""
+}
+
+priv fn gallery_items_read_opt_str(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(child) = row.get_field(key)? else { return .None }
+    if child.kind()? is .Str { return .Some(child.as_str()?) }
+    .None
+}
+
+priv fn gallery_items_field_present(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    row.get_field(key)?.is_some()
+}
+
+priv fn gallery_items_read_remote_image_ref(row: std.json.Cursor) -> Option<protocol.ImageRef> {
+    let parsed: Option<protocol.ImageRef> = try { .Some(protocol.image_ref(row)?) } catch {
+        std.json.Bad { .. } => .None
+        protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes |
+            protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit |
+            protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+priv fn gallery_items_list_contains(values: [str], needle: str) -> bool {
+    for value in values {
+        if value == needle { return true }
+    }
+    false
+}
+
+priv fn gallery_items_read_status(row: std.json.Cursor) -> Option<str> {
+    let read: Option<Option<str>> = try { .Some(gallery_items_read_opt_str(row, "status")?) } catch {
+        std.json.Bad { .. } => .None
+    }
+    read ?? .None
+}
+
+priv fn gallery_items_read_prompt_text(payload: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if !(payload.kind()? is .Object) { return .None }
+    let .Some(args) = payload.get_field("args")? else { return gallery_items_read_title(payload)? }
+    if args.kind()? is .Object {
+        for key in ["prompt", "text", "description", "caption", "query"] {
+            let .Some(value) = gallery_items_read_opt_str(args, key)? else { continue }
+            let trimmed = protocol.trim_js(value)
+            if !trimmed.is_empty() { return .Some(trimmed) }
+        }
+    }
+    gallery_items_read_title(payload)?
+}
+
+priv fn gallery_items_read_title(payload: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = gallery_items_read_opt_str(payload, "title")? else { return .None }
+    let trimmed = protocol.trim_js(value)
+    if !trimmed.is_empty() { return .Some(trimmed) }
+    .None
+}
+
+priv fn gallery_items_clean_block_name(name: Option<str>) -> Option<str> {
+    if name is .Some(value) {
+        let trimmed = protocol.trim_js(value)
+        if !trimmed.is_empty() { return .Some(trimmed) }
+    }
+    .None
+}
+
+priv fn gallery_items_parse_data_url_mime(value: str) -> str {
+    let trimmed = gallery_items_trim_start_js(value)
+    if !gallery_items_starts_with_ci(trimmed, "data:") { return "image/png" }
+    let i = 5u64
+    let end = trimmed.len()
+    let found = false
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == ';' || b == ',' { end = i; found = true; break }
+        i += 1
+    }
+    if found && end > 5 {
+        let mime = std.text.lower(trimmed[5..end].clone())
+        if mime.starts_with("image/") { return mime }
+    }
+    "image/png"
+}
+
+priv fn gallery_items_sniff_text_image_mime(head: str) -> Option<str> {
+    let trimmed = gallery_items_trim_start_js(head)
+    let lower = std.text.ascii_lower_str(trimmed)
+    if lower.starts_with("<svg") && lower.len() > 4 {
+        let c = lower.byte(4)
+        if protocol.js_space(c.to_u32()) || c == '>' { return .Some("image/svg+xml") }
+    }
+    if lower.starts_with("<?xml") { return .Some("image/svg+xml") }
+    .None
+}
+
+priv fn gallery_items_classify_inline_image_candidate(value: str) -> Option<GalleryItemsInlineClassification> {
+    if value.is_empty() { return .None }
+    let end = if value.len() > 16 { value.floor_char_boundary(16) } else { value.len() }
+    let trimmed_head = gallery_items_trim_start_js(value[0..end].clone())
+    if gallery_items_starts_with_ci(trimmed_head, "data:image/") {
+        let comma = value.find(",") ?? return .None
+        let i = comma + 1
+        let any = false
+        while i < value.len() {
+            let step = std.text.decode_char(value, i)
+            if !protocol.js_space(step.c) { any = true; break }
+            i += step.len
+        }
+        if !any { return .None }
+        return .Some(GalleryItemsInlineClassification {
+            kind: .DataUrl,
+            mime: gallery_items_parse_data_url_mime(value),
+        })
+    }
+    if gallery_items_sniff_text_image_mime(trimmed_head) is .Some(mime) {
+        return .Some(GalleryItemsInlineClassification { kind: .RawSvg, mime: move mime })
+    }
+    for (prefix, mime) in [("iVBORw0KGgo", "image/png"), ("/9j/", "image/jpeg"),
+        ("R0lGOD", "image/gif"), ("UklGR", "image/webp"),
+        ("PHN2Zw", "image/svg+xml"), ("PD94bWwg", "image/svg+xml")] {
+        if value.starts_with(prefix) {
+            return .Some(GalleryItemsInlineClassification { kind: .Base64, mime: mime.clone() })
+        }
+    }
+    .None
+}
+
+priv fn gallery_items_split_data_url(value: str) -> Option<GalleryItemsSplitDataUrl> {
+    let trimmed = gallery_items_trim_start_js(value)
+    if !gallery_items_starts_with_ci(trimmed, "data:") { return .None }
+    let comma = trimmed.find(",") ?? return .None
+    let head = trimmed[0..comma].clone()
+    let body = trimmed[comma + 1..].clone()
+    let lower_head = std.text.ascii_lower_str(head)
+    let base64 = lower_head.ends_with(";base64")
+    let i = 5u64
+    let end = head.len()
+    while i < head.len() {
+        let b = head.byte(i)
+        if b == ';' { end = i; break }
+        i += 1
+    }
+    if end <= 5 { return .None }
+    let label = std.text.lower(head[5..end].clone())
+    .Some(GalleryItemsSplitDataUrl {
+        head: move head, body: move body, base64, mime_label: move label, has_mime_label: true
+    })
+}
+
+priv fn gallery_items_canonical_base64_text(body: str) -> bool {
+    let n = body.len()
+    if n == 0 || n % 4 != 0 { return false }
+    let pad = 0u64
+    for i in 0..n {
+        let b = body.byte(i)
+        if b == '=' {
+            pad += 1
+            if pad > 2 { return false }
+        } else if !(gallery_items_is_ascii_alpha(b) || gallery_items_is_ascii_digit_byte(b) ||
+            b == '+' || b == '/') {
+            return false
+        } else if pad > 0 {
+            return false
+        }
+    }
+    if pad == 1 && n >= 1 && body.byte(n - 2) == '=' { return false }
+    if pad == 2 {
+        if n < 2 || body.byte(n - 3) == '=' || body.byte(n - 4) == '=' { return false }
+    }
+    let data_chars = n - pad
+    if pad == 0 { return true }
+    if pad == 1 { return data_chars % 4 == 3 }
+    data_chars % 4 == 2
+}
+
+priv fn gallery_items_decode_base64_prefix(text: str) -> Option<Vec<u8>> {
+    let end = if text.len() > 44 { 44u64 } else { text.len() }
+    if end == 0 { return .None }
+    let prefix = text[0..end].clone()
+    let bytes = std.enc.base64_decode_vec_with(prefix, .Standard, .Lenient) catch {
+        std.Malformed { .. } => return .None
+    }
+    if bytes.is_empty() { return .None }
+    .Some(move bytes)
+}
+
+priv fn gallery_items_normalize_base64_body(body: str) -> Option<GalleryItemsNormalizedBase64> {
+    if gallery_items_canonical_base64_text(body) {
+        let bytes = gallery_items_decode_base64_prefix(body) ?? return .None
+        return .Some(GalleryItemsNormalizedBase64 { text: body.clone(), bytes: move bytes })
+    }
+    let compact = ""
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if b > 32 { std.text.push_scalar(mut compact, b.to_u32()) }
+    }
+    if compact.is_empty() { return .None }
+    let standard = ""
+    for i in 0..compact.len() {
+        let b = compact.byte(i)
+        if b == '-' { standard.push("+") }
+        else if b == '_' { standard.push("/") }
+        else { std.text.push_scalar(mut standard, b.to_u32()) }
+    }
+    while standard.ends_with("=") {
+        standard = standard[0..standard.len() - 1].clone()
+    }
+    if standard.is_empty() || standard.len() % 4 == 1 { return .None }
+    let padding = (4 - standard.len() % 4) % 4
+    let padded = standard.clone()
+    for _ in 0..padding { padded.push("=") }
+    // Validate the exact standard-alphabet body shape.
+    let data_chars = padded.len() - padding
+    if data_chars == 0 { return .None }
+    for i in 0..data_chars {
+        let b = padded.byte(i)
+        if !(gallery_items_is_ascii_alpha(b) || gallery_items_is_ascii_digit_byte(b) ||
+            b == '+' || b == '/') { return .None }
+    }
+    let bytes = gallery_items_decode_base64_prefix(padded) ?? return .None
+    .Some(GalleryItemsNormalizedBase64 { text: move padded, bytes: move bytes })
+}
+
+priv fn gallery_items_read_ascii_bytes(bytes: [u8], start: u64, end: u64) -> str {
+    let out = ""
+    let stop = if end < bytes.len() { end } else { bytes.len() }
+    let i = start
+    while i < stop {
+        std.text.push_scalar(mut out, bytes[i].to_u32())
+        i += 1
+    }
+    move out
+}
+
+priv fn gallery_items_sniff_image_mime(bytes: [u8]) -> Option<str> {
+    let n = bytes.len()
+    if n >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47 {
+        return .Some("image/png")
+    }
+    if n >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
+        return .Some("image/jpeg")
+    }
+    if n >= 4 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38 {
+        return .Some("image/gif")
+    }
+    if n >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' &&
+        bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P' {
+        return .Some("image/webp")
+    }
+    let limit = if n < 64 { n } else { 64 }
+    gallery_items_sniff_text_image_mime(gallery_items_read_ascii_bytes(bytes, 0, limit))
+}
