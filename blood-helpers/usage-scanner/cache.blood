@@ -23,7 +23,7 @@ priv struct Entry {
 priv fn side_name(id: u64) -> str { "${hex64(id)}.json" }
 
 priv fn side_path(path: str, id: u64) -> str {
-    native_join("${path}.keyed", side_name(id))
+    wire.path("${path}.keyed", side_name(id))
 }
 
 priv fn packed_keys(keys: Vec<str>) -> str {
@@ -112,7 +112,7 @@ priv fn parse_cached(obj: std.json.DocNode) -> Option<Cached> {
 }
 
 priv fn read_doc(bytes: [u8]) -> Option<std.json.Doc> from { bytes } {
-    let doc = std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127, surrogates: .Reject }) catch {
+    let doc = wire.document(bytes, .Unique) catch {
         std.json.Bad { .. } => return .None
     }
     .Some(doc)
@@ -123,7 +123,7 @@ priv fn load_cache(req: Request) -> Option<Map<str, Cached>> needs { std.sys.Fs 
     let doc = read_doc(bytes)?
     let root = doc.root()
     if root.get("version")?.as_u64()? != CACHE_VERSION { return .None }
-    let spec = parse_fields(root.get("fieldSpec")?) catch { Invalid { .. } => return .None }
+    let spec = (decode_shape(root.get("fieldSpec")?.raw_bytes(), "FieldSpec") catch { wire.Problem { .. } => return .None }).spec
     if spec.encode() != req.spec.encode() { return .None }
     let files = root.get("files")?
     if !files.is_array() { return .None }
@@ -145,6 +145,8 @@ priv fn load_sidecar(cache: str, file: Cached) -> Option<Vec<Contribution>> need
     let keyed = root.get("keyed")?
     let models = root.get("models")?
     if !models.is_array() || !keyed.is_array() || keyed.len() != file.keys.len() { return .None }
+    let names = models.elems()
+    while names.next(models) is .Some(name) { if !name.is_str() { return .None } }
     let rows = keyed.elems()
     let out = Vec.with_capacity<Contribution>(keyed.len())
     while rows.next(keyed) is .Some(row) {
@@ -237,7 +239,7 @@ priv fn prune(dir: str, keep: Set<str>) needs { std.sys.Fs } {
         let hex = for i in 0..16 {
             if std.enc.hex_nibble(item.name.byte(i)).is_none() { break false }
         } else { true }
-        if hex { let _ = remove_orphan(native_join(dir, item.name)) }
+        if hex { let _ = remove_orphan(wire.path(dir, item.name)) }
     }
 }
 
@@ -259,7 +261,7 @@ priv fn save_cache(path: str, spec: Fields, entries: Vec<Entry>) -> bool needs {
         for entry in entries {
             let name = side_name(entry.file.sidecar_id)
             if entry.sidecar is .Some(contents) {
-                write_new(native_join(dir, name), contents, mut created)?
+                write_new(wire.path(dir, name), contents, mut created)?
             }
             let _ = keep.insert(name)
             entry.file.write(mut w)

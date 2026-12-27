@@ -4,7 +4,7 @@ namespace git_helper
 // cross the wire or survive their request. A negative result is a libgit2
 // error code and must not be used as a handle.
 pub shareable extern service Git {
-    fn dir_open(root: i64, parent: i64, name: std.ffi.CStr) -> i64 = "pc_dir_open"
+    fn dir_open(root: i64, parent: i64, name: std.ffi.CStr, mut target: [u8]) -> i64 = "pc_dir_open"
     fn dir_next(dir: i64, @ptr mut kind: [u8], mut name: [u8]) -> i64 = "pc_dir_next"
     fn dir_close(dir: i64) = "pc_dir_close"
     fn drives() -> u32 = "pc_drive_mask"
@@ -47,6 +47,7 @@ priv const PUSH_URL: i32 = 8
 priv const TREE_ID: i32 = 9
 priv const COMMIT_ID: i32 = 10
 priv const DIAGNOSTIC: i32 = 11
+priv const WINDOWS_PATH: i32 = 12
 
 priv const BARE: i32 = 0
 priv const BOOLEAN: i32 = 1
@@ -55,7 +56,6 @@ priv const CONFLICTS: i32 = 3
 priv const IGNORED: i32 = 4
 priv const TRACKED: i32 = 5
 priv const PARSE_BOOL: i32 = 6
-priv const DETACHED: i32 = 7
 priv const ERROR_CLASS: i32 = 8
 priv const TRACKED_FILE: i32 = 9
 
@@ -84,6 +84,23 @@ priv fn text(repo: i64, operation: i32, key: str) -> Option<str> needs { Git } {
         if Git.text(repo, operation, name, mut large.slice_mut(0, n.to_u64())) != n { return .None }
         .Some(std.text.from_utf8_lossy(large))
     }
+}
+
+priv fn physical_path(path: str) -> str needs { Git, std.sys.Fs } fails { std.sys.IoError } {
+    let resolved = std.sys.Fs.resolve(path)?
+    if !(std.os.target() is .Windows) { return resolved }
+    let .Some(raw) = text(0, WINDOWS_PATH, resolved) else {
+        fail std.sys.IoError { path: path.clone(), kind: .NotFound }
+    }
+    let plain = slash(raw)
+    if plain.starts_with("//?/UNC/") { return "//${plain[8..plain.len()]}" }
+    if plain.starts_with("//?/") { return plain[4..plain.len()].clone() }
+    plain
+}
+
+priv fn canonical(path: str) -> Option<str> needs { Git, std.sys.Fs } {
+    let raw = physical_path(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(slash(raw))
 }
 
 priv fn config(repo: i64, key: str) -> Option<str> needs { Git } {

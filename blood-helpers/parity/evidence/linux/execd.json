@@ -28,6 +28,8 @@
     "hello": 1,
     "cli": 10,
     "provision.invalid": 33,
+    "provision.split": 1,
+    "pty.split": 1,
     "pty.invalid": 6,
     "pty.eof": 1,
     "pty.signal": 1,
@@ -45,6 +47,8 @@
     "adopt.v5.replaced": 1,
     "adopt.v6.preserved": 1,
     "adopt.v6.replaced": 1,
+    "terminal.split-scalars": 1,
+    "recovery.orphan-retired": 1,
     "control.multiplex": 1,
     "terminal.ndjson": 1,
     "terminal.flag": 1,
@@ -111,11 +115,33 @@
     "upstream.posix.serve_survives_client_disconnect_and_readopts_on_reconnect": 1,
     "upstream.posix.short_executor_reconnect_and_retirement": 1
   },
-  "source": "957a53bb03e8c87b5d1f4e15028cd06739fc827441f2cfb8a9e8fb0c7d8d84e0",
-  "reference": "217ecdc630fa0a5b30c8167c85f8f7889dc5a16d3c4e90e2054949d014369ab6",
+  "source": "fd1c3d1c1d40577e5ffd8f0bd3911f5ecde0f7e4ee08e5ad7ac7812a9a97b425",
+  "reference": "b5a18ea42e61c3011916e2735745903a2cb891c30bc583d25686b7e437e87086",
   "rust": "f1d486b2f9c2ed38bd8a2dcdc8a0852b13ef6a8d23b61b632e645c20229d2833",
-  "blood": "a995dc7cdc4b1d6bcb2074eb3b836b8d88bfed6447b0b52ad661f314a86510ad",
+  "blood": "c8205ae08b126544d18d1d516dbad1664ff8d0d21ea95fb1e55a7b31cc0a95b2",
   "hostd": "a6c92fdd49635e169fd824f993e48a280d2aec4d84a25b223b9c0777ac286c5b",
+  "elf": {
+    "arch": "arm64",
+    "static": false
+  },
+  "stack": {
+    "rust": {
+      "credstore": "40114179a9568d1a54f6b427a2fe71e7f46ab85c9dd0be24cbb796f344353c57",
+      "usage-scanner": "92704411daa700d28839ba5b6351f8f22561844512063f2df4f2e315a3c04178",
+      "relay-server": "a4cf1bc8b14e535703a972fda64fcb0b3e05279a084c639711a623de653b2309",
+      "git-helper": "01e94106ce2b15f8909ba1b753d9cc043a50e45073d2a8719937a2e61f9b9cc1",
+      "mcp-relay": "f6b1e5b15cf318dec17c563db204215507c9faf490ea059f1fba9ef5f7793125",
+      "execd": "f1d486b2f9c2ed38bd8a2dcdc8a0852b13ef6a8d23b61b632e645c20229d2833"
+    },
+    "blood": {
+      "credstore": "ba91bef6f6530fa3bc20027db93432312bbe8b020818f5357b6e1ab90703018a",
+      "usage-scanner": "c26c13df71536f1ca46b561faa8791ce641fc5dd9fe186dbd712f7e127f76094",
+      "relay-server": "30fb31460cc0c4c20101de47bffba9eba4db3ac0d9b831b430f77434e18ad641",
+      "git-helper": "4c467c18dce9ff8601bd2a1dbc5e64d9bb8393104ad2da13a9bb31df6041b1c4",
+      "mcp-relay": "c64243f85c6c1b200f21a322513c492228fead5f7992c7eb6c1b214c5ab123f7",
+      "execd": "c8205ae08b126544d18d1d516dbad1664ff8d0d21ea95fb1e55a7b31cc0a95b2"
+    }
+  },
   "inventoryHello": {
     "helper": "poracode-execd",
     "helperVersion": "0.5.0",

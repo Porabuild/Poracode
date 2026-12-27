@@ -39,7 +39,7 @@ priv fn handle(service: Service, req: Request) -> str
 
 priv fn complete(s: Service, move reply: str) needs { std.sys.Clock } {
     let _ = s.replies.send(move reply)
-    s.latest.store(childio.milliseconds(), .Release)
+    s.latest.store(wire.milliseconds(), .Release)
     let _ = s.active.fetch_sub(1, .AcqRel)
 }
 
@@ -61,7 +61,7 @@ priv fn write_replies(s: Service) needs { std.sys.Stdio } {
 priv fn clock_delay(s: Service, idle: u64) -> i32 needs { std.sys.Clock } {
     if idle == 0 { return if s.active.load(.Acquire) > 0 || (s.indexes.with { mut c => !c.entries.is_empty() }) { 15000 } else { -1 } }
     let elapsed = if s.active.load(.Acquire) > 0 { 0u64 }
-        else { childio.milliseconds().saturating_sub(s.latest.load(.Acquire)) }
+        else { wire.milliseconds().saturating_sub(s.latest.load(.Acquire)) }
     std.num.min(15000, idle.saturating_sub(elapsed)).to_i32()
 }
 
@@ -73,17 +73,16 @@ priv fn too_long() -> u8 needs { std.sys.Stdio } {
 priv fn read_requests(s: Service, idle: u64) -> u8 needs { childio.Input, std.sys.Clock, std.sys.Stdio } {
     let reader = childio.LineReader.new()
     loop {
-        let event = reader.read(REQUEST_LIMIT, clock_delay(s, idle))
+        let event = reader.read(REQUEST_LIMIT, clock_delay(s, idle), .Drain)
         match event {
             .Eof | .Error => return 0,
             .Idle => { sweep(s); if clock_delay(s, idle) == 0 { return 0 } },
             .Large(_) => return too_long(),
-            .Line { bytes, terminated } => {
-                if bytes.len() == REQUEST_LIMIT && terminated { return too_long() }
+            .Line { bytes, .. } => {
                 let line = bytes.to_str() catch { std.Malformed { .. } => continue }
-                let trimmed = line.trim()
+                let trimmed = wire.trim(line)
                 if trimmed.is_empty() { continue }
-                s.latest.store(childio.milliseconds(), .Release)
+                s.latest.store(wire.milliseconds(), .Release)
                 let req = parse_request(trimmed, .Serve) catch { Invalid { reason } => {
                     let _ = s.replies.send(failure(0, "Invalid request JSON: $reason"))
                     continue
@@ -101,7 +100,7 @@ priv fn read_requests(s: Service, idle: u64) -> u8 needs { childio.Input, std.sy
 
 priv fn daemon() -> u8 needs { Git, childio.Input, std.sys.Fs, std.sys.Env, std.sys.Stdio,
     std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
-    let idle = std.num.parse_u64((std.sys.Env.var("PORACODE_GIT_HELPER_IDLE_EXIT_MS") ?? "").trim()) ?? 0
+    let idle = std.num.parse_u64(wire.trim(std.sys.Env.var("PORACODE_GIT_HELPER_IDLE_EXIT_MS") ?? "")) ?? 0
     let queue = std.sync.Channel.new<Request>(64)
     let replies = std.sync.Channel.new<str>(4)
     let files = std.sync.Mutex.new(Map.new<str, FileCount>())
@@ -110,7 +109,7 @@ priv fn daemon() -> u8 needs { Git, childio.Input, std.sys.Fs, std.sys.Env, std.
         indexes, tree_gate: std.sync.Semaphore.new(1), file_gate: std.sync.Semaphore.new(1),
         queue, replies, files, opts: options(),
         active: std.sync.Atomic.new<u64>(0),
-        latest: std.sync.Atomic.new(childio.milliseconds())
+        latest: std.sync.Atomic.new(wire.milliseconds())
     }
     let status = scope {
         let writer = fork { write_replies(s) }

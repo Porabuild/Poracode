@@ -63,7 +63,7 @@ priv fn receive(mut r: Relay, line: str, now: u64) needs { std.sys.Stdio } {
     }
     let name = method.as_str() ?? ""
     let id = raw_id(line)
-    if name == "tools/call" && wire.field(params, "name").as_str() is .Some(tool) && contains(r.config.disabled, tool) {
+    if name == "tools/call" && wire.field(params, "name").as_str() is .Some(tool) && r.config.disabled.contains(tool) {
         emit(mut r, tool_error(id, "Tool disabled by Poracode: $tool"))
         return
     }
@@ -179,7 +179,7 @@ priv fn run_relay(cfg: Config, client: transport.Client) -> u8
     while Signals.number() == 0 && !r.closing {
         let n = childio.Input.read(if r.active.is_empty() && r.queue.is_empty() { 30 } else { 0 }, mut buf.slice_mut(0, 65536))
         if n == 0 || n == -1 { break }
-        let now = childio.milliseconds()
+        let now = wire.milliseconds()
         if n > 0 { enqueue_chunk(mut r, buf[0..n.to_u64()], now) }
         if r.closing { break }
         let wait = expire(mut r, now)

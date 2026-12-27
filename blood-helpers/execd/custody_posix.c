@@ -94,18 +94,30 @@ static int visible_namespace(void) {
     return valid && count == 1;
 }
 
+// A vanished bystander is benign. A missing unreaped leader means that
+// the kernel session cannot be inspected and must never establish proof.
+enum { PROC_UNKNOWN = -1, PROC_EXITED, PROC_LIVE, PROC_GONE };
+
+static int proc_error(int code) {
+    return (code == ENOENT || code == ESRCH) ? PROC_GONE : PROC_UNKNOWN;
+}
+
 static int session_of(pid_t pid, pid_t *sid) {
     char path[80], stat[8192];
     snprintf(path, sizeof(path), "/proc/%d/stat", pid);
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT || errno == ESRCH ? 0 : -1;
-    ssize_t n = read(fd, stat, sizeof(stat) - 1);
+    int fd;
+    do { fd = open(path, O_RDONLY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return proc_error(errno);
+    ssize_t n;
+    do { n = read(fd, stat, sizeof(stat) - 1); } while (n < 0 && errno == EINTR);
+    int error = errno;
     close(fd);
-    if (n <= 0) return -1;
+    if (n < 0) return proc_error(error);
+    if (!n) return PROC_UNKNOWN;
     stat[n] = 0;
     char *tail = strrchr(stat, ')'), state;
     if (!tail || sscanf(tail+1, " %c %*d %*d %d", &state, sid) != 2) return -1;
-    return state == 'Z' || state == 'X' ? 0 : 1;
+    return state == 'Z' || state == 'X' ? PROC_EXITED : PROC_LIVE;
 }
 
 static int send_member(pid_t pid, pid_t leader, int sig) {
@@ -114,7 +126,7 @@ static int send_member(pid_t pid, pid_t leader, int sig) {
     pid_t sid = 0;
     int state = session_of(pid, &sid);
     int ok = state >= 0;
-    if (state == 1 && (sid == leader || pid == leader))
+    if (state == PROC_LIVE && (sid == leader || pid == leader))
         ok = !syscall(SYS_pidfd_send_signal, fd, sig, NULL, 0) || errno == ESRCH;
     close(fd);
     return ok;
@@ -130,7 +142,7 @@ int pc_session(pid_t leader, int sig) {
     pid_t sid = 0;
     if (leader <= 1 || !visible_namespace()) return -1;
     int root = session_of(leader, &sid);
-    if (root < 0) return -1;
+    if (root == PROC_UNKNOWN || root == PROC_GONE) return -1;
     if (sid != leader) return root && sig && !send_member(leader, leader, sig) ? -1 : root;
     DIR *dir = opendir("/proc");
     if (!dir) return -1;
@@ -146,7 +158,7 @@ int pc_session(pid_t leader, int sig) {
         if (*end || pid <= 0 || pid > INT_MAX) continue;
         int live = session_of((pid_t)pid, &sid);
         if (live < 0) { found = -1; break; }
-        if (live && sid == leader) {
+        if (live == PROC_LIVE && sid == leader) {
             found = 1;
             if (sig && !send_member((pid_t)pid, leader, sig)) { found = -1; break; }
         }

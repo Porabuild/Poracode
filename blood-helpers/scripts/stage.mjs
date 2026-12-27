@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { spec as credentials } from "../../scripts/prepare-credstore.mjs";
 import { spec as git } from "../../scripts/prepare-git-helper.mjs";
 import { spec as relay } from "../../scripts/prepare-mcp-relay.mjs";
+import { spec as server } from "../../scripts/prepare-relay.mjs";
 import { spec as scanner } from "../../scripts/prepare-usage-scanner.mjs";
 import { gitSha } from "../../scripts/lib/native-helper-prepare.mjs";
 import {
@@ -35,7 +36,7 @@ const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const bin = join(root, "bin");
 const reports = existsSync(join(root, "tmp/evidence")) ? "tmp/evidence" : "parity/evidence";
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const targets = { darwin: "darwin-arm64", linux: "linux-arm64", windows: "win32-x64" };
+const platforms = ["darwin", "linux", "windows"];
 const version = gitSha(root);
 const date = new Date().toISOString();
 
@@ -50,16 +51,33 @@ function copy(source, dest) {
   chmodSync(dest, 0o755);
 }
 
-function artifact(platform, helper) {
-  const run = JSON.parse(readFileSync(join(root, reports, platform, helper + ".json"), "utf8"));
+function receipt(platform, helper) {
+  return JSON.parse(readFileSync(join(root, reports, platform, helper + ".json"), "utf8"));
+}
+
+function targetOf(platform) {
+  const { hello } = receipt(platform, "execd");
+  const name = platform === "windows" ? "win32" : platform;
+  assert.equal(hello.platform, name);
+  assert(["arm64", "x64"].includes(hello.arch));
+  return name + "-" + hello.arch;
+}
+
+function artifact(platform, helper, target) {
+  const run = receipt(platform, helper);
   const filename =
     "poracode-" +
     (helper === "relay-server" ? "relay" : helper) +
     (platform === "windows" ? ".exe" : "");
-  const path = join(bin, platform === "darwin" ? "" : targets[platform], filename);
+  const path = join(bin, process.platform === run.hello.platform ? "" : target, filename);
   const bytes = readFileSync(path);
   assert.equal(hash(bytes), run.blood, "binary differs from the verified release");
-  assert.equal(run.hello.platform + "-" + run.hello.arch, targets[platform]);
+  assert.equal(run.hello.platform + "-" + run.hello.arch, target);
+  if (platform === "linux") {
+    assert.equal(run.elf.arch, run.hello.arch, "ELF target differs from the verified release");
+    if (helper !== "execd")
+      assert.equal(run.elf.static, true, "portable Linux helper requires a dynamic loader");
+  }
   if (platform === "windows" && ["usage-scanner", "execd"].includes(helper)) {
     assert(
       isWindowsGuiExecutable(
@@ -87,7 +105,7 @@ function universal(helper, filename, reference) {
 }
 
 function assemble(base, platform) {
-  const target = targets[platform];
+  const target = targetOf(platform);
   const resources = join(base, target, "resources");
   const mac = platform === "darwin";
   const dir = mac ? "darwin-universal" : target;
@@ -95,10 +113,13 @@ function assemble(base, platform) {
     ["credstore", credentials],
     ["usage-scanner", scanner],
     ["mcp-relay", relay],
+    ["relay-server", server],
     ["git-helper", git],
   ]) {
-    const { path, run, filename } = artifact(platform, helper);
-    const destination = join(resources, helper === "credstore" ? "" : "wsl-helpers", helper);
+    const { path, run, filename } = artifact(platform, helper, target);
+    const child = relative(join(spec.repoRoot, "resources"), spec.resourcesRoot());
+    assert(child && !child.startsWith(".."), "unexpected resource root");
+    const destination = join(resources, child);
     const source = mac ? universal(helper, filename, run).source : path;
     const file = join(destination, dir, filename);
     copy(source, file);
@@ -113,8 +134,10 @@ function assemble(base, platform) {
     spec.verifyManifest(manifest, expected);
     assert(spec.manifestMatchesHello(manifest, run.hello));
     writeJson(join(destination, "manifest.json"), manifest);
+    // Keep the convenience standalone path alongside the packaged resource.
+    if (spec === server) copy(file, join(base, target, filename));
   }
-  const { path, run } = artifact(platform, "execd");
+  const { path, run } = artifact(platform, "execd", target);
   const dirName = join(resources, "execd");
   const entries = {};
   for (const arch of mac ? [target, "darwin-x64"] : [target]) {
@@ -127,8 +150,13 @@ function assemble(base, platform) {
       execFileSync("lipo", [source, "-thin", "x86_64", "-output", dest]);
       assert.equal(hash(readFileSync(dest)), entry.x64, "unverified Intel executor");
       chmodSync(dest, 0o755);
-      const hello = JSON.parse(execFileSync(dest, ["--hello"], { encoding: "utf8" }));
-      assert.deepEqual(hello, { ...run.hello, arch: "x64" });
+      for (const [flag, expected] of [
+        ["--hello", run.hello],
+        ["--hello-v6", run.inventoryHello],
+      ]) {
+        const hello = JSON.parse(execFileSync(dest, [flag], { encoding: "utf8" }));
+        assert.deepEqual(hello, { ...expected, arch: "x64" });
+      }
     }
     const data = readFileSync(dest);
     entries[arch] = { relativePath, bytes: data.length, sha256: hash(data) };
@@ -141,18 +169,12 @@ function assemble(base, platform) {
     targets: entries,
   });
   execdResource(dirName);
-  // The standalone relay is a server process, outside the app resources.
-  const remote = artifact(platform, "relay-server");
-  const remoteImage = mac
-    ? universal("relay-server", remote.filename, remote.run).source
-    : remote.path;
-  copy(remoteImage, join(base, target, remote.filename));
 }
 
 const selected = process.argv.slice(2);
-if (!selected.length) selected.push(...Object.keys(targets));
+if (!selected.length) selected.push(...platforms);
 assert(
-  selected.every((key) => Object.hasOwn(targets, key)),
+  selected.every((key) => platforms.includes(key)) && new Set(selected).size === selected.length,
   "expected darwin, linux or windows",
 );
 assert.equal(realpathSync(bin), bin);

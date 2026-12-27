@@ -106,14 +106,6 @@ priv fn owner(key: [u8], server: str) -> Option<str> needs { oscrypto.Native } {
     .Some(std.enc.hex_str(hash[0..12]))
 }
 
-priv fn uuid() -> Option<str> needs { oscrypto.Native } {
-    let bytes = oscrypto.random(16)?
-    bytes[6] = (bytes[6] & 15) | 64
-    bytes[8] = (bytes[8] & 63) | 128
-    let hex = std.enc.hex_str(bytes)
-    .Some("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
-}
-
 // An opaque visitor key partitions local admission counters. Only the peer
 // address is included. Forwarded headers must not influence the partition.
 priv fn visitor_key(salt: [u8], peer: str) -> str {
@@ -125,8 +117,7 @@ priv fn visitor_key(salt: [u8], peer: str) -> str {
     bytes.push_str(name)
     let out = ""
     for seed in [0xcbf29ce484222325u64, 0x84222325cbf29ce4u64] {
-        let hash = seed
-        for b in bytes.view_of() { hash = (hash ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+        let hash = std.hash.fnv1a_from(seed, bytes.view_of())
         std.text.push_hex_u64(mut out, hash, 16)
     }
     out

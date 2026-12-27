@@ -4,6 +4,7 @@ import importlib
 import json
 import sys
 from lab import HELPERS, Pair, SYSTEM, TMP
+from original_cases import paired
 
 
 def main():
@@ -22,6 +23,8 @@ def main():
         pair = Pair(helper)
         pair.hello()
         importlib.import_module("verify_" + helper.replace("-", "_")).run(pair)
+        if helper != "relay-server":
+            paired(pair)
         result = pair.result()
         dest.write_text(json.dumps(result, indent=2) + "\n")
         print(f"{helper}: {sum(pair.cases.values())} differential comparisons across {len(pair.cases)} cases")

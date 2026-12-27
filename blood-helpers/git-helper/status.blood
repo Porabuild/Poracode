@@ -77,7 +77,7 @@ priv fn changes(repo: i64, deadline: u64) -> Changes needs { Git, std.sys.Clock 
     let paths = Vec.filled<u8>(65536, 0)
     let bits = [0u32]
     for i in 0..count.to_u64() {
-        if childio.milliseconds() >= deadline { fail .Transient }
+        if wire.milliseconds() >= deadline { fail .Transient }
         let n = Git.entry(repo, i, mut bits, mut paths.slice_mut(0, 65536))
         if n <= 0 || n > 65536 { fail .Transient }
         let size = n.to_u64()
@@ -140,14 +140,14 @@ priv fn diff_stats(repo: i64, mode: i32, mut files: Vec<Change>) needs { Git } f
 }
 
 priv fn merge_message(repo: i64) -> Option<str> needs { Git, std.sys.Fs } {
-    let path = childio.path(text(repo, GIT_DIR, "")?, "MERGE_MSG")
+    let path = wire.path(text(repo, GIT_DIR, "")?, "MERGE_MSG")
     let data = std.sys.Fs.read_regular_bounded(path, 65536) catch { std.sys.IoError { .. } => return .None }
     let raw = data.to_str() ?? ""
     let lines: Vec<str> = []
     for piece in raw.split("\n") {
-        if !piece.trim().starts_with("#") { lines.push(piece.clone()) }
+        if !wire.trim(piece).starts_with("#") { lines.push(piece.clone()) }
     }
-    let clean = std.text.join(lines, "\n").trim()
+    let clean = wire.trim(std.text.join(lines, "\n")).to_owned()
     if clean.is_empty() { .None } else { .Some(clean) }
 }
 
@@ -161,7 +161,7 @@ priv fn status_json(full: bool, branch: Option<Branch>, rows: Changes, remote: s
     w.field_str("branch", b.name)
     if !b.head.is_empty() { w.field_str("headSha", b.head) }
     w.field_str("tracking", b.tracking)
-    w.field_bool("hasRemote", if full { !remote.trim().is_empty() } else { !b.tracking.is_empty() })
+    w.field_bool("hasRemote", if full { !wire.trim(remote).is_empty() } else { !b.tracking.is_empty() })
     if full && !b.head.is_empty() {
         w.field_str("remoteOutput", remote)
         w.field_bool("hasSshOverrides", ssh)
@@ -185,7 +185,7 @@ priv fn non_repo(full: bool) -> str { status_json(full, .None, Changes {}, "", f
 
 priv fn collect(path: str, req: Request, opts: Options, cache: std.sync.Mutex<Map<str, FileCount>>) -> str
     needs { Git, std.sys.Fs, std.sys.Clock } fails { Refusal } {
-    let deadline = childio.milliseconds().saturating_add(std.num.max(req.timeout, 250))
+    let deadline = wire.milliseconds().saturating_add(std.num.max(req.timeout, 250))
     if opts.inherited_config { fail .Fallback }
     let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         std.sys.IoError { .. } => return non_repo(req.full)
@@ -207,7 +207,7 @@ priv fn collect(path: str, req: Request, opts: Options, cache: std.sync.Mutex<Ma
         for item in mut rows.untracked { item.counts.added = insertions(cache, path, item.path) }
     }
     rows.work.append_move(std.mem.take(mut rows.untracked))
-    if childio.milliseconds() >= deadline { fail .Transient }
+    if wire.milliseconds() >= deadline { fail .Transient }
     let .Some(branch) = branch_info(repo) else { fail .Transient }
     let remote = if req.full { remote_output(repo, entries)? } else { "" }
     let ssh = req.full && (config(repo, "core.sshcommand").is_some() || config(repo, "ssh.variant").is_some())

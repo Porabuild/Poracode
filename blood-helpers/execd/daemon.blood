@@ -19,6 +19,7 @@ priv struct Daemon {
     ending: u64 = 0,
     reply: bool = false,
     fatal: bool = false,
+    unjoined: bool = false,
     closed: bool = false
 }
 
@@ -146,7 +147,8 @@ priv fn handle_control(mut d: Daemon, c: Command, now: u64)
             recover(mut d, c, now)?
             return
         }
-        if !d.opened || c.kind == "inventory" { fail .Corrupt }
+        let shutdown = std.os.target() is .Windows && c.kind == "shutdown" && d.offered.epoch != 0
+        if (!d.opened && !shutdown) || c.kind == "inventory" { fail .Corrupt }
         if std.os.target() is .Windows && c.kind != "shutdown" { d.snapshot = Snapshot {} }
     }
     match c.kind {
@@ -177,27 +179,38 @@ priv fn handle_control(mut d: Daemon, c: Command, now: u64)
 priv fn receive(mut d: Daemon, mut l: Listener, now: u64) -> bool
     needs { Channel, Platform, Sqlite, Kernel, std.sys.Stdio } {
     let active = false
-    if !d.pressure.waiting.is_empty() && d.current.queued.len() < 8 {
-        try { drain_starts(mut d, 8, now)? } catch {
-            StoreError.Corrupt | StoreError.Busy => { reject_request(mut d, now, false); return true }
-        }
-    }
     for _ in 0..64 {
         if d.current.handle == 0 || d.ending != 0 { break }
-        match read_line(mut d.current, mut l.scratch) {
-            .Idle => break,
-            .Closed => { disconnect(mut d, now); break },
-            .Oversized => { reject_request(mut d, now, false); break },
-            .Data(raw) => {
-                let cmd = request(raw, d.cfg) catch { Invalid.Rejected => { reject_request(mut d, now, false); break } }
-                let recovery_error = !d.opened || cmd.kind == "inventory" || cmd.kind == "inventory-next"
-                    || cmd.kind == "inventory-commit" || cmd.kind == "open"
-                try { if !defer_request(mut d, cmd, now)? { handle_control(mut d, cmd, now)? } } catch {
-                    StoreError.Corrupt | StoreError.Busy => { reject_request(mut d, now, recovery_error); break }
+        let held = d.pressure.held.is_some()
+        let next = dispatch(held, !d.pressure.waiting.is_empty(), d.current.queued.len())
+        if next == .Blocked { break }
+        if next == .Admit {
+            try { drain_starts(mut d, 1, now)? } catch {
+                StoreError.Corrupt | StoreError.Busy => { reject_request(mut d, now, false); break }
+            }
+            active = true
+            continue
+        }
+        let cmd = if next == .Held {
+            let .Some(saved) = std.mem.replace(mut d.pressure.held, .None) else { break }
+            saved
+        } else {
+            match read_line(mut d.current, mut l.scratch) {
+                .Idle => break,
+                .Closed => { disconnect(mut d, now); break },
+                .Oversized => { reject_request(mut d, now, false); break },
+                .Data(raw) => request(raw, d.cfg) catch {
+                    Invalid.Rejected => { reject_request(mut d, now, false); break }
                 }
-                active = true
             }
         }
+        let recovery_error = recovery_control(d, cmd)
+        try {
+            if held || !defer_request(mut d, cmd, now)? { handle_control(mut d, cmd, now)? }
+        } catch {
+            StoreError.Corrupt | StoreError.Busy => { reject_request(mut d, now, recovery_error); break }
+        }
+        active = true
     }
     active
 }
@@ -215,8 +228,13 @@ priv fn stopped(mut d: Daemon, now: u64) -> bool needs { Sqlite } {
     if !d.streams.active.is_empty() { return false }
     if !d.closed {
         d.closed = true
-        try { close_instance(d.store.db, d.cfg.instance)? }
-        catch { StoreError.Corrupt | StoreError.Busy => { d.fatal = true } }
+        if d.unjoined {
+            // Keep the durable instance open for reconciliation on restart.
+            d.fatal = true
+        } else {
+            try { close_instance(d.store.db, d.cfg.instance)? }
+            catch { StoreError.Corrupt | StoreError.Busy => { d.fatal = true } }
+        }
         if d.reply && !d.fatal { emit(mut d, "shutdown-complete", "") }
     }
     d.current.failed || d.current.bytes == 0
@@ -225,7 +243,7 @@ priv fn stopped(mut d: Daemon, now: u64) -> bool needs { Sqlite } {
 priv fn run_service(mut d: Daemon, mut l: Listener)
     needs { Platform, Channel, Sqlite, Kernel, oscrypto.Native, std.sys.Stdio, std.sys.Clock } {
     loop {
-        let now = clock_ms()
+        let now = wire.milliseconds()
         let active = false
         if d.ending == 0 {
             active = connections(mut d, mut l, now)

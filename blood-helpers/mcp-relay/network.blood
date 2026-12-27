@@ -67,7 +67,10 @@ priv fn read_head(mut t: Transfer) -> i32 needs { transport.Native } {
     let state = transport.Native.state(t.handle)
     if t.status != 0 { return state }
     let _ = transport.drain(t.handle, true, mut t.head)
-    if state != 0 || std.bytes.find(t.head, 0, t.head.len(), "\r\n\r\n") < t.head.len() {
+    // A previous 1xx response may already have a complete header. Wait for
+    // the terminating empty line of the current status block.
+    if state != 0 || (t.head.len() >= 4 &&
+        std.bytes.load_u32_be(t.head, t.head.len() - 4) == 0x0d0a0d0a) {
         let status = transport.Native.status(t.handle)
         if status >= 200 {
             t.status = status

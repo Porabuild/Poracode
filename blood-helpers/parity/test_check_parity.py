@@ -83,6 +83,52 @@ class VerificationTests(unittest.TestCase):
                     self.assertFalse(check("execd", spec, ["windows"], self.directory, live=False))
                 self.assertIn("windows/" + case, out.getvalue())
 
+    def test_cannot_remove_a_wire_command_even_if_scenarios_are_shared(self):
+        del self.spec["commands"]["unseal"]
+        self.verify(False, "missing wire commands")
+
+    def test_binary_contract_must_use_its_corresponding_case(self):
+        self.spec["rustTests"]["tests/cli.rs::hello_and_status_report_the_vault_backed_helper"] = ["status"]
+        self.verify(False, "must exercise its original executable contract")
+
+    def test_stack_cannot_mix_images_from_another_run(self):
+        evidence = TMP if (TMP / "evidence").exists() else HERE
+        for path in (evidence / "evidence/darwin").glob("*.json"):
+            (self.filename.parent / path.name).write_bytes(path.read_bytes())
+        filename = self.filename.parent / "execd.json"
+        receipt = read_json(filename)
+        receipt["stack"]["blood"]["mcp-relay"] = "0" * 64
+        filename.write_text(json.dumps(receipt), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            spec = read_json(LEDGER)["helpers"]["execd"]
+            self.assertFalse(check("execd", spec, ["darwin"], self.directory, live=False))
+        self.assertIn("complete stack image evidence", out.getvalue())
+
+    def test_compiler_and_host_source_closure(self):
+        from lab import HELPERS, NATIVE, ROOT, source_paths
+        reference = source_paths("execd", rust=True)
+        for path in ("hostdb-writer/Cargo.toml", "chrome-native-host/Cargo.toml", "mcp-relay/Cargo.toml",
+                     "rust-toolchain.toml", ".cargo/config.toml", "../package.json"):
+            self.assertIn((NATIVE / path).resolve(), reference)
+        stack = source_paths("execd")
+        for helper in HELPERS:
+            self.assertIn(ROOT / helper / "main.blood", stack)
+        mcp = source_paths("mcp-relay")
+        self.assertIn(ROOT / "scripts/mcp_recovery.py", mcp)
+        self.assertNotIn(ROOT / "scripts/verify_git_helper.py", mcp)
+        self.assertNotIn(ROOT / "crypto/package.blood", mcp)
+
+    def test_linux_cannot_stage_a_dynamic_portable_image(self):
+        evidence = TMP if (TMP / "evidence").exists() else HERE
+        receipt = read_json(evidence / "evidence/linux/credstore.json")
+        receipt["elf"]["static"] = False
+        path = self.directory / "linux/credstore.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(check("credstore", self.spec, ["linux"], self.directory, live=False))
+        self.assertIn("requires static linkage", out.getvalue())
+
     def test_duplicate_fields_are_invalid(self):
         self.filename.write_text('{"cases":{"probe":10,"probe":1}}', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "duplicate key"):

@@ -29,60 +29,7 @@ priv struct FileInfo {
     size: u64
 }
 
-priv struct Invalid { reason: str }
-
-priv fn required(obj: std.json.DocNode, key: str) -> std.json.DocNode from { obj } fails { Invalid } {
-    let .Some(v) = obj.get(key) else { fail Invalid { reason: "missing field ${wire.quoted(key)}" } }
-    v
-}
-
-priv fn require_str(obj: std.json.DocNode, key: str) -> str fails { Invalid } {
-    let .Some(value) = required(obj, key)?.as_str() else { fail Invalid { reason: "expected a string" } }
-    value
-}
-
-priv fn optional_str(obj: std.json.DocNode, key: str) -> Option<str> fails { Invalid } {
-    if obj.get(key) is .Some(value) && !value.is_null() { return .Some(require_str(obj, key)?) }
-    .None
-}
-
-priv fn strings(arr: std.json.DocNode) -> Vec<str> fails { Invalid } {
-    if !arr.is_array() { fail Invalid { reason: "expected a sequence" } }
-    let out: Vec<str> = []
-    let it = arr.elems()
-    while it.next(arr) is .Some(item) {
-        let .Some(text) = item.as_str() else { fail Invalid { reason: "expected a string" } }
-        out.push(text)
-    }
-    out
-}
-
 priv fn counters() -> Vec<str> { ["input", "output", "cacheRead", "cacheWrite"] }
-
-priv fn parse_fields(obj: std.json.DocNode) -> Fields fails { Invalid } {
-    let time = optional_str(obj, "timestampField")?
-    let dedup = if obj.get("dedupKeyFields") is .Some(keys) { strings(keys)? } else { [] }
-    let model = require_str(obj, "modelField")?
-    let tokens = required(obj, "tokenFields")?
-    let paths: Vec<str> = []
-    for key in counters() { paths.push(require_str(tokens, key)?) }
-    let usage = optional_str(obj, "usageField")?
-    let filter: Option<Filter> = .None
-    if obj.get("recordType") is .Some(f) && !f.is_null() {
-        filter = .Some(Filter { field: require_str(f, "field")?, value: required(f, "value")?.to_value() })
-    }
-    Fields { time, dedup, model, token_paths: paths, usage, filter }
-}
-
-priv fn parse_request(root: std.json.DocNode) -> Request fails { Invalid } {
-    let roots = strings(required(root, "roots")?)?
-    let .Some(since_ms) = required(root, "sinceMs")?.as_i64() else { fail Invalid { reason: "expected i64" } }
-    let .Some(now_ms) = required(root, "nowMs")?.as_i64() else { fail Invalid { reason: "expected i64" } }
-    let previous = optional_str(root, "previousSignature")?
-    let cache = optional_str(root, "cachePath")?
-    let spec = parse_fields(required(root, "fieldSpec")?)?
-    Request { roots, since_ms, now_ms, previous, cache, spec }
-}
 
 // The inventory hashes the serde representation including defaults, nulls
 // and declaration order, independently of the order in the incoming request.

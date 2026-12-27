@@ -59,7 +59,7 @@ priv fn send_request(mut hub: Hub, mut p: Peer, req: Request, body: [u8], socket
         reply(mut p, 429, "relay admission limit")
         return
     }
-    let .Some(id) = uuid() else {
+    let .Some(id) = oscrypto.uuid() else {
         if socket { close_ws(mut p, 1012, "server offline") } else { reply(mut p, 502, "relay error") }
         return
     }
@@ -82,7 +82,8 @@ priv fn send_request(mut hub: Hub, mut p: Peer, req: Request, body: [u8], socket
         hub.pending.insert(id, p.fd)
         p.mode = .Pending
         let long = p.route.forward.is_none() && removal(req.method, p.route.target, body)
-        p.deadline = hub.now + (if long { std.num.max(300000, hub.request_ms) } else { hub.request_ms })
+        p.request_ms = if long && hub.request_ms > 0 { std.num.max(300000, hub.request_ms) } else { hub.request_ms }
+        p.deadline = request_deadline(hub.now, p.request_ms)
     }
 }
 

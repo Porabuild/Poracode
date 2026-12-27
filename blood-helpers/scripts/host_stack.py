@@ -1,9 +1,9 @@
 """Run one Rust host, switching all six helper binaries as a single unit."""
 import argparse
-import http.client
 import json
 import secrets
 import sqlite3
+import subprocess as sp
 import time
 import uuid
 from pathlib import Path
@@ -11,25 +11,17 @@ from pathlib import Path
 import hostd
 import rpc
 from lab import (BIN, EXT, HELPERS, NAMES, RUST, SYSTEM, WINDOWS, compact, digest, executable,
-                 identical, require, sandbox)
-from verify_git_helper import alive, helper_pid, repo
+                 alive, helper_pid, identical, require, sandbox, stack_images)
+from verify_git_helper import repo
 from verify_mcp_relay import normalize_result, server, stdio
 from verify_relay_server import relay
 from verify_usage_scanner import record, snapshot
 
 
 def terminal_post(client, route, body):
-    ready = client.ready
-    conn = http.client.HTTPConnection(ready["host"], ready["port"], timeout=35)
-    try:
-        headers = {"Authorization": "Bearer " + client.token, "Content-Type": "application/json",
-                   "x-poracode-protocol-version": "17", "x-poracode-command-id": str(uuid.uuid4())}
-        conn.request("POST", route, compact(body), headers)
-        result = conn.getresponse()
-        data = result.read()
-        require(result.status == 200 and json.loads(data).get("ok"), f"terminal route {result.status}: {data[:250]!r}")
-    finally:
-        conn.close()
+    headers = {"x-poracode-protocol-version": "17", "x-poracode-command-id": str(uuid.uuid4())}
+    result = client.post(route, body, headers=headers, timeout=35)
+    require(result.get("ok"), f"terminal route failed: {route}")
 
 
 def terminal(client, location):
@@ -66,9 +58,7 @@ def packaged(base, target):
     resources = base / "resources"
     for helper in HELPERS:
         filename = NAMES[helper] + EXT
-        if helper == "relay-server":
-            path = base / filename
-        elif helper == "execd":
+        if helper == "execd":
             parent = resources / "execd"
             manifest = json.loads((parent / "manifest.json").read_bytes())
             entry = manifest["targets"][target]
@@ -77,12 +67,16 @@ def packaged(base, target):
             identical("staged executor bytes", entry["bytes"], path.stat().st_size)
             identical("staged executor hash", entry["sha256"], digest(path))
         else:
-            parent = resources if helper == "credstore" else resources / "wsl-helpers"
             directory = "darwin-universal" if SYSTEM == "darwin" else target
-            manifest = json.loads((parent / helper / "manifest.json").read_bytes())
+            parent = resources / {"credstore": "credstore", "relay-server": "relay"}.get(helper, "wsl-helpers/" + helper)
+            manifest = json.loads((parent / "manifest.json").read_bytes())
             require(directory in manifest["targets"], "staged target missing")
             identical("staged manifest helper", NAMES[helper], manifest["helper"])
-            path = parent / helper / directory / filename
+            path = parent / directory / filename
+            if helper == "relay-server":
+                standalone = base / filename
+                require(standalone.is_file() and standalone.resolve() == standalone, "invalid standalone relay")
+                identical("relay copy", digest(path), digest(standalone))
         require(path.is_file() and path.resolve() == path, "invalid staged executable")
         paths[helper] = path
     return exercise_paths(paths)
@@ -142,6 +136,7 @@ def exercise_paths(paths):
 
 
 def all_helpers(pair, root, env):
+    pair.stack = stack_images()
     pair.compare("hostd.all-six", lambda binary: exercise(binary.parent))
 
 
@@ -151,7 +146,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
     baseline = exercise(RUST)
     if args.stage:
-        target = {"darwin": "darwin-arm64", "windows": "win32-x64", "linux": "linux-arm64"}[SYSTEM]
+        with sandbox("target") as (root, env):
+            raw = sp.check_output([executable(RUST, "execd"), "--hello"], cwd=root, env=env, timeout=10)
+        hello = json.loads(raw)
+        identical("target platform", "win32" if WINDOWS else SYSTEM, hello["platform"])
+        require(hello["arch"] in ("x64", "arm64"), "unsupported target")
+        target = hello["platform"] + "-" + hello["arch"]
         base = args.stage.resolve() / target
         identical("staged helpers", baseline, packaged(base, target))
         if SYSTEM == "darwin":

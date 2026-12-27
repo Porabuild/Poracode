@@ -78,7 +78,7 @@ test "untrusted response metadata cannot add a second HTTP header" {
     assert response_head(doc.root(), .None).is_none()
     let cookies = std.json.Doc.parse(r#"{"status":200,"headers":{},"setCookies":["a\nb"]}"#)?
     assert response_head(cookies.root(), .Some(0)).is_none()
-    assert !header_token("bad:key")
+    assert !wire.header_token("bad:key")
 }
 
 test "thread removal uses the longer window only on matching routes" {
@@ -87,4 +87,33 @@ test "thread removal uses the longer window only on matching routes" {
     assert removal("POST", "/api/environments/e/proxy/api/threads/t/command?q=2", data)
     assert !removal("POST", "/api/threads/t/command", r#"{"kind":"read"}"#)
     assert !removal("GET", "/api/threads/t/command", data)
+}
+
+test "partial progress extends the socket deadline, repeated stalls do not" {
+    let peer = Peer { fd: -1 }
+    peer.output.push_str("frame")
+    after_write(mut peer, 100, 0)
+    assert peer.blocked == 30100
+    after_write(mut peer, 600, 0)
+    assert peer.blocked == 30100
+    peer.sent = 2
+    after_write(mut peer, 30050, 2)
+    assert peer.blocked == 60050
+}
+
+test "a stream keeps its request interval until complete writes" {
+    let peer = Peer { fd: -1, mode: .Stream, request_ms: 300000, deadline: 300050 }
+    peer.output.push_str("headabcdef")
+    peer.stream_parts.push_back(4)
+    peer.stream_parts.push_back(6)
+    peer.sent = 2
+    after_write(mut peer, 4000, 2)
+    assert peer.deadline == 300050 && peer.blocked == 0
+    peer.sent = 7
+    after_write(mut peer, 5000, 5)
+    assert peer.deadline == 305000 && peer.stream_parts.len() == 1
+    peer.sent = 10
+    after_write(mut peer, 8000, 3)
+    assert peer.deadline == 308000 && peer.stream_parts.is_empty()
+    assert request_deadline(100, 0) == std.u64.MAX
 }

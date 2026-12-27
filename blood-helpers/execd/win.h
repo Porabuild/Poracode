@@ -37,6 +37,7 @@ static inline uint64_t pc_creation(HANDLE process) {
 
 typedef struct pc_job pc_job;
 pc_job *pc_capture(HANDLE job);
+void pc_capture_root(pc_job *capture, DWORD pid, HANDLE process);
 void pc_capture_stop(pc_job *capture);
 void pc_capture_current(pc_job *capture);
 int32_t pc_all_ended(pc_job *capture);

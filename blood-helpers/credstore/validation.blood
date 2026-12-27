@@ -43,11 +43,7 @@ pub fn valid_target(service: str, account: str) -> bool {
     for prefix in ["Claude Code-credentials", "Claude Code-custom-oauth-credentials", "Claude Code-local-oauth-credentials"] {
         if service == prefix { return true }
         if service.starts_with(prefix) && service.len() == prefix.len() + 9 && service.byte(prefix.len()) == 45 {
-            for i in prefix.len() + 1..service.len() {
-                let b = service.byte(i)
-                if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
-            }
-            return true
+            return std.enc.is_lower_hex(service[prefix.len() + 1..service.len()])
         }
     }
     false

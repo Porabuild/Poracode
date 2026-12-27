@@ -6,12 +6,13 @@ wchar_t *pc_environment(pc_launch *a);
 
 typedef struct {
     DWORD pid;
+    int cleanup_failed;
     HANDLE job, process, thread, input, output, errors, closing;
     HANDLE writer, write_ready;
     pc_job *capture;
     HPCON console;
     uint64_t ticks;
-    volatile LONG stopping, busy, broken;
+    volatile LONG owners, stopping, busy, broken;
     DWORD size;
     uint8_t bytes[16384];
 } pc_child;
@@ -23,6 +24,17 @@ void pc_ex_close_bootstrap(void) {
     if (SetStdHandle(STD_INPUT_HANDLE, NULL)) pc_close_handle(&old);
 }
 
+// The writer shares only its pipe, event and bounded buffer with the owner.
+// Its reference survives a failed retirement, so emergency cleanup cannot
+// free the backing storage under a blocked synchronous WriteFile.
+static void release_child(pc_child *p) {
+    if (InterlockedDecrement(&p->owners) != 0) return;
+    pc_close_handle(&p->write_ready);
+    pc_close_handle(&p->input);
+    SecureZeroMemory(p, sizeof(*p));
+    free(p);
+}
+
 // A blocked anonymous pipe never blocks the authority loop. At most one
 // bounded write is in the kernel for this child. The rest stays in Blood.
 static DWORD WINAPI write_input(void *arg) {
@@ -30,7 +42,7 @@ static DWORD WINAPI write_input(void *arg) {
     while (WaitForSingleObject(p->write_ready, INFINITE) == WAIT_OBJECT_0) {
         if (InterlockedCompareExchange(&p->stopping, 0, 0)) break;
         DWORD at = 0;
-        while (at < p->size) {
+        while (at < p->size && !InterlockedCompareExchange(&p->stopping, 0, 0)) {
             DWORD sent;
             if (!WriteFile(p->input, p->bytes + at, p->size - at, &sent, NULL) || !sent) {
                 InterlockedExchange(&p->broken, 1);
@@ -41,6 +53,7 @@ static DWORD WINAPI write_input(void *arg) {
         SecureZeroMemory(p->bytes, p->size);
         InterlockedExchange(&p->busy, 0);
     }
+    release_child(p);
     return 0;
 }
 
@@ -50,7 +63,7 @@ static DWORD WINAPI shutdown_console(void *arg) {
 }
 
 int32_t pc_ex_start(pc_child *p) {
-    if (!p->thread || ResumeThread(p->thread) == (DWORD)-1) return 0;
+    if (!p->pid || !p->thread || ResumeThread(p->thread) == (DWORD)-1) return 0;
     pc_close_handle(&p->thread);
     return 1;
 }
@@ -63,45 +76,63 @@ void pc_ex_signal(pc_child *p, int32_t number) {
     }
 }
 
+static void stop_writer(pc_child *p) {
+    if (!p->writer) return;
+    InterlockedExchange(&p->stopping, 1);
+    SetEvent(p->write_ready);
+    CancelSynchronousIo(p->writer);
+}
+
+static int close_console(pc_child *p) {
+    if (!p->console) return 1;
+    // The closer owns only HPCON. Never give it a pointer to the child.
+    p->closing = CreateThread(NULL, 65536, shutdown_console, p->console, 0, NULL);
+    if (!p->closing) return 0;
+    p->console = NULL;
+    return 1;
+}
+
 int32_t pc_ex_reap(pc_child *p) {
     if (WaitForSingleObject(p->process, 0) != WAIT_OBJECT_0) return 0;
-    if (p->console) {
-        // ClosePseudoConsole may synchronously flush output. Its reader is
-        // the authority loop, so let that loop drain while the close runs.
-        p->closing = CreateThread(NULL, 65536, shutdown_console, p->console, 0, NULL);
-        if (!p->closing) return 0;
-        p->console = NULL;
-    }
-    return 1;
+    stop_writer(p);
+    return close_console(p);
+}
+
+static int joined(HANDLE worker) {
+    if (!worker) return 1;
+    DWORD status = WaitForSingleObject(worker, 0);
+    return status == WAIT_OBJECT_0 ? 1 : status == WAIT_TIMEOUT ? 0 : -1;
 }
 
 void pc_ex_close(pc_child *p) {
     if (!p) return;
-    if (p->job && p->process) {
-        pc_ex_signal(p, 9);
-        WaitForSingleObject(p->process, 1000);
-    }
-    if (p->writer) {
-        InterlockedExchange(&p->stopping, 1);
-        SetEvent(p->write_ready);
-        while (WaitForSingleObject(p->writer, 10) == WAIT_TIMEOUT) CancelSynchronousIo(p->writer);
-        pc_close_handle(&p->writer);
-    }
-    pc_close_handle(&p->write_ready);
-    pc_close_handle(&p->input);
+    if (p->job && p->process) pc_ex_signal(p, 9);
+    stop_writer(p);
+    pc_close_handle(&p->writer);
     pc_close_handle(&p->output);
     pc_close_handle(&p->errors);
-    if (p->console) ClosePseudoConsole(p->console);
-    if (p->closing) {
-        WaitForSingleObject(p->closing, INFINITE);
-        pc_close_handle(&p->closing);
-    }
+    if (!close_console(p)) ClosePseudoConsole(p->console);
+    // Normal proof requires a joined closer and writer in pc_ex_empty.
+    // On emergency cleanup the independent workers can finish after release.
+    pc_close_handle(&p->closing);
     pc_capture_stop(p->capture);
     pc_close_handle(&p->thread);
     pc_close_handle(&p->process);
     pc_close_handle(&p->job);
-    SecureZeroMemory(p, sizeof(*p));
-    free(p);
+    release_child(p);
+}
+
+// A failed, reserved launch still owns a job. Leave it on the controller
+// until its handles signal AND job accounting catches up. A zero PID marks
+// an unstartable reservation, never a process that can be resumed.
+static void cancel_launch(pc_child *p) {
+    pc_capture_current(p->capture);
+    p->pid = 0;
+    p->cleanup_failed = !TerminateJobObject(p->job, 1);
+    stop_writer(p);
+    pc_close_handle(&p->output);
+    pc_close_handle(&p->errors);
+    if (!close_console(p)) p->cleanup_failed = 1;
 }
 
 int64_t pc_ex_spawn(const uint8_t *bytes, size_t size, uint64_t argc, uint64_t envc,
@@ -112,6 +143,7 @@ int64_t pc_ex_spawn(const uint8_t *bytes, size_t size, uint64_t argc, uint64_t e
     wchar_t *cmd = pc_command(&a), *env = pc_environment(&a);
     free(a.argv);
     pc_child *p = calloc(1, sizeof(*p));
+    if (p) p->owners = 1;
     HANDLE in = NULL, out = NULL, err = NULL;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
     BOOL initialized = FALSE;
@@ -127,6 +159,7 @@ int64_t pc_ex_spawn(const uint8_t *bytes, size_t size, uint64_t argc, uint64_t e
     if (!p->job || GetLastError() == ERROR_ALREADY_EXISTS) goto done;
     reserved = 1;
     p->capture = pc_capture(p->job);
+    if (!p->capture) goto done;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!SetInformationJobObject(p->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) goto done;
@@ -172,9 +205,13 @@ int64_t pc_ex_spawn(const uint8_t *bytes, size_t size, uint64_t argc, uint64_t e
     p->process = process.hProcess;
     p->pid = process.dwProcessId;
     p->thread = process.hThread;
+    pc_capture_root(p->capture, p->pid, p->process);
     if (!(p->ticks = pc_creation(p->process))) goto done;
     p->write_ready = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!p->write_ready || !(p->writer = CreateThread(NULL, 65536, write_input, p, 0, NULL))) goto done;
+    if (!p->write_ready) goto done;
+    InterlockedIncrement(&p->owners);
+    p->writer = CreateThread(NULL, 65536, write_input, p, 0, NULL);
+    if (!p->writer) { release_child(p); goto done; }
     if (!gated && !pc_ex_start(p)) goto done;
     success = 1;
 done:
@@ -187,7 +224,10 @@ done:
     pc_close_handle(&in);
     pc_close_handle(&out);
     pc_close_handle(&err);
-    if (!success) { pc_ex_close(p); return reserved ? -1 : 0; }
+    if (!success) {
+        if (!reserved || !gated) { pc_ex_close(p); return 0; }
+        cancel_launch(p);
+    }
     return (int64_t)(intptr_t)p;
 }
 
@@ -202,7 +242,7 @@ int64_t pc_ex_read(pc_child *p, uint8_t errors, uint8_t *data, size_t size) {
         DWORD code = GetLastError();
         return code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED ? 0 : -1;
     }
-    if (!n) return -2;
+    if (!n || !size) return -2;
     if (n > size) n = (DWORD)size;
     return ReadFile(pipe, data, n, &n, NULL) ? (int64_t)n : -1;
 }
@@ -231,7 +271,15 @@ int64_t pc_ex_exited(pc_child *p) {
 }
 
 int32_t pc_ex_empty(pc_child *p) {
-    if (WaitForSingleObject(p->process, 0) != WAIT_OBJECT_0) return 0;
+    if (p->cleanup_failed) return -1;
+    int root = joined(p->process);
+    if (root != 1) return root;
+    if (p->console) return -1;
+    int writer = joined(p->writer);
+    if (!writer) stop_writer(p);
+    if (writer != 1) return writer;
+    int closer = joined(p->closing);
+    if (closer != 1) return closer;
     return pc_all_ended(p->capture);
 }
 
@@ -241,6 +289,7 @@ void pc_ex_wait(pc_child *p, int32_t input, int32_t writing, int32_t timeout) {
 }
 
 int32_t pc_ex_stop(pc_child *p, int32_t number) {
-    pc_ex_signal(p, number);
-    return 1;
+    (void)number;
+    pc_capture_current(p->capture);
+    return TerminateJobObject(p->job, 1) != 0;
 }

@@ -12,6 +12,10 @@
 #include <string.h>
 #include <stdio.h>
 
+#ifdef _WIN32
+int64_t pc_win_path(const char *path, uint8_t *out, size_t cap);
+#endif
+
 typedef struct {
     git_repository *repo;
     git_config *config;

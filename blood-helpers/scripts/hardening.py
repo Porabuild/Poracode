@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import subprocess as sp
 from pathlib import Path
 import socket
 import tempfile
 
 from executor import local_endpoint, provision
-from lab import BIN, ROOT, WINDOWS, compact, executable, identical, require, running, sandbox
+from lab import BIN, ROOT, SYSTEM, WINDOWS, compact, executable, identical, require, running, sandbox
 from verify_credstore import DELETE, GET, KEY, OTHER, SEAL, VAULT, invoke
 from verify_mcp_relay import ask, finish, message, proxy, proxy_config, send, stdio
 from verify_relay_server import relay, response
@@ -116,10 +118,48 @@ def cursor_cycle():
             finish(child)
 
 
+def schannel_revocation():
+    from mcp_http import fixture
+    from tls_fixture import certificates
+    from verify_mcp_relay import network, payload, probe
+
+    with sandbox("revocation") as (root, env), certificates() as pki:
+        local = env | {"SSL_CERT_FILE": str(pki / "ca.pem")}
+        # Same issuing CA, loopback address and signed CRL. Only the second
+        # certificate's serial is revoked. No request may reach its handler.
+        for certificate in ("local", "revoked"):
+            with fixture(pki=pki, certificate=certificate) as mock:
+                result = probe(executable(BIN, "mcp-relay"), root, local, payload(network(mock)))
+                if certificate == "local":
+                    require(result["status"] == "available" and mock.calls, "valid endpoint unavailable")
+                else:
+                    require(result["status"] == "unavailable" and not mock.calls, "revoked endpoint accepted")
+
+
+def custody_faults():
+    # Keep fault injection out of the shipped code and differential receipts.
+    from lab import TMP, isolated
+    from rust_contracts import run_directory
+    TMP.mkdir(exist_ok=True)
+    with run_directory(TMP) as root:
+        env = isolated(root)
+        source = ROOT / "scripts/fixtures" / ("custody_" + SYSTEM + ".c")
+        output = root / ("kernel.exe" if WINDOWS else "kernel")
+        flags = ["--target=x86_64-pc-windows-msvc", "-fms-runtime-lib=static", "-ladvapi32"] if WINDOWS else []
+        sp.run([os.environ.get("BLOOD_CC", "clang"), "-std=c11", "-O2", source, "-o", output, *flags],
+               cwd=root, check=True, timeout=30)
+        sp.run([output], cwd=root, env=env, check=True, timeout=15)
+
+
 if __name__ == "__main__":
     checks = [concurrent_seals, relay_boundaries, cursor_cycle]
     if not WINDOWS:
         checks.extend([linked_record, occupied_endpoint])
+    if WINDOWS:
+        from executor_faults import windows_drain
+        checks.extend([windows_drain, schannel_revocation])
+    if SYSTEM in ("windows", "linux"):
+        checks.append(custody_faults)
     for check in checks:
         check()
         print(check.__name__, "passed", flush=True)

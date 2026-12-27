@@ -53,7 +53,7 @@ test "SSE message endpoints cannot redirect credentials to a different origin" {
         assert resolve_endpoint(base, path).is_none()
     }
     assert !transport.valid_value("token\r\nX-Second: value")
-    assert !transport.valid_name("x header")
+    assert !wire.header_token("x header")
 }
 
 test "UTF-16 line cap counts replacement characters and astral values incrementally" {

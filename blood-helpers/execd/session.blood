@@ -12,11 +12,7 @@ priv fn boot_id(session: str) -> str {
     if parts.len() != 3 { return "" }
     if std.os.target() is .Windows {
         let boot = parts[0].clone()
-        if boot.len() != 32 || boot == "00000000000000000000000000000000" { return "" }
-        for i in 0..32 {
-            let b = boot.byte(i)
-            if !std.text.is_ascii_digit(b) && (b < 97 || b > 102) { return "" }
-        }
+        if boot.len() != 32 || !std.enc.is_lower_hex(boot) || boot == "00000000000000000000000000000000" { return "" }
         let id = std.num.parse_u64(parts[1]) ?? std.u64.MAX
         let logon = std.num.parse_i64(parts[2]) ?? -1
         if id > 4294967295 || parts[1] != "$id" || parts[2] != "$logon" || logon < 0 || (id == 0) != (logon == 0) { return "" }

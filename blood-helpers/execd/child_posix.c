@@ -196,6 +196,14 @@ uint64_t pc_ex_ticks(const pc_child *p) { return p->ticks; }
 int64_t pc_ex_read(pc_child *p, uint8_t errors, uint8_t *out, size_t size) {
     int fd = errors ? p->errors : p->output;
     if (fd < 0) return 0;
+    // A closing stream may have no remaining retention budget. A zero-byte
+    // read would always return zero even when data remains in the pipe.
+    if (!size) {
+        struct pollfd state = {fd, POLLIN, 0};
+        int pending;
+        if (poll(&state, 1, 0) <= 0 || !(state.revents & POLLHUP)) return -2;
+        return !ioctl(fd, FIONREAD, &pending) && !pending ? 0 : -2;
+    }
     ssize_t n = read(fd, out, size);
     if (n >= 0) return n;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return -2;

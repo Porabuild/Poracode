@@ -31,7 +31,7 @@ priv fn unavailable(cfg: Config) -> str {
 priv fn diagnostic(cfg: Config, call: Call) -> str {
     let id = call.downstream
     if !call.listing { return tool_error(id, unavailable(cfg)) }
-    if contains(cfg.disabled, UNAVAILABLE) { return rpc_result(id, "{\"tools\":[]}") }
+    if cfg.disabled.contains(UNAVAILABLE) { return rpc_result(id, "{\"tools\":[]}") }
     let text = quote(unavailable(cfg))
     rpc_result(id, "{\"tools\":[{\"name\":\"$UNAVAILABLE\",\"description\":$text,\"inputSchema\":{\"type\":\"object\"}}]}")
 }
@@ -58,7 +58,8 @@ priv fn fail_call(mut x: Proxy, mut peer: Peer, call: Call, error: std.json.Valu
     if !x.cfg.isolate {
         let data = error.encode()
         write_reply(mut x, "{\"jsonrpc\":\"2.0\",\"id\":${call.downstream},\"error\":$data}")
-    } else if call.discovery {
+    } else if call.listing {
+        // Discovery on behalf of tools/call is a recoverable call error.
         write_reply(mut x, diagnostic(x.cfg, call))
         isolate(mut x, mut peer)
     } else {
@@ -101,6 +102,7 @@ priv fn filter_downstream(mut x: Proxy, mut peer: Peer, data: std.json.Value, no
         let key = id_key(wire.field(params, "requestId"))
         if x.filter.tickets.remove(key) is .Some(ticket) {
             let _ = x.filter.calls.remove(ticket)
+            if unsent_post(mut peer, ticket, "") { return }
             let message = cancel_message(ticket, wire.field(params, "reason"))
             send_peer(mut peer, 0, message, false, x.cfg.timeout)
         }
@@ -129,7 +131,7 @@ priv fn filter_downstream(mut x: Proxy, mut peer: Peer, data: std.json.Value, no
             write_reply(mut x, rpc_error(id, -32602, "Missing tool name"))
             return
         }
-        if contains(x.cfg.disabled, tool) {
+        if x.cfg.disabled.contains(tool) {
             write_reply(mut x, tool_error(id, "Tool disabled by Poracode: $tool"))
             return
         }
@@ -155,7 +157,7 @@ priv fn discovered_page(mut x: Proxy, mut peer: Peer, move call: Call, page: std
             let .Some(name) = wire.field(tool, "name").as_str() else { continue }
             let allowed = visible(tool)
             call.discovered.insert(name.clone(), allowed)
-            if call.listing && allowed && !contains(x.cfg.disabled, name) {
+            if call.listing && allowed && !x.cfg.disabled.contains(name) {
                 call.tools.push(normalized(tool, x.cfg.depth, x.cfg.omit_patterns))
             }
         }
@@ -245,6 +247,7 @@ priv fn expire_calls(mut x: Proxy, mut peer: Peer, now: u64) needs { std.sys.Std
         let .Some(view_call) = x.filter.calls.get_view(id) else { continue }
         if now < view_call.deadline { continue }
         let .Some(call) = finish_ticket(mut x.filter, id) else { continue }
+        let _ = unsent_post(mut peer, id, "")
         if peer.kind == "stdio" {
             send_peer(mut peer, 0, cancel_message(id, string_value("Request timed out")), false, x.cfg.timeout)
         }

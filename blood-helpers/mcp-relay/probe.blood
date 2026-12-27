@@ -16,7 +16,8 @@ priv fn probe_environment(input: std.json.Value) -> Option<str> {
 
 priv fn server_name(name: str) -> bool {
     if name.is_empty() || !std.text.is_ascii_alnum(name.byte(0)) { return false }
-    if contains(["browser", "crossagents", "chrome", "computer_use", "poracode"], std.text.ascii_lower_str(name)) { return false }
+    let reserved: Vec<str> = ["browser", "crossagents", "chrome", "computer_use", "poracode"]
+    if reserved.contains(std.text.ascii_lower_str(name)) { return false }
     for i in 1..name.len() {
         let c = name.byte(i)
         if !std.text.is_ascii_alnum(c) && c != 95 && c != 46 && c != 45 { return false }
@@ -128,7 +129,7 @@ priv fn probe_next(mut p: Peer, deadline: u64) -> Incoming needs { transport.Nat
         if !p.auth.is_empty() { fail .Auth }
         if p.events.pop_front() is .Some(event) { return event }
         if p.ended { fail .Failed }
-        let now = childio.milliseconds()
+        let now = wire.milliseconds()
         if now >= deadline { fail .Timeout }
         pump_peer(mut p, std.num.min(100, deadline - now), false)
     }
@@ -136,7 +137,7 @@ priv fn probe_next(mut p: Peer, deadline: u64) -> Incoming needs { transport.Nat
 
 priv fn probe_send(mut p: Peer, id: u64, value: std.json.Value, deadline: u64) -> std.json.Value
     needs { transport.Native, std.sys.Clock } fails { ProbeError } {
-    let now = childio.milliseconds()
+    let now = wire.milliseconds()
     if now >= deadline { fail .Timeout }
     send_peer(mut p, id, value, false, deadline - now)
     loop {
@@ -212,17 +213,17 @@ priv fn probe_input(bytes: [u8]) -> str
     let value = wire.parse(bytes) ?? std.json.Value.Null
     let .Some(env) = probe_environment(value) else { return probe_failure(.Invalid, FALLBACK_ENV, 0, "") }
     let .Some(cfg) = probe_config(value) else { return probe_failure(.Invalid, env, 0, "") }
-    let start = childio.milliseconds()
+    let start = wire.milliseconds()
     let .Some(client) = transport.client() else { return probe_failure(.Failed, env, 0, "") }
     defer transport.Native.close(client.handle)
     let peer = peer_open(cfg, client)
     let outcome = probe_exchange(mut peer, start + cfg.timeout) catch { error => {
         let auth = peer.auth.clone()
         peer_close(move peer, error != .Timeout)
-        return probe_failure(error, env, childio.milliseconds() - start, auth)
+        return probe_failure(error, env, wire.milliseconds() - start, auth)
     } }
     peer_close(move peer, true)
-    let ms = childio.milliseconds() - start
+    let ms = wire.milliseconds() - start
     "{\"status\":\"available\",\"toolCount\":${outcome.names.len()},\"tools\":${std.json.encode(outcome.names)},\"latencyMs\":$ms,\"environment\":$env${outcome.info}}"
 }
 

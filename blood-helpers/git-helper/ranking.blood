@@ -58,7 +58,7 @@ priv fn match_text(text: str, term: str, units: u64) -> u64 {
 priv struct Query { tree: bool, raw: str, words: Vec<str>, lengths: Vec<u64>, filter: Option<str> }
 
 priv fn make_query(req: Request, tree: bool) -> Query {
-    let raw = if tree { fold(req.query.trim()) } else { lowercase(req.query) }
+    let raw = if tree { fold(wire.trim(req.query).to_owned()) } else { lowercase(req.query) }
     let words = std.text.split_whitespace(raw)
     let lengths: Vec<u64> = []
     for term in words { lengths.push(utf16_len(term)) }

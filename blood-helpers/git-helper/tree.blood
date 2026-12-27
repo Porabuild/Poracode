@@ -25,14 +25,24 @@ priv fn components(raw: str) -> Vec<str> fails { Failure } {
 }
 
 priv fn open_dir(root: i64, parent: i64, name: str) -> i64 needs { Git } {
+    let empty: Vec<u8> = []
+    open_component(root, parent, name, mut empty)
+}
+
+priv fn open_component(root: i64, parent: i64, name: str, mut target: [u8]) -> i64 needs { Git } {
     provide { std.mem.Arena } {
         let path = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => return -10003 }
-        Git.dir_open(root, parent, path)
+        Git.dir_open(root, parent, path, mut target)
     }
 }
 
 priv fn dir_failure(code: i64, child: bool) -> Failure {
+    if std.os.target() is .Windows && code < -2147483647 {
+        let status = std.text.fmt_hex_u64((-code).to_u64(), 8)
+        return Failure { reason: "NtCreateFile: NTSTATUS 0x$status" }
+    }
     let reason = match code {
+        -10004 | -10005 => "containment refused: path traverses a symlink or reparse point",
         -10001 => "containment refused: link target escapes the containment root",
         -10002 => "containment refused: link resolution depth exceeded",
         -10003 => "containment refused: path component is not a valid contained component",
@@ -43,17 +53,6 @@ priv fn dir_failure(code: i64, child: bool) -> Failure {
         _ => os_error(.Invalid)
     }
     Failure { reason }
-}
-
-priv fn open_beneath(root: i64, parts: Vec<str>) -> i64 needs { Git } fails { Failure } {
-    let current = root
-    for part in parts {
-        let next = if valid_part(part) { open_dir(root, current, part) } else { -10003i64 }
-        if current != root { Git.dir_close(current) }
-        if next <= 0 { fail dir_failure(next, true) }
-        current = next
-    }
-    current
 }
 
 priv fn dir_entry(dir: i64, contained: bool) -> Option<DirEntry> needs { Git } fails { Failure } {
@@ -109,29 +108,34 @@ priv fn list_directory(req: Request, base: str, browse: bool) -> str needs { Git
         }
         if !(stat.kind is .Dir) { fail Failure { reason: "Not a directory." } }
     }
-    let start = childio.milliseconds()
+    let start = wire.milliseconds()
     let parts: Vec<str> = if browse { [] } else { components(req.directory)? }
     let prefix = std.text.join(parts, "/")
     let root = open_dir(0, 0, base)
     if root <= 0 { fail dir_failure(root, false) }
     defer Git.dir_close(root)
-    let dir = open_beneath(root, parts)?
+    let dir = open_beneath(root, base, parts, true)?
     defer close_child(root, dir)
     let count: u64 = 0
     let truncated = false
     while dir_entry(dir, !browse)? is .Some(entry) {
-        if childio.milliseconds().saturating_sub(start) >= req.timeout {
+        if wire.milliseconds().saturating_sub(start) >= req.timeout {
             fail Failure { reason: "${req.kind} timed out" }
         }
         if browse && count == 4000 { truncated = true; break }
         let name = entry.name
-        let path = if browse { childio.path(base, name) }
+        let path = if browse { wire.path(base, name) }
             else if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
         let is_dir = false
         let children: Option<bool> = .None
         if entry.kind == 1 && browse { is_dir = true }
         else if entry.kind != 0 {
             let child = open_dir(if browse { 0 } else { root }, dir, name)
+            if child == -10004 && !browse {
+                let target = parts.clone()
+                target.push(name.clone())
+                child = open_beneath(root, base, target, true) ?? -10005
+            }
             if child > 0 {
                 is_dir = true
                 if !browse { children = .Some((dir_entry(child, true) ?? .None).is_some()) }
@@ -141,7 +145,7 @@ priv fn list_directory(req: Request, base: str, browse: bool) -> str needs { Git
         write_entry(mut w, path, name, is_dir, children)
         count += 1
     }
-    if !browse && childio.milliseconds().saturating_sub(start) >= req.timeout {
+    if !browse && wire.milliseconds().saturating_sub(start) >= req.timeout {
         fail Failure { reason: "listTree timed out" }
     }
     w.end_array()

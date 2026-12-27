@@ -1,5 +1,6 @@
 Package {
     name: "transport"
+    deps: [Dep { name: "wire", caps: [] }]
     caps: [.Env, .Fs]
     ffi: Ffi {
         symbols: [
@@ -8,7 +9,7 @@ Package {
         ]
         common: Link { c_sources: ["http.c"] }
         macos: Link { libs: ["curl"] }
-        linux: Link { libs: ["curl"] }
+        linux: Link { libs: ["curl", "ssl", "crypto"] }
         windows: Link {
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/lib"]

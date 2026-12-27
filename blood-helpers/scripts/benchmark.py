@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from build import compiler, compiler_env
 from lab import BIN, ENTRIES, HELPERS, NAMES, NATIVE, ROOT, RUST, SYSTEM, TMP, digest, executable, git_sandbox, require, sandbox
 
 
@@ -41,17 +42,25 @@ def launch(binary, env):
                 hello_peak_bytes=usage.ru_maxrss * (1 if SYSTEM == "darwin" else 1024))
 
 
+def require_symbols(binary):
+    listing = sp.check_output(["nm", "-a", binary], stderr=sp.PIPE)
+    require(any(b" t " in row or b" T " in row for row in listing.splitlines()),
+            f"{binary.name} has no code symbols, rebuild with stripping disabled")
+
+
 def sizes(binary, root):
     dest = root / "stripped"
     shutil.copyfile(binary, dest)
     sp.run(["strip", dest], check=True, capture_output=True)
-    return binary.stat().st_size, dest.stat().st_size
+    require(dest.stat().st_size < binary.stat().st_size, "symbol-preserving input required")
+    return {"unstripped_bytes": binary.stat().st_size, "stripped_bytes": dest.stat().st_size,
+            "unstripped_sha256": digest(binary), "stripped_sha256": digest(dest)}
 
 
 def build_sample(helper, side):
     # Never clean a developer target or reuse a previous sample's artifacts.
     with tempfile.TemporaryDirectory(prefix="poracode-clean-") as work:
-        scratch = Path(work)
+        scratch = Path(work).resolve()
         env = os.environ.copy()
         if side == "rust":
             target = str(scratch / "target")
@@ -63,9 +72,9 @@ def build_sample(helper, side):
             check = ["cargo", "check", *flags]
         else:
             cwd = ROOT
-            env.update(BLOOD_DB=str(scratch / "database"), BLOOD_CACHE_DIR=str(scratch / "cache"))
-            build = ["blood", "build", "--release", "--symbols", ENTRIES[helper], "-o", str(scratch / "bin")]
-            check = ["blood", "check", helper]
+            env = compiler_env(scratch)
+            build = [compiler(), "build", "--release", "--symbols", ENTRIES[helper], "-o", str(scratch / "bin")]
+            check = [compiler(), "check", helper]
         def run(cmd):
             sp.run(cmd, check=True, cwd=cwd, env=env, stdout=sp.DEVNULL)
         clean, clean_cpu = elapsed(lambda: run(build))
@@ -82,9 +91,20 @@ def measure(helper, count, builds):
 
     samples = {"rust": [], "blood": []}
     binaries = {"rust": executable(RUST, helper), "blood": executable(BIN, helper)}
-    with (git_sandbox() if helper == "git-helper" else sandbox("bench")) as (root, env):
-        symbols = root / "blood-symbols"
-        sp.run(["blood", "build", "--release", "--symbols", ENTRIES[helper], "-o", symbols], cwd=ROOT, check=True)
+    measured = {side: digest(path) for side, path in binaries.items()}
+    size_images = {}
+    require_symbols(binaries["rust"])
+    with (git_sandbox() if helper == "git-helper" else sandbox("bench")) as (root, env), \
+            tempfile.TemporaryDirectory(prefix="bh-symbols-") as directory:
+        scratch = Path(directory).resolve()
+        symbols = scratch / "blood-symbols"
+        sp.run([compiler(), "build", "--release", "--symbols", ENTRIES[helper], "-o", symbols],
+               cwd=ROOT, env=compiler_env(scratch), check=True)
+        require_symbols(symbols)
+        for arg in (["--hello", "--hello-v6"] if helper == "execd" else ["--hello"]):
+            require(sp.check_output([symbols, arg], cwd=root, env=env, timeout=10)
+                    == sp.check_output([binaries["blood"], arg], cwd=root, env=env, timeout=10),
+                    "symbol build handshake mismatch")
         # Populate log/repository fixtures before sampling so repository
         # initialization and fixture subprocesses never enter the RSS numbers.
         for binary in binaries.values():
@@ -94,17 +114,20 @@ def measure(helper, count, builds):
             for side in order:
                 binary = binaries[side]
                 startup = launch(binary, env)
-                raw, stripped = sizes(binary if side == "rust" else symbols, root)
-                samples[side].append(dict(unstripped_bytes=raw, stripped_bytes=stripped,
+                sizes_for_run = sizes(binary if side == "rust" else symbols, root)
+                require(size_images.setdefault(side, sizes_for_run) == sizes_for_run, "size image changed across runs")
+                samples[side].append(dict(unstripped_bytes=sizes_for_run["unstripped_bytes"],
+                                          stripped_bytes=sizes_for_run["stripped_bytes"],
                                           **startup, **hot(binary, root, env)))
     if builds:
         for i in range(count):
             for side in (("blood", "rust") if i % 2 else ("rust", "blood")):
                 print(helper, "build", i + 1, side, flush=True)
                 samples[side][i].update(build_sample(helper, side))
+    require(measured == {side: digest(path) for side, path in binaries.items()}, "benchmark binaries changed")
     return {
         "platform": platform.platform(), "runs": count,
-        "binaries": {side: digest(path) for side, path in binaries.items()},
+        "binaries": measured, "sizeImages": size_images,
         "samples": samples,
         "median": {side: {k: statistics.median(v[k] for v in group) for k in group[0]}
                    for side, group in samples.items()},

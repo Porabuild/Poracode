@@ -191,7 +191,7 @@ priv fn parse_scoped(obj: std.json.Value) -> Config fails { ConfigError } {
 
 priv fn load_launch(path: str) -> Config needs { std.sys.Fs } fails { ConfigError } {
     let err = ConfigError { reason: INVALID_LAUNCH }
-    let flavor = childio.path_flavor()
+    let flavor = wire.path_flavor()
     if !std.path.is_abs_in(flavor, path) || path.contains("\0") { fail err }
     let current = path.clone()
     loop {

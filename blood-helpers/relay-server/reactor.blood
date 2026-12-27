@@ -77,12 +77,42 @@ priv fn read_input(mut hub: Hub, mut p: Peer, mut scratch: [u8]) needs { Sockets
     }
 }
 
+priv fn request_deadline(now: u64, interval: u64) -> u64 {
+    if interval == 0 { std.u64.MAX } else { now.saturating_add(interval) }
+}
+
+// A socket write timeout measures lack of progress. Streamed HTTP instead
+// gives each complete head or chunk its original per-request idle budget.
+priv fn after_write(mut p: Peer, now: u64, written: u64) {
+    if p.mode == .Stream || p.mode == .Ending {
+        let left = written
+        while left > 0 {
+            let .Some(n) = p.stream_parts.pop_front() else { break }
+            if left < n {
+                p.stream_parts.push_front(n - left)
+                break
+            }
+            left -= n
+            p.deadline = request_deadline(now, p.request_ms)
+        }
+    } else if queued(p) > 0 && (written > 0 || p.blocked == 0) {
+        p.blocked = now + 30000
+    }
+    // A long download can make progress indefinitely without ever emptying.
+    if p.sent > 1048576 && p.sent >= queued(p) && queued(p) > 0 {
+        p.output.consume(p.sent)
+        p.split = p.split.saturating_sub(p.sent)
+        p.sent = 0
+    }
+}
+
 priv fn flush(mut hub: Hub, mut p: Peer) needs { Sockets } {
     if queued(p) > 0 {
+        let before = p.sent
         let stop = if p.split > p.sent { p.split } else { p.output.len() }
         let count = Sockets.send(p.fd, p.output.view_range(p.sent, stop))
         if count == -2 {
-            if p.blocked == 0 { p.blocked = hub.now + 30000 }
+            after_write(mut p, hub.now, 0)
             return
         }
         if count <= 0 {
@@ -97,10 +127,9 @@ priv fn flush(mut hub: Hub, mut p: Peer) needs { Sockets } {
             if body > 0 { p.sent += body.to_u64() }
             else if body != -2 { retire(mut hub, mut p); p.mode = .Dead; return }
         }
-        if queued(p) > 0 {
-            if p.blocked == 0 { p.blocked = hub.now + 30000 }
-            return
-        }
+        let written = p.sent - before
+        after_write(mut p, hub.now, written)
+        if queued(p) > 0 { return }
         if p.output.len() > 1048576 { p.output = std.bytes.Bytes.new() }
         else { p.output.clear() }
         p.sent = 0
@@ -125,11 +154,11 @@ priv fn dispatch_loop(mut hub: Hub, listener: i64) needs { Sockets, oscrypto.Nat
             events.push(Watch { fd: p.fd, interests: interest })
             wake = std.num.min(wake, wake_at(p))
         }
-        let now = std.sys.Clock.now() / 1000000
+        let now = wire.milliseconds()
         let wait: i32 = if wake == std.u64.MAX { -1 } else { std.num.min(wake.saturating_sub(now), 60000).to_i32() }
         let count = events.len()
         if Sockets.wait(mut events.slice_mut(0, count), wait) < 0 { break }
-        hub.now = std.sys.Clock.now() / 1000000
+        hub.now = wire.milliseconds()
         if events[0].ready & 1 != 0 { accept_connections(mut hub, listener) }
         for i in 1..count {
             let event = events[i]

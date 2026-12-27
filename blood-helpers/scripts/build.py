@@ -11,9 +11,24 @@ from pathlib import Path
 from lab import BIN, ENTRIES, HELPERS, ROOT, WINDOWS, executable, require
 
 
+def compiler():
+    return os.environ.get("BLOOD") or shutil.which("blood") or str(Path.home() / ".blood/bin/blood")
+
+
+def compiler_env(scratch, *, fresh=True):
+    env = os.environ.copy()
+    for key in ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE"):
+        if fresh or not env.get(key):
+            env[key] = str(scratch / key)
+        require(not Path(env[key]).resolve().is_relative_to(ROOT.parent), f"{key} must be outside the checkout")
+    if WINDOWS:
+        import windows_release
+        windows_release.configure(env)
+    return env
+
+
 def blood(env, *args, cwd=ROOT, lint=False):
-    tool = os.environ.get("BLOOD") or shutil.which("blood") or str(Path.home() / ".blood/bin/blood")
-    argv = [tool, *map(str, args)]
+    argv = [compiler(), *map(str, args)]
     print("+ blood", *argv[1:], flush=True)
     if lint:
         p = sp.run(argv, env=env, cwd=cwd, stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
@@ -24,28 +39,35 @@ def blood(env, *args, cwd=ROOT, lint=False):
         sp.run(argv, check=True, env=env, cwd=cwd)
 
 
-def fuzz(env, scratch, cases):
-    # v0.0.23 rejects std.Tape under --guard, and --fuzz requires it.
-    # Compile the exact same sources with the VM drivers as sibling tests.
-    stage = scratch / "fuzz"
-    stage.mkdir()
+def copy_workspace(stage):
+    require(not stage.resolve().is_relative_to(ROOT.parent), "build directories must be outside the checkout")
+    stage.mkdir(exist_ok=True)
     for name in ("package.lock", "workspace.blood"):
-        shutil.copy2(ROOT / name, stage)
+        shutil.copyfile(ROOT / name, stage / name)
     for manifest in ROOT.glob("*/package.blood"):
-        shutil.copytree(manifest.parent, stage / manifest.parent.name)
+        shutil.copytree(manifest.parent, stage / manifest.parent.name, symlinks=True)
+    require(not any(p.is_symlink() for p in stage.rglob("*")), "symlink in staged Blood workspace")
+
+
+def fuzz(scratch, cases):
+    # v0.0.23 rejects std.Tape under --guard, and --fuzz requires it.
+    stage = scratch / "fuzz"
+    copy_workspace(stage)
     targets = []
     for driver in sorted((ROOT / "fuzz").glob("*.blood")):
         path = stage / driver.stem / "fuzz_tests.blood"
         shutil.copy2(driver, path)
         targets.append(path.relative_to(stage).as_posix())
     require(targets, "no VM fuzz tests found")
-    isolated = {**env, "BLOOD_DB": str(scratch / "fuzz-db")}
+    isolated = compiler_env(scratch / "fuzz-stores")
     blood(isolated, "lint", *targets, cwd=stage, lint=True)
     blood(isolated, "test", "--fuzz", str(cases), *targets, cwd=stage)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--linux-musl-prefix", type=Path,
+                        help="build portable Linux helpers against a qualified static C prefix")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--seeds", default=150, type=int)
     parser.add_argument("--fuzz", default=250, type=int)
@@ -64,26 +86,32 @@ def main():
     BIN.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="poracode-compiler-") as directory:
         scratch = Path(directory).resolve()
-        env = os.environ.copy()
-        for key in ("BLOOD_DB", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE"):
-            path = Path(env.setdefault(key, str(scratch / key))).resolve()
-            require(not path.is_relative_to(ROOT.parent), f"{key} must be outside the checkout")
-        if WINDOWS:
-            import windows_release
-            windows_release.configure(env)
+        env = compiler_env(scratch, fresh=False)
         blood(env, "--version")
         if args.verify:
             blood(env, "check")
             blood(env, "lint", lint=True)
             blood(env, "test", "--guard")
             blood(env, "test", "--guard", "--seeds", str(args.seeds))
-            fuzz(env, scratch, args.fuzz)
+            fuzz(scratch, args.fuzz)
+        if args.linux_musl_prefix:
+            import linux_release
+            portable = scratch / "musl"
+            copy_workspace(portable)
+            static_env = compiler_env(scratch / "musl-stores")
+            triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env)
         for helper in args.helpers or HELPERS:
             if helper not in HELPERS:
                 parser.error(f"unknown helper {helper}")
             target = executable(BIN, helper)
-            blood(env, "build", ENTRIES[helper], "--release", "-o", target)
+            if args.linux_musl_prefix and helper != "execd":
+                blood(static_env, "build", ENTRIES[helper], "--target", triple, "--release", "-o", target,
+                      cwd=portable)
+                require(linux_release.linkage(target)["static"], f"{helper} still requires a dynamic loader")
+            else:
+                blood(env, "build", ENTRIES[helper], "--release", "-o", target)
             if WINDOWS:
+                import windows_release
                 windows_release.finish(env, helper, target)
 
 

@@ -10,7 +10,12 @@ priv enum Incoming {
     Lost(str)
 }
 
-priv struct Outgoing { token: u64, transfer: Transfer }
+priv struct Outgoing {
+    token: u64,
+    transfer: Transfer,
+    waiting: str = "",
+    deadline: u64 = 0
+}
 priv struct Packet { token: u64, text: str, position: u64 = 0 }
 priv struct Peer {
     mode: Mode,
@@ -25,6 +30,9 @@ priv struct Peer {
     events: std.VecDeque<Incoming> = std.VecDeque.new<Incoming>(),
     ended: bool = false,
     ready: bool = false,
+    now: u64 = 0,
+    reconnect_at: u64 = 0,
+    waiting_bytes: u64 = 0,
     auth: str = ""
 }
 
@@ -37,7 +45,10 @@ priv fn peer_open(cfg: Config, client: transport.Client) -> Peer
         let .Some(child) = start_child(cfg) else { p.ended = true; return move p }
         p.child.push_linear(move child)
     } else if p.kind == "sse" {
-        p.stream.handle = transport.begin(client, request(p.session, 0, 0), "")
+        // A probe has one deadline for the handshake and exchanges. Only a
+        // long-lived proxy subscription uses the 10-second connect cap.
+        let timeout = if cfg.mode == .Probe { cfg.timeout } else { 0u64 }
+        p.stream.handle = transport.begin(client, request(p.session, 0, timeout), "")
         if p.stream.handle == 0 { p.ended = true }
         return move p
     }
@@ -60,6 +71,7 @@ priv fn stop_peer(mut p: Peer, remove_session: bool) needs { std.sys.Process, tr
     if p.stream.handle != 0 { transport.Native.release(p.stream.handle); p.stream.handle = 0 }
     for outgoing in p.posts { transport.Native.release(outgoing.transfer.handle) }
     p.posts.clear()
+    p.waiting_bytes = 0
     if remove_session && p.kind == "http" {
         close_session(p.session, if p.mode == .Probe { 250 } else { 1000 })
         p.session.sid = ""
@@ -77,8 +89,21 @@ priv fn lost(mut p: Peer, reason: str) {
     p.ended = true
 }
 
+priv fn unsent_post(mut p: Peer, token: u64, key: str) -> bool {
+    if p.waiting_bytes == 0 { return false }
+    for i in 0..p.posts.len() {
+        let matches = if key.is_empty() { p.posts[i].token == token } else { p.posts[i].transfer.key == key }
+        if matches && !p.posts[i].waiting.is_empty() {
+            p.waiting_bytes -= p.posts[i].waiting.len()
+            let _ = p.posts.remove(i) catch { NotFound { .. } => return false }
+            return true
+        }
+    }
+    false
+}
+
 priv fn send_peer(mut p: Peer, token: u64, value: std.json.Value, sized: bool, ms: u64) needs { transport.Native } {
-    if p.ended || !p.ready {
+    if p.ended || (!p.ready && (p.kind != "sse" || p.mode == .Probe)) {
         p.events.push_back(.Done { token, reason: "MCP upstream is unavailable" })
         return
     }
@@ -87,6 +112,16 @@ priv fn send_peer(mut p: Peer, token: u64, value: std.json.Value, sized: bool, m
         p.writes.push_back(Packet { token, text: framed(text, sized) })
     } else {
         let key = if p.mode == .Probe || value.get_view("method").is_none() { "" } else { message_key(value) }
+        if !p.ready {
+            if p.waiting_bytes + text.len() > FRAME_LIMIT {
+                p.events.push_back(.Done { token, reason: "MCP SSE endpoint queue exceeded the buffer limit" })
+                return
+            }
+            p.waiting_bytes += text.len()
+            p.posts.push(Outgoing { token, transfer: Transfer { handle: 0, key }, waiting: text,
+                deadline: p.now.saturating_add(ms) })
+            return
+        }
         let transfer = post(p.session, text, key, std.num.max(1, ms))
         p.posts.push(Outgoing { token, transfer })
     }
@@ -140,32 +175,53 @@ priv fn observe_auth(mut p: Peer, status: i32, headers: Map<str, str>) {
     if status == 401 || (status == 403 && headers.contains("www-authenticate")) { p.auth = auth_scheme(headers) }
 }
 
+// A legacy SSE proxy owns the subscription for the entire session. A
+// reconnect must learn a new same-origin endpoint before it can POST.
+priv fn stream_closed(mut p: Peer, reason: str) needs { transport.Native } {
+    if p.mode == .Probe { lost(mut p, reason); return }
+    if p.stream.handle != 0 { transport.Native.release(p.stream.handle) }
+    p.stream = Transfer { handle: 0, key: "" }
+    p.session.url = p.base.clone()
+    p.ready = false
+    p.reconnect_at = p.now + 100
+}
+
+priv fn reconnect(mut p: Peer) needs { transport.Native } {
+    if p.reconnect_at == 0 || p.now < p.reconnect_at { return }
+    p.reconnect_at = 0
+    p.stream.handle = transport.begin(p.session.client, request(p.session, 0, 0), "")
+    if p.stream.handle == 0 { stream_closed(mut p, "MCP SSE transport failure") }
+}
+
 // Credentials never travel to a message URL outside the GET's origin.
 priv fn legacy_events(mut p: Peer) needs { transport.Native } fails { BadFrame } {
     let state = read_head(mut p.stream)
-    if state < 0 { lost(mut p, transport_reason(state)); return }
-    if p.stream.status == 0 { return }
+    if state < 0 { stream_closed(mut p, transport_reason(state)); return }
+    if p.stream.status == 0 {
+        if state != 0 { stream_closed(mut p, "MCP SSE stream ended") }
+        return
+    }
     if p.stream.status >= 300 {
         let status = p.stream.status
         let fields = p.stream.headers.clone()
         observe_auth(mut p, status, fields)
-        lost(mut p, "MCP SSE error: status $status")
+        stream_closed(mut p, "MCP SSE error: status $status")
         return
     }
     let _ = transport.drain(p.stream.handle, false, mut p.stream.bytes)
     while take_event(mut p.stream.events, mut p.stream.bytes, state != 0)? is .Some(event) {
         if event.kind == "endpoint" {
-            if !p.ready && resolve_endpoint(p.base, event.data) is .Some(url) {
+            if resolve_endpoint(p.base, event.data) is .Some(url) {
                 p.session.url = url
+                if !p.ready { p.events.push_back(.Ready) }
                 p.ready = true
-                p.events.push_back(.Ready)
             }
         } else if event.kind == "message" || event.kind.is_empty() {
             let batch = body_messages(event.data) catch { BadFrame { .. } => continue }
             for msg in batch { p.events.push_back(.Message { token: 0, value: msg.data.clone() }) }
         }
     }
-    if state != 0 { lost(mut p, "MCP SSE stream ended") }
+    if state != 0 { stream_closed(mut p, "MCP SSE stream ended") }
 }
 
 priv fn pump_post(mut p: Peer, mut transfer: Transfer, token: u64) -> bool needs { transport.Native } {
@@ -182,6 +238,10 @@ priv fn pump_post(mut p: Peer, mut transfer: Transfer, token: u64) -> bool needs
     } else if status == 202 || status == 204 { transfer.complete = true }
     else if p.mode == .Probe && transfer.handle != 0 && transport.Native.available(transfer.handle, 0) > FRAME_LIMIT {
         reason = "MCP HTTP response exceeded the buffer limit"
+    } else if p.mode == .Probe && state == 0 {
+        // Probes consume one bounded HTTP body, including every SSE event.
+        // Leave it buffered until EOF so a partial response cannot win early.
+        return false
     } else {
         let batch = receive_http(mut transfer, state) catch { BadFrame { reason: message } => {
             reason = message
@@ -197,6 +257,7 @@ priv fn pump_post(mut p: Peer, mut transfer: Transfer, token: u64) -> bool needs
 priv fn pump_peer(mut p: Peer, ms: u64, watch_input: bool) needs { transport.Native } {
     if p.ended { return }
     if p.kind == "stdio" { pump_stdio(mut p, ms); return }
+    reconnect(mut p)
     let wait = if p.events.is_empty() { ms.to_i32() } else { 0 }
     let watch: i32 = if watch_input { 1 } else { 0 }
     if transport.Native.step(p.session.client.handle, wait, watch) < 0 {
@@ -204,11 +265,21 @@ priv fn pump_peer(mut p: Peer, ms: u64, watch_input: bool) needs { transport.Nat
         return
     }
     if p.stream.handle != 0 {
-        try { legacy_events(mut p)? } catch { BadFrame { reason } => lost(mut p, reason) }
+        try { legacy_events(mut p)? } catch { BadFrame { reason } => stream_closed(mut p, reason) }
     }
     let i: u64 = 0
     while i < p.posts.len() {
+        if !p.posts[i].waiting.is_empty() && !p.ready && p.posts[i].deadline > p.now { i += 1; continue }
         let outgoing = p.posts.swap_remove(i) catch { NotFound { .. } => break }
+        if !outgoing.waiting.is_empty() {
+            p.waiting_bytes -= outgoing.waiting.len()
+            if p.now >= outgoing.deadline {
+                p.events.push_back(.Done { token: outgoing.token, reason: "Timed out waiting for MCP SSE endpoint" })
+                continue
+            }
+            outgoing.transfer = post(p.session, outgoing.waiting, outgoing.transfer.key, outgoing.deadline - p.now)
+            outgoing.waiting = ""
+        }
         if pump_post(mut p, mut outgoing.transfer, outgoing.token) {
             transport.Native.release(outgoing.transfer.handle)
         } else {

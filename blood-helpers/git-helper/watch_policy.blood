@@ -38,21 +38,13 @@ priv fn git_noise(name: str) -> bool {
     }
 }
 
-priv fn canonical(path: str) -> Option<str> needs { std.sys.Fs } {
-    let raw = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return .None }
-    let plain = slash(raw)
-    if plain.starts_with("//?/UNC/") { return .Some("//${plain[8..plain.len()]}") }
-    if plain.starts_with("//?/") { return .Some(plain[4..plain.len()].clone()) }
-    .Some(plain)
-}
-
 priv fn pointer(path: str) -> str needs { std.sys.Fs } {
     let data = std.sys.Fs.read_regular_bounded(path, 65536) catch { std.sys.IoError { .. } => return "" }
-    (data.to_str() ?? "").trim()
+    wire.trim(data.to_str() ?? "").to_owned()
 }
 
-priv fn git_dirs(root: str) -> Vec<str> needs { std.sys.Fs } {
-    let dot = childio.path(root, ".git")
+priv fn git_dirs(root: str) -> Vec<str> needs { Git, std.sys.Fs } {
+    let dot = wire.path(root, ".git")
     let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dot)) catch { std.sys.IoError { .. } => return [] }
     if meta.kind is .Dir {
         let .Some(dir) = canonical(dot) else { return [] }
@@ -60,9 +52,9 @@ priv fn git_dirs(root: str) -> Vec<str> needs { std.sys.Fs } {
     }
     let target = pointer(dot)
     if !target.starts_with("gitdir:") { return [] }
-    let .Some(git) = canonical(childio.path(root, target[7..target.len()].trim())) else { return [] }
-    let linked = pointer(childio.path(git, "commondir"))
-    if !linked.is_empty() && canonical(childio.path(git, linked)) is .Some(common) && common != git {
+    let .Some(git) = canonical(wire.path(root, wire.trim(target[7..target.len()]).to_owned())) else { return [] }
+    let linked = pointer(wire.path(git, "commondir"))
+    if !linked.is_empty() && canonical(wire.path(git, linked)) is .Some(common) && common != git {
         return [git, common.clone()]
     }
     [git]
@@ -87,15 +79,17 @@ priv fn config_fingerprint(repo: i64) -> Option<u64> needs { Git, std.sys.Env, s
         hash = std.hash.fnv1a_from(hash, "\0")
     }
     let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
-    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? childio.path(home, ".config")
-    let ignore = config(repo, "core.excludesfile") ?? childio.path(xdg, "git/ignore")
-    let resolved = if ignore.starts_with("~/") { childio.path(home, ignore[2..ignore.len()].clone()) } else { ignore.clone() }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? wire.path(home, ".config")
+    let ignore = config(repo, "core.excludesfile") ?? wire.path(xdg, "git/ignore")
+    let resolved = if ignore.starts_with("~/") { wire.path(home, ignore[2..ignore.len()].clone()) } else { ignore.clone() }
     if !std.path.OsPath.from_str(resolved).is_absolute() { return .None }
     let bytes = std.sys.Fs.read_regular_bounded(resolved, 8388608) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .Some(hash),
+        std.sys.IoError { kind: .NotFound, .. } => return .Some(std.hash.fnv1a_from(hash, "\0")),
         std.sys.IoError { .. } => return .None
     }
-    .Some(std.hash.fnv1a_from(hash, bytes))
+    // Rust hashes Option<Vec<u8>>. Creating or removing an empty excludes
+    // file changes the configuration even though there are no pattern bytes.
+    .Some(std.hash.fnv1a_from(std.hash.fnv1a_from(hash, "\u{1}"), bytes))
 }
 
 // Only an established, unchanged Git configuration can suppress a status
@@ -115,7 +109,9 @@ priv fn ignored_only(root: str, paths: Set<str>, mut previous: Option<u64>) -> b
     let .Some(fingerprint) = config_fingerprint(repo) else { return false }
     let last = previous
     previous = .Some(fingerprint)
-    if last != previous || flag(repo, BOOLEAN, "core.sparsecheckout") == 1 || Git.index(repo) < 0 { return false }
+    if last != previous { return false }
+    let sparse = flag(repo, BOOLEAN, "core.sparsecheckout")
+    if (sparse != 0 && sparse != -3) || Git.index(repo) < 0 { return false }
     for path in paths.items_view() {
         let name = std.path.file_name(path) ?? ""
         if name == ".gitignore" || name == ".gitattributes" || name == ".gitmodules" || name == ".gitconfig" ||

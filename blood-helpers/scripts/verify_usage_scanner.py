@@ -214,6 +214,13 @@ def incremental(pair):
         old["tokenFields"]["input"] = old["tokenFields"]["output"]
         require(f.compare("field-invalidation", fieldSpec=old)["filesScanned"] == 1, "changed field spec")
         f.compare("field-invalidation")
+        for attribute in (b'"input":', b'"version":', b'"size":', b'"modelField":'):
+            for cache in f.caches.values():
+                original = cache.read_bytes()
+                duplicate = attribute + (b'"old",' if attribute == b'"modelField":' else b'99,')
+                require(attribute in original, "missing cache field in test")
+                cache.write_bytes(original.replace(attribute, duplicate + attribute, 1))
+            require(f.compare("duplicate-field")["filesScanned"] == 1, "duplicate typed field not rejected")
         for version in (2, 999):
             for cache in f.caches.values():
                 content = json.loads(cache.read_bytes())
@@ -336,6 +343,18 @@ def records(pair):
         path.write_bytes(b"\n".join(bad + [prefix + v + b"}" for v in odd]) + b"\n")
         response = f.compare("skipped-fields")
         require(response["perModel"]["unknown"]["input"] == 9, "unrelated odd JSON discarded")
+        invalid = []
+        for field in (b'"model-sonnet"', b'"invalid-id"', b'"2026-12-10T00:00:00Z"', b'"input_tokens":1'):
+            for value in (b'"\\ud800"', b'"\\udfed"', b"1e9999"):
+                raw = record("invalid-id")
+                invalid.append(raw.replace(field, (b'"input_tokens":' if field.endswith(b':1') else b'') + value))
+        path.write_bytes(b"".join(invalid))
+        require(not f.compare("invalid-selected-fields")["perModel"], "invalid projected values counted")
+        whitespace = ["\v", "\f", "\x85", "\xa0", "\u2007", "\u2029", "\u3000"]
+        path.write_bytes(b"".join(mark.encode() + record(i, stamp=mark + "2026-12-10T00:00:00Z" + mark)[:-1]
+                                  + mark.encode() + b"\n" for i, mark in enumerate(whitespace)))
+        require(f.compare("unicode-trim")["perModel"]["model-sonnet"]["input"] == len(whitespace),
+                "Unicode whitespace at record boundaries")
         path.write_bytes(record("good", 4.85) + record("bad", -7) + record(True, "not a number") +
                          b'{"type":"assistant","message":{"usage":{},"model":"empty"}}\n' +
                          b'{"type":"user","message":{"usage":{"input_tokens":42}}}\n' +

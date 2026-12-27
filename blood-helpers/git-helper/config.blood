@@ -17,7 +17,7 @@ priv fn interpolate(value: str, home: str) -> str fails { Refusal } {
     if value.starts_with("%(prefix)/") || value.contains("\0") { fail .Fallback }
     if value.starts_with("~/") {
         if home.is_empty() { fail .Fallback }
-        return childio.path(home, value[2..value.len()].clone())
+        return wire.path(home, value[2..value.len()].clone())
     }
     value.clone()
 }
@@ -28,7 +28,7 @@ priv fn path_glob(pattern: str, path: str) -> bool {
     glob_matches(glob(pattern), parts)
 }
 
-priv fn applies(rule: str, source: str, ctx: Resolution) -> bool needs { std.sys.Fs } fails { Refusal } {
+priv fn applies(rule: str, source: str, ctx: Resolution) -> bool needs { Git, std.sys.Fs } fails { Refusal } {
     if rule.starts_with(URL_RULE) {
         let pattern = rule[URL_RULE.len()..rule.len()].clone()
         for url in ctx.urls { if path_glob(pattern, url) { return true } }
@@ -44,8 +44,8 @@ priv fn applies(rule: str, source: str, ctx: Resolution) -> bool needs { std.sys
     let start: u64 = if ignore { 9 } else { 7 }
     let pattern = rule[start..rule.len()].clone()
     if pattern.starts_with("./") {
-        let parent = std.path.parent_in(childio.path_flavor(), source) ?? ""
-        pattern = slash(childio.path(parent, pattern[2..pattern.len()].clone()))
+        let parent = std.path.parent_in(wire.path_flavor(), source) ?? ""
+        pattern = slash(wire.path(parent, pattern[2..pattern.len()].clone()))
     } else {
         pattern = slash(interpolate(pattern, ctx.home)?)
         if !std.path.OsPath.from_str(pattern).is_absolute() { pattern = "**/$pattern" }
@@ -99,8 +99,8 @@ priv fn resolve_file(mut ctx: Resolution, file: str, depth: u64, scan: bool, for
             if !conditional || (scan && guarded) || applies(rule, file, ctx)? {
                 if !entry.explicit { fail .Fallback }
                 let location = interpolate(entry.value, ctx.home)?
-                let parent = std.path.parent_in(childio.path_flavor(), file) ?? ""
-                let child = childio.path(parent, location)
+                let parent = std.path.parent_in(wire.path_flavor(), file) ?? ""
+                let child = wire.path(parent, location)
                 resolve_file(mut ctx, child, depth + 1, scan, forbid || guarded)?
             }
         } else if !scan { serialize_config(mut ctx.output, entry)? }

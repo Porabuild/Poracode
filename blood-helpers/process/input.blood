@@ -27,27 +27,41 @@ pub fn LineReader.new() -> LineReader {
         raw: std.bytes.Bytes.new(), oversized: false, eof: false }
 }
 
-// Drain an oversized line without losing the following request. Preserve a
-// bounded prefix for the protocol's request-id recovery path.
-pub fn LineReader.read(mut r: LineReader, max_bytes: u64, wait_ms: i32) -> Read needs { Input } {
+// Drain preserves a bounded ID prefix and leaves the next request intact.
+// Reject stops at the first excess byte, even when the writer never sends LF.
+@derive(Copy)
+pub enum OverflowPolicy { Drain, Reject }
+
+pub fn LineReader.read(mut r: LineReader, max_bytes: u64, wait_ms: i32, policy: OverflowPolicy) -> Read needs { Input } {
     let delay = wait_ms
     loop {
         if r.at >= r.end {
             if r.eof { return .Eof }
             let n = Input.read(delay, mut r.chunk.slice_mut(0, 65536))
-            if n == -2 { return .Idle }
+            if n == -2 {
+                if wait_ms < 0 { continue }
+                return .Idle
+            }
             if n < 0 { return .Error }
             r.at = 0
             r.end = n.to_u64()
             r.eof = n == 0
             if r.eof && r.raw.is_empty() && !r.oversized { return .Eof }
-            delay = 0
+            // A blocking bootstrap is complete only at a delimiter or EOF.
+            if wait_ms >= 0 { delay = 0 }
         }
         let next = std.bytes.find_byte(r.chunk, r.at, r.end, 10)
         let count = next - r.at
         if !r.oversized {
             let room = max_bytes.saturating_sub(r.raw.len())
-            if count > room {
+            // As in BufRead::read_until, the delimiter consumes one byte.
+            if count > room || (count == room && next < r.end) {
+                if policy is .Reject {
+                    let end = r.at + std.num.min(count, room.saturating_add(1))
+                    r.raw.push_bytes(r.chunk[r.at..end])
+                    r.at = end
+                    return .Large(std.mem.replace(mut r.raw, std.bytes.Bytes.new()))
+                }
                 let keep = std.num.min(256, max_bytes)
                 if r.raw.len() > keep { r.raw.truncate(keep) }
                 r.raw.push_bytes(r.chunk[r.at..r.at + keep.saturating_sub(r.raw.len())])
@@ -64,16 +78,4 @@ pub fn LineReader.read(mut r: LineReader, max_bytes: u64, wait_ms: i32) -> Read 
             return .Line { bytes, terminated: !r.eof }
         }
     }
-}
-
-pub fn milliseconds() -> u64 needs { std.sys.Clock } {
-    std.sys.Clock.now() / 1000000
-}
-
-pub fn path_flavor() -> std.path.PathFlavor {
-    if std.os.target() is .Windows { .Windows } else { .Posix }
-}
-
-pub fn path(base: str, child: str) -> str {
-    std.path.join_in(path_flavor(), base, child)
 }

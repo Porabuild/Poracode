@@ -13,7 +13,8 @@ from pathlib import Path
 
 import hostd
 import rpc
-from lab import ROOT, SYSTEM, WINDOWS, compact, identical, line, require, running, sandbox
+from lab import (ROOT, WINDOWS, alive, compact, finish_input, helper_pid,
+                 identical, line, require, running, sandbox, write_all)
 
 STDIO = "PORACODE_MCP_STDIO_CONFIG"
 HTTP = "PORACODE_MCP_HTTP_RELAY_CONFIG"
@@ -184,17 +185,20 @@ def check_network(pair, root, env):
     from mcp_http import fixture
     for kind, mode in [("http", "normal"), ("http", "streamable"), ("sse", "normal"), ("sse", "inline"),
                        ("http", "forbidden"), ("http", "oauth"), ("http", "bearer"), ("sse", "basic"),
-                       ("sse", "auth"), ("http", "failure")]:
+                       ("sse", "auth"), ("http", "failure"), ("http", "interim")]:
         def exercise(binary):
             with fixture(mode) as mock:
                 result = probe(binary, root, env, payload(network(mock, kind)))
                 return result, mock.calls
         result, calls = pair.compare("probe." + kind + "." + mode, exercise)
-        if mode in ("normal", "streamable", "inline"):
+        if mode in ("normal", "streamable", "inline", "interim"):
             identical("probe tool names", ["echo", "blocked", "app", "invalid", "second"], result["tools"])
             if kind == "http":
                 require(calls[-1][0] == "DELETE", "probe did not release its session")
                 identical("session termination headers", "disposable", calls[-1][2]["mcp-session-id"])
+                if mode == "interim":
+                    require(all(headers["mcp-session-id"] == "disposable" for _, _, headers, _ in calls[1:]),
+                            "incomplete final response headers or interim session retained")
             else:
                 require(calls[0][:2] == ("GET", "/mcp") and calls[-1][1] == "/post", "wrong SSE endpoints")
         elif mode in ("oauth", "basic", "bearer", "auth"):
@@ -215,7 +219,9 @@ def check_network(pair, root, env):
 def check_tls(pair, root, env):
     from mcp_http import fixture
     from tls_fixture import certificates
+    from mcp_recovery import tls_sessions
     with certificates() as pki:
+        tls_sessions(pair, root, env, pki)
         for kind, cert, variable in [("http", "local", "SSL_CERT_FILE"), ("sse", "local", "NODE_EXTRA_CA_CERTS"),
                                      ("http", "mismatch", "SSL_CERT_FILE"), ("http", "local", ""),
                                      ("sse", "mismatch", "NODE_EXTRA_CA_CERTS"), ("sse", "local", "")]:
@@ -250,12 +256,9 @@ def send(child, data, sized=False, fragments=False):
         frame = body + b"\n"
     if fragments:
         for start in range(0, len(frame), 9):
-            child.stdin.write(frame[start:start + 9])
+            write_all(child.stdin, frame[start:start + 9])
     else:
-        pos = 0
-        while pos < len(frame):
-            pos += child.stdin.write(frame[pos:])
-    child.stdin.flush()
+        write_all(child.stdin, frame)
 
 
 def receive(child, sized=False, raw=False, timeout=10):
@@ -277,9 +280,7 @@ def receive(child, sized=False, raw=False, timeout=10):
 
 
 def finish(child, expected=0, timeout=10):
-    child.stdin.close()
-    child.stdin = None
-    out, err = child.communicate(timeout=timeout)
+    out, err = finish_input(child, timeout)
     require(child.returncode == expected, f"MCP exit {child.returncode}: {err[:250]!r}")
     require(b"PRIVATE_TOKEN" not in err, "error printed credentials")
     return child.returncode, out, err
@@ -432,6 +433,8 @@ def check_stdio_proxy(pair, root, env):
         else:
             require(extra[0]["result"]["isError"] and extra[1]["result"]["isError"], "disabled or hidden tool ran")
             identical("negotiated initialize", "2025-03-26", init["result"]["protocolVersion"])
+            identical("filter RPC error codes", [-32602, -32602, -32601],
+                      [row["error"]["code"] for row in extra[2:5]])
     for mode in ("bad-frame", "unsupported", "missing", "closed"):
         def disconnected(binary):
             upstream = stdio("2026-03-26" if mode == "unsupported" else "normal")
@@ -510,7 +513,6 @@ def check_filter(pair, root, env):
 def check_host(pair, root, env):
     from concurrent.futures import ThreadPoolExecutor
     from mcp_http import fixture
-    from verify_git_helper import alive, helper_pid
     def exercise(binary):
         with sandbox("mcp-owner") as (private, config), fixture("hold") as mock:
             owner = []
@@ -547,8 +549,9 @@ def benchmark(binary, root, env):
 
 def run(pair):
     from mcp_edges import windows_launch, subtree, bounds, scheduling, isolation, reverse, sequences
+    from mcp_recovery import transport_recovery
     with sandbox("mcp") as (root, env):
         for check in [check_config, check_launcher, check_probes, check_network, check_tls, check_relay,
-                      check_stdio_proxy, check_filter, windows_launch, subtree, bounds, scheduling, isolation, reverse, sequences, check_host]:
+                      check_stdio_proxy, check_filter, windows_launch, subtree, bounds, scheduling, isolation, transport_recovery, reverse, sequences, check_host]:
             check(pair, root, env)
     hostd.check_slot(pair)

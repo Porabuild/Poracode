@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-from lab import WINDOWS, compact, identical, line, require, running
+from lab import WINDOWS, compact, identical, line, require, running, write_all
 
 ROOT_ID = "3b241101-e2bb-4255-8caf-4136c566a962"
 AUTH_ID = "3b241101-e2bb-4255-8caf-4136c566a963"
@@ -108,11 +108,7 @@ class Wire:
         if self.socket:
             self.socket.sendall(raw)
         else:
-            pos = 0
-            while pos < len(raw):
-                n = self.pipe.write(raw[pos:])
-                require(n > 0, "short control write")
-                pos += n
+            write_all(self.pipe, raw)
 
     def read_one(self, deadline):
         self.socket.settimeout(max(0.001, deadline - time.monotonic()))
@@ -344,7 +340,7 @@ def service(binary, folder, env, version=5, *, create=True, framing="ndjson", ex
         if framing == "env":
             env = {**env, "PORACODE_EXECD_BINARY_FRAMING": "TrUe"}
         with running(args, folder.parent, env) as child:
-            child.stdin.write(compact(cfg) + b"\n")
+            write_all(child.stdin, compact(cfg) + b"\n")
             child.stdin.close()
             child.stdin = None
             raw = line(child.stdout, timeout=16)

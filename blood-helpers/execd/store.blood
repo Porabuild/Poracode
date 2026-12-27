@@ -30,7 +30,7 @@ priv fn check_header(cfg: Provision, file: str) needs { std.sys.Fs, Sqlite } fai
 }
 
 priv fn acquire(cfg: Provision, dir: str) -> Db needs { std.sys.Fs, Sqlite } fails { StoreError } {
-    let file = childio.path(dir, "custody.sqlite3")
+    let file = wire.path(dir, "custody.sqlite3")
     if cfg.create {
         std.sys.Fs.make_dir_all(dir) catch { _ => fail .Corrupt }
         let fd = std.sys.Fs.open(file, .CreateNew) catch { _ => fail .Corrupt }
@@ -159,7 +159,7 @@ priv fn init_store(db: Db, cfg: Provision, dir: str, session: str, pid: u32, boo
     if cfg.create {
         db.batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE; COMMIT;")?
         db.batch(CREATE_V4)?
-        let id = new_uuid() catch { _ => fail .Corrupt }
+        let .Some(id) = oscrypto.uuid() else { fail .Corrupt }
         db.exec("INSERT INTO state VALUES(1,?1,?2,0,NULL,0,0,0)", [t(cfg.root), t(id)])?
         db.batch("COMMIT")?
     } else {
@@ -190,7 +190,7 @@ priv fn init_store(db: Db, cfg: Provision, dir: str, session: str, pid: u32, boo
 priv fn open_store(cfg: Provision, dir: str) -> Store
     needs { Sqlite, Kernel, oscrypto.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
     let session = kernel_session()?
-    let boot = new_uuid() catch { _ => fail .Corrupt }
+    let .Some(boot) = oscrypto.uuid() else { fail .Corrupt }
     let pid = std.sys.Process.pid()
     let ticks = service_ticks()?
     let db = acquire(cfg, dir)?

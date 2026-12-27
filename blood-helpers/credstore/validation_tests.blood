@@ -43,3 +43,16 @@ test "secrets never enter an error response" (seed: u64) {
         assert data.len() == 3
     }
 }
+
+test "only an occupied final vault record is a collision" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/vault.42.tmp", b"stale")?
+        assert (try publish_file("/vault", "new", 42)) is .Err(.Unavailable)
+        assert !std.sys.Fs.exists("/vault")?
+        assert std.sys.Fs.read_text("/vault.42.tmp")? == "stale"
+        std.sys.Fs.write("/vault", b"other")?
+        assert (try publish_file("/vault", "new", 43)) is .Err(.Collision)
+        assert std.sys.Fs.read_text("/vault")? == "other"
+        assert !std.sys.Fs.exists("/vault.43.tmp")?
+    }
+}

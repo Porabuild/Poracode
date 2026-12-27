@@ -62,7 +62,6 @@ int32_t pc_repo_flag(pc_repo *r, int32_t op, const char *name) {
     }
     case 9: return git_index_get_bypath(r->index, name, 0) != NULL;
     case 6: rc = git_config_parse_bool(&value, name); break;
-    case 7: rc = git_repository_head_detached(r->repo); return rc;
     case 8: {
         const git_error *error = git_error_last();
         return error ? error->klass : 0;
@@ -114,6 +113,9 @@ int64_t pc_repo_text(pc_repo *r, int32_t op, const char *name, uint8_t *out, siz
     }
     case 9: return copy_oid(&r->tree_id, out, cap);
     case 10: return copy_oid(&r->commit_id, out, cap);
+#ifdef _WIN32
+    case 12: return pc_win_path(name, out, cap);
+#endif
     case 11: {
         const git_error *error = git_error_last();
         return pc_copy(error ? error->message : "", out, cap);

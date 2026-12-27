@@ -136,3 +136,63 @@ test "the PTY writer reuses a full frame without trailing data" (seed: u64) {
     let short = Vec.filled<u8>(room - 1, 0)
     assert data_frame(source, mut short) == 0
 }
+
+test "split terminal scalars advance every byte but only complete UTF-16 units" {
+    let term = Terminal {}
+    let s = Retained {}
+    let a: Vec<u8> = [97, 240, 159]
+    let b: Vec<u8> = [152, 128, 99, 97, 102, 195]
+    let c: Vec<u8> = [169]
+    assert append_at(mut s, 0, a)? == 3 && scan_terminal(mut term, a).text == "a"
+    assert s.end == 3 && term.offset == 1 && term.pending.len() == 2 && term.units == 1
+    assert term.offset + term.pending.len() == s.end
+    assert append_at(mut s, 3, b)? == 6 && scan_terminal(mut term, b).text == "😀caf"
+    assert s.end == 9 && term.offset == 8 && term.pending.len() == 1 && term.units == 6
+    assert term.offset + term.pending.len() == s.end
+    assert append_at(mut s, 9, c)? == 1 && scan_terminal(mut term, c).text == "é"
+    assert term.offset == 10 && term.pending.is_empty() && term.units == 7
+    assert append_at(mut s, 0, a)? == 0 && acknowledge(mut s, 4) == 4
+    assert s.end == 10 && term.offset == 10 && term.units == 7
+}
+
+test "shutdown drains full buffers while a closing reader may only probe EOF" (seed: u64) {
+    let spare = seed % CHUNK
+    assert read_budget(ROOT_LIMIT - spare, 0, false, false) == spare
+    assert read_budget(0, STREAM_LIMIT - spare, false, false) == spare
+    assert read_budget(ROOT_LIMIT, 0, true, false) == 0
+    assert read_budget(ROOT_LIMIT, STREAM_LIMIT, true, true) == CHUNK
+    assert read_budget(0, STREAM_LIMIT, true, false) == CHUNK
+}
+
+test "only pending natural-exit delivery can extend a Windows drain" {
+    let c = Running { exec: test_execution(), handle: 1, mode: .Pipe, cols: 80, rows: 24,
+        until: 1, closing: 100, status: 0 }
+    assert drain_deadline(mut c, 200, false, true) == 5100
+    assert drain_deadline(mut c, 4000, true, true) == 9000
+    c.eof = true
+    assert drain_deadline(mut c, 8950, true, true) == 9000
+    c.eof = false
+    c.failed = true
+    assert drain_deadline(mut c, 9000, true, true) == 9000
+    c.forced = 7100
+    assert drain_deadline(mut c, 9000, true, true) == 7100
+}
+
+test "live output and replay leave eight Windows control slots" {
+    assert !output_blocked(7, true) && output_blocked(8, true)
+    assert !output_blocked(15, false) && output_blocked(16, false)
+    for i in 0..8 {
+        assert dispatch(true, true, 8 + i) == .Held
+        assert dispatch(false, true, 8 + i) == .Incoming
+    }
+    assert dispatch(true, true, 16) == .Blocked
+}
+
+test "held renewals precede deferred launches after the writer drains" {
+    assert dispatch(true, true, 16) == .Blocked
+    assert dispatch(true, true, 8) == .Held
+    assert dispatch(true, true, 0) == .Held
+    assert dispatch(false, true, 7) == .Admit
+    assert dispatch(false, true, 8) == .Incoming
+    assert dispatch(false, false, 0) == .Incoming
+}

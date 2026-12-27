@@ -7,7 +7,7 @@ import shutil
 import subprocess as sp
 import tempfile
 
-from build import blood
+from build import blood, compiler_env, copy_workspace
 from lab import BIN, ENTRIES, HELPERS, ROOT, SYSTEM, digest, executable, identical, require, sandbox
 
 
@@ -23,20 +23,15 @@ def main():
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in workspace")
     with tempfile.TemporaryDirectory(prefix="bh-intel-") as work, sandbox("universal") as (root, runtime):
         stage = Path(work).resolve()
-        require(not stage.is_relative_to(ROOT.parent), "build caches must be outside the checkout")
-        for name in ("package.lock", "workspace.blood"):
-            shutil.copyfile(ROOT / name, stage / name)
-        for manifest in ROOT.glob("*/package.blood"):
-            shutil.copytree(manifest.parent, stage / manifest.parent.name)
+        copy_workspace(stage)
         for package, lib in [("git-helper", "libgit2.a"), ("execd", "libsqlite3.a")]:
             matches = list((intel / "build").glob("**/" + lib))
             require(len(matches) == 1, f"provide exactly one Intel {lib} archive")
             sp.run(["lipo", "-verify_arch", "x86_64", matches[0]], check=True)
             shutil.copyfile(matches[0], stage / package / "vendor/lib" / lib)
-        env = os.environ.copy()
         # Keep Blood's store outside the staged source tree as well.
         with tempfile.TemporaryDirectory(prefix="bh-intel-store-") as cache:
-            env.update(BLOOD_DB=str(Path(cache) / "db"), BLOOD_CACHE_DIR=str(Path(cache) / "cache"))
+            env = compiler_env(Path(cache))
             for helper in HELPERS:
                 native = executable(BIN, helper)
                 foreign = executable(stage, helper)
@@ -51,6 +46,10 @@ def main():
                     sp.run(["lipo", merged, "-thin", arch, "-output", extract], check=True)
                     identical("extracted " + arch + " " + helper, digest(native if arch == "arm64" else foreign),
                               digest(extract))
+                    if helper in ("relay-server", "execd"):
+                        links = sp.check_output(["otool", "-L", extract], text=True)
+                        require("/Security.framework/" not in links,
+                                f"{helper} {arch} unexpectedly loads Security.framework")
                     for arg in (["--hello", "--hello-v6"] if helper == "execd" else ["--hello"]):
                         expected = sp.check_output([reference, arg], cwd=root, env=runtime, timeout=15)
                         actual = sp.check_output(["/usr/bin/arch", "-" + arch, merged, arg],

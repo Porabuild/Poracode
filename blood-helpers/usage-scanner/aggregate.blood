@@ -91,7 +91,7 @@ priv fn merge_cached(mut out: Response, mut seen: std.SecureMap<str, bool>, c: C
 
 priv fn covered(path: str, roots: Vec<str>) -> bool {
     for root in roots {
-        let rel = std.path.relative_in(flavor(), root, path)
+        let rel = std.path.relative_in(wire.path_flavor(), root, path)
         if rel != ".." && !rel.starts_with("../") && !rel.starts_with("..\\") &&
             !std.path.OsPath.from_str(rel).is_absolute() { return true }
     }

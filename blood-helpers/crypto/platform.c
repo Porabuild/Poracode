@@ -6,7 +6,7 @@
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <CommonCrypto/CommonHMAC.h>
-#include <Security/SecRandom.h>
+#include <CommonCrypto/CommonRandom.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -23,7 +23,7 @@
 int32_t pc_random(uint8_t *out, size_t count) {
     if (!count || count > INT32_MAX) return 0;
 #ifdef __APPLE__
-    return SecRandomCopyBytes(kSecRandomDefault, count, out) == 0;
+    return CCRandomGenerateBytes(out, count) == kCCSuccess;
 #elif defined(_WIN32)
     return BCryptGenRandom(NULL, out, (ULONG)count, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
 #else

@@ -31,7 +31,7 @@ priv fn expired(slot: Slot, now: u64) -> bool {
 }
 
 priv fn sweep(service: Service) needs { std.sys.Clock } {
-    let now = childio.milliseconds()
+    let now = wire.milliseconds()
     service.indexes.with { mut cache =>
         let keys = cache.entries.keys()
         for key in keys {
@@ -103,11 +103,11 @@ priv fn tracked_files(root: str, req: Request, env: Vec<str>, f: Filters, tree: 
     cmd.env = .Some(env.clone())
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return .None }
-    let deadline = childio.milliseconds().saturating_add(std.num.max(req.timeout, 250))
+    let deadline = wire.milliseconds().saturating_add(std.num.max(req.timeout, 250))
     let pending = std.bytes.Bytes.with_capacity(65536)
     let paths: Vec<str> = []
     loop {
-        let wait = deadline.saturating_sub(childio.milliseconds())
+        let wait = deadline.saturating_sub(wire.milliseconds())
         if wait == 0 { std.sys.IoChild.abort(move child); return .None }
         let n = child.read_stdout_within(mut pending, wait.saturating_mul(1000000)) catch {
             std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); return .None }
@@ -116,7 +116,7 @@ priv fn tracked_files(root: str, req: Request, env: Vec<str>, f: Filters, tree: 
         if pending.len() > 2097152 { std.sys.IoChild.abort(move child); return .None }
         if n == 0 { break }
     }
-    let remaining = deadline.saturating_sub(childio.milliseconds())
+    let remaining = deadline.saturating_sub(wire.milliseconds())
     let status = child.wait_within(remaining.saturating_mul(1000000)) ?? .None
     if status.is_none() { std.sys.IoChild.abort(move child); return .None }
     let exit = std.sys.IoChild.close_exit(move child) ?? std.sys.Exit.Unknown
@@ -139,7 +139,7 @@ priv fn git_entries(paths: Vec<str>, f: Filters, tree: bool) -> Vec<Indexed> {
     result
 }
 
-priv fn walk_tree(base: str, f: Filters) -> Vec<Indexed> needs { Git } {
+priv fn walk_tree(base: str, f: Filters) -> Vec<Indexed> needs { Git, std.sys.Fs } {
     let root = open_dir(0, 0, base)
     if root <= 0 { return [] }
     defer Git.dir_close(root)
@@ -149,7 +149,7 @@ priv fn walk_tree(base: str, f: Filters) -> Vec<Indexed> needs { Git } {
     while !stack.is_empty() && count < TREE_LIMIT {
         let rel = stack.pop() ?? ""
         let parts: Vec<str> = if rel.is_empty() { [] } else { rel.split("/") }
-        let dir = open_beneath(root, parts) catch { Failure { .. } => continue }
+        let dir = open_beneath(root, base, parts, false) catch { Failure { .. } => continue }
         defer close_child(root, dir)
         while count < TREE_LIMIT {
             let .Some(entry) = dir_entry(dir, true) ?? .None else { break }
@@ -179,7 +179,7 @@ priv fn build_index(root: str, req: Request, env: Vec<str>, tree: bool) -> Vec<I
 priv fn query_index(service: Service, req: Request, root: str, query: Query) -> str
     needs { Git, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let key = search_key(req, root, query.tree)
-    let now = childio.milliseconds()
+    let now = wire.milliseconds()
     let (epoch, cached) = service.indexes.with { mut store =>
         (store.epoch, store.entries.remove(key))
     }
@@ -187,7 +187,7 @@ priv fn query_index(service: Service, req: Request, root: str, query: Query) -> 
         .Some(old) if !expired(old, now) => old,
         _ => {
         let entries = build_index(root, req, service.opts.search_env, query.tree)
-        Slot { root: root_key(root), tree: query.tree, created: childio.milliseconds(), used: now, entries }
+        Slot { root: root_key(root), tree: query.tree, created: wire.milliseconds(), used: now, entries }
         }
     }
     slot.used = now

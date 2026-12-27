@@ -1,4 +1,4 @@
-"""Optional end-to-end credstore check on a private D-Bus and GNOME Keyring."""
+"""End-to-end credstore check on a private D-Bus and GNOME Keyring."""
 from __future__ import annotations
 
 import os
@@ -68,14 +68,15 @@ def inside(root):
                 daemon.wait(timeout=5)
 
 
-def main():
+def verify_private_keyring():
     require(SYSTEM == "linux", "run on Linux")
-    if len(sys.argv) > 1:
-        require(sys.argv[1:] == ["--child"] and os.environ.get("BH_PRIVATE_BUS"), "missing private bus")
-        inside(Path(os.environ["BH_PRIVATE_BUS"]))
-        return
+    optional_prefix = os.environ.get("BH_KEYRING_TOOLS")
+    search = os.environ["PATH"]
+    if optional_prefix:
+        prefix = Path(optional_prefix).resolve(strict=True)
+        search = str(prefix / "usr/bin") + os.pathsep + search
     for tool in ["dbus-run-session", "gdbus", "secret-tool", "gnome-keyring-daemon"]:
-        require(shutil.which(tool), f"{tool} required")
+        require(shutil.which(tool, path=search), f"{tool} required")
     with tempfile.TemporaryDirectory(prefix="bh-keys-", dir="/tmp") as work:
         root = Path(work)
         env = isolated(root)
@@ -85,12 +86,22 @@ def main():
         for key in ["LD_LIBRARY_PATH", "GSETTINGS_SCHEMA_DIR"]:
             if key in os.environ:
                 env[key] = os.environ[key]
+        env["PATH"] = search
+        if optional_prefix:
+            dirs = [str(p) for p in (prefix / "usr/lib").glob("*-linux-gnu") if p.is_dir()]
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + ([env["LD_LIBRARY_PATH"]] if env.get("LD_LIBRARY_PATH") else []))
+            env["GSETTINGS_SCHEMA_DIR"] = str(prefix / "usr/share/glib-2.0/schemas")
         cmd = ["dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()), "--child"]
         with running(cmd, root, env) as child:
             stdout, stderr = child.communicate(timeout=60)
             require(child.returncode == 0, f"secret service test failed: {stderr[-800:]!r}")
+            require(b"Private Secret Service passed both Rust/Blood directions" in stdout, "incomplete keyring exercise")
             print(stdout.decode().strip())
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        require(sys.argv[1:] == ["--child"] and os.environ.get("BH_PRIVATE_BUS"), "missing private bus")
+        inside(Path(os.environ["BH_PRIVATE_BUS"]))
+    else:
+        verify_private_keyring()

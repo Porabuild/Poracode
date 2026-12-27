@@ -28,3 +28,11 @@ pub fn ws_accept(key: str) -> Option<str> needs { Native } {
 pub fn sha256(data: [u8]) -> Option<Vec<u8>> needs { Native } { digest(2, "", data) }
 pub fn hmac(key: [u8], data: [u8]) -> Option<Vec<u8>> needs { Native } { digest(3, key, data) }
 pub fn same(a: [u8], b: [u8]) -> bool needs { Native } { Native.equal(a, b) == 1 }
+
+pub fn uuid() -> Option<str> needs { Native } {
+    let bytes = random(16)?
+    bytes[6] = (bytes[6] & 15) | 64
+    bytes[8] = (bytes[8] & 63) | 128
+    let hex = std.enc.hex_str(bytes)
+    .Some("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
+}

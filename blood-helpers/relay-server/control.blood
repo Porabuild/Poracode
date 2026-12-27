@@ -36,8 +36,9 @@ priv fn route_response(mut hub: Hub, p: Peer, obj: std.json.DocNode, kind: str, 
         let .Some(head) = response_head(obj, .None) else { return }
         let visitor = take_peer(mut hub, fd)
         visitor.mode = .Stream
+        visitor.blocked = 0
         visitor.output.push_str(head)
-        visitor.deadline = hub.now + hub.request_ms
+        visitor.stream_parts.push_back(queued(visitor))
         put_peer(mut hub, move visitor)
     } else if kind == "res-end" && valid_optional(obj, "error") {
         let visitor = take_peer(mut hub, fd)
@@ -66,12 +67,15 @@ priv fn stream_chunk(mut hub: Hub, mut p: Peer, obj: std.json.DocNode, id: str) 
         target.mode = .Dead
     } else {
         if !bytes.is_empty() {
+            let begin = target.output.len()
             target.output.push_hex(bytes.len(), 0, .Lower)
             target.output.push_str("\r\n")
             target.output.push_bytes(bytes)
             target.output.push_str("\r\n")
+            target.stream_parts.push_back(target.output.len() - begin)
+        } else if target.stream_parts.is_empty() {
+            target.deadline = request_deadline(hub.now, target.request_ms)
         }
-        target.deadline = hub.now + hub.request_ms
     }
     put_peer(mut hub, move target)
 }
@@ -108,7 +112,7 @@ priv fn control(mut hub: Hub, mut p: Peer, opcode: u8, payload: [u8]) needs { os
         to_channel(mut hub, mut p, id, 2, payload[3 + id.len()..payload.len()])
         return
     }
-    let doc = std.json.Doc.parse_bytes_with(payload, .{ max_depth: 127, surrogates: .Reject }) catch {
+    let doc = wire.document(payload, .LastWins) catch {
         std.json.Bad { .. } => return
     }
     let obj = doc.root()

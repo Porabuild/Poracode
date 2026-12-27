@@ -30,6 +30,7 @@
     "replacement": 1,
     "shrink": 1,
     "field-invalidation": 2,
+    "duplicate-field": 4,
     "version": 2,
     "bad-key-length": 5,
     "corrupt-main": 1,
@@ -48,6 +49,8 @@
     "interrupted-spec": 2,
     "reserved-temp": 2,
     "skipped-fields": 1,
+    "invalid-selected-fields": 1,
+    "unicode-trim": 1,
     "projection": 1,
     "no-usage-field": 1,
     "timestamps": 2,
@@ -57,11 +60,12 @@
     "oversized": 3,
     "boundaries": 1,
     "large-log": 1,
-    "hostd.refresh": 1
+    "hostd.refresh": 1,
+    "upstream.scanner.cli_handshake_and_scan_round_trip": 1
   },
-  "source": "968e74aa5c1ea05c2594350596167096d1b7fe7306fcb92b300babe4e14aa89a",
-  "reference": "2b3f69b726f6dd525fb6c24de1afd3f279fbf4e21167ad9577b77ef4cb7ee40d",
-  "rust": "d15c6aebec47ecfa762aefb15b4bb5a9ad22ce0593321e4496e584804765896f",
-  "blood": "8f6fb12d38098271c6c7b9d163a7fb6bb1dd4adfc5383acfbea5fa0ece85f520",
-  "hostd": "adb60ae4381c6824a873a7a04c36110e9afa505403503522f6afb9c69006a877"
+  "source": "69523d1f440c0f33d52ce9bc3248a2917ae75a809d88c870a5e7490b4ce80f78",
+  "reference": "3509ced5969093281a9e1d66235dd892d3899b0c2e31c5f6e9df3dc48fe145bb",
+  "rust": "022332f2367714be1a936cd659333018035e0f987692ca8ca5099fc842401299",
+  "blood": "b529ba0162cde82c48bff77d367979d67a5341088555ebdf2d4c9a7bbc5131c4",
+  "hostd": "5bc2c45c9bbf1dcc9cbf6bcdd8a5cb5d7488c604c37d762968d108f29bb56abe"
 }

@@ -91,148 +91,227 @@ priv fn field_names(lane: Lane) -> Vec<str> {
     }
 }
 
+// Typed fields are consumed in wire order for both object and positional
+// forms. Unknown values in the serve and exec lanes are serde IgnoredAny.
+priv struct Inbound {
+    request: Request = Request {
+        id: 0, version: 0, kind: "", root: .None, directory: "", query: "", paths: [], full: true,
+        timeout: 10000, concurrency: 8, limit: 50, entry_type: .None, ignore: true, exclude: [],
+        reference: "", message: ""
+    },
+    exec: Exec = Exec { id: 0, action: "", command: "", args: [], cwd: "", env: [], timeout: 0, max_bytes: 0, input: "" }
+}
+
 priv fn at_position(bytes: [u8], reason: str, offset: u64) -> Invalid {
     Invalid { reason: wire.describe(bytes, wire.problem(reason, offset)) }
 }
 
 priv fn wrong_type(bytes: [u8], node: std.json.DocNode, expected: str, end: u64) -> Invalid {
-    let raw = node.encode()
     let description = match node.kind() {
-        .Str => "string $raw", .Bool => "boolean ${wire.quoted(raw)}", .Null => "null",
-        .Number => if node.as_u64().is_some() || node.as_i64().is_some() { "integer ${wire.quoted(raw)}" }
-            else { "floating point ${wire.quoted(raw)}" },
+        .Str => "string ${node.encode()}", .Bool => "boolean ${wire.quoted(node.encode())}", .Null => "null",
+        .Number => wire.number_description(node.raw_bytes(), end) catch {
+            wire.Problem { message, offset } => return at_position(bytes, message, offset)
+        },
         .Array => "sequence", .Object => "map"
     }
     let pos = if node.is_object() || node.is_array() { end.saturating_sub(node.raw_bytes().len()) } else { end }
     at_position(bytes, "invalid type: $description, expected $expected", pos)
 }
 
-priv fn validate_field(key: str, node: std.json.DocNode, bytes: [u8], end: u64) fails { Invalid } {
+priv fn number(key: str, node: std.json.DocNode, bytes: [u8], end: u64) -> u64 fails { Invalid } {
+    let ty = if key == "protocolVersion" { "u32" } else if key == "maxConcurrency" || key == "limit" { "usize" } else { "u64" }
+    if node.as_u64() is .Some(n) {
+        if ty != "u32" || n <= 4294967295 { return n }
+    } else if node.as_i64().is_none() || node.encode() == "-0" { fail wrong_type(bytes, node, ty, end) }
+    fail at_position(bytes, "invalid value: integer ${wire.quoted(node.encode())}, expected $ty", end)
+}
+
+priv fn strings(node: std.json.DocNode, bytes: [u8], end: u64) -> Vec<str> fails { Invalid } {
+    if !node.is_array() { fail wrong_type(bytes, node, "a sequence", end) }
+    let result: Vec<str> = []
+    let pos = end - node.raw_bytes().len() + 1
+    let it = node.elems()
+    while it.next(node) is .Some(item) {
+        let start = wire.token_at(bytes, pos)
+        let next = start + item.raw_bytes().len()
+        let .Some(s) = item.as_str() else { fail wrong_type(bytes, item, "a string", next) }
+        result.push(s)
+        pos = wire.token_at(bytes, next) + 1
+    }
+    result
+}
+
+@derive(Copy)
+priv struct Member { key_end: u64, end: u64 }
+
+// Search for the colon after the closing quote. A colon inside an escaped
+// field name must not shift later diagnostics or duplicate-field detection.
+priv fn member(bytes: [u8], at: u64, len: u64) -> Member fails { Invalid } {
+    let quote = std.bytes.find_byte(bytes, at, bytes.len(), 34)
+    let .Some(span) = std.json.scan_string_span(bytes, quote, .Reject) else {
+        let offset = quote
+        wire.check_string(bytes, mut offset) catch {
+            wire.Problem { message, offset: i } => fail at_position(bytes, message, i)
+        }
+        fail at_position(bytes, "invalid unicode code point", quote)
+    }
+    let start = wire.token_at(bytes, wire.token_at(bytes, span.end) + 1)
+    Member { key_end: span.end, end: start + len }
+}
+
+priv fn environment(node: std.json.DocNode, bytes: [u8], end: u64) -> Vec<str> fails { Invalid } {
+    if !node.is_object() { fail wrong_type(bytes, node, "a map", end) }
+    let values: Map<str, str> = Map.new()
+    let it = node.fields()
+    let pos = end - node.raw_bytes().len() + 1
+    while it.next(node) is .Some(item) {
+        let key = item.key_str()
+        pos = member(bytes, pos, item.value.raw_bytes().len())?.end
+        if item.value.as_str() is .Some(value) { values.insert(key, value) }
+        else if !item.value.is_null() { fail wrong_type(bytes, item.value, "a string", pos) }
+        else if key.contains("\0") { values.insert(key, "") }
+        else { let _ = values.remove(key) }
+    }
+    let keys = values.keys()
+    keys.sort()
+    let env: Vec<str> = []
+    for key in keys { env.push("$key=${values.get(key) ?? ""}") }
+    env
+}
+
+priv fn detail_name(detail: str, bytes: [u8], end: u64) -> bool fails { Invalid } {
+    if detail == "full" || detail == "summary" { return detail == "full" }
+    fail at_position(bytes, "unknown variant ${wire.quoted(detail)}, expected ${wire.quoted("summary")} or ${wire.quoted("full")}", end)
+}
+
+priv fn full_detail(node: std.json.DocNode, bytes: [u8], end: u64) -> bool fails { Invalid } {
+    if node.as_str() is .Some(text) { return detail_name(text, bytes, end)? }
+    let start = end - node.raw_bytes().len()
+    if !node.is_object() { fail at_position(bytes, "expected value", start + 1) }
+    let it = node.fields()
+    let .Some(item) = it.next(node) else { fail at_position(bytes, "expected value", end) }
+    let part = member(bytes, start + 1, item.value.raw_bytes().len())?
+    let full = detail_name(item.key_str(), bytes, part.key_end)?
+    if !item.value.is_null() { fail wrong_type(bytes, item.value, "unit", part.end) }
+    if node.len() > 1 { fail at_position(bytes, "expected value", wire.token_at(bytes, part.end)) }
+    full
+}
+
+priv fn assign(mut decoded: Inbound, key: str, node: std.json.DocNode, bytes: [u8], end: u64, relaxed: bool)
+    fails { Invalid } {
     if (key == "input" || key == "entryType" || key == "rootPath") && node.is_null() { return }
+    if relaxed {
+        let raw = node.raw_bytes()
+        let _ = std.json.Doc.parse_bytes_with(raw, .{ max_depth: 127, surrogates: .Reject }) catch {
+            bad => {
+                let p = wire.syntax(raw, bad)
+                fail at_position(bytes, p.message, end - raw.len() + p.offset)
+            }
+        }
+    }
     match key {
         "id" | "timeout" | "timeoutMs" | "maxConcurrency" | "limit" | "maxBuffer" | "protocolVersion" => {
-            let ty = if key == "protocolVersion" { "u32" } else if key == "maxConcurrency" || key == "limit" { "usize" } else { "u64" }
-            let .Some(n) = node.as_u64() else { fail wrong_type(bytes, node, ty, end) }
-            if key == "protocolVersion" && n > 4294967295 {
-                fail at_position(bytes, "invalid value: integer ${wire.quoted(node.encode())}, expected u32", end)
+            let n = number(key, node, bytes, end)?
+            match key {
+                "id" => { decoded.request.id = n; decoded.exec.id = n },
+                "timeout" => { decoded.exec.timeout = n },
+                "timeoutMs" => { decoded.request.timeout = n },
+                "maxConcurrency" => { decoded.request.concurrency = n },
+                "limit" => { decoded.request.limit = n },
+                "maxBuffer" => { decoded.exec.max_bytes = n },
+                _ => { decoded.request.version = n }
             }
         },
-        "args" | "paths" | "excludePatterns" => {
-            if !node.is_array() { fail wrong_type(bytes, node, "a sequence", end) }
-            let pos = end.saturating_sub(node.raw_bytes().len()) + 1
-            let it = node.elems()
-            while it.next(node) is .Some(item) {
-                pos = std.bytes.find(bytes, pos, end, item.raw_bytes()) + item.raw_bytes().len()
-                if !item.is_str() { fail wrong_type(bytes, item, "a string", pos) }
-            }
+        "args" => { decoded.exec.args = strings(node, bytes, end)? },
+        "paths" => { decoded.request.paths = strings(node, bytes, end)? },
+        "excludePatterns" => { decoded.request.exclude = strings(node, bytes, end)? },
+        "useIgnoreFiles" => {
+            let .Some(ignore) = node.as_bool() else { fail wrong_type(bytes, node, "a boolean", end) }
+            decoded.request.ignore = ignore
         },
-        "useIgnoreFiles" => if !node.is_bool() { fail wrong_type(bytes, node, "a boolean", end) },
-        "env" => {
-            if !node.is_object() { fail wrong_type(bytes, node, "a map", end) }
-            let it = node.fields()
-            while it.next(node) is .Some(item) {
-                if !item.value.is_str() && !item.value.is_null() {
-                    let pos = std.bytes.find(bytes, end - node.raw_bytes().len(), end, item.value.raw_bytes())
-                    fail wrong_type(bytes, item.value, "a string", pos + item.value.raw_bytes().len())
-                }
+        "env" => { decoded.exec.env = environment(node, bytes, end)? },
+        "detail" => { decoded.request.full = full_detail(node, bytes, end)? },
+        _ => {
+            let .Some(s) = node.as_str() else { fail wrong_type(bytes, node, "a string", end) }
+            match key {
+                "kind" => { decoded.request.kind = s.clone(); decoded.exec.action = move s },
+                "command" => { decoded.exec.command = move s },
+                "input" => { decoded.exec.input = move s },
+                "cwd" => { decoded.exec.cwd = move s },
+                "rootPath" => { decoded.request.root = .Some(s) },
+                "directoryPath" => { decoded.request.directory = move s },
+                "query" => { decoded.request.query = move s },
+                "entryType" => { decoded.request.entry_type = .Some(s) },
+                "refName" => { decoded.request.reference = move s },
+                _ => { decoded.request.message = move s }
             }
-        },
-        "detail" => {
-            let .Some(detail) = node.as_str() else { fail wrong_type(bytes, node, "value", end) }
-            if detail != "full" && detail != "summary" {
-                fail at_position(bytes, "unknown variant ${wire.quoted(detail)}, expected ${wire.quoted("summary")} or ${wire.quoted("full")}", end)
-            }
-        },
-        _ => if !node.is_str() { fail wrong_type(bytes, node, "a string", end) }
+        }
     }
 }
 
-priv fn parse_doc(bytes: [u8], lane: Lane) -> std.json.Doc from { bytes } fails { Invalid } {
+priv fn parse_doc(bytes: [u8], lane: Lane) -> Inbound fails { Invalid } {
+    let relaxed = false
     let doc = std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127, surrogates: .Reject }) catch {
-        bad => fail Invalid { reason: wire.describe(bytes, wire.syntax(bytes, bad)) }
+        bad => {
+            if lane == .Watch || std.bytes.find(bytes, 0, bytes.len(), "\\u") == bytes.len() {
+                fail Invalid { reason: wire.describe(bytes, wire.syntax(bytes, bad)) }
+            }
+            relaxed = true
+            std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127 }) catch {
+                _ => fail Invalid { reason: wire.describe(bytes, wire.syntax(bytes, bad)) }
+            }
+        }
     }
     let obj = doc.root()
     let fields = field_names(lane)
     let name = match lane { .Serve => "HelperRequest", .Exec => "InboundRequest", .Watch => "Command" }
     let end = wire.previous_token(bytes, bytes.len())
-    if !obj.is_object() {
-        if obj.is_array() {
-            fail at_position(bytes, "invalid length ${obj.len()}, expected struct $name with ${fields.len()} elements", end)
+    let required: u64 = if lane == .Exec { 2 } else { 3 }
+    let pos = wire.token_at(bytes, 0) + 1
+    let decoded = Inbound {}
+    if obj.is_array() {
+        let it = obj.elems()
+        let count: u64 = 0
+        while it.next(obj) is .Some(item) {
+            let start = wire.token_at(bytes, pos)
+            if count == fields.len() { fail at_position(bytes, "trailing characters", start + 1) }
+            let next = start + item.raw_bytes().len()
+            assign(mut decoded, fields[count], item, bytes, next, relaxed)?
+            pos = wire.token_at(bytes, next) + 1
+            count += 1
         }
-        fail wrong_type(bytes, obj, "struct $name", end)
+        if count < required || (lane == .Watch && count < fields.len()) {
+            fail at_position(bytes, "invalid length $count, expected struct $name with ${fields.len()} elements", end)
+        }
+        return decoded
     }
+    if !obj.is_object() { fail wrong_type(bytes, obj, "struct $name", end) }
     let it = obj.fields()
     let seen: Set<str> = Set.new()
-    let pos = wire.token_at(bytes, 0) + 1
     while it.next(obj) is .Some(item) {
         let key = item.key_str()
-        let colon = std.bytes.find_byte(bytes, pos, end, 58)
-        let key_end = wire.previous_token(bytes, colon)
-        let start = wire.token_at(bytes, colon + 1)
-        pos = std.num.min(end, start + item.value.raw_bytes().len())
+        let part = member(bytes, pos, item.value.raw_bytes().len())?
+        pos = part.end
         if !fields.contains(key) {
             if lane == .Watch {
                 let allowed = std.text.join(fields, "\u{60}, \u{60}")
-                fail at_position(bytes, "unknown field ${wire.quoted(key)}, expected one of ${wire.quoted(allowed)}", key_end)
+                fail at_position(bytes, "unknown field ${wire.quoted(key)}, expected one of ${wire.quoted(allowed)}", part.key_end)
             }
             continue
         }
-        if !seen.insert(key.clone()) { fail at_position(bytes, "duplicate field ${wire.quoted(key)}", key_end) }
-        validate_field(key, item.value, bytes, pos)?
+        if !seen.insert(key.clone()) { fail at_position(bytes, "duplicate field ${wire.quoted(key)}", part.key_end) }
+        assign(mut decoded, key, item.value, bytes, pos, relaxed)?
     }
-    let required: u64 = if lane == .Exec { 2 } else { 3 }
     for i in 0..required {
         if !seen.contains(fields[i]) { fail at_position(bytes, "missing field ${wire.quoted(fields[i])}", end) }
     }
-    doc
-}
-
-priv fn number(obj: std.json.DocNode, key: str, fallback: u64) -> u64 {
-    if obj.get(key) is .Some(v) { return v.as_u64() ?? fallback }
-    fallback
-}
-
-priv fn string(obj: std.json.DocNode, key: str) -> Option<str> { obj.get(key)?.as_str() }
-
-priv fn strings(obj: std.json.DocNode, key: str) -> Vec<str> {
-    let .Some(v) = obj.get(key) else { return [] }
-    let it = v.elems()
-    let result: Vec<str> = []
-    while it.next(v) is .Some(item) { result.push(item.as_str() ?? "") }
-    result
+    decoded
 }
 
 priv fn parse_request(bytes: [u8], lane: Lane) -> Request fails { Invalid } {
-    let doc = parse_doc(bytes, lane)?
-    let obj = doc.root()
-    let ignore = if obj.get("useIgnoreFiles") is .Some(v) { v.as_bool() ?? true } else { true }
-    Request {
-        id: number(obj, "id", 0), version: number(obj, "protocolVersion", 0), kind: string(obj, "kind") ?? "",
-        root: string(obj, "rootPath"), directory: string(obj, "directoryPath") ?? "", query: string(obj, "query") ?? "",
-        paths: strings(obj, "paths"), full: string(obj, "detail") != .Some("summary"),
-        timeout: number(obj, "timeoutMs", 10000), concurrency: number(obj, "maxConcurrency", 8),
-        limit: number(obj, "limit", 50), entry_type: string(obj, "entryType"), ignore,
-        exclude: strings(obj, "excludePatterns"), reference: string(obj, "refName") ?? "",
-        message: string(obj, "message") ?? ""
-    }
+    parse_doc(bytes, lane)?.request
 }
 
 priv fn parse_exec(bytes: [u8]) -> Exec fails { Invalid } {
-    let doc = parse_doc(bytes, .Exec)?
-    let obj = doc.root()
-    let env: Vec<str> = []
-    if obj.get("env") is .Some(values) {
-        let it = values.fields()
-        while it.next(values) is .Some(item) {
-            if item.value.as_str() is .Some(value) { env.push("${item.key_str()}=$value") }
-            else if item.key_str().contains("\0") { env.push("\0") }
-        }
-        env.sort()
-    }
-    Exec {
-        id: number(obj, "id", 0), action: string(obj, "kind") ?? "",
-        command: string(obj, "command") ?? "", args: strings(obj, "args"), cwd: string(obj, "cwd") ?? "",
-        env, timeout: number(obj, "timeout", 0), max_bytes: number(obj, "maxBuffer", 0),
-        input: string(obj, "input") ?? ""
-    }
+    parse_doc(bytes, .Exec)?.exec
 }

@@ -73,8 +73,7 @@ priv fn decode_rpc(bytes: [u8], sized: bool) -> Frame fails { BadFrame } {
 priv fn compact(mut data: std.bytes.Bytes, count: u64) -> bool {
     let rest = data.len() - count
     if count == 0 || count < rest { return false }
-    if rest > 0 { data.copy_within(0, count, rest) }
-    data.truncate(rest)
+    data.consume(count)
     true
 }
 

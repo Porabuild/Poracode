@@ -44,6 +44,8 @@ priv fn schema_downstream(mut x: Proxy, mut peer: Peer, msg: std.json.Value, now
         let key = id_key(wire.field(wire.field(msg, "params"), "requestId"))
         if !key.is_empty() {
             let _ = x.schema.methods.remove(key)
+            let _ = x.schema.pending.remove(key)
+            if unsent_post(mut peer, 0, key) { return }
             for i in 0..x.schema.deferred.len() {
                 if message_key(x.schema.deferred[i]) == key {
                     let _ = x.schema.deferred.remove(i) ?? std.json.Value.Null
@@ -98,6 +100,7 @@ priv fn advance_peer(mut x: Proxy, mut peer: Peer, now: u64)
         if x.closing || x.phase == .Unavailable { break }
         match event {
             .Ready => {
+                if x.phase != .Connecting { continue }
                 if x.cfg.mode == .Schema { x.phase = .Ready }
                 else {
                     x.phase = .Initializing
@@ -114,10 +117,7 @@ priv fn advance_peer(mut x: Proxy, mut peer: Peer, now: u64)
             },
             .Lost(reason) => {
                 if x.cfg.mode == .Schema { x.closing = true }
-                else if peer.kind == "sse" && x.phase == .Connecting {
-                    // A legacy stream may close before providing an endpoint.
-                    // The pending startup uses the configured endpoint deadline.
-                } else if x.phase == .Ready {
+                else if x.phase == .Ready {
                     if x.cfg.isolate { isolate(mut x, mut peer) } else { x.closing = true }
                 } else if peer.kind == "stdio" {
                     fail_start(mut x, mut peer, if x.cfg.isolate { "Connection closed" } else { "" })
@@ -173,7 +173,8 @@ priv fn proxy_loop(mut x: Proxy, mut peer: Peer)
     let input = Decoder { auto: x.cfg.mode == .Schema }
     let buf = Vec.filled<u8>(65536, 0)
     while !x.closing && Signals.number() == 0 {
-        let now = childio.milliseconds()
+        let now = wire.milliseconds()
+        peer.now = now
         advance_peer(mut x, mut peer, now)
         if x.closing { break }
         check_timeouts(mut x, mut peer, now)
@@ -202,7 +203,7 @@ priv fn proxy_loop(mut x: Proxy, mut peer: Peer)
 priv fn run_proxy(cfg: Config, client: transport.Client) -> u8
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Signals, childio.Input, transport.Native } {
     let peer = peer_open(cfg, client)
-    let proxy = Proxy { cfg: cfg.clone(), deadline: childio.milliseconds() + cfg.timeout }
+    let proxy = Proxy { cfg: cfg.clone(), deadline: wire.milliseconds() + cfg.timeout }
     if peer.ended && peer.kind == "stdio" {
         let err = if std.os.target() is .Windows { "The system cannot find the file specified. (os error 2)" }
             else { "No such file or directory (os error 2)" }

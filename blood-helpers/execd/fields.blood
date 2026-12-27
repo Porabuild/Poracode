@@ -8,21 +8,6 @@ pub enum Invalid { Rejected }
 // a map (including escaped spellings and nested rule/argument objects).
 pub struct Fields { data: Map<str, std.json.Value> = Map.new() }
 
-priv fn unique(node: std.json.DocNode) -> bool {
-    if node.is_number() { return node.as_f64().is_some() }
-    if node.is_object() {
-        let it = node.fields()
-        let names: Set<str> = Set.new()
-        while it.next(node) is .Some(entry) {
-            if !names.insert(entry.key_str()) || !unique(entry.value) { return false }
-        }
-    } else if node.is_array() {
-        let it = node.elems()
-        while it.next(node) is .Some(item) { if !unique(item) { return false } }
-    }
-    true
-}
-
 priv fn fields(value: std.json.Value) -> Fields fails { Invalid } {
     let .Object { keys, values } = value else { fail .Rejected }
     let f = Fields {}
@@ -31,8 +16,8 @@ priv fn fields(value: std.json.Value) -> Fields fails { Invalid } {
 }
 
 priv fn decode(raw: [u8]) -> Fields fails { Invalid } {
-    let doc = std.json.Doc.parse_bytes_with(raw, .{ max_depth: 127, surrogates: .Reject }) catch { _ => fail .Rejected }
-    if !doc.root().is_object() || !unique(doc.root()) { fail .Rejected }
+    let doc = wire.document(raw, .Unique) catch { _ => fail .Rejected }
+    if !doc.root().is_object() { fail .Rejected }
     let f = Fields {}
     let it = doc.root().fields()
     while it.next(doc.root()) is .Some(entry) { f.data.insert(entry.key_str(), entry.value.to_value()) }
@@ -105,11 +90,7 @@ pub fn Fields.canonical(mut f: Fields, key: str) -> str fails { Invalid } {
 
 pub fn Fields.hex(mut f: Fields, key: str, length: u64) -> str fails { Invalid } {
     let s = f.text(key)?
-    if s.len() != length { fail .Rejected }
-    for i in 0..length {
-        let b = s.byte(i)
-        if !std.text.is_ascii_digit(b) && (b < 97 || b > 102) { fail .Rejected }
-    }
+    if s.len() != length || !std.enc.is_lower_hex(s) { fail .Rejected }
     s
 }
 
@@ -126,14 +107,6 @@ priv fn valid_text(s: str, limit: u64, required: bool) -> bool {
         if size > limit { return false }
     }
     true
-}
-
-priv fn new_uuid() -> str needs { oscrypto.Native } fails { Invalid } {
-    let .Some(bytes) = oscrypto.random(16) else { fail .Rejected }
-    bytes[6] = (bytes[6] & 15) | 64
-    bytes[8] = (bytes[8] & 63) | 128
-    let text = std.enc.hex_str(bytes)
-    "${text[0..8]}-${text[8..12]}-${text[12..16]}-${text[16..20]}-${text[20..32]}"
 }
 
 priv fn quote(s: str) -> str { std.json.encode(s) }

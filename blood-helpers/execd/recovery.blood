@@ -96,7 +96,7 @@ priv fn revision(s: Store) -> u64 needs { Sqlite } fails { StoreError } {
 
 priv fn snapshot_begin(s: Store, cfg: Provision, auth: Authority, incarnation: u64, now: u64) -> Snapshot
     needs { Sqlite, oscrypto.Native } fails { StoreError } {
-    let id = new_uuid() catch { _ => fail .Corrupt }
+    let .Some(id) = oscrypto.uuid() else { fail .Corrupt }
     let rev = revision(s)?
     let count = s.db.one("SELECT COUNT(*) FROM executions", [])?.num(0)?
     let highest = s.evidence.highest

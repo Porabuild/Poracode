@@ -74,6 +74,17 @@ def main():
         emit(b"live")
         time.sleep(20)
         return 0
+    if mode == "gap":
+        emit(b"\x1b]2;prior")
+        until = time.monotonic() + 15
+        while not Path(sys.argv[2]).exists() and time.monotonic() < until:
+            time.sleep(0.005)
+        emit(b"-gap")
+        Path(sys.argv[3]).touch()
+        read(1)
+        emit(b"-after\x07")
+        read(1)
+        return 0
     if mode == "osc":
         emit(b"\x1b]2;Term")
         read(1)

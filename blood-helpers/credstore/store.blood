@@ -110,8 +110,12 @@ priv fn read_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Err
 // Publish only after a durable write. A no-replace link closes the Unix
 // check/rename race between two processes trying to seal distinct keys.
 priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    publish_file(path, bytes, std.sys.Process.pid())?
+}
+
+priv fn publish_file(path: str, bytes: [u8], pid: u32) needs { std.sys.Fs } fails { Error } {
     let parent = std.path.parent(path) catch { NotFound { .. } => fail .Invalid }
-    let temp = "$path.${std.sys.Process.pid()}.tmp"
+    let temp = "$path.$pid.tmp"
     try {
         if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
         let src = std.path.OsPath.from_str(temp)
@@ -122,10 +126,15 @@ priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process }
             std.sys.Fs.write_all(fd, bytes)?
             std.sys.Fs.sync(fd, .Stable)?
         }
-        std.sys.Fs.link_os(src, std.path.OsPath.from_str(path))?
+        // A stale temporary or a blocked parent says nothing about the
+        // destination. Only the atomic publication can establish a collision.
+        std.sys.Fs.link_os(src, std.path.OsPath.from_str(path)) catch {
+            std.sys.IoError { kind: .Exists, .. } => fail Error.Collision,
+            _ => ?
+        }
     } catch {
-        std.sys.IoError { kind: .Exists, .. } => fail .Collision,
-        std.sys.IoError { .. } => fail .Unavailable
+        std.sys.IoError { .. } => fail .Unavailable,
+        _ => ?
     }
 }
 

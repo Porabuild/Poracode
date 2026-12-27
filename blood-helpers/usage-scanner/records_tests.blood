@@ -60,6 +60,6 @@ test "empty Rust inventory digest and hex padding" {
 
 test "filename sorting uses path components" {
     assert path_order(std.path.join("foo", "a"), "foo.bar") is .Less
-    assert path_order(native_join("foo", "a"), "foo.bar") is .Less
+    assert path_order(wire.path("foo", "a"), "foo.bar") is .Less
     assert path_order("x", "x") is .Equal
 }

@@ -5,8 +5,8 @@ import contextlib
 import http.client
 import json
 import os
-import subprocess as sp
-from lab import BIN, RUST, executable, identical, line, require, running, sandbox
+
+from lab import RUST, executable, finish_input, identical, line, require, running, sandbox
 
 
 def get(ready, path):
@@ -44,9 +44,7 @@ def serve(root, env, slots, extra=(), *, owner_pids=None):
         try:
             yield ready
         finally:
-            child.stdin.close()
-            child.stdin = None
-            _, err = child.communicate(timeout=20)
+            _, err = finish_input(child, timeout=20)
             require(child.returncode == 0, f"hostd shutdown failed {child.returncode}: {err[:350]!r}")
 
 

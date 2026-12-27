@@ -26,6 +26,10 @@ DEPS = {
 }
 
 
+def target_flags():
+    return ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"] if WINDOWS else []
+
+
 def link_dir(directory):
     deps = RUST / "deps"
     if deps.is_dir():
@@ -153,8 +157,7 @@ def main():
                 runner = scratch / f"{arm}_{source.stem}{EXT}"
                 flags = ["rustc", "--edition", "2024", "-Clto=thin", "-Copt-level=1",
                          "--test", source, "-L", f"dependency={deps}", "-o", runner]
-                if WINDOWS:
-                    flags.extend(["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"])
+                flags.extend(target_flags())
                 for dep in ("serde_json", *DEPS[helper]):
                     flags.extend(["--extern", f"{dep}={locate(deps, dep)}"])
                 build = dict(os.environ, CARGO_PKG_VERSION=version, CARGO_MANIFEST_DIR=str(crate))

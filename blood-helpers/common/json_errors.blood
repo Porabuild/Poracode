@@ -46,7 +46,7 @@ priv fn escape_code(bytes: [u8], mut i: u64) -> u64 fails { Problem } {
     code
 }
 
-priv fn check_string(bytes: [u8], mut i: u64) fails { Problem } {
+pub fn check_string(bytes: [u8], mut i: u64) fails { Problem } {
     i += 1
     while i < bytes.len() {
         let c = bytes[i]
@@ -90,6 +90,19 @@ priv fn eat_digits(bytes: [u8], mut i: u64) fails { Problem } {
         if i == bytes.len() { fail problem("EOF while parsing a value", i) }
         fail problem("invalid number", i + 1)
     }
+}
+
+pub fn number_description(raw: [u8], end: u64) -> str fails { Problem } {
+    let text = std.text.from_utf8_slice(raw) ?? ""
+    let n = std.num.parse_f64(text) ?? std.f64.INFINITY
+    if !n.is_finite() { fail problem("number out of range", range_end(raw, end)) }
+    if text == "-0" { return "floating point ${quoted("-0.0")}" }
+    let unsigned: Option<u64> = try std.num.parse_u64(text)
+    let signed: Option<i64> = try std.num.parse_i64(text)
+    if unsigned.is_some() || signed.is_some() {
+        return "integer ${quoted(text)}"
+    }
+    "floating point ${quoted(std.json.encode(n))}"
 }
 
 pub fn range_end(raw: [u8], end: u64) -> u64 {

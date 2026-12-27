@@ -5,14 +5,13 @@ import hashlib
 import hmac
 import json
 import re
-import socket
 import subprocess as sp
 import time
 import uuid
 from urllib.parse import quote
 
 from hostd import serve
-from lab import compact, identical, line, require, running, sandbox
+from lab import SYSTEM, WINDOWS, identical, line, require, running, sandbox
 from ws import WebSocket, connect, frame, frame_header, request
 
 DEFAULT = dict(t="register", protocolVersion=3, serverId="test", secret="test-key")
@@ -138,6 +137,46 @@ def cli(pair):
         pair.compare("invalid-origin" if invalid_origin else "usage", exercise)
 
 
+def oversized_head(server, request_bytes, expected):
+    if SYSTEM == "darwin":
+        # Closing with unread bytes resets the macOS connection after the
+        # first write. Check that burst exactly, then synchronize on the
+        # refusal to verify the complete response to a fragmented request.
+        burst = server.http(request_bytes)
+        identical("macOS oversized burst", expected[:expected.index(b"\r\n\r\n") + 4], burst)
+        first = 65537
+        conn = server.send(request_bytes[:first])
+        prefix = conn.recv(1)
+        require(prefix, "missing early rejection")
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            conn.sendall(request_bytes[first:])
+        return prefix + response(conn)
+    if not WINDOWS:
+        return server.http(request_bytes)
+    # Winsock can discard uncollected data at reset when a server closes
+    # with unread inbound bytes. Post both receives before sending the
+    # oversized input. Still compare the entire status, headers and body.
+    import _overlapped
+    import _winapi
+
+    conn = server.stack.enter_context(connect(server.port))
+    size = expected.index(b"\r\n\r\n") + 4
+    readers = [_overlapped.Overlapped(), _overlapped.Overlapped()]
+    try:
+        for reader, count in zip(readers, (size, len(expected) - size)):
+            reader.WSARecv(conn.fileno(), count, 0)
+        conn.sendall(request_bytes)
+        data = bytearray()
+        for reader in readers:
+            require(_winapi.WaitForSingleObject(reader.event, 12000) == 0, "missing oversized head response")
+            data.extend(reader.getresult())
+        return bytes(data) + response(conn)
+    finally:
+        for reader in readers:
+            if reader.pending:
+                reader.cancel()
+
+
 def http_basics(binary):
     with relay(binary) as server:
         samples = []
@@ -152,7 +191,14 @@ def http_basics(binary):
                     b"GET / HTTP/1.1\r\nx:" + b"a" * 78000,
                     request("/host", key=b"short"), request("/host", version=b"HTTP/1.0"),
                     request("/host").replace(b"Version: 13", b"Version: 12"), request("/unknown")]:
-            samples.append(server.http(raw))
+            if len(raw) > 65537:
+                reply = oversized_head(server, raw, samples[-1])
+                identical("complete oversize response", samples[-1], reply)
+                samples.append(reply)
+            else:
+                samples.append(server.http(raw))
+        identical("wire HTTP status codes", [200, 404, 502, 404, 404, 404, 400, 400, 400, 400, 400, 400,
+                                              431, 431, 400, 400, 426, 404], [int(row.split(b" ")[1]) for row in samples])
         require(samples[0].endswith(b"\r\n\r\nok"), "relay health")
         delayed = server.send(b"GET /health")
         delayed.sendall(b"z HTTP/1.1\r\n\r\n")
@@ -407,6 +453,8 @@ def ws_errors(binary):
         ws = server.ws()
         ws.sock.sendall(frame_header(2, CONTROL_LIMIT + 1))
         cases.append(ws.closed())
+        identical("close codes", [1002, 1007, 1002, 1002, 1002, None, 1000, None, 1009],
+                  [code for code, _ in cases])
         identical("wire message limit", (1009, ""), cases[-1])
         return cases
 

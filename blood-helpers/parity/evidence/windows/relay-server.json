@@ -33,9 +33,9 @@
     "binding-expiry": 1,
     "binding-forever": 1
   },
-  "source": "3422277a723952c9edae6a3840c86081c81acb7dbd6a2d75cc3e2fdf8dc657c3",
-  "reference": "f9356c5e0c1fbf69426a0d22a31ea0883e2a12d594d0c79c45011d62ecb63b0a",
-  "rust": "c68511f0fc3e79921f5912deba5cfab160aaad5c43160fdbcb0c8eb2ab77ff11",
-  "blood": "e962952291a836874ef10cdfc96c99aae9d42e23d70f6045a82dd2b4a39d1de0",
-  "hostd": "16ef899dd9b3af3223bceca6bf5ccdc946c0bd393da8d88c6a7c303ad514926b"
+  "source": "8b4bcc557ce3afa2ce631b34ee05b8afd9cacacad25bd3fd41419074908d1903",
+  "reference": "0903951e6ad4a04013b05507c54b419714559c2ade57bf77ab0dccfc0d08f409",
+  "rust": "242cca55c183eee557d7ab17816c14cba6f40c8620194b28392b4a2014d87a49",
+  "blood": "53aafc25fdc75afcdf7cce10b24d5328d5b3ba292008e5e93828604510bf87e8",
+  "hostd": "c03a495714af51cf2e51782db0d34a7f1be1a2445e02ca597aef9d32cf0bb0db"
 }

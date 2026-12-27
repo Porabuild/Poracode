@@ -69,6 +69,8 @@ priv fn spawn_failure(req: Exec, kind: std.sys.IoKind) needs { std.sys.Stdio } {
     match kind {
         .NotFound => { result.code = .Some("ENOENT") },
         .Denied => { result.code = .Some("EACCES") },
+        .NotDir => { result.exit_code = .Some(if std.os.target() is .Windows { 267 } else { 20 }) },
+        .IsDir => { result.exit_code = .Some(21) },
         .Other { code } => { if code > 0 { result.exit_code = .Some(code.to_u64()) } },
         .Invalid => { result.name = "TypeError"; result.code = .Some("ERR_INVALID_ARG_VALUE") },
         _ => {}
@@ -113,6 +115,11 @@ priv linear struct Job {
 // complete environment, including the path used for command lookup.
 priv fn executable(req: Exec) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if req.command.contains("/") || std.os.target() is .Windows { return req.command.clone() }
+    // On POSIX a failing chdir takes precedence over a PATH lookup failure.
+    if !req.cwd.is_empty() {
+        let cwd = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(req.cwd))?
+        if !(cwd.kind is .Dir) { fail std.sys.IoError { kind: .NotDir, path: req.cwd.clone() } }
+    }
     let path = "/usr/bin:/bin"
     for entry in req.env {
         if entry.starts_with("PATH=") { path = entry[5..entry.len()].clone(); break }
@@ -151,7 +158,7 @@ priv fn open_job(move req: Exec) -> Option<Job> needs { std.sys.Fs, std.sys.Proc
         spawn_failure(req, kind)
         return .None
     } }
-    .Some(Job { child: move child, state: JobState { req: move req, started: childio.milliseconds() } })
+    .Some(Job { child: move child, state: JobState { req: move req, started: wire.milliseconds() } })
 }
 
 priv fn unsent(data: [u8], pos: u64) -> [u8] from { data } { data[pos..data.len()] }
@@ -304,18 +311,15 @@ priv fn exec_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, st
         let delay: i32 = if jobs.len_linear() == 0 { -1 } else { 5 }
         if eof { std.sys.Clock.sleep(std.time.millis(5)) }
         else {
-            let event = reader.read(EXEC_LIMIT, delay)
+            let event = reader.read(EXEC_LIMIT, delay, .Drain)
             match event {
-                .Line { bytes, terminated } => {
-                    if terminated && bytes.len() == EXEC_LIMIT { oversized(bytes) }
-                    else { exec_line(bytes, mut jobs, mut live, mut cancelled) }
-                },
+                .Line { bytes, .. } => exec_line(bytes, mut jobs, mut live, mut cancelled),
                 .Large(bytes) => oversized(bytes),
                 .Eof | .Error => { eof = true },
                 .Idle => {}
             }
         }
-        let now = childio.milliseconds()
+        let now = wire.milliseconds()
         while jobs.len_linear() > 0 {
             let job = jobs.pop_linear() catch { NotFound { .. } => break }
             let id = job.state.req.id

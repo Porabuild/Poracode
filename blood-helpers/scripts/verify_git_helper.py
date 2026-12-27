@@ -3,15 +3,14 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import shutil
-import stat
 import subprocess as sp
 import sys
 import time
 from pathlib import Path
 
-from lab import BIN, RUST, SYSTEM, WINDOWS, compact, git_sandbox, identical, line, require, running, sandbox
+from lab import (WINDOWS, alive, compact, finish_input, git_sandbox,
+                 helper_pid, identical, line, require, running, sandbox, write_all)
 
 
 def git(path, env, *args, data=b"", ok=True):
@@ -46,19 +45,11 @@ def repo():
 
 
 def send(child, obj):
-    data = compact(obj) + b"\n"
-    offset = 0
-    while offset < len(data):
-        n = child.stdin.write(data[offset:])
-        require(n, "closed stdin")
-        offset += n
-    child.stdin.flush()
+    write_all(child.stdin, compact(obj) + b"\n")
 
 
 def finish(child, expected=0):
-    child.stdin.close()
-    child.stdin = None
-    out, err = child.communicate(timeout=10)
+    out, err = finish_input(child, timeout=10)
     require(child.returncode == expected and not out and not err,
             f"unexpected daemon exit {child.returncode} {out[:120]!r} {err[:160]!r}")
 
@@ -219,6 +210,123 @@ def cli(pair):
             pair.compare(name, lambda b: batch(b, mode, root, env, rows, status))
 
 
+def request_shapes(pair):
+    with git_sandbox() as (root, env):
+        def compare(name, mode, row, status=0):
+            return pair.compare(name, lambda b: batch(b, mode, root, env, [row], status))[0]
+
+        for row in ([6, 8, "ping"], [6, 8, "ping", [], "summary"], [6, 8, "ping", [], {"full": None}],
+                    b'{"protocolVersion":6, "id":8,"kind":"ping","extra":"\\ud800"}',
+                    "\u3000".encode() + compact(req("ping", 8)) + b"\v"):
+            require(compare("serve-positional", "--serve-v3", row)[0]["ok"], "valid helper request refused")
+        require(not compare("serve-version", "--serve-v3", [7, 4, "ping"], 2)[0]["ok"], "bad version")
+        for row in ([], [6, 1], ["x"], [6, {}, None], [6, 5, "ping", {}], [6, 5, "ping", [], "bad"],
+                    [6, 1, "ping", [], "full", 1, 1, None, "", "", 1, None, True, [], "", "", 7],
+                    req("ping", detail=False), req("ping", detail={}), req("ping", detail={"summary": 0}),
+                    req("ping", detail={"summary": None, "x": 1}),
+                    b'{"a:b":"a","protocolVersion":6,"id":2,"kind":"ping","limit":null}',
+                    b'{"key":"\\ud800","id":9,"kind":"\\ud802","protocolVersion":6}'):
+            require(not compare("serve-json", "--serve-v3", row)[0]["ok"], "bad request accepted")
+        for field in ("protocolVersion", "id", "kind", "paths", "detail", "useIgnoreFiles", "limit",
+                      "rootPath", "excludePatterns", "entryType"):
+            base = compact(req("ping") | {field: None})
+            for value in (b"-1", b"36893488147419103232", b"-0", b"1e9999", b'"\\ud800"'):
+                row = base.replace(b"null", value)
+                require(not compare("serve-json", "--serve-v3", row)[0]["ok"], f"invalid {field} accepted")
+        for row in ([6, 8, "watch", str(root)], [7, 8, "unwatch", None], [6, 8, "unwatch"]):
+            compare("watch-positional", "--watch-v3", row, 0 if row[2] == "watch" else 2)
+        compare("watch-limit", "--watch-v3", b"\xff" + b" " * 65535)
+        for row in ([1, "cancel"], [1, "cancel", None], [1, "exec", str(sys.executable), ["-V"], "", env, 5000, 100, None],
+                    [1, "cancel", "", [], "", {}, 1, 1, "", 1], dict(id=1, kind="exec", timeout=-1)):
+            compare("exec-positional", "--exec-v1", row)
+        for replacement, expected in ((b'"second"', "second"), (b"null", "absent")):
+            cmd = exec_cmd(1, env | {"BH_VALUE": "first"}, sys.executable, "-c",
+                           "import os; print(os.environ.get('BH_VALUE', 'absent'))")
+            row = compact(cmd).replace(b'"BH_VALUE":"first"', b'"BH_VALUE":"first","BH_VALUE":' + replacement)
+            reply = compare("exec-environment", "--exec-v1", row)[0]
+            require(reply["ok"] and reply["stdout"].strip() == expected, "last environment entry must win")
+        if not WINDOWS:
+            path = root / "file"
+            path.touch()
+            for program in (sys.executable, "no-such-fixture-program"):
+                row = exec_cmd(1, env, program, cwd=str(path))
+                identical("cwd error", 20, compare("exec-chdir", "--exec-v1", row)[0]["code"])
+
+
+def link_walk(pair):
+    with repo() as (root, env, path):
+        target = path / "visible"
+        target.mkdir()
+        (target / "within-repository.txt").touch()
+        outside = root / "outside"
+        outside.mkdir()
+        (outside / "outside-only.txt").touch()
+        sub = path / "child"
+        sub.mkdir()
+
+        def link(source, destination):
+            if WINDOWS:
+                sp.run(["cmd.exe", "/d", "/c", "mklink", "/J", source, destination], cwd=root,
+                       env=env, check=True, capture_output=True, timeout=10)
+            else:
+                source.symlink_to(destination, target_is_directory=True)
+
+        link(outside / "return", target)
+        link(path / "detour", outside / "return")
+        link(path / "direct", target)
+        link(path / "out", outside)
+        link(sub / "back", path)
+        allowed = ["direct", "child/back/visible"]
+        refused = ["detour", "out", "out/return"]
+        if not WINDOWS:
+            link(sub / "relative", "../visible")
+            link(sub / "detour", "../../outside/return")
+            link(path / "another", "visible/../visible")
+            link(path / "leave", "../" + path.name + "/visible")
+            link(path / "loop", "loop")
+            allowed += ["child/relative", "another"]
+            refused += ["child/detour", "leave", "loop"]
+        names = ["", "child", *allowed, *refused]
+        rows = [req("listTree", i, rootPath=str(path), directoryPath=part) for i, part in enumerate(names)]
+        result = pair.compare("link-resolution", lambda b: batch(b, "--serve-v3", root, env, rows))[0]
+        require(len(result) == len(rows), "missing listTree response")
+        types = {x["name"]: x["type"] for x in result[0]["treeEntries"]}
+        require(types["detour"] == "file" and types["direct"] == "directory", "unsafe child traversal")
+        for name, response in zip(names[2:], result[2:]):
+            if name in allowed:
+                identical("lexical alias", name + "/within-repository.txt", response["treeEntries"][0]["path"])
+            else:
+                require(not response["ok"] and "containment refused" in response["error"], f"traversed {name}")
+        rows = [req("searchTree", i, rootPath=str(path), query=q, useIgnoreFiles=False)
+                for i, q in enumerate(("within-repository", "outside-only", "direct"))]
+        result = pair.compare("search-links", lambda b: batch(b, "--serve-v3", root, env, rows))[0]
+        identical("no symlink descent", ["visible/within-repository.txt"], [e["path"] for e in result[0]["treeEntries"]])
+        require(not result[1]["treeEntries"], "disclosed files outside the root")
+        identical("link is a leaf", "file", result[2]["treeEntries"][0]["type"])
+
+        def replace_root(binary):
+            alias = root / ("root-" + binary.parent.name)
+            link(alias, path)
+            with running([binary, "--serve-v3"], root, env) as child:
+                body = req("listTree", rootPath=str(alias))
+                first = exchange(child, body)
+                require(any(e["name"] == "direct" and e.get("hasChildren")
+                            for e in first["treeEntries"]), "lost physical root while resolving a child")
+                if WINDOWS:
+                    alias.rmdir()
+                else:
+                    alias.unlink()
+                link(alias, outside)
+                second = exchange(child, {**body, "id": 2})
+                names = {e["name"] for e in second["treeEntries"]}
+                identical("updated root listing", {"outside-only.txt", "return"}, names)
+                expired = exchange(child, {**body, "id": 3, "timeoutMs": 0})
+                require(not expired["ok"] and "timed out" in expired["error"], "expired root listing")
+                finish(child)
+                return first, second, expired
+        pair.compare("root-replacement", replace_root)
+
+
 def status_suite(pair):
     with repo() as (root, env, path):
         other = root / "unborn"
@@ -358,6 +466,24 @@ def checkpoint(pair):
             return result
         partial = pair.compare("checkpoint-subtree", lambda b: take(b, sub))
         require(partial["ok"] and b"rename.txt" in partial["files"], "unrelated deletion staged")
+        if WINDOWS:
+            import ctypes
+            from ctypes import wintypes
+            short = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+            short.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+            short.restype = wintypes.DWORD
+            result = ctypes.create_unicode_buffer(32768)
+            length = short(str(path), result, len(result))
+            require(0 < length < len(result), "short directory name unavailable")
+            alias = Path(result.value)
+        else:
+            alias = root / "repository-alias"
+            alias.symlink_to(path, target_is_directory=True)
+        require(alias.samefile(path), "wrong checkpoint fixture identity")
+        alternate = pair.compare("checkpoint-alias", lambda b: take(b, alias / sub.name,
+                                 reference="refs/poracode/alias"))
+        identical("subtree content through a directory alias", partial["tree"], alternate["tree"])
+        identical("subtree paths through a directory alias", partial["files"], alternate["files"])
         complete = pair.compare("checkpoint-update", lambda b: take(b, path))
         require(complete["ok"] and b"rename.txt" not in complete["files"] and b"hidden.ignore" not in complete["files"],
                 "checkpoint paths")
@@ -463,6 +589,9 @@ def watch(pair):
         (path / "node_modules").mkdir()
         ignored = path / "x.ignore"
         ignored.write_bytes(b"initial")
+        excludes = Path(env["XDG_CONFIG_HOME"]) / "git/ignore"
+        excludes.parent.mkdir(parents=True, exist_ok=True)
+        require(not excludes.exists(), "unexpected global ignore rules")
         git(path, env, "worktree", "add", "-qb", "linked", "../linked")
         linked = root / "linked"
         metadata = Path((linked / ".git").read_text(encoding="utf-8").strip().split("gitdir: ", 1)[1])
@@ -500,6 +629,12 @@ def watch(pair):
                 results.extend(notices)
                 ignored.write_bytes(b"ignored 2")
                 require(expect(7, "changed", "worktree").get("gitChanged") is False, "ignored hint")
+                for change in (excludes.touch, excludes.unlink):
+                    change()
+                    ignored.write_bytes(b"configuration changed")
+                    require("gitChanged" not in expect(7, "changed", "worktree"), "missed empty ignore file change")
+                    ignored.write_bytes(b"configuration unchanged")
+                    require(expect(7, "changed", "worktree").get("gitChanged") is False, "no stable ignore hint")
                 for i in range(40):
                     (path / "base.txt").write_text(f"value {i}\n", encoding="utf-8")
                 expect(7, "changed", "worktree")
@@ -558,47 +693,6 @@ def idle(pair):
         pair.compare("idle", exercise)
 
 
-def helper_pid(owner, binary, mode):
-    if WINDOWS:
-        script = ("Get-CimInstance Win32_Process -Filter 'ParentProcessId=" + str(owner) +
-                  "' | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress")
-        proc = sp.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                      capture_output=True, timeout=10, check=True)
-        items = json.loads(proc.stdout or b"[]")
-        for item in items if isinstance(items, list) else [items]:
-            if item.get("ExecutablePath") and Path(item["ExecutablePath"]).samefile(binary) and mode in item["CommandLine"]:
-                return int(item["ProcessId"])
-    else:
-        text = sp.check_output(["ps", "-axww", "-o", "pid=,ppid=,args="], timeout=6).decode(errors="replace")
-        for row in text.splitlines():
-            parts = row.strip().split(None, 2)
-            if len(parts) == 3 and parts[1] == str(owner) and parts[2].startswith(str(binary) + " " + mode):
-                return int(parts[0])
-    raise AssertionError(f"no direct {binary.name} {mode} child of isolated host")
-
-
-def alive(pid):
-    if WINDOWS:
-        import ctypes
-        from ctypes import wintypes
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.OpenProcess.restype = wintypes.HANDLE
-        k.CloseHandle.argtypes = [wintypes.HANDLE]
-        k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        handle = k.OpenProcess(0x00100000, False, pid)
-        if not handle:
-            return False
-        try:
-            return k.WaitForSingleObject(handle, 0) == 258
-        finally:
-            k.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-
-
 def live(binary):
     from hostd import serve
     from rpc import Client
@@ -640,6 +734,8 @@ def live(binary):
 
 def run(pair):
     cli(pair)
+    request_shapes(pair)
+    link_walk(pair)
     for check in (commands, cancel, long_lines, workflow):
         pair.compare(check.__name__, check)
     for group in (status_suite, submodules, conflicts, checkpoint, trees, search, watch, idle, cache_pressure):

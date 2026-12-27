@@ -47,7 +47,7 @@ priv fn serve(cfg: Config) needs { Sockets, oscrypto.Native, std.sys.Stdio, std.
     let .Some(salt) = oscrypto.random(32) else { fail startup(cfg, "OS randomness unavailable") }
     let hosts = std.SecureMap.new<str, i64>() catch { std.sys.IoError { .. } => fail startup(cfg, "OS randomness unavailable") }
     let bindings = std.SecureMap.new<str, Binding>() catch { std.sys.IoError { .. } => fail startup(cfg, "OS randomness unavailable") }
-    let now = std.sys.Clock.now() / 1000000
+    let now = wire.milliseconds()
     let hub = Hub { base, zone, now, swept: now, salt, hosts, bindings,
         request_ms: cfg.request_ms, binding_ms: cfg.binding_ms }
     let ready = "{\"event\":\"ready\",\"address\":${std.json.encode(address)},\"port\":$port,\"url\":${std.json.encode(hub.base)}}"

@@ -61,4 +61,3 @@ priv const UPGRADE_V6: str = r#"CREATE TABLE recovery_meta(id INTEGER PRIMARY KE
               UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1; END;
             CREATE TRIGGER recovery_final_update AFTER UPDATE ON final_dispositions BEGIN
               UPDATE recovery_meta SET revision=revision+1,fence_key=NULL,fence_revision=NULL WHERE id=1; END;"#
-

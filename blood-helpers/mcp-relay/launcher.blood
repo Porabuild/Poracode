@@ -11,11 +11,6 @@ priv fn env_name(key: str) -> str {
     if std.os.target() is .Windows { std.text.ascii_upper_str(key) } else { key.clone() }
 }
 
-priv fn contains(items: Vec<str>, key: str) -> bool {
-    for s in items { if s == key { return true } }
-    false
-}
-
 priv fn owned(key: str) -> bool {
     key == HTTP_ENV || key == STDIO_ENV || key == "PORACODE_PI_MCP" || key == "PORACODE_PI_MCP_FILE"
         || key == FILTER_PREFIX || key == "PORACODE_MCP_FILTER_CONFIG_V1"
@@ -37,7 +32,7 @@ priv fn environment(mode: Mode, explicit: Map<str, str>) -> Map<str, str> needs 
         let key = env_name(name)
         if mode != .Launcher {
             if value.starts_with("()") || owned(key) { continue }
-            if mode != .Schema && !contains(names, key) { continue }
+            if mode != .Schema && !names.contains(key) { continue }
         }
         entries.insert(key, value.clone())
     }
@@ -101,8 +96,8 @@ priv fn launch(cfg: Config) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.
         let sig = Signals.number()
         if sig != 0 && sent == 0 {
             Signals.forward(child.pid(), sig)
-            sent = childio.milliseconds()
-        } else if sent != 0 && childio.milliseconds() >= sent + 1000 {
+            sent = wire.milliseconds()
+        } else if sent != 0 && wire.milliseconds() >= sent + 1000 {
             Signals.forward(child.pid(), 9)
         }
     }

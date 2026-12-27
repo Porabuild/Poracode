@@ -119,8 +119,13 @@ int64_t pc_ipc_accept(local_listener *l) {
         if (!GetOverlappedResult(l->next, &l->accept, &ignored, FALSE)) {
             if (GetLastError() == ERROR_IO_INCOMPLETE) return 0;
             l->pending = 0;
-            pc_close_handle(&l->next);
-            return listen_next(l, 1) ? 0 : -1;
+            // Keep the old instance pinned until its replacement exists.
+            // FIRST_PIPE_INSTANCE belongs only to the initial reservation.
+            HANDLE failed = l->next;
+            l->next = NULL;
+            int listening = listen_next(l, 0);
+            pc_close_handle(&failed);
+            return listening ? 0 : -1;
         }
         l->pending = 0;
     }

@@ -21,9 +21,10 @@
     "keychain-isolation": 1,
     "generic-target": 5,
     "seal-unseal-delete": 1,
+    "stale-temporary": 1,
     "cross-version-record": 2,
     "malformed": 16,
-    "valid-framing": 4,
+    "valid-framing": 5,
     "request-cap": 3,
     "identifier": 25,
     "canonical-base64": 9,
@@ -31,11 +32,14 @@
     "corrupt": 24,
     "first-line": 1,
     "dpapi": 1,
-    "hostd.probe-restart": 1
+    "hostd.probe-restart": 1,
+    "upstream.cli.hello_and_status_report_the_vault_backed_helper": 1,
+    "upstream.cli.seal_rejects_keys_that_are_not_32_bytes": 1,
+    "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
   },
-  "source": "a4c0983fb5d81648ac9649f7e30997cfad6c819d35c5db1c08acd77e382997ad",
-  "reference": "a9d92baa2760632c6a6617fd21791ddd944bc6c7fe6f2b2330da2340ef9390f6",
-  "rust": "9da1428be6836d0e83a20750278e7531be7b824727c826aea849085ab48b3667",
-  "blood": "406ff7cdf99ccad1380f2f6b11d329666ae363222e83af2b01975ea3c6e3f78e",
-  "hostd": "16ef899dd9b3af3223bceca6bf5ccdc946c0bd393da8d88c6a7c303ad514926b"
+  "source": "58931895a281544490c0c7843d100d6275a59868db7b35e21e880314e20c71a7",
+  "reference": "889c8122f15794a2f2708b9152d0f7160a7eb097c4b322b6f74a7fed42f7d6fc",
+  "rust": "8c1a774c5349a32c7d9c12fda5ef62487927b1a35520fc564613330cef9b43e0",
+  "blood": "9a6c1d0867ae20cb457594a918a6b006a0a0783762f05c1235ba9c814bf4478d",
+  "hostd": "c03a495714af51cf2e51782db0d34a7f1be1a2445e02ca597aef9d32cf0bb0db"
 }

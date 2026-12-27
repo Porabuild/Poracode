@@ -54,7 +54,7 @@ priv fn retire_bridge(mut b: Bridge) needs { Platform, std.sys.Clock } {
     if b.closing { return }
     b.closing = true
     Platform.signal(b.child, 1)
-    b.deadline = clock_ms() + 400
+    b.deadline = wire.milliseconds() + 400
 }
 
 priv fn bridge_action(mut b: Bridge, bytes: [u8]) needs { Platform, std.sys.Clock } {
@@ -102,7 +102,7 @@ priv fn data_frame(data: [u8], mut frame: Vec<u8>) -> u64 {
 }
 
 priv fn open_bridge(mut input: childio.LineReader) -> i64 needs { Platform, childio.Input, std.sys.Process, oscrypto.Native } {
-    let .Line { bytes, .. } = input.read(std.u64.MAX, -1) else { return 0 }
+    let .Line { bytes, .. } = input.read(std.u64.MAX, -1, .Reject) else { return 0 }
     let .Some(start) = bridge_program(bytes) else { return 0 }
     let .Some(nonce) = oscrypto.random(16) else { return 0 }
     let job = "Local\\poracode-execd-bridge-${std.sys.Process.pid()}-${std.enc.hex_str(nonce)}"
@@ -160,12 +160,12 @@ priv fn bridge_control(child: i64, mut input: childio.LineReader, stop: std.sync
             if Platform.reap(child) == 0 { return -1 }
             return status
         }
-        if b.deadline != 0 && clock_ms() >= b.deadline {
+        if b.deadline != 0 && wire.milliseconds() >= b.deadline {
             Platform.signal(child, 9)
             b.deadline = 0
         }
         if !b.closing {
-            match input.read(std.u64.MAX, if b.input.is_empty() { 3 } else { 0 }) {
+            match input.read(std.u64.MAX, if b.input.is_empty() { 3 } else { 0 }, .Reject) {
                 .Line { bytes, .. } => bridge_action(mut b, bytes),
                 .Idle => {},
                 _ => retire_bridge(mut b)

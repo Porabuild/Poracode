@@ -16,6 +16,8 @@ priv struct Peer {
     route: Route = Route { server: "", target: "" },
     id: str = "",
     deadline: u64 = 0,
+    request_ms: u64 = 0,
+    stream_parts: std.VecDeque<u64> = std.VecDeque.new<u64>(),
     ping: u64 = 0,
     last_pong: u64 = 0,
     blocked: u64 = 0,
@@ -76,10 +78,6 @@ priv fn queue(mut p: Peer, opcode: u8, data: [u8], forced: bool) -> bool {
     if forced {
         if p.forced + data.len() + overhead > 65536 { return false }
         p.forced += data.len() + overhead
-    }
-    if p.sent > 1048576 && p.sent >= p.output.len() / 2 {
-        p.output.consume(p.sent)
-        p.sent = 0
     }
     append_frame(mut p.output, opcode, data)
     true

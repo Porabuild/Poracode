@@ -14,14 +14,15 @@ priv fn admit(mut d: Daemon, c: Command, handle: i64, job: str, now: u64) -> boo
     let .Some(start) = c.start else { fail .Corrupt }
     let id = c.execution
     if !record_start(mut d.store, c, job, false)? { refusal(mut d, id, false); return false }
-    if handle < 0 {
-        refusal(mut d, id, false)
-        transition(d.store, id.generation, "retired", -1, "")?
-        event(mut d, "retired", id, if d.store.recovery { "\"proof\":$PROOF" } else { "" })
-        track_completion(mut d, id, now + 7000)
-        return false
-    }
     let pid = Platform.pid(handle)
+    if pid == 0 {
+        if !(std.os.target() is .Windows) { fail .Corrupt }
+        refusal(mut d, id, false)
+        let reservation = Running { exec: id.clone(), handle, mode: start.mode, cols: start.cols, rows: start.rows,
+            until: 0, closing: now, unstarted: true }
+        d.streams.active.insert(lower(id.generation), move reservation)
+        return true
+    }
     let ticks = "${Platform.ticks(handle)}"
     try { record_pid(d.store, id.generation, pid, ticks)? }
     catch { error => {

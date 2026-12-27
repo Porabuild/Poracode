@@ -14,6 +14,7 @@ priv struct Deferred {
 
 priv struct Pressure {
     waiting: Vec<Deferred> = [],
+    held: Option<Command> = .None,
     completions: Map<str, Completion> = Map.new()
 }
 
@@ -59,10 +60,41 @@ priv fn drain_starts(mut d: Daemon, limit: u64, now: u64) needs { Sqlite, Kernel
     d.pressure.waiting.drop_front(count)
 }
 
+// Windows reserves the upper eight entries for control responses. Live
+// output and replay must stop at the same lower watermark as admission.
+priv const WINDOWS_DATA_LIMIT: u64 = 8
+priv const WINDOWS_CONTROL_LIMIT: u64 = 16
+
+priv fn output_blocked(queued: u64, windows: bool) -> bool {
+    if windows { queued >= WINDOWS_DATA_LIMIT } else { queued >= 16 }
+}
+
+@derive(Copy, Eq)
+priv enum Dispatch { Blocked, Held, Admit, Incoming }
+
+// A held renewal or recovery step was already received before the writer
+// drained. Serve it first, checking pressure again after each admission.
+priv fn dispatch(held: bool, waiting: bool, queued: u64) -> Dispatch {
+    if held { return if queued >= WINDOWS_CONTROL_LIMIT { .Blocked } else { .Held } }
+    if waiting && queued < WINDOWS_DATA_LIMIT { .Admit } else { .Incoming }
+}
+
+priv fn recovery_control(d: Daemon, c: Command) -> bool {
+    !d.opened || c.kind == "inventory" || c.kind == "inventory-next" || c.kind == "inventory-commit" || c.kind == "open"
+}
+
 priv fn defer_request(mut d: Daemon, c: Command, now: u64) -> bool
     needs { Sqlite, Kernel, Platform, std.sys.Stdio } fails { StoreError } {
     if !(std.os.target() is .Windows) { return false }
-    if c.kind == "start" && d.current.queued.len() >= 8 {
+    // Match the Windows dispatcher's separate watermarks. An unrelated
+    // running child must still be renewable while admissions are deferred.
+    if d.current.queued.len() >= WINDOWS_CONTROL_LIMIT && (c.kind == "open" || c.kind == "inventory" ||
+        c.kind == "inventory-next" || c.kind == "inventory-commit" || c.kind == "readopt" || c.kind == "renew") {
+        d.pressure.held = .Some(c.clone())
+        return true
+    }
+    if !d.opened { return false }
+    if c.kind == "start" && d.current.queued.len() >= WINDOWS_DATA_LIMIT {
         if d.pressure.waiting.len() >= 8 { drain_starts(mut d, 1, now)? }
         d.pressure.waiting.push(Deferred { request: c.clone() })
         return true

@@ -109,8 +109,7 @@ priv fn read_line(mut link: Link, mut scratch: Vec<u8>) -> Inbound needs { Chann
         link.scan = n
         if link.start > 0 && link.start >= n - link.start {
             let rest = n - link.start
-            if rest > 0 { link.input.copy_within(0, link.start, rest) }
-            link.input.truncate(rest)
+            link.input.consume(link.start)
             link.start = 0
             link.scan = rest
         }

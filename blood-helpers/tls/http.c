@@ -67,7 +67,7 @@ int64_t pc_http_open(void) {
     curl_version_info_data *version = curl_version_info(CURLVERSION_NOW);
     if (!version || !(version->features & CURL_VERSION_SSL) || !version->ssl_version) goto error;
 #ifdef _WIN32
-    if (!strstr(version->ssl_version, "Schannel")) goto error;
+    if (version->version_num != LIBCURL_VERSION_NUM || !strstr(version->ssl_version, "Schannel")) goto error;
 #elif defined(__linux__)
     if (!strstr(version->ssl_version, "OpenSSL/3.")) goto error;
 #elif defined(__APPLE__)
@@ -130,15 +130,24 @@ int64_t pc_http_start(CURLM *multi, uint8_t method, const char *url,
     SET(CURLOPT_FOLLOWLOCATION, 0L);
     SET(CURLOPT_MAXREDIRS, 0L);
     SET(CURLOPT_NETRC, (long)CURL_NETRC_IGNORED);
+    // The Rust MCP agent disables pooling, even within a probe. Never
+    // reuse an authenticated connection for a subsequent exchange.
     SET(CURLOPT_FORBID_REUSE, 1L);
     SET(CURLOPT_FRESH_CONNECT, 1L);
+    // A fresh TCP connection can still resume TLS without receiving the
+    // current peer certificate. Require a new handshake on each exchange.
+    SET(CURLOPT_SSL_SESSIONID_CACHE, 0L);
     SET(CURLOPT_SSL_VERIFYPEER, 1L);
     SET(CURLOPT_SSL_VERIFYHOST, 2L);
     SET(CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2);
-    if (*roots) SET(CURLOPT_CAINFO, roots);
+    if (roots && *roots) SET(CURLOPT_CAINFO, roots);
     SET(CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
     SET(CURLOPT_HTTPHEADER, req->fields);
-    SET(CURLOPT_TIMEOUT_MS, (long)(timeout > INT_MAX ? INT_MAX : timeout));
+    long budget = (long)(timeout > INT_MAX ? INT_MAX : timeout);
+    // POST as well as GET can outlive curl's default connect timeout.
+    // Only a persistent SSE reader has no overall request deadline.
+    if (budget || method == 0) SET(CURLOPT_CONNECTTIMEOUT_MS, budget ? budget : 10000L);
+    SET(CURLOPT_TIMEOUT_MS, budget);
     SET(CURLOPT_WRITEFUNCTION, receive_body);
     SET(CURLOPT_WRITEDATA, req);
     SET(CURLOPT_HEADERFUNCTION, receive_header);

@@ -7,15 +7,12 @@ import json
 import os
 import signal
 import subprocess as sp
-import sys
 import time
-from pathlib import Path
 
-from lab import WINDOWS, compact, identical, require, running
+from lab import WINDOWS, alive, compact, identical, require, running
 from mcp_http import fixture
-from verify_git_helper import alive
 from verify_mcp_relay import (HTTP, STDIO, ask, encode, finish, message, network, oneshot,
-                              payload, probe, proxy, proxy_config, receive, relay, send, server, stdio)
+                              proxy, proxy_config, receive, relay, send, server, stdio)
 
 
 def wait_for(predicate, label):

@@ -31,7 +31,8 @@ def issue(folder, crl_url=None):
     run("req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
         "-subj", "/CN=Ephemeral MCP Test Root", "-addext", "basicConstraints=critical,CA:TRUE",
         "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-addext", distribution, "-keyout", "ca.key", "-out", "ca.pem")
-    for name, san in (("local", "IP:127.0.0.1"), ("mismatch", "DNS:wrong.invalid")):
+    for name, san in (("local", "IP:127.0.0.1"), ("mismatch", "DNS:wrong.invalid"),
+                      ("revoked", "IP:127.0.0.1")):
         (folder / "extensions").write_text(
             "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
             "extendedKeyUsage=serverAuth\nsubjectAltName=" + san + "\n" + distribution + "\n")
@@ -45,10 +46,11 @@ def issue(folder, crl_url=None):
     (folder / "issuer.cnf").write_text(
         "[ca]\ndefault_ca=issuer\n[issuer]\ndatabase=index\ncertificate=ca.pem\n"
         "private_key=ca.key\ndefault_md=sha256\ndefault_crl_days=1\n")
+    run("ca", "-batch", "-config", "issuer.cnf", "-revoke", "revoked.pem")
     run("ca", "-batch", "-config", "issuer.cnf", "-gencrl", "-out", "revocation.pem")
     run("crl", "-in", "revocation.pem", "-outform", "DER", "-out", "revocation.crl")
     for name in ("extensions", "ca.key", "ca.srl", "local.csr", "mismatch.csr",
-                 "index", "issuer.cnf", "revocation.pem"):
+                 "revoked.csr", "index", "index.attr", "index.old", "issuer.cnf", "revocation.pem"):
         (folder / name).unlink(missing_ok=True)
 
 

@@ -13,16 +13,6 @@ priv struct Request {
     expect: bool
 }
 
-priv fn header_token(name: str) -> bool {
-    if name.is_empty() { return false }
-    let symbols = "!#$%&'*+-.^_\u{60}|~"
-    for i in 0..name.len() {
-        let c = name.byte(i)
-        if !std.text.is_ascii_alnum(c) && std.bytes.find_byte_opt(symbols, c).is_none() { return false }
-    }
-    true
-}
-
 priv fn has_token(value: str, token: str) -> bool {
     for s in value.split(",") {
         if std.text.eq_ignore_ascii_case(s.trim(), token) { return true }
@@ -35,7 +25,7 @@ priv fn parse_head(bytes: [u8]) -> Option<Request> {
     let lines = text.split("\r\n")
     if lines.is_empty() { return .None }
     let parts = lines[0].split(" ")
-    if parts.len() != 3 || !header_token(parts[0]) || !parts[1].starts_with("/") ||
+    if parts.len() != 3 || !wire.header_token(parts[0]) || !parts[1].starts_with("/") ||
         (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") { return .None }
     let headers: Map<str, str> = Map.new()
     let content_length: Option<u64> = .None
@@ -47,7 +37,7 @@ priv fn parse_head(bytes: [u8]) -> Option<Request> {
         if line.starts_with(" ") || line.starts_with("\t") { return .None }
         let pos = line.find(":") catch { NotFound { .. } => return .None }
         let name = lower(line[0..pos].trim())
-        if !header_token(name) { return .None }
+        if !wire.header_token(name) { return .None }
         let value = line[pos + 1..line.len()].trim()
         if name == "content-length" {
             let n = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
@@ -163,7 +153,7 @@ priv fn response_head(obj: std.json.DocNode, length: Option<u64>) -> Option<str>
     while it.next(raw) is .Some(entry) {
         let key = entry.key_str()
         let text = entry.value.as_str()?
-        if !header_token(key) || !clean_header(text) { return .None }
+        if !wire.header_token(key) || !clean_header(text) { return .None }
         if !hop(key) { headers.insert(key, text) }
     }
     let out = "HTTP/1.1 $status ${reason(status)}\r\n"

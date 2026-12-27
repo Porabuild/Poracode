@@ -13,11 +13,17 @@ priv fn feed_child(s: Store, mut child: Running, now: u64) -> bool needs { Platf
 
 priv fn handle_bytes(mut d: Daemon, mut child: Running, data: [u8]) fails { StoreError } {
     if child.discard { return }
+    if d.ending != 0 { child.lost = true; return }
     let start = child.stream.end
     let retained = append_at(mut child.stream, start, data) catch { _ => fail .Corrupt }
     d.streams.total += retained
     let live = d.opened && !child.orphan && d.ending == 0
-    if !live && std.os.target() is .Windows { return }
+    if !live && std.os.target() is .Windows {
+        // Replayed bytes do not go through the live terminal decoder.
+        child.terminal = Terminal {}
+        child.rules.current = "inactive"
+        return
+    }
     let notices = terminal_frames(mut child.terminal, mut child.rules, data)
     if !live { return }
     optional_event(mut d, "terminal-osc", child.exec, notices.osc)
@@ -63,22 +69,37 @@ priv fn proof_ready(mut child: Running, now: u64) -> bool needs { Platform } {
     child.checks >= 2 && Platform.reap(child.handle) == 1
 }
 
-priv fn complete(mut d: Daemon, mut child: Running) needs { Sqlite, Platform } fails { StoreError } {
+// A failed retirement still owes the same output range. During shutdown
+// neither an archived range nor a final drain can be acknowledged by a peer.
+priv fn settle_stream(mut d: Daemon, mut child: Running) needs { Sqlite } fails { StoreError } {
+    let bytes = child.stream.end - child.stream.start
+    let generation = child.exec.generation
+    if d.store.recovery {
+        if d.ending != 0 && (bytes > 0 || child.lost) { gap(d.store, generation)? }
+        else { final_range(d.store, generation, child.stream.start, child.stream.end)? }
+    }
+    if bytes != 0 && d.ending == 0 {
+        let saved = std.mem.replace(mut child.stream, Retained {})
+        d.streams.archives.insert(lower(generation), Archive { exec: child.exec.clone(), stream: move saved })
+    } else { d.streams.total -= bytes }
+}
+
+priv fn complete(mut d: Daemon, mut child: Running, now: u64) needs { Sqlite, Platform } fails { StoreError } {
     let id = child.exec
-    let key = lower(id.generation)
     Platform.close(child.handle)
     child.handle = 0
     child.tail.zeroize()
-    let bytes = child.stream.end - child.stream.start
-    if d.store.recovery {
-        if d.ending != 0 && bytes > 0 { gap(d.store, id.generation)? }
-        else { final_range(d.store, id.generation, child.stream.start, child.stream.end)? }
+    settle_stream(mut d, mut child)?
+    if child.failed {
+        let _ = d.streams.unresolved.insert(lower(id.generation))
+        transition(d.store, id.generation, "unresolved", -1, "retirement unconfirmed")?
+        if d.ending == 0 && !child.orphan {
+            failure(mut d, id, "retirement", "retirement unconfirmed")
+            track_completion(mut d, id, now + 7000)
+        }
+        return
     }
     transition(d.store, id.generation, "retired", -1, "")?
-    if bytes != 0 && d.ending == 0 {
-        let saved = std.mem.replace(mut child.stream, Retained {})
-        d.streams.archives.insert(key, Archive { exec: id.clone(), stream: move saved })
-    } else { d.streams.total -= bytes }
     if d.ending == 0 && d.current.handle != 0 && (!child.orphan || (d.store.recovery && d.opened)) {
         let kind = if child.orphan { "orphan-retired" } else { "retired" }
         event(mut d, kind, id, if d.store.recovery { "\"proof\":$PROOF" } else { "" })
@@ -86,8 +107,36 @@ priv fn complete(mut d: Daemon, mut child: Running) needs { Sqlite, Platform } f
     }
 }
 
+priv fn read_budget(total: u64, retained: u64, closing: bool, discard: bool) -> u64 {
+    if discard { return CHUNK }
+    let room = ROOT_LIMIT.saturating_sub(total)
+    std.num.min(CHUNK, if closing { room } else { std.num.min(room, STREAM_LIMIT.saturating_sub(retained)) })
+}
+
+priv fn drain_deadline(mut child: Running, now: u64, blocked: bool, windows: bool) -> u64 {
+    if child.forced != 0 { return child.forced }
+    if !windows { return child.closing + 7000 }
+    // A natural exit may wait for a slow supervisor. Only active delivery
+    // backpressure extends its cleanup window, never a stuck job or closer.
+    if child.drain_until == 0 { child.drain_until = child.closing + 5000 }
+    if blocked && child.status >= 0 && !child.failed && !child.eof {
+        child.drain_until = now + 5000
+    }
+    child.drain_until
+}
+
 priv fn pump_one(mut d: Daemon, mut child: Running, mut scratch: Vec<u8>, now: u64) -> bool
     needs { Sqlite, Platform } fails { StoreError } {
+    if child.unstarted {
+        // Windows process and job counters settle independently. Poll here
+        // so a delayed cleanup never blocks other children or lease renewals.
+        let state = Platform.empty(child.handle)
+        if state == 0 && now < child.closing + 5000 { return false }
+        child.failed = state != 1
+        child.forced = now + 7000
+        complete(mut d, mut child, now)?
+        return true
+    }
     let active = read_tail(mut child, mut scratch)
     if now >= child.until && child.closing == 0 {
         // Windows v5 relinquishes the orphan's retention budget on expiry.
@@ -105,12 +154,24 @@ priv fn pump_one(mut d: Daemon, mut child: Running, mut scratch: Vec<u8>, now: u
     }
     if child.closing == 0 && feed_child(d.store, mut child, now)? { active = true }
     observe(d.store, mut child, now)?
+    let windows = std.os.target() is .Windows
+    let congested = !child.orphan && output_blocked(d.current.queued.len(), windows)
+    let deliver = d.streams.replays.is_empty() && (!congested || (windows && child.forced != 0))
     if child.closing != 0 {
         if now >= child.closing + 400 && now >= child.killed + 50 {
             if Platform.stop(child.handle, 9) == 0 { child.failed = true }
             child.killed = now
         }
-        if now >= child.closing + 7000 && (!(std.os.target() is .Windows) || child.forced != 0 || d.ending != 0) {
+        let deadline = drain_deadline(mut child, now, !deliver && d.ending == 0, windows)
+        if now >= deadline {
+            if windows && child.forced == 0 && d.ending == 0 {
+                // A failed worker on natural exit cannot prove retirement.
+                // Keep its final bytes and service unrelated live children.
+                child.failed = true
+                d.unjoined = true
+                complete(mut d, mut child, now)?
+                return true
+            }
             transition(d.store, child.exec.generation, "unresolved", -1, "retirement deadline exceeded")?
             gap(d.store, child.exec.generation)?
             failure(mut d, child.exec, "retirement", "retirement deadline exceeded")
@@ -120,42 +181,27 @@ priv fn pump_one(mut d: Daemon, mut child: Running, mut scratch: Vec<u8>, now: u
             return true
         }
     }
-    let full = child.stream.end - child.stream.start >= STREAM_LIMIT
-    let congested = !child.orphan && d.current.queued.len() >= 16
-    let deliver = !congested && d.streams.replays.is_empty()
-    if !child.eof && (child.closing != 0 || (!child.paused && !full))
-        && (deliver || d.ending != 0 || (std.os.target() is .Windows && child.forced != 0))
-        && d.streams.total + CHUNK <= ROOT_LIMIT {
-        let count = Platform.read(child.handle, 0, mut scratch.slice_mut(0, CHUNK))
+    let discard = d.ending != 0 || child.discard
+    let budget = read_budget(d.streams.total, child.stream.end - child.stream.start, child.closing != 0, discard)
+    if !child.eof && (child.closing != 0 || (!child.paused && budget > 0)) && (deliver || discard) {
+        // With zero spare bytes the native reader only probes for EOF.
+        let count = Platform.read(child.handle, 0, mut scratch.slice_mut(0, budget))
         if count > 0 {
             active = true
             handle_bytes(mut d, mut child, scratch[0..count.to_u64()])?
-        } else if count != -2 { child.eof = true }
+        } else if count != -2 {
+            child.eof = true
+            if count < 0 { child.failed = true }
+        }
     }
     if child.status >= 0 && child.eof {
         if !child.exited && d.opened && !child.orphan && d.ending == 0 {
             event(mut d, "exited", child.exec, "\"exitCode\":${child.status}")
             child.exited = true
         }
-        if proof_ready(mut child, now) { complete(mut d, mut child)?; return true }
-        if std.os.target() is .Windows && child.failed {
-            // Missing job notifications make proof impossible for this lifetime.
-            // Report the unresolved generation without disconnecting its owner.
-            let key = lower(child.exec.generation)
-            Platform.close(child.handle)
-            child.handle = 0
-            child.tail.zeroize()
-            let _ = d.streams.unresolved.insert(key.clone())
-            transition(d.store, key, "unresolved", -1, "retirement unconfirmed")?
-            if child.stream.end > child.stream.start && d.ending == 0 {
-                final_range(d.store, key, child.stream.start, child.stream.end)?
-                let kept = std.mem.replace(mut child.stream, Retained {})
-                d.streams.archives.insert(key, Archive { exec: child.exec.clone(), stream: move kept })
-            } else { final_range(d.store, key, 0, 0)? }
-            if d.ending == 0 && !child.orphan {
-                failure(mut d, child.exec, "retirement", "retirement unconfirmed")
-                track_completion(mut d, child.exec, now + 7000)
-            }
+        let proven = proof_ready(mut child, now)
+        if proven || (std.os.target() is .Windows && child.failed) {
+            complete(mut d, mut child, now)?
             return true
         }
     }

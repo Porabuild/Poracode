@@ -41,17 +41,6 @@ pub fn client() -> Option<Client> needs { Native, std.sys.Env, std.sys.Fs } {
     .Some(Client { handle, roots })
 }
 
-pub fn valid_name(name: str) -> bool {
-    if name.is_empty() { return false }
-    for i in 0..name.len() {
-        let b = name.byte(i)
-        if !std.text.is_ascii_alnum(b) && std.bytes.find_byte_opt("!#$%&'*+-.^_\u{60}|~", b).is_none() {
-            return false
-        }
-    }
-    true
-}
-
 pub fn valid_value(value: str) -> bool {
     for ch in value.chars() {
         if (ch < 32 && ch != 9) || ch == 127 { return false }
@@ -63,7 +52,7 @@ pub fn begin(c: Client, req: Request, body: [u8]) -> i64 needs { Native } {
     let fields = std.bytes.Bytes.new()
     for key in req.headers.keys_view() {
         let .Some(value) = req.headers.get_view(key) else { continue }
-        if !valid_name(key) || !valid_value(value) { return 0 }
+        if !wire.header_token(key) || !valid_value(value) { return 0 }
         fields.push_str(key)
         fields.push_str(if value.is_empty() { ";" } else { ": " })
         fields.push_str(value)

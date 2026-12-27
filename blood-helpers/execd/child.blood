@@ -65,8 +65,6 @@ priv fn write_chunk(handle: i64, mut c: Chunk) -> i64 needs { Platform } {
     n
 }
 
-priv fn clock_ms() -> u64 needs { std.sys.Clock } { childio.milliseconds() }
-
 priv fn unix_ms() -> u64 needs { std.sys.Clock } {
     let ns = std.sys.Clock.wall().ns
     if ns <= 0 { 1 } else { ns.to_u64() / 1000000 }

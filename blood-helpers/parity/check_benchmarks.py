@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -49,14 +50,23 @@ def verify(helper, item, receipts):
     require(type(count) is int and count >= 7, "need seven or more samples")
     require("arm64" in item["platform"] and "macOS" in item["platform"], "wrong benchmark platform")
     expected = METRICS | {HOT_PATHS[helper][0]}
+    identical("size measurement arms", {"rust", "blood"}, set(item["sizeImages"]))
     for side in ("rust", "blood"):
+        sizes = item["sizeImages"][side]
+        raw, stripped = sizes["unstripped_sha256"], sizes["stripped_sha256"]
+        require(raw != stripped and all(re.fullmatch("[0-9a-f]{64}", s) for s in (raw, stripped)),
+                "unverified symbol or strip image")
+        if side == "rust":
+            identical("Rust symbol image", receipt["rust"], raw)
         samples = item["samples"][side]
         identical("sample count", count, len(samples))
         for sample in samples:
             identical("sample metrics", expected, set(sample))
             require(all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in sample.values()),
                     "missing or invalid measurement")
-            require(sample["stripped_bytes"] <= sample["unstripped_bytes"], "unexpected size after strip")
+            for field in ("stripped_bytes", "unstripped_bytes"):
+                identical("size image " + field, sizes[field], sample[field])
+            require(sample["stripped_bytes"] < sample["unstripped_bytes"], "unexpected size after strip")
         medians = {k: statistics.median(row[k] for row in samples) for k in expected}
         identical(helper + " " + side + " medians", medians, item["median"][side])
 
@@ -89,10 +99,10 @@ def main():
     args = parser.parse_args()
     if args.archive:
         results = {h: read(TMP / "bench" / (h + ".json")) for h in HELPERS}
-        payload = dict(version=1, driver=driver_hash(), helpers=results)
+        payload = dict(version=2, driver=driver_hash(), helpers=results)
     else:
         payload = read(ARCHIVE)
-        identical("benchmark version", 1, payload["version"])
+        identical("benchmark version", 2, payload["version"])
         identical("measurement driver", driver_hash(), payload["driver"])
         results = payload["helpers"]
     identical("benchmark inventory", set(HELPERS), set(results))

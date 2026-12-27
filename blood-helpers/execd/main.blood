@@ -54,8 +54,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.P
             return 1
         }
         let reader = childio.LineReader.new()
-        let .Line { bytes, terminated } = reader.read(MAX_FRAME, -1) else { return invalid_provisioning() }
-        if !terminated || bytes.len() >= MAX_FRAME { return invalid_provisioning() }
+        let .Line { bytes, terminated } = reader.read(MAX_FRAME, -1, .Reject) else { return invalid_provisioning() }
+        if !terminated { return invalid_provisioning() }
         let cfg = provision(bytes) catch { Invalid.Rejected => return invalid_provisioning() }
         Platform.close_bootstrap()
         serve(cfg, args[1], binary)

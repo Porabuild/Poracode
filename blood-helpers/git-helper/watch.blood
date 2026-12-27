@@ -68,7 +68,7 @@ priv fn follow_linux(handle: i64, root: str, base: str) -> bool needs { Monitor,
         }
         let entries = std.sys.Fs.list(path) ?? []
         for e in entries {
-            if e.kind is .Dir { stack.push(childio.path(path, e.name)) }
+            if e.kind is .Dir { stack.push(wire.path(path, e.name)) }
         }
     }
     true
@@ -112,7 +112,7 @@ priv fn release_monitors(state: Watches) needs { Monitor } {
 }
 
 priv fn command(mut state: Watches, req: Request)
-    needs { std.sys.Stdio, std.sys.Fs, Monitor } fails { Failure } {
+    needs { Git, std.sys.Stdio, std.sys.Fs, Monitor } fails { Failure } {
     if req.version != PROTOCOL || req.id == 0 || req.id > 9007199254740991 {
         fail Failure { reason: "Incompatible protocolVersion or invalid watch id" }
     }
@@ -141,7 +141,7 @@ priv fn command(mut state: Watches, req: Request)
     } else { watch_reply(req.id, "ready", "", "", false) }
 }
 
-priv fn mark_event(mut watch: Watch, path: str, now: u64, invalid: bool) -> bool needs { std.sys.Fs } {
+priv fn mark_event(mut watch: Watch, path: str, now: u64, invalid: bool) -> bool needs { Git, std.sys.Fs } {
     let refresh = false
     if relative_to(watch.root, path) is .Some(name) {
         if name == ".git" {
@@ -176,7 +176,7 @@ priv fn mark_event(mut watch: Watch, path: str, now: u64, invalid: bool) -> bool
     false
 }
 
-priv fn events(mut state: Watches, now: u64, mut buffer: [u8]) -> bool needs { Monitor, std.sys.Fs } {
+priv fn events(mut state: Watches, now: u64, mut buffer: [u8]) -> bool needs { Git, Monitor, std.sys.Fs } {
     let refresh = false
     for root in state.roots.keys_view() {
         let .Some(handle) = state.roots.lookup(root) else { continue }
@@ -240,13 +240,16 @@ priv fn watch_service() needs { Git, Monitor, childio.Input, std.sys.Fs, std.sys
     let buffer = Vec.filled<u8>(65536, 0)
     watch_reply(0, "ready", "", "", false)
     loop {
-        let event = reader.read(65536, if watches.subscriptions.is_empty() { -1 } else { 0 })
+        let event = reader.read(65536, if watches.subscriptions.is_empty() { -1 } else { 0 }, .Reject)
         match event {
             .Eof | .Error => return,
-            .Large(_) => fail Failure { reason: "Watch command exceeded limit" },
+            .Large(bytes) => {
+                // Rust's read_line validates its limited UTF-8 input first.
+                std.bytes.validate_utf8(bytes) catch { std.Malformed { .. } => return }
+                fail Failure { reason: "Watch command exceeded limit" }
+            },
             .Line { bytes, terminated } => {
                 let text = bytes.to_str() catch { std.Malformed { .. } => return }
-                if terminated && bytes.len() == 65536 { fail Failure { reason: "Watch command exceeded limit" } }
                 let line = if terminated { "$text\n" } else { text }
                 let request = parse_request(line, .Watch) catch { Invalid { reason } => fail Failure { reason } }
                 command(mut watches, request)?
@@ -254,7 +257,7 @@ priv fn watch_service() needs { Git, Monitor, childio.Input, std.sys.Fs, std.sys
             },
             .Idle => {}
         }
-        let now = childio.milliseconds()
+        let now = wire.milliseconds()
         if !events(mut watches, now, mut buffer.slice_mut(0, 65536)) {
             fail Failure { reason: "Filesystem watcher failed while its event queue was full" }
         }

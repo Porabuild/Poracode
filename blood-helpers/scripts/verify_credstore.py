@@ -9,7 +9,7 @@ import subprocess as sp
 from pathlib import Path
 
 from hostd import check_slot
-from lab import SYSTEM, WINDOWS, compact, identical, line, require, running, sandbox
+from lab import BIN, SYSTEM, WINDOWS, compact, executable, identical, line, require, running, sandbox
 
 VAULT = "PORACODE_CREDSTORE_TEST_VAULT_DIR"
 KEY = base64.b64encode(bytes(range(32))).decode()
@@ -174,6 +174,29 @@ def platform_store(pair):
     pair.compare(case, exercise)
 
 
+def stale_temporary(binary):
+    # Reserve both spellings before releasing stdin. Rust prefixes its temp
+    # basename with a dot. Neither reservation occupies the final record.
+    with sandbox("stale-vault") as (root, env), running([binary, "--op"], root, env) as child:
+        vault = Path(env[VAULT])
+        vault.mkdir()
+        record = vault / "vault-unit.json"
+        temporary = vault / f"{record.name}.{child.pid}.tmp"
+        dotted = temporary.with_name("." + temporary.name)
+        for path in (temporary, dotted):
+            path.write_bytes(b"reserved")
+        stdout, stderr = child.communicate(compact(SEAL) + b"\n", timeout=12)
+        require(not child.returncode and not stderr and stdout.count(b"\n") == 1, "stale temporary framing")
+        require(not record.exists() and temporary.read_bytes() == b"reserved", "overwrote a stale reservation")
+        # Rust cleans up even after create_new failed. Blood must leave
+        # both reservations alone because this process owns neither file.
+        if binary == executable(BIN, "credstore"):
+            identical("preserve the Rust reservation", b"reserved", dotted.read_bytes())
+        result = json.loads(stdout)
+        require(result.get("code") == "unavailable" and not result["ok"], "false credential collision")
+        return result
+
+
 def run(pair):
     def usage(binary):
         with sandbox("args") as (root, env):
@@ -196,6 +219,7 @@ def run(pair):
         with sandbox("records") as (root, env):
             return lifecycle(binary, root, env, TARGET, files=True)
     pair.compare("seal-unseal-delete", exercise)
+    pair.compare("stale-temporary", stale_temporary)
     for writer, reader in [(pair.rust, pair.blood), (pair.blood, pair.rust)]:
         with sandbox("cross") as (root, env):
             require(invoke(writer, root, env, SEAL)["created"], "record creation")
@@ -209,7 +233,7 @@ def run(pair):
                 b'{"op":"status","x":' + b"[" * 127 + b"]" * 127 + b"}",
                 {}, [], False, {"op": None}, GET | {"op": "get"}, {"op": "seal", **BASE}]:
         check(pair, "invalid", "malformed", bad)
-    for good in [b'{"op":"bad","op":"status"}', b'{"op":"status"}\r\nbroken',
+    for good in ['\u2009{"op":"status"}\v\n'.encode(), b'{"op":"bad","op":"status"}', b'{"op":"status"}\r\nbroken',
                  b'{"op":"status","x":"\\ud800\\udfff"}', b'{"op":"status","x":' + b"[" * 126 + b"]" * 126 + b"}"]:
         check(pair, {"ok": True}, "valid-framing", good)
     for n in (4194303, 4194304, 4194305):
@@ -244,6 +268,10 @@ def run(pair):
             return json.loads(reply)
     pair.compare("first-line", streaming)
     platform_store(pair)
+    if SYSTEM == "linux":
+        from linux_keyring import verify_private_keyring
+        verify_private_keyring()
+        pair.record("secret-service", 2)
     check_slot(pair)
 
 

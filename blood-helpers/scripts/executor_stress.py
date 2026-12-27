@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 
 from executor import PROOF, ROOT_ID, encoded, identity, service, uid
-from lab import WINDOWS, identical, require
-from verify_execd import alive, launch, program, stable_rows, stream, take_inventory
+from lab import WINDOWS, alive, identical, require
+from verify_execd import launch, program, stable_rows, stream, take_inventory
 
 
 def wait_state(path, state, timeout=7):

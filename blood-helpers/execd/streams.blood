@@ -33,6 +33,9 @@ priv struct Running {
     next_input: u64 = 1,
     orphan: bool = false,
     discard: bool = false,
+    lost: bool = false,
+    unstarted: bool = false,
+    drain_until: u64 = 0,
     paused: bool = false,
     closing: u64 = 0,
     forced: u64 = 0,
@@ -104,7 +107,6 @@ priv fn orphan(mut streams: Streams) {
         if std.os.target() is .Windows {
             child.input.clear()
             child.outstanding = 0
-            child.rules.current = "inactive"
         }
     }
 }
@@ -153,7 +155,7 @@ priv fn send_replay(cfg: Provision, mut link: Link, binary: bool, stream: Retain
 
 priv fn pump_replays(cfg: Provision, mut link: Link, binary: bool, mut streams: Streams) {
     for _ in 0..16 {
-        if link.queued.len() >= 16 || link.failed || link.handle == 0 { return }
+        if output_blocked(link.queued.len(), std.os.target() is .Windows) || link.failed || link.handle == 0 { return }
         let .Some(item) = streams.replays.pop_front() else { return }
         let key = lower(item.exec.generation)
         if streams.active.get_view(key) is .Some(live) { send_replay(cfg, mut link, binary, live.stream, mut item) }

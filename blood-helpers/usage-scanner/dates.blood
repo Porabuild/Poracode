@@ -22,7 +22,7 @@ priv fn civil_days(year: i64, month: i64, day: i64) -> i64 {
 }
 
 priv fn timestamp(raw: str) -> Option<i64> {
-    let s = raw.trim()
+    let s = wire.trim(raw)
     if s.len() < 20 || s.byte(4) != 45 || s.byte(7) != 45 || s.byte(13) != 58 || s.byte(16) != 58 { return .None }
     let sep = s.byte(10)
     if sep != 84 && sep != 116 && sep != 32 { return .None }

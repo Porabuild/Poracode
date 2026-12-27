@@ -87,7 +87,7 @@ priv fn filtered_reply(msg: Message, disabled: Vec<str>) -> str fails { BadFrame
         let .Some(tool) = tools.at_view(i) else { continue }
         if tool.is_null() { fail BadFrame { reason: "Cannot read properties of null (reading 'name')" } }
         if !visible(tool) { continue }
-        if tool.get_view("name") is .Some(name) && name.is_str() && contains(disabled, name.as_str() ?? "") { continue }
+        if tool.get_view("name") is .Some(name) && name.is_str() && disabled.contains(name.as_str() ?? "") { continue }
         items.push(tool.to_owned())
     }
     let next = set(result, "tools", .List { items })
@@ -100,7 +100,7 @@ priv fn body_messages(bytes: [u8]) -> Vec<Message> fails { BadFrame } {
     let raw = text.trim()
     let messages: Vec<Message> = []
     if raw.is_empty() { return messages }
-    let doc = std.json.Doc.parse_with(raw, .{ max_depth: 127, surrogates: .Reject }) catch { _ => fail error }
+    let doc = wire.document(raw, .LastWins) catch { _ => fail error }
     let root = doc.root()
     if root.is_array() {
         let elems = root.elems()

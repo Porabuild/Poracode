@@ -11,8 +11,7 @@ import time
 import hostd
 from executor import (AUTH_ID, MAX, MIGRATION, PROOF, encoded, identity, local_endpoint,
                       provision, service, uid, unpack)
-from lab import ROOT, WINDOWS, compact, identical, line, require, running, sandbox
-from verify_git_helper import alive
+from lab import ROOT, WINDOWS, alive, compact, identical, line, require, running, sandbox, write_all
 
 FIXTURE = str(ROOT / "scripts/fixtures/execd_child.py")
 
@@ -215,11 +214,7 @@ def pipe_modes(pair, root, env):
 
 
 def bridge_write(child, value):
-    body = compact(value) + b"\n"
-    pos = 0
-    while pos < len(body):
-        pos += child.stdin.write(body[pos:])
-    child.stdin.flush()
+    write_all(child.stdin, compact(value) + b"\n")
 
 
 def bridge_read(child):
@@ -570,12 +565,13 @@ def backpressure(pair, root, env):
 
 
 def run(pair):
+    import executor_boundaries as boundaries
     import executor_store as store
     import executor_stress as stress
     from host_stack import all_helpers
-    from original_cases import paired
     with sandbox("exe") as (root, env):
-        for check in [cli, bridge, detached_bridge, auth, pipe_modes, adoption, multiplex, terminal_rules,
+        for check in [cli, boundaries.split_bootstrap, bridge, detached_bridge, auth, pipe_modes, adoption,
+                      boundaries.split_scalars, boundaries.orphan_retirement, boundaries.windows, multiplex, terminal_rules,
                       invalid_controls, backpressure, store.cross_open, store.upgrades, store.rejected_stores,
                       store.pages, store.pending, store.refused_write, store.journal, store.capacity, store.saturation,
                       store.invalid_recovery, store.locks, stress.pressure, stress.process_overlap,
@@ -583,4 +579,3 @@ def run(pair):
             print(f"execd: {check.__name__}", flush=True)
             check(pair, root, env)
     hostd.check_slot(pair)
-    paired(pair)

@@ -5,14 +5,6 @@ priv struct Inventory {
     ignored: u64 = 0
 }
 
-priv fn flavor() -> std.path.PathFlavor {
-    if std.os.target() is .Windows { .Windows } else { .Posix }
-}
-
-priv fn native_join(dir: str, name: str) -> str {
-    std.path.join_in(flavor(), dir, name)
-}
-
 priv fn components(path: str) -> Vec<str> {
     if std.os.target() is .Windows { path.replace("\\", "/").split("/") } else { path.split("/") }
 }
@@ -32,10 +24,10 @@ priv fn inventory(req: Request) -> Inventory needs { std.sys.Fs } {
     let paths: Set<str> = Set.new()
     while !pending.is_empty() {
         let dir = pending.pop() catch { NotFound { .. } => break }
-        if !visited.insert(std.path.normalize_in(flavor(), dir)) { continue }
+        if !visited.insert(std.path.normalize_in(wire.path_flavor(), dir)) { continue }
         let entries = std.sys.Fs.list(dir) ?? []
         for e in entries {
-            let path = native_join(dir, e.name)
+            let path = wire.path(dir, e.name)
             if e.kind is .Dir { pending.push(path) }
             else if e.kind is .File && e.name.len() > 6 && e.name.ends_with(".jsonl") {
                 let _ = paths.insert(path)

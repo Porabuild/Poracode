@@ -13,9 +13,9 @@ class Client:
         self.token = access.get("access_token") or access.get("accessToken")
         require(self.token, "no local access token")
 
-    def post(self, path, body):
-        conn = http.client.HTTPConnection(self.ready["host"], self.ready["port"], timeout=65)
-        headers = {"Content-Type": "application/json"}
+    def post(self, path, body, *, headers=None, timeout=65):
+        conn = http.client.HTTPConnection(self.ready["host"], self.ready["port"], timeout=timeout)
+        headers = {"Content-Type": "application/json", **(headers or {})}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         try:

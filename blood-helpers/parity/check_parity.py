@@ -11,11 +11,37 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 from lab import BIN, HELPERS, NATIVE, RUST, SYSTEM, TMP, digest, executable, sandbox, sources
+from original_cases import executable_case
 
 TEST = re.compile(r"#\[test\]\s*(?:#\[[^\n]*\]\s*)*(?:pub )?(?:async )?fn (\w+)")
 FLAGS = re.compile(r'"(--[a-z][a-z0-9-]+)"')
 LEDGER = HERE / "ledger.json"
 PLATFORMS = ("darwin", "linux", "windows")
+# Do not let a removed wire command disappear just because another command
+# shares its black-box scenario. These names represent requests and replies.
+WIRE = {
+    "credstore": "seal unseal delete status write_generic_password",
+    "usage-scanner": "scan previousSignature cachePath fieldSpec",
+    "relay-server": ("register registered req res req-cancel req-error res-open res-chunk res-end "
+                     "ws-open ws-data ws-close /healthz /host /s/<id>"),
+    "git-helper": ("exec cancel ping statusBatch listTree browseHostDirectory searchTree searchFiles "
+                   "invalidateSearch checkpoint watch unwatch ready changed unwatched error"),
+    "mcp-relay": ("initialize notifications/initialized notifications/cancelled notifications/tools/list_changed "
+                  "tools/list tools/call ping server/discover"),
+    "execd": ("inventory inventory-stale collect-final orphan-retired provision service-ready server-challenge "
+              "connect connect-accept connect-reject inventory-begin inventory-next inventory-page inventory-end "
+              "start started readopt readopted renew renewed stderr-take stderr output output-ack input resize "
+              "pause resume clear close terminal-osc terminal-status terminal-auto-response exited retired shutdown "
+              "shutdown-complete error"),
+}
+QUALIFIED = {
+    "execd": {"v5 barrier", "v5 open", "v5 opened", "v6 inventory-commit", "v6 inventory-fenced", "v6 open", "v6 opened",
+              "bridge started", "bridge data", "bridge input", "bridge resize", "bridge kill", "bridge exit"},
+    "relay-server": {"v3 binary", "forwarded authority"},
+    "mcp-relay": {"stdio launcher", "httpRelay v1", "filter unversioned", "filter v1", "filter v2", "filter v3",
+                  "schema-only v2", "schema-only v3", "HTTP POST", "HTTP DELETE", "legacy SSE GET",
+                  "legacy SSE negotiated POST", "streamable SSE", "reverse requests"},
+}
 
 
 def read_json(path):
@@ -78,6 +104,25 @@ def matches_wire(helper, receipt):
     return True
 
 
+def matches_stack(receipt, platform, evidence):
+    """A fresh executor result cannot certify a different set of sibling images."""
+    stack = receipt.get("stack")
+    if not isinstance(stack, dict) or set(stack) != {"rust", "blood"}:
+        return False
+    if any(not isinstance(arm, dict) or set(arm) != set(HELPERS) for arm in stack.values()):
+        return False
+    for name in HELPERS:
+        path = evidence / platform / (name + ".json")
+        if not path.is_file():
+            return False
+        sibling = read_json(path)
+        if any(sibling.get(k) != receipt.get(k) for k in ("arch", "kernel", "platform", "hostd")):
+            return False
+        if any(stack[arm][name] != sibling.get(arm) for arm in stack):
+            return False
+    return True
+
+
 def check(helper, spec, platforms, evidence, *, live=True):
     missing = []
     tests, flags = inventory(helper)
@@ -87,8 +132,15 @@ def check(helper, spec, platforms, evidence, *, live=True):
     version = spec.get("protocol")
     if version is not None and version != spec["contract"]["hello"].get("protocolVersion"):
         missing.append("conflicting protocol versions")
+    required = set(WIRE[helper].split()) | QUALIFIED.get(helper, set())
+    if not required <= spec["commands"].keys():
+        missing.append(f"missing wire commands: {sorted(required - spec['commands'].keys())}")
     if set(tests) != set(spec["rustTests"]):
         missing.append("stale Rust test list")
+    for name in tests:
+        required = executable_case(helper, name)
+        if required and required not in spec["rustTests"].get(name, ()):
+            missing.append(f"{name} must exercise its original executable contract")
     if set(spec["modes"]) | set(spec["internalFlags"]) != flags:
         missing.append("stale CLI inventory")
     if any(not reason for reason in spec["internalFlags"].values()):
@@ -115,6 +167,8 @@ def check(helper, spec, platforms, evidence, *, live=True):
         if receipt.get("hello") != hello:
             missing.append(f"{platform} identity or capabilities differ from the ledger")
         if helper == "execd":
+            if not matches_stack(receipt, platform, evidence):
+                missing.append(f"{platform} lacks matching complete stack image evidence")
             inventory_spec = contract["inventoryHello"]
             expected = {**hello, "protocolVersion": inventory_spec["protocolVersion"],
                         "capabilities": [*hello["capabilities"], inventory_spec["additionalCapability"]]}
@@ -129,8 +183,16 @@ def check(helper, spec, platforms, evidence, *, live=True):
                 missing.append(f"{platform} live hello bytes or framing differ")
         if platform == "windows" and receipt.get("arch") != "x64":
             missing.append("Windows run did not use x86-64 artifacts")
-        if platform == "linux" and receipt.get("arch") not in {"arm64", "x64"}:
-            missing.append("Linux receipt has an unexpected target")
+        if platform == "linux":
+            elf = receipt.get("elf")
+            if receipt.get("arch") not in {"arm64", "x64"} or not isinstance(elf, dict) or elf.get("arch") != receipt.get("arch"):
+                missing.append("Linux receipt has an unexpected target")
+            elif type(elf.get("static")) is not bool or (helper != "execd" and not elf["static"]):
+                missing.append("Linux portable release requires static linkage")
+            elif live and SYSTEM == "linux" and not missing:
+                from linux_release import linkage
+                if elf != linkage(executable(BIN, helper)):
+                    missing.append("Linux ELF linkage differs from the receipt")
         if platform == "darwin" and receipt.get("arch") != "arm64":
             missing.append("macOS run did not use arm64 artifacts")
         if receipt.get("unavailable"):

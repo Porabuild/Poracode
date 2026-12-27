@@ -40,17 +40,17 @@ priv fn apply_identity(repo: i64, which: i32, identity: Identity) needs { Git } 
 
 priv fn project_spec(repo: i64, root: str) -> str needs { Git, std.sys.Fs } fails { Failure } {
     let .Some(dir) = text(repo, WORKDIR, "") else { fail Failure { reason: "checkpoint requires a non-bare worktree" } }
-    let base = std.sys.Fs.resolve(dir) catch { std.sys.IoError { kind, .. } => fail Failure { reason: "resolve checkpoint worktree: ${os_error(kind)}" } }
-    let path = std.sys.Fs.resolve(root) catch { std.sys.IoError { kind, .. } => fail Failure { reason: "resolve checkpoint project root: ${os_error(kind)}" } }
+    let base = physical_path(dir) catch { std.sys.IoError { kind, .. } => fail Failure { reason: "resolve checkpoint worktree: ${os_error(kind)}" } }
+    let path = physical_path(root) catch { std.sys.IoError { kind, .. } => fail Failure { reason: "resolve checkpoint project root: ${os_error(kind)}" } }
     if path == base { return "" }
-    if !std.path.is_under_in(childio.path_flavor(), path, base) {
+    if !std.path.is_under_in(wire.path_flavor(), path, base) {
         fail Failure { reason: "checkpoint project root is outside the repository worktree" }
     }
-    slash(std.path.relative_in(childio.path_flavor(), base, path))
+    slash(std.path.relative_in(wire.path_flavor(), base, path))
 }
 
 priv fn deadline_check(limit: u64) needs { std.sys.Clock } fails { Failure } {
-    if childio.milliseconds() > limit { fail Failure { reason: "checkpoint timed out" } }
+    if wire.milliseconds() > limit { fail Failure { reason: "checkpoint timed out" } }
 }
 
 priv fn stage_snapshot(repo: i64, spec: str, deadline: u64) needs { Git, std.sys.Clock } fails { Failure } {
@@ -79,7 +79,7 @@ priv fn checkpoint(req: Request, root: str, opts: Options) -> str
     needs { Git, std.sys.Clock, std.sys.Fs } fails { Failure } {
     if req.reference.is_empty() { fail Failure { reason: "checkpoint requires refName" } }
     if req.message.is_empty() { fail Failure { reason: "checkpoint requires message" } }
-    let deadline = childio.milliseconds().saturating_add(std.num.max(req.timeout, 250))
+    let deadline = wire.milliseconds().saturating_add(std.num.max(req.timeout, 250))
     if flag(0, VALID_REF, req.reference) != 1 {
         fail Failure { reason: "invalid checkpoint ref name: ${std.json.encode(req.reference)}" }
     }

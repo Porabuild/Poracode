@@ -11,7 +11,7 @@ priv fn inherited(name: str, upstream: str, source: str) -> bool {
 priv fn unset_tracking(repo: i64, name: str) -> bool needs { Git } {
     let .Some(dir) = text(repo, COMMON_DIR, "") else { return false }
     provide { std.mem.Arena } {
-        let file = std.ffi.CStr.from_str(childio.path(dir, "config")) catch { std.Malformed { .. } => return false }
+        let file = std.ffi.CStr.from_str(wire.path(dir, "config")) catch { std.Malformed { .. } => return false }
         for suffix in ["remote", "merge"] {
             let key = std.ffi.CStr.from_str("branch.$name.$suffix") catch { std.Malformed { .. } => return false }
             if Git.unset(file, key) != 0 { return false }

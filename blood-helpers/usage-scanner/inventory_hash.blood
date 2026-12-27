@@ -86,7 +86,5 @@ priv fn prefix_hash(path: str, size: u64) -> str needs { std.sys.Fs } fails { st
     let n = std.num.min(size, 256)
     let bytes = std.sys.Fs.read_exact_at(fd, 0, n)?
     if size > n { bytes.append_move(std.sys.Fs.read_exact_at(fd, size - n, n)?) }
-    let hash: u64 = 0xcbf29ce484222325
-    for b in bytes.view_of() { hash = (hash ^ b.to_u64()).wrapping_mul(0x100000001b3) }
-    hex64(hash)
+    hex64(std.hash.fnv1a(bytes.view_of()))
 }
