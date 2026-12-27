@@ -1,0 +1,387 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum ModelChoiceControlKind { ProviderModel, EffortContext, Toggle }
+
+pub struct ModelChoiceEffortOption {
+    pub id: str
+    pub label: str
+}
+
+pub struct ModelChoiceWorkflowToggle {
+    pub label: str = ""
+    pub value: bool = false
+}
+
+pub struct ModelChoiceFamilyColumn {
+    pub id: str = ""
+    pub label_key: str = ""
+    pub options: Vec<protocol.CrewPolicyFamilyOption> = []
+    pub value: str = ""
+}
+
+pub struct ModelChoiceFamilySelection {
+    pub agent_kind: str = ""
+    pub columns: Vec<ModelChoiceFamilyColumn> = []
+    pub effort_scope: str = "primary"
+}
+
+pub struct ModelChoiceControl {
+    pub kind: ModelChoiceControlKind = .ProviderModel
+    pub providers: Vec<ModelChoiceProvider> = []
+    pub current_agent_kind: str = ""
+    pub current_model: str = ""
+    pub current_runtime_variant: str = ""
+    pub locked_agent_kind: str = ""
+    pub machine_key: str = ""
+    pub presentation_mode: str = ""
+    pub disabled: bool = false
+    pub hide_label_on_wrap: bool = true
+    pub tier: u64 = 0
+    pub efforts: Vec<ModelChoiceEffortOption> = []
+    pub effort_value: Option<str> = .None
+    pub context_sizes: Vec<protocol.CrewPolicyContextSize> = []
+    pub context_value: Option<str> = .None
+    pub confirm_context_change: bool = false
+    pub context_size_reload_stops_subagents: bool = false
+    pub thinking_supported: bool = false
+    pub thinking_value: bool = false
+    pub workflows: Option<ModelChoiceWorkflowToggle> = .None
+    pub family_selection: Option<ModelChoiceFamilySelection> = .None
+    pub label: str = ""
+    pub icon_kind: str = ""
+    pub icon_only: bool = false
+    pub fill_icon_on_select: bool = false
+    pub is_selected: bool = false
+    pub disabled_reason: str = ""
+}
+
+pub struct ModelChoicePickerInput {
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub effort: Option<str> = .None
+    pub context_size: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub workflows: Option<bool> = .None
+    pub capabilities: str = "{}"
+    pub providers: Vec<ModelChoiceProvider> = []
+    pub disabled: bool = false
+    pub hide_label_on_wrap: bool = true
+    pub include_fast_toggle: bool = true
+    pub include_workflows_toggle: bool = false
+    pub confirm_context_change: bool = false
+    pub context_size_reload_stops_subagents: bool = false
+    pub locked_agent_kind: str = ""
+    pub machine_key: str = ""
+    pub presentation_mode: str = ""
+    pub runtime_variant: str = ""
+}
+
+pub struct ModelChoiceThreadInput {
+    pub agent_kind: str = ""
+    pub agent_label: str = "Agent"
+    pub presentation_mode: str = ""
+    pub config: str = "{}"
+    pub capabilities: str = "{}"
+    pub runtime_variants: str = "{}"
+    pub provider_spec: protocol.ModelChoiceProviderSpec = protocol.ModelChoiceProviderSpec {}
+    pub hidden_models: Option<Vec<str>> = .None
+    pub agent_instance_id: Option<str> = .None
+    pub started: bool = false
+    pub can_resume_with_config: bool = true
+    pub status: str = "idle"
+    pub has_agent: bool = true
+    pub model_preferences: str = "{}"
+}
+
+pub struct ModelChoiceThreadState {
+    pub available: bool = false
+    pub agent_kind: str = ""
+    pub agent_label: str = ""
+    pub presentation_mode: str = ""
+    pub config: str = "{}"
+    pub effective: str = "{}"
+    pub stored_normalized: str = "{}"
+    pub capabilities: str = "{}"
+    pub presentation_capabilities: str = "{}"
+    pub started: bool = false
+    pub disabled: bool = false
+    pub owner_kind: str = ""
+    pub owner_presentation: str = ""
+    pub owner_instance: Option<str> = .None
+    pub provider_spec: protocol.ModelChoiceProviderSpec = protocol.ModelChoiceProviderSpec {}
+    pub model_preferences: str = "{}"
+}
+
+/// Build the model picker controls for one capability surface: provider-model
+/// picker, effort/context/workflows panel when any option exists, and the Fast
+/// toggle when the model or model-bound relation supports it.
+pub fn model_choice_build_picker_controls(input: ModelChoicePickerInput) -> Vec<ModelChoiceControl> {
+    let controls: Vec<ModelChoiceControl> = []
+    let caps = input.capabilities.clone()
+    let parsed: Option<protocol.CrewPolicyModelSelection> = try protocol.crew_policy_capability_model_selection(caps, input.model)
+    let selection = match parsed {
+        .Some(value) => value,
+        .None => protocol.CrewPolicyModelSelection {}
+    }
+    let has_relation = protocol.model_choice_has_family_relation(caps)
+    let family_config: Option<protocol.CrewPolicyFamilyConfig> = .None
+    if has_relation {
+        family_config = .Some(protocol.CrewPolicyFamilyConfig {
+            model: if input.model.is_empty() { .None } else { .Some(input.model.clone()) },
+            effort: input.effort.clone(), fast: input.fast, thinking: input.thinking,
+            context_size: input.context_size.clone()
+        })
+    }
+    let family_opt: Option<protocol.CrewPolicyFamily> = .None
+    if has_relation { family_opt = protocol.crew_policy_family_for_model(caps, input.model) }
+    let display: Option<protocol.CrewPolicyFamilyDisplay> = .None
+    if family_config is .Some(cfg) {
+        display = protocol.crew_policy_family_display_config(caps, cfg)
+    }
+    let shown_effort: Option<str> = .None
+    if display is .Some(shown) && shown.effort is .Some(value) { shown_effort = .Some(value.clone()) }
+    else if input.effort is .Some(value) { shown_effort = .Some(value.clone()) }
+    let shown_fast: Option<bool> = .None
+    if display is .Some(shown) && shown.fast is .Some(value) { shown_fast = .Some(value) }
+    else if input.fast is .Some(value) { shown_fast = .Some(value) }
+    let fast_bound = false
+    if family_opt is .Some(family) { fast_bound = family.fast_bound }
+    let effort_ids: Vec<str> = []
+    if family_config is .Some(cfg) {
+        let listed: Option<Vec<str>> = try protocol.crew_policy_family_efforts(caps, cfg)
+        if listed is .Some(values) { for id in values { effort_ids.push(id.clone()) } }
+        else { for id in selection.efforts.clone() { effort_ids.push(id.clone()) } }
+    } else {
+        for id in selection.efforts.clone() { effort_ids.push(id.clone()) }
+    }
+    let current_efforts: Vec<ModelChoiceEffortOption> = []
+    for id in effort_ids {
+        current_efforts.push(ModelChoiceEffortOption { id: id.clone(), label: protocol.model_choice_effort_label(id) })
+    }
+    let selectable_efforts: Vec<ModelChoiceEffortOption> = []
+    if current_efforts.len() > 1 { for item in current_efforts.clone() { selectable_efforts.push(item.clone()) } }
+    let parsed_contexts: Option<Vec<protocol.CrewPolicyContextSize>> = try protocol.crew_policy_capability_context_sizes(caps, input.model)
+    let selectable_contexts: Vec<protocol.CrewPolicyContextSize> = match parsed_contexts {
+        .Some(values) => values,
+        .None => []
+    }
+    let fast_available = selection.fast_available
+    if family_config is .Some(cfg) {
+        let checked: Option<bool> = try protocol.crew_policy_family_fast_available(caps, cfg)
+        if checked is .Some(value) { fast_available = value }
+    }
+    let supports_fast = input.include_fast_toggle && (fast_bound || selection.fast_supported)
+    let supports_thinking = protocol.model_choice_thinking_supported(caps, input.model)
+    let supports_workflow = protocol.model_choice_workflow_supported(caps, input.model)
+    let workflows_toggle: Option<ModelChoiceWorkflowToggle> = .None
+    if input.include_workflows_toggle && supports_workflow {
+        workflows_toggle = .Some(ModelChoiceWorkflowToggle {
+            label: protocol.model_choice_workflow_label(caps), value: input.workflows == .Some(true)
+        })
+    }
+    let provider_control = ModelChoiceControl {
+        kind: .ProviderModel, providers: input.providers.clone(),
+        current_agent_kind: input.agent_kind.clone(), current_model: input.model.clone(),
+        current_runtime_variant: input.runtime_variant.clone(),
+        locked_agent_kind: input.locked_agent_kind.clone(), machine_key: input.machine_key.clone(),
+        presentation_mode: input.presentation_mode.clone(), disabled: input.disabled,
+        hide_label_on_wrap: input.hide_label_on_wrap, tier: 5
+    }
+    controls.push(provider_control)
+    if selectable_efforts.len() > 0 || selectable_contexts.len() > 0 || supports_thinking || workflows_toggle is .Some(_) {
+        let effort_value: Option<str> = .None
+        if selectable_efforts.len() > 0 {
+            if shown_effort is .Some(value) && !value.is_empty() { effort_value = .Some(value.clone()) }
+        }
+        let context_value: Option<str> = .None
+        if selectable_contexts.len() > 0 {
+            if input.context_size is .Some(value) && !value.is_empty() { context_value = .Some(value.clone()) }
+        }
+        let effort_control = ModelChoiceControl {
+            kind: .EffortContext, efforts: selectable_efforts.clone(), effort_value,
+            context_sizes: selectable_contexts.clone(), context_value,
+            confirm_context_change: input.confirm_context_change,
+            context_size_reload_stops_subagents: input.context_size_reload_stops_subagents,
+            thinking_supported: supports_thinking, thinking_value: input.thinking == .Some(true),
+            workflows: workflows_toggle.clone(), disabled: input.disabled,
+            hide_label_on_wrap: input.hide_label_on_wrap, tier: 4
+        }
+        controls.push(effort_control)
+    }
+    if supports_fast {
+        let reason = ""
+        if fast_bound {
+            if !fast_available { reason = "Fast is unavailable for this pairing" }
+        } else if selection.fast_supported && selection.fast_disabled_reason is .Some(value) {
+            if !value.is_empty() { reason = value.clone() }
+        }
+        let fast_control = ModelChoiceControl {
+            kind: .Toggle, label: "Fast", icon_kind: "fast", icon_only: true,
+            fill_icon_on_select: true, tier: 3, is_selected: shown_fast == .Some(true),
+            disabled: input.disabled, disabled_reason: reason
+        }
+        controls.push(fast_control)
+    }
+    move controls
+}
+
+priv fn mctl_sel_value(member: protocol.CrewPolicyFamilyMember, selector_id: str) -> str {
+    for item in member.selections {
+        if item.id == selector_id { return item.value.clone() }
+    }
+    ""
+}
+
+/// Family selector control for a two-selector relation, active only while the
+/// current model is an accepted member. Descriptor order owns column order.
+pub fn model_choice_family_selector_control(caps_json: str, config_json: str, agent_kind: str, disabled: bool) -> Option<ModelChoiceControl> {
+    let config = protocol.model_choice_config_parse(config_json)
+    let families = protocol.crew_policy_project_families(caps_json)
+    let found_family: Option<protocol.CrewPolicyFamily> = .None
+    let found_member: Option<protocol.CrewPolicyFamilyMember> = .None
+    for family in families {
+        if family.selectors.len() != 2 { continue }
+        for member in family.members.clone() {
+            if member.model == config.model {
+                found_family = .Some(family.clone())
+                found_member = .Some(member.clone())
+                break
+            }
+        }
+        if found_family is .Some(_) { break }
+    }
+    let .Some(family) = found_family else { return .None }
+    let .Some(member) = found_member else { return .None }
+    let family_config = protocol.CrewPolicyFamilyConfig {
+        model: if config.model.is_empty() { .None } else { .Some(config.model.clone()) },
+        effort: config.effort.clone(), fast: config.fast, thinking: config.thinking,
+        context_size: config.context_size.clone()
+    }
+    let display = protocol.crew_policy_family_display_config(caps_json, family_config)
+    let shown_effort: Option<str> = .None
+    if display is .Some(shown) && shown.effort is .Some(value) { shown_effort = .Some(value.clone()) }
+    else if config.effort is .Some(value) { shown_effort = .Some(value.clone()) }
+    let listed: Option<Vec<str>> = try protocol.crew_policy_family_efforts(caps_json, family_config)
+    let effort_ids: Vec<str> = match listed { .Some(values) => values, .None => [] }
+    let efforts: Vec<ModelChoiceEffortOption> = []
+    for id in effort_ids {
+        efforts.push(ModelChoiceEffortOption { id: id.clone(), label: protocol.model_choice_effort_label(id) })
+    }
+    let columns: Vec<ModelChoiceFamilyColumn> = []
+    for selector in family.selectors.clone() {
+        let options = protocol.model_choice_family_selector_options(caps_json, config, selector.id)
+        columns.push(ModelChoiceFamilyColumn {
+            id: selector.id.clone(), label_key: selector.label_key.clone(),
+            options, value: mctl_sel_value(member, selector.id)
+        })
+    }
+    let family_selection = ModelChoiceFamilySelection {
+        agent_kind: agent_kind.clone(), columns, effort_scope: "primary"
+    }
+    return .Some(ModelChoiceControl {
+        kind: .EffortContext, efforts, effort_value: shown_effort,
+        family_selection: .Some(family_selection), disabled, hide_label_on_wrap: true, tier: 4
+    })
+}
+
+/// Merge the family selector control into the ordinary toolbar: it absorbs the
+/// effort carrier, preserves context/thinking/workflow fields, and leaves the
+/// separate Fast toggle in place.
+pub fn model_choice_append_family_controls(controls: Vec<ModelChoiceControl>, caps_json: str, config_json: str, agent_kind: str, disabled: bool) -> Vec<ModelChoiceControl> {
+    let paired_opt = model_choice_family_selector_control(caps_json, config_json, agent_kind, disabled)
+    let .Some(paired) = paired_opt else { return controls.clone() }
+    let common_index: Option<u64> = .None
+    for i in 0..controls.len() {
+        if controls[i].kind is .EffortContext { common_index = .Some(i); break }
+    }
+    let combined = paired.clone()
+    if common_index is .Some(index) {
+        let common = controls[index]
+        combined = common.clone()
+        combined.efforts = paired.efforts.clone()
+        if paired.effort_value is .Some(value) { combined.effort_value = .Some(value.clone()) }
+        combined.family_selection = paired.family_selection.clone()
+        combined.disabled = paired.disabled
+        combined.hide_label_on_wrap = paired.hide_label_on_wrap
+        combined.tier = paired.tier
+    }
+    let remaining: Vec<ModelChoiceControl> = []
+    for i in 0..controls.len() {
+        if common_index == .Some(i) { continue }
+        remaining.push(controls[i].clone())
+    }
+    let model_index: Option<u64> = .None
+    for i in 0..remaining.len() {
+        if remaining[i].kind is .ProviderModel { model_index = .Some(i); break }
+    }
+    let result: Vec<ModelChoiceControl> = []
+    if model_index is .Some(index) {
+        for i in 0..remaining.len() {
+            result.push(remaining[i].clone())
+            if i == index { result.push(combined.clone()) }
+        }
+        return move result
+    }
+    for item in remaining { result.push(item.clone()) }
+    result.push(combined)
+    move result
+}
+
+/// Prepare the normalized/filtered thread view used by both control building
+/// and selection events. Terminal threads and absent agents expose no picker.
+pub fn model_choice_prepare_thread(input: ModelChoiceThreadInput) -> ModelChoiceThreadState {
+    let caps_raw = input.capabilities.clone()
+    let caps_presentation = protocol.model_choice_capability_string(caps_raw, "presentationMode") ?? "terminal"
+    let presentation = if input.presentation_mode.is_empty() { caps_presentation } else { input.presentation_mode.clone() }
+    if presentation == "terminal" || !input.has_agent {
+        return ModelChoiceThreadState { available: false }
+    }
+    let config = protocol.model_choice_config_parse(input.config)
+    let presented: Option<str> = try protocol.crew_policy_capability_presented(caps_raw, presentation)
+    let mut_presentation_caps = match presented { .Some(value) => value, .None => caps_raw.clone() }
+    if presentation == "gui" && config.runtime_variant is .Some(variant) && !variant.is_empty() && !input.runtime_variants.is_empty() {
+        let overlaid = model_choice_runtime_variant_capabilities(input.runtime_variants, variant, presentation)
+        if overlaid is .Some(value) { mut_presentation_caps = value }
+    }
+    let presentation_caps = protocol.model_choice_project_capabilities(input.provider_spec, mut_presentation_caps)
+    let effective = protocol.model_choice_normalize_config(input.config, input.agent_kind, presentation_caps, input.provider_spec)
+    let stored_normalized = protocol.model_choice_normalize_provider_config(input.config, input.agent_kind, presentation_caps, input.provider_spec)
+    let effective_config = protocol.model_choice_config_parse(effective)
+    let filtered = protocol.model_choice_filter_hidden_models(presentation_caps, input.hidden_models)
+    let capabilities = protocol.model_choice_with_model_visible(filtered, presentation_caps, effective_config.model)
+    let disabled = !input.can_resume_with_config && input.status != "launching"
+    let instance: Option<str> = .None
+    if input.agent_instance_id is .Some(value) && !value.is_empty() { instance = .Some(value.clone()) }
+    ModelChoiceThreadState {
+        available: true, agent_kind: input.agent_kind.clone(), agent_label: input.agent_label.clone(),
+        presentation_mode: presentation.clone(), config: input.config.clone(), effective, stored_normalized,
+        capabilities, presentation_capabilities: presentation_caps, started: input.started,
+        disabled, owner_kind: input.agent_kind.clone(), owner_presentation: presentation.clone(),
+        owner_instance: instance, provider_spec: input.provider_spec.clone(), model_preferences: input.model_preferences.clone()
+    }
+}
+
+/// Build the complete thread toolbar controls from a prepared thread state.
+pub fn model_choice_thread_controls(state: ModelChoiceThreadState) -> Vec<ModelChoiceControl> {
+    if !state.available { return [] }
+    let effective = protocol.model_choice_config_parse(state.effective)
+    let reload = protocol.model_choice_context_reload(state.capabilities, state.started)
+    let provider = ModelChoiceProvider {
+        kind: state.agent_kind.clone(), label: state.agent_label.clone(),
+        capabilities: state.capabilities.clone()
+    }
+    let input = ModelChoicePickerInput {
+        agent_kind: state.agent_kind.clone(), model: effective.model.clone(),
+        effort: effective.effort.clone(), context_size: effective.context_size.clone(),
+        fast: effective.fast, thinking: effective.thinking, workflows: effective.workflows,
+        capabilities: state.capabilities.clone(), providers: [provider],
+        disabled: state.disabled, include_fast_toggle: true, include_workflows_toggle: true,
+        confirm_context_change: reload.confirm, context_size_reload_stops_subagents: reload.stops_subagents,
+        locked_agent_kind: state.agent_kind.clone(), presentation_mode: state.presentation_mode.clone()
+    }
+    let base = model_choice_build_picker_controls(input)
+    if !state.provider_spec.model_family_selector { return base }
+    model_choice_append_family_controls(base, state.capabilities, state.config, state.agent_kind, state.disabled)
+}

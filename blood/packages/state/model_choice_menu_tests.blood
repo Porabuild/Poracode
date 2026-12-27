@@ -1,0 +1,229 @@
+namespace state
+
+priv fn mct_sdk_caps() -> str {
+    r#"{"presentationMode":"gui","presentationModes":["gui"],"runtimeLabel":"SDK","showRuntimeLabelInPicker":false,"models":[{"id":"m-a","label":"Model A"},{"id":"m-b","label":"Model B"}],"efforts":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","settingDefs":[]}"#
+}
+
+priv fn mct_sdk_status() -> str {
+    let caps = mct_sdk_caps()
+    "{\"kind\":\"nebula\",\"label\":\"Nebula Build\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps,\"runtimeVariants\":{\"sdk\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":false,\"capabilities\":$caps}}}"
+}
+
+priv fn mct_nebula_spec() -> protocol.ModelChoiceProviderSpec {
+    protocol.ModelChoiceProviderSpec {
+        kind: "nebula", offer_all_presentation_modes_in_picker: true,
+        group_picker_runtimes: true, legacy_gui_runtime_variant: "acp"
+    }
+}
+
+priv fn mct_ids(caps_json: str) -> Vec<str> fails { std.json.Bad } {
+    let ids: Vec<str> = []
+    for item in protocol.crew_policy_capability_models(caps_json)? { ids.push(item.id.clone()) }
+    move ids
+}
+
+priv fn mct_find_provider(list: Vec<ModelChoiceProvider>, mode: str) -> Option<ModelChoiceProvider> {
+    for item in list {
+        if item.presentation_mode == mode { return .Some(item.clone()) }
+    }
+    .None
+}
+
+test "model choice uses the SDK visibility key independently from other runtime keys" {
+    let spec = mct_nebula_spec()
+    let providers = model_choice_build_provider_menu_providers([mct_sdk_status()], ModelChoiceMenuOptions {
+        include_alternate_presentations: true,
+        specs: [spec.clone()],
+        hidden_models: [
+            ModelChoiceVisibilityEntry { key: "nebula-sdk", hidden: ["m-b"] },
+            ModelChoiceVisibilityEntry { key: "other-acp", hidden: ["m-a"] }
+        ]
+    })
+    assert providers.len() == 1
+    let p = providers[0]
+    assert p.kind == "nebula" && p.label == "Nebula Build" && p.presentation_mode == "gui"
+    assert p.hidden_models_key == "nebula-sdk" && p.model_picker_key == "nebula:gui:sdk"
+    assert mct_ids(p.capabilities)? == ["m-a"]
+    let expanded = model_choice_expand_visibility_providers(mct_sdk_status(), [spec.clone()], [])
+    assert expanded.len() == 1 && expanded[0].hidden_models_key == "nebula-sdk"
+    let menu_options = model_choice_provider_options(p)
+    assert menu_options.len() == 1 && menu_options[0].id == "m-a" && menu_options[0].label == "Model A"
+    assert model_choice_visibility_key(spec, "nebula", "gui", "ACP") == "nebula-acp"
+    assert model_choice_visibility_key(spec, "nebula:work", "gui", "") == "nebula:work-acp"
+}
+
+test "model choice omits the SDK surface when the requested picker is terminal only" {
+    let providers = model_choice_build_provider_menu_providers([mct_sdk_status()], ModelChoiceMenuOptions {
+        presentation_mode: "terminal", specs: [mct_nebula_spec()]
+    })
+    assert providers.is_empty()
+}
+
+test "model choice uses SDK visibility defaults until an explicit list overrides them" {
+    let status = "{\"kind\":\"nebula\",\"label\":\"Nebula Build\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"runtimeLabel\":\"SDK\",\"showRuntimeLabelInPicker\":false,\"defaultHiddenModels\":[\"m-b\"],\"models\":[{\"id\":\"m-a\",\"label\":\"Model A\"},{\"id\":\"m-b\",\"label\":\"Model B\"}],\"efforts\":[],\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"settingDefs\":[]},\"runtimeVariants\":{}}"
+    let spec = mct_nebula_spec()
+    let default_list = model_choice_build_provider_menu_providers([status.clone()], ModelChoiceMenuOptions { specs: [spec.clone()] })
+    assert default_list.len() == 1 && mct_ids(default_list[0].capabilities)? == ["m-a"]
+    let explicit = model_choice_build_provider_menu_providers([status.clone()], ModelChoiceMenuOptions {
+        specs: [spec.clone()],
+        hidden_models: [ModelChoiceVisibilityEntry { key: "nebula-acp", hidden: [] }]
+    })
+    assert mct_ids(explicit[0].capabilities)? == ["m-a", "m-b"]
+    let kept = model_choice_build_provider_menu_providers([status.clone()], ModelChoiceMenuOptions {
+        specs: [spec.clone()],
+        visible_selection: .Some(ModelChoiceVisibleSelection { agent_kind: "nebula", model: "m-b", presentation_mode: .Some("gui") })
+    })
+    assert mct_ids(kept[0].capabilities)? == ["m-a", "m-b"]
+    let other_kind = model_choice_build_provider_menu_providers([status.clone()], ModelChoiceMenuOptions {
+        specs: [spec.clone()],
+        visible_selection: .Some(ModelChoiceVisibleSelection { agent_kind: "sample", model: "m-b", presentation_mode: .Some("gui") })
+    })
+    assert mct_ids(other_kind[0].capabilities)? == ["m-a"]
+    let other_mode = model_choice_build_provider_menu_providers([status.clone()], ModelChoiceMenuOptions {
+        specs: [spec.clone()],
+        visible_selection: .Some(ModelChoiceVisibleSelection { agent_kind: "nebula", model: "m-b", presentation_mode: .Some("terminal") })
+    })
+    assert mct_ids(other_mode[0].capabilities)? == ["m-a"]
+    let other_runtime = model_choice_build_provider_menu_providers([status.clone()], ModelChoiceMenuOptions {
+        specs: [spec.clone()],
+        visible_selection: .Some(ModelChoiceVisibleSelection { agent_kind: "nebula", model: "m-b", presentation_mode: .Some("gui"), runtime_variant: .Some("sdk") })
+    })
+    assert mct_ids(other_runtime[0].capabilities)? == ["m-a"]
+    let unfiltered = model_choice_build_provider_menu_providers([status.clone()], ModelChoiceMenuOptions {
+        specs: [spec], include_hidden_models: true
+    })
+    assert mct_ids(unfiltered[0].capabilities)? == ["m-a", "m-b"]
+}
+
+test "model choice shows a single SDK visibility surface when the SDK variant is present" {
+    let providers = model_choice_expand_visibility_providers(mct_sdk_status(), [mct_nebula_spec()], [])
+    assert providers.len() == 1
+    let p = providers[0]
+    assert p.label == "Nebula Build" && p.model_picker_key == "nebula:gui:sdk" && p.hidden_models_key == "nebula-sdk"
+}
+
+test "model choice keeps ACP runtime identity internal while showing the canonical label" {
+    let caps = r#"{"runtimeLabel":"ACP","showRuntimeLabelInPicker":false,"presentationMode":"gui","presentationModes":["gui"],"models":[{"id":"m-o","label":"Orion Model"}],"efforts":[],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","settingDefs":[]}"#
+    let status = "{\"kind\":\"orion\",\"label\":\"Orion\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps,\"runtimeVariants\":{\"acp\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":true,\"capabilities\":$caps}}}"
+    let providers = model_choice_expand_visibility_providers(status, [protocol.ModelChoiceProviderSpec { kind: "orion" }], [])
+    assert providers.len() == 1
+    let p = providers[0]
+    assert p.label == "Orion" && p.model_picker_key == "orion:gui:acp" && p.hidden_models_key == "orion-acp"
+}
+
+test "model choice omits an installed SDK visibility surface before it is authenticated" {
+    let caps = mct_sdk_caps()
+    let status = "{\"kind\":\"nebula\",\"label\":\"Nebula Build\",\"installed\":true,\"authState\":\"missing\",\"capabilities\":{\"presentationMode\":\"gui\",\"presentationModes\":[],\"models\":[{\"id\":\"m-a\",\"label\":\"Model A\"}],\"efforts\":[],\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"settingDefs\":[]},\"runtimeVariants\":{\"sdk\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"missing\",\"authUsesProviderLogin\":false,\"capabilities\":$caps}}}"
+    let providers = model_choice_expand_visibility_providers(status, [mct_nebula_spec()], [])
+    assert providers.is_empty()
+}
+
+priv fn mct_base_catalog() -> str {
+    r#"{"models":[{"id":"t1","label":"T1"},{"id":"t2","label":"T2"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"terminal","presentationMode":"terminal","presentationModes":["terminal","gui"],"settingDefs":[]}"#
+}
+
+priv fn mct_chat_override(models_json: str) -> str {
+    "{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":false,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"settingDefs\":[]}"
+}
+
+priv fn mct_acme_agent(caps_json: str) -> str {
+    "{\"kind\":\"acme\",\"label\":\"Acme\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":$caps_json}"
+}
+
+test "model choice expands one unnamed surface per presentation mode when catalogs differ" {
+    let base = mct_base_catalog()
+    let override = mct_chat_override("[{\"id\":\"c1\",\"label\":\"C1\"},{\"id\":\"c2\",\"label\":\"C2\"},{\"id\":\"c3\",\"label\":\"C3\"}]")
+    let caps = mct_with_gui_override(base, override)
+    let providers = model_choice_expand_visibility_providers(mct_acme_agent(caps), [protocol.ModelChoiceProviderSpec { kind: "acme" }], [])
+    assert providers.len() == 2
+    let terminal = providers[0]
+    assert terminal.label == "Acme" && terminal.presentation_mode == "terminal"
+    assert terminal.model_picker_key == "acme:terminal" && terminal.hidden_models_key == "acme"
+    assert mct_ids(terminal.capabilities)? == ["t1", "t2"]
+    assert protocol.model_choice_capability_string(terminal.capabilities, "liveInputMode") == .Some("terminal")
+    let gui = providers[1]
+    assert gui.label == "Acme" && gui.presentation_mode == "gui"
+    assert gui.model_picker_key == "acme:gui" && gui.hidden_models_key == "acme"
+    assert mct_ids(gui.capabilities)? == ["c1", "c2", "c3"]
+    assert protocol.model_choice_capability_string(gui.capabilities, "liveInputMode") == .Some("server")
+}
+
+priv fn mct_with_gui_override(base_caps: str, override_json: str) -> str {
+    let value = protocol.model_choice_json_set(base_caps, "presentationCapabilities", "{\"gui\":$override_json}")
+    move value
+}
+
+test "model choice keeps the ordinary single row when an override redeclares the root catalog" {
+    let base = mct_base_catalog()
+    let override = mct_chat_override("[{\"id\":\"t2\",\"label\":\"T2\"},{\"id\":\"t1\",\"label\":\"T1\"}]")
+    let caps = mct_with_gui_override(base, override)
+    let providers = model_choice_expand_visibility_providers(mct_acme_agent(caps), [protocol.ModelChoiceProviderSpec { kind: "acme" }], [])
+    assert providers.len() == 1
+    let p = providers[0]
+    assert p.kind == "acme" && p.label == "Acme" && p.presentation_mode == "" && p.hidden_models_key == ""
+    assert mct_ids(p.capabilities)? == ["t1", "t2"]
+}
+
+test "model choice drops an unnamed surface whose only catalog entry is the synthetic auto model" {
+    let base = mct_base_catalog()
+    let override = mct_chat_override("[{\"id\":\"auto\",\"label\":\"Auto\"}]")
+    let caps = mct_with_gui_override(base, override)
+    let providers = model_choice_expand_visibility_providers(mct_acme_agent(caps), [protocol.ModelChoiceProviderSpec { kind: "acme" }], ["auto"])
+    assert providers.len() == 1 && providers[0].presentation_mode == "terminal"
+    assert mct_ids(providers[0].capabilities)? == ["t1", "t2"]
+}
+
+priv fn mct_ordinary_catalog(models_json: str) -> str {
+    "{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]}"
+}
+
+test "model choice drops ordinary rows without a real model" {
+    let spec = protocol.ModelChoiceProviderSpec { kind: "acme" }
+    let empty = model_choice_expand_visibility_providers(mct_acme_agent(mct_ordinary_catalog("[]")), [spec.clone()], ["auto"])
+    assert empty.is_empty()
+    let synthetic = model_choice_expand_visibility_providers(mct_acme_agent(mct_ordinary_catalog("[{\"id\":\"auto\",\"label\":\"Auto\"}]")), [spec.clone()], ["auto"])
+    assert synthetic.is_empty()
+    let real = model_choice_expand_visibility_providers(mct_acme_agent(mct_ordinary_catalog("[{\"id\":\"t1\",\"label\":\"T1\"}]")), [spec], ["auto"])
+    assert real.len() == 1 && real[0].kind == "acme" && real[0].label == "Acme"
+    assert mct_ids(real[0].capabilities)? == ["t1"]
+    let ordinary_options = model_choice_provider_options(real[0])
+    assert ordinary_options.len() == 1 && ordinary_options[0].id == "t1" && ordinary_options[0].label == "T1"
+}
+
+priv fn mct_pick_caps() -> str {
+    r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":["low","high"],"modelEfforts":{"a":["low","high"],"b":["high"]},"modelContextSizes":{"a":["128k","256k"],"b":["128k"]},"contextSizes":[{"id":"128k","label":"128k"},{"id":"256k","label":"256k"}],"defaultContextSize":"128k","fastModels":["a"],"thinkingModels":["b"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+}
+
+test "model choice keeps the running model in the picker list so it can be labeled" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample", agent_label: "Sample", presentation_mode: "gui",
+        config: "{\"model\":\"b\"}", capabilities: mct_pick_caps(), hidden_models: .Some(["b"])
+    })
+    let controls = model_choice_thread_controls(state)
+    let picker = controls[0]
+    assert picker.providers.len() == 1
+    assert mct_ids(picker.providers[0].capabilities)? == ["a", "b"]
+}
+
+test "model choice keeps the running model when the provider hides it by default" {
+    let caps = "{\"models\":[{\"id\":\"a\",\"label\":\"A\"},{\"id\":\"b\",\"label\":\"B\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"a\":[\"low\",\"high\"],\"b\":[\"high\"]},\"defaultHiddenModels\":[\"b\"],\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"direct\",\"presentationMode\":\"gui\",\"settingDefs\":[]}"
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample", agent_label: "Sample", presentation_mode: "gui",
+        config: "{\"model\":\"b\"}", capabilities: caps
+    })
+    let controls = model_choice_thread_controls(state)
+    assert mct_ids(controls[0].providers[0].capabilities)? == ["a", "b"]
+}
+
+test "model choice still hides other models and drops ids the surface no longer advertises" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample", agent_label: "Sample", presentation_mode: "gui",
+        config: "{\"model\":\"a\"}", capabilities: mct_pick_caps(), hidden_models: .Some(["b"])
+    })
+    assert mct_ids(model_choice_thread_controls(state)[0].providers[0].capabilities)? == ["a"]
+    let gone = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample", agent_label: "Sample", presentation_mode: "gui",
+        config: "{\"model\":\"gone\"}", capabilities: mct_pick_caps(), hidden_models: .Some(["b"])
+    })
+    assert mct_ids(model_choice_thread_controls(gone)[0].providers[0].capabilities)? == ["a"]
+}

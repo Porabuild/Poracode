@@ -1,0 +1,379 @@
+namespace protocol
+
+priv fn mcr_caps() -> str {
+    r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":["low","high"],"modelEfforts":{"a":["low","high"],"b":["high"]},"modelContextSizes":{"a":["128k","256k"],"b":["128k"]},"contextSizes":[{"id":"128k","label":"128k"},{"id":"256k","label":"256k"}],"defaultContextSize":"128k","fastModels":["a"],"thinkingModels":["b"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+}
+
+priv fn mcr_record_raw(result: ModelChoiceMutationResult) -> str {
+    model_choice_json_get(result.config, "selectionBinding") ?? ""
+}
+
+priv fn mcr_has_binding(config_json: str) -> bool {
+    model_choice_config_parse(config_json).selection_binding is .Some(_)
+}
+
+test "model choice patch preserves valid effort when switching models" {
+    let patch = model_choice_patch_config_for_model_change(mcr_caps(), "b", ModelChoiceCurrentConfig {
+        effort: .Some("high"), context_size: .Some("256k"), fast: .Some(true)
+    }, ModelChoiceProviderSpec {})
+    assert patch.model == .Some("b") && patch.effort == .Some("high") && patch.context_size == .Some("128k")
+    assert patch.fast == .Some(false) && patch.thinking == .Some(true)
+    assert patch.workflows is .None && patch.approval_policy is .None
+}
+
+test "model choice patch resets effort when the next model does not support it" {
+    let patch = model_choice_patch_config_for_model_change(mcr_caps(), "b", ModelChoiceCurrentConfig {
+        effort: .Some("low"), context_size: .Some("256k")
+    }, ModelChoiceProviderSpec {})
+    assert patch.effort == .Some("high") && patch.context_size == .Some("128k")
+    assert patch.fast == .Some(false) && patch.thinking == .Some(true)
+}
+
+test "model choice patch resets effort to the declared default rather than the first tier" {
+    let tiered = r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":["low","high"],"modelEfforts":{"a":["low","high"],"b":["low","high","max"]},"modelDefaultEfforts":{"b":"high"},"fastModels":[],"mode":["agent"],"presentationMode":"gui"}"#
+    let patch = model_choice_patch_config_for_model_change(tiered, "b", ModelChoiceCurrentConfig { effort: .Some("on") }, ModelChoiceProviderSpec {})
+    assert patch.model == .Some("b") && patch.effort == .Some("high")
+}
+
+test "model choice patch clears effort when the next model has no tiers of its own" {
+    let caps = r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":[],"modelEfforts":{"a":["low","high"],"b":[]},"fastModels":[],"presentationMode":"gui"}"#
+    let patch = model_choice_patch_config_for_model_change(caps, "b", ModelChoiceCurrentConfig { effort: .Some("high") }, ModelChoiceProviderSpec {})
+    assert patch.model == .Some("b") && patch.effort == .Some("")
+}
+
+test "model choice patch clears inherited context when the next model has no window and no default" {
+    let caps = r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":[],"modelEfforts":{},"modelContextSizes":{"a":["128k","256k"]},"presentationMode":"gui"}"#
+    let patch = model_choice_patch_config_for_model_change(caps, "b", ModelChoiceCurrentConfig {
+        effort: .Some("high"), context_size: .Some("256k")
+    }, ModelChoiceProviderSpec {})
+    assert patch.context_size == .Some("") && patch.model == .Some("b")
+}
+
+test "model choice patch keeps a shared context size when the next model advertises it" {
+    let patch = model_choice_patch_config_for_model_change(mcr_caps(), "a", ModelChoiceCurrentConfig {
+        effort: .Some("high"), context_size: .Some("256k")
+    }, ModelChoiceProviderSpec {})
+    assert patch.model == .Some("a") && patch.context_size == .Some("256k")
+}
+
+test "model choice patch forces Fast off when the account cannot use fast mode" {
+    let caps = r#"{"models":[{"id":"a","label":"A"}],"efforts":[],"modelEfforts":{},"fastModels":["a"],"fastDisabledReason":"disabled","presentationMode":"gui"}"#
+    let patch = model_choice_patch_config_for_model_change(caps, "a", ModelChoiceCurrentConfig { fast: .Some(true) }, ModelChoiceProviderSpec {})
+    assert patch.model == .Some("a") && patch.fast == .Some(false)
+    let enabled = model_choice_patch_config_for_model_change(mcr_caps(), "a", ModelChoiceCurrentConfig {}, ModelChoiceProviderSpec {})
+    assert enabled.fast == .Some(true)
+    let opt_in = model_choice_patch_config_for_model_change(mcr_caps(), "a", ModelChoiceCurrentConfig {}, ModelChoiceProviderSpec { default_fast_enabled: false })
+    assert opt_in.fast == .Some(false)
+}
+
+test "model choice patch clamps efforts across declared tiers and defaults" {
+    let caps = r#"{"models":[{"id":"solo","label":"Solo"},{"id":"tiered","label":"Tiered"}],"efforts":["low","high"],"modelEfforts":{"solo":[],"tiered":["low","medium","high"]},"modelDefaultEfforts":{"tiered":"medium"},"presentationMode":"gui"}"#
+    let choices = ["", "low", "medium", "high", "max"]
+    for choice in choices {
+        let solo = model_choice_patch_config_for_model_change(caps, "solo", ModelChoiceCurrentConfig { effort: .Some(choice.clone()) }, ModelChoiceProviderSpec {})
+        assert solo.effort == .Some("")
+        let tiered = model_choice_patch_config_for_model_change(caps, "tiered", ModelChoiceCurrentConfig { effort: .Some(choice.clone()) }, ModelChoiceProviderSpec {})
+        let allowed: Vec<str> = []
+        allowed.push("low")
+        allowed.push("medium")
+        allowed.push("high")
+        assert tiered.effort is .Some(value) && allowed.contains(value)
+        if choice == "low" || choice == "medium" || choice == "high" {
+            assert tiered.effort == .Some(choice.clone())
+        } else {
+            assert tiered.effort == .Some("medium")
+        }
+    }
+}
+
+test "model choice picked patch honors bracketed thinking and clamps unsupported thinking" {
+    let caps = mcr_caps()
+    let off = model_choice_patch_config_for_picked(caps, ModelChoicePicked { model: "b", thinking: .Some(false) }, .None, ModelChoiceFallback {}, .None, ModelChoiceProviderSpec {})
+    assert off.model == .Some("b") && off.thinking == .Some(false)
+    let clamped = model_choice_patch_config_for_picked(caps, ModelChoicePicked { model: "a", thinking: .Some(true) }, .None, ModelChoiceFallback {}, .None, ModelChoiceProviderSpec {})
+    assert clamped.model == .Some("a") && clamped.thinking == .Some(false)
+    let on = model_choice_patch_config_for_picked(caps, ModelChoicePicked { model: "b", thinking: .Some(true) }, .None, ModelChoiceFallback {}, .None, ModelChoiceProviderSpec {})
+    assert on.thinking == .Some(true)
+    let cleared = model_choice_patch_config_for_picked(caps, ModelChoicePicked { model: "b" }, .None, ModelChoiceFallback { workflows: .Some(true) }, .None, ModelChoiceProviderSpec {})
+    assert cleared.workflows == .Some(false)
+    let kept = model_choice_patch_config_for_picked(r#"{"models":[{"id":"a","label":"A"}],"efforts":[],"modelEfforts":{},"workflowModels":["a"],"presentationMode":"gui"}"#, ModelChoicePicked { model: "a" }, .None, ModelChoiceFallback { workflows: .Some(true) }, .None, ModelChoiceProviderSpec {})
+    assert kept.workflows is .None
+}
+
+test "model choice picked patch orders override preference picked and fallback values" {
+    let caps = mcr_caps()
+    let preference = ModelChoicePreference { effort: .Some("high"), fast: .Some(true) }
+    let picked = ModelChoicePicked { model: "b", effort: .Some("low"), context_size: .Some("256k"), fast: .Some(false) }
+    let fallback = ModelChoiceFallback { effort: .Some("low"), context_size: .Some("128k"), fast: .Some(false) }
+    let from_preference = model_choice_patch_config_for_picked(caps, picked, .Some(preference.clone()), fallback, .None, ModelChoiceProviderSpec {})
+    assert from_preference.effort == .Some("high") && from_preference.fast == .Some(false)
+    assert from_preference.context_size == .Some("128k")
+    let from_picked = model_choice_patch_config_for_picked(caps, picked, .None, fallback, .None, ModelChoiceProviderSpec {})
+    assert from_picked.effort == .Some("high") && from_picked.fast == .Some(false)
+    let overridden = model_choice_patch_config_for_picked(caps, picked, .Some(preference), fallback, .Some(ModelChoiceOverrides {
+        effort: .Some("low"), context_size: .Some("256k"), fast: .Some(true)
+    }), ModelChoiceProviderSpec {})
+    assert overridden.effort == .Some("high") && overridden.context_size == .Some("128k") && overridden.fast == .Some(false)
+}
+
+test "model choice context reload confirms only started declared surfaces" {
+    let reload = r#"{"contextSizeChangeReloadsSession":true,"contextSizeReloadStopsSubagents":true}"#
+    let started = model_choice_context_reload(reload, true)
+    assert started.confirm && started.stops_subagents
+    let draft = model_choice_context_reload(reload, false)
+    assert !draft.confirm && !draft.stops_subagents
+    let plain = model_choice_context_reload(r#"{"contextSizeReloadStopsSubagents":true}"#, true)
+    assert !plain.confirm && !plain.stops_subagents
+    let quiet = model_choice_context_reload(r#"{"contextSizeChangeReloadsSession":true}"#, true)
+    assert quiet.confirm && !quiet.stops_subagents
+}
+
+priv fn mcr_norm_spec() -> ModelChoiceProviderSpec {
+    ModelChoiceProviderSpec {
+        kind: "sample",
+        normalize: ModelChoiceNormalizeSpec {
+            aliases: [CrewPolicyModelAlias { model: "m-alias", canonical: "m-new", fast: .Some(true) }],
+            variants: [ModelChoiceVariantSuffix { suffix: "-boost", fast: true }],
+            encoded: [ModelChoiceEncodedRule {
+                agent_kind: "sample",
+                migrations: [CrewPolicyModelAlias { model: "m-legacy", canonical: "m-new" }],
+                effort_suffixes: ["none", "low", "medium", "high", "xhigh", "extra-high", "max"],
+                fast_suffix: "-fast", thinking_suffix: "-thinking"
+            }]
+        }
+    }
+}
+
+priv fn mcr_norm_caps() -> str {
+    r#"{"models":[{"id":"m-new","label":"New"},{"id":"m-other","label":"Other"}],"efforts":[],"modelEfforts":{},"presentationMode":"gui"}"#
+}
+
+test "model choice normalization migrates encoded suffix models and preserves untouched config" {
+    let spec = mcr_norm_spec()
+    let raw = r#"{"model":"m-legacy-high-thinking-fast","crew":{"version":1},"mode":"plan"}"#
+    let normalized = model_choice_normalize_config(raw, "sample:work", mcr_norm_caps(), spec)
+    let cfg = model_choice_config_parse(normalized)
+    assert cfg.model == "m-new" && cfg.effort == .Some("high") && cfg.fast == .Some(true) && cfg.thinking == .Some(true)
+    assert cfg.mode == .Some("plan") && cfg.crew == .Some("{\"version\":1}")
+    let untouched = r#"{"model":"m-legacy-high"}"#
+    let missing = r#"{"models":[{"id":"m-other","label":"Other"}]}"#
+    let same = model_choice_normalize_config(untouched, "sample:work", missing, spec)
+    assert model_choice_config_parse(same).model == "m-legacy-high"
+    let picked = model_choice_normalize_picked(ModelChoicePicked { model: "m-legacy-low-fast" }, "sample", mcr_norm_caps(), spec)
+    assert picked.model == "m-new" && picked.effort == .Some("low") && picked.fast == .Some(true) && picked.thinking == .Some(false)
+}
+
+test "model choice normalization applies aliases variants and bracketed hints" {
+    let spec = mcr_norm_spec()
+    let alias = model_choice_normalize_picked(ModelChoicePicked { model: "m-alias" }, "sample", mcr_norm_caps(), spec)
+    assert alias.model == "m-new" && alias.fast == .Some(true)
+    let boosted = model_choice_normalize_picked(ModelChoicePicked { model: "m-new-boost" }, "sample", mcr_norm_caps(), spec)
+    assert boosted.model == "m-new" && boosted.fast == .Some(true)
+    let off = model_choice_normalize_picked(ModelChoicePicked { model: "m-new-boost", fast: .Some(false) }, "sample", mcr_norm_caps(), spec)
+    assert off.model == "m-new" && off.fast == .Some(false)
+    let bracketed = model_choice_normalize_picked(ModelChoicePicked { model: "m-new[reasoning=extra-high,context=256k,fast=true,thinking=true]" }, "sample", mcr_norm_caps(), spec)
+    assert bracketed.model == "m-new" && bracketed.effort == .Some("xhigh") && bracketed.context_size == .Some("256k")
+    assert bracketed.fast == .Some(true) && bracketed.thinking == .Some(true)
+    let bare = model_choice_normalize_picked(ModelChoicePicked { model: "m-new[512k]" }, "sample", mcr_norm_caps(), spec)
+    assert bare.model == "m-new" && bare.context_size == .Some("512k")
+    let unknown = model_choice_normalize_picked(ModelChoicePicked { model: "m-missing[reasoning=high]" }, "sample", mcr_norm_caps(), spec)
+    assert unknown.model == "m-missing[reasoning=high]" && unknown.effort is .None
+    let config = model_choice_normalize_config(r#"{"model":"m-new[effort=low]","effort":"high","fast":false}"#, "sample", mcr_norm_caps(), spec)
+    let cfg = model_choice_config_parse(config)
+    assert cfg.model == "m-new" && cfg.effort == .Some("high") && cfg.fast == .Some(false)
+}
+
+test "model choice variant projection folds suffix siblings and remaps capability records" {
+    let spec = mcr_norm_spec()
+    let caps = r#"{"models":[{"id":"m-new","label":"New"},{"id":"m-new-boost","label":"New Boost"},{"id":"solo","label":"Solo"}],"fastModels":["m-new-boost"],"modelEfforts":{"m-new":["low"],"m-new-boost":["high"]},"modelDefaultEfforts":{"m-new":"low","m-new-boost":"high"},"modelContextSizes":{"m-new":["16k"],"m-new-boost":["32k"]},"thinkingModels":["m-new-boost"],"presentationMode":"gui"}"#
+    let projected = model_choice_project_capabilities(spec, caps)
+    let cfg = std.json.Cursor.new(projected)
+    let models = cfg.field("models")?
+    let ids: Vec<str> = []
+    let models_it = models
+    while models_it.next_elem()? is .Some(item) { ids.push(item.str_or("id", "")?) }
+    assert ids == ["m-new", "solo"]
+    assert cfg.field("fastModels")?.decode<Vec<str>>()? == ["m-new"]
+    assert cfg.field("thinkingModels")?.decode<Vec<str>>()? == ["m-new"]
+    assert cfg.field("modelEfforts")?.field("m-new")?.decode<Vec<str>>()? == ["low"]
+    assert cfg.field("modelDefaultEfforts")?.field("m-new")?.as_str()? == "low"
+    assert cfg.field("modelContextSizes")?.field("m-new")?.decode<Vec<str>>()? == ["16k"]
+}
+
+priv fn mcr_config_bound_family_caps() -> str {
+    r#"{"models":[{"id":"pair-a-x","label":"Pair A X"},{"id":"pair-a-y","label":"Pair A Y"},{"id":"pair-b-x","label":"Pair B X"}],"efforts":[],"modelEfforts":{},"fastModels":["pair-a-x","pair-a-y"],"presentationMode":"gui","modelFamilies":[{"model":"pair-a-x","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"pair-a-x","selections":{"lead":"a","sidekick":"x"}},{"model":"pair-a-y","selections":{"lead":"a","sidekick":"y"}},{"model":"pair-b-x","selections":{"lead":"b","sidekick":"x"}}]}]}"#
+}
+
+priv fn mcr_model_bound_family_caps() -> str {
+    r#"{"models":[{"id":"f-alpha-x-low","label":"Low"},{"id":"f-alpha-x-high","label":"High"},{"id":"f-alpha-x-low-fast","label":"Low Fast"},{"id":"f-beta-x-low","label":"Beta Low"}],"efforts":[],"modelEfforts":{},"presentationMode":"gui","modelFamilies":[{"model":"f-alpha-x-low","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"f-alpha-x-low","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"f-alpha-x-high","selections":{"lead":"alpha","sidekick":"x"},"effort":"high","fast":false},{"model":"f-alpha-x-low-fast","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":true},{"model":"f-beta-x-low","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+test "model choice family edit resolver clears only stale config-bound Fast carriers" {
+    let caps = mcr_config_bound_family_caps()
+    let stale = model_choice_resolve_selection_edit(caps, model_choice_config_parse(r#"{"model":"pair-a-x","fast":true}"#), CrewPolicyFamilyEdit.Selector { selector_id: "lead", value: "b" })
+    let .Some(patch) = stale else { assert false; return }
+    assert patch.model == .Some("pair-b-x") && patch.fast == .Some(false) && patch.effort is .None
+    let capable = model_choice_resolve_selection_edit(caps, model_choice_config_parse(r#"{"model":"pair-a-x","fast":true}"#), CrewPolicyFamilyEdit.Selector { selector_id: "sidekick", value: "y" })
+    assert capable is .Some(patch) && patch.model == .Some("pair-a-y") && patch.fast is .None
+    let false_fast = model_choice_resolve_selection_edit(caps, model_choice_config_parse(r#"{"model":"pair-b-x","fast":false}"#), CrewPolicyFamilyEdit.Selector { selector_id: "lead", value: "a" })
+    assert false_fast is .Some(patch) && patch.model == .Some("pair-a-x") && patch.fast is .None
+    let no_fast = model_choice_resolve_selection_edit(caps, model_choice_config_parse(r#"{"model":"pair-b-x"}"#), CrewPolicyFamilyEdit.Selector { selector_id: "lead", value: "a" })
+    assert no_fast is .Some(patch) && patch.model == .Some("pair-a-x") && patch.fast is .None
+    let encoded = model_choice_resolve_selection_edit(mcr_model_bound_family_caps(), model_choice_config_parse(r#"{"model":"f-alpha-x-low","effort":"","fast":false}"#), CrewPolicyFamilyEdit.Selector { selector_id: "lead", value: "beta" })
+    let .Some(encoded_patch) = encoded else { assert false; return }
+    assert encoded_patch.model == .Some("f-beta-x-low") && encoded_patch.effort == .Some("") && encoded_patch.fast == .Some(false)
+}
+
+test "model choice family edit resolver rejects holes and retains matching family clicks" {
+    let caps = mcr_model_bound_family_caps()
+    let hole = model_choice_resolve_selection_edit(caps, model_choice_config_parse(r#"{"model":"f-alpha-x-high","effort":"","fast":false}"#), CrewPolicyFamilyEdit.Fast { value: true })
+    assert hole is .None
+    let retain = model_choice_resolve_selection_edit(caps, model_choice_config_parse(r#"{"model":"f-alpha-x-low","effort":"","fast":false}"#), CrewPolicyFamilyEdit.Family { model: "f-alpha-x-low" })
+    assert retain is .Some(patch) && patch.model is .None && patch.effort is .None && patch.fast is .None
+    let rejected = model_choice_resolve_selection_edit(caps, model_choice_config_parse(r#"{"model":"f-alpha-x-high","effort":"","fast":false,"thinking":true}"#), CrewPolicyFamilyEdit.Effort { value: "low" })
+    assert rejected is .None
+}
+
+priv fn mcr_encoded_binding_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-alpha-x","label":"Pair (Alpha + X)"},{"id":"pair-alpha-y","label":"Pair (Alpha + Y)"},{"id":"pair-beta-x","label":"Pair (Beta + X)"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"presentationMode":"gui","modelFamilies":[{"model":"pair-alpha-x","label":"Pair","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"redundantValues":{"effort":[""],"fast":[false]},"members":[{"model":"pair-alpha-x","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"pair-alpha-y","selections":{"lead":"alpha","sidekick":"y"},"effort":"high","fast":true},{"model":"pair-beta-x","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+priv fn mcr_owner(kind: str) -> ModelChoiceBindingOwner {
+    ModelChoiceBindingOwner { agent_kind: kind.clone(), presentation_mode: "gui" }
+}
+
+test "model choice selection binding mints only declared redundant carriers" {
+    let caps = mcr_encoded_binding_caps()
+    let previous = r#"{"model":"solo","effort":"","fast":false}"#
+    let next = r#"{"model":"pair-alpha-x","effort":"","fast":false}"#
+    let result = model_choice_apply_thread_config_mutation(previous, next, mcr_owner("agent"), ModelChoiceSelectionEvent.FamilyMember { caps_json: caps.clone(), model: "pair-alpha-x" })
+    assert !result.refused && mcr_has_binding(result.config)
+    let binding_raw = mcr_record_raw(result)
+    let binding = std.json.Cursor.new(binding_raw)
+    assert binding.field("version")?.as_u64()? == 1 && binding.field("kind")?.as_str()? == "family-member"
+    assert binding.field("model")?.as_str()? == "pair-alpha-x"
+    let owner = binding.field("owner")?
+    assert owner.field("agentKind")?.as_str()? == "agent" && owner.field("presentationMode")?.as_str()? == "gui"
+    let inert = binding.field("inertValues")?
+    assert inert.field("effort")?.as_str()?.is_empty() && !inert.field("fast")?.as_bool()?
+    let no_redundant = r#"{"models":[{"id":"pair-alpha-x","label":"Pair (Alpha + X)"}],"efforts":[],"modelEfforts":{},"presentationMode":"gui","modelFamilies":[{"model":"pair-alpha-x","label":"Pair","selectors":[],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"pair-alpha-x","selections":{},"effort":"low","fast":false}]}]}"#
+    let none = model_choice_apply_thread_config_mutation(previous, next, mcr_owner("agent"), ModelChoiceSelectionEvent.FamilyMember { caps_json: no_redundant, model: "pair-alpha-x" })
+    assert !none.refused && !mcr_has_binding(none.config)
+    let bad_owner = model_choice_apply_thread_config_mutation(previous, next, ModelChoiceBindingOwner { agent_kind: "", presentation_mode: "gui" }, ModelChoiceSelectionEvent.FamilyMember { caps_json: caps.clone(), model: "pair-alpha-x" })
+    assert bad_owner.refused && bad_owner.reason == "invalid-owner"
+    let missing = model_choice_apply_thread_config_mutation(previous, next, mcr_owner("agent"), ModelChoiceSelectionEvent.FamilyMember { caps_json: caps, model: "ghost" })
+    assert missing.refused && missing.reason == "unresolved-relation"
+}
+
+test "model choice selection binding drops on exact picks and revokes only touched axes" {
+    let record = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"agent","presentationMode":"gui"},"model":"pair-alpha-y","inertValues":{"effort":"","fast":false}}"#
+    let previous = "{\"model\":\"pair-alpha-y\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":$record}"
+    let dropped = model_choice_apply_thread_config_mutation(previous, r#"{"model":"pair-alpha-y","effort":"","fast":false}"#, mcr_owner("agent"), ModelChoiceSelectionEvent.ExactModel)
+    assert !mcr_has_binding(dropped.config)
+    let axes: Vec<str> = ["effort"]
+    let reduced = model_choice_apply_thread_config_mutation(previous, "{\"model\":\"pair-alpha-y\",\"effort\":\"high\",\"fast\":false}", mcr_owner("agent"), ModelChoiceSelectionEvent.IndependentCarrier { axes: axes.clone() })
+    assert mcr_has_binding(reduced.config)
+    let binding_raw = mcr_record_raw(reduced)
+    let binding = std.json.Cursor.new(binding_raw)
+    let inert = binding.field("inertValues")?
+    assert inert.get_field("effort")?.is_none() && !inert.field("fast")?.as_bool()?
+    let empty_record = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"agent","presentationMode":"gui"},"model":"pair-alpha-y","inertValues":{"effort":""}}"#
+    let alone = "{\"model\":\"pair-alpha-y\",\"effort\":\"\",\"selectionBinding\":$empty_record}"
+    let emptied = model_choice_apply_thread_config_mutation(alone, r#"{"model":"pair-alpha-y","effort":""}"#, mcr_owner("agent"), ModelChoiceSelectionEvent.IndependentCarrier { axes: axes.clone() })
+    assert !mcr_has_binding(emptied.config)
+    let retained = model_choice_apply_thread_config_mutation(previous, previous, mcr_owner("agent"), ModelChoiceSelectionEvent.Unrelated)
+    assert mcr_has_binding(retained.config)
+    let stale = model_choice_apply_thread_config_mutation(previous, previous, ModelChoiceBindingOwner { agent_kind: "agent", presentation_mode: "terminal" }, ModelChoiceSelectionEvent.Unrelated)
+    assert !mcr_has_binding(stale.config)
+}
+
+test "model choice selection binding recognition is strict" {
+    let owner = mcr_owner("agent")
+    let selection = r#"{"model":"only","fast":false}"#
+    let record = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"agent","presentationMode":"gui"},"model":"only","inertValues":{"fast":false}}"#
+    assert !model_choice_selection_binding_matches(record, ModelChoiceBindingOwner { agent_kind: "agent", presentation_mode: "gui", agent_instance_id: .Some("inst") }, selection)
+    assert model_choice_selection_binding_matches(record, owner, selection)
+    let unknown = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"agent","presentationMode":"gui"},"model":"only","inertValues":{"fast":false},"extra":true}"#
+    assert !model_choice_selection_binding_matches(unknown, owner, selection)
+    let empty_inert = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"agent","presentationMode":"gui"},"model":"only","inertValues":{}}"#
+    assert !model_choice_selection_binding_matches(empty_inert, owner, selection)
+    let bad_axis = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"agent","presentationMode":"gui"},"model":"only","inertValues":{"effort":3}}"#
+    assert !model_choice_selection_binding_matches(bad_axis, owner, selection)
+    let instance_absent = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"agent","presentationMode":"gui","agentInstanceId":"inst"},"model":"only","inertValues":{"fast":false}}"#
+    assert model_choice_selection_binding_matches(instance_absent, ModelChoiceBindingOwner { agent_kind: "agent", presentation_mode: "gui", agent_instance_id: .Some("inst") }, selection)
+    assert !model_choice_selection_binding_matches(instance_absent, owner, selection)
+    assert model_choice_selection_binding_matches(record, mcr_owner("other"), selection) == false
+}
+
+test "model choice composer mutation mints drops and guards independent Fast" {
+    let caps = mcr_encoded_binding_caps()
+    let owner = mcr_owner("agent")
+    let minted = model_choice_apply_composer_mutation(
+        r#"{"model":"solo","effort":"","fast":false}"#, r#"{"model":"solo","effort":"","fast":false}"#,
+        ModelChoiceConfigPatch { model: .Some("pair-alpha-x"), effort: .Some(""), fast: .Some(false) },
+        "family-resolved", caps, owner)
+    assert !minted.refused && mcr_has_binding(minted.config)
+    let record_raw = mcr_record_raw(minted)
+    let record = std.json.Cursor.new(record_raw)
+    assert record.field("model")?.as_str()? == "pair-alpha-x"
+    let raw = model_choice_apply_composer_mutation(
+        minted.config, minted.config,
+        ModelChoiceConfigPatch { model: .Some("pair-alpha-y"), effort: .Some(""), fast: .Some(false) },
+        "raw-pick", caps, owner)
+    assert !mcr_has_binding(raw.config) && model_choice_config_parse(raw.config).model == "pair-alpha-y"
+    let unsupported_caps = r#"{"models":[{"id":"a","label":"A"}],"efforts":[],"modelEfforts":{},"fastModels":[],"presentationMode":"gui"}"#
+    let cleared = model_choice_apply_composer_mutation(
+        r#"{"model":"a","fast":true}"#, r#"{"model":"a","fast":true}"#,
+        ModelChoiceConfigPatch { workflows: .Some(true) }, "", unsupported_caps, owner)
+    assert model_choice_config_parse(cleared.config).fast == .Some(false)
+    let gated_caps = r#"{"models":[{"id":"a","label":"A"}],"efforts":[],"modelEfforts":{},"fastDisabledReason":"gated","presentationMode":"gui"}"#
+    let gated = model_choice_apply_composer_mutation(
+        r#"{"model":"a","fast":true}"#, r#"{"model":"a","fast":true}"#,
+        ModelChoiceConfigPatch { workflows: .Some(true) }, "", gated_caps, mcr_owner("agent"))
+    assert model_choice_config_parse(gated.config).fast == .Some(false)
+    let bound_caps = r#"{"models":[{"id":"f-a","label":"A"}],"efforts":[],"modelEfforts":{},"fastModels":[],"presentationMode":"gui","modelFamilies":[{"model":"f-a","label":"F","selectors":[{"id":"s","labelKey":"x","options":[{"id":"o","label":"O"}]}],"bindings":{"effort":"config","fast":"model"},"members":[{"model":"f-a","selections":{"s":"o"},"fast":true}]}]}"#
+    let retained_fast = model_choice_apply_composer_mutation(
+        r#"{"model":"f-a","fast":true}"#, r#"{"model":"f-a","fast":true}"#,
+        ModelChoiceConfigPatch { workflows: .Some(true) }, "", bound_caps, mcr_owner("agent"))
+    assert model_choice_config_parse(retained_fast.config).fast == .Some(true)
+}
+
+test "model choice family helpers expose redundancy and reachable selector options" {
+    let caps = mcr_encoded_binding_caps()
+    let redundancy = model_choice_family_redundancy(caps, "pair-alpha-y")
+    assert redundancy.effort == [""] && redundancy.fast == [false] && redundancy.thinking.is_empty()
+    let model_bound = mcr_model_bound_family_caps()
+    let for_low = model_choice_family_selector_options(model_bound, model_choice_config_parse(r#"{"model":"f-alpha-x-low"}"#), "lead")
+    assert for_low.len() == 2
+    let for_high = model_choice_family_selector_options(model_bound, model_choice_config_parse(r#"{"model":"f-alpha-x-high"}"#), "sidekick")
+    assert for_high.len() == 1 && for_high[0].id == "x"
+    let for_high_lead = model_choice_family_selector_options(model_bound, model_choice_config_parse(r#"{"model":"f-alpha-x-high"}"#), "lead")
+    assert for_high_lead.len() == 1 && for_high_lead[0].id == "alpha"
+}
+
+test "model choice config transitions preserve unrelated fields and per-model preferences" {
+    let base = r#"{"hiddenModels":{"k":["x"]},"providerModelPreferences":{"sample":{"a":{"effort":"low","fast":false}}},"other":1}"#
+    let updated = model_choice_set_provider_model_preference(base, "sample", "b", ModelChoicePreference { effort: .Some("high"), fast: .Some(true) })
+    assert model_choice_json_get(updated, "hiddenModels") == .Some(r#"{"k":["x"]}"#)
+    assert model_choice_json_get(updated, "other") == .Some("1")
+    let prefs = model_choice_json_get(updated, "providerModelPreferences") ?? ""
+    let a = model_choice_preference_read(model_choice_json_get(prefs, "sample") ?? "", "a")
+    assert a is .Some(pref) && pref.effort == .Some("low") && pref.fast == .Some(false)
+    let b = model_choice_preference_read(model_choice_json_get(prefs, "sample") ?? "", "b")
+    assert b is .Some(pref) && pref.effort == .Some("high") && pref.fast == .Some(true)
+    assert model_choice_set_provider_model_preference(base, "sample", "", ModelChoicePreference {}) == base
+    let empty_effort = model_choice_preference_from_config(ModelChoiceConfig { model: "a", effort: .Some(""), fast: .Some(false) })
+    assert empty_effort.effort is .None && empty_effort.fast == .Some(false)
+    let recorded = model_choice_preference_from_config(ModelChoiceConfig { model: "a", effort: .Some("high"), fast: .None })
+    assert recorded.effort == .Some("high") && recorded.fast is .None
+    assert model_choice_config_equal(r#"{"model":"a","crew":null}"#, r#"{"model":"a"}"#)
+    assert !model_choice_config_equal(r#"{"model":"a","effort":""}"#, r#"{"model":"a"}"#)
+    assert model_choice_config_equal(r#"{"model":"a","mode":"plan"}"#, r#"{"model":"a","mode":"plan"}"#)
+    assert !model_choice_config_equal(r#"{"model":"a","mode":"plan"}"#, r#"{"model":"a","mode":"agent"}"#)
+    let overlay = model_choice_json_overlay(r#"{"a":1,"b":2}"#, r#"{"b":3,"c":[1,2]}"#)
+    assert model_choice_json_same(overlay, r#"{"c":[1,2],"a":1,"b":3}"#)
+    assert model_choice_effort_label("xhigh") == "Extra High"
+    assert model_choice_effort_label("extra-high") == "Extra High"
+    assert model_choice_effort_label("custom-tier") == "Custom-tier"
+    assert model_choice_effort_label("low") == "Low"
+}

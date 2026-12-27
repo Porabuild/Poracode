@@ -1,0 +1,314 @@
+namespace state
+
+priv fn mcz_caps() -> str {
+    r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":["low","high"],"modelEfforts":{"a":["low","high"],"b":["high"]},"modelContextSizes":{"a":["128k","256k"],"b":["128k"]},"contextSizes":[{"id":"128k","label":"128k"},{"id":"256k","label":"256k"}],"defaultContextSize":"128k","fastModels":["a"],"thinkingModels":["b"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+}
+
+priv fn mcz_active_caps() -> str {
+    r#"{"models":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"efforts":["low","high"],"modelEfforts":{"a":["low","high"],"b":["low","high"]},"modelContextSizes":{"a":["128k","256k"],"b":["128k"]},"contextSizes":[{"id":"128k","label":"128k"},{"id":"256k","label":"256k"}],"defaultContextSize":"128k","fastModels":["a","b"],"thinkingModels":["b"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+}
+
+priv fn mcz_control_of(controls: Vec<ModelChoiceControl>, kind: ModelChoiceControlKind) -> Option<ModelChoiceControl> {
+    for control in controls {
+        if control.kind == kind { return .Some(control.clone()) }
+    }
+    .None
+}
+
+priv fn mcz_fast_toggle(controls: Vec<ModelChoiceControl>) -> Option<ModelChoiceControl> {
+    for control in controls {
+        if control.kind is .Toggle && control.label == "Fast" { return .Some(control.clone()) }
+    }
+    .None
+}
+
+priv fn mcz_binding_raw(config: str) -> str {
+    protocol.model_choice_json_get(config, "selectionBinding") ?? ""
+}
+
+priv fn mcz_no_binding(config: str) -> bool {
+    protocol.model_choice_config_parse(config).selection_binding is .None
+}
+
+test "model choice restores and records per-model effort and Fast choices for active threads" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample", agent_label: "Sample", presentation_mode: "gui",
+        config: "{\"model\":\"a\",\"effort\":\"low\",\"fast\":false}",
+        capabilities: mcz_active_caps(),
+        model_preferences: "{\"b\":{\"effort\":\"high\",\"fast\":true}}"
+    })
+    let controls = model_choice_thread_controls(state)
+    let picker = mcz_control_of(controls, .ProviderModel)
+    assert picker is .Some(control) && control.current_model == "a"
+    let outcome = model_choice_thread_pick(state, "b", "exact")
+    assert outcome.changed && outcome.has_preference
+    let config = protocol.model_choice_config_parse(outcome.config)
+    assert config.model == "b" && config.effort == .Some("high") && config.fast == .Some(true)
+    assert outcome.preference_model == "b" && outcome.preference_effort == .Some("high") && outcome.preference_fast == .Some(true)
+}
+
+priv fn mcz_normalize_spec() -> protocol.ModelChoiceProviderSpec {
+    protocol.ModelChoiceProviderSpec {
+        kind: "sample",
+        normalize: protocol.ModelChoiceNormalizeSpec {
+            encoded: [protocol.ModelChoiceEncodedRule {
+                agent_kind: "sample",
+                migrations: [protocol.CrewPolicyModelAlias { model: "m-legacy", canonical: "m-new" }],
+                effort_suffixes: ["none", "low", "medium", "high", "xhigh", "extra-high", "max"],
+                fast_suffix: "-fast", thinking_suffix: "-thinking"
+            }]
+        }
+    }
+}
+
+test "model choice normalizes a profile's encoded model before building controls" {
+    let caps = r#"{"models":[{"id":"m-new","label":"New"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[]}"#
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample:work", agent_label: "Sample Work", presentation_mode: "gui",
+        config: "{\"model\":\"m-legacy-high-thinking-fast\"}", capabilities: caps,
+        provider_spec: mcz_normalize_spec()
+    })
+    let controls = model_choice_thread_controls(state)
+    let picker = mcz_control_of(controls, .ProviderModel)
+    assert picker is .Some(control) && control.current_model == "m-new"
+    let config = protocol.model_choice_config_parse(state.effective)
+    assert config.model == "m-new" && config.effort == .Some("high") && config.fast == .Some(true) && config.thinking == .Some(true)
+}
+
+test "model choice routes Crew lead changes through toolbar normalization with one preserved crew write" {
+    let crew = r#"{"version":1,"policy":"crew-only","roles":[{"id":"builder","label":"Builder","selection":{"agentKind":"sample","model":"b"}}]}"#
+    let config = "{\"model\":\"a\",\"effort\":\"low\",\"contextSize\":\"256k\",\"fast\":false,\"thinking\":false,\"crew\":$crew}"
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample", agent_label: "Sample", presentation_mode: "gui",
+        config, capabilities: mcz_active_caps(),
+        model_preferences: "{\"b\":{\"effort\":\"low\",\"fast\":false}}"
+    })
+    let outcome = model_choice_thread_change_lead(state, "b", "exact", ModelChoiceLeadOverrides {
+        crew: crew.clone(), effort: .Some("high"), fast: .Some(true)
+    })
+    assert outcome.changed
+    let parsed = protocol.model_choice_config_parse(outcome.config)
+    assert parsed.model == "b" && parsed.effort == .Some("high")
+    assert parsed.context_size == .Some("128k") && parsed.fast == .Some(true) && parsed.thinking == .Some(true)
+    assert protocol.model_choice_json_same(parsed.crew ?? "", crew)
+}
+
+priv fn mcz_workflow_caps(label: str) -> str {
+    let label_field = if label.is_empty() { "" } else { ",\"workflowLabel\":${std.json.encode(label)}" }
+    "{\"models\":[{\"id\":\"a\",\"label\":\"A\"},{\"id\":\"b\",\"label\":\"B\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"a\":[\"low\",\"high\"],\"b\":[\"high\"]},\"modelContextSizes\":{\"a\":[\"128k\",\"256k\"],\"b\":[\"128k\"]},\"contextSizes\":[{\"id\":\"128k\",\"label\":\"128k\"},{\"id\":\"256k\",\"label\":\"256k\"}],\"defaultContextSize\":\"128k\",\"fastModels\":[\"a\"],\"thinkingModels\":[\"b\"],\"workflowModels\":[\"a\"]$label_field,\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"direct\",\"presentationMode\":\"gui\",\"settingDefs\":[]}"
+}
+
+test "model choice offers the workflow toggle only for supporting models with a generic fallback label" {
+    let caps = mcz_workflow_caps("")
+    let input = ModelChoicePickerInput { agent_kind: "sample", model: "a", effort: .Some("low"), capabilities: caps.clone(), include_workflows_toggle: true }
+    let controls = model_choice_build_picker_controls(input)
+    let supported = mcz_control_of(controls, .EffortContext)
+    let .Some(panel_a) = supported else { assert false; return }
+    assert panel_a.workflows is .Some(toggle_a) && toggle_a.label == "Workflows" && !toggle_a.value
+    let edit = model_choice_picker_workflow_edit(true)
+    assert edit.has_patch && edit.patch.workflows == .Some(true) && edit.origin == ""
+    let labelled = model_choice_build_picker_controls(ModelChoicePickerInput {
+        agent_kind: "sample", model: "a", effort: .Some("low"), workflows: .Some(true),
+        capabilities: mcz_workflow_caps("Deep Work"), include_workflows_toggle: true
+    })
+    let labelled_panel = mcz_control_of(labelled, .EffortContext)
+    let .Some(panel_b) = labelled_panel else { assert false; return }
+    assert panel_b.workflows is .Some(toggle_b) && toggle_b.label == "Deep Work" && toggle_b.value
+    let unsupported = model_choice_build_picker_controls(ModelChoicePickerInput {
+        agent_kind: "sample", model: "b", effort: .Some("high"), capabilities: caps.clone(), include_workflows_toggle: true
+    })
+    let unsupported_panel = mcz_control_of(unsupported, .EffortContext)
+    let .Some(panel_c) = unsupported_panel else { assert false; return }
+    assert panel_c.workflows is .None
+    let opted_out = model_choice_build_picker_controls(ModelChoicePickerInput {
+        agent_kind: "sample", model: "a", effort: .Some("low"), capabilities: caps, include_workflows_toggle: false
+    })
+    let opted_panel = mcz_control_of(opted_out, .EffortContext)
+    assert opted_panel is .Some(panel_d) && panel_d.workflows is .None
+}
+
+test "model choice turns workflow mode off when the thread switches to a model without it" {
+    let state = model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: "sample", agent_label: "Sample", presentation_mode: "gui",
+        config: "{\"model\":\"a\",\"effort\":\"low\",\"workflows\":true}",
+        capabilities: mcz_workflow_caps("")
+    })
+    let outcome = model_choice_thread_pick(state, "b", "exact")
+    assert outcome.changed
+    let config = protocol.model_choice_config_parse(outcome.config)
+    assert config.model == "b" && config.workflows == .Some(false)
+}
+
+test "model choice marks Fast disabled with a reason when the account is gated" {
+    let caps = "{\"models\":[{\"id\":\"a\",\"label\":\"A\"}],\"efforts\":[],\"modelEfforts\":{},\"fastModels\":[\"a\"],\"fastDisabledReason\":\"no fast for you\",\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"direct\",\"presentationMode\":\"gui\",\"settingDefs\":[]}"
+    let controls = model_choice_build_picker_controls(ModelChoicePickerInput {
+        agent_kind: "sample", model: "a", fast: .Some(false), capabilities: caps
+    })
+    let toggle = mcz_fast_toggle(controls)
+    assert toggle is .Some(fast) && fast.disabled_reason == "no fast for you" && !fast.is_selected
+}
+
+test "model choice leaves the Fast toggle enabled when fast mode is available" {
+    let controls = model_choice_build_picker_controls(ModelChoicePickerInput {
+        agent_kind: "sample", model: "a", fast: .Some(false), capabilities: mcz_caps()
+    })
+    let toggle = mcz_fast_toggle(controls)
+    assert toggle is .Some(fast) && fast.disabled_reason == "" && !fast.is_selected
+}
+
+priv fn mcz_family_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"f-alpha-x-low","label":"Fusion (Alpha Low + X)"},{"id":"f-alpha-x-high","label":"Fusion (Alpha High + X)"},{"id":"f-alpha-x-low-fast","label":"Fusion (Alpha Low + X Fast)"},{"id":"f-alpha-y-low","label":"Fusion (Alpha Low + Y)"},{"id":"f-beta-x-low","label":"Fusion (Beta Low + X)"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"f-alpha-x-low","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"f-alpha-x-low","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"f-alpha-x-high","selections":{"lead":"alpha","sidekick":"x"},"effort":"high","fast":false},{"model":"f-alpha-x-low-fast","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":true},{"model":"f-alpha-y-low","selections":{"lead":"alpha","sidekick":"y"},"effort":"low","fast":false},{"model":"f-beta-x-low","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+priv fn mcz_config_bound_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-alpha-x","label":"Pair (Alpha + X)"},{"id":"pair-alpha-y","label":"Pair (Alpha + Y)"},{"id":"pair-beta-x","label":"Pair (Beta + X)"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-alpha-x":["low","high"],"pair-alpha-y":["low","high"]},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"pair-alpha-x","label":"Pair","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"config","fast":"config"},"redundantValues":{"effort":["high"],"fast":[true]},"members":[{"model":"pair-alpha-x","selections":{"lead":"alpha","sidekick":"x"}},{"model":"pair-alpha-y","selections":{"lead":"alpha","sidekick":"y"}},{"model":"pair-beta-x","selections":{"lead":"beta","sidekick":"x"}}]}]}"#
+}
+
+priv fn mcz_encoded_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-alpha-x","label":"Pair (Alpha + X)"},{"id":"pair-alpha-y","label":"Pair (Alpha + Y)"},{"id":"pair-beta-x","label":"Pair (Beta + X)"}],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"pair-alpha-x","label":"Pair","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"model","fast":"model"},"redundantValues":{"effort":[""],"fast":[false]},"members":[{"model":"pair-alpha-x","selections":{"lead":"alpha","sidekick":"x"},"effort":"low","fast":false},{"model":"pair-alpha-y","selections":{"lead":"alpha","sidekick":"y"},"effort":"high","fast":true},{"model":"pair-beta-x","selections":{"lead":"beta","sidekick":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+test "model choice does not add a registration-only carrier to ordinary models" {
+    let caps = mcz_family_caps()
+    let config = "{\"model\":\"solo\",\"effort\":\"high\",\"fast\":false}"
+    let input = ModelChoicePickerInput { agent_kind: "ordinary-pair-test", model: "solo", effort: .Some("high"), fast: .Some(false), capabilities: caps.clone() }
+    let controls = model_choice_build_picker_controls(input)
+    let merged = model_choice_append_family_controls(controls, caps, config, "ordinary-pair-test", false)
+    assert merged.len() == controls.len()
+    for i in 0..controls.len() {
+        assert merged[i].kind == controls[i].kind
+        assert merged[i].family_selection is .None
+    }
+}
+
+test "model choice keeps the ordinary Fast toggle beside the paired control and preserves context fields" {
+    let caps = mcz_family_caps()
+    let input = ModelChoicePickerInput { agent_kind: "agent", model: "f-alpha-x-low", effort: .Some(""), fast: .Some(false), capabilities: caps.clone() }
+    let controls = model_choice_build_picker_controls(input)
+    let mut_controls = controls.clone()
+    for i in 0..mut_controls.len() {
+        if mut_controls[i].kind is .EffortContext {
+            mut_controls[i].context_sizes = [protocol.CrewPolicyContextSize { id: "small", label: "Small" }, protocol.CrewPolicyContextSize { id: "large", label: "Large" }]
+            mut_controls[i].context_value = .Some("small")
+            mut_controls[i].confirm_context_change = true
+            mut_controls[i].context_size_reload_stops_subagents = true
+        }
+    }
+    let merged = model_choice_append_family_controls(mut_controls, caps, "{\"model\":\"f-alpha-x-low\",\"effort\":\"\",\"fast\":false}", "paired-test", false)
+    assert merged.len() == 3
+    assert merged[0].kind is .ProviderModel && merged[1].kind is .EffortContext && merged[2].kind is .Toggle
+    let paired = merged[1]
+    assert paired.family_selection is .Some(selection) && selection.columns.len() == 2
+    assert paired.context_value == .Some("small") && paired.confirm_context_change && paired.context_size_reload_stops_subagents
+    assert paired.context_sizes.len() == 2
+    let fast = merged[2]
+    assert fast.label == "Fast" && !fast.is_selected
+    let edit = model_choice_picker_edit(input, protocol.CrewPolicyFamilyEdit.Fast { value: true })
+    assert edit.has_patch && edit.origin == "family-resolved"
+    assert edit.patch.model == .Some("f-alpha-x-low-fast") && edit.patch.fast == .Some(false) && edit.patch.effort == .Some("")
+}
+
+priv fn mcz_config_fast_caps() -> str {
+    r#"{"models":[{"id":"f-alpha-x-low","label":"Fusion (Alpha Low + X)"},{"id":"f-alpha-x-high","label":"Fusion (Alpha High + X)"},{"id":"f-alpha-x-low-fast","label":"Fusion (Alpha Low + X Fast)"},{"id":"f-alpha-y-low","label":"Fusion (Alpha Low + Y)"},{"id":"f-beta-x-low","label":"Fusion (Beta Low + X)"}],"efforts":[],"modelEfforts":{},"fastModels":["f-alpha-x-low","f-alpha-x-high"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"direct","presentationMode":"gui","settingDefs":[],"modelFamilies":[{"model":"f-alpha-x-low","label":"Fusion","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}]},{"id":"sidekick","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"},{"id":"y","label":"Y"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"f-alpha-x-low","selections":{"lead":"alpha","sidekick":"x"}},{"model":"f-beta-x-low","selections":{"lead":"beta","sidekick":"x"}}]}]}"#
+}
+
+test "model choice resolves a config-bound Fast toggle to the fast carrier patch" {
+    let caps = mcz_config_fast_caps()
+    let input = ModelChoicePickerInput { agent_kind: "agent", model: "f-alpha-x-low", effort: .Some("low"), capabilities: caps.clone() }
+    let controls = model_choice_build_picker_controls(input)
+    let merged = model_choice_append_family_controls(controls, caps, "{\"model\":\"f-alpha-x-low\",\"effort\":\"low\"}", "paired-config-fast-test", false)
+    let mut_paired = 0u64
+    let mut_fast = 0u64
+    let mut_fast_selected = true
+    for control in merged {
+        if control.kind is .EffortContext && control.family_selection is .Some(_) { mut_paired += 1 }
+        if control.kind is .Toggle && control.label == "Fast" { mut_fast += 1; mut_fast_selected = control.is_selected }
+    }
+    assert mut_paired == 1 && mut_fast == 1 && !mut_fast_selected
+    let edit = model_choice_picker_edit(input, protocol.CrewPolicyFamilyEdit.Fast { value: true })
+    assert edit.has_patch && edit.origin == "family-resolved"
+    assert edit.patch.fast == .Some(true) && edit.patch.model is .None
+}
+
+test "model choice derives Effort and Fast display from the member tuple while carriers stay inert" {
+    let caps = mcz_family_caps()
+    let fast_controls = model_choice_build_picker_controls(ModelChoicePickerInput {
+        agent_kind: "agent", model: "f-alpha-x-low-fast", effort: .Some(""), fast: .Some(false), capabilities: caps.clone()
+    })
+    let fast = mcz_fast_toggle(fast_controls)
+    assert fast is .Some(toggle) && toggle.is_selected && toggle.disabled_reason == ""
+    assert mcz_control_of(fast_controls, .EffortContext) is .None
+    let plain_controls = model_choice_build_picker_controls(ModelChoicePickerInput {
+        agent_kind: "agent", model: "f-alpha-x-low", effort: .Some(""), fast: .Some(false), capabilities: caps
+    })
+    let effort = mcz_control_of(plain_controls, .EffortContext)
+    let .Some(panel) = effort else { assert false; return }
+    assert panel.efforts.len() == 2 && panel.effort_value == .Some("low")
+    assert panel.efforts[0].id == "low" && panel.efforts[1].id == "high"
+    let plain_fast = mcz_fast_toggle(plain_controls)
+    assert plain_fast is .Some(toggle) && !toggle.is_selected
+}
+
+test "model choice flips Fast off to the exact plain sibling with inert seeds" {
+    let edit = model_choice_picker_edit(ModelChoicePickerInput {
+        agent_kind: "agent", model: "f-alpha-x-low-fast", effort: .Some(""), fast: .Some(false), capabilities: mcz_family_caps()
+    }, protocol.CrewPolicyFamilyEdit.Fast { value: false })
+    assert edit.has_patch && edit.origin == "family-resolved"
+    assert edit.patch.model == .Some("f-alpha-x-low") && edit.patch.effort == .Some("") && edit.patch.fast == .Some(false)
+}
+
+test "model choice disables Fast with a reason when the opposite sibling is a hole" {
+    let input = ModelChoicePickerInput { agent_kind: "agent", model: "f-alpha-x-high", effort: .Some(""), fast: .Some(false), capabilities: mcz_family_caps() }
+    let controls = model_choice_build_picker_controls(input)
+    let fast = mcz_fast_toggle(controls)
+    assert fast is .Some(toggle) && !toggle.is_selected && !toggle.disabled_reason.is_empty()
+    let edit = model_choice_picker_edit(input, protocol.CrewPolicyFamilyEdit.Fast { value: true })
+    assert edit.rejected && !edit.has_patch && !edit.toast.is_empty()
+}
+
+test "model choice keeps a meaningful legacy override readable until an explicit corrective edit" {
+    let input = ModelChoicePickerInput { agent_kind: "agent", model: "f-alpha-x-low", effort: .Some("ultra"), fast: .Some(false), capabilities: mcz_family_caps() }
+    let controls = model_choice_build_picker_controls(input)
+    let effort = mcz_control_of(controls, .EffortContext)
+    assert effort is .Some(panel) && panel.efforts.len() == 2 && panel.effort_value == .Some("ultra")
+    let edit = model_choice_picker_edit(input, protocol.CrewPolicyFamilyEdit.Effort { value: "high" })
+    assert edit.has_patch && edit.origin == "family-resolved"
+    assert edit.patch.model == .Some("f-alpha-x-high") && edit.patch.effort == .Some("") && edit.patch.fast == .Some(false)
+}
+
+test "model choice falls back to the ordinary ladder for nonfamily models on a relation surface" {
+    let caps = "{\"models\":[{\"id\":\"solo\",\"label\":\"Solo\"},{\"id\":\"f-alpha-x-low\",\"label\":\"Fusion (Alpha Low + X)\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"solo\":[\"low\",\"high\"]},\"fastModels\":[\"solo\"],\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"direct\",\"presentationMode\":\"gui\",\"settingDefs\":[],\"modelFamilies\":[{\"model\":\"f-alpha-x-low\",\"label\":\"Fusion\",\"selectors\":[{\"id\":\"lead\",\"labelKey\":\"modelSelection.lead\",\"options\":[{\"id\":\"alpha\",\"label\":\"Alpha\"},{\"id\":\"beta\",\"label\":\"Beta\"}]},{\"id\":\"sidekick\",\"labelKey\":\"modelSelection.sidekick\",\"options\":[{\"id\":\"x\",\"label\":\"X\"},{\"id\":\"y\",\"label\":\"Y\"}]}],\"bindings\":{\"effort\":\"model\",\"fast\":\"model\"},\"members\":[{\"model\":\"f-alpha-x-low\",\"selections\":{\"lead\":\"alpha\",\"sidekick\":\"x\"},\"effort\":\"low\",\"fast\":false},{\"model\":\"f-alpha-x-high\",\"selections\":{\"lead\":\"alpha\",\"sidekick\":\"x\"},\"effort\":\"high\",\"fast\":false}]}]}"
+    let input = ModelChoicePickerInput { agent_kind: "agent", model: "solo", effort: .Some("low"), capabilities: caps }
+    let controls = model_choice_build_picker_controls(input)
+    let effort = mcz_control_of(controls, .EffortContext)
+    assert effort is .Some(panel) && panel.efforts.len() == 2 && panel.effort_value == .Some("low")
+    let edit = model_choice_picker_edit(input, protocol.CrewPolicyFamilyEdit.Effort { value: "high" })
+    assert edit.has_patch && edit.origin == "family-resolved"
+    assert edit.patch.effort == .Some("high") && edit.patch.model is .None
+}
+
+priv fn mcz_thread(kind: str, config: str, caps: str) -> ModelChoiceThreadState {
+    model_choice_prepare_thread(ModelChoiceThreadInput {
+        agent_kind: kind.clone(), agent_label: "Agent", presentation_mode: "gui",
+        config: config.clone(), capabilities: caps.clone()
+    })
+}
+
+test "model choice mints a fresh binding record with the exact owner on a family pick from a raw model" {
+    let config = "{\"model\":\"solo\",\"effort\":\"\",\"fast\":false,\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"agent\",\"presentationMode\":\"terminal\"},\"model\":\"pair-alpha-x\",\"inertValues\":{\"effort\":\"low\"}}}"
+    let state = mcz_thread("agent", config, mcz_encoded_caps())
+    let outcome = model_choice_thread_pick(state, "pair-alpha-x", "family")
+    assert outcome.changed
+    let config_out = protocol.model_choice_config_parse(outcome.config)
+    assert config_out.model == "pair-alpha-x"
+    let binding_raw = mcz_binding_raw(outcome.config)
+    let binding = std.json.Cursor.new(binding_raw)
+    assert binding.field("version")?.as_u64()? == 1 && binding.field("kind")?.as_str()? == "family-member"
+    assert binding.field("model")?.as_str()? == "pair-alpha-x"
+    let owner = binding.field("owner")?
+    assert owner.field("agentKind")?.as_str()? == "agent" && owner.field("presentationMode")?.as_str()? == "gui"
+    assert owner.get_field("agentInstanceId")?.is_none()
+    let inert = binding.field("inertValues")?
+    assert inert.field("effort")?.as_str()?.is_empty() && !inert.field("fast")?.as_bool()?
+    assert inert.get_field("thinking")?.is_none() && inert.get_field("contextSize")?.is_none()
+}

@@ -1,0 +1,120 @@
+namespace protocol
+
+priv fn mcn_pairs(raw: str) -> Vec<McnPair> {
+    let pairs: Vec<McnPair> = []
+    let row = std.json.Cursor.new(raw)
+    if !(mcn_kind(row) is .Some(.Object)) { return move pairs }
+    loop {
+        let next = row.next_field() catch { std.json.Bad { .. } => return move pairs }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => return move pairs }
+        pairs.push(McnPair { key, value: mcn_raw(field.value) })
+    }
+    move pairs
+}
+
+priv fn mcn_remap_record(raw: str, folded: std.OrderedMap<str, str>) -> str {
+    if trim_js(raw).is_empty() || raw == "null" { return raw.clone() }
+    let out = "{"
+    let seen = Set.new<str>()
+    for pair in mcn_pairs(raw) {
+        let key = pair.key.clone()
+        let target = key.clone()
+        let .Some(standard) = folded.get_view(key.clone()) else {
+            if seen.insert(target.clone()) {
+                if out.len() > 1 { out.push(",") }
+                out.push(std.json.encode(target))
+                out.push(":")
+                out.push(pair.value)
+            }
+            continue
+        }
+        target = standard.to_owned()
+        if seen.insert(target.clone()) {
+            if out.len() > 1 { out.push(",") }
+            out.push(std.json.encode(target))
+            out.push(":")
+            out.push(pair.value)
+        }
+    }
+    out.push("}")
+    move out
+}
+
+priv fn mcn_remap_list(raw: str, folded: std.OrderedMap<str, str>) -> str {
+    let row = std.json.Cursor.new(raw)
+    let values: Option<Vec<str>> = try row.decode<Vec<str>>()
+    let .Some(input) = values else { return raw.clone() }
+    let out: Vec<str> = []
+    for id in input {
+        let next = id.clone()
+        if folded.get_view(id.clone()) is .Some(standard) { next = standard.to_owned() }
+        if !out.contains(next) { out.push(move next) }
+    }
+    std.json.encode(out)
+}
+
+priv fn mcn_fold_models(caps_json: str, folded: std.OrderedMap<str, str>) -> str {
+    let out = "["
+    let row = std.json.Cursor.new(caps_json)
+    let present = row.opt_field("models") catch { std.json.Bad { .. } => return caps_json.clone() }
+    let .Some(list) = present else { return caps_json.clone() }
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return caps_json.clone() }
+        let .Some(item) = next else { break }
+        let kind = mcn_kind(item)
+        let id = ""
+        if kind is .Some(.Str) { id = item.as_str() catch { std.json.Bad { .. } => return caps_json.clone() } }
+        else if kind is .Some(.Object) { id = item.str_or("id", "") catch { std.json.Bad { .. } => return caps_json.clone() } }
+        if folded.contains(id) { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(mcn_raw(item))
+    }
+    out.push("]")
+    move out
+}
+
+/// Project a provider's declared suffix variants out of a capability catalog:
+/// advertised sibling models fold into their standard id with Fast enabled and
+/// their records/lists remap to the standard id.
+pub fn model_choice_project_capabilities(spec: ModelChoiceProviderSpec, caps_json: str) -> str {
+    let current = caps_json.clone()
+    for variant in spec.normalize.variants {
+        if variant.suffix.is_empty() { continue }
+        let entries = mcn_entries(current)
+        let ids: Vec<str> = []
+        for entry in entries.clone() { ids.push(entry.id.clone()) }
+        let folded = std.OrderedMap.new<str, str>()
+        for entry in entries {
+            if !mcn_is_variant(entry.id, variant.suffix) { continue }
+            let standard = entry.id[0..entry.id.len() - variant.suffix.len()].clone()
+            if ids.contains(standard.clone()) { folded.insert(entry.id.clone(), move standard) }
+        }
+        if folded.len() == 0 { continue }
+        let next = model_choice_json_set(current, "models", mcn_fold_models(current, folded))
+        let fast_raw = model_choice_json_get(current, "fastModels")
+        if fast_raw is .Some(raw) {
+            let row = std.json.Cursor.new(raw)
+            let values: Option<Vec<str>> = try row.decode<Vec<str>>()
+            if values is .Some(list) {
+                let fast: Vec<str> = []
+                for id in list {
+                    if folded.contains(id.clone()) { continue }
+                    if !fast.contains(id) { fast.push(id.clone()) }
+                }
+                folded.for_each { _key, standard => if !fast.contains(standard.clone()) { fast.push(standard.clone()) } }
+                next = model_choice_json_set(next, "fastModels", std.json.encode(fast))
+            }
+        }
+        for field in ["modelEfforts", "modelDefaultEfforts", "modelContextSizes"] {
+            if model_choice_json_get(current, field) is .Some(raw) {
+                next = model_choice_json_set(next, field, mcn_remap_record(raw, folded))
+            }
+        }
+        if model_choice_json_get(current, "thinkingModels") is .Some(raw) {
+            next = model_choice_json_set(next, "thinkingModels", mcn_remap_list(raw, folded))
+        }
+        current = move next
+    }
+    move current
+}

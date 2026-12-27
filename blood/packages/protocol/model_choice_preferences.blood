@@ -1,0 +1,43 @@
+namespace protocol
+
+/// Read one per-model effort/Fast preference entry.
+pub fn model_choice_preference_read(preferences_json: str, model: str) -> Option<ModelChoicePreference> {
+    let .Some(entry) = model_choice_json_get(preferences_json, model) else { return .None }
+    let row = std.json.Cursor.new(entry)
+    let result: Option<ModelChoicePreference> = try mcj_read_preference(row)
+    result
+}
+
+priv fn mcj_read_preference(row: std.json.Cursor) -> ModelChoicePreference fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return ModelChoicePreference {} }
+    ModelChoicePreference { effort: row.opt_str("effort")?, fast: row.opt_bool("fast")? }
+}
+
+/// Serialize one preference entry.
+pub fn model_choice_preference_json(preference: ModelChoicePreference) -> str {
+    let out = "{"
+    if preference.effort is .Some(value) { mcj_append(mut out, "effort", std.json.encode(value)) }
+    if preference.fast is .Some(value) { mcj_append(mut out, "fast", if value { "true" } else { "false" }) }
+    out.push("}")
+    move out
+}
+
+/// Update one provider/model preference inside a settings document while
+/// preserving every unrelated setting. Empty model ids are ignored.
+pub fn model_choice_set_provider_model_preference(settings_json: str, agent_kind: str, model: str, preference: ModelChoicePreference) -> str {
+    if trim_js(model).is_empty() { return if trim_js(settings_json).is_empty() { "{}" } else { settings_json.clone() } }
+    let base = if trim_js(settings_json).is_empty() { "{}" } else { settings_json.clone() }
+    let all = model_choice_json_get(base, "providerModelPreferences") ?? "{}"
+    let by_kind = model_choice_json_get(all, agent_kind) ?? "{}"
+    let updated_kind = model_choice_json_set(by_kind, model, model_choice_preference_json(preference))
+    let updated_all = model_choice_json_set(all, agent_kind, updated_kind)
+    model_choice_json_set(base, "providerModelPreferences", updated_all)
+}
+
+/// Build the preference recorded after a config write: nonempty effort and
+/// every own-present Fast value.
+pub fn model_choice_preference_from_config(config: ModelChoiceConfig) -> ModelChoicePreference {
+    let effort: Option<str> = .None
+    if config.effort is .Some(value) && !value.is_empty() { effort = .Some(value.clone()) }
+    ModelChoicePreference { effort, fast: config.fast }
+}

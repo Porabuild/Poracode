@@ -7814,5 +7814,117 @@
         ]
       }
     }
+  },
+  "model-choice-buildmodelpickercontrols-contextreload": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/model_choice_aliases.blood",
+      "packages/protocol/model_choice_binding.blood",
+      "packages/protocol/model_choice_capability.blood",
+      "packages/protocol/model_choice_equality.blood",
+      "packages/protocol/model_choice_family.blood",
+      "packages/protocol/model_choice_json.blood",
+      "packages/protocol/model_choice_normalize.blood",
+      "packages/protocol/model_choice_preferences.blood",
+      "packages/protocol/model_choice_projection.blood",
+      "packages/state/model_choice_controls.blood",
+      "packages/state/model_choice_events.blood",
+      "packages/state/model_choice_menu.blood"
+    ],
+    "checks": [
+      "packages/protocol/model_choice_rules_tests.blood#model choice context reload confirms only started declared surfaces",
+      "packages/state/model_choice_persist_tests.blood#model choice applies context changes silently before the session starts",
+      "packages/state/model_choice_persist_tests.blood#model choice applies context changes silently for providers that do not declare the behavior",
+      "packages/state/model_choice_persist_tests.blood#model choice confirms a context change on a started session when the provider declares it"
+    ],
+    "suites": {
+      "src/renderer/components/thread/buildModelPickerControls.contextReload.test.ts": {
+        "digest": "1859e4259e101e3e520ee8b17d4d2b2c29458907b03d1a11e274640a8dd5a0a3",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "model-choice-buildmodelpickercontrols": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/model_choice_aliases.blood",
+      "packages/protocol/model_choice_binding.blood",
+      "packages/protocol/model_choice_capability.blood",
+      "packages/protocol/model_choice_equality.blood",
+      "packages/protocol/model_choice_family.blood",
+      "packages/protocol/model_choice_json.blood",
+      "packages/protocol/model_choice_normalize.blood",
+      "packages/protocol/model_choice_preferences.blood",
+      "packages/protocol/model_choice_projection.blood",
+      "packages/state/model_choice_controls.blood",
+      "packages/state/model_choice_events.blood",
+      "packages/state/model_choice_menu.blood"
+    ],
+    "checks": [
+      "packages/protocol/model_choice_rules_tests.blood#model choice family edit resolver clears only stale config-bound Fast carriers",
+      "packages/protocol/model_choice_rules_tests.blood#model choice patch clears effort when the next model has no tiers of its own",
+      "packages/protocol/model_choice_rules_tests.blood#model choice patch clears inherited context when the next model has no window and no default",
+      "packages/protocol/model_choice_rules_tests.blood#model choice patch forces Fast off when the account cannot use fast mode",
+      "packages/protocol/model_choice_rules_tests.blood#model choice patch keeps a shared context size when the next model advertises it",
+      "packages/protocol/model_choice_rules_tests.blood#model choice patch preserves valid effort when switching models",
+      "packages/protocol/model_choice_rules_tests.blood#model choice patch resets effort to the declared default rather than the first tier",
+      "packages/protocol/model_choice_rules_tests.blood#model choice patch resets effort when the next model does not support it",
+      "packages/protocol/model_choice_rules_tests.blood#model choice picked patch honors bracketed thinking and clamps unsupported thinking",
+      "packages/state/model_choice_menu_tests.blood#model choice drops an unnamed surface whose only catalog entry is the synthetic auto model",
+      "packages/state/model_choice_menu_tests.blood#model choice drops ordinary rows without a real model",
+      "packages/state/model_choice_menu_tests.blood#model choice expands one unnamed surface per presentation mode when catalogs differ",
+      "packages/state/model_choice_menu_tests.blood#model choice keeps ACP runtime identity internal while showing the canonical label",
+      "packages/state/model_choice_menu_tests.blood#model choice keeps the ordinary single row when an override redeclares the root catalog",
+      "packages/state/model_choice_menu_tests.blood#model choice keeps the running model in the picker list so it can be labeled",
+      "packages/state/model_choice_menu_tests.blood#model choice keeps the running model when the provider hides it by default",
+      "packages/state/model_choice_menu_tests.blood#model choice omits an installed SDK visibility surface before it is authenticated",
+      "packages/state/model_choice_menu_tests.blood#model choice omits the SDK surface when the requested picker is terminal only",
+      "packages/state/model_choice_menu_tests.blood#model choice shows a single SDK visibility surface when the SDK variant is present",
+      "packages/state/model_choice_menu_tests.blood#model choice still hides other models and drops ids the surface no longer advertises",
+      "packages/state/model_choice_menu_tests.blood#model choice uses SDK visibility defaults until an explicit list overrides them",
+      "packages/state/model_choice_menu_tests.blood#model choice uses the SDK visibility key independently from other runtime keys",
+      "packages/state/model_choice_persist_tests.blood#model choice clears the active Crew in the same config write as an ordinary model pick",
+      "packages/state/model_choice_persist_tests.blood#model choice drops the record as a binding-only persist on a same-UID exact member re-pick",
+      "packages/state/model_choice_persist_tests.blood#model choice drops the record when a same-value edit empties it",
+      "packages/state/model_choice_persist_tests.blood#model choice keeps an unresolvable raw pick effect-free",
+      "packages/state/model_choice_persist_tests.blood#model choice keeps independent carriers when picking a sibling pair",
+      "packages/state/model_choice_persist_tests.blood#model choice keeps own false and empty carriers through the composer selections",
+      "packages/state/model_choice_persist_tests.blood#model choice mints with the thread actual instance id",
+      "packages/state/model_choice_persist_tests.blood#model choice never mints through an exact member pick and drops an existing record",
+      "packages/state/model_choice_persist_tests.blood#model choice persists a record drop for a raw same-UID re-pick and skips a no-record re-pick",
+      "packages/state/model_choice_persist_tests.blood#model choice revokes only the touched axis on a same-value effort edit",
+      "packages/state/model_choice_persist_tests.blood#model choice routes a registered family selector edit through the same seam",
+      "packages/state/model_choice_persist_tests.blood#model choice selects the exact representative for an exact favorite of the representative",
+      "packages/state/model_choice_persist_tests.blood#model choice skips a matching family-row retain and persists a stale drop",
+      "packages/state/model_choice_persist_tests.blood#model choice treats a projected family-row click inside the family as a no-op that preserves the member",
+      "packages/state/model_choice_tests.blood#model choice derives Effort and Fast display from the member tuple while carriers stay inert",
+      "packages/state/model_choice_tests.blood#model choice disables Fast with a reason when the opposite sibling is a hole",
+      "packages/state/model_choice_tests.blood#model choice does not add a registration-only carrier to ordinary models",
+      "packages/state/model_choice_tests.blood#model choice falls back to the ordinary ladder for nonfamily models on a relation surface",
+      "packages/state/model_choice_tests.blood#model choice flips Fast off to the exact plain sibling with inert seeds",
+      "packages/state/model_choice_tests.blood#model choice keeps a meaningful legacy override readable until an explicit corrective edit",
+      "packages/state/model_choice_tests.blood#model choice keeps the ordinary Fast toggle beside the paired control and preserves context fields",
+      "packages/state/model_choice_tests.blood#model choice leaves the Fast toggle enabled when fast mode is available",
+      "packages/state/model_choice_tests.blood#model choice marks Fast disabled with a reason when the account is gated",
+      "packages/state/model_choice_tests.blood#model choice mints a fresh binding record with the exact owner on a family pick from a raw model",
+      "packages/state/model_choice_tests.blood#model choice normalizes a profile's encoded model before building controls",
+      "packages/state/model_choice_tests.blood#model choice offers the workflow toggle only for supporting models with a generic fallback label",
+      "packages/state/model_choice_tests.blood#model choice resolves a config-bound Fast toggle to the fast carrier patch",
+      "packages/state/model_choice_tests.blood#model choice restores and records per-model effort and Fast choices for active threads",
+      "packages/state/model_choice_tests.blood#model choice routes Crew lead changes through toolbar normalization with one preserved crew write",
+      "packages/state/model_choice_tests.blood#model choice turns workflow mode off when the thread switches to a model without it"
+    ],
+    "suites": {
+      "src/renderer/components/thread/buildModelPickerControls.test.ts": {
+        "digest": "cbd832051395477489439e708221b36e2c6a9624e9a827e2437e88f2192244b1",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+          48, 49, 50, 51, 52, 53, 54
+        ]
+      }
+    }
   }
 }

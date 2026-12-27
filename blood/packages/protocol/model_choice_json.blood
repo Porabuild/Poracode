@@ -1,0 +1,286 @@
+namespace protocol
+
+/// Host-declared model-id normalization and provider-surface metadata.
+/// Shared code reads these declarations and never branches on a provider or
+/// model name.
+pub struct ModelChoiceVariantSuffix {
+    pub suffix: str
+    pub fast: bool = true
+}
+
+pub struct ModelChoiceEncodedRule {
+    pub agent_kind: str = ""
+    pub runtime_label: str = ""
+    pub migrations: Vec<CrewPolicyModelAlias> = []
+    pub effort_suffixes: Vec<str> = []
+    pub fast_suffix: str = ""
+    pub thinking_suffix: str = ""
+}
+
+pub struct ModelChoiceNormalizeSpec {
+    pub aliases: Vec<CrewPolicyModelAlias> = []
+    pub variants: Vec<ModelChoiceVariantSuffix> = []
+    pub encoded: Vec<ModelChoiceEncodedRule> = []
+}
+
+pub struct ModelChoiceProviderSpec {
+    pub kind: str = ""
+    pub legacy_terminal_runtime_label: str = ""
+    pub offer_all_presentation_modes_in_picker: bool = false
+    pub group_picker_runtimes: bool = false
+    pub retired_picker_kinds: Vec<str> = []
+    pub legacy_gui_runtime_variant: str = ""
+    pub default_fast_enabled: bool = true
+    pub model_family_selector: bool = false
+    pub normalize: ModelChoiceNormalizeSpec = ModelChoiceNormalizeSpec {}
+}
+
+/// One resolved config edit. Present fields are written; absent fields are
+/// left to the surrounding config merge.
+pub struct ModelChoiceConfigPatch {
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub context_size: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub workflows: Option<bool> = .None
+    pub approval_policy: Option<str> = .None
+}
+
+pub struct ModelChoiceCurrentConfig {
+    pub effort: Option<str> = .None
+    pub context_size: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub approval_policy: Option<str> = .None
+    pub normalized_approval_policy: Option<str> = .None
+}
+
+pub struct ModelChoicePicked {
+    pub model: str
+    pub effort: Option<str> = .None
+    pub context_size: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+}
+
+pub struct ModelChoiceFallback {
+    pub effort: Option<str> = .None
+    pub context_size: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub workflows: Option<bool> = .None
+    pub approval_policy: Option<str> = .None
+    pub normalized_approval_policy: Option<str> = .None
+}
+
+pub struct ModelChoiceOverrides {
+    pub effort: Option<str> = .None
+    pub context_size: Option<str> = .None
+    pub fast: Option<bool> = .None
+}
+
+pub struct ModelChoicePreference {
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+}
+
+@derive(Copy)
+pub struct ModelChoiceContextReload {
+    pub confirm: bool = false
+    pub stops_subagents: bool = false
+}
+
+/// Typed view of one thread/draft config document. Own-present empty strings
+/// and `false` stay distinct from absence.
+pub struct ModelChoiceConfig {
+    pub model: str = ""
+    pub effort: Option<str> = .None
+    pub context_size: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub workflows: Option<bool> = .None
+    pub approval_policy: Option<str> = .None
+    pub mode: Option<str> = .None
+    pub runtime_variant: Option<str> = .None
+    pub selection_binding: Option<str> = .None
+    pub crew: Option<str> = .None
+}
+
+priv fn mcj_raw_strict(row: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes)?
+}
+
+priv fn mcj_raw(row: std.json.Cursor) -> str {
+    let kind: Option<std.json.Kind> = try row.kind()
+    if kind is .Some(.Null) { return "null" }
+    let value: Option<str> = try mcj_raw_strict(row)
+    value ?? ""
+}
+
+priv fn mcj_opt_raw(row: std.json.Cursor, key: str) -> Option<str> {
+    let field = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = field else { return .None }
+    let kind: Option<std.json.Kind> = try value.kind()
+    if kind is .Some(.Null) { return .Some("null") }
+    .Some(mcj_raw(value))
+}
+
+priv fn mcj_fields(raw: str) -> std.OrderedMap<str, str> {
+    let fields = std.OrderedMap.new<str, str>()
+    if trim_js(raw).is_empty() { return move fields }
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return move fields }
+    if !(kind is .Object) { return move fields }
+    loop {
+        let next = row.next_field() catch { std.json.Bad { .. } => return move fields }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => return move fields }
+        fields.insert(move key, mcj_raw(field.value))
+    }
+    move fields
+}
+
+priv fn mcj_fields_json(fields: std.OrderedMap<str, str>) -> str {
+    let out = "{"
+    fields.for_each { key, value =>
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(value.clone())
+    }
+    out.push("}")
+    move out
+}
+
+/// Read one raw JSON value by key; None when absent or malformed.
+pub fn model_choice_json_get(raw: str, key: str) -> Option<str> {
+    let fields = mcj_fields(raw)
+    if fields.get_view(key) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+/// Set one raw JSON value, preserving every other top-level field.
+pub fn model_choice_json_set(raw: str, key: str, value_json: str) -> str {
+    let fields = mcj_fields(raw)
+    fields.insert(key.clone(), value_json.clone())
+    mcj_fields_json(fields)
+}
+
+/// Remove one top-level key; absent or malformed input stays unchanged.
+pub fn model_choice_json_remove(raw: str, key: str) -> str {
+    let fields = mcj_fields(raw)
+    let removed: Option<str> = fields.remove(key)
+    if removed is .None { return if trim_js(raw).is_empty() { "{}" } else { raw.clone() } }
+    mcj_fields_json(fields)
+}
+
+/// Merge two top-level JSON objects; overlay fields replace base fields.
+pub fn model_choice_json_overlay(base: str, overlay: str) -> str {
+    let fields = mcj_fields(base)
+    let extra = mcj_fields(overlay)
+    extra.for_each { key, value => fields.insert(key.clone(), value.clone()) }
+    mcj_fields_json(fields)
+}
+
+priv fn mcj_same_cursor(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = a.kind()?
+    if b.kind()? != kind { return false }
+    match kind {
+        .Null => true
+        .Bool => a.as_bool()? == b.as_bool()?
+        .Number => a.as_f64()? == b.as_f64()?
+        .Str => a.as_str()? == b.as_str()?
+        .Array => {
+            let source = a
+            let to = b
+            while source.next_elem()? is .Some(item) {
+                let .Some(other) = to.next_elem()? else { return false }
+                if !mcj_same_cursor(item, other)? { return false }
+            }
+            to.next_elem()?.is_none()
+        }
+        .Object => {
+            let source = a
+            let to = b
+            let keys = Set.new<str>()
+            while source.next_field()? is .Some(entry) {
+                let key = entry.key_str()?
+                let .Some(other) = b.get_field(key)? else { return false }
+                if !keys.insert(key.clone()) || !mcj_same_cursor(entry.value, other)? { return false }
+            }
+            while to.next_field()? is .Some(entry) {
+                if !keys.remove(entry.key_str()?) { return false }
+            }
+            keys.is_empty()
+        }
+    }
+}
+
+/// Deep JSON equality: object order is ignored, arrays stay ordered.
+pub fn model_choice_json_same(left: str, right: str) -> bool {
+    let a = std.json.Cursor.new(if trim_js(left).is_empty() { "null" } else { left })
+    let b = std.json.Cursor.new(if trim_js(right).is_empty() { "null" } else { right })
+    let result: Option<bool> = try mcj_same_cursor(a, b)
+    result ?? false
+}
+
+priv fn mcj_parse_config(raw: str) -> ModelChoiceConfig fails { std.json.Bad } {
+    let row = std.json.Cursor.new(if trim_js(raw).is_empty() { "{}" } else { raw })
+    if !(row.kind()? is .Object) { return ModelChoiceConfig {} }
+    ModelChoiceConfig {
+        model: row.str_or("model", "")?,
+        effort: row.opt_str("effort")?,
+        context_size: row.opt_str("contextSize")?,
+        fast: row.opt_bool("fast")?,
+        thinking: row.opt_bool("thinking")?,
+        workflows: row.opt_bool("workflows")?,
+        approval_policy: row.opt_str("approvalPolicy")?,
+        mode: row.opt_str("mode")?,
+        runtime_variant: row.opt_str("runtimeVariant")?,
+        selection_binding: mcj_opt_raw(row, "selectionBinding"),
+        crew: mcj_opt_raw(row, "crew")
+    }
+}
+
+/// Parse the known config fields; malformed input reads as an empty config.
+pub fn model_choice_config_parse(raw: str) -> ModelChoiceConfig {
+    let result: Option<ModelChoiceConfig> = try mcj_parse_config(raw)
+    result ?? ModelChoiceConfig {}
+}
+
+/// Serialize one config patch with only its present fields.
+pub fn model_choice_config_patch_json(patch: ModelChoiceConfigPatch) -> str {
+    let out = "{"
+    if patch.model is .Some(value) { mcj_append(mut out, "model", std.json.encode(value)) }
+    if patch.effort is .Some(value) { mcj_append(mut out, "effort", std.json.encode(value)) }
+    if patch.context_size is .Some(value) { mcj_append(mut out, "contextSize", std.json.encode(value)) }
+    if patch.fast is .Some(value) { mcj_append(mut out, "fast", if value { "true" } else { "false" }) }
+    if patch.thinking is .Some(value) { mcj_append(mut out, "thinking", if value { "true" } else { "false" }) }
+    if patch.workflows is .Some(value) { mcj_append(mut out, "workflows", if value { "true" } else { "false" }) }
+    if patch.approval_policy is .Some(value) { mcj_append(mut out, "approvalPolicy", std.json.encode(value)) }
+    out.push("}")
+    move out
+}
+
+priv fn mcj_append(mut out: str, key: str, value_json: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+}
+
+/// Overlay a patch onto a config document.
+pub fn model_choice_config_apply_patch(raw: str, patch: ModelChoiceConfigPatch) -> str {
+    let base = if trim_js(raw).is_empty() { "{}" } else { raw.clone() }
+    model_choice_json_overlay(base, model_choice_config_patch_json(patch))
+}
+
+/// Remove the selection binding before a mutation computes its next record.
+pub fn model_choice_config_strip_binding(raw: str) -> str {
+    model_choice_json_remove(raw, "selectionBinding")
+}
+
+/// Set the raw crew value (an object or `null`).
+pub fn model_choice_config_set_crew(raw: str, crew_json: str) -> str {
+    model_choice_json_set(raw, "crew", crew_json)
+}
