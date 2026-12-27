@@ -204,6 +204,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.voice_tick()
     if s.composer.host != s.connection.host_id {
         s.media.clear(mut s.connection)
+        s.additions=state.ToolMenu {learning:state.ThreadLearning {serial:s.additions.learning.serial+1}}
         s.navigation = Navigation {}
         s.selection = TranscriptSelection { serial: s.selection.serial + 1 }
         s.git = GitPanel {}
@@ -222,6 +223,7 @@ pub fn Model.reconcile(mut s: Model) {
     if s.connection.phase == .Live {
         s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
         s.prefs.complete(mut s.connection)
+        if s.media.menu {s.refresh_additions()}
         if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
     }
     if s.workflow.open {

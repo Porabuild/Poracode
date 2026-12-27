@@ -2230,5 +2230,143 @@
         "cases": [1, 8]
       }
     }
+  },
+  "built-in-tool-handoff": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/composer_tools.blood",
+      "packages/state/composer_tools.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/state/selection.blood",
+      "packages/ui_app/composer_add.blood"
+    ],
+    "checks": [
+      "packages/protocol/composer_tools_tests.blood#handoff carries enabled tools",
+      "packages/protocol/composer_tools_tests.blood#composer toggle snapshots",
+      "packages/state/composer_tools_tests.blood#switching agents carries only reachable tools"
+    ],
+    "suites": {
+      "src/renderer/components/composer/carryOverMcpConfig.test.ts": {
+        "digest": "af4c686749ef288d1a62dbbc8f590be2a2dafe62da81283c3ba424af218aef31",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "host-tool-scope": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/composer_tools.blood",
+      "packages/state/composer_tools.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/state/selection.blood",
+      "packages/ui_app/composer_add.blood"
+    ],
+    "checks": [
+      "packages/protocol/composer_tools_tests.blood#computer use availability",
+      "packages/protocol/composer_tools_tests.blood#standing tool defaults",
+      "packages/protocol/composer_tools_tests.blood#built-in launch flags",
+      "packages/state/composer_tools_tests.blood#an active run shows",
+      "packages/state/composer_tools_tests.blood#a draft changes only a declared standing default"
+    ],
+    "suites": {
+      "src/renderer/components/composer/computerUseScope.test.ts": {
+        "digest": "fe5516ba7bb46bae85e21db96e7dd4cffed1bf813e236cfd9d40d69857c6da6d",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/components/composer/ComposerAddMenu.test.tsx": {
+        "digest": "81011108d0b7ffee79d4cb19fda35ee0365f83d918fc5ade578b8e087e9104ba",
+        "cases": [9]
+      }
+    }
+  },
+  "add-menu-projection": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/composer_tools.blood",
+      "packages/state/composer_tools.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/state/selection.blood",
+      "packages/ui_app/composer_add.blood",
+      "packages/state/picker.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/ui_app/controls.blood"
+    ],
+    "checks": [
+      "packages/state/composer_tools_tests.blood#the plan action follows",
+      "packages/ui_app/composer_add_tests.blood#Plan toggles in either direction",
+      "packages/ui_app/composer_add_tests.blood#disabling the Plan control",
+      "packages/ui_app/composer_add_tests.blood#file access may be missing",
+      "packages/ui_app/composer_add_tests.blood#compact submenus show"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ComposerAddMenu.test.tsx": {
+        "digest": "81011108d0b7ffee79d4cb19fda35ee0365f83d918fc5ade578b8e087e9104ba",
+        "cases": [4]
+      }
+    }
+  },
+  "composer-memory-status": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_learning.blood",
+      "packages/protocol/composer_memory.blood",
+      "packages/state/preferences.blood",
+      "packages/ui_app/composer_add.blood",
+      "packages/shell_desktop/learning.blood",
+      "packages/shell_desktop/worker.blood"
+    ],
+    "checks": [
+      "packages/state/composer_learning_tests.blood#memory status hides totals",
+      "packages/state/composer_learning_tests.blood#composer memory edits merge",
+      "packages/state/composer_learning_tests.blood#only an acknowledged local memory mode",
+      "packages/protocol/composer_memory_tests.blood#composer memory supports only status",
+      "packages/ui_app/composer_add_tests.blood#compact submenus show"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ComposerAddMenu.test.tsx": {
+        "digest": "81011108d0b7ffee79d4cb19fda35ee0365f83d918fc5ade578b8e087e9104ba",
+        "cases": [34, 35, 36, 37]
+      }
+    }
+  },
+  "composer-tool-workflows": {
+    "complete": false,
+    "features": ["component:composer", "component:mobileComposer", "component:mcp"],
+    "implementation": [
+      "packages/protocol/composer_tools.blood",
+      "packages/state/composer_tools.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/state/selection.blood",
+      "packages/ui_app/composer_add.blood",
+      "packages/state/composer_learning.blood",
+      "packages/protocol/composer_memory.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/ui_app/attachments.blood"
+    ],
+    "checks": [
+      "tests/composer-tools.test.mjs#thread add menu at",
+      "tests/composer-tools.test.mjs#plan remains an in-place",
+      "packages/ui_app/composer_add_tests.blood#Plan toggles in either direction",
+      "packages/ui_app/composer_add_tests.blood#compact submenus show",
+      "packages/ui_app/composer_add_tests.blood#the compact sheet grip",
+      "packages/ui_app/composer_add_tests.blood#composer menus on phone",
+      "packages/state/composer_tools_tests.blood#an active run shows",
+      "packages/state/composer_tools_tests.blood#a draft changes only a declared standing default",
+      "tests/managed.py#composer reads memory status"
+    ],
+    "suites": {
+      "src/renderer/components/composer/ComposerAddMenu.test.tsx": {
+        "digest": "81011108d0b7ffee79d4cb19fda35ee0365f83d918fc5ade578b8e087e9104ba",
+        "cases": [1, 2, 3, 11, 14, 15, 16, 17, 24, 26, 28, 31]
+      }
+    }
   }
 }

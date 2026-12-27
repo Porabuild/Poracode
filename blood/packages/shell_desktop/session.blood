@@ -91,6 +91,14 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,
         let socket = synchronize(mut model, thread, panel)?
         defer { transport_native.Socket.close(move socket) }
         if options.scene=="settings-appearance" {model.open_options("appearance",true)}
+        if options.scene=="composer-memory" && model.managed {
+            model.media_action(.Show)
+            model.media_action(.Pane(.Memory))
+            let .Some(job)=model.additions.learning.take(model.connection) else {fail .IPC}
+            let result=read_learning(control,job)
+            if !model.additions.learning.accept(model.connection,result.serial,result.data,model.catalog) ||
+                model.additions.learning.status.is_none() {fail .IPC}
+        }
         if !options.script.is_empty() { prime_layout(mut model, options.size ?? hero.capture.Size { width: 1440, height: 900 })? }
         std.sys.Stdio.write_out("Managed session connected. Protocol ${protocol.VERSION}, snapshot ${model.connection.cursor}.\n")?
         if options.scene == "remote" && std.sys.Env.var("PORACODE_CAPTURE_SET") is .Some(plan) {

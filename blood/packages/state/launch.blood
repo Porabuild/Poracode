@@ -56,6 +56,13 @@ pub fn Connection.handoff_files(mut s:Connection,row:Thread,choice:Selection,pro
     let handoff = s.identity("handoff")
     let draft = choice.draft(choice,row.project,prompt)
     draft.attachments=files.clone()
+    let .Some(surface)=s.controls(choice) else {return false}
+    let wsl=(std.json.Cursor.new(location).str_or("kind","")??"")=="wsl"
+    let .Ok(flags)=try protocol.carried_tools(surface.raw,choice.presentation,wsl,row.config) else {return false}
+    let .Ok(pinned)=try protocol.explicit_tools(flags) else {return false}
+    let saved:Option<str> = try launch_tools(draft.saved,pinned)
+    let .Some(defaults)=saved else {return false}
+    draft.saved=move defaults
     let .Ok(segments)=try protocol.prompt_segments(prompt,files) else {return false}
     let .Ok(start) = try start_body(draft,message) else { return false }
     let config = protocol.field_json(std.json.Cursor.new(start),"config") ?? ""

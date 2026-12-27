@@ -67,7 +67,7 @@ def host(source, replace):
         // The mobile pill and the expanded editor have different routes.
         // Transfer focus on this gesture, before another key can be lost.
         if (compact && !b.isConnected && !destroyed &&
-            (document.activeElement===document.body || document.activeElement===surfaceEl)) {
+            (document.activeElement===document.body || document.activeElement===access.parentNode)) {
           const field=access.querySelector('textarea:not([data-collapsed]):not([data-editor]):not([data-commit])')
           if (field && !field.disabled && !access.inert) field.focus({preventScroll:true})
           return

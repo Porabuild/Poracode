@@ -93,6 +93,7 @@ pub struct Model {
     pub audio:state.AudioSettings=state.AudioSettings {}
     pub voice:state.Voice=state.Voice {}
     pub media:state.Media=state.Media {}
+    pub additions:state.ToolMenu=state.ToolMenu {}
     pub pictures:Map<u32,Texture> = Map.new()
     pub voice_job:state.VoiceJob=state.VoiceJob.new()
     pub workflow:state.Workflow = state.Workflow.new()

@@ -33,9 +33,9 @@ def isolated(folder, namespace):
                 PORACODE_CREDSTORE_TEST_VAULT_DIR=str(folder / "vault"))
 
 
-def run(folder, env, expect_ok=True, output=None):
+def run(folder, env, expect_ok=True, output=None, scene="workspace"):
     target = output or folder / "test.png"
-    result = subprocess.run([APP, "--scene", "workspace", "--size", "1280x800",
+    result = subprocess.run([APP, "--scene", scene, "--size", "1280x800",
                              "--theme", "dark", "--scale", "2", "--snap", target],
                             cwd=folder, env=env, capture_output=True, timeout=50)
     for forbidden in (b"pairingUrl", b"#token=", b"accessToken", b"refreshToken", b"keyBase64"):
@@ -136,6 +136,10 @@ def exercise(folder, window):
     assert read_record(record)["generation"] != first["generation"]
     assert state.read_bytes() == provenance
     print("PASS  desktop admission, delegated grant, HTTP, WS, clean stop and restart")
+    run(folder, env, scene="composer-memory")
+    assert read_record(record)["phase"] == "stopped"
+    assert state.read_bytes() == provenance
+    print("PASS  composer reads memory status on the private managed control connection")
     exercise_preferences(folder, env, root)
     if window:
         exercise_loss(folder, env, record)

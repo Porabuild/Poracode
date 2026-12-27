@@ -20,6 +20,9 @@ priv fn draw_selected(s:Model,mut v:ui.View<Msg>,handle:u32,width:f32,height:f32
 
 @derive(Copy)
 pub enum MediaAction {
+    Pane {target:state.AddPane}
+    Plugin {index:u64,generation:u64}
+    EnableMemory,Train,Learn,Manage
     Show,Close,File,Cancel,Plan,Preview {handle:u32},Remove {handle:u32},Retry
 }
 
@@ -27,29 +30,48 @@ pub fn Model.media_action(mut s:Model,event:MediaAction) {
     match event {
         .Close=>{s.media.menu=false;s.media.preview=0}
         .Show=>{
-            if s.can_edit() && s.media.available && s.connection.permits("attachment-upload") {
+            if s.can_edit() && s.media.available && s.connection.phase==.Live {
                 s.media.menu=true
+                s.refresh_additions()
+                s.additions.pane=.Root
             }
         }
         .File=>{
-            if !s.media.menu {return}
+            if !s.media.menu || s.additions.pane!=.Root || !s.additions.available {return}
             s.media.menu=false
             let _=s.request_files(true)
         }
         .Plan=>{
-            if !s.media.menu {return}
+            if !s.media.menu || s.additions.pane!=.Root || s.composer.current.blocked {return}
             s.media.menu=false
-            if !s.can_edit() {return}
-            let choice=s.composer.current.selection
-            let .Some(slot)=s.connection.resolve(choice) else {return}
-            let modes=s.connection.providers[slot.provider].surfaces[slot.surface].modes
-            if !modes.contains("plan") || modes.len()<2 {return}
-            let next=if choice.mode=="plan" {
-                let .Some(index)=modes.find_index {entry=>entry!="plan"} else {return}
-                modes[index].clone()
-            } else {"plan"}
-            s.composer.current.selection.mode=move next
-            s.composer.current.selection.edits=s.composer.current.selection.edits|state.EDIT_MODE
+            if s.can_edit() { let _=s.connection.toggle_plan(mut s.composer.current.selection) }
+        }
+        .Pane(pane)=>{
+            if !s.media.menu {return}
+            s.additions.pane=pane
+            if pane==.Memory {let _=s.additions.learning.request(s.connection,.Status)}
+        }
+        .EnableMemory | .Train | .Learn=>{
+            if !s.media.menu || s.additions.pane!=.Memory {return}
+            if event is .Learn {
+                let .Some(summary)=s.additions.learning.status else {return}
+                let mode=if summary.learns {protocol.LearningAction.Recall} else {protocol.LearningAction.Learn}
+                let _=s.additions.learning.request(s.connection,mode)
+            } else {
+                let key=if event is .EnableMemory {"enabled"} else {"learning"}
+                let _=s.additions.learning.toggle(mut s.connection,mut s.prefs,key)
+            }
+        }
+        .Plugin {index,generation}=>{
+            if s.media.menu {let _=s.additions.toggle(mut s.connection,mut s.prefs,index,generation)}
+        }
+        .Manage=>{
+            if s.surface==.ChatSidebar || !s.media.menu {return}
+            let section=match s.additions.pane {
+                .Memory=>"memory",.Servers=>"mcpServers",.Plugins=>"plugins",_=>return
+            }
+            s.media.menu=false
+            s.open_options(section,true)
         }
         .Cancel=>s.media.transfer.cancel(mut s.connection)
         .Retry=>s.send()
@@ -86,7 +108,7 @@ pub fn Model.transfer_tick(mut s:Model) {
 }
 
 pub fn plus_button(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
-    let disabled=s.media.transfer.busy() || s.connection.sending || !s.connection.permits("attachment-upload")
+    let disabled=s.media.transfer.busy() || s.connection.sending || s.connection.phase!=.Live
     let size=if small {32.0f32} else {36.0f32}
     let style=ui.Style {
         radius:size*0.5,bg:if small {.Some(hero.ink(hero.core.with_alpha(t.foreground,0.07)))} else {.None}
@@ -145,35 +167,6 @@ pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) 
     }
 }
 
-priv fn can_plan(s:Model) -> bool {
-    let .Some(slot)=s.connection.resolve(s.composer.current.selection) else {return false}
-    let modes=s.connection.providers[slot.provider].surfaces[slot.surface].modes
-    modes.len()>1 && modes.contains("plan")
-}
-
-priv fn add_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
-    let name=s.catalog.text("File")
-    let small=compact(s.surface,v.width())
-    let height=if small {44.0f32} else {32.0f32}
-    let size=if small {14.0f32} else {13.0f32}
-    v.stack("file",ui.Box {h:.Fixed(height)}) {mut v=>
-        action(mut v,"attach",name,name,t,ActionStyle {icon:.Some(.Paperclip),height,size},.Media(.File))
-        if small {
-            v.row("hint",ui.Box {h:.Fill,align:.Center,justify:.End,pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
-                v.decorative()
-                hero.text(mut v,"attach",s.catalog.text("Attach"),t,hero.Text {muted:true,size:12.0})
-            }
-        }
-    }
-    if can_plan(s) {
-        let plan=s.catalog.text("Plan")
-        let active=s.composer.current.selection.mode=="plan"
-        action(mut v,"plan",plan,plan,t,ActionStyle {
-            icon:.Some(.ListChecks),height,size,active,trailing:if active {.Some(.Check)} else {.None}
-        },.Media(.Plan))
-    }
-}
-
 pub fn attachment_menu(s:Model,mut v:ui.View<Msg>) {
     let t=s.theme
     if s.media.preview!=0 {
@@ -186,14 +179,5 @@ pub fn attachment_menu(s:Model,mut v:ui.View<Msg>) {
         }
         return
     }
-    let label=s.catalog.text("Add to composer")
-    let panel=hero.Panel {width:320.0,height:if can_plan(s) {192.0} else {146.0},dismiss_outside:true}
-    if compact(s.surface,v.width()) {
-        compact_layer(s,mut v,"add-menu",label,t,panel,true,.Media(.Close)) {mut v=>add_content(s,mut v,t)}
-    } else {
-        hero.popover(mut v,"add-menu",t,hero.Popover {
-            width:230.0,height:if can_plan(s) {82.0} else {44.0},padding:6.0,
-            anchor:s.composer.attachment_anchor,placement:.TopEnd,offset:8.0
-        },Msg.Media(.Close)) {mut v=>add_content(s,mut v,t)}
-    }
+    tool_menu(s,mut v)
 }

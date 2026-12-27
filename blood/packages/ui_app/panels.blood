@@ -36,22 +36,32 @@ pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: her
     }
     v.stack(key, ui.Box { h: .Fill, style: v.style(motion) }) { mut v =>
         v.col("place", ui.Box { h: .Fill, justify: .End }) { mut v =>
-            let pad = ui.Insets { left: 12.0, right: 12.0, bottom: 12.0 }
+            let pad = ui.Insets { left: 12.0, right: 12.0, bottom: if sheet {8.0} else {12.0} }
             v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(box) }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, dismiss.clone())
                 if sheet {
                     v.col("title", ui.Box { h: .Fixed(52.0), align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 } }) { mut v =>
-                        v.on_drag { drag =>
-                            if drag.kind == .End && drag.y - drag.start_y > 64.0 { return .Some(dismiss.clone()) }
-                            .None
+                        // The touch gesture is an alternative to Escape and
+                        // outside dismissal. Expose the title as a heading.
+                        v.stack("header",ui.Box {h:.Fill}) {mut v=>
+                            v.col("caption",ui.Box {h:.Fill,align:.Center}) {mut v=>
+                                v.spacer("top", .Hug, .Fixed(14.0))
+                                let handle = ui.Style { bg: .Some(hero.ink(t.border)), radius: 2.0 }
+                                v.row("handle", ui.Box { h: .Fixed(3.0), w: .Fixed(32.0), style: v.style(handle) }) { mut _v => }
+                                v.spacer("after", .Hug, .Fixed(11.0))
+                                hero.text(mut v, "text", title, t,
+                                    hero.Text { size: 15.0, line_height: 24.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                                v.describe_heading()
+                            }
+                            v.row("grip",ui.Box {h:.Fill}) {mut v=>
+                                v.on_drag { drag =>
+                                    if drag.kind == .End && drag.y - drag.start_y > 64.0 { return .Some(dismiss.clone()) }
+                                    .None
+                                }
+                                v.decorative()
+                            }
                         }
-                        v.spacer("top", .Hug, .Fixed(15.0))
-                        let handle = ui.Style { bg: .Some(hero.ink(t.border)), radius: 2.0 }
-                        v.row("handle", ui.Box { h: .Fixed(4.0), w: .Fixed(32.0), style: v.style(handle) }) { mut _v => }
-                        v.spacer("after", .Hug, .Fixed(9.0))
-                        hero.text(mut v, "text", title, t,
-                            hero.Text { size: 15.0, line_height: 24.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                     }
                 } else {
                     v.row("title", ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center }) { mut v =>

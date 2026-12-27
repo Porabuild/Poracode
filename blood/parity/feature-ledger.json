@@ -195,7 +195,7 @@
       "id": "component:composer",
       "source": "src/renderer/components/composer",
       "status": "partial",
-      "proofs": ["dictation", "ui-chat"]
+      "proofs": ["composer-tool-workflows", "dictation", "ui-chat"]
     },
     {
       "id": "component:crew",
@@ -242,8 +242,8 @@
     {
       "id": "component:mcp",
       "source": "src/renderer/components/mcp",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["composer-tool-workflows"]
     },
     {
       "id": "component:media",
@@ -255,7 +255,7 @@
       "id": "component:mobileComposer",
       "source": "src/renderer/components/mobileComposer",
       "status": "partial",
-      "proofs": ["compact-workspace", "ui-chat"]
+      "proofs": ["compact-workspace", "composer-tool-workflows", "ui-chat"]
     },
     {
       "id": "component:newsLine",

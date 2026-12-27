@@ -119,25 +119,6 @@ pub fn change_dock(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
     }
 }
 
-priv fn controls_for(s:Model) -> Option<view state.RuntimeSurface> from { s } {
-    let choice = s.composer.current.selection
-    if s.connection.resolve(choice) is .Some(key) {
-        return .Some(s.connection.providers[key.provider].surfaces[key.surface])
-    }
-    // A persisted model may no longer be selectable. The host can still
-    // declare this thread's permissions and modes for its runtime.
-    for i in 0..s.connection.providers.len() {
-        let agent = s.connection.providers[i]
-        if agent.kind != choice.provider || agent.distro != choice.distro { continue }
-        for j in 0..agent.surfaces.len() {
-            if agent.surfaces[j].presentation == choice.presentation && agent.surfaces[j].runtime == choice.runtime {
-                return .Some(s.connection.providers[i].surfaces[j])
-            }
-        }
-    }
-    .None
-}
-
 pub fn protection(policies:Vec<str>, current:str) -> u64 {
     if policies.len() <= 1 { return 4 }
     let index = policies.find_index { value => value == current } ?? 0u64
@@ -153,7 +134,7 @@ priv fn compact_summary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         hero.text(mut v, "preview", text[0..end], t, hero.Text { width:.Fill,size:14.0 })
         return
     }
-    let .Some(caps) = controls_for(s) else {
+    let .Some(caps) = s.connection.controls(c.selection) else {
         hero.text(mut v,"hint",s.catalog.text("Send a message..."),t,hero.Text { width:.Fill,size:14.0,muted:true })
         return
     }
@@ -176,7 +157,7 @@ priv fn compact_summary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         hero.hero_icon(mut v,"fast",.Zap,14.0,t.foreground,"")
     }
     if !caps.modes.is_empty() {
-        if c.selection.mode == "plan" { hero.hero_icon(mut v,"mode",.ListChecks,14.0,t.foreground,"") }
+        if c.selection.mode == "plan" { glyph(mut v,"mode",.ClipboardList,14.0,t.foreground) }
         else { glyph(mut v,"mode",.Hammer,14.0,t.foreground) }
     }
     if !caps.approvals.is_empty() {

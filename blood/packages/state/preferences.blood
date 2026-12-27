@@ -17,7 +17,7 @@ pub struct Preferences {
 
 pub fn host_field(key:str) -> bool {
     match key {
-        "searchUseIgnoreFiles" | "searchExclude" | "prMergeMethod" | "prAutomationDefault" |
+        "memory" | "searchUseIgnoreFiles" | "searchExclude" | "prMergeMethod" | "prAutomationDefault" |
         "worktreeStorageMode" | "worktreeBasePath" | "wslWorktreeBasePath" |
         "hiddenModels" | "disabledAgents" | "providerOrder" | "usage" | "enabledMcpServers" |
         "disabledBuiltInMcpServers" | "titleGenFast" | "commitGenFast" | "conflictResolverFast" => true

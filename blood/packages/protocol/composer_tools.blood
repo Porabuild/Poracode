@@ -1,0 +1,88 @@
+namespace protocol
+
+/// Only client capability ids are fixed. Their availability, configuration
+/// owner and permission to launch come from the selected host descriptor.
+@derive(Copy)
+pub struct ToolRules {
+    pub settings:bool=false
+    pub available:bool=false
+}
+
+pub fn ToolRules.read(raw:str,presentation:str) -> ToolRules fails {std.json.Bad} {
+    let caps=std.json.Cursor.new(raw)
+    let fallback=if presentation=="gui" {"launch"} else {"none"}
+    let scope=if caps.opt_field("mcpScope")? is .Some(row) {row.str_or(presentation,fallback)?} else {fallback.clone()}
+    ToolRules {
+        settings:caps.str_or("mcpConfigSource","")?=="agentSettings"
+        available:scope=="launch" || scope=="always"
+    }
+}
+
+pub fn built_in_tools() -> [(str,str,str);4] {
+    [("browser","browserMcp","Browser"),("crossagents","crossagentMcp","Crossagents"),
+     ("chrome","chromeMcp","Chrome"),("computer-use","computerUse","Computer Use")]
+}
+
+pub fn map_flag(row:std.json.Cursor,field:str,key:str) -> bool {
+    let .Some(flags)=row.opt_field(field)??.None else {return false}
+    flags.bool_or(key,false)??false
+}
+
+pub fn bound_flag(row:std.json.Cursor,provider:str,key:str,raw:str) -> bool {
+    if (row.opt_field("agentSettings")??.None) is .Some(values) &&
+        (values.opt_field(provider)??.None) is .Some(prefs) &&
+        (prefs.get_field(key)??.None) is .Some(value) {return value.as_bool()??false}
+    map_flag(std.json.Cursor.new(raw),"agentSettingsDefaults",key)
+}
+
+pub fn carried_tools(capabilities:str,presentation:str,wsl:bool,source:str) -> str fails {std.json.Bad} {
+    if ToolRules.read(capabilities,presentation)?.settings {return "{}"}
+    let flags=std.json.Cursor.new(source)
+    let result="{"
+    for (id,key,_) in built_in_tools() {
+        if wsl && (id=="chrome" || id=="computer-use") {continue}
+        if !flags.bool_or(key,false)? {continue}
+        if result.len()>1 {result.push(",")}
+        result.push("\"$key\":true")
+    }
+    result.push("}")
+    move result
+}
+
+pub fn explicit_tools(source:str) -> str fails {std.json.Bad} {
+    let flags=std.json.Cursor.new(source)
+    let out="{"
+    for (_,key,_) in built_in_tools() {
+        let enabled=flags.bool_or(key,false)?
+        if out.len()>1 {out.push(",")}
+        out.push("\"$key\":$enabled")
+    }
+    out.push("}")
+    move out
+}
+
+pub struct LaunchTools {
+    pub capabilities:str
+    pub presentation:str
+    pub wsl:bool=false
+    pub settings:str="{}"
+    pub mentions:str="{}"
+    pub implicit:Vec<str> = []
+}
+
+pub fn LaunchTools.resolve(inputs:LaunchTools) -> str fails {std.json.Bad} {
+    let available=ToolRules.read(inputs.capabilities,inputs.presentation)?.available
+    let prefs=std.json.Cursor.new(inputs.settings)
+    let explicit=std.json.Cursor.new(inputs.mentions)
+    let selected="{"
+    for (id,key,_) in built_in_tools() {
+        if map_flag(prefs,"disabledBuiltInMcpServers",id) {continue}
+        let reachable=!inputs.wsl || (id!="chrome" && id!="computer-use")
+        let requested=inputs.implicit.contains(id) || map_flag(prefs,"enabledMcpServers",id)
+        if !explicit.bool_or(id,false)? && !(requested && available && reachable) {continue}
+        if selected.len()>1 {selected.push(",")}
+        selected.push("\"$key\":true")
+    }
+    selected.push("}")
+    move selected
+}

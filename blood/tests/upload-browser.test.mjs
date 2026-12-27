@@ -59,7 +59,10 @@ async function withUploads(exercise, width = 390) {
         };
         const choose = async (files) => {
           await tap(add);
-          const [picker] = await Promise.all([page.waitForEvent("filechooser"), tap("File")]);
+          const [picker] = await Promise.all([
+            page.waitForEvent("filechooser"),
+            tap("File Attach"),
+          ]);
           assert.equal(picker.isMultiple(), true);
           await picker.setFiles(files);
           await button("Remove").waitFor();
@@ -180,7 +183,7 @@ await test("an image paste remains on the device when removed, and picking in a 
     await tap("Remove");
     await button("Remove").waitFor({ state: "detached" });
     await tap(add);
-    const [picker] = await Promise.all([page.waitForEvent("filechooser"), tap("File")]);
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), tap("File Attach")]);
     await tap("Return to app");
     await tap("Fork smoke source");
     await button(add).waitFor();

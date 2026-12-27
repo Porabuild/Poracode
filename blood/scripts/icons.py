@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "packages/ui_app/glyphs.blood"
 NAMES = ("GitFork", "WrapText", "Hammer", "ShieldPlus", "ShieldOff", "Megaphone", "CalendarClock", "ChartNoAxesColumn",
-         "MonitorCog", "LifeBuoy", "SquareTerminal", "Brain", "Cable", "FolderGit2", "Gauge", "PanelLeftOpen", "PanelLeftClose")
+         "MonitorCog", "LifeBuoy", "SquareTerminal", "Brain", "Cable", "FolderGit2", "Gauge", "PanelLeftOpen", "PanelLeftClose", "ClipboardList")
 
 
 def generate(checkout):

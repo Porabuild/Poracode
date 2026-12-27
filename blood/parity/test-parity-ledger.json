@@ -5871,9 +5871,28 @@
         "shows the latest dream summary when nothing is waiting",
         "shows the saved count when memory is on and quiet"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "9": ["host-tool-scope"],
+        "4": ["add-menu-projection"],
+        "34": ["composer-memory-status"],
+        "35": ["composer-memory-status"],
+        "36": ["composer-memory-status"],
+        "37": ["composer-memory-status"],
+        "1": ["composer-tool-workflows"],
+        "2": ["composer-tool-workflows"],
+        "3": ["composer-tool-workflows"],
+        "11": ["composer-tool-workflows"],
+        "14": ["composer-tool-workflows"],
+        "15": ["composer-tool-workflows"],
+        "16": ["composer-tool-workflows"],
+        "17": ["composer-tool-workflows"],
+        "24": ["composer-tool-workflows"],
+        "26": ["composer-tool-workflows"],
+        "28": ["composer-tool-workflows"],
+        "31": ["composer-tool-workflows"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/composer/ComposerMcpServersMenu.test.tsx",
@@ -6426,9 +6445,18 @@
         "never turns a server on that the source had off",
         "keeps explicit off values so saved provider defaults cannot restore them"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["built-in-tool-handoff"],
+        "2": ["built-in-tool-handoff"],
+        "3": ["built-in-tool-handoff"],
+        "4": ["built-in-tool-handoff"],
+        "5": ["built-in-tool-handoff"],
+        "6": ["built-in-tool-handoff"],
+        "7": ["built-in-tool-handoff"],
+        "8": ["built-in-tool-handoff"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/composerCustomMcpServers.test.ts",
@@ -6471,9 +6499,16 @@
         "hides the toggle for terminal threads when the adapter declares no scope",
         "allows Computer Use for terminal threads when the adapter opts in (Codex)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["host-tool-scope"],
+        "2": ["host-tool-scope"],
+        "3": ["host-tool-scope"],
+        "4": ["host-tool-scope"],
+        "5": ["host-tool-scope"],
+        "6": ["host-tool-scope"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/imageCanvasHistory.test.ts",

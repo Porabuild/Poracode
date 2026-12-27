@@ -364,7 +364,7 @@ async function browserCapture(client, dir, scene) {
   }
   if (scene === "tools-add") {
     await select("Add attachment or capability");
-    const fileAction = reference ? referenceThread(page, "File") : button(page, "File");
+    const fileAction = reference ? referenceThread(page, "File") : button(page, "File Attach");
     await fileAction.waitFor({ timeout: 7000 });
   }
   client.current = scene;

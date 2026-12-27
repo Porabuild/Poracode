@@ -1,0 +1,92 @@
+namespace state
+
+priv const SUMMARY_SAMPLE:str=r#"{"enabled":true,"learning":true,"syncEnabled":true,"captureTiming":"settle-2m","pendingCandidates":0,"entryCount":4,"suggestionCount":1,"lastDreamAt":null,"lastDreamSummary":null,"threadMode":"learn"}"#
+
+test "memory status hides totals when disabled, prioritizes waiting notes and shows the last useful dream" {
+    let labels=Catalog.source()
+    let summary=protocol.learning_response(.Status,SUMMARY_SAMPLE)?
+    assert learning_label(labels,true,false,.Some(summary.clone()))=="Off"
+    assert learning_label(labels,true,true,.None)=="On"
+    assert learning_label(labels,true,true,.Some(summary.clone()))=="4 saved"
+    summary.waiting=2
+    assert learning_label(labels,true,true,.Some(summary.clone()))=="2 waiting"
+    summary.summary="Promoted 1."
+    assert learning_label(labels,true,true,.Some(summary.clone()))=="2 waiting"
+    summary.waiting=0
+    assert learning_label(labels,true,true,.Some(summary.clone()))=="Promoted 1."
+    summary.summary="Promoted 0. Suggested 0 skills."
+    assert learning_label(labels,true,true,.Some(summary.clone()))=="4 saved"
+    summary.saved=0
+    assert learning_label(labels,true,true,.Some(summary.clone()))==summary.summary
+    summary.counts=true
+    summary.promoted=3
+    summary.suggested=1
+    assert learning_label(labels,true,true,.Some(summary.clone()))=="Promoted 3. Suggested 1 skills."
+    assert learning_label(labels,false,true,.Some(summary.clone()))=="Managed on this host"
+    summary.promoted=0
+    summary.suggested=0
+    summary.saved=7
+    summary.summary="Old result"
+    assert learning_label(labels,true,true,.Some(move summary))=="7 saved"
+}
+
+test "composer memory edits merge the single host field, keep existing policy and refuse cross-device thread changes" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings=r#"{"memory":{"enabled":false,"learning":true,"sessionTokenBudget":1200,"captureFast":true},"hiddenModels":{"private":["do not include"]}}"#
+    let prefs=Preferences {}
+    let labels=Catalog.source()
+    let m=ThreadLearning {}
+    let id=c.timeline.thread.clone()
+    m.bind(c,false,id,labels)
+    assert !m.enabled && m.learning && m.name=="Memory Off" && m.label=="Managed on this host"
+    assert !m.request(c,.Status) && !m.request(c,.Learn) && m.take(c).is_none()
+    assert !m.toggle(mut c,mut prefs,"learning") && !m.toggle(mut c,mut prefs,"captureFast")
+    assert m.toggle(mut c,mut prefs,"enabled")
+    assert !m.toggle(mut c,mut prefs,"enabled") && !m.enabled
+    let .Some(edit)=c.take() else {assert false;return}
+    assert edit.operation=="settings-write" && !edit.body.contains("hiddenModels") && !edit.body.contains("private")
+    let patch=std.json.Cursor.new(edit.body).field("memory")?
+    assert patch.field("enabled")?.as_bool()? && patch.field("learning")?.as_bool()?
+    assert patch.field("captureFast")?.as_bool()? && patch.field("sessionTokenBudget")?.as_u64()?==1200
+    assert c.accept(edit,403,"{}","")
+    prefs.complete(mut c)
+    assert prefs.failed && !prefs.pending
+    m.bind(c,false,id,labels)
+    assert !m.enabled && m.learning
+    c.settings="{}"
+    assert !m.toggle(mut c,mut prefs,"enabled")
+}
+
+test "only an acknowledged local memory mode updates the thread and an old receipt cannot target another thread" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.settings=r#"{"memory":{"enabled":true,"learning":true}}"#
+    let labels=Catalog.source()
+    let m=ThreadLearning {}
+    let id=c.timeline.thread.clone()
+    m.bind(c,true,id,labels)
+    assert m.enabled && m.name=="Memory On" && !m.request(c,.Recall)
+    assert m.request(c,.Status) && !m.request(c,.Status)
+    let .Some(read)=m.take(c) else {assert false;return}
+    assert read.kind==.Status && m.take(c).is_none()
+    assert m.accept(c,read.revision,SUMMARY_SAMPLE,labels)
+    assert m.label=="4 saved"
+    assert m.request(c,.Recall)
+    let .Some(choose)=m.take(c) else {assert false;return}
+    assert choose.kind==.Recall && choose.thread==id
+    assert m.accept(c,choose.revision,r#"{"mode":"learn"}"#,labels) && m.failed
+    let .Some(prior)=m.status else {assert false;return}
+    assert prior.learns
+    assert m.request(c,.Recall)
+    let .Some(retry)=m.take(c) else {assert false;return}
+    assert m.accept(c,retry.revision,r#"{"mode":"recall"}"#,labels) && !m.failed
+    let .Some(fresh)=m.status else {assert false;return}
+    assert !fresh.learns
+    assert m.request(c,.Learn)
+    let .Some(change)=m.take(c) else {assert false;return}
+    c.timeline=Timeline.new("other","seed")
+    m.bind(c,true,"other",labels)
+    assert !m.accept(c,change.revision,r#"{"mode":"learn"}"#,labels) && m.status.is_none()
+    assert m.request(c,.Status)
+    c.disconnect()
+    assert m.take(c).is_none() && !m.waiting
+}

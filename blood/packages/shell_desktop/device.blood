@@ -5,6 +5,7 @@ priv enum DeviceJob {
     ReadMarker { value:str }
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64}
+    Learning {job:state.LearningJob}
 }
 
 priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
@@ -43,6 +44,9 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
                 if picture.is_some() {
                     let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,picture:move picture})
                 }
+            }
+            .Learning(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,read_learning(control,job))}
             }
             .Preference {revision,change}=>{
                 let _ = emit(window,out,update_preferences(control,revision,change))
