@@ -1,0 +1,130 @@
+namespace ui_app
+
+priv fn commit_hint(s:Model,small:bool) -> view str from {s} {
+    if small {return s.catalog.text("Commit message")}
+    if s.platform=="darwin" && !s.git.apple_hint.is_empty() {return s.git.apple_hint}
+    s.catalog.text("Commit message (Ctrl+Enter)")
+}
+
+/// The Git review footer is a single shared control. A narrow desktop
+/// window keeps its keyboard hint. Compact web uses the touch target.
+pub fn commit_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+    let busy=s.git.repo.loading
+    let disabled=s.git.repo.activity=="gitCommit" || s.git.repo.activity=="generateCommitMessage"
+    let available=can_commit(s)
+    let generate=s.can_generate_commit()
+    let narrow=v.width()<768.0
+    let dark=t.is_dark()
+    let label=s.catalog.text("Commit message")
+    let hint=commit_hint(s,small)
+    let ground=if small {t.background} else {t.overlay}
+    let field=control_tint(ground,t.foreground,if dark {0.065} else {0.075})
+    let button=control_tint(ground,t.foreground,0.12)
+    let doc=s.git.commit_doc
+    let first=if narrow {40.0f32} else {38.0f32}
+    let pitch=if narrow {24.0f32} else {20.0f32}
+    let text=doc.value()
+    let extra=0u64
+    let offset=0u64
+    while extra<7 && offset<text.len() {
+        let end=text.find_from("\n",offset)??text.len()
+        if end==text.len() {break}
+        extra+=1
+        offset=end+1
+    }
+    let h=first+pitch*extra.to_f32()
+    v.stack("entry",ui.Box {h:.Fixed(h),style:v.style(ui.Style {bg:.Some(hero.ink(field)),radius:4.0})}) {mut v=>
+        let pad=ui.Insets {left:12.0,right:if generate {if small {50.0} else {32.0}} else {12.0},top:(first-pitch)/2.0,bottom:(first-pitch)/2.0}
+        let style=ui.Style {
+            pad,font:ui.Font {size_pt:if narrow {16.0} else {14.0},line_height:pitch}
+            color:.Some(hero.ink(if text.is_empty() {t.field_placeholder} else {t.foreground}))
+            bg:.Some(ui.Color.clear()),clip_children:true,caret_ink:.Some(hero.ink(t.accent))
+        }
+        v.platform_field_with_hint("message",label,hint,text,doc.range(),doc.revision(),true,
+            ui.FieldSpec {w:.Fill,h:.Fixed(h),style:v.style(style)})
+        if disabled {v.describe(ui.DISABLED,text)}
+        else {
+            if available {
+                v.on_key(.Enter,ui.Mods {ctrl:true},.Git(.Commit))
+                v.on_key(.Enter,ui.Mods {cmd:true},.Git(.Commit))
+            }
+            v.on_input {move event=>commit_input(doc,move event)}
+        }
+        if generate {
+            v.row("actions",ui.Box {h:.Fill,justify:.End,align:if small {.Center} else {.Start},pad:ui.Insets {
+                right:if small {2.0} else {4.0},top:if small {0.0} else {6.0}
+            }}) {mut v=>
+                action(mut v,"generate",s.catalog.text("Generate commit message"),"",t,ActionStyle {
+                    icon:.Some(.Sparkles),glyph:if small {18.0} else {14.0},width:if small {44.0} else {24.0}
+                    height:if small {44.0} else {24.0},center:true,inset:0.0,label:false,disabled:busy
+                },.Git(.Generate))
+            }
+        }
+    }
+    if small {v.spacer("gap",.Fill,.Fixed(4.0))}
+    let name=s.catalog.text("Commit")
+    let tone=hero.theme.Theme {default:button,..t}
+    action(mut v,"commit",name,name,tone,ActionStyle {
+        active:true,center:true,height:if small {44.0} else if narrow {40.0} else {36.0},
+        radius:if narrow {6.0} else {4.0},icon:.Some(.Lock),glyph:if narrow {16.0} else {14.0}
+        size:14.0,face:ui.FACE_MEDIUM,gap:if small {8.0} else {6.0},disabled:!available
+    },.Git(.Commit))
+}
+
+/// The platform field owns native marked text. Use HeroUI's document,
+/// UTF-8 selection and revision for committed edits and history commands.
+priv fn commit_input(doc:hero.TextAreaState,move event:ui.InputEvent) -> ui.Reply<Msg> {
+    let range=doc.range()
+    let change=ui.FieldChange {selection:range,operation:.Select,time_ns:event.time_ns,basis:.Some(doc.revision())}
+    match move event.kind {
+        .Text(text)=>{change.operation=.Commit;change.text=move text}
+        .Key {key,..}=>{
+            if event.mods.cmd || event.mods.ctrl {
+                if key==.Char(97) {change.selection=ui.FieldSelection {anchor:0,caret:doc.value().len()}}
+                else if key==.Char(122) || key==.Char(90) {change.operation=if event.mods.shift {.Redo} else {.Undo}}
+                else if key==.Char(121) {change.operation=.Redo}
+                else {return .Pass}
+            } else {
+                match key {
+                    .Enter=>{change.operation=.Type;change.text="\n"}
+                    .Space=>{change.operation=.Type;change.text=" "}
+                    .Backspace=>change.operation=.Backspace
+                    .Delete=>change.operation=.ForwardDelete
+                    .Left | .Right | .Home | .End | .Up | .Down=>{
+                        let to=commit_cursor(doc.value(),range.caret,key)
+                        change.selection=ui.FieldSelection {anchor:if event.mods.shift {range.anchor} else {to},caret:to}
+                    }
+                    _=>return .Pass
+                }
+            }
+        }
+        _=>return .Pass
+    }
+    .Send(.Git(.CommitEdit(move change)))
+}
+
+priv fn commit_cursor(text:str,caret:u64,key:ui.KeyIn) -> u64 {
+    let pos=std.num.min(caret,text.len())
+    if key==.Left {return if pos==0 {0u64} else {std.text.prev_grapheme(text,pos)}}
+    if key==.Right {return if pos==text.len() {pos} else {std.text.next_grapheme(text,pos)}}
+    let start=pos
+    while start>0 && text.byte(start-1)!=10 {start-=1}
+    let end=text.find_from("\n",pos)??text.len()
+    if key==.Home {return start}
+    if key==.End {return end}
+    let target=end
+    if key==.Up {
+        if start==0 {return 0}
+        target=start-1
+        while target>0 && text.byte(target-1)!=10 {target-=1}
+    } else {
+        if end==text.len() {return end}
+        target=end+1
+    }
+    let limit=text.find_from("\n",target)??text.len()
+    while start<pos && target<limit {
+        start=std.text.next_grapheme(text,start)
+        target=std.text.next_grapheme(text,target)
+    }
+    target
+}

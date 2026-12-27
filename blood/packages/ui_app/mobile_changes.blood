@@ -108,43 +108,6 @@ priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, staged:
     }
 }
 
-priv fn mobile_commit(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let active = s.git.repo.activity
-    let disabled = active == "gitCommit" || active == "generateCommitMessage"
-    let doc = s.git.commit_doc
-    v.stack("entry", ui.Box { h: .Fixed(40.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.field)), radius: 4.0 }) }) { mut v =>
-        let name = s.catalog.text("Commit message")
-        let ink = ui.Style {
-            pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { size_pt: 16.0, line_height: 24.0 }
-            color: .Some(hero.ink(t.foreground)), bg: .Some(ui.Color.clear()), clip_children: true
-        }
-        v.platform_field_with_hint("message", name, name, doc.value(), doc.range(), doc.revision(), true,
-            ui.FieldSpec { w: .Fixed(std.f32.max(1.0, v.width() - 62.0)), h: .Fixed(40.0), style: v.style(ink) })
-        if disabled { v.describe(ui.DISABLED, doc.value()) }
-        v.row("actions", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { right: 2.0 } }) { mut v =>
-            action(mut v, "generate", s.catalog.text("Generate commit message"), "", t, ActionStyle {
-                icon: .Some(.Sparkles), glyph: 18.0, width: 44.0, height: 40.0, center: true
-                label: false, disabled: disabled || !s.can_generate_commit()
-            }, .Git(.Generate))
-        }
-    }
-    v.spacer("gap", .Fill, .Fixed(4.0))
-    let label = s.catalog.text("Commit")
-    let available = can_commit(s)
-    let color = hero.core.rgba32(if t.is_dark() { 0x1E1E1EFF } else { 0xE7E7E9FF })
-    v.stack("commit", ui.Box { h: .Fixed(44.0), style: v.style(ui.Style { bg: .Some(hero.ink(color)), radius: 6.0 }) }) { mut v =>
-        let clear = ui.Color.clear()
-        let style = ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }
-        v.button_box("target", label, .Fill, .Fill, v.style(style), Msg.Git(.Commit))
-        v.describe(if available { 0u8 } else { ui.DISABLED }, "")
-        v.row("body", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            hero.hero_icon(mut v, "icon", .Lock, 16.0, t.foreground, "")
-            hero.text(mut v, "label", label, t, hero.Text { width: .Fixed(std.f32.max(52.0, label.len().to_f32() * 7.5)), face: ui.FACE_MEDIUM, size: 14.0 })
-        }
-    }
-}
-
 pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let repo = s.git.repo
     let status = repo.snapshot.status
@@ -171,6 +134,6 @@ pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { size: 13.0, width: .Fill, align: .Center, muted: true })
             }
         }
-        mobile_commit(s, mut v, t)
+        commit_panel(s,mut v,t,true)
     }
 }

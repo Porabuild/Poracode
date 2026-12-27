@@ -78,6 +78,9 @@ pub struct GitPanel {
     pub subject: Option<FileSlot> = .None
     pub commit_doc: hero.TextAreaState = hero.TextAreaState.new("")
     pub generated_from: str = ""
+    pub apple_hint:str=""
+    pub hint_locale:str=""
+    pub generation_available:bool=false
     pub after_generate: bool = false
     pub maximized: bool = false
     pub dialog: GitDialog = .Closed
@@ -109,6 +112,12 @@ priv fn save_message(mut panel: GitPanel) {
 
 pub fn Model.refresh_repository(mut s: Model) {
     defer {refresh_review_label(mut s)}
+    if s.git.apple_hint.is_empty() || s.git.hint_locale!=s.catalog.locale {
+        s.git.hint_locale=s.catalog.locale.clone()
+        s.git.apple_hint=s.catalog.text("Commit message").to_owned()
+        s.git.apple_hint.push(" (⌘⏎)")
+    }
+    s.git.generation_available=s.connection.commit_agent().is_some()
     if s.connection.phase != .Live { return }
     let .Some(index) = s.project_index() else { return }
     let project = s.connection.workspace.projects[index]
@@ -252,6 +261,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
         .Refresh => s.git.invalid = !s.git.repo.refresh(mut s.connection)
         .Generate => s.generate_commit(false)
         .Commit => {
+            if !s.git.visible || s.git.files || s.git.dialog!=.Closed || !can_commit(s) {return}
             if s.git.commit_doc.value().trim_view().is_empty() { s.generate_commit(true); return }
             let message = s.git.commit_doc.value().to_owned()
             let add_all = c.status.staged.is_empty()
@@ -310,25 +320,17 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
 }
 
 pub fn Model.can_generate_commit(s: Model) -> bool {
-    if !s.connection.can_call("generateCommitMessage") { return false }
-    for agent in s.connection.providers {
-        if agent.installed && agent.one_shot { return true }
-    }
-    false
+    s.git.generation_available && s.connection.can_call("generateCommitMessage")
 }
 
 pub fn Model.generate_commit(mut s: Model, commit: bool) {
-    if !s.can_generate_commit() || s.git.repo.loading || !s.git.repo.snapshot.status.conflicts.is_empty() { return }
+    if !s.git.visible || s.git.files || s.git.dialog!=.Closed ||
+        s.git.repo.loading || !s.git.repo.snapshot.status.conflicts.is_empty() {return}
+    let .Some(index)=s.connection.commit_agent() else {s.git.invalid=true;return}
     let settings = std.json.Cursor.new(s.connection.settings)
-    let preferred = settings.str_or("commitGenProvider", "auto") ?? "auto"
-    let selection = protocol.field_json(settings, "commitGenSelection") ?? ""
-    for provider in s.connection.providers {
-        if !provider.installed || !provider.one_shot || (preferred != "auto" && provider.kind != preferred) { continue }
-        let name = provider.kind.clone()
-        s.git.generated_from = s.git.commit_doc.value().to_owned()
-        s.git.after_generate = commit
-        s.git.invalid = !s.git.repo.generate(mut s.connection, name, selection)
-        return
-    }
-    s.git.invalid = true
+    let selection = protocol.field_json(settings,"commitGenSelection")??""
+    let name=s.connection.providers[index].kind.clone()
+    s.git.generated_from=s.git.commit_doc.value().to_owned()
+    s.git.after_generate=commit
+    s.git.invalid=!s.git.repo.generate(mut s.connection,name,selection)
 }

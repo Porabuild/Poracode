@@ -5,6 +5,17 @@ pub fn rgb_color(c:protocol.Rgb) -> hero.core.RgbaColor {
     hero.core.rgba32((c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|255u32)
 }
 
+priv fn packed_channels(color:hero.core.RgbaColor) -> protocol.Rgb {
+    let n=color.packed()
+    protocol.Rgb {r:(n>>24).to_u8(),g:((n>>16)&255u32).to_u8(),b:((n>>8)&255u32).to_u8()}
+}
+
+/// CSS neutral controls use the foreground over the containing surface.
+/// Resolve against the actual parent in sRGB before the linear GPU pass.
+pub fn control_tint(base:hero.core.RgbaColor,ink:hero.core.RgbaColor,amount:f64) -> hero.core.RgbaColor {
+    rgb_color(protocol.mix_rgb(packed_channels(ink),packed_channels(base),amount))
+}
+
 priv fn rgb_alpha(c:protocol.Rgb,a:u8) -> hero.core.RgbaColor {
     hero.core.rgba32((c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|a.to_u32())
 }

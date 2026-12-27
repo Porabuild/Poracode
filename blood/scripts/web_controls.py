@@ -37,13 +37,19 @@ def window(source, replace):
 
 
 def host(source, replace):
-    source = 'import { installHolds } from "./compact.js";\n' + source
+    source = 'import { installHolds } from "./compact.js";\nimport { fieldHitClip } from "./field-hit.js";\n' + source
     source = replace(source, "    const hasTabIndex =", """
     cleanups.push(installHolds(surface, ui.port, () => {releasePointer();send(ev.cancel)}, () => send()))
     const hasTabIndex =""")
     source = replace(source, "const name = c.name || c.value", "const name = input ? c.name : c.name || c.value")
     source = replace(source, "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable)) || c.value === 'Collapsed'",
                      "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable))")
+    source = replace(source, "          b.placeholder = c.name", """
+          const hitClip=fieldHitClip(c,frame.controls,ROLE.button,vx)
+          if (b._fieldHitClip !== hitClip) { b.style.clipPath=hitClip; b._fieldHitClip=hitClip }
+          b.placeholder = c.commit && !document.documentElement.hasAttribute('data-compact-layout')
+            ? c.name + (/Mac|iPhone|iPad/.test(navigator.platform) ? ' (⌘⏎)' : ' (Ctrl+Enter)')
+            : c.name""")
     source = replace(source, "        const desc = isPlainButton", """
         if(c.expandable || c.familyInput)b.ariaExpanded=String(!!(c.flags & A11Y_FLAG.expanded))
         if(c.callbackInput){

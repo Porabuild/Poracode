@@ -26,7 +26,7 @@ pub fn is_commit_field(id: u64) -> bool {
     let dock = root.child("workspace").child("git")
     let drawer = root.child("review-panel").child("place").child("panel").child("git")
     id == workspace_id().child("changes").child("entry").child("message").bits ||
-        id == dock.child("review").child("message").bits || id == drawer.child("review").child("message").bits
+        id == dock.child("review").child("entry").child("message").bits || id == drawer.child("review").child("entry").child("message").bits
 }
 
 priv fn workspace_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {

@@ -9,7 +9,9 @@ pub fn panel_width(s: Model, width: f32, sidebar: f32) -> f32 {
 }
 
 pub fn git_overlay(s: Model, mut v: ui.View<Msg>) {
-    let width = std.f32.clamp(v.width() - 32.0, 1.0, 480.0)
+    // Use the drawer's effective width for every child, so a narrow
+    // desktop retains a reachable left edge and complete controls.
+    let width=std.f32.clamp(v.width()-32.0,1.0,480.0)
     let t = hero.theme.Theme { overlay: s.theme.background, radius: 0.0, ..s.theme }
     hero.drawer(mut v, "review-panel", "", .Right, t, hero.Panel {
         width, padding: 0.0, gap: 0.0, close_button: false
@@ -126,7 +128,7 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
             v.spacer("space", .Fill, .Hug)
             compact_action(mut v, "close", s.catalog.text("Hide panel"), .PanelRight, t, 28.0, .Git(.Hide))
         }
-        v.col("review", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(9.0), style: v.style(box) }) { mut v =>
+        v.col("review", ui.Box { h: .Fill, gap:4.0,pad:ui.Insets {left:9.0,right:9.0,top:9.0,bottom:7.0},style:v.style(box) }) { mut v =>
             v.row("bar", ui.Box { h: .Fixed(24.0), align: .Center, gap: 4.0 }) { mut v =>
                 hero.text(mut v, "project", repo_title(s), t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                 compact_action(mut v, "maximize", s.catalog.text(if git.maximized { "Restore" } else { "Maximize" }), .LayoutGrid, t, 24.0, .Git(.Maximize))
@@ -161,15 +163,7 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
                     hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { muted: true, size: 12.0, width: .Fill })
                 }
             }
-            hero.text_area(mut v, "message", s.catalog.text("Commit message"), git.commit_doc, 48.0, t,
-                hero.Input { disabled: repo.activity == "gitCommit" || repo.activity == "generateCommitMessage" }) { move edit =>
-                .Git(.CommitEdit(move edit))
-            }
-            let enabled = can_commit(s)
-            hero.button(mut v, "commit", s.catalog.text("Commit"), t, hero.Button {
-                full_width: true, icon: .Some(.GitCommitHorizontal), radius: .Lg, variant: .Tertiary
-                disabled: !enabled, pending: repo.activity == "gitCommit"
-            }, .Git(.Commit))
+            commit_panel(s,mut v,t,false)
         }
     }
 }

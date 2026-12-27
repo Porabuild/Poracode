@@ -87,3 +87,110 @@ await test("Wasm reviews, stages and commits the selected project and hostd repo
     }
   });
 });
+
+await test("the commit field stays editable across drawer widths and the keyboard commits one multiline message", async () => {
+  await standalone(
+    async (host) => {
+      const { repository, filename, git, base } = await makeRepository(host);
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+        page.setDefaultTimeout(7500);
+        const failures = [],
+          commands = [];
+        page.on("pageerror", (error) => failures.push(error.name));
+        page.on("request", (request) => {
+          if (new URL(request.url()).pathname === "/api/git/call")
+            commands.push(request.postDataJSON().procedure);
+        });
+        const grant = host.pair();
+        const session = page.waitForResponse(
+          (response) => new URL(response.url()).pathname === "/api/settings",
+        );
+        await page.goto(grant);
+        await session;
+        await press(page, "Add Project");
+        await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
+        await press(page, "Add Project");
+        const initial = procedure(page, "gitProjectSnapshot");
+        await press(page, "garden");
+        assert.equal((await initial).status(), 200);
+        await press(page, "Git");
+        const file = button(page, filename);
+        await file.waitFor();
+        const input = page.getByRole("textbox", { name: "Commit message" });
+        const commit = button(page, "Commit");
+        const generate = button(page, "Generate commit message");
+        await generate.waitFor();
+        const apple = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+        assert.equal(
+          await input.getAttribute("placeholder"),
+          apple ? "Commit message (⌘⏎)" : "Commit message (Ctrl+Enter)",
+        );
+        const entry = await input.boundingBox();
+        const submit = await commit.boundingBox();
+        const action = await generate.boundingBox();
+        assert.equal(entry.height, 38);
+        assert.equal(submit.height, 36);
+        assert.equal(submit.y - entry.y - entry.height, 4);
+        assert.equal(entry.x + entry.width - action.x - action.width, 4);
+        assert.ok(action.width === 24 && action.height === 24);
+        // The text editor fills the row. Its visible trailing action must
+        // still receive pointer-up on the canvas, including in a drawer.
+        await page.route("**/api/git/call", async (route) => {
+          if (route.request().postDataJSON().procedure === "generateCommitMessage")
+            return route.fulfill({ json: { result: { message: "Suggested title" } } });
+          return route.continue();
+        });
+        const point = { x: action.x + action.width / 2, y: action.y + action.height / 2 };
+        assert.equal(
+          await page.evaluate(
+            ({ x, y }) => document.elementFromPoint(x, y) instanceof HTMLTextAreaElement,
+            point,
+          ),
+          false,
+        );
+        const suggestion = procedure(page, "generateCommitMessage");
+        await page.mouse.click(point.x, point.y);
+        assert.equal((await suggestion).status(), 200);
+        await page.waitForFunction(
+          () => document.querySelector("textarea[data-commit]")?.value === "Suggested title",
+        );
+        assert.deepEqual(
+          commands.filter((n) => n === "generateCommitMessage"),
+          ["generateCommitMessage"],
+        );
+        const generatedCalls = commands.length;
+        await input.fill("Garden 🌱");
+        await input.press("Enter");
+        await input.pressSequentially("Details");
+        assert.equal(await input.inputValue(), "Garden 🌱\nDetails");
+        assert.equal((await input.boundingBox()).height, 58);
+        assert.ok(await commit.isEnabled());
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.waitForFunction(
+          () => document.querySelector("#surface canvas").width === 1440 * devicePixelRatio,
+        );
+        await input.waitFor();
+        assert.equal(await input.inputValue(), "Garden 🌱\nDetails");
+        await input.focus();
+        const posted = procedure(page, "gitCommit");
+        await input.press(apple ? "Meta+Enter" : "Control+Enter");
+        assert.ok((await posted).ok());
+        await page.waitForFunction(() =>
+          document.querySelector(".semantic-text")?.textContent?.includes("No changes"),
+        );
+        assert.equal(await input.inputValue(), "");
+        assert.equal(git("rev-parse", "HEAD^"), base);
+        assert.equal(git("status", "--porcelain"), "");
+        assert.equal(git("log", "-1", "--format=%B"), "Garden 🌱\nDetails");
+        assert.equal(commands.filter((p) => p === "gitCommit").length, 1);
+        assert.ok(!commands.slice(generatedCalls).includes("generateCommitMessage"));
+        assert.deepEqual(failures, []);
+      } finally {
+        await browser.close();
+      }
+    },
+    { seedAgent: true },
+  );
+});

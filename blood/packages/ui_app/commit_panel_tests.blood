@@ -1,0 +1,109 @@
+namespace ui_app
+
+priv fn review_fixture(surface:Surface) -> Model needs {std.sys.Fs}
+    fails {protocol.Rejection,protocol.InvalidLink,std.json.Bad,std.sys.IoError,std.Malformed} {
+    let model=ready_model(surface)?
+    model.platform="darwin"
+    model.connection.scopes=protocol.ALL_SCOPES
+    model.connection.settings=r#"{"commitGenProvider":"auto"}"#
+    model.connection.providers=[state.agent(std.json.Cursor.new(
+        r#"{"label":"Author","kind":"author","installed":true,"capabilities":{"supportsOneShot":true,"models":[{"id":"small"}]}}"#
+    ))?]
+    model.connection.refresh_picker()?
+    model.git.visible=true
+    model.refresh_repository()
+    let snapshot=r#"{"isRepo":true,"branch":"main","tracking":"","hasRemote":false,"remoteInfo":null,"ahead":0,"behind":0,"totalInsertions":1,"totalDeletions":1,"staged":[],"unstaged":[{"path":"lib/example.ts","status":"M","staged":false,"insertions":1,"deletions":1}]}"#
+    model.git.repo.snapshot.status=protocol.git_status(std.json.Cursor.new(snapshot))?
+    move model
+}
+
+test "the dock, drawer and compact Git page share the commit field, centered lock action and generator" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {review_fixture(surface)?}
+        let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+        for width in [1440.0f32,1280.0,390.0,1440.0] {
+            h.input(.Resize {width,height:844.0})
+            h.redraw()
+            let _=h.settle(90)
+            h.redraw()
+            let phone=surface==.Browser && width<768.0
+            let root=if phone {"surface/workspace-page/changes"} else if width>=1370.0 {"surface/workspace/git/review"} else {"surface/review-panel/place/panel/git/review"}
+            let input="$root/entry/message"
+            assert is_commit_field(hero.scene.id(input).bits)
+            assert h.speak(input).contains("Commit message")
+            let .Some(box)=h.find(input) else {assert false;return}
+            let .Some(button)=h.find("$root/commit/action") else {assert false;return}
+            let .Some(generate)=h.find("$root/entry/actions/generate/action") else {assert false;return}
+            let .Some(icon)=h.find("$root/commit/content/icon") else {assert false;return}
+            let .Some(caption)=h.find("$root/commit/content/value") else {assert false;return}
+            assert h.speak("$root/entry/actions/generate/action").contains("Generate commit message")
+            assert box.h==(if width<768.0 {40.0} else {38.0})
+            assert button.h==(if phone {44.0} else if width<768.0 {40.0} else {36.0})
+            assert box.x==button.x && box.w==button.w && box.y+box.h+4.0==button.y
+            assert box.x>=0.0 && box.x+box.w<=width
+            assert generate.x>=box.x && generate.x+generate.w<=box.x+box.w
+            assert generate.w==(if phone {44.0} else {24.0})
+            assert generate.h==generate.w
+            if phone {assert generate.y+generate.h/2.0==box.y+box.h/2.0}
+            assert icon.x>=box.x+box.w*0.25 && icon.x+icon.w<caption.x
+            assert std.f32.abs(icon.x+caption.x+caption.w-(box.x*2.0+box.w))<=2.0
+        }
+    }
+}
+
+test "message generation is host-declared, scope checked and revalidated before dispatch" {
+    let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
+    assert model.can_generate_commit()
+    model.connection.providers[0].auth="missing"
+    model.repository_action(.Generate)
+    assert model.connection.take().is_none()
+    model.connection.providers[0].auth="ok"
+    model.connection.settings=r#"{"commitGenProvider":"unavailable"}"#
+    assert model.connection.commit_agent().is_none()
+    model.connection.settings=r#"{"commitGenProvider":"auto"}"#
+    model.connection.providers[0].capabilities=r#"{"models":[]}"#
+    assert model.connection.commit_agent().is_none()
+    model.connection.providers[0].capabilities=r#"{"models":[{"id":"small"}]}"#
+    model.connection.scopes=0
+    assert model.connection.commit_agent().is_none()
+    model.connection.scopes=protocol.ALL_SCOPES
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+    h.redraw()
+    assert h.click("surface/workspace/git/review/entry/actions/generate/action")
+    let .Some(request)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(request.body)?=="generateCommitMessage"
+    assert std.json.Cursor.new(request.body).field("payload")?.field("agentKind")?.as_str()?=="author"
+    assert h.model.connection.accept(request,200,r#"{"result":{"message":"Generated"}}"#,"")
+    h.model.reconcile()
+    assert h.model.git.commit_doc.value()=="Generated"
+    assert h.model.connection.take().is_none()
+}
+
+test "desktop commit accepts multiline text and one keyboard submission while preserving the original draft on failure" {
+    for command in [false,true] {
+        let model=provide {std.sys.Host} {review_fixture(.Desktop)?}
+        let h=hero.scene.Harness.open<Model,Msg>(move model,1440.0,900.0,true)
+        h.redraw()
+        let input="surface/workspace/git/review/entry/message"
+        h.input(.Focus(hero.scene.id(input)))
+        h.redraw()
+        h.input(.Commit {text:"First 🌱"})
+        h.key(.Enter)
+        h.input(.Commit {text:"Second"})
+        h.redraw()
+        assert h.model.git.commit_doc.value()=="First 🌱\nSecond"
+        let .Some(rect)=h.find(input) else {assert false;return}
+        assert rect.h==58.0 && h.model.connection.take().is_none()
+        let mods=ui.Mods {cmd:command,ctrl:!command}
+        h.input(.Key {key:.Enter,mods})
+        h.redraw()
+        let .Some(write)=h.model.connection.take() else {assert false;return}
+        assert protocol.call_name(write.body)?=="gitCommit"
+        let body=std.json.Cursor.new(write.body).field("payload")?
+        assert body.field("message")?.as_str()?=="First 🌱\nSecond" && body.field("addAll")?.as_bool()?
+        h.input(.Key {key:.Enter,mods})
+        assert h.model.connection.accept(write,409,r#"{"code":"conflict"}"#,"")
+        h.model.reconcile()
+        assert h.model.git.commit_doc.value()=="First 🌱\nSecond" && h.model.connection.take().is_none()
+    }
+}

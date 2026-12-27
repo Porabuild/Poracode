@@ -1161,7 +1161,7 @@ async function main() {
             const title = [scene, mode, size].join(" · ");
             const metrics = await sheet(dir, title, captures, mode, {
               ...viewport,
-              rightDrawer: scene === "editor-inline" || scene === "editor-git",
+              rightDrawer: scene === "editor-inline" || gitPane(scene),
             });
             console.log(title, JSON.stringify(metrics));
           }
