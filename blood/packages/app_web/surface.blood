@@ -44,6 +44,19 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             h = s.surface.step(mut s.model, now_ns, 0, 0, 0, 0)
         }
     }
+    // An attachment or an error changes the position of the whole dock.
+    // Keep the outside-tap target out of every live composer control.
+    let top=0.0f32
+    if s.model.page==.Draft || (s.model.page==.Conversation && s.model.composer.expanded) {
+        let stage=ui.Id.root().child("surface").child("workspace").child("body").child("stage")
+        let card=if s.model.page==.Draft {stage.child("sheet")} else {stage.child("compose")}
+        if s.surface.win.rect_of(card) is .Some(rect) {top=std.f32.max(1.0,rect.y)}
+    }
+    if std.f32.abs(s.model.composer.scrim_height-top)>=0.5 {
+        s.model.composer.scrim_height=top
+        s.surface.win.invalidate()
+        h=s.surface.step(mut s.model,now_ns,0,0,0,0)
+    }
     s.model.fit_terminal(s.surface.win)
     s.model.track_controls(s.surface.win)
     project_controls(mut s, mut h)

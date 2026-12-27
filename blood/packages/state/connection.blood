@@ -61,8 +61,10 @@ pub struct Connection {
     priv retained: u64 = 0
     priv queue: Vec<protocol.Request> = []
     priv active: Option<protocol.Request> = .None
-    priv retried_serial: u64 = 0
-    priv retry: Option<protocol.Request> = .None
+    priv retried:Vec<u64> = []
+    priv upload_expiry:u64=0
+    priv parts:Vec<protocol.Request> = []
+    priv retry:Vec<protocol.Request> = []
     priv active_seq: u64 = 0
     priv agent_seq: u64 = 0
     priv project_seq: u64 = 0
@@ -109,7 +111,11 @@ pub fn Connection.permits(s: Connection, name: str) -> bool {
 pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
     fails { protocol.Rejection } {
     let .Some(route) = protocol.route(operation) else { fail .Invalid }
-    let Command { path: subpath, body: source, id: command } = args
+    let Command { path: subpath, body: source, id: command,upload } = args
+    if route.body=="raw-upload" {
+        let .Some(part)=upload else {fail .Invalid}
+        if !part.valid(operation) || !source.is_empty() || !command.is_empty() || s.contract.is_none() {fail .Invalid}
+    } else if upload.is_some() {fail .Invalid}
     if s.queue.len() >= 64 || source.len() > 16777216 { fail .Limit }
     let body = s.project_command(operation, source)?
     if body.len() > 16777216 { fail .Limit }
@@ -131,7 +137,7 @@ pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
     s.queue.push(protocol.Request {
         epoch: s.epoch, serial: s.next_id, operation: operation.clone(), path: move path
         endpoint: s.endpoint.clone(), method: route.method.clone(), body: body.clone()
-        pin: s.pin.clone(), command: command.clone(), required
+        pin: s.pin.clone(), command: command.clone(), required,upload
     })
 }
 
@@ -144,6 +150,10 @@ pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
         return .Some(move frame)
     }
     if s.active.is_some() { return .None }
+    // Only the independent attachment chunks in a negotiated batch can
+    // overtake one another. Keep control requests and auth rotation serial.
+    if !s.parts.is_empty() && (s.parts.len()>=protocol.MAX_PARALLEL || s.queue.is_empty() ||
+        s.queue[0].operation!="attachment-upload-chunk" || s.phase!=.Live) {return .None}
     if s.deferred_recovery is .Some(fresh) && s.queue.is_empty() {
         s.deferred_recovery = .None
         if (try s.reconnect(fresh)).is_err() { s.phase = .Refused; return .None }
@@ -165,7 +175,8 @@ pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
             req.bearer = s.grant.access.clone()
         }
         s.active_seq = s.cursor
-        s.active = .Some(req.clone())
+        if req.operation=="attachment-upload-chunk" { s.parts.push(req.clone()) }
+        else {s.active = .Some(req.clone())}
     }
     .Some(move req)
 }
@@ -215,10 +226,18 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         let _ = s.input_result(serial, accepted)
         return
     }
-    if code == 401 && serial != s.retried_serial && !pending.bearer.is_empty() && !s.grant.refresh.is_empty() && s.retry.is_none() {
-        s.retry = .Some(pending.clone())
+    let repeated=s.retried.contains(serial)
+    if repeated {s.retried.retain {id=>id!=serial}}
+    if code==401 && !repeated && !pending.bearer.is_empty() && !s.grant.refresh.is_empty() &&
+        !(s.jobs.any {job=>job.serial==serial && (job.no_retry || job.discarded)}) {
+        // An entire parallel upload window can reject the same bearer.
+        // Rotate once, never replay a cancelled request or retry a retry.
+        if s.retry.len()>=protocol.MAX_PARALLEL {fail .Limit}
+        let again=pending.clone()
+        again.bearer=""
+        s.retry.push(move again)
         s.active = .None
-        s.renew()?
+        if s.phase!=.Pairing {s.renew()?}
         return
     }
     s.active = .None
@@ -293,17 +312,16 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             let rotating = !s.grant.access.is_empty()
             s.grant = move grant
             s.phase = if s.socket != 0 { .Live } else { .Synchronizing }
-            if s.retry is .Some(previous) {
-                let resend = previous.clone()
-                s.retry = .None
-                s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone() })?
+            if !rotating {s.shell_read()?}
+            while s.retry.try_pop() is .Some(resend) {
+                s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone(),upload:resend.upload })?
                 if s.history_read == resend.serial { s.history_read = s.next_id }
                 for job in mut s.jobs {
                     if job.serial == resend.serial { job.serial = s.next_id; break }
                 }
                 prioritize(mut s.queue)
-                s.retried_serial = s.next_id
-            } else if !rotating { s.shell_read()? }
+                s.retried.push(s.next_id)
+            }
         }
         "shell-snapshot" => {
             let next = snapshot(data)?
@@ -399,7 +417,7 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
     s.frames.clear()
     s.frame_bytes = 0
     s.mirror.suspend()
-    if s.active.is_some() || !s.queue.is_empty() {
+    if s.active.is_some() || !s.parts.is_empty() || !s.queue.is_empty() {
         s.deferred_recovery = .Some(fresh || (s.deferred_recovery ?? false))
         s.socket = 0
         s.phase = .Recovering
@@ -409,7 +427,8 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
     s.active = .None
     s.socket = 0
     s.queue.clear()
-    s.retry = .None
+    s.retry.clear()
+    s.retried.clear()
     s.phase = .Recovering
     s.recovering = true
     if fresh { s.shell_read()? }
@@ -471,6 +490,10 @@ pub fn Connection.receive(mut s: Connection, epoch: u64, serial: u64, ws: bool, 
     if epoch != s.epoch || (ws && serial != s.socket) { return false }
     if !ws && (code == 202 || code == 599) && s.input_result(serial, code == 202) { return true }
     if !ws {
+        if s.active.is_none() && !s.parts.is_empty() {
+            let .Some(index)=s.parts.find_index {req=>req.serial==serial} else {return false}
+            s.active=s.parts.try_remove(index)
+        }
         let .Some(active) = s.active else { return false }
         if active.serial != serial { return false }
     }

@@ -197,19 +197,48 @@ priv fn header(req: protocol.Request, target: protocol.Address) -> str fails { F
     result.push("x-poracode-protocol-version: ${protocol.VERSION}\r\nAccept-Encoding: identity\r\nConnection: close\r\n")
     if !req.bearer.is_empty() { result.push("Authorization: Bearer ${req.bearer}\r\n") }
     if !req.command.is_empty() { result.push("x-poracode-command-id: ${req.command}\r\n") }
-    if !req.body.is_empty() { result.push("Content-Type: application/json\r\n") }
-    if req.method == "POST" || !req.body.is_empty() { result.push("Content-Length: ${req.body.len()}\r\n") }
+    if req.upload is .Some(part) {
+        if req.method!="POST" || req.bearer.is_empty() || !part.valid(req.operation) ||
+            !req.body.is_empty() || !req.path.starts_with("/api/files/attachment") {fail .Invalid}
+        result.push("Content-Type: application/octet-stream\r\nContent-Length: ${part.count}\r\n")
+    } else {
+        if !req.body.is_empty() { result.push("Content-Type: application/json\r\n") }
+        if req.method == "POST" || !req.body.is_empty() { result.push("Content-Length: ${req.body.len()}\r\n") }
+    }
     result.push("\r\n")
     move result
 }
 
 pub fn http(req: protocol.Request) -> Reply needs { Network, std.sys.Clock } fails { Failure } {
+    http_bytes(req,[])?
+}
+
+pub fn http_bytes(req:protocol.Request,content:[u8]) -> Reply needs {Network,std.sys.Clock} fails {Failure} {
+    http_while(req,content,{=>true})?
+}
+
+/// Recheck the device's grant after the handshake, then between writes.
+/// This bounds how many bytes an in-flight cancellation can race.
+pub fn http_while(req:protocol.Request,content:[u8],allowed:() -> bool) -> Reply
+    needs {Network,std.sys.Clock} fails {Failure} {
+    if !allowed() {fail .Closed}
+    if req.upload is .Some(part) {
+        if content.len()!=part.count {fail .Invalid}
+    } else if !content.is_empty() {fail .Invalid}
     let target = protocol.address(req.endpoint) catch { protocol.InvalidLink { .. } => fail .Address }
     let headers = header(req, target)?
     let stream = connect(target, req.pin)?
     defer { Stream.close(move stream) }
+    if !allowed() {fail .Closed}
     stream.write(headers)?
     if !req.body.is_empty() { stream.write(req.body)? }
+    let offset=0u64
+    while offset<content.len() {
+        if !allowed() {fail .Closed}
+        let end=std.num.min(content.len(),offset+65536)
+        stream.write(content[offset..end])?
+        offset=end
+    }
     let reader = Input { deadline: std.sys.Clock.now() + 30000000000 }
     let head = read_head(mut reader, mut stream)?
     let body = reader.body(mut stream, head)?

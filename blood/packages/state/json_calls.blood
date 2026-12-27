@@ -4,10 +4,12 @@ namespace state
 /// are delivered once to that consumer even if the bearer rotated in flight.
 pub fn Connection.request_json(mut s: Connection, operation: str, cmd: Command) -> u64 fails { protocol.Rejection } {
     let .Some(route) = protocol.route(operation) else { fail .Invalid }
+    let cleanup=operation=="attachment-upload-cancel" && (s.phase==.Recovering || s.phase==.Pairing)
     if route.dynamic || route.auth != "bearer" || route.wire != "json" || !s.permits(operation) ||
-        s.phase != .Live || s.contract.is_none() { fail .Scopes }
+        (s.phase != .Live && !cleanup) || s.contract.is_none() { fail .Scopes }
     if s.jobs.len() >= 32 { fail .Limit }
-    if (route.body == "json") != !cmd.body.is_empty() || (route.body != "json" && route.body != "empty") { fail .Invalid }
+    if (route.body == "json") != !cmd.body.is_empty() || (route.body=="raw-upload")!=cmd.upload.is_some() ||
+        (route.body!="json" && route.body!="empty" && route.body!="raw-upload") {fail .Invalid}
     s.enqueue(operation,cmd)?
     let token = s.next_id
     s.jobs.push(Receipt { token, serial: token, name: operation.clone(), http: true })
@@ -15,6 +17,7 @@ pub fn Connection.request_json(mut s: Connection, operation: str, cmd: Command) 
 }
 
 priv fn checked_reply(graph: protocol.Schema, operation: str, body: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    if operation=="environment" {return graph.upload_environment(body)?}
     let name = "route.$operation.response"
     graph.project(name, body)?
 }

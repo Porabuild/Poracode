@@ -39,6 +39,10 @@ priv fn restricted(config: std.json.Cursor) -> bool {
 }
 
 pub fn Connection.handoff(mut s: Connection, row: Thread, choice: Selection, prompt: str) -> bool {
+    s.handoff_files(row,choice,prompt,[])
+}
+
+pub fn Connection.handoff_files(mut s:Connection,row:Thread,choice:Selection,prompt:str,files:Vec<protocol.AttachedFile>) -> bool {
     if !s.active_model(choice) || row.presentation != "gui" || choice.presentation != "gui" ||
         row.id != s.timeline.thread || row.provider.is_empty() || row.provider == choice.provider ||
         s.phase != .Live || s.sending || !s.timeline.open_turn.is_empty() ||
@@ -51,11 +55,13 @@ pub fn Connection.handoff(mut s: Connection, row: Thread, choice: Selection, pro
     let message = s.identity("message")
     let handoff = s.identity("handoff")
     let draft = choice.draft(choice,row.project,prompt)
+    draft.attachments=files.clone()
+    let .Ok(segments)=try protocol.prompt_segments(prompt,files) else {return false}
     let .Ok(start) = try start_body(draft,message) else { return false }
     let config = protocol.field_json(std.json.Cursor.new(start),"config") ?? ""
     if config.is_empty() || (restricted(previous) && !restricted(std.json.Cursor.new(config))) { return false }
     let switch = "{\"fromAgentKind\":${std.json.encode(row.provider)},\"handoffItemId\":${std.json.encode(handoff)},\"contextStrategy\":\"thread-transcript\"}"
-    let body = "{\"threadId\":${std.json.encode(row.id)},\"projectLocation\":$location,\"agentKind\":${std.json.encode(choice.provider)},\"config\":$config,\"presentationMode\":\"gui\",\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(prompt)},\"userMessageItemId\":${std.json.encode(message)},\"providerSwitch\":$switch}"
+    let body = "{\"threadId\":${std.json.encode(row.id)},\"projectLocation\":$location,\"agentKind\":${std.json.encode(choice.provider)},\"config\":$config,\"presentationMode\":\"gui\",\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(prompt)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)},\"providerSwitch\":$switch}"
     let op = if explicit_runtime(body) { "thread-runtime-start" } else { "thread-start-existing" }
     if (try s.enqueue(op, Command { body:move body, id:"thread-start-item:$message" })).is_err() { return false }
     s.sending = true

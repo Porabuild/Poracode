@@ -5,6 +5,7 @@ namespace state
 pub struct Receipt {
     pub http: bool = false
     pub discarded: bool = false
+    pub no_retry: bool = false
     pub token: u64
     pub serial: u64
     pub name: str
@@ -94,7 +95,10 @@ pub fn Connection.retract(mut s:Connection,token:u64) -> bool {
     let before=s.queue.len()
     s.queue.retain {request=>request.serial!=serial}
     let queued=before!=s.queue.len()
-    if s.retry is .Some(retry) && retry.serial==serial {s.retry=.None;queued=true}
+    let waiting=s.retry.len()
+    s.retry.retain {request=>request.serial!=serial}
+    s.retried.retain {id=>id!=serial}
+    if waiting!=s.retry.len() {queued=true}
     if queued {
         let _=s.jobs.try_remove(index)
     } else { s.release_read(token) }

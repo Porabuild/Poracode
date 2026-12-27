@@ -59,7 +59,7 @@ def runtime(name):
         src = web_controls.host(src, replace)
         src = 'import { transport } from "./transport.js";\n' + src
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
-        src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame()")
+        src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame(frame)")
         # Locale fetch is asynchronous. Install input handlers and ResizeObserver
         # only after the model is ready so the first frame cannot race hydration.
         src = replace(src, "    const hasTabIndex =",

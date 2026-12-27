@@ -13,6 +13,7 @@ pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
     let sidebar = (flags & 2u32) != 0
     let platform = if (flags & 4u32) != 0 { "darwin" } else if (flags & 8u32) != 0 { "win32" } else { "linux" }
     s.model = ui_app.for_platform(if sidebar { .ChatSidebar } else { .Browser }, dark, platform)
+    s.model.media.available=true
     s.model.connection.nonce = move seed
     s.surface.win.invalidate()
     true

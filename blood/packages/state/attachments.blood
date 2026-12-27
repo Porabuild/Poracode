@@ -1,0 +1,324 @@
+namespace state
+
+/// File handles are minted by the shell or browser in response to a
+/// picker, paste or drop event. Never accept one from a host snapshot.
+@derive(std.Json)
+pub struct LocalFile {
+    pub handle:u32
+    pub name:str
+    pub mime:str=""
+    pub size:u64
+    pub prompt:str=""
+    pub source:str=""
+}
+
+pub fn LocalFile.image(file:LocalFile) -> bool {
+    match file.mime {
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/avif" | "image/bmp"=>true
+        _=>false
+    }
+}
+
+pub fn LocalFile.valid(file:LocalFile) -> bool {
+    if file.handle==0 || file.size==0 || file.size>protocol.MAX_UPLOAD || file.mime.len()>256 ||
+        !protocol.safe_file_name(file.name) || file.source.len()>16384 || file.prompt.len()>1048576 {return false}
+    for cp in file.mime.chars() { if cp<32 || cp>=127 {return false} }
+    true
+}
+
+pub struct Attachments {
+    pub files:Vec<LocalFile> = []
+    pub revision:u64=0
+    pub failed:bool=false
+}
+
+pub fn Attachments.add(mut draft:Attachments,move item:LocalFile) -> bool {
+    if !item.valid() || draft.files.len()>=1024 || (draft.files.any {existing=>existing.handle==item.handle}) {
+        draft.failed=true
+        return false
+    }
+    draft.revision+=1
+    draft.files.push(move item)
+    draft.failed=false
+    true
+}
+
+pub fn Attachments.remove(mut draft:Attachments,handle:u32) -> bool {
+    let n=draft.files.len()
+    draft.files.retain {file=>file.handle!=handle}
+    if n==draft.files.len() {return false}
+    draft.revision+=1
+    draft.failed=false
+    true
+}
+
+@derive(Copy,Eq)
+pub enum TransferPhase { Idle,Discover,Create,Uploading,Releasing,Ready,Failed }
+
+@derive(Copy)
+pub struct Flight {
+    pub part:protocol.UploadRange
+    pub ticket:u64=0
+    pub retry_at:u64=0
+    pub attempts:u64=0
+}
+
+pub struct Transfer {
+    pub phase:TransferPhase = .Idle
+    pub files:Vec<LocalFile> = []
+    pub uploaded:Vec<protocol.AttachedFile> = []
+    pub owner:str=""
+    pub scope:str=""
+    pub thread:str=""
+    pub generation:u64=0
+    pub version:u64=0
+    pub revision:u64=0
+    pub host:str=""
+    pub epoch:u64=0
+    pub stop:Vec<u32> = []
+    pub slot:u64=0
+    pub session:str=""
+    pub flights:Vec<Flight> = []
+    pub support:protocol.UploadSupport=protocol.UploadSupport {}
+    pub offset:u64=0
+    pub chunk:u64=0
+    pub progress:u64=0
+    pub pending:u64=0
+    pub attempted:bool=false
+}
+
+pub fn Transfer.busy(t:Transfer) -> bool {t.phase!=.Idle && t.phase!=.Ready && t.phase!=.Failed}
+
+pub fn Transfer.current(t:Transfer,c:Connection) -> bool {
+    t.host==c.host_id && t.epoch==c.epoch && (c.phase==.Live || c.phase==.Pairing)
+}
+
+pub fn Transfer.deadline(t:Transfer) -> u64 {
+    let next=0u64
+    for flight in t.flights {
+        let n=flight.retry_at
+        if n>0 && (next==0 || n<next) {next=n}
+    }
+    next
+}
+
+priv fn release_upload(mut t:Transfer,mut c:Connection) {
+    if !t.session.is_empty() && t.host==c.host_id && t.epoch==c.epoch {
+        let path="/api/files/attachment-uploads/${protocol.encode_param(t.session)}/cancel"
+        let cmd=Command {path:move path}
+        if (try c.request_json("attachment-upload-cancel",cmd)) is .Ok(token) {c.release_read(token)}
+    }
+    t.session=""
+}
+
+pub fn Transfer.cancel(mut t:Transfer,mut c:Connection) {
+    if t.phase==.Idle || t.phase==.Releasing {return}
+    if !t.flights.is_empty() && t.slot<t.files.len() {t.stop.push(t.files[t.slot].handle)}
+    if t.host==c.host_id && t.epoch==c.epoch {
+        for entry in t.flights {let _=c.retract(entry.ticket)}
+        if t.phase==.Create && t.pending!=0 {
+            for job in mut c.jobs {
+                if job.token!=t.pending {continue}
+                let serial=job.serial
+                let in_flight=if c.active is .Some(request) {request.serial==serial} else {false}
+                if in_flight || job.completed {
+                    // Preserve a late successful create for cleanup only. A
+                    // rejection must not create another session after cancel.
+                    job.no_retry=true
+                    t.phase=.Releasing
+                    return
+                }
+            }
+        }
+        let _=c.retract(t.pending)
+        release_upload(mut t,mut c)
+    }
+    let stop=std.mem.replace(mut t.stop,[])
+    t=Transfer {stop:move stop}
+}
+
+priv fn invalid_upload(mut t:Transfer,mut c:Connection) {
+    c.upload_expiry=0
+    t.cancel(mut c)
+    if t.phase!=.Releasing {t.phase=.Failed}
+}
+
+priv fn issue_part(mut t:Transfer,mut c:Connection,mut f:Flight) -> bool {
+    if !t.current(c) || c.phase!=.Live || t.slot>=t.files.len() {return false}
+    let file=t.files[t.slot]
+    let .Some(schema)=c.contract else {return false}
+    let address:Option<str> = try schema.upload_path(t.scope,file.name,t.session,f.part)
+    let .Some(path)=address else {return false}
+    let operation=if t.session.is_empty() {"attachment-upload"} else {"attachment-upload-chunk"}
+    let cmd=Command {path:move path,upload:.Some(f.part)}
+    let .Ok(ticket)=try c.request_json(operation,cmd) else {return false}
+    f.ticket=ticket
+    f.retry_at=0
+    f.attempts+=1
+    true
+}
+
+priv fn fill_window(mut t:Transfer,mut c:Connection) -> bool {
+    let file=t.files[t.slot]
+    while t.offset<file.size && t.flights.len()<t.support.parallel {
+        let n=std.num.min(t.chunk,file.size-t.offset)
+        if n==0 {return false}
+        let entry=Flight {part:protocol.UploadRange {handle:file.handle,count:n,total:file.size,offset:t.offset}}
+        if !issue_part(mut t,mut c,mut entry) {return false}
+        t.flights.push(entry)
+        t.offset+=n
+    }
+    true
+}
+
+priv fn start_file(mut t:Transfer,mut c:Connection) -> bool {
+    t.session=""
+    t.offset=0
+    t.progress=0
+    t.flights.clear()
+    if t.slot>=t.files.len() { t.phase=.Ready; return true }
+    let file=t.files[t.slot]
+    if file.size<=protocol.ATTACHMENT_LIMIT {
+        t.phase=.Uploading
+        t.support=protocol.UploadSupport {}
+        t.chunk=file.size
+        return fill_window(mut t,mut c)
+    }
+    if c.upload_expiry<=c.clock() {
+        if t.attempted || c.jobs.len()>=32 {return false}
+        t.attempted=true
+        if (try c.enqueue("environment",Command {})).is_err() {return false}
+        t.pending=c.next_id
+        c.jobs.push(Receipt {token:t.pending,serial:t.pending,name:"environment",http:true})
+        t.phase=.Discover
+        return true
+    }
+    let .Some(host)=c.descriptor else {return false}
+    t.support=host.uploads
+    if file.size>t.support.max_bytes || t.support.chunk==0 {return false}
+    let scope=std.json.encode(t.scope)
+    let body="{\"threadId\":$scope,\"name\":${std.json.encode(file.name)},\"size\":${file.size}}"
+    let .Ok(ticket)=try c.request_json("attachment-upload-create",Command {body:move body}) else {return false}
+    t.pending=ticket
+    t.phase=.Create
+    true
+}
+
+pub fn Transfer.start(mut t:Transfer,mut c:Connection,files:Attachments,owner:str,generation:u64,revision:u64,draft:bool) -> bool {
+    if t.busy() || c.phase!=.Live || c.host_id.is_empty() || c.contract.is_none() ||
+        c.sending || files.files.is_empty() || !c.permits("attachment-upload") {return false}
+    for file in files.files {if !file.valid() {return false}}
+    let thread=if draft {c.identity("thread")} else {c.timeline.thread.clone()}
+    if thread.is_empty() || (!draft && !c.permits("thread-send")) || (draft && !c.permits("thread-command")) {return false}
+    let stop=std.mem.replace(mut t.stop,[])
+    t=Transfer {
+        files:files.files.clone(),owner:owner.clone(),generation,version:files.revision,revision
+        scope:if draft {"draft-$thread"} else {thread.clone()},thread:move thread
+        host:c.host_id.clone(),epoch:c.epoch,stop:move stop
+    }
+    if !start_file(mut t,mut c) {invalid_upload(mut t,mut c);return false}
+    true
+}
+
+priv fn valid_session(id:str) -> bool {
+    !id.is_empty() && id.len()<=1024 && id!="." && id!=".." && !id.contains("/") && !id.contains("\\")
+}
+
+priv fn upload_control(mut t:Transfer,mut c:Connection,receipt:Receipt) -> bool {
+    t.pending=0
+    if t.phase==.Releasing {
+        if receipt.ok() {
+            let id=std.json.Cursor.new(receipt.data).str_or("uploadId","")??""
+            if valid_session(id) {t.session=move id;release_upload(mut t,mut c)}
+        }
+        let stop=std.mem.replace(mut t.stop,[])
+        t=Transfer {stop:move stop}
+        return true
+    }
+    if !receipt.ok() {return false}
+    if t.phase==.Discover {
+        let inspected:Option<protocol.Environment> = try protocol.environment(receipt.data)
+        let .Some(updated)=inspected else {return false}
+        if updated.id!=t.host || updated.uploads.max_bytes==0 || updated.uploads.chunk==0 {return false}
+        let .Some(host)=c.descriptor.take() else {return false}
+        let previous=move host
+        previous.uploads=updated.uploads
+        c.descriptor=.Some(move previous)
+        c.upload_expiry=c.clock()+300000
+        return start_file(mut t,mut c)
+    }
+    if t.phase!=.Create {return false}
+    let row=std.json.Cursor.new(receipt.data)
+    let id=row.str_or("uploadId","")??""
+    if !valid_session(id) {return false}
+    t.session=move id
+    t.chunk=row.u64_or("chunkBytes",0)??0u64
+    if t.chunk==0 || t.chunk>t.support.chunk {return false}
+    t.phase=.Uploading
+    fill_window(mut t,mut c)
+}
+
+priv fn accept_part(mut t:Transfer,mut c:Connection,flight:Flight,data:str) -> bool {
+    let row=std.json.Cursor.new(data)
+    let file=t.files[t.slot]
+    let path=row.str_or("path","")??""
+    if !t.session.is_empty() {
+        let n=row.u64_or("received",0)??0u64
+        if n<flight.part.count || n>file.size || (!path.is_empty() && n!=file.size) {return false}
+        if t.support.parallel==1 && (flight.part.offset+flight.part.count!=n || (path.is_empty() && n==file.size)) {return false}
+        t.progress=std.num.max(t.progress,n)
+    }
+    if path.is_empty() {return !t.session.is_empty() && (!t.flights.is_empty() || t.offset<file.size)}
+    if t.offset!=file.size || path.starts_with("poracode-draft-asset:") {return false}
+    if !t.flights.is_empty() {
+        t.stop.push(file.handle)
+        for sibling in t.flights {let _=c.retract(sibling.ticket)}
+    }
+    t.uploaded.push(protocol.AttachedFile {path:move path,mime:file.mime.clone(),prompt:file.prompt.clone(),source:file.source.clone()})
+    t.slot+=1
+    t.attempted=false
+    start_file(mut t,mut c)
+}
+
+pub fn Transfer.update(mut t:Transfer,mut c:Connection) {
+    if !t.busy() {return}
+    if !t.current(c) {
+        if t.phase!=.Releasing {t.cancel(mut c)}
+        if t.phase!=.Releasing || t.host!=c.host_id || t.epoch!=c.epoch {
+            let stop=std.mem.replace(mut t.stop,[])
+            t=Transfer {phase:.Failed,stop:move stop}
+            return
+        }
+    }
+    if c.phase!=.Live && t.phase!=.Releasing {return}
+    if t.pending!=0 {
+        if c.receipt(t.pending) is .Some(done) && !upload_control(mut t,mut c,done) {invalid_upload(mut t,mut c)}
+        return
+    }
+    let i=0u64
+    while i<t.flights.len() {
+        let f=t.flights[i]
+        if f.retry_at!=0 {
+            if f.retry_at<=c.clock() {
+                let retry=f
+                if !issue_part(mut t,mut c,mut retry) {invalid_upload(mut t,mut c);return}
+                t.flights[i]=retry
+            }
+            i+=1
+            continue
+        }
+        let .Some(reply)=c.receipt(f.ticket) else {i+=1;continue}
+        if t.support.parallel>1 && reply.code==429 && reply.error=="attachment_upload_busy" && f.attempts<10 {
+            let delay=std.num.min(500u64,50u64<<(f.attempts-1))
+            t.flights[i].retry_at=c.clock()+delay
+            t.flights[i].ticket=0
+            i+=1
+            continue
+        }
+        let _=t.flights.try_remove(i)
+        let previous=t.slot
+        if !reply.ok() || !accept_part(mut t,mut c,f,reply.data) {invalid_upload(mut t,mut c);return}
+        if t.slot!=previous {return}
+    }
+    if t.phase==.Uploading && !fill_window(mut t,mut c) {invalid_upload(mut t,mut c)}
+}

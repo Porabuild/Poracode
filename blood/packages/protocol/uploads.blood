@@ -1,0 +1,137 @@
+namespace protocol
+
+pub const CHUNK_BYTES:u64=4194304
+pub const MAX_UPLOAD:u64=2147483648
+pub const MAX_PARALLEL:u64=4
+
+@derive(Copy)
+pub struct UploadSupport {
+    pub max_bytes:u64=0
+    pub chunk:u64=0
+    pub parallel:u64=1
+}
+
+pub fn upload_support(caps:std.json.Cursor) -> UploadSupport fails {std.json.Bad,Rejection} {
+    let .Some(uploads)=caps.opt_field("chunkedAttachmentUpload")? else {return UploadSupport {}}
+    let versions=uploads.field("versions")?.decode<Vec<u64>>()?
+    if !versions.contains(1) && !versions.contains(2) {return UploadSupport {}}
+    let limit=uploads.field("maxBytes")?.as_u64()?
+    let chunk=uploads.field("chunkBytes")?.as_u64()?
+    let available=uploads.u64_or("maxParallelChunks",1)?
+    if limit==0 || chunk==0 || available==0 {fail .Invalid}
+    UploadSupport {
+        max_bytes:std.num.min(limit,MAX_UPLOAD),chunk:std.num.min(chunk,CHUNK_BYTES)
+        parallel:if versions.contains(2) {std.num.min(available,MAX_PARALLEL)} else {1u64}
+    }
+}
+
+/// A range is a read capability for a previously selected file. Raw bytes
+/// never enter the JSON envelope, a retry cache, or the renderer document.
+@derive(Copy,std.Json)
+pub struct UploadRange {
+    pub handle:u32
+    pub offset:u64
+    pub count:u64
+    pub total:u64
+}
+
+pub fn UploadRange.valid(part:UploadRange,operation:str) -> bool {
+    if part.handle==0 || part.total>MAX_UPLOAD || part.offset>=part.total ||
+        part.count==0 || part.count>part.total-part.offset {return false}
+    match operation {
+        "attachment-upload" => part.offset==0 && part.count==part.total && part.total<=ATTACHMENT_LIMIT
+        "attachment-upload-chunk" => part.count<=CHUNK_BYTES
+        _=>false
+    }
+}
+
+pub fn safe_file_name(value:str) -> bool {
+    if !bounded_length(value,1,ATTACHMENT_NAME) || value=="." || value==".." || value.trim_view().is_empty() {return false}
+    for cp in value.chars() {
+        if cp<32 || cp==127 || cp==47 || cp==92 {return false}
+    }
+    true
+}
+
+pub fn Schema.upload_path(graph:Schema,thread:str,name:str,session:str,part:UploadRange) -> str
+    fails {std.json.Bad,Rejection} {
+    if !safe_file_name(name) || thread.is_empty() {fail .Invalid}
+    if session.is_empty() {
+        if !part.valid("attachment-upload") {fail .Limit}
+        let scope="{\"threadId\":${std.json.encode(thread)},\"name\":${std.json.encode(name)}}"
+        let _=graph.project("route.attachment-upload.query",scope)?
+        return "/api/files/attachment?threadId=${encode_param(thread)}&name=${encode_param(name)}"
+    }
+    if !part.valid("attachment-upload-chunk") || session==".." || session=="." ||
+        session.contains("/") || session.contains("\\") {fail .Invalid}
+    let args="{\"uploadId\":${std.json.encode(session)}}"
+    let _=graph.project("route.attachment-upload-chunk.path",args)?
+    let _=graph.project("route.attachment-upload-chunk.query","{\"offset\":${part.offset}}")?
+    "/api/files/attachment-uploads/${encode_param(session)}/chunk?offset=${part.offset}"
+}
+
+pub struct AttachedFile {
+    pub path:str
+    pub mime:str=""
+    pub prompt:str=""
+    pub source:str=""
+}
+
+priv fn file_segment(file:AttachedFile) -> str {
+    let mime=if file.mime.is_empty() {""} else {",\"mimeType\":${std.json.encode(file.mime)}"}
+    "{\"kind\":\"attachment\",\"path\":${std.json.encode(file.path)}$mime}"
+}
+
+/// Preserve the typed command at the front of the text. Canvas annotations
+/// stay adjacent to their own images at the end of the sequence.
+pub fn prompt_segments(prompt:str,files:Vec<AttachedFile>) -> str fails {Rejection} {
+    let segments="["
+    let areas=0u64
+    for file in files {
+        if file.path.trim_view().is_empty() || file.path.starts_with("poracode-draft-asset:") {fail .Invalid}
+        if !file.prompt.is_empty() {areas+=1;continue}
+        if segments.len()>1 {segments.push(",")}
+        segments.push(file_segment(file))
+    }
+    if !prompt.is_empty() {
+        if segments.len()>1 {segments.push(",")}
+        segments.push("{\"kind\":\"text\",\"content\":${std.json.encode(prompt)}}")
+    }
+    let i=0u64
+    for file in files {
+        if file.prompt.is_empty() {continue}
+        i+=1
+        if segments.len()>1 {segments.push(",")}
+        segments.push(file_segment(file))
+        let image=if areas==1 {"the last attached image"} else {"image $i of the last $areas attached"}
+        let source=if file.source.is_empty() {""} else {", from ${file.source}"}
+        let text="\n\nCanvas area $i of $areas ($image)$source:\n${file.prompt}\n"
+        segments.push(",{\"kind\":\"text\",\"content\":${std.json.encode(text)}}")
+    }
+    segments.push("]")
+    move segments
+}
+
+/// The standalone Rust owner advertises "cli" on its public descriptor.
+/// v3's optional hostMode only describes "desktop" and "helper". Validate
+/// the remaining descriptor unchanged and use only its upload limits.
+pub fn Schema.upload_environment(graph:Schema,source:str) -> str fails {std.json.Bad,Rejection} {
+    let root=std.json.Cursor.new(source)
+    if root.str_or("hostMode","")?!="cli" {return graph.project("route.environment.response",source)?}
+    let checked=std.json.Cursor.new(source)
+    checked.skip_value()?
+    if !checked.at_end() {fail .Invalid}
+    let normalized="{"
+    let seen=Set.new<str>()
+    while root.next_field()? is .Some(entry) {
+        let key=entry.key_str()?
+        if !seen.insert(key.clone()) {fail .Invalid}
+        if key=="hostMode" {continue}
+        if normalized.len()>1 {normalized.push(",")}
+        normalized.push(std.json.encode(key))
+        normalized.push(":")
+        normalized.push(std.text.from_utf8_slice(entry.value.raw()?)??"")
+    }
+    normalized.push("}")
+    graph.project("route.environment.response",normalized)?
+}

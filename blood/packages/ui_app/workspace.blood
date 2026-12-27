@@ -145,7 +145,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)
         if !s.error_expanded {
             let outer: f32 = if s.page == .Draft { 184.0 } else { 92.0 }
-            let blank = std.f32.max(1.0, v.height() - outer - editor_height(s.composer.current.doc.value(), true))
+            let estimate=std.f32.max(1.0,v.height()-outer-editor_height(s.composer.current.doc.value(),true))
+            let blank=if s.composer.scrim_height>0.0 {std.f32.min(s.composer.scrim_height,estimate)} else {estimate}
             let clear = ui.Color.clear()
             let hit = ui.Style {
                 color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero()
@@ -154,7 +155,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             v.button_box("collapse", s.catalog.text("Collapse composer"), .Fill, .Fixed(blank), v.style(hit), Msg.CloseComposer)
         }
     }
-    if s.releases.open { whats_new(s,mut v) }
+    if s.media.menu || s.media.preview!=0 {attachment_menu(s,mut v)}
+    else if s.releases.open { whats_new(s,mut v) }
     else if s.meter.detail { usage_dialog(s,mut v) }
     else if s.fork.stage != .Closed { fork_dialog(s,mut v) }
     else if s.add_project { project_dialog(s, mut v) }

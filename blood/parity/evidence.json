@@ -2156,5 +2156,79 @@
         "cases": [2, 3, 4, 5, 7, 8, 11, 12, 14]
       }
     }
+  },
+  "attachment-transport": {
+    "complete": true,
+    "features": [
+      "http:attachment-upload",
+      "http:attachment-upload-create",
+      "http:attachment-upload-chunk",
+      "http:attachment-upload-cancel"
+    ],
+    "implementation": [
+      "packages/protocol/uploads.blood",
+      "packages/protocol/auth.blood",
+      "packages/protocol/request.blood",
+      "packages/state/connection.blood",
+      "packages/state/calls.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/attachments.blood",
+      "packages/state/media.blood",
+      "packages/app_web/files.blood",
+      "packages/app_web/browser/files.js",
+      "packages/shell_desktop/local_files.blood",
+      "packages/shell_desktop/file_picker.c",
+      "packages/transport_native/http.blood"
+    ],
+    "checks": [
+      "packages/state/attachments_tests.blood#individual attachments use",
+      "packages/state/attachments_tests.blood#chunk version one checks",
+      "packages/state/attachments_tests.blood#parallel batches have four",
+      "packages/state/attachments_tests.blood#cancel before late create",
+      "packages/state/attachments_tests.blood#missing chunk capability",
+      "packages/state/attachments_tests.blood#the CLI upload capability",
+      "packages/state/attachments_tests.blood#a cancellation before or during a bearer rotation",
+      "packages/state/attachments_tests.blood#parallel authorization errors",
+      "packages/state/attachments_tests.blood#socket loss retires",
+      "tests/upload-browser.test.mjs#picker previews an image",
+      "tests/upload-browser.test.mjs#a large dropped file uses",
+      "tests/upload-browser.test.mjs#an image paste remains",
+      "tests/live/upload.blood#upload did not settle",
+      "tests/upload-native.test.mjs#native attachment byte identity",
+      "packages/shell_desktop/local_files_tests.blood#private file leases",
+      "packages/shell_desktop/local_files_tests.blood#image thumbnails are decoded",
+      "packages/protocol/uploads_tests.blood#upload capabilities constrain"
+    ]
+  },
+  "composer-attachment-workflow": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/attachments.blood",
+      "packages/state/media.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/composer.blood",
+      "packages/protocol/uploads.blood"
+    ],
+    "checks": [
+      "tests/upload-browser.test.mjs#picker previews an image",
+      "tests/upload-browser.test.mjs#a large dropped file uses",
+      "tests/upload-browser.test.mjs#an image paste remains",
+      "packages/ui_app/attachments_tests.blood#attachment picker is visible",
+      "packages/ui_app/attachments_tests.blood#attachment-only send keeps",
+      "packages/ui_app/attachments_tests.blood#a typed draft and its canvas attachment",
+      "packages/protocol/uploads_tests.blood#ordinary files precede text"
+    ],
+    "suites": {
+      "src/renderer/actions/clientDraftSubmission.test.ts": {
+        "digest": "73983cc4a4e791040b9e5ef9a77c8cd9b9c91d6c7ce1963806b48dbed343040b",
+        "cases": [1, 11]
+      },
+      "src/renderer/components/composer/useAttachments.test.tsx": {
+        "digest": "12ed4cff674da9e26ef04a1a12f1fc7c3e1ecc9ebb7bbf54334e9718695bdacf",
+        "cases": [1, 8]
+      }
+    }
   }
 }

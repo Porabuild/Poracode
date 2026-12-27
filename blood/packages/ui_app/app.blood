@@ -23,6 +23,7 @@ pub enum Msg {
     Interrupt
     OpenComposer
     Voice { action: VoiceAction }
+    Media { event:MediaAction }
     CloseComposer
     Transcript { action: TranscriptAction }
     ExpandGroup { index: u64, revision: u64 }
@@ -91,6 +92,8 @@ pub struct Model {
     pub meter: Meter = Meter {}
     pub audio:state.AudioSettings=state.AudioSettings {}
     pub voice:state.Voice=state.Voice {}
+    pub media:state.Media=state.Media {}
+    pub pictures:Map<u32,Texture> = Map.new()
     pub voice_job:state.VoiceJob=state.VoiceJob.new()
     pub workflow:state.Workflow = state.Workflow.new()
     pub phases:WorkflowTabs = WorkflowTabs {}
@@ -205,6 +208,7 @@ impl ui.App<Msg> for Model {
                     s.composer.current.invalid = false
                 }
             }
+            .Media(event)=>s.media_action(event)
             .Voice(event)=>{
                 if event is .Toggle && (s.page==.Home || s.page==.Start) {
                     let id=s.selected_project.clone()

@@ -1,10 +1,11 @@
 Package {
     name: "shell_desktop"
     entry: "shell_desktop.main"
-    ffi: Ffi { symbols: ["pc_executable_path", "pc_preferred_locale", "blood_ui_post_event"], common: Link { c_sources: ["paths.c"] }, macos: Link { frameworks: ["CoreFoundation"] } }
+    ffi: Ffi { symbols: ["pc_pick_files","pc_executable_path", "pc_preferred_locale", "blood_ui_post_event"], common: Link { c_sources: ["paths.c","file_picker.c"] }, macos: Link { frameworks: ["CoreFoundation","AppKit"], libs: ["objc"] }, windows: Link {libs:["comdlg32"]}, linux:Link {libs:["dl"]} }
     deps: [
         Dep { name: "transport_native", allow_ffi: true, caps: [.Net, .Random, .Clock] }
         Dep { name: "protocol" }
+        Dep { name: "image", source: .Blood }
         Dep { name: "state" }
         Dep { name: "ui_app" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

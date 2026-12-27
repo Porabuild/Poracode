@@ -52,6 +52,7 @@ pub fn agents(text: str) -> Vec<Agent> fails { std.json.Bad, protocol.Rejection 
 pub struct Command {
     pub path: str = ""
     pub body: str = ""
+    pub upload:Option<protocol.UploadRange> = .None
     pub id: str = ""
 }
 

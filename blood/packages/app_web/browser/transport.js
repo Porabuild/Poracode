@@ -1,3 +1,4 @@
+import { selectedFiles } from "./files.js";
 import { dictation } from "./dictation.js";
 import { deviceSettings } from "./device-settings.js";
 import { releases } from "./releases.js";
@@ -70,6 +71,17 @@ export function bridge(exports, handle, guard, reserve) {
           input.fill(0);
         }
       });
+    },
+    fileAction() {
+      return guard(() => Number(exports.poracode_file_action(handle)));
+    },
+    fileGrant() {
+      return guard(() => exports.poracode_file_grant(handle) >>> 0);
+    },
+    stageFile(grant, meta) {
+      return transfer(encoder.encode(JSON.stringify(meta)), (ptr, n) =>
+        exports.poracode_stage_file(handle, grant, ptr, n),
+      );
     },
     voiceCommand() {
       return guard(() => Number(exports.poracode_voice(handle)));
@@ -371,7 +383,7 @@ export async function transport(port, redraw, options) {
     }
   }
   function paste(e) {
-    if (closed || editing(e)) return;
+    if (closed || e.defaultPrevented || editing(e)) return;
     const text = e.clipboardData?.getData("text/plain");
     if (text && port.key(0, 0, text)) {
       e.preventDefault();
@@ -450,12 +462,14 @@ export async function transport(port, redraw, options) {
     }
     const controller = new AbortController();
     active.add(controller);
-    const timer = setTimeout(() => controller.abort(), 30000);
+    const timer = setTimeout(() => controller.abort(), req.upload ? 120000 : 30000);
     try {
       const headers = { "x-poracode-protocol-version": String(options.version) };
       if (req.bearer) headers.Authorization = "Bearer " + req.bearer;
       if (req.command) headers["x-poracode-command-id"] = req.command;
-      if (req.body) headers["content-type"] = "application/json";
+      const body = req.upload ? localFiles.read(req, controller) : req.body;
+      if (body)
+        headers["content-type"] = req.upload ? "application/octet-stream" : "application/json";
       const response = await fetch(req.endpoint + req.path, {
         method: req.method,
         headers,
@@ -464,13 +478,14 @@ export async function transport(port, redraw, options) {
         referrerPolicy: "no-referrer",
         redirect: "error",
         signal: controller.signal,
-        ...(req.body ? { body: req.body } : {}),
+        ...(body ? { body } : {}),
       });
       send(req, response.status, await bounded(response));
     } catch {
       send(req, 0);
     } finally {
       clearTimeout(timer);
+      localFiles.finish(req, controller);
       active.delete(controller);
     }
   }
@@ -544,6 +559,7 @@ export async function transport(port, redraw, options) {
   if (!changes.ok || !port.releaseDocument(1, await bounded(changes, 8388608)))
     throw Error("Invalid packaged changelog");
   const updates = releases(port, redraw, bounded);
+  const localFiles = selectedFiles(port, redraw);
   const voice = dictation(
     (serial, kind, text) => {
       if (closed) return;
@@ -614,8 +630,9 @@ export async function transport(port, redraw, options) {
     }
   }
   return {
-    frame() {
+    frame(frame) {
       if (closed) return;
+      localFiles.frame(frame);
       scheduleRead();
       updates.frame();
       const link = port.publicLink();
@@ -656,6 +673,7 @@ export async function transport(port, redraw, options) {
     close() {
       closed = true;
       voice.close();
+      localFiles.close();
       updates.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);

@@ -4,6 +4,7 @@ priv enum DeviceJob {
     Releases
     ReadMarker { value:str }
     Preference { revision:u64,change:str }
+    Preview {id:u32,size:u64}
 }
 
 priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
@@ -31,11 +32,18 @@ priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
     if checked.is_some() { move body } else { "" }
 }
 
-priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<transport_native.Stream>>)
+priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<transport_native.Stream>>,files:std.sync.Mutex<LocalFiles>)
     needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake } {
     loop {
         let .Ok(job)=try jobs.recv() else { return }
         match job {
+            .Preview {id,size}=>{
+                if jobs.is_closed() {continue}
+                let picture=render_file(files,id,size)
+                if picture.is_some() {
+                    let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,picture:move picture})
+                }
+            }
             .Preference {revision,change}=>{
                 let _ = emit(window,out,update_preferences(control,revision,change))
             }

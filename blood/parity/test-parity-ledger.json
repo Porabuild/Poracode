@@ -2887,9 +2887,12 @@
         "admits uploaded image bytes into paired remote store cache and skips non-images",
         "admits uploaded image bytes into browser bridge cache and skips stale targets"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["composer-attachment-workflow"],
+        "11": ["composer-attachment-workflow"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/clientDraftSubmission.wait.test.ts",
@@ -6680,9 +6683,12 @@
         "re-attaches uploading state when restoring a draft whose save is still in flight",
         "suppresses error toasts and late draft callbacks after a pending chip is removed"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["composer-attachment-workflow"],
+        "8": ["composer-attachment-workflow"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/composer/useDictationSubmit.test.tsx",

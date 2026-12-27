@@ -13,6 +13,7 @@ priv struct Delivery {
     socket: bool = false
     public_notes:bool = false
     preferences:bool = false
+    picture:Option<image.Image> = .None
     data: str = ""
     pin: str = ""
 }
@@ -23,9 +24,13 @@ priv fn emit(window: u64, out: std.sync.Channel<Delivery>, move delivery: Delive
     true
 }
 
-priv fn http_reply(req: protocol.Request) -> Delivery
-    needs { transport_native.Network, std.sys.Clock } fails { transport_native.Failure, std.Malformed } {
-    let reply = transport_native.http(req)?
+priv fn http_reply(req: protocol.Request,files:std.sync.Mutex<LocalFiles>) -> Delivery
+    needs { transport_native.Network, std.sys.Clock, std.sys.Fs } fails { transport_native.Failure, std.Malformed } {
+    let reply=if req.upload is .Some(part) {
+        if !file_allowed(files,part.handle,req.serial) {fail .Closed}
+        let .Some(bytes)=read_file(files,part) else {fail .Invalid}
+        transport_native.http_while(req,bytes.view_of(),{=>file_allowed(files,part.handle,req.serial)})?
+    } else {transport_native.http(req)?}
     Delivery {
         epoch: req.epoch, serial: req.serial, status: reply.status
         data: std.bytes.Bytes.into_str(move reply.body)?, pin: move reply.fingerprint
@@ -33,8 +38,8 @@ priv fn http_reply(req: protocol.Request) -> Delivery
 }
 
 priv fn relay(window: u64, watch: transport_native.Observer, inbox: std.sync.Channel<protocol.Request>,
-    out: std.sync.Channel<Delivery>, req: protocol.Request) -> Option<protocol.Request>
-    needs { Wake, transport_native.Network, std.sys.Clock } fails { transport_native.Failure } {
+    out: std.sync.Channel<Delivery>, req: protocol.Request,files:std.sync.Mutex<LocalFiles>) -> Option<protocol.Request>
+    needs { Wake, transport_native.Network, std.sys.Clock,std.sys.Fs } fails { transport_native.Failure } {
     let ws = transport_native.Socket.open(req)?
     defer { transport_native.Socket.close(move ws) }
     loop {
@@ -50,7 +55,7 @@ priv fn relay(window: u64, watch: transport_native.Observer, inbox: std.sync.Cha
                 if sent.is_err() { fail .Offline }
             }
             else {
-                let result = http_reply(next) ?? Delivery { epoch: next.epoch, serial: next.serial, status: 0 }
+                let result = http_reply(next,files) ?? Delivery { epoch: next.epoch, serial: next.serial, status: 0 }
                 if !emit(window, out, move result) { return .None }
             }
             continue
@@ -70,7 +75,7 @@ priv fn relay(window: u64, watch: transport_native.Observer, inbox: std.sync.Cha
 }
 
 priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Channel<protocol.Request>,
-    out: std.sync.Channel<Delivery>) needs { Wake, transport_native.Network, std.sys.Clock } {
+    out: std.sync.Channel<Delivery>,files:std.sync.Mutex<LocalFiles>) needs { Wake, transport_native.Network, std.sys.Clock,std.sys.Fs } {
     let saved: Option<protocol.Request> = .None
     while !inbox.is_closed() {
         let req = if saved is .Some(next) { next.clone() }
@@ -85,7 +90,7 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
         }
         saved = .None
         if req.method == "WS" {
-            let result = try relay(window, watch, inbox, out, req)
+            let result = try relay(window, watch, inbox, out, req,files)
             match move result {
                 .Ok(pending) => {
                     if pending.is_none() { return }
@@ -96,14 +101,14 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
                 }
             }
         } else if req.method != "SEND" {
-            let result = http_reply(req) ?? Delivery { epoch: req.epoch, serial: req.serial, status: 0 }
+            let result = http_reply(req,files) ?? Delivery { epoch: req.epoch, serial: req.serial, status: 0 }
             if !emit(window, out, move result) { return }
         }
     }
 }
 
 priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native.Watch,
-    inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>) -> u8
+    inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,files:std.sync.Mutex<LocalFiles>) -> u8
     needs { ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
     let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
     defer scene.close()
@@ -114,6 +119,17 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     while sh.is_open() {
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if reply.picture is .Some(pixels) {
+                let key=reply.serial.to_u32()
+                if ready_file(files,key) {
+                    let id=sh.upload_image(pixels.pixels.view_of(),pixels.w.to_u64(),pixels.h.to_u64())
+                    if !id.is_none() {
+                        model.pictures.insert(key,ui_app.Texture {image:id,width:pixels.w.to_f32(),height:pixels.h.to_f32()})
+                        scene.invalidate()
+                    }
+                }
+                continue
+            }
             if reply.preferences {
                 let lang=std.json.Cursor.new(model.prefs.local).str_or("locale","system")??"system"
                 model.device_result(reply.serial,reply.status==200,reply.data)
@@ -150,6 +166,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.selection.finish(serial,copied)
             scene.invalidate()
         }
+        if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}
         if !model.prefs.outgoing.is_empty() && jobs.len()<16 {
             let revision=model.prefs.revision
             let change=model.prefs.take()
@@ -164,6 +181,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         model.fit_terminal(scene)
         model.track_controls(scene)
         while inbox.len() < 24 && model.connection.take() is .Some(req) {
+            if req.upload is .Some(part) {dispatch_upload(files,part.handle,req.serial)}
             if inbox.try_send(move req).is_err() { return 1 }
             watch.signal()
         }
@@ -195,11 +213,13 @@ pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,co
     defer { std.sync.Channel.release(move inbox) }
     let jobs=std.sync.Channel.new<DeviceJob>(16)
     defer { std.sync.Channel.release(move jobs) }
+    let files=file_store()
+    defer {close_files(move files)}
     let observer = watch.observer()
     scope {
-        let work = fork { worker(handle, observer, inbox, out) }
-        let storage = fork { device_worker(handle,base,jobs,out,control) }
-        let status = pump(mut sh, mut model, watch, inbox, out,jobs)
+        let work = fork { worker(handle, observer, inbox, out,files) }
+        let storage = fork { device_worker(handle,base,jobs,out,control,files) }
+        let status = pump(mut sh, mut model, watch, inbox, out,jobs,files)
         jobs.close()
         inbox.close()
         out.close()

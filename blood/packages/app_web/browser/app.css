@@ -138,3 +138,12 @@ html.light {
 #surface textarea[data-collapsed]::placeholder {
   color: transparent;
 }
+
+#surface .draft-image {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  pointer-events: none;
+  object-fit: contain;
+}

@@ -203,6 +203,7 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
         composer(s, mut v, dock, false)
         return
     }
+    attachment_rows(s,mut v,dock,t)
     if s.voice.enabled { voice_feedback(s,mut v,t,dock) }
     let style = ui.Style {
         bg: .Some(hero.ink(t.default)), radius: 22.0, border_w: 1.0, border: .Some(hero.ink(t.border))
@@ -212,7 +213,7 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
         let clear = ui.Color.clear()
         let hit = ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }
         let typed=!s.composer.current.doc.value().is_empty()
-        let submit=typed || s.voice.active()
+        let submit=typed || s.voice.active() || !s.composer.current.files.files.is_empty()
         let tools=(if s.voice.enabled {44.0} else {0.0})+(if submit {38.0} else {0.0})
         let w=std.f32.max(1.0,dock-2.0-tools)
         let field=hero.theme.Theme {field:t.default,field_placeholder:hero.core.with_alpha(t.foreground,0.0),
@@ -228,6 +229,7 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
             compact_summary(s, mut v, t)
         }
         v.row("buttons",ui.Box {h:.Fill,align:.Center,pad:ui.Insets.xy(5.0,0.0),gap:4.0}) {mut v=>
+            if s.media.available {plus_button(s,mut v,t,true)}
             v.spacer("center",.Fill,.Hug)
             if s.voice.enabled {mic_control(s,mut v,t)}
             if submit {

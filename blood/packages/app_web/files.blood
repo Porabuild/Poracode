@@ -1,0 +1,27 @@
+namespace app_web
+
+@export("poracode_file_action")
+pub fn file_action(handle:u64) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.media.pending()
+}
+
+@export("poracode_file_grant")
+pub fn file_grant(handle:u64) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.request_files(false)
+}
+
+@export("poracode_stage_file")
+pub fn stage_file(handle:u64,grant:u32,input:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if input.len()>65536 {return false}
+    let source=std.text.from_utf8_slice(input)??""
+    let .Ok(file)=try std.json.decode<state.LocalFile>(source) else {return false}
+    let accepted=s.model.attach(grant,move file)
+    s.surface.win.invalidate()
+    accepted
+}

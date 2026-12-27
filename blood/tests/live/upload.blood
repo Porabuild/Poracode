@@ -1,0 +1,50 @@
+namespace live
+
+/// Exercise the same projection, capability lookup and pinned native HTTP
+/// path as the desktop with bytes generated locally in the isolated probe.
+priv fn upload(input:std.json.Cursor)
+    needs { transport_native.Network,std.sys.Clock,std.sys.Stdio }
+    fails {Check,std.sys.IoError,std.Malformed,std.json.Bad,protocol.InvalidLink,protocol.Rejection,transport_native.Failure} {
+    let c=state.Connection.new()
+    if !c.install_contract(input.field("contract")?.as_str()?) {fail Check {step:"upload contract"}}
+    let nonce=[0u8;16]
+    transport_native.random(mut nonce)?
+    c.nonce=std.enc.hex_str(nonce)
+    c.start(protocol.parse_pairing(input.field("link")?.as_str()?)?,"desktop")?
+    let ws=open_live(mut c)?
+    defer {transport_native.Socket.close(move ws)}
+    flush(mut c,mut ws)?
+    let name="bytes & 日本語.bin"
+    let count=input.field("upload")?.as_u64()?
+    if count>protocol.ATTACHMENT_LIMIT+4096 {fail Check {step:"upload test limit"}}
+    let files=state.Attachments {}
+    if !files.add(state.LocalFile {handle:1,name,mime:"application/octet-stream",size:count}) {fail Check {step:"select file"}}
+    let transfer=state.Transfer {}
+    if !transfer.start(mut c,files,"draft",1,1,true) {fail Check {step:"begin upload"}}
+    let sent=0u64
+    let calls=0u64
+    for _i in 0..96 {
+        c.advance(std.sys.Clock.now()/1000000)
+        transfer.update(mut c)
+        if transfer.phase==.Failed {fail Check {step:"file acceptance ${c.last_status}"}}
+        if transfer.phase==.Ready {
+            if sent!=count || transfer.uploaded.len()!=1 {fail Check {step:"incomplete upload"}}
+            let path=std.json.encode(transfer.uploaded[0].path)
+            std.sys.Stdio.write_out("{\"calls\":$calls,\"bytes\":$sent,\"path\":$path}\n")?
+            return
+        }
+        let .Some(req)=c.take() else {fail Check {step:"stalled upload"}}
+        if req.method=="SEND" {ws.send(req.body)?;continue}
+        if req.upload is .Some(part) {
+            if part.handle!=1 || part.offset!=sent {fail Check {step:"wrong upload window"}}
+            let bytes=Vec.filled<u8>(part.count,0)
+            for i in 0..part.count {bytes[i]=(((part.offset+i)*13+1)%251).to_u8()}
+            let reply=transport_native.http_bytes(req,bytes.view_of())?
+            let text=std.bytes.Bytes.into_str(move reply.body)?
+            if reply.status!=200 || !c.accept(req,reply.status,text,reply.fingerprint) {fail Check {step:"raw attachment ${reply.status}"}}
+            calls+=1
+            sent+=part.count
+        } else {exchange(mut c,req)?}
+    }
+    fail Check {step:"upload did not settle"}
+}

@@ -1030,29 +1030,29 @@
       "id": "http:attachment-upload",
       "method": "POST",
       "path": "/api/files/attachment",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["attachment-transport"]
     },
     {
       "id": "http:attachment-upload-cancel",
       "method": "POST",
       "path": "/api/files/attachment-uploads/{uploadId}/cancel",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["attachment-transport"]
     },
     {
       "id": "http:attachment-upload-chunk",
       "method": "POST",
       "path": "/api/files/attachment-uploads/{uploadId}/chunk",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["attachment-transport"]
     },
     {
       "id": "http:attachment-upload-create",
       "method": "POST",
       "path": "/api/files/attachment-uploads",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["attachment-transport"]
     },
     {
       "id": "http:automations-snapshot",

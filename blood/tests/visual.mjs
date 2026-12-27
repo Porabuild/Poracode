@@ -17,7 +17,7 @@ assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
 const root = join(repo, "tmp/pr-shots/blood");
 const settingsScene = (scene) => scene === "settings" || scene === "settings-appearance";
-const rich = (scene) => scene === "tools";
+const rich = (scene) => scene === "tools" || scene === "tools-add";
 const threadName = (scene) =>
   scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
 const onThread = (scene) =>
@@ -67,7 +67,7 @@ async function nativeCapture(thread, selected) {
         await mkdir(dir, { recursive: true });
         const file = join(dir, "desktop.png");
         const plan = { width, height, scene, theme, file, tree: join(dir, "desktop.json") };
-        if (buttons[scene]) {
+        if (buttons[scene] || scene === "tools-add") {
           plan.script = join(profile, scene + ".json");
           await writeFile(
             plan.script,
@@ -76,7 +76,10 @@ async function nativeCapture(thread, selected) {
                 {
                   t: 0.01,
                   type: "activate",
-                  key: "surface/workspace/body/stage/compose/" + buttons[scene][1] + "/action",
+                  key:
+                    "surface/workspace/body/stage/compose/" +
+                    (scene === "tools-add" ? "card/tools/add-file/add" : buttons[scene][1]) +
+                    "/action",
                 },
               ],
             }),
@@ -214,7 +217,7 @@ async function browserCapture(client, dir, scene) {
     await select("Return to app");
     client.current = "home";
   }
-  if (client.current === "workflow") {
+  if (client.current === "workflow" || client.current === "tools-add") {
     await page.keyboard.press("Escape");
   }
   if (buttons[client.current]) {
@@ -359,6 +362,11 @@ async function browserCapture(client, dir, scene) {
         .waitFor({ state: "hidden", timeout: 7500 });
     }
   }
+  if (scene === "tools-add") {
+    await select("Add attachment or capability");
+    const fileAction = reference ? referenceThread(page, "File") : button(page, "File");
+    await fileAction.waitFor({ timeout: 7000 });
+  }
   client.current = scene;
   await page.mouse.move(viewport.width - 2, 2);
   await page.waitForTimeout(330);
@@ -372,7 +380,7 @@ async function browserCapture(client, dir, scene) {
   );
   await page.screenshot({ path: file });
   await captureControls(page, file, reference);
-  if (!reference && rich(scene)) {
+  if (!reference && scene === "tools") {
     const lines = button(page, "Wrap lines");
     await lines.waitFor({ timeout: 4000 });
     assert.equal(await lines.getAttribute("aria-pressed"), "false");
@@ -447,6 +455,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
       }, threadName(scene));
       await launch.waitFor({ state: "detached", timeout: 7000 });
       if (scene === "workflow") await openWorkflow(electron, true);
+      if (scene === "tools-add") {
+        await button(electron, "Add attachment or capability").click({ timeout: 7000 });
+        await referenceThread(electron, "File").waitFor({ timeout: 7000 });
+      }
       if (gitPane(scene)) {
         await electron.evaluate(() => {
           const panel = window.__poracodeDev.stores.panel.getState();

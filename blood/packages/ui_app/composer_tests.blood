@@ -2,7 +2,13 @@ namespace ui_app
 
 priv fn ready_model(surface: Surface) -> Model needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    prepared_composer_model(surface,false)?
+}
+
+priv fn prepared_composer_model(surface:Surface,install:bool) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let m = new(surface, true)
+    if install { assert m.connection.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?) }
     m.connection.nonce = "per-device"
     m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
     for name in ["environment", "pairing-token-response", "shell-snapshot"] {
@@ -19,7 +25,11 @@ priv fn ready_model(surface: Surface) -> Model needs { std.sys.Fs }
     let rows = protocol.field_json(std.json.Cursor.new(data), "agents")?
     m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
     let .Some(settings) = m.connection.take() else { fail .Invalid }
-    m.connection.answer(settings.epoch, settings.serial, 200, "{\"settings\":{}}", "")?
+    let response=if install {
+        let fixture=std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+        protocol.field_json(std.json.Cursor.new(fixture),"settingsResponse")?
+    } else {"{\"settings\":{}}"}
+    m.connection.answer(settings.epoch, settings.serial, 200, response, "")?
     m.reconcile()
     if m.git.repo.loading {
         let .Some(snapshot) = m.connection.take() else { fail .Invalid }

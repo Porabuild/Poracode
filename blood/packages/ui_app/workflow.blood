@@ -59,6 +59,8 @@ pub fn Model.workflow_action(mut s:Model, event:WorkflowAction) {
 pub fn Model.deadline(s:Model) -> u64 {
     if s.connection.phase != .Live { return 0 }
     let run=s.workflow.deadline()
+    let upload=s.media.transfer.deadline()
+    if upload!=0 && (run==0 || upload<run) {run=upload}
     let speech=s.voice_job.deadline()
     if run==0 {return speech}
     if speech==0 {return run}
@@ -71,6 +73,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.connection.advance(now)
     s.workflow.tick(mut s.connection)
     s.voice_tick()
+    s.transfer_tick()
 }
 
 priv fn agent_icon(status:str) -> hero.theme.IconName {

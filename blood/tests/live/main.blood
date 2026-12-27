@@ -99,12 +99,13 @@ priv fn verify(link: str) needs { transport_native.Network, std.sys.Clock, std.s
 
 pub fn main() -> u8 {
     provide { std.sys.Host, transport_native.Network } {
-        let input = std.sys.Stdio.read_all_bytes(16384) catch { std.sys.IoError => return 2 }
+        let input = std.sys.Stdio.read_all_bytes(4194304) catch { std.sys.IoError => return 2 }
         let text = input.to_str() ?? ""
         try {
             if text.starts_with("{") {
                 let request = std.json.Cursor.new(text)
-                if request.get_field("pty")?.is_some() { pty(request)? }
+                if request.get_field("upload")?.is_some() { upload(request)? }
+                else if request.get_field("pty")?.is_some() { pty(request)? }
                 else if request.get_field("repository")?.is_some() { repository(request)? }
                 else { converge(request)? }
             }

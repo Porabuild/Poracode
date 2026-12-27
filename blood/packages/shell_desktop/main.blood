@@ -7,6 +7,7 @@ priv fn launch() -> u8
     let options = hero.capture.Options.parse(args, "workspace") catch { hero.capture.Error { .. } => fail .Install }
     let platform = match std.os.target() { .MacOs => "darwin", .Windows => "win32", _ => "linux" }
     let model = ui_app.for_platform(.Desktop, !args.contains("light"), platform)
+    model.media.available=true
     model.catalog = dictionary("system")?
     let releases=local_value(local_path(install_dir()?,"changelog.json"),8388608)
     if !model.releases.replace(releases) { fail .Install }
