@@ -111,8 +111,23 @@ for (const width of [390, 1280]) {
         await tap(after);
         const [reset] = await Promise.all([settings("POST"), tap("Use memory", "switch")]);
         assert.equal((await reset.json()).settings.memory.enabled, active);
+        // The menu and the settings page both have "Use memory". Follow
+        // the original owner across navigation, then verify the new one.
+        const menuId = await named("Use memory", "switch").getAttribute("data-id");
+        assert.match(menuId, /^[a-f0-9]+$/iu);
+        const menuSwitch = page.locator('[data-id="' + menuId + '"]');
+        assert.equal(await menuSwitch.count(), 1);
         await tap("Memory settings");
-        await named("Use memory", "switch").waitFor({ state: "detached" });
+        await menuSwitch.waitFor({ state: "detached" });
+        await named("Memory settings").waitFor({ state: "detached" });
+        const pageSwitch = named("Use memory", "switch");
+        await pageSwitch.waitFor();
+        assert.notEqual(await pageSwitch.getAttribute("data-id"), menuId);
+        assert.equal(await checked(), String(active));
+        const size = page.viewportSize();
+        await page.mouse.move(size.width * 0.68, size.height * 0.72);
+        await page.mouse.wheel(0, 2400);
+        await named("Manage memories").waitFor();
       });
     },
   );
