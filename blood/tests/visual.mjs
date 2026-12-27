@@ -25,6 +25,19 @@ const profileScene = (scene) =>
   scene === "settings-profile-share";
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-ai": {
+    id: "ai",
+    label: "AI Helpers",
+    hint: "Title, commit, and conflict models",
+    control: "Disabled",
+    role: "radio",
+  },
+  "settings-worktrees": {
+    id: "worktrees",
+    label: "Worktrees",
+    hint: "Storage location and base folder",
+    control: "Choose worktree base folder",
+  },
   "settings-terminal": {
     id: "terminal",
     label: "Terminal",
@@ -639,8 +652,15 @@ async function browserCapture(client, dir, scene, resized = false) {
     const destination = reference
       ? settingsDestination(page, label, compact)
       : button(page, compact ? [label, hint].join(" ") : label);
-    if (!reference && compact && !(await destination.isVisible())) {
-      await page.mouse.move(viewport.width * 0.6, viewport.height * 0.7);
+    if (!reference && !compact) {
+      // Only visible Blood controls enter the semantic tree. Reach
+      // lower sections through the real scrolling sidebar.
+      await page
+        .getByRole("textbox", { name: "Search settings", exact: true })
+        .waitFor({ timeout: 7000 });
+    }
+    if (!reference && !(await destination.isVisible())) {
+      await page.mouse.move(compact ? viewport.width * 0.6 : 120, viewport.height * 0.7);
       await page.mouse.wheel(0, 1000);
     }
     await destination.waitFor({ timeout: 7000 });

@@ -15,6 +15,7 @@ pub fn resolve_locale(setting: str, preferred: Vec<str>) -> str {
 
 pub struct Catalog {
     pub locale: str
+    pub reasoning:str="REASONING"
     priv messages: Map<str, str>
 }
 
@@ -37,7 +38,10 @@ pub fn Catalog.parse(value: str, expected: str) -> Catalog fails { protocol.Reje
         entries.insert(move key, move text)
     }
     if entries.len() != MESSAGE_COUNT { fail .Invalid }
-    Catalog { locale: move locale, messages: move entries }
+    // Menu headers are derived once when their localized catalog loads.
+    let loaded=Catalog {locale:move locale,messages:move entries}
+    loaded.reasoning=std.text.upper(loaded.text("Reasoning").to_owned())
+    move loaded
 }
 
 pub fn Catalog.text(c: Catalog, key: str) -> view str from { c, key } {

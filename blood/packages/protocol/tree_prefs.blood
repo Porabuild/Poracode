@@ -1,0 +1,197 @@
+namespace protocol
+
+/// Worktree placement values and host folder browsing projections. Pure data
+/// parsing and rendering helpers; OS access and transport stay in state.
+pub const WORKTREE_STORAGE_GLOBAL: str = "global"
+pub const WORKTREE_STORAGE_PROJECT: str = "project-relative"
+pub const WORKTREE_DEFAULT_PATH: str = "~/.poracode/worktrees"
+pub const WORKTREE_PATH_MAX_UTF16: u64 = 8192
+pub const HOST_DIRECTORY_MAX_ENTRIES: u64 = 4000
+pub const HOST_DIRECTORY_MAX_BYTES: u64 = 4194304
+
+pub fn worktree_storage_mode_ok(value: str) -> bool {
+    value == WORKTREE_STORAGE_GLOBAL || value == WORKTREE_STORAGE_PROJECT
+}
+
+/// Invalid or unknown persisted modes fall back to the built-in global mode.
+pub fn worktree_storage_mode(raw: str) -> str {
+    if worktree_storage_mode_ok(raw) { raw.clone() } else { WORKTREE_STORAGE_GLOBAL.clone() }
+}
+
+/// Base folder input validation after JavaScript-style trimming. Empty is the
+/// built-in default; control characters cannot form a portable host path.
+pub fn worktree_path_valid(value: str) -> bool {
+    if utf16_len(value) > WORKTREE_PATH_MAX_UTF16 { return false }
+    for cp in value.chars() {
+        if cp < 32 || cp == 127 { return false }
+    }
+    true
+}
+
+pub fn worktree_path_trim(value: str) -> str {
+    trim_js(value)
+}
+
+pub fn worktree_path_display(value: str) -> str {
+    if value.is_empty() { WORKTREE_DEFAULT_PATH.clone() } else { value.clone() }
+}
+
+/// Split at the last slash or backslash like the renderer PathDisplay helper.
+/// The directory keeps its trailing separator; paths without one have no
+/// directory part.
+pub fn worktree_path_split(path: str) -> (str, str) {
+    let at = path.len()
+    let found = false
+    while at > 0 {
+        at -= 1
+        let b = path.byte(at)
+        if b == 47 || b == 92 {
+            found = true
+            break
+        }
+    }
+    if !found { return ("", path.clone()) }
+    (path[0..at + 1].clone(), path[at + 1..path.len()].clone())
+}
+
+/// Directory label without the trailing separator used by PathDisplay.
+pub fn worktree_path_dir(path: str) -> str {
+    let (dir, _base) = worktree_path_split(path)
+    let end = dir.len()
+    if end > 0 {
+        let last = dir.byte(end - 1)
+        if last == 47 || last == 92 { return dir[0..end - 1].clone() }
+    }
+    move dir
+}
+
+pub fn project_location_is_wsl(raw: str) -> bool {
+    let kind = std.json.Cursor.new(raw).str_or("kind", "") catch {
+        std.json.Bad { .. } => return false
+    }
+    kind == "wsl"
+}
+
+pub struct HostDirectoryEntry {
+    pub name: str
+    pub path: str
+    pub directory: bool
+}
+
+pub struct HostDirectoryListing {
+    pub path: str
+    pub parent_path: Option<str> = .None
+    pub home_path: str = ""
+    pub entries: Vec<HostDirectoryEntry> = []
+    pub truncated: bool = false
+}
+
+pub struct HostDirectoryView {
+    pub directories: Vec<HostDirectoryEntry> = []
+    pub files: Vec<HostDirectoryEntry> = []
+}
+
+pub fn host_directory_is_drives(path: str) -> bool {
+    path == HOST_DRIVES
+}
+
+priv fn directory_required(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    if row.get_field(key)?.is_none() { fail .Invalid }
+    row.field(key)?.as_str()?
+}
+
+priv fn directory_parent(row: std.json.Cursor) -> Option<str> fails { std.json.Bad, Rejection } {
+    let .Some(child) = row.get_field("parentPath")? else { fail .Invalid }
+    match child.kind()? {
+        .Null => .None,
+        .Str => {
+            let value = child.as_str()?
+            if value.is_empty() { fail .Invalid }
+            .Some(move value)
+        }
+        _ => fail .Invalid
+    }
+}
+
+/// Strict projection of the host's browseHostDirectory result. Entries keep
+/// the host's order and every field is required by the wire contract.
+pub fn host_directory_listing(raw: str) -> HostDirectoryListing fails { std.json.Bad, Rejection } {
+    if raw.len() > HOST_DIRECTORY_MAX_BYTES { fail .Limit }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let path = directory_required(row, "path")?
+    if path.is_empty() { fail .Invalid }
+    let parent = directory_parent(row)?
+    let home = directory_required(row, "homePath")?
+    let entries_cursor = row.field("entries")?
+    if !(entries_cursor.kind()? is .Array) { fail .Invalid }
+    let entries = entries_cursor
+    let items: Vec<HostDirectoryEntry> = []
+    while entries.next_elem()? is .Some(entry) {
+        if items.len() >= HOST_DIRECTORY_MAX_ENTRIES { fail .Limit }
+        if !(entry.kind()? is .Object) { fail .Invalid }
+        let name = directory_required(entry, "name")?
+        let entry_path = directory_required(entry, "path")?
+        if name.is_empty() || entry_path.is_empty() { fail .Invalid }
+        let kind = directory_required(entry, "type")?
+        if kind != "file" && kind != "directory" { fail .Invalid }
+        items.push(HostDirectoryEntry {
+            name: move name, path: move entry_path, directory: kind == "directory"
+        })
+    }
+    let truncated_cursor = row.field("truncated")?
+    if !(truncated_cursor.kind()? is .Bool) { fail .Invalid }
+    let truncated = truncated_cursor.as_bool()?
+    HostDirectoryListing {
+        path: move path, parent_path: move parent, home_path: move home
+        entries: move items, truncated
+    }
+}
+
+/// Filter by the search query (case-insensitive) and order directories and
+/// files with dot-folders last, preserving host order inside each group.
+pub fn host_directory_view(listing: HostDirectoryListing, query: str) -> HostDirectoryView {
+    let needle = std.text.lower(trim_js(query))
+    let view = HostDirectoryView {}
+    for hidden_pass in 0..2u64 {
+        let want_hidden = hidden_pass == 1
+        for entry in listing.entries {
+            if entry.name.starts_with(".") != want_hidden { continue }
+            if !needle.is_empty() && !std.text.lower(entry.name).contains(needle) { continue }
+            if entry.directory { view.directories.push(entry.clone()) }
+            else { view.files.push(entry.clone()) }
+        }
+    }
+    move view
+}
+
+@derive(Copy, Eq)
+pub enum HostDirectoryPhase { Ready, Loading, Failed }
+
+priv fn host_directory_phase(loading: bool, failed: bool) -> HostDirectoryPhase {
+    if loading { .Loading } else if failed { .Failed } else { .Ready }
+}
+
+/// The folder on screen, or none while loading, failed or at the drive root.
+pub fn host_directory_selectable(listing: Option<HostDirectoryListing>, phase: HostDirectoryPhase) -> Option<str> {
+    if phase != .Ready { return .None }
+    let .Some(current) = listing else { return .None }
+    if host_directory_is_drives(current.path) { return .None }
+    .Some(current.path.clone())
+}
+
+/// Going up navigates to the parent, except after a failed open where it
+/// returns to the folder that is still listed.
+pub fn host_directory_up_path(listing: Option<HostDirectoryListing>, failed: bool) -> Option<str> {
+    let .Some(current) = listing else { return .None }
+    if failed { return .Some(current.path.clone()) }
+    current.parent_path.clone()
+}
+
+/// First matching directory for Enter in the folder search field.
+pub fn host_directory_first_match(listing: HostDirectoryListing, query: str) -> Option<str> {
+    if trim_js(query).is_empty() { return .None }
+    let view = host_directory_view(listing, query)
+    if view.directories.is_empty() { return .None }
+    .Some(view.directories[0].path.clone())
+}

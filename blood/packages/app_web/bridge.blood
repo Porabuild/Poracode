@@ -167,13 +167,13 @@ pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
             }
         }
     }
-    if s.model.page==.Settings && (s.model.directory.active=="appearance" || s.model.directory.active=="git") && mods==0 &&
+    if s.model.page==.Settings && (s.model.directory.active=="appearance" || s.model.directory.active=="git" || s.model.directory.active=="ai") && mods==0 &&
         (code==13 || code==27 || code>=63232 && code<=63235 || code==63273 || code==63275 || code==63276 || code==63277) {
         let id=s.surface.win.focused().bits
         let picks=s.model.appearance_ui
         let picker=s.model.directory.active=="appearance" &&
             (picks.font_size.overlay.open || picks.font_ui.overlay.open || picks.font_code.overlay.open || picks.palette_mode.overlay.open)
-        if ui_app.appearance_group(id)!=0 || ui_app.settings_slider(id)!=0 || picker {
+        if ui_app.appearance_group(id)!=0 || ui_app.helper_group(id)!=0 || ui_app.settings_slider(id)!=0 || picker {
             s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.Mods {}})
             return true
         }

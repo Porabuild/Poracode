@@ -1,0 +1,12 @@
+namespace shell_desktop
+
+test "single-selection dialogs distinguish cancellation, invalid bytes and overlong or multiple native paths" {
+    assert single_selection([],0)==.Some("")
+    let buffer:[u8]=[47,195,169,0]
+    assert single_selection(buffer,4)==.Some("/é")
+    assert single_selection(buffer,3).is_none()
+    assert single_selection(buffer,4294967295).is_none()
+    assert single_selection([47u8,0,45,0],4).is_none()
+    assert single_selection([255u8,0],2).is_none()
+    assert single_selection([0u8],1).is_none()
+}

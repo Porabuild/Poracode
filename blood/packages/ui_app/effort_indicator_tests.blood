@@ -1,0 +1,101 @@
+namespace ui_app
+
+@derive(Copy)
+priv struct SignalFixture {
+    level:state.EffortIndicator
+}
+
+impl ui.App<Msg> for SignalFixture {
+    fn draw(s:SignalFixture,mut v:ui.View<Msg>) {
+        let t=hero.theme.Theme.dark()
+        v.row("preview",ui.Box {}) {mut v=>
+            effort_icon(mut v,"effort",s.level,16.0,t.foreground)
+        }
+    }
+
+    fn on(mut _s:SignalFixture,_event:Msg,mut _cmds:ui.Cmds<Msg>) {}
+}
+
+@budget(max_heap_allocs:0)
+priv fn redraw_signal(mut h:hero.scene.Harness<SignalFixture,Msg>) {h.redraw()}
+
+test "all five effort strokes reuse the window's retained canvas storage on live redraws" {
+    let source=SignalFixture {level:state.EffortIndicator {bars:5,lit:1}}
+    let h=hero.scene.Harness.open<SignalFixture,Msg>(move source,64.0,64.0,true)
+    h.redraw()
+    h.redraw()
+    assert h.find("preview/effort").is_some()
+    let before=std.perf.heap_allocs()
+    for i in 0..6u64 {
+        h.model.level.lit=i
+        redraw_signal(mut h)
+    }
+    assert std.perf.heap_allocs()==before
+}
+
+test "the phone effort picker sizes to the live choices, anchors above its safe inset and restores the composer" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let .Some(slot)=h.model.connection.resolve(h.model.composer.current.selection) else {assert false;return}
+    let target="surface/workspace/body/stage/sheet/compose/card/tools/effort/action"
+    assert h.find(target).is_none()
+    h.model.connection.providers[slot.provider].surfaces[slot.surface].choices[slot.choice].efforts=["low","medium","high","xhigh"]
+    h.model.connection.providers[slot.provider].surfaces[slot.surface].choices[slot.choice].preferred="high"
+    h.redraw()
+    let surface=h.model.connection.providers[slot.provider].surfaces[slot.surface]
+    let count=surface.choices[slot.choice].efforts.len()
+    assert count==4
+    assert h.click("surface/workspace/body/stage/sheet/compose/card/tools/effort/action")
+    h.redraw()
+    let _=h.settle(110)
+    assert h.model.composer.menu==.Effort
+    let path="surface/picker/place/panel"
+    let .Some(panel)=h.find(path) else {assert false;return}
+    assert panel.y>0.0 && panel.h==97.0+44.0*count.to_f32() && panel.y+panel.h==844.0
+    assert h.speak("$path/choices/heading/title").contains("REASONING")
+    for i in 0..count {
+        let .Some(item)=h.find("$path/choices/#$i/pick/action") else {assert false;return}
+        assert item.y==panel.y+89.0+i.to_f32()*44.0 && item.w==366.0 && item.h==44.0
+    }
+    h.redraw()
+    let start=std.perf.heap_allocs()
+    redraw_list(mut h)
+    assert start==std.perf.heap_allocs()
+    h.input(.Key {key:.Escape,mods:ui.Mods {}})
+    h.redraw()
+    assert h.model.composer.menu==.Closed
+    assert h.find("surface/workspace/body/stage/sheet/compose/card/tools/effort/action").is_some()
+}
+
+test "linked project rows speak the current machine and cannot redirect a held click after a reorder" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.connection.label="Test owner"
+    let project=model.connection.workspace.projects[0].id.clone()
+    model.draft(project)
+    assert model.page==.Draft
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.click("surface/workspace/body/stage/compose/target/project/action")
+    h.redraw()
+    let _=h.settle(110)
+    assert h.model.composer.menu==.Project
+    let picker=h.model.composer.projects.clone()
+    assert picker.rows.len()>0
+    assert h.speak("surface/picker/place/panel/choices/#0/pick/action").contains("Test owner")
+    let prior=picker.revision
+    assert picker.resolve(h.model.connection,0,prior)==.Some(picker.rows[0].id.clone())
+    h.redraw()
+    let before=std.perf.heap_allocs()
+    redraw_list(mut h)
+    assert before==std.perf.heap_allocs()
+    h.model.connection.workspace.projects[0].id="replacement"
+    assert picker.resolve(h.model.connection,0,prior).is_none()
+    h.model.composer.projects.refresh(h.model.connection)
+    assert h.model.composer.projects.resolve(h.model.connection,0,prior).is_none()
+    let now=h.model.composer.projects.revision
+    h.model.connection.epoch+=1
+    assert h.model.composer.projects.resolve(h.model.connection,0,now).is_none()
+}

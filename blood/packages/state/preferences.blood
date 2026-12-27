@@ -25,7 +25,15 @@ pub fn host_field(key:str) -> bool {
         "memory" | "searchUseIgnoreFiles" | "searchExclude" | "prMergeMethod" | "prAutomationDefault" |
         "worktreeStorageMode" | "worktreeBasePath" | "wslWorktreeBasePath" |
         "hiddenModels" | "disabledAgents" | "providerOrder" | "usage" | "enabledMcpServers" |
-        "disabledBuiltInMcpServers" | "titleGenFast" | "commitGenFast" | "conflictResolverFast" |
+        "disabledBuiltInMcpServers" | "titleGenProvider" | "titleGenModel" | "titleGenEffort" | "titleGenFast" |
+        "titleGenSelection" | "commitGenProvider" | "commitGenModel" | "commitGenEffort" | "commitGenFast" |
+        "commitGenSelection" | "conflictResolverProvider" | "conflictResolverModel" | "conflictResolverEffort" |
+        "conflictResolverFast" | "conflictResolverSelection" | "conflictResolverPresentationMode" |
+        "wslTitleGenProvider" | "wslTitleGenModel" | "wslTitleGenEffort" | "wslTitleGenFast" |
+        "wslTitleGenSelection" | "wslCommitGenProvider" | "wslCommitGenModel" | "wslCommitGenEffort" |
+        "wslCommitGenFast" | "wslCommitGenSelection" | "wslConflictResolverProvider" |
+        "wslConflictResolverModel" | "wslConflictResolverEffort" | "wslConflictResolverFast" |
+        "wslConflictResolverSelection" | "wslConflictResolverPresentationMode" |
         "windowsShellPath" | "windowsInternalShellPath" | "windowsShellArguments" => true
         _ => false
     }

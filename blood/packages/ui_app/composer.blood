@@ -114,11 +114,12 @@ priv fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
             trailing: if narrow { .None } else { .Some(.ChevronDown) }, active: s.composer.menu == .Models, ..button
         }, .Show(.Models))
         if !choice.efforts.is_empty() {
-            let effort = if selection.effort.is_empty() { effort_name(s, choice.preferred) } else { effort_name(s, selection.effort) }
-            action(mut v, "effort", s.catalog.text("Effort and context"), effort, t, ActionStyle {
-                icon: .Some(.Activity), width: if compact { 36.0 } else { 87.0 }, label: !compact
-                trailing: if compact { .None } else { .Some(.ChevronDown) }, active: s.composer.menu == .Effort, ..button
-            }, .Show(.Effort))
+            let selected:view str=if selection.effort.is_empty() {choice.preferred} else {selection.effort}
+            let level=state.effort_indicator(choice.efforts.view_of(),selected)
+            action_with_leading(mut v,"effort",s.catalog.text("Effort and context"),effort_name(s,selected),t,ActionStyle {
+                width:if compact {36.0} else {87.0},label:!compact
+                trailing:if compact {.None} else {.Some(.ChevronDown)},active:s.composer.menu==.Effort,..button
+            },.Show(.Effort)) {mut v=>effort_icon(mut v,"icon",level,16.0,t.foreground)}
         }
         if !surface.modes.is_empty() && width >= 206.0 {
             action(mut v, "mode", s.catalog.text("Mode"), mode_name(s, selection.mode), t,

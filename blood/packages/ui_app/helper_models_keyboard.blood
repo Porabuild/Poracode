@@ -1,0 +1,66 @@
+namespace ui_app
+
+/// The same control IDs back native focus and accessible browser groups.
+priv fn helper_controls(domain:str)->ui.Id {
+    ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("ai").child(domain).child("header").child("controls")
+}
+
+priv fn helper_environment()->ui.Id {
+    ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("ai").child("header").child("environment")
+}
+
+pub fn helper_group(id:u64)->u16 {
+    let domains=["titleGen","commitGen","conflictResolver"]
+    for i in 0..3u64 {
+        let root=helper_controls(domains[i]).child("mode")
+        for key in ["auto","custom","disabled"] {
+            if id==root.child(key).child("action").bits {return i.to_u16()+1u16}
+        }
+    }
+    let display=helper_controls("conflictResolver").child("presentation")
+    for key in ["gui","terminal"] {
+        if id==display.child(key).child("action").bits {return 4}
+    }
+    for env in ["windows","wsl"] {
+        if id==helper_environment().child(env).child("action").bits {return 5}
+    }
+    0
+}
+
+priv fn helper_choice_id(event:HelperModelsAction)->ui.Id {
+    match event {
+        .Mode {domain,mode,..}=>helper_controls(domain).child("mode").child(mode).child("action")
+        .Presentation {mode,..}=>helper_controls("conflictResolver").child("presentation").child(mode).child("action")
+        .Env(env)=>helper_environment().child(env).child("action")
+        _=>ui.Id.none()
+    }
+}
+
+/// Preserve focus after preference writes, and skip unavailable choices
+/// on keyboard traversal. RTL reverses horizontal navigation only.
+priv fn helper_choice_keys(mut v:ui.View<Msg>,move previous:Msg,move next:Msg,move first:Msg,move last:Msg) {
+    let rtl=v.rtl()
+    v.on_key(.Left,ui.Mods {},if rtl {next.clone()} else {previous.clone()})
+    v.on_key(.Right,ui.Mods {},if rtl {previous.clone()} else {next.clone()})
+    v.on_key(.Up,ui.Mods {},move previous)
+    v.on_key(.Down,ui.Mods {},move next)
+    v.on_key(.Home,ui.Mods {},move first)
+    v.on_key(.End,ui.Mods {},move last)
+}
+
+priv fn helper_mode(domain:str,wsl:bool,index:u64)->Msg {
+    let names=["auto","custom","disabled"]
+    .HelperModels(.Mode {domain:domain.clone(),wsl,mode:names[index].clone()})
+}
+
+priv fn helper_mode_keys(mut v:ui.View<Msg>,domain:str,wsl:bool,index:u64,count:u64,can_pick:bool) {
+    let prev=(index+count-1)%count
+    let next=(index+1)%count
+    if !can_pick && prev==1 {prev=0}
+    if !can_pick && next==1 {next=(next+1)%count}
+    let end=if !can_pick && count==2 {0u64} else {count-1}
+    helper_choice_keys(mut v,helper_mode(domain,wsl,prev),helper_mode(domain,wsl,next),
+        helper_mode(domain,wsl,0),helper_mode(domain,wsl,end))
+}

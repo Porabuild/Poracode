@@ -35,6 +35,7 @@ pub struct Composer {
     pub pending: Option<Submission> = .None
     pub menu: Menu = .Closed
     pub filter: str = ""
+    pub projects:state.ProjectChoices=state.ProjectChoices.new()
     pub project_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub attachment_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub model_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
@@ -234,6 +235,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.meter = Meter {}
         s.close_profile()
         s.terminal_prefs_leave()
+        s.tree_prefs_leave()
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()
@@ -271,7 +273,10 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_server_page()
     s.update_memory_page()
     s.update_skill_page()
+    if s.composer.menu==.Project {s.composer.projects.refresh(s.connection)}
     s.update_thread_prefs()
+    s.update_tree_prefs()
+    s.update_helper_models()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
     if s.connection.phase != .Live {

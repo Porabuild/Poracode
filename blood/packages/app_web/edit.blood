@@ -200,11 +200,32 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
             }
         }
     }
+    let menu=s.model.composer.menu
+    if menu==.Models || menu==.Project || menu==.Effort {
+        for node in mut s.surface.controls {
+            if (node.flags&128u8)==0 {continue}
+            if menu==.Models && node.id==ui_app.composer_query_id().bits && node.role==8u8 {
+                node.reserved=node.reserved|4096u16
+                node.flags=node.flags|ui.EXPANDED
+            } else if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 {
+                node.reserved=node.reserved|(if menu==.Project {16384u16} else {2048u16})
+            }
+        }
+    }
     if s.model.pullreq.open && s.model.pullreq.selected {
         for node in mut s.surface.controls {
             if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 && ui_app.review_section_control(ui.Id {bits:node.id}) {
                 node.reserved=node.reserved|8u16
             }
+        }
+    }
+    if s.model.page==.Settings && s.model.directory.active=="ai" && !s.model.helper_models.picker.open {
+        for node in mut s.surface.controls {
+            if node.role!=7u8 || (node.flags&ui.SELECTABLE)==0 {continue}
+            // Bit 12 is only a family-input flag on a text field. For
+            // buttons it extends the appearance radio group index.
+            let group=ui_app.helper_group(node.id)
+            node.reserved=node.reserved | ((group&3u16)<<7u16) | ((group&4u16)<<10u16)
         }
     }
     if s.model.git.visible {

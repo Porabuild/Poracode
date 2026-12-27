@@ -36,7 +36,9 @@ pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: her
     let box = ui.Style {
         overlay: true, blocks_input: true, clip_children: true
         bg: .Some(hero.ink(if sheet { t.overlay } else { mobile_theme(t).background }))
-        radius: if sheet { 20.0 } else { 0.0 }
+        // A sheet meets the viewport at the bottom, including while
+        // swiping. Only the two free corners should expose the backdrop.
+        radii:if sheet {.Some(ui.CornerRadii {tl:20.0,tr:20.0,bl:0.0,br:0.0})} else {.None}
     }
     v.stack_at(key, 0, ui.Box { h: .Fill, style: v.style(scrim) }) { mut v =>
         if sheet && spec.dismiss_outside {

@@ -6,8 +6,10 @@
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
 #include <commdlg.h>
+#include <shobjidl.h>
 #include <wchar.h>
 #include <stdlib.h>
 
@@ -146,7 +148,7 @@ uint32_t pc_json_path(uint8_t *out, size_t cap, uint32_t kind) {
     if (kind > 2) return UINT32_MAX;
     const int save = kind != 0;
 #if !defined(_WIN32)
-    const char *filename = kind == 2 ? "poracode-mcp-servers.json" : "poracode-theme.json";
+    const char *default_name = kind == 2 ? "poracode-mcp-servers.json" : "poracode-theme.json";
 #endif
     if (!cap || cap > INT32_MAX) return UINT32_MAX;
     size_t written = 0;
@@ -176,7 +178,7 @@ uint32_t pc_json_path(uint8_t *out, size_t cap, uint32_t kind) {
     int ok = panel != nil;
     if (save) {
         id name = ((id (*)(id, SEL, const char *))objc_msgSend)(
-            (id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), filename);
+            (id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), default_name);
         ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setNameFieldStringValue:"), name);
     } else {
         flag(panel, "setCanChooseFiles:", YES);
@@ -207,12 +209,113 @@ uint32_t pc_json_path(uint8_t *out, size_t cap, uint32_t kind) {
     void *dialog = create(NULL, NULL, save ? 1 : 0, NULL, NULL);
     if (!dialog) return UINT32_MAX;
     if (save) {
-        set_name(dialog, filename);
+        set_name(dialog, default_name);
         confirm(dialog, 1);
     }
     int ok = 1;
     if (run(dialog) == -3) {
         char *path = filename(dialog);
+        ok = append_path(out, cap, &written, path);
+        free_value(path);
+    }
+    release(dialog);
+#endif
+    return ok ? (uint32_t)written : UINT32_MAX;
+}
+
+// A single directory is a separate gesture from attaching files. The
+// initial path is borrowed UTF-8. Never interpret it as a command or URL.
+uint32_t pc_pick_folder(uint8_t *out, size_t cap, const uint8_t *initial, size_t len) {
+    if (!out || cap < 2 || cap > INT32_MAX || len >= 131072 ||
+        (len && (!initial || memchr(initial, 0, len)))) return UINT32_MAX;
+    size_t written = 0;
+#if defined(_WIN32)
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(init)) return UINT32_MAX;
+    IFileOpenDialog *dialog = NULL;
+    IShellItem *selection = NULL;
+    PWSTR path = NULL;
+    HRESULT result = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                      &IID_IFileOpenDialog, (void **)&dialog);
+    FILEOPENDIALOGOPTIONS flags = 0;
+    if (SUCCEEDED(result)) result = IFileOpenDialog_GetOptions(dialog, &flags);
+    if (SUCCEEDED(result)) {
+        result = IFileOpenDialog_SetOptions(dialog, flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                                            FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT);
+    }
+    // A drive path is a hint. Do not connect to a network share based
+    // solely on the contents of a settings document.
+    if (SUCCEEDED(result) && len >= 3 && initial[1] == ':' &&
+        (initial[2] == '\\' || initial[2] == '/') &&
+        ((initial[0] >= 'a' && initial[0] <= 'z') || (initial[0] >= 'A' && initial[0] <= 'Z'))) {
+        wchar_t *base = calloc(32768, sizeof(wchar_t));
+        IShellItem *folder = NULL;
+        if (base && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)initial,
+                                        (int)len, base, 32767) > 0 &&
+            SUCCEEDED(SHCreateItemFromParsingName(base, NULL, &IID_IShellItem, (void **)&folder))) {
+            IFileOpenDialog_SetFolder(dialog, folder);
+            IShellItem_Release(folder);
+        }
+        free(base);
+    }
+    if (SUCCEEDED(result)) result = IFileOpenDialog_Show(dialog, GetActiveWindow());
+    if (SUCCEEDED(result)) result = IFileOpenDialog_GetResult(dialog, &selection);
+    if (SUCCEEDED(result)) result = IShellItem_GetDisplayName(selection, SIGDN_FILESYSPATH, &path);
+    int ok = result == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+        (SUCCEEDED(result) && path && append_path(out, cap, &written, path));
+    CoTaskMemFree(path);
+    if (selection) IShellItem_Release(selection);
+    if (dialog) IFileOpenDialog_Release(dialog);
+    CoUninitialize();
+#elif defined(__APPLE__)
+    id pool = object((id)objc_getClass("NSAutoreleasePool"), "new");
+    id panel = object((id)objc_getClass("NSOpenPanel"), "openPanel");
+    flag(panel, "setCanChooseFiles:", NO);
+    flag(panel, "setCanChooseDirectories:", YES);
+    flag(panel, "setAllowsMultipleSelection:", NO);
+    flag(panel, "setCanCreateDirectories:", YES);
+    if (len && initial[0] == '/') {
+        id base = ((id (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend)(
+            object((id)objc_getClass("NSString"), "alloc"),
+            sel_registerName("initWithBytes:length:encoding:"), initial, len, 4);
+        if (base) {
+            id url = ((id (*)(id, SEL, id, BOOL))objc_msgSend)(
+                (id)objc_getClass("NSURL"), sel_registerName("fileURLWithPath:isDirectory:"), base, YES);
+            ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setDirectoryURL:"), url);
+            ((void (*)(id, SEL))objc_msgSend)(base, sel_registerName("release"));
+        }
+    }
+    int ok = panel != nil;
+    if (((intptr_t (*)(id, SEL))objc_msgSend)(panel, sel_registerName("runModal")) == 1) {
+        const char *path = ((const char *(*)(id, SEL))objc_msgSend)(object(panel, "URL"),
+            sel_registerName("fileSystemRepresentation"));
+        ok = append_path(out, cap, &written, path);
+    }
+    ((void (*)(id, SEL))objc_msgSend)(pool, sel_registerName("drain"));
+#else
+    static void *gtk = NULL;
+    if (!gtk) gtk = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!gtk) return UINT32_MAX;
+    int (*init)(int *, char ***) = dlsym(gtk, "gtk_init_check");
+    void *(*create)(const char *, void *, int, const char *, const char *) =
+        dlsym(gtk, "gtk_file_chooser_native_new");
+    int (*set_folder)(void *, const char *) = dlsym(gtk, "gtk_file_chooser_set_current_folder");
+    int (*run)(void *) = dlsym(gtk, "gtk_native_dialog_run");
+    char *(*selected)(void *) = dlsym(gtk, "gtk_file_chooser_get_filename");
+    void (*release)(void *) = dlsym(gtk, "g_object_unref");
+    void (*free_value)(void *) = dlsym(gtk, "g_free");
+    if (!init || !create || !set_folder || !run || !selected || !release ||
+        !free_value || !init(NULL, NULL)) return UINT32_MAX;
+    void *dialog = create(NULL, NULL, 2 /* GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER */, NULL, NULL);
+    if (!dialog) return UINT32_MAX;
+    if (len && initial[0] == '/' && len < cap) {
+        memcpy(out, initial, len);
+        out[len] = 0;
+        set_folder(dialog, (const char *)out);
+    }
+    int ok = 1;
+    if (run(dialog) == -3) {
+        char *path = selected(dialog);
         ok = append_path(out, cap, &written, path);
         free_value(path);
     }

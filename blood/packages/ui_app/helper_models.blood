@@ -1,0 +1,91 @@
+namespace ui_app
+
+/// Settings AI Helpers actions. Every mutation travels through the state
+/// controller (host-confirmed settings writes with receipt ownership).
+pub enum HelperModelsAction {
+    Env { env: str }
+    Mode { domain: str, wsl: bool, mode: str }
+    OpenPicker { domain: str, wsl: bool, kind: str }
+    ClosePicker
+    PickerQuery { query: str }
+    PickModel { domain: str, wsl: bool, agent_kind: str, model: str, intent: str }
+    PickEffort { domain: str, wsl: bool, value: str }
+    PickContext { domain: str, wsl: bool, value: str }
+    ToggleFast { domain: str, wsl: bool, value: bool }
+    ToggleThinking { domain: str, wsl: bool, value: bool }
+    Presentation { wsl: bool, mode: str }
+    DismissRejection
+}
+
+pub fn helper_models_overlay(s: Model) -> bool {
+    s.helper_models.picker.open
+}
+
+pub fn Model.helper_models_enter(mut s: Model) {
+    s.helper_models.update(mut s.connection, true)
+}
+
+pub fn Model.helper_models_leave(mut s: Model) {
+    s.helper_models.leave(mut s.connection)
+}
+
+pub fn Model.poll_helper_models(mut s: Model) {
+    s.update_helper_models()
+}
+
+pub fn Model.update_helper_models(mut s: Model) {
+    let active = s.page == .Settings && s.directory.active == "ai" && !s.directory.suspended
+    s.helper_models.update(mut s.connection, active)
+    if active && s.helper_models.active {
+        let _ = s.helper_models.self_heal(mut s.connection)
+    }
+}
+
+pub fn Model.helper_models_action(mut s: Model, action: HelperModelsAction) {
+    if s.page != .Settings || s.directory.active != "ai" || s.directory.suspended { return }
+    if s.helper_models.write.active && action is .Env {..} {return}
+    match action {
+        .Env { env } => s.helper_models.set_env(s.connection, env)
+        .Mode { domain, wsl, mode } => {
+            let _ = s.helper_models.set_mode(mut s.connection, domain, wsl, mode)
+        }
+        .OpenPicker { domain, wsl, kind } => {
+            if helper_models_overlay(s) { return }
+            s.helper_models.clear_rejection()
+            s.helper_models.open_picker(domain, wsl, kind)
+        }
+        .ClosePicker => {
+            s.helper_models.close_picker()
+            s.helper_models.clear_rejection()
+        }
+        .PickerQuery { query } => s.helper_models.picker_query(query)
+        .PickModel { domain, wsl, agent_kind, model, intent } => {
+            let applied = s.helper_models.model_pick(mut s.connection, domain, wsl, agent_kind, model, intent)
+            if applied || s.helper_models.rejection.is_empty() {
+                s.helper_models.close_picker()
+            }
+        }
+        .PickEffort { domain, wsl, value } => {
+            let applied = s.helper_models.effort_pick(mut s.connection, domain, wsl, value)
+            if applied || s.helper_models.rejection.is_empty() {
+                s.helper_models.close_picker()
+            }
+        }
+        .PickContext { domain, wsl, value } => {
+            let applied = s.helper_models.context_pick(mut s.connection, domain, wsl, value)
+            if applied || s.helper_models.rejection.is_empty() {
+                s.helper_models.close_picker()
+            }
+        }
+        .ToggleFast { domain, wsl, value } => {
+            if (s.helper_models.env=="wsl")==wsl {let _ = s.helper_models.fast_toggle(mut s.connection, domain, value)}
+        }
+        .ToggleThinking { domain, wsl, value } => {
+            if (s.helper_models.env=="wsl")==wsl {let _ = s.helper_models.thinking_toggle(mut s.connection, domain, value)}
+        }
+        .Presentation { wsl, mode } => {
+            let _ = s.helper_models.presentation(mut s.connection, wsl, mode)
+        }
+        .DismissRejection => s.helper_models.clear_rejection()
+    }
+}

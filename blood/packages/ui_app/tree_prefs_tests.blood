@@ -1,0 +1,528 @@
+namespace ui_app
+
+priv fn twu_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn twu_settings(mode: str, base: str, wsl: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = twu_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let changed = response.replace("\"worktreeStorageMode\": \"global\"", "\"worktreeStorageMode\": ${std.json.encode(mode)}")
+    let changed = changed.replace("\"worktreeBasePath\": \"\"", "\"worktreeBasePath\": ${std.json.encode(base)}")
+    let changed = changed.replace("\"wslWorktreeBasePath\": \"\"", "\"wslWorktreeBasePath\": ${std.json.encode(wsl)}")
+    move changed
+}
+
+priv fn twu_dir_result(index: u64) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = twu_fixture("project-browse-host-directory")?
+    let cases = std.json.Cursor.new(raw).field("cases")?
+    let found = 0u64
+    while cases.next_elem()? is .Some(entry) {
+        if found == index { return protocol.field_json(entry, "result")? }
+        found += 1
+    }
+    ""
+}
+
+priv fn twu_listing(path: str, parent: str, home: str, name: str, child: str) -> str {
+    "{\"path\":${std.json.encode(path)},\"parentPath\":${if parent.is_empty() {"null"} else {std.json.encode(parent)}},\"homePath\":${std.json.encode(home)},\"entries\":[{\"name\":${std.json.encode(name)},\"path\":${std.json.encode(child)},\"type\":\"directory\"}],\"truncated\":false}"
+}
+
+priv fn twu_model(surface: Surface, settings: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = new(surface, true)
+    assert m.connection.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?)
+    m.connection.nonce = "tree-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-model-visibility.json")?
+    let rows = protocol.field_json(std.json.Cursor.new(data), "agents")?
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
+    let .Some(settings_req) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(settings_req.epoch, settings_req.serial, 200, settings, "")?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.composer.host = m.connection.host_id.clone()
+    move m
+}
+
+priv fn twu_open(surface: Surface, width: f32, height: f32, remote: bool, mode: str, base: str, wsl: str)
+    -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = twu_model(surface, twu_settings(mode, base, wsl)?)?
+    model.remote_session = remote
+    model.open_options("worktrees", true)
+    if surface == .Browser || remote {
+        let .Some(read) = model.connection.take() else { fail .Invalid }
+        assert read.operation == "settings-read"
+        assert model.connection.accept(read, 200, twu_settings(mode, base, wsl)?, "")
+        model.update_tree_prefs()
+        assert !model.tree_prefs.read_active && !model.tree_prefs.read_failed
+    }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    move h
+}
+
+priv fn twu_label(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
+    let .Some(node) = h.scene.a11y.node(hero.scene.id(path)) else { return "" }
+    let bytes = h.scene.a11y.curr.name_bytes()
+    let at = node.label_at.to_u64()
+    let end = at + node.label_len.to_u64()
+    if end > bytes.len() { return "" }
+    std.text.from_utf8_slice(bytes[at..end]) ?? ""
+}
+
+priv fn twu_value(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
+    let .Some(node) = h.scene.a11y.node(hero.scene.id(path)) else { return "" }
+    let bytes = h.scene.a11y.curr.name_bytes()
+    let at = node.value_at.to_u64()
+    let end = at + node.value_len.to_u64()
+    if end > bytes.len() { return "" }
+    std.text.from_utf8_slice(bytes[at..end]) ?? ""
+}
+
+priv fn twu_settle(mut h: hero.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+}
+
+priv fn twu_choose(mut h: hero.scene.Harness<Model, Msg>, trigger: str, downs: u64) {
+    assert h.click(trigger)
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+    for _ in 0..downs {
+        h.key(.Down)
+        let _ = h.settle(30)
+        h.redraw()
+    }
+    h.key(.Enter)
+    let _ = h.settle(80)
+    h.redraw()
+}
+
+test "worktree settings render scoped rows with localized copy on desktop and compact PWA" {
+    let h = provide { std.sys.Host } { twu_open(.Desktop, 1280.0, 800.0, false, "global", "", "")? }
+    let page = "surface/settings/detail/page/worktrees"
+    assert h.speak("$page/header/title").contains("Worktrees")
+    assert h.speak("$page/description").contains("Where new git worktrees are created. Existing worktrees stay where they are.")
+    assert h.speak("$page/group/storage/text/title").contains("Storage location")
+    assert h.speak("$page/group/storage/text/description").contains("One global folder, or nested inside each project at .poracode/worktrees.")
+    let select = "$page/group/storage/select/field/control/action"
+    assert h.find(select).is_some()
+    assert h.speak(select).contains("Global folder")
+    assert h.speak("$page/group/base-folder/text/title").contains("Base folder")
+    assert h.speak("$page/group/base-folder/text/description").contains("Global folder for worktrees (a Dev Drive speeds up builds).")
+    let choose = "$page/group/base-folder/control/choose/action"
+    assert h.speak(choose).contains("Choose worktree base folder")
+    assert h.speak(choose).contains("worktrees") && h.speak(choose).contains("~/.poracode")
+    let restore = "$page/group/base-folder/control/restore/action"
+    assert h.speak(restore).contains("Restore default worktree base folder")
+    let .Some(choose_box) = h.find(choose) else { assert false; return }
+    let .Some(restore_box) = h.find(restore) else { assert false; return }
+    assert choose_box.h == 36.0 && restore_box.h == 36.0 && restore_box.w == 36.0
+    assert choose_box.x >= 0.0 && restore_box.x + restore_box.w <= 1280.0
+    assert restore_box.x >= choose_box.x + choose_box.w + 7.0
+    assert (h.flags(choose) ?? 0u8) & ui.DISABLED == 0u8
+    assert (h.flags(restore) ?? 0u8) & ui.DISABLED != 0u8
+    assert h.find("$page/group/wsl-folder").is_none()
+    assert h.find("$page/device-section").is_none() && h.find("$page/host-section").is_none()
+    let .Some(text_box) = h.find("$page/group/base-folder/text") else { assert false; return }
+    assert text_box.x < choose_box.x && text_box.x + text_box.w <= choose_box.x
+    let .Some(title_box) = h.find("$page/header/title") else { assert false; return }
+    let .Some(desc_box) = h.find("$page/description") else { assert false; return }
+    assert desc_box.y > title_box.y && h.find("$page/group").is_some()
+    let compact = provide { std.sys.Host } { twu_open(.Browser, 390.0, 844.0, false, "global", "", "")? }
+    assert compact.find("$page/header/title").is_none()
+    assert compact.find("surface/settings/detail/header/back/nav/action").is_some()
+    assert compact.speak("$page/description").contains("Where new git worktrees are created.")
+    let .Some(c_select) = compact.find(select) else { assert false; return }
+    assert c_select.h == 44.0 && c_select.w == 200.0 && c_select.x >= 0.0 && c_select.x + c_select.w <= 390.0
+    let .Some(c_choose) = compact.find(choose) else { assert false; return }
+    assert c_choose.h == 44.0 && c_choose.x >= 0.0 && c_choose.x + c_choose.w <= 390.0
+    let .Some(c_restore) = compact.find(restore) else { assert false; return }
+    assert c_restore.h == 44.0 && c_restore.w == 44.0 && c_restore.x + c_restore.w <= 390.0
+    assert c_restore.x >= c_choose.x + c_choose.w + 7.0
+    let narrow = provide { std.sys.Host } { twu_open(.Desktop, 390.0, 844.0, false, "global", "", "")? }
+    assert narrow.find("$page/header/title").is_some()
+    let .Some(n_select) = narrow.find(select) else { assert false; return }
+    let .Some(n_choose) = narrow.find(choose) else { assert false; return }
+    assert n_select.h == 36.0 && n_choose.h == 36.0
+    assert n_select.x >= 0.0 && n_select.x + n_select.w <= 390.0
+    assert n_choose.x >= 0.0 && n_choose.x + n_choose.w <= 390.0
+    let .Some(n_text) = narrow.find("$page/group/storage/text") else { assert false; return }
+    assert n_select.y >= n_text.y + n_text.h - 0.5
+    assert narrow.find("$page/group/wsl-folder").is_none()
+    let web = provide { std.sys.Host } { twu_open(.Browser, 768.0, 844.0, false, "global", "", "")? }
+    assert web.find("$page/header/title").is_some()
+    assert (web.find(choose) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)).h == 36.0
+    let web767 = provide { std.sys.Host } { twu_open(.Browser, 767.0, 844.0, false, "global", "", "")? }
+    assert web767.find("$page/header/title").is_none()
+    assert web767.find("$page/description").is_some()
+}
+
+test "worktree storage mode waits for host receipts, reverts failures and retries" {
+    let h = provide { std.sys.Host } { twu_open(.Desktop, 1280.0, 800.0, false, "global", "", "")? }
+    let page = "surface/settings/detail/page/worktrees"
+    let select = "$page/group/storage/select/field/control/action"
+    twu_choose(mut h, select, 2)
+    assert h.model.prefs.pending && h.model.prefs.key == "worktreeStorageMode" && h.model.prefs.value == "\"project-relative\""
+    assert h.speak(select).contains("Global folder")
+    assert h.find("$page/group/base-folder").is_some()
+    assert (h.flags(select) ?? 0u8) & ui.DISABLED != 0u8
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST" && write.path == "/api/settings"
+    let body = std.json.Cursor.new(write.body)
+    assert (body.str_or("worktreeStorageMode", "") ?? "") == "project-relative"
+    assert body.get_field("worktreeBasePath")?.is_none() && body.get_field("wslWorktreeBasePath")?.is_none()
+    assert h.model.connection.accept(write, 200, provide { std.sys.Host } { twu_settings("project-relative", "", "")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert h.speak(select).contains("Inside each project")
+    assert h.find("$page/group/base-folder").is_none()
+    assert (h.flags(select) ?? 0u8) & ui.DISABLED == 0u8
+    twu_choose(mut h, select, 1)
+    assert h.model.prefs.pending && h.model.prefs.value == "\"global\""
+    let .Some(failed) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(failed, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Permission denied\"}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && h.model.prefs.failed
+    assert h.speak(select).contains("Inside each project") && h.find("$page/group/base-folder").is_none()
+    assert h.find("surface/settings/detail/page/problem").is_some()
+    twu_choose(mut h, select, 1)
+    assert h.model.prefs.pending && !h.model.prefs.failed && h.model.prefs.value == "\"global\""
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(retry, 200, provide { std.sys.Host } { twu_settings("global", "", "")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.failed && h.speak(select).contains("Global folder")
+    assert h.find("$page/group/base-folder").is_some()
+    let c = provide { std.sys.Host } { twu_open(.Browser, 390.0, 844.0, false, "global", "", "")? }
+    assert c.click(select)
+    c.redraw()
+    let _ = c.settle(80)
+    c.redraw()
+    let sheet = "surface/settings-select/place/panel"
+    assert c.speak("$sheet/title/text").contains("Worktree storage location")
+    assert c.speak("$sheet/choices/#0/pick/action").contains("Global folder")
+    assert c.speak("$sheet/choices/#1/pick/action").contains("Inside each project")
+    c.key(.Escape)
+    c.redraw()
+    let _ = c.settle(80)
+    c.redraw()
+    assert c.find(sheet).is_none() && !c.model.prefs.pending
+    assert c.click(select)
+    c.redraw()
+    let _ = c.settle(80)
+    c.redraw()
+    assert c.click("$sheet/choices/#1/pick/action")
+    c.redraw()
+    let _ = c.settle(80)
+    c.redraw()
+    assert c.find(sheet).is_none()
+    assert c.model.prefs.pending && c.model.prefs.key == "worktreeStorageMode" && c.model.prefs.value == "\"project-relative\""
+    let .Some(c_write) = c.model.connection.take() else { assert false; return }
+    assert c.model.connection.accept(c_write, 200, provide { std.sys.Host } { twu_settings("project-relative", "", "")? }, "")
+    c.model.reconcile()
+    c.redraw()
+    assert c.speak(select).contains("Inside each project") && c.find("$page/group/base-folder").is_none()
+}
+
+test "worktree base folder picker uses the OS picker on the managed desktop and commits only its current result" {
+    let h=provide {std.sys.Host} {twu_open(.Desktop,1280.0,800.0,false,"global","/old-base","")?}
+    let choose="surface/settings/detail/page/worktrees/group/base-folder/control/choose/action"
+    assert (h.flags(choose)??0u8)&ui.DISABLED==0u8
+    assert h.click(choose)
+    twu_settle(mut h)
+    let .Some(request)=h.model.tree_prefs.take_local(h.model.connection) else {assert false;return}
+    assert request.initial=="/old-base" && !h.model.tree_prefs.browser.open
+    assert h.model.tree_prefs.take_local(h.model.connection).is_none() && h.model.connection.take().is_none()
+    assert h.model.tree_prefs.finish_local(mut h.model.prefs,mut h.model.connection,request,.Some(""))
+    assert h.model.connection.take().is_none()
+    assert h.click(choose)
+    let .Some(second)=h.model.tree_prefs.take_local(h.model.connection) else {assert false;return}
+    assert !h.model.tree_prefs.finish_local(mut h.model.prefs,mut h.model.connection,request,.Some("/stale"))
+    assert h.model.tree_prefs.finish_local(mut h.model.prefs,mut h.model.connection,second,.Some("/local/Ångström"))
+    let .Some(write)=h.model.connection.take() else {assert false;return}
+    assert write.operation=="settings-write" && write.body.contains("/local/Ångström")
+    assert !h.model.tree_prefs.finish_local(mut h.model.prefs,mut h.model.connection,second,.Some("/replayed"))
+    assert h.model.connection.take().is_none()
+}
+
+test "worktree base folder picker is enabled on a remote desktop and opens the host folder browser" {
+    let h = provide { std.sys.Host } { twu_open(.Desktop, 1280.0, 800.0, true, "global", "", "")? }
+    let page = "surface/settings/detail/page/worktrees"
+    let choose = "$page/group/base-folder/control/choose/action"
+    assert (h.flags(choose) ?? 0u8) & ui.DISABLED == 0u8
+    assert h.click(choose)
+    twu_settle(mut h)
+    assert h.model.tree_prefs.browser.open && h.model.tree_prefs.browser.loading
+    let modal = "surface/tree-folder-browser/place/panel"
+    assert h.find(modal).is_some()
+    assert h.speak("$modal/title/text").contains("Choose worktree base folder")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.path == "/api/git/call"
+    assert protocol.call_name(req.body)? == "browseHostDirectory"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"path\":\"\"}"
+    let result = provide { std.sys.Host } { twu_dir_result(0)? }
+    assert h.model.connection.accept(req, 200, "{\"result\":$result}", "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert h.find("$modal/body/results/list/dir/#0/item/action").is_some()
+    assert h.find("$modal/body/results/list/dir/#1/item/action").is_some()
+    assert h.find("$modal/body/results/list/file/#0/name").is_some()
+    assert twu_label(h, "$modal/body/nav/path/label") == "/Users/zoë"
+    assert h.find("$modal/body/actions/use/action").is_some()
+    assert (h.flags("$modal/body/actions/use/action") ?? 0u8) & ui.DISABLED == 0u8
+    assert h.click("$modal/body/actions/cancel/action")
+    twu_settle(mut h)
+    assert h.find(modal).is_none() && !h.model.tree_prefs.browser.open
+}
+
+test "worktree base folder picker is disabled in a browser without a host" {
+    let response = provide { std.sys.Host } { twu_settings("global", "", "")? }
+    let model = provide { std.sys.Host } { twu_model(.Browser, response)? }
+    model.connection.host_id = ""
+    model.open_options("worktrees", true)
+    let .Some(read) = model.connection.take() else { assert false; return }
+    assert read.operation == "settings-read"
+    assert model.connection.accept(read, 200, response, "")
+    model.update_tree_prefs()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let page = "surface/settings/detail/page/worktrees"
+    let choose = "$page/group/base-folder/control/choose/action"
+    assert h.find(choose).is_some()
+    assert (h.flags(choose) ?? 0u8) & ui.DISABLED != 0u8
+    assert h.speak(choose).contains("Choose worktree base folder")
+    assert h.click(choose)
+    h.redraw()
+    assert h.find("surface/tree-folder-browser/place/panel").is_none()
+    assert !h.model.tree_prefs.browser.open && h.model.connection.take().is_none()
+}
+
+test "worktree base folder picker browses a host's folders in a browser" {
+    let h = provide { std.sys.Host } { twu_open(.Browser, 390.0, 844.0, false, "global", "", "")? }
+    let page = "surface/settings/detail/page/worktrees"
+    let choose = "$page/group/base-folder/control/choose/action"
+    assert (h.flags(choose) ?? 0u8) & ui.DISABLED == 0u8
+    assert h.click(choose)
+    twu_settle(mut h)
+    let modal = "surface/tree-folder-browser/place/panel"
+    let .Some(panel) = h.find(modal) else { assert false; return }
+    assert panel.w == 390.0 && panel.h == 844.0
+    assert h.model.tree_prefs.browser.field == "base"
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.required == protocol.scope_bit("projects:manage")
+    assert protocol.call_name(req.body)? == "browseHostDirectory"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"path\":\"\"}"
+    assert h.model.connection.accept(req, 500, "{\"error\":{\"code\":\"folder_not_found\",\"message\":\"Folder not found\"}}", "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert h.speak("$modal/body/results/error/message").contains("Folder not found")
+    assert h.click("$modal/body/results/error/retry/action")
+    h.redraw()
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(retry.body)? == "browseHostDirectory"
+    let result = provide { std.sys.Host } { twu_dir_result(0)? }
+    assert h.model.connection.accept(retry, 200, "{\"result\":$result}", "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert twu_label(h, "$modal/body/nav/path/label") == "/Users/zoë"
+    assert twu_label(h, "$modal/body/results/list/dir/#0/item/action").contains("项目")
+    assert h.speak("$modal/body/results/list/dir/#1/item/action").contains(".config")
+    assert h.find("$modal/body/results/list/file/#0/name").is_some()
+    assert h.speak("$modal/body/nav/up/action").contains("Up one level")
+    assert h.click("$modal/body/results/list/dir/#0/item/action")
+    h.redraw()
+    let .Some(enter) = h.model.connection.take() else { assert false; return }
+    assert (std.json.Cursor.new(enter.body).field("payload")?.str_or("path", "") ?? "") == "/Users/zoë/项目"
+    let project_page = twu_listing("/Users/zoë/项目", "/Users/zoë", "/Users/zoë", "src", "/Users/zoë/项目/src")
+    assert h.model.connection.accept(enter, 200, "{\"result\":$project_page}", "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert twu_label(h, "$modal/body/nav/path/label").contains("/Users/zoë/项目")
+    assert h.speak("$modal/body/results/list/dir/#0/item/action").contains("src")
+    h.input(.Focus(hero.scene.id("$modal/body/search-row/search/input/edit")))
+    h.input(.Commit { text: "zzz" })
+    h.redraw()
+    assert h.speak("$modal/body/results/empty/message").contains("No matches.")
+    assert h.find("$modal/body/search-row/clear/action").is_some()
+    assert h.click("$modal/body/search-row/clear/action")
+    h.redraw()
+    assert h.find("$modal/body/results/list/dir/#0/item/action").is_some()
+    h.input(.Focus(hero.scene.id("$modal/body/search-row/search/input/edit")))
+    h.input(.Commit { text: "s" })
+    h.redraw()
+    let search_edit = hero.scene.id("$modal/body/search-row/search/input/edit")
+    assert h.model.tree_prefs.browser.query == "s"
+    assert h.scene.focused() == search_edit
+    assert h.speak("$modal/body/results/list/dir/#0/item/action").contains("src")
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.tree_prefs.browser.loading && !h.model.tree_prefs.browser.failed
+    let .Some(first_match) = h.model.connection.take() else { assert false; return }
+    assert (std.json.Cursor.new(first_match.body).field("payload")?.str_or("path", "") ?? "") == "/Users/zoë/项目/src"
+    let src_page = twu_listing("/Users/zoë/项目/src", "/Users/zoë/项目", "/Users/zoë", "main.ts", "/Users/zoë/项目/src/main.ts")
+    assert h.model.connection.accept(first_match, 200, "{\"result\":$src_page}", "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert twu_label(h, "$modal/body/nav/path/label").contains("/Users/zoë/项目/src")
+    assert h.click("$modal/body/nav/up/action")
+    h.redraw()
+    let .Some(up_req) = h.model.connection.take() else { assert false; return }
+    assert (std.json.Cursor.new(up_req.body).field("payload")?.str_or("path", "") ?? "") == "/Users/zoë/项目"
+    assert h.model.connection.accept(up_req, 200, "{\"result\":$project_page}", "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert h.click("$modal/body/nav/home/action")
+    h.redraw()
+    let .Some(home_req) = h.model.connection.take() else { assert false; return }
+    assert (std.json.Cursor.new(home_req.body).field("payload")?.str_or("path", "") ?? "") == "/Users/zoë"
+    let home_page = twu_listing("/Users/zoë", "/Users", "/Users/zoë", "项目", "/Users/zoë/项目")
+    assert h.model.connection.accept(home_req, 200, "{\"result\":$home_page}", "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert h.click("$modal/body/actions/use/action")
+    h.redraw()
+    assert h.find(modal).is_none()
+    assert h.model.prefs.pending && h.model.prefs.key == "worktreeBasePath" && h.model.prefs.value == "\"/Users/zoë\""
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write"
+    assert (std.json.Cursor.new(write.body).str_or("worktreeBasePath", "") ?? "") == "/Users/zoë"
+    assert h.model.connection.accept(write, 200, provide { std.sys.Host } { twu_settings("global", "/Users/zoë", "")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && !h.model.prefs.failed
+    assert h.model.tree_prefs.view().base_path == "/Users/zoë"
+    assert twu_value(h, choose) == "/Users/zoë"
+    assert (h.flags("$page/group/base-folder/control/restore/action") ?? 0u8) & ui.DISABLED == 0u8
+}
+
+test "worktree WSL base folder field trims on blur, restores defaults and waits for receipts" {
+    let response = provide { std.sys.Host } { twu_settings("global", "", "")? }
+    let model = provide { std.sys.Host } { twu_model(.Desktop, response)? }
+    model.connection.workspace.projects.push(state.Project {
+        id: "wsl-proj", name: "WSL Project", path: "/home/me/repo",
+        location: "{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/home/me/repo\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\me\\\\repo\"}",
+        raw: "{\"id\":\"wsl-proj\",\"disabled\":false}"
+    })
+    model.open_options("worktrees", true)
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let page = "surface/settings/detail/page/worktrees"
+    assert h.speak("$page/group/wsl-folder/text/title").contains("WSL base folder")
+    assert h.speak("$page/group/wsl-folder/text/description").contains("Worktree root for WSL projects (a Linux path).")
+    let input = "$page/group/wsl-folder/control/input/edit"
+    let wsl_restore = "$page/group/wsl-folder/control/restore/action"
+    assert h.find("$page/group/wsl-folder/control/input/placeholder/text").is_some()
+    assert (h.flags(wsl_restore) ?? 0u8) & ui.DISABLED != 0u8
+    h.input(.Focus(hero.scene.id(input)))
+    h.input(.Commit { text: "  /home/me/worktrees  " })
+    h.redraw()
+    assert h.model.tree_prefs.wsl_draft == "  /home/me/worktrees  " && h.model.tree_prefs.wsl_dirty
+    assert h.model.connection.take().is_none()
+    h.input(.Focus(hero.scene.id("$page/group/storage/select/field/control/action")))
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "wslWorktreeBasePath"
+    assert h.model.prefs.value == "\"/home/me/worktrees\""
+    assert h.model.tree_prefs.wsl_draft == "/home/me/worktrees"
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert (std.json.Cursor.new(write.body).str_or("wslWorktreeBasePath", "") ?? "") == "/home/me/worktrees"
+    assert h.model.connection.accept(write, 500, "{\"error\":{\"code\":\"settings_conflict\",\"message\":\"Conflict\"}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.pending && h.model.prefs.failed
+    assert h.model.tree_prefs.view().wsl_base_path.is_empty()
+    assert h.find("surface/settings/detail/page/problem").is_some()
+    assert (h.flags(wsl_restore) ?? 0u8) & ui.DISABLED == 0u8
+    h.input(.Focus(hero.scene.id(input)))
+    h.redraw()
+    h.input(.Focus(hero.scene.id("$page/group/storage/select/field/control/action")))
+    h.redraw()
+    assert h.model.prefs.pending && !h.model.prefs.failed
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(retry, 200, provide { std.sys.Host } { twu_settings("global", "", "/home/me/worktrees")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.prefs.failed && h.model.tree_prefs.view().wsl_base_path == "/home/me/worktrees"
+    assert h.model.tree_prefs.wsl_draft == "/home/me/worktrees" && !h.model.tree_prefs.wsl_dirty
+    assert h.find("$page/group/wsl-folder/control/input/placeholder/text").is_none()
+    assert h.click(wsl_restore)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "wslWorktreeBasePath" && h.model.prefs.value == "\"\""
+    let .Some(clear_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(clear_req, 200, provide { std.sys.Host } { twu_settings("global", "", "")? }, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.tree_prefs.view().wsl_base_path.is_empty() && h.model.tree_prefs.wsl_draft.is_empty()
+    assert h.find("$page/group/wsl-folder/control/input/placeholder/text").is_some()
+    assert (h.flags(wsl_restore) ?? 0u8) & ui.DISABLED != 0u8
+    let restored = provide { std.sys.Host } { twu_open(.Desktop, 1280.0, 800.0, false, "global", "/srv/wt", "/mnt/wt")? }
+    let base_restore = "$page/group/base-folder/control/restore/action"
+    assert (restored.flags(base_restore) ?? 0u8) & ui.DISABLED == 0u8
+    assert restored.click(base_restore)
+    restored.redraw()
+    assert restored.model.prefs.pending && restored.model.prefs.key == "worktreeBasePath" && restored.model.prefs.value == "\"\""
+    let .Some(base_reset) = restored.model.connection.take() else { assert false; return }
+    assert restored.model.connection.accept(base_reset, 200, provide { std.sys.Host } { twu_settings("global", "", "")? }, "")
+    restored.model.reconcile()
+    restored.redraw()
+    assert restored.model.tree_prefs.view().base_path.is_empty()
+    assert restored.speak("$page/group/base-folder/control/choose/action").contains("~/.poracode/worktrees")
+    assert (restored.flags(base_restore) ?? 0u8) & ui.DISABLED != 0u8
+}
+
+test "worktree settings unavailable state retries remote refresh and recovers" {
+    let response = provide { std.sys.Host } { twu_settings("global", "/srv/new", "")? }
+    let model = provide { std.sys.Host } { twu_model(.Browser, response)? }
+    model.open_options("worktrees", true)
+    let .Some(read) = model.connection.take() else { assert false; return }
+    assert read.operation == "settings-read"
+    assert model.connection.accept(read, 500, "{\"error\":{\"code\":\"settings_conflict\",\"message\":\"Conflict\"}}", "")
+    model.update_tree_prefs()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let page = "surface/settings/detail/page/worktrees"
+    assert h.speak("$page/unavailable/status").contains("Settings unavailable")
+    assert h.find("$page/group").is_none()
+    let retry = "$page/unavailable/retry/action"
+    assert h.find(retry).is_some()
+    assert h.click(retry)
+    h.redraw()
+    assert h.model.tree_prefs.read_active
+    let .Some(refresh) = h.model.connection.take() else { assert false; return }
+    assert refresh.operation == "settings-read" && refresh.epoch == h.model.connection.epoch
+    assert h.model.connection.accept(refresh, 200, provide { std.sys.Host } { twu_settings("global", "/srv/new", "")? }, "")
+    h.model.update_tree_prefs()
+    h.redraw()
+    assert !h.model.tree_prefs.read_failed && h.find("$page/unavailable/status").is_none()
+    let choose = "$page/group/base-folder/control/choose/action"
+    assert h.find(choose).is_some()
+    assert h.speak(choose).contains("/srv/new")
+    assert h.click(choose)
+    h.redraw()
+    assert h.model.tree_prefs.browser.open
+    let .Some(browse) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(browse.body)? == "browseHostDirectory"
+    h.key(.Escape)
+    twu_settle(mut h)
+    assert h.find("surface/tree-folder-browser/place/panel").is_none()
+    assert !h.model.tree_prefs.browser.open && h.model.tree_prefs.browser.token == 0
+    assert h.model.connection.accept(browse, 200, "{\"result\":{}}", "")
+    assert h.model.connection.receipts_idle()
+}

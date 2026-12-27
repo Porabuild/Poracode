@@ -1,0 +1,116 @@
+namespace ui_app
+
+priv fn hm_picker_title(s: Model, kind: str) -> str {
+    if kind == "model" { return s.catalog.text("Select model").to_owned() }
+    s.catalog.text("Effort and context").to_owned()
+}
+
+pub fn helper_models_modals(s: Model, mut v: ui.View<Msg>) {
+    let picker = s.helper_models.picker
+    if !picker.open { return }
+    if s.page != .Settings || s.directory.active != "ai" || s.directory.suspended { return }
+    let t = s.theme
+    let small = compact(s.surface, v.width())
+    let wsl = picker.wsl
+    let domain = picker.domain.clone()
+    let view = state.helper_models_domain_view(s.connection, domain, wsl)
+    let kind = picker.kind.clone()
+    let title = hm_picker_title(s, kind)
+    let width = if small { v.width() } else if kind == "model" { 384.0 } else { 420.0 }
+    modal(s, mut v, "helper-models-picker", title, t,
+        hero.Panel { width, padding: 16.0, gap: 10.0 }, Msg.HelperModels(.ClosePicker)) { mut v =>
+        v.col("body", ui.Box { w: .Fill, h: if small { .Fill } else { .Hug }, gap: 8.0 }) { mut v =>
+            if !s.helper_models.rejection.is_empty() {
+                hero.field_error(mut v, "rejection",
+                    s.catalog.text("That combination isn’t available"), t)
+            }
+            if kind == "model" {
+                hero.input(mut v, "search", s.catalog.text("Search models..."), picker.query, t,
+                    hero.Input { size: .Sm, icon: .Some(.Search) }) { move value =>
+                    .HelperModels(.PickerQuery { query: move value })
+                }
+                let groups = state.helper_models_model_groups(s.connection, domain.clone(), wsl, picker.query.clone())
+                let list_h = if small { v.height() - 140.0 } else { 360.0 }
+                v.scroll("options", ui.Box {
+                    h: if small { .Fill } else { .Fixed(std.f32.min(list_h, 360.0)) }, gap: 4.0
+                }) { mut v =>
+                    if groups.is_empty() {
+                        hero.text(mut v, "empty", s.catalog.text("No models found"), t,
+                            hero.Text { size: 13.0, muted: true, width: .Fill, align: .Center })
+                    }
+                    for g in 0..groups.len() {
+                        let group = groups[g].clone()
+                        v.col_ix(g, ui.Box { gap: 2.0 }) { mut v =>
+                            hero.text(mut v, "provider", group.agent_label.clone(), t,
+                                hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill })
+                            for i in 0..group.rows.len() {
+                                let row = group.rows[i].clone()
+                                let label = row.label.clone()
+                                let intent = if row.family { "family" } else { "exact" }
+                                let msg = Msg.HelperModels(.PickModel {
+                                    domain: domain.clone(), wsl,
+                                    agent_kind: row.agent_kind.clone(), model: row.model.clone(), intent
+                                })
+                                v.col_at("option", i, ui.Box {}) { mut v =>
+                                    action(mut v, "pick", label.clone(), label, t, ActionStyle {
+                                        height: if small { 44.0 } else { 36.0 }, size: 13.0,
+                                        active: row.current,
+                                        trailing: if row.current { .Some(.Check) } else { .None }
+                                    }, move msg)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                v.scroll("options", ui.Box {
+                    h: if small { .Fill } else { .Fixed(360.0) }, gap: 8.0
+                }) { mut v =>
+                    if view.effort_options.len() > 0 {
+                        hero.text(mut v, "reasoning-heading", s.catalog.text("Reasoning"), t,
+                            hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill })
+                        for i in 0..view.effort_options.len() {
+                            let option = view.effort_options[i].clone()
+                            let label = option.label.clone()
+                            let active = option.id == view.effort_value
+                            let msg = Msg.HelperModels(.PickEffort { domain: domain.clone(), wsl, value: option.id.clone() })
+                            v.col_at("effort", i, ui.Box {}) { mut v =>
+                                action(mut v, "pick", label.clone(), label, t, ActionStyle {
+                                    height: if small { 44.0 } else { 36.0 }, size: 13.0, active,
+                                    trailing: if active { .Some(.Check) } else { .None }
+                                }, move msg)
+                            }
+                        }
+                    }
+                    if view.context_options.len() > 0 {
+                        hero.text(mut v, "context-heading", s.catalog.text("Context"), t,
+                            hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill })
+                        for i in 0..view.context_options.len() {
+                            let option = view.context_options[i].clone()
+                            let label = option.label.clone()
+                            let active = option.id == view.context_value
+                            let msg = Msg.HelperModels(.PickContext { domain: domain.clone(), wsl, value: option.id.clone() })
+                            v.col_at("context", i, ui.Box {}) { mut v =>
+                                action(mut v, "pick", label.clone(), label, t, ActionStyle {
+                                    height: if small { 44.0 } else { 36.0 }, size: 13.0, active,
+                                    trailing: if active { .Some(.Check) } else { .None }
+                                }, move msg)
+                            }
+                        }
+                    }
+                    if view.thinking_supported {
+                        let disabled = view.read_only || view.base_read_only || s.helper_models.write.active
+                        let value = view.thinking_value
+                        v.row("thinking", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            hero.text(mut v, "label", s.catalog.text("Thinking"), t,
+                                hero.Text { size: 13.0, width: .Fill })
+                            hero.switch(mut v, "toggle", s.catalog.text("Thinking"), value, t,
+                                hero.Choice { compact: true, disabled },
+                                .HelperModels(.ToggleThinking { domain: domain.clone(), wsl, value: !value }))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

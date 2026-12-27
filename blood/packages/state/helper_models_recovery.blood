@@ -1,0 +1,33 @@
+namespace state
+
+/// Automatic stale one-shot provider self-heal. A saved custom provider that
+/// is installed but cannot run one-shot generation is reset to Auto once per
+/// settings snapshot; never loops on a refused write.
+pub fn HelperModelsState.self_heal(mut s: HelperModelsState, mut c: Connection) -> bool {
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    if c.settings.is_empty() { return false }
+    if s.heal_version != c.model_revision {
+        s.heal_attempts = 0
+        s.heal_version = c.model_revision
+    }
+    let wsl = s.env == "wsl"
+    for domain in ["titleGen", "commitGen"] {
+        let mask: u8 = if wsl { if domain=="titleGen" {4} else {8} } else if domain=="titleGen" {1} else {2}
+        if (s.heal_attempts & mask)!=0 { continue }
+        let keys = protocol.utility_settings_keys(domain, wsl)
+        let preset = protocol.utility_read_preset(c.settings, keys)
+        if preset.provider == "auto" || preset.provider == "disabled" { continue }
+        let installed = false
+        let eligible = for agent in c.providers {
+            if (agent.environment == "wsl") != wsl || !agent.installed || agent.kind != preset.provider {continue}
+            installed = true
+            if agent.one_shot {break true}
+        } else {false}
+        if !installed || eligible {continue}
+        s.heal_attempts = s.heal_attempts | mask
+        let edit = protocol.UtilityEdit { kind: .Reset }
+        let applied = hm_apply_preset(mut s, mut c, domain, wsl, "auto", "", "", false, edit)
+        if applied { return true }
+    }
+    false
+}

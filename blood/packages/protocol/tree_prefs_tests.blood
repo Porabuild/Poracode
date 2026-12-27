@@ -1,0 +1,169 @@
+namespace protocol
+
+priv fn tp_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+test "worktree settings validate storage modes and default paths" {
+    assert WORKTREE_STORAGE_GLOBAL == "global" && WORKTREE_STORAGE_PROJECT == "project-relative"
+    assert WORKTREE_DEFAULT_PATH == "~/.poracode/worktrees"
+    assert worktree_storage_mode_ok("global") && worktree_storage_mode_ok("project-relative")
+    for bad in ["", "Global", "project", "nested", "global ", " project-relative", "{}", "true"] {
+        assert !worktree_storage_mode_ok(bad)
+    }
+    assert worktree_storage_mode("project-relative") == "project-relative"
+    assert worktree_storage_mode("global") == "global"
+    assert worktree_storage_mode("bogus") == "global" && worktree_storage_mode("") == "global"
+    assert worktree_path_display("") == WORKTREE_DEFAULT_PATH && worktree_path_display("/srv/wt") == "/srv/wt"
+    assert worktree_path_trim("  /srv/wt \t") == "/srv/wt"
+    assert worktree_path_valid("") && worktree_path_valid("/Users/me/worktrees") && worktree_path_valid("C:\\worktrees")
+    assert !worktree_path_valid("bad\npath") && !worktree_path_valid("bad\tpath")
+    let nul = "bad"
+    nul.push(std.text.from_scalar(0))
+    nul.push("path")
+    assert !worktree_path_valid(nul)
+    assert !worktree_path_valid(std.text.repeat("a", WORKTREE_PATH_MAX_UTF16 + 1u64))
+    assert worktree_path_valid(std.text.repeat("a", WORKTREE_PATH_MAX_UTF16))
+    assert project_location_is_wsl("{\"kind\":\"wsl\",\"distro\":\"Ubuntu\"}")
+    assert !project_location_is_wsl("{\"kind\":\"posix\",\"path\":\"/repo\"}")
+    assert !project_location_is_wsl("{\"kind\":\"windows\",\"path\":\"C:\\\\repo\"}")
+    assert !project_location_is_wsl("") && !project_location_is_wsl("not json")
+}
+
+test "worktree path splitting keeps roots, separators and Unicode intact" {
+    let (dir, base) = worktree_path_split("~/.poracode/worktrees")
+    assert dir == "~/.poracode/" && base == "worktrees"
+    assert worktree_path_dir("~/.poracode/worktrees") == "~/.poracode"
+    let (wdir, wbase) = worktree_path_split("C:\\Users\\dev\\worktrees")
+    assert wdir == "C:\\Users\\dev\\" && wbase == "worktrees"
+    let (r1, b1) = worktree_path_split("/")
+    assert r1 == "/" && b1 == ""
+    let (n1, b2) = worktree_path_split("README")
+    assert n1 == "" && b2 == "README"
+    let (u1, u2) = worktree_path_split("/Users/zoë/项目/")
+    assert u1 == "/Users/zoë/项目/" && u2 == ""
+    assert worktree_path_dir("/Users/zoë/项目/") == "/Users/zoë/项目"
+    assert worktree_path_dir("README") == ""
+    // Property sweep: splitting reconstructs the original path and the
+    // directory label removes exactly one trailing separator.
+    let seed = 17u64
+    for _i in 0..64u64 {
+        seed = (seed * 1103515245u64 + 12345u64) & 0x7fffffffu64
+        let sep = if (seed & 1) == 0 { "/" } else { "\\" }
+        let lead = if (seed & 2) == 0 { "/tmp" } else { "C:\\work" }
+        let leaf = if (seed & 4) == 0 { "nested" } else { "项目" }
+        let path = "${sep}${lead}${sep}${leaf}"
+        let (part_dir, part_base) = worktree_path_split(path)
+        assert "${part_dir}${part_base}" == path && part_base == leaf
+        assert worktree_path_dir(path) == "${sep}${lead}"
+    }
+}
+
+test "host directory listings preserve order, roots, truncation and Unicode" {
+    let source = provide { std.sys.Host } { tp_fixture("project-browse-host-directory")? }
+    let cases = std.json.Cursor.new(source).field("cases")?
+    let seen = 0u64
+    while cases.next_elem()? is .Some(entry) {
+        let result = field_json(entry, "result")?
+        let listing = host_directory_listing(result)?
+        seen += 1
+        if seen == 1 {
+            assert listing.path == "/Users/zoë"
+            assert listing.parent_path == .Some("/Users")
+            assert listing.home_path == "/Users/zoë"
+            assert listing.truncated && listing.entries.len() == 3
+            assert listing.entries[0].name == ".config" && listing.entries[0].directory
+            assert listing.entries[1].name == "项目" && listing.entries[1].path == "/Users/zoë/项目"
+            assert listing.entries[2].name == "résumé.md" && !listing.entries[2].directory
+        } else if seen == 2 {
+            assert listing.path == "/" && listing.parent_path is .None && listing.home_path == "/home/dev"
+            assert !listing.truncated && listing.entries.len() == 2
+        } else if seen == 3 {
+            assert host_directory_is_drives(listing.path) && listing.parent_path is .None
+            assert listing.entries[0].path == "C:\\" && listing.entries[1].path == "D:\\"
+            assert listing.entries[1].directory
+        } else if seen == 4 {
+            assert listing.path == "\\\\wsl.localhost\\Ubuntu-24.04\\home\\zoë\\项目"
+            assert listing.entries[0].name == "src" && listing.entries[0].directory
+            assert listing.entries[1].name == "README.md" && !listing.entries[1].directory
+        }
+    }
+    assert seen == 5
+    let empty_parent = host_directory_listing(r#"{"path":"/srv","parentPath":null,"homePath":"/home/dev","entries":[],"truncated":false}"#)?
+    assert empty_parent.parent_path is .None && empty_parent.entries.is_empty()
+    for bad in [
+        "{}",
+        "[]",
+        r#"{"path":"","parentPath":null,"homePath":"/home","entries":[],"truncated":false}"#,
+        r#"{"path":"/x","parentPath":"/","homePath":"/h","entries":[{"name":"a","path":"/x/a","type":"symlink"}],"truncated":false}"#,
+        r#"{"path":"/x","parentPath":5,"homePath":"/h","entries":[],"truncated":false}"#,
+        r#"{"path":"/x","parentPath":null,"homePath":"/h","entries":[],"truncated":"no"}"#,
+        r#"{"path":"/x","parentPath":null,"homePath":"/h","entries":[{"name":"","path":"/x/a","type":"file"}],"truncated":false}"#,
+        r#"{"path":"/x","parentPath":"","homePath":"/h","entries":[],"truncated":false}"#
+    ] {
+        let parsed: Option<HostDirectoryListing> = try host_directory_listing(bad)
+        assert parsed.is_none()
+    }
+}
+
+test "host directory search keeps hidden entries last and filters directories and files" {
+    let raw = r#"{"path":"/Users/zoë","parentPath":"/Users","homePath":"/Users/zoë","entries":[{"name":".config","path":"/Users/zoë/.config","type":"directory"},{"name":"项目","path":"/Users/zoë/项目","type":"directory"},{"name":"résumé.md","path":"/Users/zoë/résumé.md","type":"file"},{"name":".env","path":"/Users/zoë/.env","type":"file"},{"name":"Readme","path":"/Users/zoë/Readme","type":"file"}],"truncated":true}"#
+    let listing = host_directory_listing(raw)?
+    let all = host_directory_view(listing, "")
+    assert all.directories.len() == 2 && all.directories[0].name == "项目" && all.directories[1].name == ".config"
+    assert all.files.len() == 3 && all.files[0].name == "résumé.md" && all.files[1].name == "Readme" && all.files[2].name == ".env"
+    let filtered = host_directory_view(listing, "  É ")
+    assert filtered.directories.is_empty() && filtered.files.len() == 1 && filtered.files[0].name == "résumé.md"
+    let hidden = host_directory_view(listing, ".env")
+    assert hidden.directories.is_empty() && hidden.files.len() == 1 && hidden.files[0].path == "/Users/zoë/.env"
+    let dirs = host_directory_view(listing, "项目")
+    assert dirs.directories.len() == 1 && dirs.directories[0].name == "项目" && dirs.files.is_empty()
+    let none = host_directory_view(listing, "missing")
+    assert none.directories.is_empty() && none.files.is_empty()
+    assert host_directory_first_match(listing, "") is .None
+    assert host_directory_first_match(listing, "   ") is .None
+    assert host_directory_first_match(listing, "项目") == .Some("/Users/zoë/项目")
+    let files_only = host_directory_listing(r#"{"path":"/f","parentPath":null,"homePath":"/f","entries":[{"name":"a.txt","path":"/f/a.txt","type":"file"},{"name":".b.txt","path":"/f/.b.txt","type":"file"}],"truncated":false}"#)?
+    assert host_directory_first_match(files_only, "a") is .None
+    let file_view = host_directory_view(files_only, "")
+    assert file_view.directories.is_empty() && file_view.files.len() == 2 && file_view.files[0].name == "a.txt"
+    // Property sweep: every query keeps the complete matching set and places
+    // dot-prefixed entries after visible entries inside each kind.
+    let queries = ["", "a", ".", "项目", "readme", "é", "zzz"]
+    for query in queries {
+        let view = host_directory_view(listing, query)
+        let seen_hidden_dir = false
+        for entry in view.directories {
+            if entry.name.starts_with(".") { seen_hidden_dir = true }
+            else if seen_hidden_dir { assert false }
+        }
+        let seen_hidden_file = false
+        for entry in view.files {
+            if entry.name.starts_with(".") { seen_hidden_file = true }
+            else if seen_hidden_file { assert false }
+        }
+        let needle = trim_js(query)
+        let matched = listing.entries.any { entry =>
+            needle.is_empty() || std.text.lower(entry.name).contains(std.text.lower(needle))
+        }
+        assert (view.directories.len() + view.files.len() > 0) == matched
+    }
+}
+
+test "host directory selection and navigation respect loading, failure and drive roots" {
+    let home = host_directory_listing(r#"{"path":"/Users/zoë","parentPath":"/Users","homePath":"/Users/zoë","entries":[{"name":"src","path":"/Users/zoë/src","type":"directory"}],"truncated":false}"#)?
+    let root = host_directory_listing(r#"{"path":"/","parentPath":null,"homePath":"/Users/zoë","entries":[{"name":"etc","path":"/etc","type":"directory"}],"truncated":false}"#)?
+    let drives = host_directory_listing(r#"{"path":"::drives::","parentPath":null,"homePath":"C:\\Users\\Dev","entries":[{"name":"C:","path":"C:\\","type":"directory"}],"truncated":false}"#)?
+    assert host_directory_selectable(.Some(home.clone()), .Ready) == .Some("/Users/zoë")
+    assert host_directory_selectable(.Some(home.clone()), .Loading) is .None
+    assert host_directory_selectable(.Some(home.clone()), .Failed) is .None
+    assert host_directory_selectable(.None, .Ready) is .None
+    assert host_directory_selectable(.Some(drives.clone()), .Ready) is .None
+    assert host_directory_phase(false, false) == .Ready && host_directory_phase(true, false) == .Loading && host_directory_phase(false, true) == .Failed
+    assert host_directory_up_path(.Some(home.clone()), false) == .Some("/Users")
+    assert host_directory_up_path(.Some(home.clone()), true) == .Some("/Users/zoë")
+    assert host_directory_up_path(.Some(root.clone()), false) is .None
+    assert host_directory_up_path(.Some(root.clone()), true) == .Some("/")
+    assert host_directory_up_path(.None, false) is .None
+    assert host_directory_is_drives("::drives::") && !host_directory_is_drives("::drives::/") && !host_directory_is_drives("/")
+}

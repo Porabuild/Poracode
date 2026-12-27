@@ -1,0 +1,47 @@
+namespace state
+
+/// A one-shot local dialog request. The shell can only return a result to
+/// the selected settings page on the same connection and document.
+pub struct TreeFolderRequest {
+    pub initial:str
+    priv authority:TreeAuthority
+    priv serial:u64
+}
+
+pub fn TreePrefs.begin_local(mut s:TreePrefs,c:Connection)->bool {
+    if !s.active || s.remote || !s.owns(c) || c.phase!=.Live || !c.permits("settings-write") ||
+        s.folder_pending || s.folder_open {return false}
+    let view=s.view()
+    if !view.available || view.storage_mode!="global" {return false}
+    s.folder_serial+=1
+    s.folder_pending=true
+    true
+}
+
+pub fn TreePrefs.take_local(mut s:TreePrefs,c:Connection)->Option<TreeFolderRequest> {
+    if !s.folder_pending {return .None}
+    s.folder_pending=false
+    if !s.active || s.remote || !s.owns(c) || c.phase!=.Live || !c.permits("settings-write") {return .None}
+    s.folder_open=true
+    .Some(TreeFolderRequest {initial:s.view().base_path,authority:tree_authority_capture(c),serial:s.folder_serial})
+}
+
+pub fn TreePrefs.new()->TreePrefs {TreePrefs {}}
+
+pub fn TreePrefs.cancel_local(mut s:TreePrefs) {
+    s.folder_open=false
+    s.folder_pending=false
+}
+
+/// Empty selection means cancel. A missing result denotes a picker error.
+pub fn TreePrefs.finish_local(mut s:TreePrefs,mut p:Preferences,mut c:Connection,request:TreeFolderRequest,
+    selection:Option<str>)->bool {
+    if !s.folder_open || request.serial!=s.folder_serial {return false}
+    s.folder_open=false
+    if !s.active || s.remote || !s.owns(c) || !tree_authority_matches(request.authority,c) {return false}
+    let view=s.view()
+    if !view.available || view.storage_mode!="global" || view.base_path!=request.initial {return false}
+    let .Some(path)=selection else {p.failed=true;return false}
+    if path.is_empty() {return true}
+    s.select_base(mut p,mut c,path)
+}

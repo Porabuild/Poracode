@@ -10,13 +10,15 @@ The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and report
 
 Align the Rust and TypeScript definitions through the shared contract review before removing this exception. Include a CLI environment fixture, regenerate all targets, and test the three owner modes. No shared wire schema change was made for this issue.
 
+The scoped AI Helpers page can only use models, effort options, runtime capabilities and preferences in the selected host's response. Some renderer integrations also register task-specific model defaults that v3 does not expose. For a fresh host the shared resolver uses its available lightweight models and task-appropriate offered efforts. It preserves canonical selections, including an explicit empty effort. The isolated owner produced matching choices on every helper, but parity with unadvertised per-provider overrides needs a versioned descriptor extension.
+
 ## Ledger checkpoint
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      192 of 813 |     129 |     492 |
-| Reference suites                       |    140 of 1,510 |      90 |   1,280 |
-| Individual test declarations           | 1,638 of 14,739 |         |         |
+| Feature inventory                      |      193 of 813 |     131 |     489 |
+| Reference suites                       |    143 of 1,510 |      90 |   1,277 |
+| Individual test declarations           | 1,667 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -49,6 +51,9 @@ Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
 
+- Worktrees and AI Helpers use host-confirmed settings. Managed local folders use the native picker and paired folders use `browseHostDirectory`. The 72 guarded cases covered both pages and picker boundaries. The expanded helper run passed 66 checks. The first browser run passed 12 tests including a held write, keyboard focus, a fresh pairing and browsing a real disposable Unicode folder. All 26 AI Helpers and 13 folder/archive React cases passed in `prefs16-reference.log` and `prefs16-reference-folders.log`. Run `node --test --test-concurrency=1 blood/tests/{helper-worktree,scoped-settings-browser,font-access}.test.mjs` after the guarded tests. The desktop file chooser was compiled on macOS and the Unix C branch was checked with Clang. A real Windows picker and final platform tests are still required.
+- A follow-up build passed 31 targeted guarded tests and 15 paired browser tests including held project clicks, semantic model choices, IME handling, persisted presets and live owner browsing. See `tmp/blood/prefs16-overlay-{d,e}.log`.
+- The composer and helper toolbars use one ordered effort indicator. A new warm redraw test checks every fill level. Compact picker rows follow the selected model's offered choices and keep 44-point targets. The full-screen audits, localized variants, duplicate wrapper findings and intentional native narrow-layout corrections are indexed in `tmp/pr-shots/blood-settings-016/review.md`. See the 3× before and after sheet `tmp/pr-shots/blood-settings-016/settings-ai-wasm-390x844.png`.
 - A populated PR now exercises a real isolated Rust owner against a read-only offline forge. The 308 guarded checks passed, including work against an old-side line beyond the first diff page, account and endpoint changes, and receipt reuse. The five paired PR and review-comment tests passed. After adding loading-image semantics and tab navigation, all three PR browser checks passed on 1440 and 390. All 78 React reference tests in 13 suites passed with retries disabled. The 36 full-screen comparisons in `pr-visual-c` and `pr-visual-d` remain red. See `tmp/pr-shots/blood-review-pr/review.md` and the per-surface native CLI output under `tmp/pr-shots/blood/pr-{summary,timeline,changes}/{dark,light}/`. Summary and Changes still need reviewer, label, reaction and viewed-file controls, and the header still needs Ask, Guide and automation. Keep the intentional `poradiff` presentation while completing the missing interactions.
 - To reproduce, run `python3 blood/scripts/build.py all` and `node --test --test-concurrency=1 blood/tests/{pr-content,pull-requests,review-comments}.test.mjs` through the shared gate. Run `python3 blood/scripts/visual_parity.py --scene pr-summary pr-timeline pr-changes --size 390x844 1280x800 1440x900 --theme dark light`. The script seeds only a fresh fixture. An existing session must already have the offline CLI configured.
 - Git comments now enter the matching draft or worktree inbox as structured segments. The editor uses a variable-height slot in `poradiff`. The browser field forwards its localized hint separately from its accessible name. The 93 guarded cases in `tmp/blood/review-final-a.log` and 23 browser tests passed. After the final shared form and disabled-state correction, 14 guarded cases and 5 paired Git tests passed again. The two new browser tests verify a rejected start against a real mock-mode owner and confirm that exactly one request carries both comments and the original text. The 12 React reference cases and all seven CLI helper regressions passed. The updated Mac executable is 17,875,285 bytes and Wasm is 12,143,564 bytes.

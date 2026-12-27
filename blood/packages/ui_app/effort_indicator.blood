@@ -1,0 +1,29 @@
+namespace ui_app
+
+/// Shared with the composer and utility presets. Render the original
+/// signal strokes using the active theme's foreground and disabled tone.
+priv fn effort_icon(mut v:ui.View<Msg>,key:str,level:state.EffortIndicator,side:f32,tint:hero.core.RgbaColor) {
+    v.canvas_static(key,ui.Size {w:side,h:side}) {mut ctx=>
+        let scale=side/24.0
+        for i in 0..level.bars {
+            let n=i.to_f32()
+            let x=match level.bars {
+                1=>12.0f32
+                2=>8.0+8.0*n
+                3=>6.0+6.0*n
+                4=>5.0+4.5*n
+                _=>3.5+3.75*n
+            }
+            let top=match level.bars {
+                1=>8.0f32
+                2=>14.0-8.0*n
+                3=>16.0-6.0*n
+                4=>16.0-4.0*n
+                _=>match i {0=>17.0f32,1=>14.0,2=>10.0,3=>6.0,_=>3.0}
+            }
+            let color=if i<level.lit {tint} else {hero.core.with_alpha(tint,0.2)}
+            ctx.line(ui.canvas.Pt.new(x*scale,20.0*scale),ui.canvas.Pt.new(x*scale,top*scale),
+                ui.canvas.StrokeStyle {width:2.5*scale,ink:hero.ink(color),caps:ui.CAP_ROUND})
+        }
+    }
+}

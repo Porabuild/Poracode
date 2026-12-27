@@ -49,8 +49,8 @@
     },
     {
       "id": "catalog:settings:ai",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["helper-settings"]
     },
     {
       "id": "catalog:settings:archived",
@@ -423,8 +423,8 @@
     },
     {
       "id": "discovery:worktrees",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["worktree-folders"]
     },
     {
       "id": "event:agent-status-updated",
@@ -1703,14 +1703,14 @@
       "method": "GET",
       "path": "/api/settings",
       "status": "partial",
-      "proofs": ["preference-transport"]
+      "proofs": ["helper-settings", "preference-transport", "worktree-folders"]
     },
     {
       "id": "http:settings-write",
       "method": "POST",
       "path": "/api/settings",
       "status": "partial",
-      "proofs": ["preference-transport"]
+      "proofs": ["helper-settings", "preference-transport", "worktree-folders"]
     },
     {
       "id": "http:shell-snapshot",
@@ -2100,8 +2100,8 @@
     {
       "id": "procedure:browseHostDirectory",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browse-owner-folders"]
     },
     {
       "id": "procedure:cancelExtractContext",
@@ -5485,7 +5485,14 @@
       "id": "view:SettingsOverlay",
       "source": "src/renderer/views/SettingsOverlay",
       "status": "partial",
-      "proofs": ["device-themes", "preference-pages", "scoped-settings", "terminal-window-effects"]
+      "proofs": [
+        "device-themes",
+        "helper-settings",
+        "preference-pages",
+        "scoped-settings",
+        "terminal-window-effects",
+        "worktree-folders"
+      ]
     },
     {
       "id": "view:WelcomeOverlay",

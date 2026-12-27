@@ -210,26 +210,6 @@ pub fn pr_actions_guide_read_payload(scope: PrActionsScope) -> str fails { Rejec
     pr_actions_base_payload(scope)?
 }
 
-priv fn pr_actions_guide_is_word_byte(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-}
-
-priv fn pr_actions_guide_has_mini_word(value: str) -> bool {
-    if value.len() < 4 { return false }
-    let lower = std.text.ascii_lower_str(value)
-    let i = 0u64
-    while i + 4 <= lower.len() {
-        if lower.byte(i) == 109 && lower.byte(i + 1) == 105 &&
-            lower.byte(i + 2) == 110 && lower.byte(i + 3) == 105 {
-            let before = i == 0 || !pr_actions_guide_is_word_byte(lower.byte(i - 1))
-            let after = i + 4 == lower.len() || !pr_actions_guide_is_word_byte(lower.byte(i + 4))
-            if before && after { return true }
-        }
-        i += 1
-    }
-    false
-}
-
 priv fn pr_actions_guide_string_list(row: std.json.Cursor, key: str) -> Vec<str>
     fails { std.json.Bad, Rejection } {
     let out: Vec<str> = []
@@ -327,8 +307,8 @@ pub fn pr_actions_guide_has_model(writer: PrActionsGuideWriter, model: str) -> b
 
 priv fn pr_actions_guide_mini_model(writer: PrActionsGuideWriter) -> Option<str> {
     for choice in writer.models {
-        if pr_actions_guide_has_mini_word(choice.id) ||
-            pr_actions_guide_has_mini_word(choice.label) { return .Some(choice.id.clone()) }
+        if utility_mini_label(choice.id) ||
+            utility_mini_label(choice.label) { return .Some(choice.id.clone()) }
     }
     .None
 }

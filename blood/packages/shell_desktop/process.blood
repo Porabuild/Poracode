@@ -6,6 +6,7 @@ pub extern service Installation {
     fn share_image(png:[u8],rgba:[u8],width:u32,height:u32) -> u32 = "pc_share_image"
     fn open_https(link:[u8]) -> u32 = "pc_open_https"
     fn open_authorization(link:[u8]) -> u32 = "pc_open_authorization"
+    fn folder(mut out:[u8],initial:[u8])->u32 = "pc_pick_folder"
     fn json_path(mut out:[u8],kind:u32) -> u32 = "pc_json_path"
     fn choose(mut out:[u8]) -> u32 = "pc_pick_files"
     fn zone(mut out:[u8]) -> u32 = "pc_calendar_zone"

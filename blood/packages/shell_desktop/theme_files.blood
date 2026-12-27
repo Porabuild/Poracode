@@ -5,11 +5,7 @@ namespace shell_desktop
 priv fn choose_document(kind:u32) -> Option<str> needs {Installation} {
     let path=Vec.filled<u8>(131072,0)
     let n=Installation.json_path(mut path,kind).to_u64()
-    if n==0 {return .Some("")}
-    if n<2 || n>path.len() || path[n-1]!=0 {return .None}
-    let decoded=std.text.from_utf8_slice(path[0..n-1])??""
-    if decoded.is_empty() || decoded.contains("\x00") {return .None}
-    .Some(decoded)
+    single_selection(path.view_of(),n)
 }
 
 priv fn theme_io(mut model:ui_app.Model,jobs:std.sync.Channel<DeviceJob>) -> bool needs {Installation} {

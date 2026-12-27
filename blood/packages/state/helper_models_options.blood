@@ -1,0 +1,136 @@
+namespace state
+
+priv fn hm_apply_axis_patch(mut s: HelperModelsState, mut c: Connection, domain: str, wsl: bool,
+    caps: str, selection: protocol.ModelChoiceConfig, view: HelperDomainView,
+    kind: str, value: str, fast_value: bool) -> bool {
+    let provider = view.provider.clone()
+    let model = view.selected_model.clone()
+    let effort = view.selected_effort.clone()
+    let fast = view.selected_fast
+    let has_relation = protocol.crew_policy_project_families(caps).len() > 0
+    if has_relation {
+        let edit: protocol.CrewPolicyFamilyEdit = match kind {
+            "effort" => protocol.CrewPolicyFamilyEdit.Effort { value: value.clone() },
+            "fast" => protocol.CrewPolicyFamilyEdit.Fast { value: fast_value },
+            _ => {
+                return false
+            }
+        }
+        let resolved: Option<protocol.ModelChoiceConfigPatch> = protocol.model_choice_resolve_selection_edit(caps, protocol.ModelChoiceConfig {
+            model: model.clone(), effort: .Some(effort.clone()), fast: .Some(fast),
+            thinking: selection.thinking, context_size: selection.context_size.clone()
+        }, edit)
+        let .Some(patch) = resolved else {
+            s.rejection = "That combination isn’t available"
+            s.revision += 1
+            return false
+        }
+        let patch_json = protocol.model_choice_config_patch_json(patch)
+        if patch.model is .Some(next_model) {
+            let relation_caps: Option<str> = .None
+            if protocol.crew_policy_family_for_model(caps, next_model) is .Some(_) {
+                relation_caps = .Some(caps.clone())
+            }
+            let edit_desc = protocol.UtilityEdit { kind: .Model, patch_json: .Some(patch_json), relation_caps_json: relation_caps }
+            return hm_apply_preset(mut s, mut c, domain, wsl, provider, next_model.clone(),
+                patch.effort.clone() ?? effort.clone(), patch.fast ?? fast, edit_desc)
+        }
+        let axes: Vec<str> = []
+        if patch.effort is .Some(_) { axes.push("effort") }
+        if patch.fast is .Some(_) { axes.push("fast") }
+        if patch.thinking is .Some(_) { axes.push("thinking") }
+        if patch.context_size is .Some(_) { axes.push("contextSize") }
+        let edit_desc = protocol.UtilityEdit { kind: .Carrier, axes, patch_json: .Some(patch_json) }
+        return hm_apply_preset(mut s, mut c, domain, wsl, provider, model.clone(),
+            patch.effort.clone() ?? effort.clone(), patch.fast ?? fast, edit_desc)
+    }
+    let patch_json = match kind {
+        "effort" => "{\"effort\":${std.json.encode(value.clone())}}",
+        "fast" => "{\"fast\":${if fast_value { "true" } else { "false" }}}",
+        "thinking" => "{\"thinking\":${if fast_value { "true" } else { "false" }}}",
+        "contextSize" => "{\"contextSize\":${std.json.encode(value.clone())}}",
+        _ => return false
+    }
+    let axes: Vec<str> = [kind.clone()]
+    let edit_desc = protocol.UtilityEdit { kind: .Carrier, axes, patch_json: .Some(patch_json) }
+    hm_apply_preset(mut s, mut c, domain, wsl, provider, model, effort, fast, edit_desc)
+}
+
+pub fn HelperModelsState.effort_pick(mut s: HelperModelsState, mut c: Connection, domain: str,
+    wsl: bool, value: str) -> bool {
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    let view = helper_models_domain_view(c, domain, wsl)
+    if view.mode != "custom" || view.base_read_only || !view.show_toolbar { return false }
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let eligible = helper_models_eligible(c.providers, wsl, require_one_shot)
+    let agent_opt: Option<Agent> = .None
+    for item in eligible {
+        if item.kind == view.provider { agent_opt = .Some(item.clone()); break }
+    }
+    let .Some(agent) = agent_opt else { return false }
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let caps = helper_models_presented_caps(agent.capabilities, presentation_override)
+    let selection = protocol.model_choice_config_parse(protocol.utility_read_selection(c.settings,
+        protocol.utility_settings_keys(domain, wsl)))
+    hm_apply_axis_patch(mut s, mut c, domain, wsl, caps, selection, view, "effort", value, false)
+}
+
+pub fn HelperModelsState.fast_toggle(mut s: HelperModelsState, mut c: Connection, domain: str,
+    value: bool) -> bool {
+    let wsl=s.env=="wsl"
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    let view = helper_models_domain_view(c, domain, wsl)
+    if view.mode != "custom" || view.base_read_only || !view.show_toolbar { return false }
+    if view.fast_gated { return false }
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let eligible = helper_models_eligible(c.providers, wsl, require_one_shot)
+    let agent_opt: Option<Agent> = .None
+    for item in eligible {
+        if item.kind == view.provider { agent_opt = .Some(item.clone()); break }
+    }
+    let .Some(agent) = agent_opt else { return false }
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let caps = helper_models_presented_caps(agent.capabilities, presentation_override)
+    let selection = protocol.model_choice_config_parse(protocol.utility_read_selection(c.settings,
+        protocol.utility_settings_keys(domain, wsl)))
+    hm_apply_axis_patch(mut s, mut c, domain, wsl, caps, selection, view, "fast", "", value)
+}
+
+pub fn HelperModelsState.thinking_toggle(mut s: HelperModelsState, mut c: Connection, domain: str,
+    value: bool) -> bool {
+    let wsl=s.env=="wsl"
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    let view = helper_models_domain_view(c, domain, wsl)
+    if view.mode != "custom" || view.base_read_only || !view.show_toolbar { return false }
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let eligible = helper_models_eligible(c.providers, wsl, require_one_shot)
+    let agent_opt: Option<Agent> = .None
+    for item in eligible {
+        if item.kind == view.provider { agent_opt = .Some(item.clone()); break }
+    }
+    let .Some(agent) = agent_opt else { return false }
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let caps = helper_models_presented_caps(agent.capabilities, presentation_override)
+    let selection = protocol.model_choice_config_parse(protocol.utility_read_selection(c.settings,
+        protocol.utility_settings_keys(domain, wsl)))
+    hm_apply_axis_patch(mut s, mut c, domain, wsl, caps, selection, view, "thinking", "", value)
+}
+
+pub fn HelperModelsState.context_pick(mut s: HelperModelsState, mut c: Connection, domain: str,
+    wsl: bool, value: str) -> bool {
+    if !s.active || s.write.active || !HelperModelsState.can_write(c) { return false }
+    let view = helper_models_domain_view(c, domain, wsl)
+    if view.mode != "custom" || view.base_read_only || !view.show_toolbar { return false }
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let eligible = helper_models_eligible(c.providers, wsl, require_one_shot)
+    let agent_opt: Option<Agent> = .None
+    for item in eligible {
+        if item.kind == view.provider { agent_opt = .Some(item.clone()); break }
+    }
+    let .Some(agent) = agent_opt else { return false }
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let caps = helper_models_presented_caps(agent.capabilities, presentation_override)
+    let selection = protocol.model_choice_config_parse(protocol.utility_read_selection(c.settings,
+        protocol.utility_settings_keys(domain, wsl)))
+    hm_apply_axis_patch(mut s, mut c, domain, wsl, caps, selection, view, "contextSize", value, false)
+}

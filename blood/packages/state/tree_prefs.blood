@@ -1,0 +1,555 @@
+namespace state
+
+/// Worktree placement settings are host-owned shared settings. The selected
+/// host's settings document is authoritative for both local and paired
+/// transports; every write is a receipt-bound settings-write transaction and
+/// every remote refresh is a receipt-bound settings-read.
+pub const TREE_PREFS_SAVE_ERROR: str = "Couldn't save this change on the host. Check your connection and permissions, then try again."
+
+pub struct TreeHostFields {
+    pub loaded: bool = false
+    pub storage_mode: Option<str> = .None
+    pub base_path: str = ""
+    pub wsl_base_path: str = ""
+}
+
+pub struct TreePrefsView {
+    pub remote: bool = false
+    pub available: bool = false
+    pub unavailable: bool = false
+    pub storage_mode: str = "global"
+    pub base_path: str = ""
+    pub wsl_base_path: str = ""
+}
+
+pub struct TreeAuthority {
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+}
+
+pub fn tree_authority_capture(c: Connection) -> TreeAuthority {
+    TreeAuthority {
+        host: c.host_id.clone(), client: c.nonce.clone(),
+        endpoint: c.endpoint.clone(), epoch: c.epoch
+    }
+}
+
+pub fn tree_authority_matches(a: TreeAuthority, c: Connection) -> bool {
+    a.host == c.host_id && a.client == c.nonce && a.endpoint == c.endpoint && a.epoch == c.epoch
+}
+
+pub fn tree_prefs_field(key: str) -> bool {
+    key == "worktreeStorageMode" || key == "worktreeBasePath" || key == "wslWorktreeBasePath"
+}
+
+priv fn tree_opt_text(row: std.json.Cursor, key: str) -> Option<str> {
+    let parsed = row.opt_str(key) catch { std.json.Bad { .. } => return .None }
+    parsed
+}
+
+pub fn tree_host_fields(raw: str) -> TreeHostFields {
+    if protocol.trim_js(raw).is_empty() { return TreeHostFields {} }
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return TreeHostFields {} }
+    if !(kind is .Object) { return TreeHostFields {} }
+    let mode = tree_opt_text(row, "worktreeStorageMode") ?? ""
+    let base = tree_opt_text(row, "worktreeBasePath") ?? ""
+    let wsl = tree_opt_text(row, "wslWorktreeBasePath") ?? ""
+    TreeHostFields {
+        loaded: true
+        storage_mode: if protocol.worktree_storage_mode_ok(mode) { .Some(move mode) } else { .None }
+        base_path: move base, wsl_base_path: move wsl
+    }
+}
+
+priv fn tree_prefs_project(host_raw: str, remote: bool, unavailable: bool, read_failed: bool) -> TreePrefsView {
+    let fields = tree_host_fields(host_raw)
+    let mode = fields.storage_mode.clone() ?? protocol.WORKTREE_STORAGE_GLOBAL.clone()
+    if !remote {
+        return TreePrefsView {
+            remote: false, available: true, unavailable: false
+            storage_mode: move mode
+            base_path: move fields.base_path, wsl_base_path: move fields.wsl_base_path
+        }
+    }
+    if unavailable || read_failed || !fields.loaded || fields.storage_mode is .None {
+        return TreePrefsView { remote: true, available: false, unavailable: true }
+    }
+    TreePrefsView {
+        remote: true, available: true, unavailable: false
+        storage_mode: move mode
+        base_path: move fields.base_path, wsl_base_path: move fields.wsl_base_path
+    }
+}
+
+pub fn tree_prefs_can_browse(desktop: bool, host: str) -> bool {
+    desktop || !host.is_empty()
+}
+
+pub fn tree_prefs_has_wsl_project(c: Connection) -> bool {
+    for project in c.workspace.projects {
+        let disabled = std.json.Cursor.new(project.raw).bool_or("disabled", false) catch {
+            std.json.Bad { .. } => false
+        }
+        if !disabled && protocol.project_location_is_wsl(project.location) { return true }
+    }
+    false
+}
+
+pub fn tree_prefs_write_matches(raw: str, key: str, encoded: str) -> bool {
+    let actual = protocol.field_json(std.json.Cursor.new(raw), key) catch {
+        std.json.Bad { .. } => return false
+    }
+    actual == encoded
+}
+
+/// Queue one validated worktree host write through Preferences. The receipt,
+/// scope check and selected-host epoch remain owned by the shared authority.
+pub fn tree_prefs_save(mut p: Preferences, mut c: Connection, key: str, value: str) -> bool {
+    if !tree_prefs_field(key) { return false }
+    if key == "worktreeStorageMode" {
+        if !protocol.worktree_storage_mode_ok(value) { return false }
+    } else if !protocol.worktree_path_valid(value) { return false }
+    if p.pending { return false }
+    if c.phase != .Live || !c.permits("settings-write") {
+        p.failed = true
+        return false
+    }
+    let encoded = std.json.encode(value)
+    if p.start(mut c, key, encoded) { return true }
+    p.failed = true
+    false
+}
+
+pub struct HostBrowser {
+    pub open: bool = false
+    pub field: str = ""
+    pub authority: TreeAuthority = TreeAuthority {}
+    pub has_authority: bool = false
+    pub token: u64 = 0
+    pub loading: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub request_path: str = ""
+    pub start_path: str = ""
+    pub listing: Option<protocol.HostDirectoryListing> = .None
+    pub query: str = ""
+    pub revision: u64 = 0
+}
+
+pub struct TreePrefs {
+    pub active: bool = false
+    pub remote: bool = false
+    pub online: bool = false
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub settings_raw: str = ""
+    pub read_wanted: bool = false
+    pub read_active: bool = false
+    pub read_token: u64 = 0
+    pub read_failed: bool = false
+    pub revision: u64 = 0
+    priv folder_pending:bool=false
+    priv folder_open:bool=false
+    priv folder_serial:u64=0
+    pub browser: HostBrowser = HostBrowser {}
+    pub wsl_draft: str = ""
+    pub wsl_dirty: bool = false
+    pub wsl_synced: str = ""
+    pub wsl_synced_once: bool = false
+}
+
+pub fn TreePrefs.owns(s: TreePrefs, c: Connection) -> bool {
+    s.host == c.host_id && s.client == c.nonce && s.endpoint == c.endpoint && s.epoch == c.epoch
+}
+
+pub fn TreePrefs.view(s: TreePrefs) -> TreePrefsView {
+    tree_prefs_project(s.settings_raw, s.remote, !s.online, s.read_failed)
+}
+
+pub fn TreePrefs.sync_drafts(mut s: TreePrefs, view: TreePrefsView) {
+    if !s.wsl_synced_once || s.wsl_synced != view.wsl_base_path {
+        s.wsl_synced = view.wsl_base_path.clone()
+        s.wsl_synced_once = true
+        if !s.wsl_dirty {
+            s.wsl_draft = view.wsl_base_path.clone()
+        } else if view.wsl_base_path == s.wsl_draft {
+            s.wsl_dirty = false
+        }
+    }
+}
+
+pub fn TreePrefs.set_wsl_draft(mut s: TreePrefs, value: str) {
+    if !s.wsl_dirty || s.wsl_draft != value {
+        s.wsl_draft = value.clone()
+        s.wsl_dirty = true
+        s.revision += 1
+    }
+}
+
+pub fn TreePrefs.commit_wsl(mut s: TreePrefs, mut p: Preferences, mut c: Connection) -> bool {
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available { return false }
+    let trimmed = protocol.worktree_path_trim(s.wsl_draft)
+    if !protocol.worktree_path_valid(trimmed) { return false }
+    s.wsl_draft = trimmed.clone()
+    if trimmed == view.wsl_base_path {
+        s.wsl_dirty = false
+        s.revision += 1
+        return true
+    }
+    s.wsl_dirty = true
+    tree_prefs_save(mut p, mut c, "wslWorktreeBasePath", trimmed)
+}
+
+pub fn TreePrefs.reset_wsl(mut s: TreePrefs, mut p: Preferences, mut c: Connection) -> bool {
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available { return false }
+    s.wsl_draft = ""
+    s.wsl_dirty = true
+    if view.wsl_base_path.is_empty() { return true }
+    tree_prefs_save(mut p, mut c, "wslWorktreeBasePath", "")
+}
+
+pub fn TreePrefs.reset_base(mut s: TreePrefs, mut p: Preferences, mut c: Connection) -> bool {
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available || view.base_path.is_empty() { return false }
+    tree_prefs_save(mut p, mut c, "worktreeBasePath", "")
+}
+
+pub fn TreePrefs.select_mode(mut s: TreePrefs, mut p: Preferences, mut c: Connection, mode: str) -> bool {
+    if !protocol.worktree_storage_mode_ok(mode) { return false }
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available || mode == view.storage_mode { return true }
+    tree_prefs_save(mut p, mut c, "worktreeStorageMode", mode)
+}
+
+pub fn TreePrefs.select_base(mut s: TreePrefs, mut p: Preferences, mut c: Connection, path: str) -> bool {
+    if path.is_empty() || !protocol.worktree_path_valid(path) { return false }
+    if !s.owns(c) || p.pending || c.phase != .Live || !c.permits("settings-write") { return false }
+    let view = s.view()
+    if !view.available { return false }
+    if path == view.base_path { return true }
+    tree_prefs_save(mut p, mut c, "worktreeBasePath", path)
+}
+
+priv fn tree_release_owned(mut c: Connection, authority: TreeAuthority, token: u64) {
+    if token == 0 { return }
+    if tree_authority_matches(authority, c) {
+        c.release_read(token)
+    } else if authority.epoch != c.epoch {
+        c.retire_epoch(token, authority.epoch)
+    }
+}
+
+priv fn tree_retire_token(mut c: Connection, b: HostBrowser) {
+    if b.token == 0 { return }
+    let authority = b.authority
+    tree_release_owned(mut c, authority, b.token)
+}
+
+pub fn HostBrowser.begin(mut b: HostBrowser, mut c: Connection, field: str, initial: str) {
+    tree_retire_token(mut c, b)
+    b = HostBrowser { open: true, field: field.clone(), start_path: initial.clone() }
+    b.request(mut c, initial)
+}
+
+pub fn HostBrowser.request(mut b: HostBrowser, mut c: Connection, path: str) {
+    if b.token != 0 { tree_retire_token(mut c, b) }
+    b.token = 0
+    b.authority = tree_authority_capture(c)
+    b.has_authority = true
+    b.request_path = path.clone()
+    b.loading = true
+    b.failed = false
+    b.error = ""
+    b.revision += 1
+    let payload = "{\"path\":${std.json.encode(path)}}"
+    let ticket: Option<u64> = try c.call("browseHostDirectory", payload)
+    if ticket is .Some(token) {
+        b.token = token
+    } else {
+        b.loading = false
+        b.failed = true
+        b.error = ""
+    }
+    b.revision += 1
+}
+
+pub fn HostBrowser.close(mut b: HostBrowser, mut c: Connection) {
+    tree_retire_token(mut c, b)
+    b = HostBrowser { revision: b.revision + 1 }
+}
+
+pub fn HostBrowser.consume(mut b: HostBrowser, mut c: Connection) {
+    if b.token == 0 || !b.has_authority { return }
+    if !tree_authority_matches(b.authority, c) { return }
+    let token = b.token
+    let .Some(reply) = c.receipt(token) else { return }
+    b.token = 0
+    b.loading = false
+    if reply.ok() {
+        let parsed: Option<protocol.HostDirectoryListing> = try protocol.host_directory_listing(reply.data)
+        if parsed is .Some(listing) {
+            b.listing = .Some(move listing)
+            b.failed = false
+            b.error = ""
+        } else {
+            b.failed = true
+            b.error = ""
+        }
+    } else {
+        b.failed = true
+        b.error = reply.explanation().to_owned()
+    }
+    b.revision += 1
+}
+
+pub fn HostBrowser.retry(mut b: HostBrowser, mut c: Connection) -> bool {
+    if !b.open || !b.failed || b.loading { return false }
+    let path = b.request_path.clone()
+    b.request(mut c, path)
+    b.token != 0
+}
+
+pub fn HostBrowser.browse(mut b: HostBrowser, mut c: Connection, path: str) -> bool {
+    if !b.open { return false }
+    b.query = ""
+    b.request(mut c, path)
+    true
+}
+
+pub fn HostBrowser.up(mut b: HostBrowser, mut c: Connection) -> bool {
+    if !b.open { return false }
+    let .Some(target) = protocol.host_directory_up_path(b.listing, b.failed) else { return false }
+    b.browse(mut c, target)
+}
+
+pub fn HostBrowser.home(mut b: HostBrowser, mut c: Connection) -> bool {
+    if !b.open { return false }
+    let target = if b.listing is .Some(listing) { listing.home_path.clone() } else { "" }
+    b.browse(mut c, target)
+}
+
+pub fn HostBrowser.search(mut b: HostBrowser, value: str) {
+    if b.query != value {
+        b.query = value.clone()
+        b.revision += 1
+    }
+}
+
+pub fn HostBrowser.open_first(mut b: HostBrowser, mut c: Connection) -> bool {
+    if !b.open || b.loading || b.failed { return false }
+    let .Some(listing) = b.listing else { return false }
+    let query = b.query.clone()
+    let .Some(path) = protocol.host_directory_first_match(listing, query) else { return false }
+    b.browse(mut c, path)
+}
+
+pub fn HostBrowser.phase(b: HostBrowser) -> protocol.HostDirectoryPhase {
+    if b.loading { .Loading } else if b.failed { .Failed } else { .Ready }
+}
+
+pub fn HostBrowser.selectable(b: HostBrowser) -> Option<str> {
+    protocol.host_directory_selectable(b.listing, b.phase())
+}
+
+pub fn HostBrowser.select_folder(mut b: HostBrowser, mut c: Connection) -> Option<str> {
+    let selected = b.selectable()
+    if selected.is_none() { return .None }
+    b.close(mut c)
+    selected
+}
+
+pub fn TreePrefs.open_browser(mut s: TreePrefs, mut c: Connection, field: str, initial: str) -> bool {
+    if !s.owns(c) || (field != "base" && field != "wsl") { return false }
+    s.browser.begin(mut c, field, initial)
+    s.revision += 1
+    true
+}
+
+pub fn TreePrefs.close_browser(mut s: TreePrefs, mut c: Connection) {
+    if !s.browser.open && s.browser.token == 0 { return }
+    s.browser.close(mut c)
+    s.revision += 1
+}
+
+pub fn TreePrefs.release(mut s: TreePrefs, mut c: Connection) {
+    s.cancel_local()
+    if s.read_token != 0 {
+        let authority = TreeAuthority {
+            host: s.host.clone(), client: s.client.clone(), endpoint: s.endpoint.clone(), epoch: s.epoch
+        }
+        tree_release_owned(mut c, authority, s.read_token)
+        s.read_token = 0
+    }
+    s.read_active = false
+    s.read_wanted = false
+    s.read_failed = false
+    if s.browser.open || s.browser.token != 0 {
+        let revision = s.browser.revision + 1
+        let old = std.mem.replace(mut s.browser, HostBrowser { revision })
+        tree_retire_token(mut c, old)
+    }
+    s.wsl_dirty = false
+    s.wsl_draft = s.wsl_synced.clone()
+    s.active = false
+    s.revision += 1
+}
+
+@derive(Copy, Eq)
+pub struct TreePageContext {
+    pub remote: bool = false
+    pub active: bool = false
+}
+
+pub fn TreePrefs.update(mut s: TreePrefs, mut c: Connection, context: TreePageContext) {
+    let remote = context.remote
+    let active = context.active
+    let rebound = s.host != c.host_id || s.client != c.nonce || s.endpoint != c.endpoint
+    let epoch_changed = !rebound && s.epoch != c.epoch
+    if !active || remote || rebound || epoch_changed {s.cancel_local()}
+    if rebound || epoch_changed {
+        if s.read_token != 0 {
+            if s.read_active {
+                let authority = TreeAuthority {
+                    host: s.host.clone(), client: s.client.clone(), endpoint: s.endpoint.clone(), epoch: s.epoch
+                }
+                tree_release_owned(mut c, authority, s.read_token)
+            }
+            s.read_token = 0
+            s.read_active = false
+        }
+        s.read_failed = false
+        let refresh_browser = false
+        let refresh_path = ""
+        if s.browser.open {
+            let old = std.mem.replace(mut s.browser, HostBrowser {})
+            tree_retire_token(mut c, old)
+            if !rebound {
+                s.browser = old
+                s.browser.token = 0
+                s.browser.loading = false
+                s.browser.failed = false
+                s.browser.error = ""
+                s.browser.authority = tree_authority_capture(c)
+                s.browser.has_authority = true
+                refresh_browser = true
+                if !s.browser.request_path.is_empty() { refresh_path = s.browser.request_path.clone() }
+                else if s.browser.listing is .Some(current) { refresh_path = current.path.clone() }
+                else { refresh_path = s.browser.start_path.clone() }
+            }
+        } else if s.browser.token != 0 {
+            let old = std.mem.replace(mut s.browser, HostBrowser {})
+            tree_retire_token(mut c, old)
+        }
+        s.host = c.host_id.clone()
+        s.client = c.nonce.clone()
+        s.endpoint = c.endpoint.clone()
+        s.epoch = c.epoch
+        s.generation += 1
+        s.revision += 1
+        if rebound {
+            s.settings_raw = c.settings.clone()
+            s.read_wanted = remote && active
+            s.wsl_draft = ""
+            s.wsl_dirty = false
+            s.wsl_synced = ""
+            s.wsl_synced_once = false
+            s.browser = HostBrowser {}
+        } else {
+            s.read_wanted = remote && active
+        }
+        s.active = active
+        s.remote = remote
+        s.online = c.phase == .Live
+        if refresh_browser { let _ = s.browser.browse(mut c, refresh_path) }
+    }
+    if s.active != active {
+        if active {
+            s.read_wanted = remote
+            s.read_failed = false
+        } else {
+            if s.read_token != 0 {
+                if s.read_active {
+                    let authority = TreeAuthority {
+                        host: s.host.clone(), client: s.client.clone(), endpoint: s.endpoint.clone(), epoch: s.epoch
+                    }
+                    tree_release_owned(mut c, authority, s.read_token)
+                }
+                s.read_token = 0
+            }
+            s.read_active = false
+            s.read_wanted = false
+            s.read_failed = false
+            if s.browser.open || s.browser.token != 0 {
+                let revision = s.browser.revision + 1
+                let old = std.mem.replace(mut s.browser, HostBrowser { revision })
+                tree_retire_token(mut c, old)
+            }
+            s.wsl_dirty = false
+            s.wsl_draft = s.wsl_synced.clone()
+        }
+        s.active = active
+        s.revision += 1
+    }
+    if s.remote != remote {
+        s.remote = remote
+        if remote && active {
+            s.read_wanted = true
+            s.read_failed = false
+        }
+        s.revision += 1
+    }
+    s.online = c.phase == .Live
+    if s.settings_raw != c.settings {
+        s.settings_raw = c.settings.clone()
+        s.revision += 1
+    }
+    if s.read_active && s.read_token != 0 {
+        if s.owns(c) {
+            let token = s.read_token
+            if c.receipt(token) is .Some(reply) {
+                s.read_active = false
+                s.read_token = 0
+                if reply.ok() {
+                    let accepted: Option<()> = try c.publish_settings("settings-read", reply.data)
+                    s.read_failed = accepted.is_none()
+                } else {
+                    s.read_failed = true
+                }
+                if s.settings_raw != c.settings {
+                    s.settings_raw = c.settings.clone()
+                }
+                s.revision += 1
+            }
+        } else {
+            s.read_active = false
+            s.read_token = 0
+            s.read_failed = false
+        }
+    }
+    s.browser.consume(mut c)
+    if s.active && s.remote && s.read_wanted && !s.read_active && !s.read_failed &&
+        s.owns(c) && c.phase == .Live && c.permits("settings-read") {
+        let ticket: Option<u64> = try c.request_json("settings-read", Command {})
+        if ticket is .Some(token) {
+            s.read_active = true
+            s.read_token = token
+            s.read_wanted = false
+        } else {
+            s.read_wanted = false
+            s.read_failed = true
+            s.revision += 1
+        }
+    }
+}

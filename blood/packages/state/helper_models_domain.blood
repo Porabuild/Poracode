@@ -1,0 +1,211 @@
+namespace state
+
+pub fn helper_models_domain_view(c: Connection, domain: str, wsl: bool) -> HelperDomainView {
+    let keys = protocol.utility_settings_keys(domain, wsl)
+    let preset = protocol.utility_read_preset(c.settings, keys)
+    let selection_json = protocol.utility_read_selection_from_preset(preset)
+    let selection = protocol.model_choice_config_parse(selection_json)
+    let presentation_mode = protocol.utility_presentation_mode(c.settings, wsl)
+    let provider = preset.provider.clone()
+    let mode = if provider == "auto" { "auto" } else if provider == "disabled" { "disabled" } else { "custom" }
+    let require_one_shot = protocol.utility_domain_requires_one_shot(domain)
+    let eligible = helper_models_eligible(c.providers, wsl, require_one_shot)
+    let custom_agent: Option<Agent> = .None
+    if mode == "custom" {
+        for item in eligible.clone() {
+            if item.kind == provider { custom_agent = .Some(item.clone()); break }
+        }
+    }
+    let auto_agent: Option<Agent> = .None
+    if mode == "auto" {
+        let candidates = helper_models_candidates(c.providers, wsl, require_one_shot)
+        if !candidates.is_empty() { auto_agent = .Some(candidates[0].clone()) }
+    }
+    let display_agent: Option<Agent> = if custom_agent is .Some(_) { custom_agent.clone() } else { auto_agent.clone() }
+    let base_read_only = c.phase != .Live || !c.permits("settings-write")
+    let view = HelperDomainView {
+        domain: domain.clone(), wsl, mode: mode.clone(), provider: provider.clone(),
+        presentation_mode, show_toolbar: false, base_read_only,
+        read_only: false, eligible_count: eligible.len(),
+        custom_available: eligible.len() > 0,
+        selection_present: preset.selection_present
+    }
+    let .Some(agent) = display_agent else {
+        view.read_only = base_read_only || mode == "auto"
+        return view
+    }
+    let presentation_override = if domain == "conflictResolver" { view.presentation_mode.clone() } else { "" }
+    let caps = helper_models_presented_caps(agent.capabilities, presentation_override)
+    let effective_model = if mode == "custom" { selection.model.clone() } else { "" }
+    let effective_effort = if mode == "custom" { selection.effort.clone() ?? "" } else { "" }
+    let legacy = helper_models_resolve_config(caps,effective_model,effective_effort,helper_task(domain))
+    let display_model = if preset.selection_present {
+        if selection.model.is_empty() { legacy.model.clone() } else { selection.model.clone() }
+    } else { legacy.model.clone() }
+    let display_effort = if preset.selection_present { selection.effort.clone() ?? "" } else { legacy.effort.clone() }
+    let read_only = base_read_only || mode == "auto"
+    let resolved_fast = if preset.selection_present || mode == "custom" {
+        selection.fast ?? false
+    } else { false }
+    let show_toolbar = (mode == "custom" || mode == "auto") && true
+    view.show_toolbar = show_toolbar
+    view.read_only = read_only
+    view.display_agent_kind = agent.kind.clone()
+    view.display_agent_label = agent.name.clone()
+    view.selected_agent_kind = agent.kind.clone()
+    view.selected_model = display_model.clone()
+    view.selected_effort = display_effort.clone()
+    view.selected_fast = resolved_fast
+    view.selected_thinking = selection.thinking
+    view.selected_context = selection.context_size.clone()
+    // Trigger label: family name when the current model is a family member,
+    // otherwise the advertised model label (split at " · " like the renderer).
+    let family = protocol.crew_policy_family_for_model(caps, display_model)
+    let model_list = helper_models_models(caps)
+    let base_label = ""
+    if family is .Some(found) { base_label = found.label.clone() }
+    else {
+        let found_label = ""
+        for item in model_list {
+            if item.id == display_model { found_label = item.label.clone(); break }
+        }
+        base_label = if found_label.is_empty() { display_model.clone() } else { found_label }
+    }
+    let sep = base_label.find(" · ") ?? base_label.len()
+    view.model_trigger_name = base_label[0..sep].clone()
+    // Sub label: family selector summary or distinct sub-provider label.
+    if family is .Some(found) {
+        let member_label = ""
+        for member in found.members.clone() {
+            if member.model == display_model {
+                let parts: Vec<str> = []
+                for selector in found.selectors.clone() {
+                    let selected_value = ""
+                    for value in member.selections.clone() {
+                        if value.id == selector.id { selected_value = value.value.clone(); break }
+                    }
+                    for option in selector.options.clone() {
+                        if option.id == selected_value && !option.label.is_empty() {
+                            parts.push(option.label.clone()); break
+                        }
+                    }
+                }
+                if member.fast == .Some(true) { parts.push("Fast") }
+                member_label = std.text.join(parts, " · ")
+                break
+            }
+        }
+        let sub = member_label
+        // Provider runtime grouping label is not part of utility presets.
+        view.model_trigger_sub = sub
+    } else {
+        let sub = ""
+        let sub_id = hm_declared_subprovider(caps, display_model) ?? ""
+        if sub_id.is_empty() {
+            let slash = display_model.find("/") ?? display_model.len()
+            let colon = display_model.find(":") ?? display_model.len()
+            let sep_index = std.num.min(slash, colon)
+            if sep_index > 0u64 && sep_index < display_model.len() {
+                sub_id = display_model[0..sep_index].clone()
+            }
+        }
+        if !sub_id.is_empty() {
+            let label = hm_subprovider_label(caps, sub_id)
+            let label_lower = std.text.lower(view.model_trigger_name.clone())
+            let provider_lower = std.text.lower(agent.name)
+            let sub_lower = std.text.lower(label)
+            if sub_lower != label_lower && sub_lower != provider_lower { sub = label }
+        }
+        view.model_trigger_sub = sub
+    }
+    // Controls present in the compact toolbar.
+    let selection_info: protocol.CrewPolicyModelSelection = protocol.crew_policy_capability_model_selection(caps, display_model) catch { std.json.Bad { .. } => protocol.CrewPolicyModelSelection {} }
+    let has_relation = protocol.crew_policy_project_families(caps).len() > 0
+    let family_opt: Option<protocol.CrewPolicyFamily> = if has_relation {
+        protocol.crew_policy_family_for_model(caps, display_model)
+    } else { .None }
+    let family_config = protocol.CrewPolicyFamilyConfig {
+        model: if display_model.is_empty() { .None } else { .Some(display_model.clone()) },
+        effort: .Some(display_effort.clone()), fast: .Some(resolved_fast),
+        thinking: if selection.thinking == .Some(true) { .Some(true) } else { .None },
+        context_size: if selection.context_size is .Some(value) && !value.is_empty() { selection.context_size.clone() } else { .None }
+    }
+    let display_cfg: Option<protocol.CrewPolicyFamilyDisplay> = if has_relation {
+        let parsed: Option<protocol.CrewPolicyFamilyDisplay> = protocol.crew_policy_family_display_config(caps, family_config)
+        parsed
+    } else { .None }
+    let shown_effort = if display_cfg is .Some(shown) && shown.effort is .Some(value) { value.clone() }
+        else { display_effort.clone() }
+    let shown_fast = if display_cfg is .Some(shown) && shown.fast is .Some(value) { value }
+        else { resolved_fast }
+    let current_efforts: Vec<str> = if has_relation {
+        let parsed: Option<Vec<str>> = try protocol.crew_policy_family_efforts(caps, family_config)
+        match parsed { .Some(values) => values, .None => [] }
+    } else {
+        selection_info.efforts.clone()
+    }
+    let selectable_efforts: Vec<HelperEffortOption> = if current_efforts.len() > 1u64 {
+        let out: Vec<HelperEffortOption> = []
+        for id in current_efforts {
+            out.push(HelperEffortOption { id: id.clone(), label: protocol.model_choice_effort_label(id) })
+        }
+        out
+    } else { [] }
+    let context_options = hm_context_options(caps, display_model)
+    let thinking_supported = protocol.model_choice_thinking_supported(caps, display_model)
+    let effort_option = selectable_efforts.len() > 0 && !shown_effort.is_empty()
+    let fast_bound = if family_opt is .Some(found) { found.fast_bound } else { false }
+    let fast_available = if has_relation {
+        let parsed: Option<bool> = try protocol.crew_policy_family_fast_available(caps, family_config)
+        parsed ?? false
+    } else { selection_info.fast_available }
+    let supports_fast = fast_bound || selection_info.fast_supported
+    let effort_label = ""
+    if effort_option {
+        let found = ""
+        for item in selectable_efforts.clone() {
+            if item.id == shown_effort { found = item.label.clone(); break }
+        }
+        effort_label = if found.is_empty() { shown_effort.clone() } else { found }
+    }
+    let context_value: Option<str> = if context_options.len() > 0 && selection.context_size is .Some(value) && !value.is_empty() {
+        .Some(value.clone())
+    } else { .None }
+    let context_label = ""
+    if context_value is .Some(value) {
+        let found = ""
+        for item in context_options.clone() {
+            if item.id == value { found = item.label.clone(); break }
+        }
+        context_label = if found.is_empty() { value } else { found }
+    }
+    let has_effort_context = selectable_efforts.len() > 0 || context_options.len() > 0 || thinking_supported
+    let trigger = ""
+    if !effort_label.is_empty() { trigger.push(effort_label) }
+    if !context_label.is_empty() {
+        if !trigger.is_empty() { trigger.push(" · ") }
+        trigger.push(context_label)
+    }
+    let fast_reason = ""
+    if supports_fast {
+        if fast_bound {
+            if !fast_available { fast_reason = "Fast is unavailable for this pairing" }
+        } else if selection_info.fast_supported && selection_info.fast_disabled_reason is .Some(value) {
+            if !value.is_empty() { fast_reason = value.clone() }
+        }
+    }
+    view.has_effort_context = has_effort_context
+    view.effort_scale=effort_indicator(current_efforts.view_of(),shown_effort)
+    view.effort_options = selectable_efforts
+    view.effort_value = shown_effort
+    view.effort_trigger = trigger
+    view.context_options = context_options
+    view.context_value = context_value ?? ""
+    view.thinking_supported = thinking_supported
+    view.thinking_value = selection.thinking == .Some(true)
+    view.has_fast = supports_fast
+    view.fast_selected = shown_fast
+    view.fast_gated = supports_fast && !fast_available
+    view.fast_reason = fast_reason
+    move view
+}

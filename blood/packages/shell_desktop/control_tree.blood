@@ -26,7 +26,7 @@ priv fn choice_role(role:ui.engine.Role,flags:u8,value:str) -> str {
 
 /// Project the same visible hit rectangles and semantic names as ui.web.
 /// Exclude field values and inherited controls underneath modal backdrops.
-priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32,profile:bool) -> Vec<Control> {
+priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui_app.Menu=.Closed) -> Vec<Control> {
     let capacity = std.num.max<u64>(scene.slab.v.decl.len(),scene.slab.shown.ghost_cap)
     let mirror = ui.engine.Projected { hits:Vec.with_capacity<ui.engine.Hit>(capacity), runs:[], quads:[] }
     scene.project_controls(mut mirror)
@@ -48,9 +48,13 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32,profile:bool) -> Ve
             let to=from+node.value_len.to_u64()
             if to<=bytes.len() {std.text.from_utf8_slice(bytes[from..to]) ?? ""} else {""}
         } else {""}
-        let role = if option {"option"} else if tab || form_tab || ui_app.review_section_control(hit.id) { "tab" }
+        let choice=hit.overlay && node.role is .Button && (node.flags&ui.SELECTABLE)!=0
+        let role = if menu==.Models && hit.id==ui_app.composer_query_id() {"combobox"}
+            else if menu==.Project && choice {"menuitemradio"}
+            else if (menu==.Models || menu==.Effort) && choice {"option"}
+            else if option {"option"} else if tab || form_tab || ui_app.review_section_control(hit.id) { "tab" }
             else if node.role is .Button && node.value_len>0 && ui_app.settings_slider(hit.id.bits)>0 {"slider"}
-            else if (node.flags & ui.SELECTABLE)!=0 && ui_app.appearance_group(hit.id.bits)>0 {"radio"}
+            else if (node.flags & ui.SELECTABLE)!=0 && (ui_app.appearance_group(hit.id.bits)>0 || ui_app.helper_group(hit.id.bits)>0) {"radio"}
             else {choice_role(node.role,node.flags,marker)}
         let first = if tab || option { node.value_at.to_u64() } else { node.label_at.to_u64() }
         let end = first + (if tab || option { node.value_len.to_u64() } else { node.label_len.to_u64() })
@@ -76,6 +80,6 @@ pub fn write_controls(mut model: ui_app.Model, size: hero.capture.Size, path: st
     scene.prefer(.Instant)
     scene.input(mut model,.Tick(1000000000))
     let _ = scene.step_host_with(model,mut platform) { state,mut v => ui.App.draw(state,mut v) }
-    let data = std.json.encode(controls(scene,w,h,model.profile.open))
+    let data = std.json.encode(controls(scene,w,h,model.profile.open,model.composer.menu))
     std.sys.Fs.write_atomic(path,data) catch { std.sys.IoError { .. } => fail .Install }
 }

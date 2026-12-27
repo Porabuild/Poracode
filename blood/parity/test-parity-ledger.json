@@ -30577,9 +30577,11 @@
       "domain": "src/renderer/views/SettingsOverlay",
       "digest": "ab63906114e1e31b670cbee17847397e212d5d5df3df29d8dd6b291fa63ad5c4",
       "cases": ["declares title and commit one-shot presentation instead of leaving it unset"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["helpers-owner"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/AISettings.utilityPreset.test.ts",
@@ -30612,9 +30614,35 @@
         "writes the WSL key set and canonical tuple for a host patch",
         "revokes the conflict resolver binding when the host presentation retargets"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["helpers-canonical"],
+        "2": ["helpers-canonical"],
+        "3": ["helpers-canonical"],
+        "4": ["helpers-canonical"],
+        "5": ["helpers-canonical"],
+        "6": ["helpers-canonical"],
+        "7": ["helpers-canonical"],
+        "8": ["helpers-canonical"],
+        "9": ["helpers-canonical"],
+        "10": ["helpers-canonical"],
+        "11": ["helpers-canonical"],
+        "12": ["helpers-canonical"],
+        "13": ["helpers-canonical"],
+        "14": ["helpers-canonical"],
+        "15": ["helpers-canonical"],
+        "16": ["helpers-canonical"],
+        "17": ["helpers-canonical"],
+        "18": ["helpers-canonical"],
+        "19": ["helpers-canonical"],
+        "20": ["helpers-canonical"],
+        "21": ["helpers-canonical"],
+        "22": ["helpers-canonical"],
+        "23": ["helpers-canonical"],
+        "24": ["helpers-canonical"],
+        "25": ["helpers-canonical"]
+      },
+      "verifiedCases": 25,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/AboutSettings.test.tsx",
@@ -31757,9 +31785,13 @@
         "offers only a host's folders in a browser, which has no OS picker",
         "browses the host's folders in a browser when the folder belongs to a host"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["worktree-picker"],
+        "2": ["worktree-picker"],
+        "3": ["worktree-picker"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/agentRegistryNative.test.ts",

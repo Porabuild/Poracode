@@ -1,0 +1,24 @@
+namespace shell_desktop
+
+/// Decode one NUL-terminated selection. A native dialog returning zero
+/// represents ordinary cancellation, distinct from an unavailable picker.
+priv fn single_selection(buffer:[u8],count:u64)->Option<str> {
+    if count==0 {return .Some("")}
+    if count<2 || count>buffer.len() || buffer[count-1]!=0 {return .None}
+    let path=std.text.from_utf8_slice(buffer[0..count-1])??""
+    if path.is_empty() || path.contains("\x00") {return .None}
+    .Some(move path)
+}
+
+/// Native dialogs run on the foreground thread and only for a user
+/// gesture in local desktop settings. A remote host browses its own tree.
+priv fn folder_io(mut model:ui_app.Model)->bool needs {Installation} {
+    if model.surface!=.Desktop || model.remote_session || model.page!=.Settings ||
+        model.directory.active!="worktrees" || model.directory.suspended {return false}
+    let .Some(request)=model.tree_prefs.take_local(model.connection) else {return false}
+    let bytes=Vec.filled<u8>(131072,0)
+    let count=Installation.folder(mut bytes,request.initial).to_u64()
+    let path=single_selection(bytes.view_of(),count)
+    let _=model.tree_prefs.finish_local(mut model.prefs,mut model.connection,request,path)
+    true
+}

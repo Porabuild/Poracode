@@ -21,6 +21,8 @@ fn capture_settings_section(scene:str) -> str {
         "settings-mcp" | "settings-mcp-import"=>"mcpServers"
         "settings-memory"=>"memory"
         "settings-skills"=>"skills"
+        "settings-ai"=>"ai"
+        "settings-worktrees"=>"worktrees"
         "settings-terminal"=>"terminal"
         "settings-git"=>"git"
         "settings-threads"=>"threads"
@@ -71,6 +73,8 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
         } else {
             copy.git.visible = false
             match shot.scene {
+                "settings-ai"=>if copy.directory.active!="ai" {fail .Bootstrap}
+                "settings-worktrees"=>if copy.directory.active!="worktrees" {fail .Bootstrap}
                 "settings-terminal"=>if copy.directory.active!="terminal" {fail .Bootstrap}
                 "settings-git"=>if copy.directory.active!="git" {fail .Bootstrap}
                 "settings-threads"=>if copy.directory.active!="threads" || !copy.thread_prefs.active {fail .Bootstrap}

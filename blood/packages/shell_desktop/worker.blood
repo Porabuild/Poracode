@@ -273,6 +273,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         }
         if dispatch_memory(mut model,jobs) {scene.invalidate()}
         if server_documents(mut model,jobs) {scene.invalidate()}
+        if folder_io(mut model) {scene.invalidate()}
         if theme_io(mut model,jobs) {scene.invalidate()}
         if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}
         if model.managed && jobs.len()<16 && model.additions.learning.take(model.connection) is .Some(job) {

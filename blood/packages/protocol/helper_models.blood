@@ -1,0 +1,449 @@
+namespace protocol
+
+// Provider-agnostic utility preset (AI helper) settings projection and
+// selection-binding mutation. The persisted canonical tuple is the sole
+// complete selection when valid; legacy scalar siblings remain the
+// compatibility fallback and compatibility write. No provider names or
+// per-provider behavior live here.
+
+pub struct UtilityKeys {
+    pub canonical: str
+    pub provider: str
+    pub model: str
+    pub effort: str
+    pub fast: str
+}
+
+pub fn utility_settings_keys(domain: str, wsl: bool) -> UtilityKeys {
+    let prefix = domain.clone()
+    if wsl {
+        if domain == "titleGen" { prefix = "wslTitleGen" }
+        else if domain == "commitGen" { prefix = "wslCommitGen" }
+        else if domain == "conflictResolver" { prefix = "wslConflictResolver" }
+    }
+    UtilityKeys {
+        canonical: "${prefix}Selection",
+        provider: "${prefix}Provider",
+        model: "${prefix}Model",
+        effort: "${prefix}Effort",
+        fast: "${prefix}Fast"
+    }
+}
+
+pub fn utility_presentation_key(wsl: bool) -> str {
+    if wsl { "wslConflictResolverPresentationMode" } else { "conflictResolverPresentationMode" }
+}
+
+pub fn utility_domain_valid(domain: str) -> bool {
+    domain == "titleGen" || domain == "commitGen" || domain == "conflictResolver"
+}
+
+pub fn utility_domain_requires_one_shot(domain: str) -> bool {
+    domain != "conflictResolver"
+}
+
+pub fn utility_domain_allows_disabled(domain: str) -> bool {
+    domain == "titleGen"
+}
+
+/// Title and commit helpers execute through the one-shot runner, which owns
+/// the terminal presentation. The conflict resolver launches a full session,
+/// so its declared presentation is the stored surface setting.
+pub fn utility_domain_presentation(domain: str, conflict_presentation: str) -> str {
+    if domain == "titleGen" || domain == "commitGen" { return "terminal" }
+    if conflict_presentation == "terminal" { return "terminal" }
+    "gui"
+}
+
+pub fn utility_presentation_mode(settings_json: str, wsl: bool) -> str {
+    let raw = model_choice_capability_string(settings_json, utility_presentation_key(wsl)) ?? ""
+    if raw == "terminal" { return "terminal" }
+    "gui"
+}
+
+pub struct UtilityPreset {
+    pub provider: str
+    pub model: str
+    pub effort: str
+    pub fast: bool
+    pub canonical: Option<str> = .None
+    pub selection_present: bool = false
+}
+
+pub struct UtilityMutation {
+    pub selection_json: Option<str> = .None
+    pub refused: bool = false
+    pub reason: str = ""
+}
+
+pub struct UtilityPatchResult {
+    pub has_patch: bool = false
+    pub patch_json: str = ""
+    pub refused: bool = false
+    pub reason: str = ""
+    pub selection_json: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum UtilityEditKind { Reset, Model, FamilyNoop, Carrier, Presentation }
+
+pub struct UtilityEdit {
+    pub kind: UtilityEditKind = .Model
+    pub axes: Vec<str> = []
+    pub patch_json: Option<str> = .None
+    /// Capabilities document whose projected family relation was carried by
+    /// this edit (only a deliberate resolved family edit may mint).
+    pub relation_caps_json: Option<str> = .None
+}
+
+priv fn hm_raw_strict(row: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes)?
+}
+
+priv fn hm_raw(row: std.json.Cursor) -> Option<str> {
+    let value: Option<str> = try hm_raw_strict(row)
+    value
+}
+
+priv fn hm_exact_keys(row: std.json.Cursor, allowed: Vec<str>) -> bool fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return false }
+    let seen = Set.new<str>()
+    let it = row
+    loop {
+        let next = it.next_field()?
+        let .Some(field) = next else { break }
+        let key = field.key_str()?
+        if !allowed.contains(key.clone()) || !seen.insert(key.clone()) { return false }
+    }
+    true
+}
+
+priv fn hm_str_field(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = row.opt_field(key)? else { return .None }
+    if !(value.kind()? is .Str) { return .None }
+    let text = value.as_str()?
+    .Some(move text)
+}
+
+priv fn hm_binding_valid_strict(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !hm_exact_keys(row, ["version", "kind", "owner", "model", "inertValues"])? { return false }
+    let .Some(version) = row.opt_field("version")? else { return false }
+    if !(version.kind()? is .Number) { return false }
+    if version.as_f64()? != 1.0 { return false }
+    let .Some(kind) = hm_str_field(row, "kind")? else { return false }
+    if kind != "family-member" { return false }
+    let .Some(model) = hm_str_field(row, "model")? else { return false }
+    if model.is_empty() { return false }
+    let .Some(owner) = row.opt_field("owner")? else { return false }
+    if !hm_exact_keys(owner, ["agentKind", "presentationMode", "agentInstanceId"])? { return false }
+    let .Some(agent_kind) = hm_str_field(owner, "agentKind")? else { return false }
+    if agent_kind.is_empty() { return false }
+    let .Some(presentation) = hm_str_field(owner, "presentationMode")? else { return false }
+    if presentation != "terminal" && presentation != "gui" { return false }
+    if owner.opt_field("agentInstanceId")? is .Some(_) {
+        let .Some(text) = hm_str_field(owner, "agentInstanceId")? else { return false }
+        if text.is_empty() { return false }
+    }
+    let .Some(inert) = row.opt_field("inertValues")? else { return false }
+    if !hm_exact_keys(inert, ["effort", "fast", "thinking", "contextSize"])? { return false }
+    let count = 0u64
+    if inert.opt_field("effort")? is .Some(_) {
+        if hm_str_field(inert, "effort")? is .None { return false }
+        count += 1
+    }
+    if inert.opt_field("fast")? is .Some(value) {
+        if !(value.kind()? is .Bool) { return false }
+        count += 1
+    }
+    if inert.opt_field("thinking")? is .Some(value) {
+        if !(value.kind()? is .Bool) { return false }
+        count += 1
+    }
+    if inert.opt_field("contextSize")? is .Some(_) {
+        if hm_str_field(inert, "contextSize")? is .None { return false }
+        count += 1
+    }
+    count > 0
+}
+
+priv fn hm_binding_valid(raw: str) -> bool {
+    let result: Option<bool> = try hm_binding_valid_strict(std.json.Cursor.new(raw))
+    result ?? false
+}
+
+priv fn hm_selection_valid_strict(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !hm_exact_keys(row, ["model", "effort", "fast", "thinking", "contextSize", "selectionBinding"])? {
+        return false
+    }
+    let .Some(model) = row.opt_field("model")? else { return false }
+    if !(model.kind()? is .Str) { return false }
+    for key in ["effort", "contextSize"] {
+        if row.opt_field(key)? is .Some(value) {
+            if !(value.kind()? is .Str) { return false }
+        }
+    }
+    for key in ["fast", "thinking"] {
+        if row.opt_field(key)? is .Some(value) {
+            if !(value.kind()? is .Bool) { return false }
+        }
+    }
+    if row.opt_field("selectionBinding")? is .Some(binding) {
+        if !hm_binding_valid_strict(binding)? { return false }
+    }
+    true
+}
+
+/// Strict canonical selection validity matching the closed canonical schema.
+pub fn utility_selection_valid(raw: str) -> bool {
+    let result: Option<bool> = try hm_selection_valid_strict(std.json.Cursor.new(raw))
+    result ?? false
+}
+
+priv fn hm_bool_or(raw: str, key: str, fallback: bool) -> bool {
+    let .Some(value) = model_choice_json_get(raw, key) else { return fallback }
+    let row = std.json.Cursor.new(value)
+    let kind: Option<std.json.Kind> = try row.kind()
+    if kind is .Some(.Bool) {
+        let parsed: Option<bool> = try row.as_bool()
+        if parsed is .Some(found) { return found }
+    }
+    fallback
+}
+
+priv fn hm_str_or(raw: str, key: str, fallback: str) -> str {
+    model_choice_capability_string(raw, key) ?? fallback.clone()
+}
+
+pub fn utility_read_preset(settings_json: str, keys: UtilityKeys) -> UtilityPreset {
+    let root = if trim_js(settings_json).is_empty() { "{}" } else { settings_json }
+    let provider = hm_str_or(root, keys.provider, "auto")
+    let model = hm_str_or(root, keys.model, "")
+    let effort = hm_str_or(root, keys.effort, "")
+    let fast = hm_bool_or(root, keys.fast, false)
+    let canonical_field = model_choice_json_get(root, keys.canonical)
+    let selection_present = canonical_field is .Some(_)
+    let canonical: Option<str> = .None
+    if canonical_field is .Some(raw) {
+        if utility_selection_valid(raw) { canonical = .Some(raw) }
+    }
+    UtilityPreset {
+        provider, model, effort, fast, canonical, selection_present
+    }
+}
+
+pub fn utility_unstamped_selection(model: str, effort: str, fast: bool) -> str {
+    let fast_json = if fast { "true" } else { "false" }
+    "{\"model\":${std.json.encode(model)},\"effort\":${std.json.encode(effort)},\"fast\":$fast_json}"
+}
+
+priv fn hm_unstamped_json(model: str, effort: str, fast: bool) -> str {
+    utility_unstamped_selection(model, effort, fast)
+}
+
+/// Complete tuple read rule: a present valid canonical object is the sole
+/// tuple; an absent or invalid one falls back to the exact scalar siblings as
+/// an unstamped tuple (never backfilled into storage).
+pub fn utility_read_selection(settings_json: str, keys: UtilityKeys) -> str {
+    let preset = utility_read_preset(settings_json, keys)
+    if preset.canonical is .Some(raw) { return raw.clone() }
+    utility_unstamped_selection(preset.model, preset.effort, preset.fast)
+}
+
+pub fn utility_strip_binding(selection_json: str) -> str {
+    model_choice_config_strip_binding(selection_json)
+}
+
+priv fn hm_patch_remove_binding(patch_json: str) -> str {
+    model_choice_config_strip_binding(patch_json)
+}
+
+priv fn hm_candidate(stored: UtilityPreset, edit: UtilityEdit, edit_provider: str,
+    edit_model: str, edit_effort: str, edit_fast: bool) -> str {
+    let previous = utility_read_selection_from_preset(stored)
+    let actual = utility_strip_binding(previous)
+    match edit.kind {
+        .Reset => hm_unstamped_json("", "", false)
+        .Model => {
+            let candidate = actual.clone()
+            if edit.patch_json is .Some(patch) {
+                candidate = model_choice_json_overlay(candidate, hm_patch_remove_binding(patch))
+            }
+            candidate = model_choice_config_strip_binding(candidate)
+            model_choice_json_set(candidate, "model", std.json.encode(edit_model))
+        }
+        .FamilyNoop | .Presentation => actual.clone()
+        .Carrier => {
+            let candidate = actual.clone()
+            for axis in edit.axes.clone() {
+                let value: Option<str> = .None
+                if edit.patch_json is .Some(patch) {
+                    let clean = hm_patch_remove_binding(patch)
+                    if model_choice_json_get(clean, axis) is .Some(found) {
+                        value = .Some(found.clone())
+                    }
+                } else if axis == "effort" {
+                    value = .Some(std.json.encode(edit_effort))
+                } else if axis == "fast" {
+                    value = .Some(if edit_fast { "true" } else { "false" })
+                } else if model_choice_json_get(actual, axis) is .Some(found) {
+                    value = .Some(found.clone())
+                }
+                candidate = model_choice_json_remove(candidate, axis)
+                if value is .Some(raw) {
+                    candidate = model_choice_json_set(candidate, axis, raw)
+                }
+            }
+            model_choice_config_strip_binding(candidate)
+        }
+    }
+}
+
+/// Read the complete selection tuple from an already projected preset.
+pub fn utility_read_selection_from_preset(preset: UtilityPreset) -> str {
+    if preset.canonical is .Some(raw) { return raw.clone() }
+    utility_unstamped_selection(preset.model, preset.effort, preset.fast)
+}
+
+pub fn utility_selection_model(selection_json: str) -> str {
+    model_choice_config_parse(selection_json).model
+}
+
+pub fn utility_selection_effort(selection_json: str) -> str {
+    match model_choice_config_parse(selection_json).effort {
+        .Some(value) => value,
+        .None => ""
+    }
+}
+
+pub fn utility_selection_fast(selection_json: str) -> bool {
+    model_choice_config_parse(selection_json).fast ?? false
+}
+
+pub fn utility_selection_thinking(selection_json: str) -> Option<bool> {
+    model_choice_config_parse(selection_json).thinking
+}
+
+pub fn utility_selection_context(selection_json: str) -> Option<str> {
+    model_choice_config_parse(selection_json).context_size
+}
+
+/// Event-aware utility preset edit over the neutral selection-binding
+/// mutation. Returns no selection for the same-owner family-row no-op;
+/// refuses invalid carried relations without a selection.
+pub fn utility_apply_edit(stored: UtilityPreset, edit_provider: str, edit_model: str,
+    edit_effort: str, edit_fast: bool, edit: UtilityEdit, presentation: str) -> UtilityMutation {
+    if edit.kind is .FamilyNoop && stored.provider == edit_provider {
+        return UtilityMutation {}
+    }
+    let previous_json = utility_read_selection_from_preset(stored)
+    let candidate = hm_candidate(stored, edit, edit_provider, edit_model, edit_effort, edit_fast)
+    let mint_allowed = presentation == "terminal" || presentation == "gui"
+    let owner_presentation = if mint_allowed { presentation.clone() } else { "terminal" }
+    let owner = ModelChoiceBindingOwner {
+        agent_kind: edit_provider.clone(), presentation_mode: owner_presentation
+    }
+    if edit.kind is .Model && mint_allowed {
+        if edit.relation_caps_json is .Some(caps_json) {
+            let families = crew_policy_project_families(caps_json)
+            if families.is_empty() {
+                return UtilityMutation { refused: true, reason: "unresolved-relation" }
+            }
+            let target = utility_selection_model(candidate)
+            let found = false
+            for family in families {
+                for member in family.members {
+                    if member.model == target { found = true; break }
+                }
+                if found { break }
+            }
+            if !found {
+                return UtilityMutation { refused: true, reason: "unresolved-member" }
+            }
+            let result = model_choice_apply_thread_config_mutation(
+                previous_json, candidate, owner,
+                ModelChoiceSelectionEvent.FamilyMember { caps_json: caps_json.clone(), model: target })
+            if result.refused {
+                return UtilityMutation { refused: true, reason: result.reason }
+            }
+            return UtilityMutation { selection_json: .Some(result.config) }
+        }
+    }
+    let event: ModelChoiceSelectionEvent = if edit_provider != stored.provider {
+        .OwnerRetarget
+    } else {
+        match edit.kind {
+            .FamilyNoop => .Unrelated,
+            .Presentation | .Reset => .OwnerRetarget,
+            .Carrier => .IndependentCarrier { axes: edit.axes.clone() },
+            .Model => .ExactModel
+        }
+    }
+    let result = model_choice_apply_thread_config_mutation(previous_json, candidate, owner, event)
+    if result.refused {
+        return UtilityMutation { refused: true, reason: result.reason }
+    }
+    UtilityMutation { selection_json: .Some(result.config) }
+}
+
+/// One coherent compatibility snapshot: canonical tuple plus scalar siblings.
+pub fn utility_preset_fields_patch(keys: UtilityKeys, provider: str, selection_json: str) -> str {
+    let model = utility_selection_model(selection_json)
+    let effort = utility_selection_effort(selection_json)
+    let fast = utility_selection_fast(selection_json)
+    let fast_json = if fast { "true" } else { "false" }
+    "{\"${keys.canonical}\":$selection_json,\"${keys.provider}\":${std.json.encode(provider)},\"${keys.model}\":${std.json.encode(model)},\"${keys.effort}\":${std.json.encode(effort)},\"${keys.fast}\":$fast_json}"
+}
+
+priv fn utility_presentation_patch(keys: UtilityKeys, presentation_key: str, mode: str,
+    stored: UtilityPreset, selection_json: str) -> str {
+    let fields = utility_preset_fields_patch(keys, stored.provider, selection_json)
+    let head = fields[1..fields.len() - 1].clone()
+    "{\"$presentation_key\":${std.json.encode(mode)},$head}"
+}
+
+/// Host patch for one deliberate utility-preset edit. `current` is the
+/// authoritative settings document; no partial optimistic tuple is invented.
+pub fn utility_remote_patch(current_json: str, domain: str, wsl: bool,
+    presentation: str, chosen: UtilityPreset, edit: UtilityEdit) -> UtilityPatchResult {
+    let keys = utility_settings_keys(domain, wsl)
+    let stored = utility_read_preset(current_json, keys)
+    let mutation = utility_apply_edit(stored, chosen.provider, chosen.model, chosen.effort, chosen.fast, edit, presentation)
+    if mutation.refused {
+        return UtilityPatchResult { refused: true, reason: mutation.reason }
+    }
+    let .Some(selection) = mutation.selection_json else {
+        return UtilityPatchResult {}
+    }
+    let patch = utility_preset_fields_patch(keys, chosen.provider, selection)
+    UtilityPatchResult { has_patch: true, patch_json: patch, selection_json: .Some(selection) }
+}
+
+/// Retarget the conflict resolver's owner and revoke stale intent in one host
+/// patch that also carries the complete tuple and compatibility scalars.
+pub fn utility_remote_presentation_patch(current_json: str, wsl: bool, mode: str) -> UtilityPatchResult {
+    if mode != "terminal" && mode != "gui" { return UtilityPatchResult {} }
+    let key = utility_presentation_key(wsl)
+    if utility_presentation_mode(current_json, wsl) == mode &&
+        model_choice_capability_string(current_json, key) is .Some(_) {
+        return UtilityPatchResult {}
+    }
+    let keys = utility_settings_keys("conflictResolver", wsl)
+    let stored = utility_read_preset(current_json, keys)
+    let edit = UtilityEdit { kind: .Presentation }
+    let mutation = utility_apply_edit(stored, stored.provider, stored.model,
+        stored.effort, stored.fast, edit, mode)
+    if mutation.refused {
+        return UtilityPatchResult { refused: true, reason: mutation.reason }
+    }
+    let patch = utility_presentation_patch(keys, key, mode, stored,
+        mutation.selection_json ?? utility_read_selection_from_preset(stored))
+    UtilityPatchResult { has_patch: true, patch_json: patch, selection_json: mutation.selection_json }
+}
+
+/// Merge one host patch object into a full settings response document.
+pub fn utility_settings_response_with_patch(response_json: str, patch_json: str) -> str {
+    let settings = model_choice_json_get(response_json, "settings") ?? "{}"
+    let merged = model_choice_json_overlay(settings, patch_json)
+    model_choice_json_set(response_json, "settings", merged)
+}

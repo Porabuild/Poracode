@@ -53,8 +53,15 @@ await test("Wasm composer keeps IME input, uses desktop Enter and compact tap, r
           assert.equal(posts.length, 0);
           await button(page, "Select model").focus();
           await page.keyboard.press("Enter");
-          await page.getByRole("textbox", { name: "Search models..." }).waitFor();
-          await button(page, provider.capabilities.models[1].label).focus();
+          const search = page.getByRole("combobox", { name: "Search models..." });
+          await search.waitFor();
+          assert.equal(await search.getAttribute("aria-expanded"), "true");
+          const item = page.getByRole("option", {
+            name: provider.capabilities.models[1].label,
+            exact: true,
+          });
+          assert.equal(await item.getAttribute("aria-selected"), "false");
+          await item.focus();
           await page.keyboard.press("Enter");
           await field.waitFor();
           assert.equal(await field.inputValue(), "one\n東京 🎨");
@@ -154,5 +161,85 @@ await test("device model preferences restore on a fresh page and carry the selec
       }
     },
     { seedAgent: true },
+  );
+});
+
+await test("paired project and effort choices use host names, active state and phone sheet geometry", async () => {
+  await standalone(
+    async ({ pair }) => {
+      const browser = await chromium.launch();
+      try {
+        for (const width of [1280, 390]) {
+          const phone = width < 768;
+          const page = await browser.newPage({
+            viewport: { width, height: 844 },
+            hasTouch: phone,
+            reducedMotion: "reduce",
+          });
+          page.setDefaultTimeout(7500);
+          const errors = [];
+          page.on("pageerror", (error) => errors.push(error.name));
+          const press = async (locator) => {
+            await locator.waitFor();
+            const rect = await locator.boundingBox();
+            assert.ok(
+              rect &&
+                rect.x >= 0 &&
+                rect.x + rect.width <= width + 0.01 &&
+                rect.y >= 0 &&
+                rect.y + rect.height <= 844.01,
+            );
+            const x = rect.x + rect.width / 2,
+              y = rect.y + rect.height / 2;
+            if (phone) await page.touchscreen.tap(x, y);
+            else await page.mouse.click(x, y);
+          };
+          const statuses = page.waitForResponse(
+            (r) => new URL(r.url()).pathname === "/api/agent-statuses" && r.ok(),
+          );
+          await page.goto(pair());
+          const agent = (await (await statuses).json()).windows.find((a) => a.installed);
+          assert.ok(agent);
+          await press(button(page, "New thread"));
+          await press(button(page, "Switch project"));
+          const role = phone ? "button" : "menuitemradio";
+          const selected = page.getByRole(role, { name: /^project .+/u }).first();
+          const home = page.getByRole(role, { name: /^Home .+/u }).first();
+          await home.waitFor();
+          await selected.waitFor();
+          if (phone) {
+            assert.equal((await home.boundingBox()).height, 44);
+            assert.equal((await selected.boundingBox()).height, 44);
+          } else {
+            assert.equal(await selected.getAttribute("aria-checked"), "true");
+            assert.equal(await home.getAttribute("aria-checked"), "false");
+            assert.equal(await page.getByRole("menu").count(), 1);
+          }
+          await press(selected);
+          await press(button(page, "Effort and context"));
+          const choices = agent.capabilities.efforts;
+          assert.equal(choices.length, 4);
+          for (const [i, label] of ["Low", "Medium", "High", "Extra High"].entries()) {
+            const entry = page.getByRole(phone ? "button" : "option", { name: label, exact: true });
+            if (!phone)
+              assert.equal(await entry.getAttribute("aria-selected"), String(label === "High"));
+            await entry.waitFor();
+            const rect = await entry.boundingBox();
+            assert.equal(rect.height, phone ? 44 : 28);
+            if (phone) assert.equal(rect.y, 660 + i * 44);
+          }
+          await press(page.getByRole(phone ? "button" : "option", { name: "Medium", exact: true }));
+          await page
+            .getByRole(phone ? "button" : "option", { name: "Medium", exact: true })
+            .waitFor({ state: "detached" });
+          await button(page, "Launch thread").waitFor();
+          assert.deepEqual(errors, []);
+          await page.close();
+        }
+      } finally {
+        await browser.close();
+      }
+    },
+    { seedAgent: true, seedTools: true },
   );
 });

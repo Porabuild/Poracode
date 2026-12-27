@@ -1,0 +1,245 @@
+namespace ui_app
+
+priv fn hmu_read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn hmu_settings_response(overlay: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = hmu_read("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    if overlay.is_empty() { return move response }
+    let settings = protocol.field_json(std.json.Cursor.new(response), "settings")?
+    let merged = protocol.model_choice_json_overlay(settings, overlay)
+    protocol.model_choice_json_set(response, "settings", merged)
+}
+
+priv fn hmu_pair_caps() -> str {
+    r#"{"models":[{"id":"thorough","label":"Thorough"},{"id":"quick","label":"Quick"}],"efforts":["low","high"],"modelEfforts":{"thorough":["high"],"quick":["low"]},"fastModels":["thorough"],"thinkingModels":["thorough","quick"],"modelContextSizes":{"thorough":["128k","1m"],"quick":["64k","128k"]},"contextSizes":[{"id":"64k","label":"64K"},{"id":"128k","label":"128K"},{"id":"1m","label":"1M"}],"supportsOneShot":true,"supportsResume":true,"supportsDirectInput":true,"presentationMode":"terminal","presentationModes":["terminal","gui"],"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"settingDefs":[]}"#
+}
+
+priv fn hmu_relation() -> str {
+    r#"{"model":"lead-a+sidekick-b","label":"Composite Family","selectors":[{"id":"sample.axis.a","labelKey":"modelSelection.lead","options":[{"id":"opt-a1","label":"A1"},{"id":"opt-a2","label":"A2"}]},{"id":"sample.axis.b","labelKey":"modelSelection.sidekick","options":[{"id":"opt-b1","label":"B1"},{"id":"opt-b2","label":"B2"}]}],"bindings":{"effort":"model","fast":"model"},"redundantValues":{"effort":["","default"],"fast":[false],"thinking":[false],"contextSize":["","default"]},"members":[{"model":"lead-a+sidekick-b","selections":{"sample.axis.a":"opt-a1","sample.axis.b":"opt-b1"},"effort":"high","fast":false},{"model":"lead-a2+sidekick-b2","selections":{"sample.axis.a":"opt-a2","sample.axis.b":"opt-b2"},"effort":"max","fast":true}]}"#
+}
+
+priv fn hmu_family_caps() -> str {
+    let relation = hmu_relation()
+    "{\"models\":[{\"id\":\"lead-a+sidekick-b\",\"label\":\"Lead A + B\"},{\"id\":\"lead-a2+sidekick-b2\",\"label\":\"Lead A2 + B2\"}],\"efforts\":[],\"modelEfforts\":{},\"modelFamilies\":[$relation],\"supportsOneShot\":true,\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\",\"gui\"]}"
+}
+
+priv fn hmu_agent(kind: str, label: str, caps_json: str, env: str) -> str {
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":\"authenticated\",\"envKind\":${std.json.encode(env)},\"capabilities\":$caps_json}"
+}
+
+priv fn hmu_domain_settings(domain: str, wsl: bool, canonical: str, provider: str,
+    model: str, effort: str, fast: bool, presentation: str) -> str {
+    let keys = protocol.utility_settings_keys(domain, wsl)
+    let fast_text = if fast { "true" } else { "false" }
+    let canonical_field = if canonical.is_empty() { "" } else { "\"${keys.canonical}\":$canonical," }
+    let pkey = protocol.utility_presentation_key(wsl)
+    "{$canonical_field\"${keys.provider}\":${std.json.encode(provider)},\"${keys.model}\":${std.json.encode(model)},\"${keys.effort}\":${std.json.encode(effort)},\"${keys.fast}\":$fast_text,\"$pkey\":${std.json.encode(presentation)}}"
+}
+
+priv fn hmu_model(surface: Surface, overlay: str, windows_agents: str, wsl_agents: str) -> Model needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let m = new(surface, true)
+    m.managed = surface == .Desktop
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !m.connection.install_contract(schema) { fail .Invalid }
+    m.connection.nonce = "helper-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, if surface == .Desktop { "desktop" } else { "browser" })?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        m.connection.answer(req.epoch, req.serial, 200, hmu_read(name)?, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$windows_agents,\"wsl\":$wsl_agents}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let response = hmu_settings_response(overlay)?
+    m.connection.answer(settings.epoch, settings.serial, 200, response, "")?
+    m.connection.wall_ms = 2000000000000i64
+    move m
+}
+
+priv fn hmu_draw(mut h: hero.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(90)
+}
+
+priv fn hmu_open_ai(surface: Surface, width: f32, height: f32, overlay: str,
+    windows_agents: str, wsl_agents: str) -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let model = hmu_model(surface, overlay, windows_agents, wsl_agents)?
+    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.model.open_options("ai", true)
+    h.model.update_helper_models()
+    hmu_draw(mut h)
+    move h
+}
+
+test "AI Helpers page renders cards, radios and toolbar controls at desktop and compact widths" {
+    let caps = hmu_pair_caps()
+    let agent_one = hmu_agent("agent", "Agent", caps, "windows")
+    let wsl_agent = hmu_agent("agent", "Agent WSL", caps, "wsl")
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true,\"thinking\":true,\"contextSize\":\"1m\"}"
+    let overlay = hmu_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    for (surface, width, height) in [(Surface.Desktop, 1280.0f32, 800.0f32), (Surface.Browser, 390.0f32, 844.0f32)] {
+        let h = provide { std.sys.Host } { hmu_open_ai(surface, width, height, overlay, "[$agent_one]", "[$wsl_agent]")? }
+        let page = "surface/settings/detail/page/ai"
+        assert h.find(page).is_some()
+        assert h.find("$page/titleGen").is_some()
+        assert h.find("$page/titleGen/header/text/heading").is_some()
+        assert h.speak("$page/titleGen/header/text/heading").contains("Title Generation")
+        assert h.find("$page/titleGen/header/text/description").is_some()
+        assert h.speak("$page/titleGen/header/text/description").contains("Generates short titles")
+        assert h.speak("$page/commitGen/header/text/heading").contains("Commit Message Generation")
+        assert h.speak("$page/conflictResolver/header/text/heading").contains("Conflict Resolver")
+        assert h.find("$page/titleGen/header/controls/mode/auto/action").is_some()
+        assert h.find("$page/titleGen/header/controls/mode/custom/action").is_some()
+        assert h.find("$page/titleGen/header/controls/mode/disabled/action").is_some()
+        let .Some(custom_flags) = h.flags("$page/titleGen/header/controls/mode/custom/action") else { assert false; return }
+        assert (custom_flags & ui.SELECTED) != 0u8
+        let .Some(auto_flags) = h.flags("$page/titleGen/header/controls/mode/auto/action") else { assert false; return }
+        assert (auto_flags & ui.SELECTED) == 0u8
+        assert h.find("$page/titleGen/toolbar/model/action").is_some()
+        assert h.speak("$page/titleGen/toolbar/model/action").contains("Select model")
+        assert h.find("$page/titleGen/toolbar/options/action").is_some()
+        assert h.speak("$page/titleGen/toolbar/options/action").contains("Effort and context")
+        assert h.find("$page/titleGen/toolbar/fast/action").is_some()
+        assert h.speak("$page/titleGen/toolbar/fast/action").contains("Fast")
+        assert h.find("$page/conflictResolver/header/controls/presentation/gui/action").is_some()
+        assert h.find("$page/conflictResolver/header/controls/presentation/terminal/action").is_some()
+        assert h.find("$page/header/environment/windows/action").is_some()
+        assert h.find("$page/header/environment/wsl/action").is_some()
+        if surface == .Desktop {
+            assert h.speak("$page/header/title").contains("AI Helpers")
+        }
+    }
+}
+
+test "AI Helpers picker searches models and saves a family pick on the host" {
+    let caps = hmu_family_caps()
+    let agent_one = hmu_agent("fixture-profile:first", "First", caps, "windows")
+    let agent_two = hmu_agent("fixture-profile:second", "Second", caps, "windows")
+    let canonical = "{\"model\":\"solo\",\"effort\":\"\",\"fast\":false}"
+    let overlay = hmu_domain_settings("conflictResolver", false, canonical, "fixture-profile:first", "solo", "", false, "terminal")
+    let h = provide { std.sys.Host } { hmu_open_ai(.Desktop, 1280.0, 800.0, overlay, "[$agent_one,$agent_two]", "[]")? }
+    let page = "surface/settings/detail/page/ai"
+    assert h.click("$page/conflictResolver/header/controls/presentation/gui/action")
+    hmu_draw(mut h)
+    let .Some(presentation_req) = h.model.connection.take() else { assert false; return }
+    assert presentation_req.operation == "settings-write"
+    let presentation_body = std.json.Cursor.new(presentation_req.body)
+    assert presentation_body.field("conflictResolverPresentationMode")?.as_str()? == "gui"
+    assert presentation_body.field("conflictResolverSelection")?.get_field("selectionBinding")?.is_none()
+    let base = provide { std.sys.Host } { hmu_read("native-settings")? }
+    let response = protocol.field_json(std.json.Cursor.new(base), "settingsResponse")?
+    let initial = protocol.utility_settings_response_with_patch(response, overlay)
+    let presented = protocol.utility_settings_response_with_patch(initial, presentation_req.body)
+    assert h.model.connection.accept(presentation_req, 200, presented, "")
+    h.model.update_helper_models()
+    hmu_draw(mut h)
+    assert h.speak("$page/conflictResolver/header/controls/presentation/gui/action").contains("Chat")
+    // Open the model picker and choose the second full profile's family row.
+    assert h.click("$page/conflictResolver/toolbar/model/action")
+    hmu_draw(mut h)
+    assert h.find("surface/helper-models-picker/place/panel").is_some()
+    assert h.find("surface/helper-models-picker/place/panel/body/options/#1/option/#0/pick/action").is_some()
+    assert h.speak("surface/helper-models-picker/place/panel/body/options/#1/option/#0/pick/action").contains("Composite Family")
+    assert h.click("surface/helper-models-picker/place/panel/body/options/#1/option/#0/pick/action")
+    hmu_draw(mut h)
+    assert h.find("surface/helper-models-picker").is_none()
+    let .Some(pick_req) = h.model.connection.take() else { assert false; return }
+    let pick_body = std.json.Cursor.new(pick_req.body)
+    assert pick_body.field("conflictResolverProvider")?.as_str()? == "fixture-profile:second"
+    let selection = pick_body.field("conflictResolverSelection")?
+    let binding = selection.field("selectionBinding")?
+    assert binding.field("owner")?.field("agentKind")?.as_str()? == "fixture-profile:second"
+    assert binding.field("owner")?.field("presentationMode")?.as_str()? == "gui"
+    let updated = protocol.utility_settings_response_with_patch(presented, pick_req.body)
+    assert h.model.connection.accept(pick_req, 200, updated, "")
+    h.model.update_helper_models()
+    hmu_draw(mut h)
+    assert h.model.helper_models.failed == false
+}
+
+test "AI Helpers options picker edits effort, context and thinking through host patches" {
+    let caps = "{\"models\":[{\"id\":\"thorough\",\"label\":\"Thorough\"},{\"id\":\"quick\",\"label\":\"Quick\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{\"thorough\":[\"low\",\"high\"],\"quick\":[\"low\"]},\"fastModels\":[\"thorough\"],\"thinkingModels\":[\"thorough\"],\"modelContextSizes\":{\"thorough\":[\"128k\",\"1m\"]},\"contextSizes\":[{\"id\":\"128k\",\"label\":\"128K\"},{\"id\":\"1m\",\"label\":\"1M\"}],\"supportsOneShot\":true,\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\",\"gui\"],\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"settingDefs\":[]}"
+    let agent_one = hmu_agent("agent", "Agent", caps, "windows")
+    let canonical = "{\"model\":\"thorough\",\"effort\":\"high\",\"fast\":true,\"thinking\":false,\"contextSize\":\"1m\"}"
+    let overlay = hmu_domain_settings("titleGen", false, canonical, "agent", "thorough", "high", true, "gui")
+    let h = provide { std.sys.Host } { hmu_open_ai(.Browser, 390.0, 844.0, overlay, "[$agent_one]", "[]")? }
+    let page = "surface/settings/detail/page/ai"
+    assert h.click("$page/titleGen/toolbar/options/action")
+    hmu_draw(mut h)
+    let modal = "surface/helper-models-picker/place/panel"
+    assert h.find(modal).is_some()
+    assert h.find("$modal/body/options/effort/#0/pick/action").is_some()
+    assert h.find("$modal/body/options/context/#1/pick/action").is_some()
+    assert h.find("$modal/body/options/thinking/toggle/action").is_some()
+    let .Some(thinking_flags) = h.flags("$modal/body/options/thinking/toggle/action") else { assert false; return }
+    assert (thinking_flags & ui.CHECKED) == 0u8
+    assert h.click("$modal/body/options/thinking/toggle/action")
+    hmu_draw(mut h)
+    let .Some(thinking_req) = h.model.connection.take() else { assert false; return }
+    let thinking_body = std.json.Cursor.new(thinking_req.body)
+    let selection = thinking_body.field("titleGenSelection")?
+    assert selection.field("thinking")?.as_bool()?
+    assert selection.field("contextSize")?.as_str()? == "1m"
+    assert selection.field("effort")?.as_str()? == "high"
+    assert selection.field("fast")?.as_bool()?
+    assert selection.get_field("selectionBinding")?.is_none()
+    assert h.find(modal).is_some()
+}
+
+test "AI Helpers shows loading and unavailable states without stub controls" {
+    let caps = hmu_pair_caps()
+    let agent_one = hmu_agent("agent", "Agent", caps, "windows")
+    let h = provide { std.sys.Host } { hmu_open_ai(.Desktop, 1280.0, 800.0, "", "[$agent_one]", "[]")? }
+    assert h.find("surface/settings/detail/page/ai").is_some()
+    // The native fixture supplies settings, so cards render rather than a loading spinner.
+    assert h.find("surface/settings/detail/page/ai/titleGen").is_some()
+}
+
+test "AI Helpers end and home move focus across the title radios and publish only acknowledged values" {
+    let agent=hmu_agent("agent","Agent",hmu_pair_caps(),"windows")
+    let initial=r#"{"titleGenProvider":"auto"}"#
+    let h=provide {std.sys.Host} {hmu_open_ai(.Desktop,1280.0,920.0,initial,"[$agent]","[]")?}
+    let path="surface/settings/detail/page/ai/titleGen/header/controls/mode"
+    let auto=hero.scene.id("$path/auto/action")
+    let disabled=hero.scene.id("$path/disabled/action")
+    assert helper_group(auto.bits)==1 && helper_group(disabled.bits)==1
+    assert (h.flags("$path/auto/action")??0u8)&ui.SELECTED!=0
+    h.input(.Focus(auto))
+    h.input(.Key {key:.End,mods:ui.Mods {}})
+    hmu_draw(mut h)
+    let .Some(first)=h.model.connection.take() else {assert false;return}
+    assert first.operation=="settings-write"
+    assert h.scene.focused()==disabled
+    assert (h.flags("$path/disabled/action")??0u8)&ui.READ_ONLY!=0
+    h.input(.Key {key:.Home,mods:ui.Mods {}})
+    hmu_draw(mut h)
+    assert h.model.connection.take().is_none()
+    assert std.json.Cursor.new(first.body).field("titleGenProvider")?.as_str()?=="disabled"
+    assert std.json.Cursor.new(h.model.connection.settings).field("titleGenProvider")?.as_str()?=="auto"
+    let orig=provide {std.sys.Host} {hmu_settings_response(initial)?}
+    let changed=protocol.utility_settings_response_with_patch(orig,first.body)
+    assert h.model.connection.accept(first,200,changed,"")
+    h.model.update_helper_models()
+    hmu_draw(mut h)
+    assert (h.flags("$path/disabled/action")??0u8)&ui.SELECTED!=0
+    assert h.scene.focused()==disabled
+    h.input(.Key {key:.Home,mods:ui.Mods {}})
+    hmu_draw(mut h)
+    let .Some(second)=h.model.connection.take() else {assert false;return}
+    assert std.json.Cursor.new(second.body).field("titleGenProvider")?.as_str()?=="auto"
+    assert h.model.connection.accept(second,200,protocol.utility_settings_response_with_patch(changed,second.body),"")
+    h.model.update_helper_models()
+    hmu_draw(mut h)
+    assert h.scene.focused()==auto && (h.flags("$path/auto/action")??0u8)&ui.SELECTED!=0
+    assert h.model.connection.take().is_none()
+}

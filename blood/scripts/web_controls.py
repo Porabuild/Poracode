@@ -17,10 +17,11 @@ def window(source, replace):
     # Low bits 0..6 and the passive label projection belong to the pinned
     # adapter. The application discriminates the remaining bits by role.
     return replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
-        radioGroup: field ? 0 : (reserved >> 7) & 3,
+        radioGroup: field ? 0 : ((reserved >> 7) & 3) | ((reserved >> 10) & 4),
         familyInput: field && !!(reserved & 4096),
         callbackInput: field && !!(reserved & 16384),
-        progressImage: !field && !!(reserved & 16384),
+        progressImage: !field && !!(reserved & 2) && !!(reserved & 16384),
+        menuRadio: !field && !(reserved & 2) && !!(reserved & 16384),
         expandable: !field && !!(reserved & 8192),
         choiceOption: !field && !!(reserved & 2048),
         rangeKind: field ? 0 : (reserved >> 9) & 3,
@@ -72,10 +73,16 @@ def host(source, replace):
         if(c.radioGroup){
           b.id = 'appearance-choice-'+c.id.toString(16)
           b.role='radio'
-          b.ariaDisabled=String(!!(c.flags & A11Y_FLAG.readOnly))
+          b.ariaDisabled=String(b.disabled || !!(c.flags & A11Y_FLAG.readOnly))
           b.removeAttribute('aria-pressed')
           b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
           b.tabIndex=c.flags & A11Y_FLAG.selected ? 0 : -1
+        }
+        if(c.menuRadio){
+          b.id='project-option-'+c.id.toString(16)
+          b.role='menuitemradio'
+          b.removeAttribute('aria-pressed')
+          b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
         }
         if(c.choiceOption||c.workspaceTab){
           b.id = (c.choiceOption?'choice-option-':'workspace-tab-')+c.id.toString(16)
@@ -139,7 +146,7 @@ def host(source, replace):
     errors.setAttribute('role','alert')
     errors.setAttribute('aria-atomic','true')
     surface.append(errors)
-    const radioGroups = [1,2].map(()=>{
+    const radioGroups = [1,2,3,4,5].map(()=>{
       const node=document.createElement('div')
       node.setAttribute('role','radiogroup')
       node.className='semantic-text'
@@ -152,6 +159,10 @@ def host(source, replace):
     choiceList.className='semantic-text'
     surface.append(choiceList)
     const progressImages=[]
+    const projectMenu=document.createElement('div')
+    projectMenu.setAttribute('role','menu')
+    projectMenu.className='semantic-text'
+    surface.append(projectMenu)
     const tabLists=[]
   function send(type = 0,""")
     return replace(source, "      sync(frame, type === ev.down)", """
@@ -164,6 +175,9 @@ def host(source, replace):
           group.setAttribute('aria-owns',members.map(c=>'appearance-choice-'+c.id.toString(16)).join(' '))
         }
       }
+      const projects=frame.controls.filter(c=>c.menuRadio)
+      projectMenu.hidden=!projects.length
+      if(projects.length)projectMenu.setAttribute('aria-owns',projects.map(item=>'project-option-'+item.id.toString(16)).join(' '))
       const choices=frame.controls.filter(c=>c.choiceOption)
       choiceList.hidden=!choices.length
       if(choices.length)choiceList.setAttribute('aria-owns',choices.map(item=>'choice-option-'+item.id.toString(16)).join(' '))

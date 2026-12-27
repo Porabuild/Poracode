@@ -55,6 +55,7 @@ pub enum Msg {
     Effort { index: u64 }
     Mode { index: u64 }
     Retry
+    ProjectChoice {index:u64,revision:u64}
     NewThread
     AddProject
     AddFolder
@@ -74,11 +75,13 @@ pub enum Msg {
     Settings
     Appearance {action:AppearanceAction}
     ThreadPrefs { action:ThreadPrefsAction }
+    TreePrefs { action:TreePrefsAction }
     TerminalPrefs {action:TerminalPrefsAction}
     Profile { event:ProfileAction }
     SkillPage {event:SkillPageAction}
     MemoryPage {event:MemoryPageAction}
     ServerPage {event:ServerPageAction}
+    HelperModels {event:HelperModelsAction}
     ProfileTab { group:ProfileGroup, nav:hero.Navigation }
     ProfileBreakdown {event:hero.PickerEvent}
     GitPrefs { event:GitPrefsAction }
@@ -108,6 +111,8 @@ pub struct Model {
     pub prefs:state.Preferences = state.Preferences {}
     pub appearance:state.Appearance=state.Appearance {}
     pub thread_prefs:state.ThreadPrefs=state.ThreadPrefs {}
+    pub tree_prefs:state.TreePrefs=state.TreePrefs.new()
+    pub tree_ui:TreeUi=TreeUi.new()
     pub appearance_ui:AppearanceUi
     pub terminal_prefs:state.TerminalPrefs=state.TerminalPrefs {}
     pub terminal_ui:TerminalUi=TerminalUi.new()
@@ -119,6 +124,7 @@ pub struct Model {
     pub skill_ui:SkillUi=SkillUi {}
     pub memory_page:MemoryPage=MemoryPage {}
     pub server_page:state.ServerPage=state.ServerPage {}
+    pub helper_models:state.HelperModelsState=state.HelperModelsState.new()
     pub platform:str="linux"
     pub remote_session:bool=false
     pub native_material:bool=false
@@ -318,6 +324,7 @@ impl ui.App<Msg> for Model {
             .Options(action) => s.options_action(action)
             .Appearance(action)=>s.appearance_action(action,mut cmds)
             .ThreadPrefs(action)=>s.thread_prefs_action(action)
+            .TreePrefs(action)=>s.tree_prefs_action(action,mut cmds)
             .TerminalPrefs(action)=>s.terminal_prefs_action(action,mut cmds)
             .ProfileBreakdown(event)=>if s.profile.open && s.profile.tab==1 {
                 if picker_key(mut s.profile.dimension,event,mut cmds) is .Some(key) {
@@ -328,6 +335,11 @@ impl ui.App<Msg> for Model {
             .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
             .ServerPage(event)=>s.server_page_action(event)
             .GitPrefs(event)=>s.git_prefs_action(event)
+            .HelperModels(event)=>{
+                let target=helper_choice_id(event)
+                s.helper_models_action(event)
+                if !target.is_none() {cmds.focus(target)}
+            }
             .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)
             .Profile(event)=>if s.profile.open && s.page==.Settings && s.directory.active=="profile" {
                 s.profile_action(event)
@@ -360,7 +372,14 @@ impl ui.App<Msg> for Model {
                 let id = s.connection.timeline.thread.clone()
                 if (try s.connection.select_thread(id)).is_err() { s.connection.timeline.last_error = "history" }
             }
-            .Show(menu) => { s.composer.menu = menu; s.composer.filter = "" }
+            .Show(menu) => {
+                if menu==.Project {s.composer.projects.refresh(s.connection)}
+                s.composer.menu=menu
+                s.composer.filter=""
+            }
+            .ProjectChoice {index,revision}=>if s.composer.menu==.Project {
+                if s.composer.projects.resolve(s.connection,index,revision) is .Some(id) {s.draft(id)}
+            }
             .Search(filter) => s.composer.filter = std.text.lower(filter)
             .Choose(slot) => {
                 if s.choose_model(slot) {

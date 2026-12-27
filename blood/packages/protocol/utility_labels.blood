@@ -1,0 +1,24 @@
+namespace protocol
+
+priv fn utility_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// Match a complete word in an offered model identifier or display
+/// label. This shares the renderer’s case-insensitive ASCII word boundary
+/// rule for lightweight generation and the review guide.
+pub fn utility_mini_label(value: str) -> bool {
+    if value.len() < 4 { return false }
+    let lower = std.text.ascii_lower_str(value)
+    let i = 0u64
+    while i + 4 <= lower.len() {
+        if lower.byte(i) == 109 && lower.byte(i + 1) == 105 &&
+            lower.byte(i + 2) == 110 && lower.byte(i + 3) == 105 {
+            let before = i == 0 || !utility_word_byte(lower.byte(i - 1))
+            let after = i + 4 == lower.len() || !utility_word_byte(lower.byte(i + 4))
+            if before && after { return true }
+        }
+        i += 1
+    }
+    false
+}

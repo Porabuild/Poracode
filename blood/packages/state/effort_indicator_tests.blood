@@ -1,0 +1,22 @@
+namespace state
+
+test "effort bars match every scale from a single level through more than five and preserve the off position" {
+    let choices=["none","quiet","light","regular","deep","deeper","most","extra"]
+    let empty=effort_indicator([],"none")
+    assert empty.bars==1 && empty.lit==0
+    for i in 0..2u64 {
+        for end in 1..choices.len()+1 {
+            let options=choices[i..end]
+            let bars=std.num.min(5u64,std.num.max(1u64,end-1))
+            assert effort_indicator(options,"unknown").lit==0
+            assert effort_indicator(options,"none").lit==0
+            for pos in 1..end {
+                let shown=effort_indicator(options,choices[pos])
+                let steps=std.num.max(end-1,2u64)-1
+                let ratio=(pos-1).to_f64()/steps.to_f64()
+                assert shown.bars==bars
+                assert shown.lit==1+std.f64.round(ratio*(bars-1).to_f64()).to_u64()
+            }
+        }
+    }
+}
