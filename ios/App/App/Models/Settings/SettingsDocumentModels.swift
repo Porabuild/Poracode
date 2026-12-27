@@ -152,6 +152,28 @@ struct SettingsDocument: Codable, Equatable, Sendable {
   // Additive host-owned composer preference. Older hosts omit it, which the
   // composer reads as off (Auto and Trusted only) and Settings hides.
   var showAllPermissionModes: Bool? = nil
+  var bloodHelpersBackend: String? = nil
+  var bloodFrontend: Bool? = nil
+  var experimentalRuntime: SettingsRuntimeStatus? = nil
+}
+
+/// Display projection after the generated remote-v3 codec validates the host reply.
+struct SettingsRuntimeStatus: Codable, Equatable, Sendable {
+  let activeBackend: String
+  let available: Bool
+  let experimentalBuild: Bool?
+  let environmentOverride: Bool
+  let frontendAvailable: Bool
+  let fallbackReason: String?
+
+  var visible: Bool {
+    available || frontendAvailable || experimentalBuild == true || fallbackReason != nil
+  }
+
+  func needsRestart(saved: String?) -> Bool {
+    guard let saved, !environmentOverride, saved != activeBackend else { return false }
+    return saved == "rust" || (available && fallbackReason == nil)
+  }
 }
 
 struct SettingsReadResponse: Codable, Equatable, Sendable {
@@ -176,6 +198,7 @@ enum SettingsPatchKey: String, Codable, CaseIterable, Sendable {
   case searchUseIgnoreFiles, searchExclude
   case prAutomationDefault, prMergeMethod
   case showAllPermissionModes
+  case bloodHelpersBackend, bloodFrontend
 }
 
 /// Sparse settings mutation. A missing dictionary key is omitted; `.null` remains distinguishable

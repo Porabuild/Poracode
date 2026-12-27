@@ -936,6 +936,9 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Version constant: `native/wslexec/src/protocol.rs` `WSLEXEC_PROTOCOL_VERSION` (1, frozen), `WSLEXEC_PROTOCOL_VERSION_V2` (2, continuity)
   - Mirrored copies / consumers: `scripts/prepare-wslexec.mjs`, `resources/wsl-helpers/wslexec/<target>/poracode-wslexec` + `manifest.json`; `native/hostd` uses only the watch mode (`git_workspace/watcher.rs`)
   - Old artifacts: The binary fails closed on a mismatched envelope `protocolVersion`. Re-adoption and output durability do not exist in v1. Gap: the Rust host has no client for the execution envelopes.
+- **Optional Blood helpers**
+  - `poracode-hostd --helper-plan-v1` checks the same six helper protocols under `resources/blood-helpers`, including both executor handshakes. The executor keeps its v1 manifest and each other manifest adds per-target sizes and SHA-256 digests of the final binaries.
+  - Existing settings default to Rust. The remote-v3 settings additions are optional, and the host supplies `experimentalRuntime` only on reads and acknowledged writes. Missing or incompatible resources fall back to Rust before the supervisor starts.
 - **Native executor (`execd`)**
   - Version constant: `native/execd/src/protocol.rs` `PROTOCOL_VERSION` (5), `INVENTORY_PROTOCOL_VERSION` (6); `store.rs` `SCHEMA_VERSION` (4), readoption (5), recovery (6); `native/hostd/src/native_supervisor/execd_client.rs` `EXECD_PROTOCOL_VERSION` (5); `src/shared/contracts/execdArtifact.ts` `EXECD_MANIFEST_VERSION` (1)
   - Mirrored copies / consumers: `scripts/prepare-execd.mjs`, staged `execd-v1.exe` + `manifest.json`, `native/hostd/src/native_supervisor/execd_client.rs`, `execd_recovery.rs`

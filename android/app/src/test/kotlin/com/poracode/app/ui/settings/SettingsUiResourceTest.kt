@@ -11,7 +11,8 @@ class SettingsUiResourceTest {
     fun settingsResourcesMatchInEverySupportedLocale() {
         val root = projectFile("app/src/main/res")
         val source = values(root.resolve("values/settings_strings.xml"))
-        assertEquals(153, source.size)
+        assertEquals(169, source.size)
+        assertEquals(16, source.keys.count { it.startsWith("settings_experimental_") })
         LOCALES.forEach { locale ->
             val file = root.resolve("values-$locale/settings_strings.xml")
             assertTrue("Missing $locale settings resources", file.isFile)

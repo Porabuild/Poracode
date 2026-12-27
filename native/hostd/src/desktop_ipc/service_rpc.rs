@@ -993,7 +993,9 @@ impl HostdServiceContext {
 impl DesktopHostContext for HostdServiceContext {
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
         let snapshot = self.settings.read_full().map_err(Self::map_settings_err)?;
-        Ok(Value::Object(snapshot.with_managed_defaults().settings))
+        Ok(crate::helper_backend::with_status(Value::Object(
+            snapshot.with_managed_defaults().settings,
+        )))
     }
 
     fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {

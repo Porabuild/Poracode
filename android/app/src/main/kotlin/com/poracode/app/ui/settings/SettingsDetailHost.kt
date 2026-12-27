@@ -89,6 +89,7 @@ internal fun SettingsDetailHost(
                     onOpenIntegrations = onOpenSettingsIntegrations,
                     onOpenAdvanced = onOpenAdvancedOperations,
                     onOpenBrowser = onOpenBrowserMirror,
+                    offersExperiments = access.canRead && entry?.settings.experimentalRuntime()?.visible == true,
                     environmentsAvailable = environmentsAvailable,
                     onOpenPrivacy = onOpenPrivacy,
                     onOpenSupport = onOpenSupport,
@@ -124,6 +125,7 @@ internal fun SettingsDetailHost(
                     onOpenIntegrations = onOpenSettingsIntegrations,
                     onOpenAdvanced = onOpenAdvancedOperations,
                     onOpenBrowser = onOpenBrowserMirror,
+                    offersExperiments = access.canRead && entry?.settings.experimentalRuntime()?.visible == true,
                     environmentsAvailable = environmentsAvailable,
                     onOpenEnvironments = { onOpenRoute(SettingsRoute.Environments) },
                 )
@@ -283,6 +285,14 @@ private fun SettingsPaneContent(
             mutation = mutation,
             onSaveHost = composition.controller::saveSettings,
             onRetry = { composition.controller.refresh(SettingsPane.Threads) },
+            modifier = modifier,
+        )
+        SettingsPane.Experimental -> SettingsExperimentalPane(
+            entry = entry,
+            access = access,
+            mutation = mutation,
+            onSave = composition.controller::saveSettings,
+            onRetry = { composition.controller.refresh(SettingsPane.Experimental) },
             modifier = modifier,
         )
         SettingsPane.Search -> SettingsSearchExclusionsPane(

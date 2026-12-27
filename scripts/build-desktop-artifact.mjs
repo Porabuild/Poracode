@@ -23,8 +23,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import blood from "../build/blood-helpers.cjs";
 import { scanRuntimeExternals } from "./runtime-externals.mjs";
 import { prepareDesktopCli } from "./prepare-desktop-cli.mjs";
 import { WINDOWS_HOSTD_ROLES } from "./lib/native-helper-prepare.mjs";
@@ -215,6 +216,13 @@ export function verifyDesktopNativeHelpers(resourceRoot, arches, platform = "win
       : arches.map((arch) => `${platform === "win" ? "win32" : "linux"}-${arch}`);
   for (const helper of DESKTOP_HOST_HELPERS) {
     verifyStagedHelperTargets(resourceRoot, helper, hostTargets);
+  }
+  if (arches.some((arch) => blood.includeBlood(process.env, platform, arch))) {
+    verifyStagedHelperTargets(
+      resourceRoot,
+      { dir: "relay", binary: "poracode-relay" },
+      hostTargets,
+    );
   }
   if (platform === "win") {
     for (const binary of WINDOWS_HOSTD_ROLES) {
@@ -467,6 +475,10 @@ async function main() {
       "scripts/prepare-hook.mjs",
     ]) {
       run("node", [script, ...targetArgs], { cwd: repoRoot, env: helperEnv });
+    }
+    if (blood.includeBlood(helperEnv, platform, arch)) {
+      run("node", ["scripts/prepare-relay.mjs", ...targetArgs], { cwd: repoRoot, env: helperEnv });
+      run("node", ["scripts/prepare-blood-helpers.mjs"], { cwd: repoRoot, env: helperEnv });
     }
     if (platform === "mac") {
       run("node", ["scripts/prepare-locked-computer-use.mjs"], { cwd: repoRoot, env: helperEnv });
@@ -755,6 +767,27 @@ export function buildElectronBuilderConfig(
   const credstoreResources = includeCredstore
     ? '\n  - from: resources/credstore\n    to: credstore\n    filter:\n      - "**/*"'
     : "";
+  const bloodResources = blood.includeBlood(process.env, platform, arch)
+    ? '\n  - from: resources/relay\n    to: relay\n    filter:\n      - "**/*"\n  - from: resources/blood-helpers\n    to: blood-helpers\n    filter:\n      - "**/*"'
+    : "";
+  // electron-builder matches suffixes, so qualify exclusions with the Blood
+  // directory. The identically named Rust helpers must keep their usual signing.
+  const signedBloodFiles =
+    platform === "win" && bloodResources
+      ? blood
+          .layout("win32", ["x64"])
+          .filter((item) => item.slot !== "execd")
+          .map(
+            ({ dir, filename }) =>
+              "\n    - " +
+              JSON.stringify("!" + win32.join("blood-helpers", dir, "win32-x64", filename)),
+          )
+          .join("")
+      : "";
+  const macIgnore = [];
+  if (platform === "mac" && process.env.PORACODE_PRESIGNED_EXECD === "1")
+    macIgnore.push("Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$");
+  if (platform === "mac" && bloodResources) macIgnore.push("Contents/Resources/blood-helpers/");
   const hostdbWriterResources =
     '\n  - from: resources/hostdb-writer\n    to: hostdb-writer\n    filter:\n      - "**/*"';
   const hostdResources = '\n  - from: resources/hostd\n    to: hostd\n    filter:\n      - "**/*"';
@@ -804,7 +837,7 @@ ${packagedDistFilesYaml}${desktopCliFiles}
   # binary per platform. We ship without it; users provide \`claude\` via PATH.
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**/*"
 
-extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
+extraResources:${bloodResources}${desktopCliResources}${ptyOwnerResources}${execdResources}${credstoreResources}${hostdbWriterResources}${hostdResources}
   - from: resources/third-party
     to: third-party
     filter:
@@ -877,7 +910,7 @@ win:
   # change their bytes after verification, so they are not Authenticode-signed here.
   signExts:
     - "!execd-v1.exe"
-    - "!poracode-pty-job-owner.exe"
+    - "!poracode-pty-job-owner.exe"${signedBloodFiles}
   target:
     - target: nsis
       arch:
@@ -931,7 +964,7 @@ ${archListYaml("mac")}
   icon: build/icon${iconSuffix}.icns
   category: public.app-category.developer-tools
   artifactName: Poracode-\${version}-\${arch}.\${ext}
-  hardenedRuntime: true${process.env.PORACODE_PRESIGNED_EXECD === "1" && platform === "mac" ? '\n  signIgnore: ["Contents/Resources/execd/darwin-(arm64|x64)/execd-v1$"]' : ""}
+  hardenedRuntime: true${macIgnore.length ? `\n  signIgnore: ${JSON.stringify(macIgnore)}` : ""}
   gatekeeperAssess: false
   extendInfo:
     NSMicrophoneUsageDescription: Poracode uses the microphone for local voice input in the composer.

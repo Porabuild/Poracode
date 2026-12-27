@@ -38,10 +38,12 @@ export type ConfirmSupervisorSettingsEditsPayload = z.infer<
 >;
 
 export const settingsProcedures = {
-  getSharedSettings: defineNoArgProcedure<SharedSettings, "main-local">(
-    "getSharedSettings",
-    "main-local",
-  ),
+  getSharedSettings: defineNoArgProcedure<
+    SharedSettings & {
+      experimentalRuntime?: import("../../experimentalRuntime").ExperimentalRuntime;
+    },
+    "main-local"
+  >("getSharedSettings", "main-local"),
   setSharedSettings: definePayloadProcedure<SharedSettingsInput, void, "main-local">(
     "setSharedSettings",
     "main-local",

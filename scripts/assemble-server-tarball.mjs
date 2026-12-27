@@ -12,6 +12,7 @@
  * `server-artifact.json` provenance next to the tarball.
  */
 import { createHash, randomUUID } from "node:crypto";
+import blood from "../build/blood-helpers.cjs";
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -404,6 +405,12 @@ export function assembleServerTarball(options = {}) {
   copyResourceDir(resourceRoot, join(stage, "resources"), "cli", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "relay", false);
   copyResourceDir(resourceRoot, join(stage, "resources"), "chrome-native-host", false);
+  if (blood.includeBlood()) {
+    copyResourceDir(resourceRoot, join(stage, "resources"), "blood-helpers", true);
+    blood.verifyBlood(join(stage, "resources/blood-helpers"), process.platform, [
+      ...new Set(targets.map((target) => target.split("-")[1])),
+    ]);
+  }
   const tuiFiles = stageTuiManifest(resourceRoot, join(stage, "resources"));
   const serviceLauncherFiles = stageServiceLaunchers(
     resourceRoot,

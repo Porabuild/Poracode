@@ -1,4 +1,7 @@
-//! Shared handshake fields, without imposing a serialization format.
+//! Bounded native helper handshakes and backend selection.
+
+pub mod backend;
+pub mod launch;
 
 use std::io;
 use std::path::Path;
@@ -24,6 +27,16 @@ pub fn probe(path: &Path, max_bytes: u64) -> io::Result<Output> {
 }
 
 fn run_hello(path: &Path, max_bytes: u64, timeout: Duration) -> io::Result<Output> {
+    run_probe(path, "--hello", max_bytes, timeout, false)
+}
+
+fn run_probe(
+    path: &Path,
+    flag: &str,
+    max_bytes: u64,
+    timeout: Duration,
+    isolated: bool,
+) -> io::Result<Output> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -31,8 +44,17 @@ fn run_hello(path: &Path, max_bytes: u64, timeout: Duration) -> io::Result<Outpu
         let mut command = tokio::process::Command::new(path);
         #[cfg(windows)]
         command.creation_flags(0x0000_0008); // DETACHED_PROCESS avoids allocating a hidden console per probe.
+        if isolated {
+            // A startup probe needs neither host tokens nor the user's provider environment.
+            command.env_clear();
+            for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG"] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
         let mut child = command
-            .arg("--hello")
+            .arg(flag)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -11,6 +11,7 @@ const {
   writeFileSync,
   rmSync,
 } = require("node:fs");
+const blood = require("./blood-helpers.cjs");
 const childProcess = require("node:child_process");
 const { join } = require("node:path");
 
@@ -217,6 +218,23 @@ module.exports = async function afterPack(context) {
   );
   for (const path of removedExecd) {
     console.log(`[afterPack] pruned foreign execd target ${path}`);
+  }
+  const bloodDir = join(resourcesDir, "blood-helpers");
+  if (context.electronPlatformName === "win32" && archName === "arm64") {
+    // The Windows job builds both apps from one stage. Only x64 has a Blood toolchain.
+    rmSync(bloodDir, { recursive: true, force: true });
+  } else if (blood.includeBlood()) {
+    const platform =
+      context.electronPlatformName === "mas" ? "darwin" : context.electronPlatformName;
+    pruneForeignDarwinExecd(bloodDir, platform, archName);
+    const paths = blood.verifyBlood(
+      bloodDir,
+      platform,
+      archName === "universal" ? ["arm64", "x64"] : [archName],
+    );
+    if (platform !== "win32") for (const path of paths) ensureExecutable(path);
+  } else if (existsSync(bloodDir)) {
+    throw new Error("Unexpected Blood helpers in a Rust-only package");
   }
   // Throws if a required native binary is missing or mis-packed, so a broken
   // app can never be packaged or published.

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { helperBackendSchema } from "./experimentalRuntime";
 import { DEFAULT_TELEMETRY_CONSENT } from "./telemetryConsent";
 import { defaultMemorySettings, memorySettingsSchema } from "./memory";
 import { settingsUnknownRecordSchema } from "./settingsNormalizationSchemas";
@@ -1081,6 +1082,9 @@ export const sharedSettingsSchema = z.object({
    * additive with no SETTINGS_DOCUMENT_VERSION bump.
    */
   usageDisplayMode: usageDisplayModeSchema,
+  // Additive fields: pre-switcher documents never grant an opt-in.
+  bloodHelpersBackend: helperBackendSchema.default("rust"),
+  bloodFrontend: z.boolean().default(false),
   /** Telemetry consent (product analytics + crash reports). Opt-in; see docs/TELEMETRY.md. */
   privacy: privacySettingsSchema.default(DEFAULT_TELEMETRY_CONSENT),
   /**
@@ -1291,6 +1295,8 @@ export const defaultSharedSettings: SharedSettings = {
     selectedRingGroups: {},
   },
   usageDisplayMode: "used",
+  bloodHelpersBackend: "rust",
+  bloodFrontend: false,
   privacy: { ...DEFAULT_TELEMETRY_CONSENT },
   hostResourceAdmission: { ...DEFAULT_HOST_RESOURCE_ADMISSION_SETTINGS },
   crossagentRoutingGuide: "",

@@ -57,6 +57,7 @@ internal fun DeviceSettingsIndex(
     onOpenIntegrations: () -> Unit = {},
     onOpenAdvanced: () -> Unit = {},
     onOpenBrowser: () -> Unit = {},
+    offersExperiments: Boolean = false,
     environmentsAvailable: Boolean = false,
     onOpenPrivacy: () -> Unit,
     onOpenSupport: () -> Unit,
@@ -64,7 +65,7 @@ internal fun DeviceSettingsIndex(
     val resources = LocalResources.current
     var query by rememberSaveable { mutableStateOf("") }
     val searchResults = if (query.isNotBlank()) {
-        SettingsSearchIndex.search(query, environmentsAvailable) { resources.getString(it) }
+        SettingsSearchIndex.search(query, environmentsAvailable, offersExperiments) { resources.getString(it) }
     } else {
         emptyList()
     }
@@ -169,6 +170,7 @@ internal fun DesktopSettingsIndex(
     onOpenIntegrations: () -> Unit,
     onOpenAdvanced: () -> Unit,
     onOpenBrowser: () -> Unit,
+    offersExperiments: Boolean = false,
     environmentsAvailable: Boolean = false,
     onOpenEnvironments: () -> Unit = {},
 ) {
@@ -184,6 +186,9 @@ internal fun DesktopSettingsIndex(
         add(SettingsIndexItem(PoracodeIcons.SmartToy, R.string.settings_agents_title) { onOpen(SettingsRoute.Agents) })
         add(SettingsIndexItem(PoracodeIcons.Groups, R.string.crews_title, R.string.crews_description) { onOpen(SettingsRoute.Crews) })
         add(SettingsIndexItem(PoracodeIcons.Download, R.string.session_import_title) { onOpen(SettingsRoute.SessionImport) })
+        if (offersExperiments) {
+            add(SettingsIndexItem(PoracodeIcons.Code, R.string.settings_experimental_title) { onOpen(SettingsRoute.Experimental) })
+        }
         if (environmentsAvailable) {
             add(SettingsIndexItem(PoracodeIcons.Dns, R.string.environments_settings_title, R.string.environments_settings_description) { onOpenEnvironments() })
         }

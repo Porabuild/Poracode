@@ -225,6 +225,7 @@ fn validate_field_name(field: &str) -> Result<(), SettingsAuthorityError> {
     if field.is_empty()
         || RESERVED_ENTRY_KEYS.contains(&field)
         || field == SETTINGS_DOCUMENT_VERSION_KEY
+        || field == "experimentalRuntime"
     {
         return Err(SettingsAuthorityError::invalid(format!(
             "Invalid settings field '{field}'."
@@ -768,6 +769,7 @@ impl SettingsAuthority {
         }
 
         incoming.remove(SETTINGS_DOCUMENT_VERSION_KEY);
+        incoming.remove("experimentalRuntime");
         let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_sequence
             && state.sequence != expected
@@ -1452,6 +1454,8 @@ pub fn saved_crews_exceed_legacy_limits(crews: &[Value]) -> bool {
 
 /// Compute the lowest `SETTINGS_DOCUMENT_VERSION` (3, 4, 5, or 6) whose readers
 /// accept the given settings map (`settingsDocumentVersionFor`).
+// Native helper preferences are additive scalars. Older readers ignore
+// them and a document predating the switcher continues to select Rust.
 pub fn settings_document_version_for(settings: &Map<String, Value>) -> u64 {
     if let Some(order_arr) = settings.get("threadDocksOrder").and_then(Value::as_array) {
         let order: Vec<String> = order_arr
@@ -1802,18 +1806,38 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
         }
     }
     let mut obj = obj.clone();
+    // Discard unsupported inputs at the read boundary as well. A corrupt
+    // opt-in must not poison the next unrelated patch or a rollback.
+    obj.remove("experimentalRuntime");
+    if obj
+        .get("bloodHelpersBackend")
+        .is_some_and(|v| v != "rust" && v != "blood")
+    {
+        obj.remove("bloodHelpersBackend");
+    }
+    if obj
+        .get("bloodFrontend")
+        .is_some_and(|v| !valid_frontend_choice(v))
+    {
+        obj.remove("bloodFrontend");
+    }
     retired_kinds::adopt(&mut obj);
     Ok(obj)
 }
 
 fn managed_fields() -> impl Iterator<Item = &'static str> {
-    OWNER_MANAGED_FIELDS
-        .into_iter()
-        .chain(["mcpServers", "agentInstances"])
+    OWNER_MANAGED_FIELDS.into_iter().chain([
+        "mcpServers",
+        "agentInstances",
+        "bloodHelpersBackend",
+        "bloodFrontend",
+    ])
 }
 
 fn managed_default(field: &str) -> Value {
     match field {
+        "bloodHelpersBackend" => json!("rust"),
+        "bloodFrontend" => json!(false),
         "acpRegistryInstalledAgents" | "agentHookSupport" | "agentInstances" => {
             Value::Object(Map::new())
         }
@@ -2106,9 +2130,24 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
     Ok(())
 }
 
+fn valid_frontend_choice(value: &Value) -> bool {
+    value == false || (poracode_hello::backend::FRONTEND_AVAILABLE && value == true)
+}
+
 fn decode_settings_update(
     raw: &Map<String, Value>,
 ) -> Result<Map<String, Value>, SettingsAuthorityError> {
+    if raw
+        .get("bloodHelpersBackend")
+        .is_some_and(|v| v != "rust" && v != "blood")
+        || raw
+            .get("bloodFrontend")
+            .is_some_and(|v| !valid_frontend_choice(v))
+    {
+        return Err(SettingsAuthorityError::invalid(
+            "Invalid experimental runtime choice.",
+        ));
+    }
     decode_settings_map(raw).map_err(|error| match error {
         SettingsAuthorityError::Corrupt { message } => SettingsAuthorityError::invalid(message),
         other => other,

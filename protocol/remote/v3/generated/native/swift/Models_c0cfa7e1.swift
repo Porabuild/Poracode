@@ -1,10 +1,10 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
-public struct RoutesettingsU2DReadResponse_612c3f3d0e: Codable, Sendable, RemoteModelMetadata {
-  public var settings: RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4
+public struct RoutesettingsU2DReadResponse_68fa4d48bd: Codable, Sendable, RemoteModelMetadata {
+  public var settings: RoutesettingsU2DReadResponseU2DSettings_03af8b738d
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "settings", typeName: "RoutesettingsU2DReadResponseU2DSettings_e4a94c7aa4", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "settings", typeName: "RoutesettingsU2DReadResponseU2DSettings_03af8b738d", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
   private enum CodingKeys: String, CodingKey {
@@ -168,10 +168,12 @@ public struct RoutesettingsU2DWriteRequestU2DUsage_b6aaa17d32: Codable, Sendable
   }
 }
 
-public struct RoutesettingsU2DWriteRequest_0c26efb185: Codable, Sendable, RemoteModelMetadata {
+public struct RoutesettingsU2DWriteRequest_ba727209a8: Codable, Sendable, RemoteModelMetadata {
   public var agentSettings: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1> = .missing
   public var autoArchiveDoneAfterDays: RemoteField<Int64> = .missing
   public var autoMarkDoneOnPrMerge: RemoteField<Bool> = .missing
+  public var bloodFrontend: RemoteField<Bool> = .missing
+  public var bloodHelpersBackend: RemoteField<RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617> = .missing
   public var commitGenEffort: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = .missing
   public var commitGenFast: RemoteField<Bool> = .missing
   public var commitGenModel: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = .missing
@@ -237,6 +239,8 @@ public struct RoutesettingsU2DWriteRequest_0c26efb185: Codable, Sendable, Remote
     .init(wireName: "agentSettings", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DAgentSettings_deb61378c1", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "autoArchiveDoneAfterDays", typeName: "Int64", required: false, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "autoMarkDoneOnPrMerge", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "bloodFrontend", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "bloodHelpersBackend", typeName: "RoutesettingsU2DReadResponseU2DSettingsU2DBloodHelpersBackend_23db96c617", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "commitGenEffort", typeName: "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "commitGenFast", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "commitGenModel", typeName: "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
@@ -303,6 +307,8 @@ public struct RoutesettingsU2DWriteRequest_0c26efb185: Codable, Sendable, Remote
     case agentSettings = "agentSettings"
     case autoArchiveDoneAfterDays = "autoArchiveDoneAfterDays"
     case autoMarkDoneOnPrMerge = "autoMarkDoneOnPrMerge"
+    case bloodFrontend = "bloodFrontend"
+    case bloodHelpersBackend = "bloodHelpersBackend"
     case commitGenEffort = "commitGenEffort"
     case commitGenFast = "commitGenFast"
     case commitGenModel = "commitGenModel"

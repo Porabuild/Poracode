@@ -53,6 +53,7 @@ resources/locked-computer-use/
 resources/service-launcher/
 resources/pty-job-owner/
 resources/execd/
+resources/blood-helpers/
 resources/hostdb-writer/
 resources/credstore/
 resources/hostd/

@@ -24,6 +24,7 @@ import { MachineSelect } from "@/renderer/components/machineScope/MachineSelect"
 import { LOCAL_NATIVE_MACHINE_KEY, machineKey } from "@/shared/machines";
 import { canonicalSettingsAgentKind } from "@/renderer/components/providers/providerManifest";
 import { normalizeAnalyticsProvider } from "@/shared/analytics/posthogPrivacy";
+import { ExperimentalSettings } from "./parts/ExperimentalSettings";
 import { ProfileSettings } from "./parts/ProfileSettings";
 import { AppearanceSettings } from "./parts/AppearanceSettings";
 import { BrowserSettings } from "./parts/BrowserSettings";
@@ -91,6 +92,7 @@ const DESKTOP_MOBILE_SECTIONS = new Set<SettingsSection>([
   "worktrees",
   "git",
   "archived",
+  "experimental",
 ]);
 
 const SECTION_VIEWS: Partial<Record<SettingsSection, () => ReactNode>> = {
@@ -237,11 +239,20 @@ function renderSection(
       : { unavailable: mcpMachine?.kind !== "local" || isRemoteSession() };
     const Page = activeSection === "git" ? GitSettings : ThreadSettings;
     section = <Page {...target} {...(hostLabel ? { hostLabel } : {})} />;
-  } else if (activeSection === "worktrees" || activeSection === "search") {
+  } else if (
+    activeSection === "worktrees" ||
+    activeSection === "search" ||
+    activeSection === "experimental"
+  ) {
     const target = mcpMachine?.desktopId
       ? { connectionKey: mcpMachine.desktopId }
       : { unavailable: mcpMachine?.kind !== "local" || isRemoteSession() };
-    const Page = activeSection === "worktrees" ? WorktreeSettings : SearchSettings;
+    const Page =
+      activeSection === "experimental"
+        ? ExperimentalSettings
+        : activeSection === "worktrees"
+          ? WorktreeSettings
+          : SearchSettings;
     section = <Page key={hostKey} {...target} />;
   } else if (activeSection === "memory" && !isRemoteSession()) {
     const target = mcpMachine?.desktopId
@@ -538,6 +549,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       activeSection === "git" ||
       activeSection === "worktrees" ||
       activeSection === "search" ||
+      activeSection === "experimental" ||
       activeSection === "threads" ||
       (activeSection === "terminal" && hasWindowsHost) ||
       (!remoteSession &&

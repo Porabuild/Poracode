@@ -30,6 +30,7 @@ export const SETTINGS_SECTIONS = [
   "archived",
   "changelog",
   "about",
+  "experimental",
   "dev",
 ] as const;
 

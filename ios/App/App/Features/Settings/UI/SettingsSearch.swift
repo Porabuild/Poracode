@@ -18,7 +18,7 @@ enum SettingsSearchField: Hashable, Sendable {
 enum SettingsSearchDestination: Hashable {
   case device(DeviceSettingsDestination)
   case host(SettingsScreenRoute)
-  case desktop, createPRAction, schedules, prWatches, hostUpdate, skills, threads, environments, plugins, search, globalMCP, integrations, diagnostics
+  case desktop, createPRAction, schedules, prWatches, hostUpdate, skills, threads, environments, plugins, search, experimental, globalMCP, integrations, diagnostics
 
   var label: (title: String, description: String?, symbol: String) {
     switch self {
@@ -34,6 +34,7 @@ enum SettingsSearchDestination: Hashable {
     case .threads: (SettingsUIStrings.threadsTitle, SettingsUIStrings.threadsDescription, "bubble.left.and.bubble.right")
     case .environments: (EnvironmentStrings.title, EnvironmentStrings.subtitle, "server.rack")
     case .plugins: (SettingsUIStrings.pluginsTitle, SettingsUIStrings.pluginsDescription, "puzzlepiece")
+    case .experimental: (SettingsUIStrings.experimentalTitle, SettingsUIStrings.experimentalBackend, "testtube.2")
     case .search: (SettingsUIStrings.searchTitle, SettingsUIStrings.searchDescription, "magnifyingglass")
     case .globalMCP: (ProjectSettingsStrings.mcpServers, nil, "server.rack")
     case .integrations: (SettingsIntegrationsStrings.title, nil, "puzzlepiece.extension")
@@ -117,10 +118,10 @@ struct SettingsSearchHit: Identifiable {
 enum NativeSettingsSearch {
   static func isActive(_ query: String) -> Bool { !query.allSatisfy(\.isWhitespace) }
 
-  static func results(_ query: String, desktopOnly: Bool, hasDesktop: Bool, offersEnvironments: Bool) -> [SettingsSearchHit] {
+  static func results(_ query: String, desktopOnly: Bool, hasDesktop: Bool, offersEnvironments: Bool, offersExperiments: Bool = false) -> [SettingsSearchHit] {
     let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
     guard !terms.isEmpty else { return [] }
-    let common: [SettingsSearchDestination] = [.schedules, .prWatches, .hostUpdate, .skills, .threads, .plugins, .search, .globalMCP]
+    let common: [SettingsSearchDestination] = [.schedules, .prWatches, .hostUpdate, .skills, .threads, .plugins, .search, .globalMCP] + (offersExperiments ? [.experimental] : [])
     let activeHostRoutes: [SettingsScreenRoute] = [.profile, .usage, .generation, .memory, .agents, .workspace]
     let routes: [SettingsSearchDestination]
     if desktopOnly {
@@ -161,13 +162,14 @@ struct SettingsSearchResults<CreatePR: View>: View {
   let gateway: any SettingsSessionGateway
   let query: String
   var desktopOnly = false
+  var offersExperiments = false
   var onSelect: (@MainActor (SettingsSearchHit) -> Void)? = nil
   @ViewBuilder let createPR: () -> CreatePR
 
   var body: some View {
     let host = session.hosts.first { $0.connectionId == session.selectedConnectionId }
     let results = NativeSettingsSearch.results(query, desktopOnly: desktopOnly, hasDesktop: selection != nil,
-      offersEnvironments: host?.hostCapabilities?.offersHostOwnedEnvironments == true)
+      offersEnvironments: host?.hostCapabilities?.offersHostOwnedEnvironments == true, offersExperiments: offersExperiments)
     if results.isEmpty {
       ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
     } else {
@@ -232,6 +234,7 @@ struct SettingsSearchDestinationView: View {
       HostPluginsManagementView { await session.currentBoundAPIClient() }
     case .search:
       SettingsSearchHostPage(session: session)
+    case .experimental: SettingsExperimentalView(session: session)
     case .globalMCP: GlobalMCPSettingsView(session: session)
     case .integrations:
       SettingsIntegrationsSessionView(

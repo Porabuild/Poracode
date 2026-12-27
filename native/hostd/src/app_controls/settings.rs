@@ -26,6 +26,8 @@ pub const PROTECTED_SETTINGS_KEYS: &[&str] = &[
     "disabledBuiltInMcpServers",
     "disabledBuiltInMcpTools",
     "privacy",
+    "bloodHelpersBackend",
+    "bloodFrontend",
     "remoteAccessEnabled",
     "remoteAccessLanAllowed",
     "remoteAccessLanEnabled",
@@ -690,6 +692,27 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use serde_json::json;
+
+    #[test]
+    fn agents_cannot_opt_in_to_a_different_runtime() {
+        let (_dir, mcp) = crate::app_controls::tests::test_mcp();
+        let before = mcp.settings.read_redacted().expect("settings");
+        for patch in [
+            json!({"bloodHelpersBackend":"blood"}),
+            json!({"bloodFrontend":true}),
+            json!({"Blood_Helpers_Backend":"blood"}),
+        ] {
+            let error = mcp
+                .settings
+                .update_settings(&patch, None)
+                .expect_err("protected runtime preference");
+            assert!(matches!(
+                error,
+                super::SettingsAuthorityError::ProtectedKey(_)
+            ));
+        }
+        assert_eq!(mcp.settings.read_redacted().expect("settings"), before);
+    }
 
     #[test]
     fn unknown_settings_are_refused_and_nothing_is_saved() {

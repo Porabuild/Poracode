@@ -7,6 +7,7 @@ import {
   Cable,
   Download,
   FlaskConical,
+  TestTubes,
   FolderGit2,
   Gauge,
   GitFork,
@@ -32,6 +33,10 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
+import {
+  experimentalSectionAvailable,
+  useExperimentalRuntime,
+} from "@/renderer/state/experimentalRuntime";
 import { isDevApp, isRemoteSession } from "@/renderer/bridge";
 import { hasClientCapability } from "@/renderer/clientRuntime";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
@@ -87,6 +92,8 @@ const NATIVE_REMOTE_SHORTCUT_SECTIONS: ReadonlySet<SettingsSection> = new Set<Se
 
 /** Whether this client shows `id`; the sidebar and every settings search share it. */
 export function isSettingsSectionVisible(id: SettingsSection, remoteSession: boolean): boolean {
+  if (id === "experimental")
+    return isDevApp() || experimentalSectionAvailable(useExperimentalRuntime.getState());
   return (
     (id !== "remoteAccess" || hasClientCapability("localBackend")) &&
     (!remoteSession ||
@@ -105,9 +112,15 @@ export function isNativeRemoteShortcutVisible(id: SettingsSection): boolean {
   return isSettingsSectionVisible(id, true) && NATIVE_REMOTE_SHORTCUT_SECTIONS.has(id);
 }
 
+export function useShowExperimentalSettings(devMode: boolean) {
+  const available = useExperimentalRuntime(experimentalSectionAvailable);
+  return devMode || available;
+}
+
 export function useSettingsNavigation() {
   const { t } = useLingui();
   const devMode = isDevApp();
+  const experimental = useShowExperimentalSettings(devMode);
   const remoteSession = isRemoteSession();
   const isSectionVisible = (id: SettingsSection) => isSettingsSectionVisible(id, remoteSession);
 
@@ -193,6 +206,15 @@ export function useSettingsNavigation() {
       sections: [
         { id: "changelog", icon: <Megaphone className="size-4" />, label: t`Changelog` },
         { id: "about", icon: <Info className="size-4" />, label: t`About` },
+        ...(experimental
+          ? [
+              {
+                id: "experimental" as const,
+                icon: <TestTubes className="size-4" />,
+                label: t`Experimental`,
+              },
+            ]
+          : []),
         ...(devMode
           ? [
               {

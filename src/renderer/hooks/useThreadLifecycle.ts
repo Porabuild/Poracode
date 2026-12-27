@@ -5,6 +5,7 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { getThreadMap } from "@/renderer/state/useThread";
 import {
   refreshPairedHostSettings,
+  refreshPairedRuntimeAvailability,
   useAnyPairedHostStaleThreadUnloadEnabled,
 } from "@/renderer/state/pairedHostSettings";
 import { currentRemoteServerGeneration } from "@/renderer/state/remoteServers/eventSocketRegistry";
@@ -31,6 +32,7 @@ export function useThreadLifecycle(storeHydrated: boolean) {
     const attempted = new Set<string>();
     const hydrateOnlineHosts = () => {
       const state = useRemoteServersStore.getState();
+      refreshPairedRuntimeAvailability();
       for (const server of state.servers) {
         const key = remoteConnectionKey(server);
         if (state.runtime[key]?.status !== "online") continue;

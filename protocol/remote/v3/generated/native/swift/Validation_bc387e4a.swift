@@ -217,7 +217,15 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_cc94936c3c2f2ead = RemoteSchema(type: "array", items: RemoteSchemas.schema_d39fe03ba59cb6d3, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_cc9733aab3f25827 = RemoteSchema(type: "object", required: Set(["body", "commentId", "expectedBody", "forgeAccount", "forgeRepository", "prNumber", "projectLocation"]), properties: ["body": RemoteSchemas.schema_36fea325bf1aca70, "commentId": RemoteSchemas.schema_97d85a5eaee82b97, "expectedBody": RemoteSchemas.schema_bf0b727f7b1c6d07, "forgeAccount": RemoteSchemas.schema_c2bb40b82b330cd4, "forgeRepository": RemoteSchemas.schema_36fea325bf1aca70, "prNumber": RemoteSchemas.schema_23e05d248383ea40, "projectLocation": RemoteSchemas.schema_080f9cc154af9e27, "threadId": RemoteSchemas.schema_97d85a5eaee82b97], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_cc9c9853f6a6bdbb = RemoteSchema(type: "object", required: Set(["activeBackend", "available", "environmentOverride", "frontendAvailable", "helpers", "requestedBackend"]), properties: ["activeBackend": RemoteSchemas.schema_23db96c617f60bff, "available": RemoteSchemas.schema_feeb8bb50144d96d, "environmentOverride": RemoteSchemas.schema_feeb8bb50144d96d, "experimentalBuild": RemoteSchemas.schema_feeb8bb50144d96d, "failedHelper": RemoteSchemas.schema_bf0b727f7b1c6d07, "fallbackReason": RemoteSchemas.schema_0c5bb71eac8bb6b8, "frontendAvailable": RemoteSchemas.schema_feeb8bb50144d96d, "helpers": RemoteSchemas.schema_cc94936c3c2f2ead, "requestedBackend": RemoteSchemas.schema_23db96c617f60bff], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -433,17 +441,9 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_d39fe03ba59cb6d3 = RemoteSchema(type: "object", required: Set(["arch", "helper", "helperVersion", "platform", "protocolVersion"]), properties: ["arch": RemoteSchemas.schema_bf0b727f7b1c6d07, "helper": RemoteSchemas.schema_bf0b727f7b1c6d07, "helperVersion": RemoteSchemas.schema_bf0b727f7b1c6d07, "platform": RemoteSchemas.schema_bf0b727f7b1c6d07, "protocolVersion": RemoteSchemas.schema_3d06117798bf5171], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_d3abf2cfac530357 = RemoteSchema(type: "string", maxLength: 2000, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_d3b15874962f1fae = RemoteSchema(type: "array", maxItems: 16, items: RemoteSchemas.schema_a6582272610b7f5d, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_d3eae3dc4ae98e61 = RemoteSchema(type: "object", required: Set(["authState", "authUsesProviderLogin", "capabilities", "installed", "presentationMode"]), properties: ["authLogoutSupported": RemoteSchemas.schema_feeb8bb50144d96d, "authMethods": RemoteSchemas.schema_cd0a57f27ae4fccb, "authState": RemoteSchemas.schema_2363c4dd0a78ce9d, "authUsesProviderLogin": RemoteSchemas.schema_feeb8bb50144d96d, "capabilities": RemoteSchemas.schema_5150e9eaab9203a2, "installationSource": RemoteSchemas.schema_36fea325bf1aca70, "installed": RemoteSchemas.schema_feeb8bb50144d96d, "loginCommand": RemoteSchemas.schema_36fea325bf1aca70, "loginCommandDisplay": RemoteSchemas.schema_36fea325bf1aca70, "preferTerminalLogin": RemoteSchemas.schema_feeb8bb50144d96d, "presentationMode": RemoteSchemas.schema_6508684ba659826b, "providerMetadata": RemoteSchemas.schema_197c2b8c01d7f4ed, "version": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_d3ebc3c9a3e4d5bc = RemoteSchema(type: "array", items: RemoteSchemas.schema_4721d11b498e9a74, unknownPolicy: .strip)
 }

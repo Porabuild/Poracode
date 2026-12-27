@@ -137,6 +137,22 @@ describe("device-local terminal settings", () => {
     ).not.toHaveProperty("sidebarShortcutOrder");
   });
 
+  it("accepts old hosts without experiments, keeps edits sparse and excludes live status from writes", () => {
+    const old = pickRemoteSettings(defaultSharedSettings);
+    delete old.bloodHelpersBackend;
+    delete old.bloodFrontend;
+    expect(remoteSettingsSchema.parse(old)).not.toHaveProperty("bloodHelpersBackend");
+    expect(
+      remoteSettingsPatchSchema.parse({ experimentalRuntime: { activeBackend: "blood" } }),
+    ).toEqual({});
+    expect(remoteSettingsPatchSchema.parse({ bloodHelpersBackend: "blood" })).toEqual({
+      bloodHelpersBackend: "blood",
+    });
+    expect(remoteSettingsPatchSchema.safeParse({ bloodHelpersBackend: "other" }).success).toBe(
+      false,
+    );
+  });
+
   it("projects the news line preference without requiring it from older hosts", () => {
     const settings = pickRemoteSettings({
       ...defaultSharedSettings,

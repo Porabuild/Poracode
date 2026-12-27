@@ -94,13 +94,20 @@ function credStoreBinaryFileName(): string {
   return process.platform === "win32" ? "poracode-credstore.exe" : "poracode-credstore";
 }
 
-function credStorePlatformDirs(): readonly string[] {
+function credStorePlatformDirs(): readonly [string, ...string[]] {
   if (process.platform === "darwin") {
     // macOS helpers stage as one universal binary; also accept the per-arch
     // id so a hand-staged darwin-<arch> artifact resolves.
     return ["darwin-universal", `darwin-${process.arch}`];
   }
   return [`${process.platform}-${process.arch}`];
+}
+
+export function bundledCredStoreBinary(
+  resources: string,
+  platformDir = credStorePlatformDirs()[0],
+): string {
+  return join(resources, "credstore", platformDir, credStoreBinaryFileName());
 }
 
 /**
@@ -127,33 +134,22 @@ function installRoots(): string[] {
   return [...roots];
 }
 
-function stagedResourceBinaryCandidates(fileName: string): string[] {
-  const candidates: string[] = [];
-  for (const root of installRoots()) {
-    for (const platformDir of credStorePlatformDirs()) {
-      candidates.push(join(root, "resources", "credstore", platformDir, fileName));
-    }
-  }
-  return candidates;
-}
-
 function credStoreBinaryCandidates(options: CredStoreCallOptions): readonly string[] {
   const candidates: string[] = [];
   const explicit = options.binaryPath ?? process.env[CREDSTORE_BIN_ENV];
   if (explicit) candidates.push(resolve(explicit));
-  const fileName = credStoreBinaryFileName();
+  const resources = installRoots().map((root) => join(root, "resources"));
   if (typeof process.resourcesPath === "string" && process.resourcesPath.length > 0) {
+    resources.unshift(process.resourcesPath);
+  }
+  for (const root of resources) {
     for (const platformDir of credStorePlatformDirs()) {
-      candidates.push(join(process.resourcesPath, "credstore", platformDir, fileName));
+      candidates.push(bundledCredStoreBinary(root, platformDir));
     }
   }
-  candidates.push(...stagedResourceBinaryCandidates(fileName));
-  for (const platformDir of credStorePlatformDirs()) {
-    candidates.push(
-      resolve(thisDirectory, "../../..", "resources", "credstore", platformDir, fileName),
-    );
-  }
-  candidates.push(resolve(thisDirectory, "../../..", "native", "target", "debug", fileName));
+  candidates.push(
+    resolve(thisDirectory, "../../..", "native", "target", "debug", credStoreBinaryFileName()),
+  );
   return candidates;
 }
 

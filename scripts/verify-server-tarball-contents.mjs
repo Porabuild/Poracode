@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import blood from "../build/blood-helpers.cjs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +77,15 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       `resources/hostdb-writer/${helperTarget}/poracode-hostdb-writer${helperExtension}`,
     );
 
+    if (blood.includeBlood()) {
+      const [platform, arch] = target.replace(/^linuxmusl-/u, "linux-").split("-");
+      for (const helper of blood.layout(platform, [arch])) {
+        required.add(`resources/blood-helpers/${helper.dir}/manifest.json`);
+        required.add(
+          `resources/blood-helpers/${helper.dir}/${helper.targets[0]}/${helper.filename}`,
+        );
+      }
+    }
     if (!advertised.has(target)) throw new Error(`native overlay does not advertise ${target}`);
   }
   return [...required].sort();

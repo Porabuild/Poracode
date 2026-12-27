@@ -285,6 +285,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_23db96c617f60bff = RemoteSchema(type: "string", literals: [.string("rust"), .string("blood")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_23e05d248383ea40 = RemoteSchema(type: "integer", maximum: 9007199254740991.0, exclusiveMinimum: 0.0, unknownPolicy: .strip)
 }
 

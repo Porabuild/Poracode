@@ -24,6 +24,8 @@ use crate::args::{RelayOptions, ServeOptions};
 use crate::doctor::{HELPERS, HelperSpec};
 use crate::resolve::{release_root, resolve_helper, resources_roots};
 use crate::status::default_host_root;
+use poracode_hello::backend::{Selection, backend_override, saved_blood};
+use poracode_hello::launch::{self, OVERRIDES};
 
 /// Direct child PID the installed Unix signal handlers forward to.
 #[cfg(unix)]
@@ -231,7 +233,13 @@ fn delegate(
     extra_env: &[(&str, &OsString)],
 ) -> i32 {
     let roots = resources_roots(None);
-    let Some(binary) = resolve_helper(spec, &roots) else {
+    let selected = if spec.name == "poracode-relay" {
+        helper_plan(&default_host_root(), &roots).and_then(|p| p.path("relay"))
+    } else {
+        None
+    };
+    let pin_relay = selected.is_some();
+    let Some(binary) = selected.or_else(|| resolve_helper(spec, &roots)) else {
         eprintln!(
             "poracode-cli: {noun} binary was not found; set {} or stage resources/{}/<target>/{}",
             spec.env, spec.resource, spec.name
@@ -250,7 +258,7 @@ fn delegate(
     }
     let mut command = Command::new(&binary);
     command.args(arguments);
-    if non_empty_env(spec.env).is_none() {
+    if pin_relay || non_empty_env(spec.env).is_none() {
         command.env(spec.env, &binary);
     }
     for (key, value) in extra_env {
@@ -334,6 +342,22 @@ fn exit_code(status: ExitStatus) -> i32 {
     1
 }
 
+/// Only installed resources (or an explicit absolute developer root) are
+/// eligible. Windows services and direct hostd launches also resolve in hostd.
+fn helper_plan(root: &Path, roots: &[std::path::PathBuf]) -> Option<Selection> {
+    if launch::pinned_service() {
+        return None;
+    }
+    let hostd = spec_for("poracode-hostd").and_then(|spec| resolve_helper(spec, roots));
+    let resources = launch::resources(hostd.as_deref())?;
+    // Explicit Rust pins the installed Rust tree even if another launch left
+    // a Blood path in the environment. Preserve normal developer discovery
+    // when the user has not selected a backend.
+    let selection = backend_override();
+    let requested = selection.unwrap_or_else(|| saved_blood(root));
+    (requested || selection.is_some()).then(|| Selection::resolve(Some(resources), requested, None))
+}
+
 /// Resolve and run `poracode-hostd --serve ...`.
 pub fn run_serve(options: &ServeOptions) -> i32 {
     let root = options.root.clone().unwrap_or_else(default_host_root);
@@ -395,14 +419,30 @@ pub fn run_serve(options: &ServeOptions) -> i32 {
             }
         }
         let roots = resources_roots(None);
+        let plan = helper_plan(&root, &roots);
+        if let Some(selected) = plan.as_ref() {
+            if selected.active() {
+                for (key, slot) in OVERRIDES {
+                    if let Some(path) = selected.path(slot) {
+                        extra_env_owned.push((key, path.into_os_string()));
+                    }
+                }
+            } else if let Some(reason) = selected.status()["fallbackReason"].as_str() {
+                extra_env_owned.push(("PORACODE_HELPER_FALLBACK", reason.into()));
+            }
+        }
         for (name, flag) in [
             ("poracode-hostdb-writer", "--hostdb-writer"),
             ("poracode-execd", "--execd"),
             ("poracode-mcp-relay", "--mcp-relay"),
+            ("poracode-credstore", "--credstore"),
         ] {
             if !has_flag(flag)
-                && let Some(spec) = spec_for(name)
-                && let Some(path) = resolve_helper(spec, &roots)
+                && let Some(path) = plan
+                    .as_ref()
+                    .and_then(|p| p.path(flag.trim_start_matches('-')))
+                    .filter(|path| path.is_file())
+                    .or_else(|| spec_for(name).and_then(|spec| resolve_helper(spec, &roots)))
             {
                 arguments.push(flag.into());
                 arguments.push(path.into_os_string());

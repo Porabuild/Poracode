@@ -1616,6 +1616,7 @@
               "ios/App/App/Features/Settings/UI/Pages/SettingsWorkspaceView.swift",
               "ios/App/App/Features/Settings/UI/Pages/SettingsGitView.swift",
               "ios/App/App/Features/Settings/UI/Pages/SettingsMemoryView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsExperimentalView.swift",
               "ios/App/App/Features/Settings/UI/Pages/SettingsSearchExclusionsView.swift",
               "ios/App/App/Features/Settings/UI/SettingsHostInformationViews.swift",
               "ios/App/App/Features/Projects/ProjectSearchSettingsView.swift",
@@ -1639,6 +1640,7 @@
           "ui": {
             "disposition": "partial",
             "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/settings/SettingsExperimentalPane.kt",
               "android/app/src/main/kotlin/com/poracode/app/ui/settings/SettingsPreferencesPane.kt"
             ],
             "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
@@ -1664,6 +1666,7 @@
               "ios/App/App/Features/Settings/UI/Pages/SettingsWorkspaceView.swift",
               "ios/App/App/Features/Settings/UI/Pages/SettingsGitView.swift",
               "ios/App/App/Features/Settings/UI/Pages/SettingsMemoryView.swift",
+              "ios/App/App/Features/Settings/UI/Pages/SettingsExperimentalView.swift",
               "ios/App/App/Features/Settings/UI/Pages/SettingsSearchExclusionsView.swift",
               "ios/App/App/Features/Settings/UI/SettingsHostInformationViews.swift",
               "ios/App/App/Features/ComposerTools/ComposerToolsView.swift",
@@ -1687,6 +1690,7 @@
           "ui": {
             "disposition": "partial",
             "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/settings/SettingsExperimentalPane.kt",
               "android/app/src/main/kotlin/com/poracode/app/ui/settings/SettingsPreferencesPane.kt"
             ],
             "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."

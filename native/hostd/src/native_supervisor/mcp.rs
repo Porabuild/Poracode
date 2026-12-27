@@ -1732,7 +1732,7 @@ fn find_mcp_relay_binary_from(
 
 pub(super) fn launch_relay_path() -> Result<String, String> {
     let exe = env::current_exe().ok();
-    let explicit = env::var_os("PORACODE_MCP_RELAY_BIN").map(PathBuf::from);
+    let explicit = crate::helper_backend::selected_path("mcp-relay");
     let helpers = env::var_os("PORACODE_WSL_HELPERS_DIR").map(PathBuf::from);
     find_mcp_relay_binary_from(exe.as_deref(), explicit.as_deref(), helpers.as_deref())
         .and_then(|path| path.into_os_string().into_string().ok())

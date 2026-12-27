@@ -135,7 +135,7 @@ function assertOutputCustody(path) {
   if (!same) throw new Error("Invalid execd output directory custody.");
 }
 
-function hello(run, executable, arch, platform = "win32") {
+export function hello(run, executable, arch, platform = "win32") {
   let value;
   try {
     value = JSON.parse(

@@ -77974,6 +77974,13 @@
           "type": "object",
           "x-poracode-unknownFields": "reject"
         },
+        "__schema15": {
+          "enum": [
+            "rust",
+            "blood"
+          ],
+          "type": "string"
+        },
         "__schema2": {
           "type": "string"
         },
@@ -78122,6 +78129,12 @@
             "autoMarkDoneOnPrMerge": {
               "type": "boolean"
             },
+            "bloodFrontend": {
+              "type": "boolean"
+            },
+            "bloodHelpersBackend": {
+              "$ref": "#/$defs/__schema15"
+            },
             "commitGenEffort": {
               "type": "string"
             },
@@ -78217,6 +78230,87 @@
             },
             "experimentJudgeSelection": {
               "$ref": "#/$defs/__schema1"
+            },
+            "experimentalRuntime": {
+              "additionalProperties": true,
+              "properties": {
+                "activeBackend": {
+                  "$ref": "#/$defs/__schema15"
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "environmentOverride": {
+                  "type": "boolean"
+                },
+                "experimentalBuild": {
+                  "type": "boolean"
+                },
+                "failedHelper": {
+                  "type": "string"
+                },
+                "fallbackReason": {
+                  "enum": [
+                    "missing",
+                    "invalid",
+                    "timeout",
+                    "unavailable",
+                    "credentials",
+                    "initialization"
+                  ],
+                  "type": "string"
+                },
+                "frontendAvailable": {
+                  "type": "boolean"
+                },
+                "helpers": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "arch": {
+                        "type": "string"
+                      },
+                      "helper": {
+                        "type": "string"
+                      },
+                      "helperVersion": {
+                        "type": "string"
+                      },
+                      "platform": {
+                        "type": "string"
+                      },
+                      "protocolVersion": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "helper",
+                      "helperVersion",
+                      "protocolVersion",
+                      "arch",
+                      "platform"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  "type": "array"
+                },
+                "requestedBackend": {
+                  "$ref": "#/$defs/__schema15"
+                }
+              },
+              "required": [
+                "requestedBackend",
+                "activeBackend",
+                "available",
+                "environmentOverride",
+                "frontendAvailable",
+                "helpers"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
             },
             "followUpBehavior": {
               "default": "steer",
@@ -79148,6 +79242,16 @@
         "autoMarkDoneOnPrMerge": {
           "type": "boolean"
         },
+        "bloodFrontend": {
+          "type": "boolean"
+        },
+        "bloodHelpersBackend": {
+          "enum": [
+            "rust",
+            "blood"
+          ],
+          "type": "string"
+        },
         "commitGenEffort": {
           "type": "string"
         },
@@ -79926,6 +80030,13 @@
           "type": "object",
           "x-poracode-unknownFields": "reject"
         },
+        "__schema15": {
+          "enum": [
+            "rust",
+            "blood"
+          ],
+          "type": "string"
+        },
         "__schema2": {
           "type": "string"
         },
@@ -80074,6 +80185,12 @@
             "autoMarkDoneOnPrMerge": {
               "type": "boolean"
             },
+            "bloodFrontend": {
+              "type": "boolean"
+            },
+            "bloodHelpersBackend": {
+              "$ref": "#/$defs/__schema15"
+            },
             "commitGenEffort": {
               "type": "string"
             },
@@ -80169,6 +80286,87 @@
             },
             "experimentJudgeSelection": {
               "$ref": "#/$defs/__schema1"
+            },
+            "experimentalRuntime": {
+              "additionalProperties": true,
+              "properties": {
+                "activeBackend": {
+                  "$ref": "#/$defs/__schema15"
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "environmentOverride": {
+                  "type": "boolean"
+                },
+                "experimentalBuild": {
+                  "type": "boolean"
+                },
+                "failedHelper": {
+                  "type": "string"
+                },
+                "fallbackReason": {
+                  "enum": [
+                    "missing",
+                    "invalid",
+                    "timeout",
+                    "unavailable",
+                    "credentials",
+                    "initialization"
+                  ],
+                  "type": "string"
+                },
+                "frontendAvailable": {
+                  "type": "boolean"
+                },
+                "helpers": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "arch": {
+                        "type": "string"
+                      },
+                      "helper": {
+                        "type": "string"
+                      },
+                      "helperVersion": {
+                        "type": "string"
+                      },
+                      "platform": {
+                        "type": "string"
+                      },
+                      "protocolVersion": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "helper",
+                      "helperVersion",
+                      "protocolVersion",
+                      "arch",
+                      "platform"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  "type": "array"
+                },
+                "requestedBackend": {
+                  "$ref": "#/$defs/__schema15"
+                }
+              },
+              "required": [
+                "requestedBackend",
+                "activeBackend",
+                "available",
+                "environmentOverride",
+                "frontendAvailable",
+                "helpers"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
             },
             "followUpBehavior": {
               "default": "steer",
@@ -102948,5 +103146,5 @@
   },
   "manifestHash": "sha256:2b332def5b5762e8efa85694c92fece352c1bf44bd70dff6ff3f044aa198fdd1",
   "protocolVersion": 17,
-  "sourceHash": "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080"
+  "sourceHash": "sha256:d7ecf980db25740d79516844c30512907bc093e5f820750e9ea6fface28b5e72"
 }
