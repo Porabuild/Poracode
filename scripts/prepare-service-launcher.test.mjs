@@ -433,7 +433,8 @@ fn main() {
         (key.starts_with("PORACODE_") || matches!(key.as_str(),"NODE_OPTIONS"|"NODE_PATH"|"ELECTRON_RUN_AS_NODE")).then_some(key)
     }).collect();
     keys.sort();
-    let report = format!("{profile}\n{}\n{}\n{}\n{}\n{}\n", helpers[0], helpers[1], helpers[2], helpers[3], keys.join(","));
+    let pinned = env::var("PORACODE_PINNED_SERVICE_V2").unwrap_or_default();
+    let report = format!("{profile}\n{}\n{}\n{}\n{}\n{}\n{pinned}\n", helpers[0], helpers[1], helpers[2], helpers[3], keys.join(","));
     fs::write(base.with_extension("report"), report).unwrap();
     let port: u16 = fs::read_to_string(base.with_extension("port")).unwrap().parse().unwrap();
     let mut socket = TcpStream::connect(("127.0.0.1",port)).unwrap();
@@ -492,6 +493,9 @@ fn main() {
       PORACODE_HOSTDB_WRITER_BIN: join(own, "wrong.exe"),
       PORACODE_EXECD_BIN: join(own, "wrong.exe"),
       PORACODE_MCP_RELAY_BIN: join(own, "wrong.exe"),
+      PORACODE_PINNED_SERVICE_V2: "0",
+      PORACODE_HELPER_BACKEND: "blood",
+      PORACODE_CREDSTORE_BIN: join(own, "wrong.exe"),
       PORACODE_UPGRADE_STAGING: "1",
       PORACODE_TEST_SECRET: "synthetic-only",
       NODE_OPTIONS: "--invalid-node-option",
@@ -589,7 +593,9 @@ fn main() {
         "PORACODE_HOSTDB_WRITER_BIN",
         "PORACODE_HOSTD_BIN",
         "PORACODE_MCP_RELAY_BIN",
+        "PORACODE_PINNED_SERVICE_V2",
       ]);
+      assert.equal(report[6], "1");
       for (const file of f.files) {
         assert.throws(() => renameSync(dirname(file), join(f.own, "moved")), /EPERM|EBUSY|EACCES/);
         assert.throws(() => writeFileSync(file, "changed"), /EPERM|EBUSY|EACCES/);

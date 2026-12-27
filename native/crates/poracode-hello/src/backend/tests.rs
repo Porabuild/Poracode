@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::error::Error;
 
 #[test]
