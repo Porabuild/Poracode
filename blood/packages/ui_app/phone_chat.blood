@@ -75,7 +75,9 @@ priv fn chip(s: Model, mut v: ui.View<Msg>, key: str, text: str, small: bool, er
         border: .Some(color), radius: 14.0
     }
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(28.0), style: v.style(bg) }) { mut v =>
-        let name = s.catalog.text(if error { "Errors" } else { "Review changes" })
+        let name:view str=if error {s.catalog.text("Errors")}
+            else if !text.is_empty() && !s.git.review.value.is_empty() {s.git.review.value}
+            else {s.catalog.text("Review changes")}
         let clear = ui.Color.clear()
         v.button_box("target", name, .Fill, .Fill, v.style(ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }),
             if error { Msg.ExpandError } else { Msg.Git(.Toggle) })

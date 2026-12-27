@@ -25,8 +25,13 @@ def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=Fa
     def git(*args):
         subprocess.run(["git", *args], env=env, cwd=project, check=True, capture_output=True)
 
+    # Fixture transcripts belong to the initial tree. Otherwise merely
+    # capturing a workflow changes Git counts on every other surface.
+    payload = workflow_transcripts(project) if workflow else None
     git("init", "--quiet", "-b", "master")
     git("add", "hello.txt", "README.md")
+    if payload is not None:
+        git("add", "--", ".test-runtime")
     git("-c", "user.name=Example", "-c", "user.email=example@invalid.test", "commit", "-qm", "Initial project")
     subprocess.run(["node", "--no-warnings", str(SCRIPTS / "seed-poracode-smoke-db.mjs"),
                     "--baseDir", str(data), "--projectDir", str(project), "--fork-fixture", "--reset"],
@@ -53,8 +58,8 @@ def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=Fa
                     raise ValueError("Missing server fixture project")
             if rich:
                 seed_tools(db, date)
-            if workflow:
-                seed_workflow(db, project, date)
+            if payload is not None:
+                seed_workflow(db, payload, date)
     finally:
         db.close()
 
@@ -108,7 +113,8 @@ def ready(owner: subprocess.Popen, session: Path):
         time.sleep(0.25)
     raise RuntimeError("The managed mock app did not become ready. See tmp/blood/visual-launch.log")
 
-def seed_workflow(db: sqlite3.Connection, project: Path, date: str):
+
+def workflow_transcripts(project: Path) -> dict:
     """Persist an authorized, already-finished run. Never start a provider."""
     session = project / ".test-runtime"
     run_id = "run-1"
@@ -131,8 +137,11 @@ def seed_workflow(db: sqlite3.Connection, project: Path, date: str):
     manifest = {"runId": run_id, "status": "completed", "phases": phases, "workflowProgress": progress}
     (session / f"workflows/{run_id}.json").write_text(json.dumps(manifest))
     metadata = {"runId": run_id, "transcriptDir": str(directory), "summary": "Check the draft"}
-    payload = {"name": "Workflow", "status": "success", "isSubAgent": True, "workflow": metadata,
-               "args": {"description": "Check the draft"}, "result": "Review finished."}
+    return {"name": "Workflow", "status": "success", "isSubAgent": True, "workflow": metadata,
+            "args": {"description": "Check the draft"}, "result": "Review finished."}
+
+
+def seed_workflow(db: sqlite3.Connection, payload: dict, date: str):
     db.execute("""INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention,
                 can_resume_with_config, presentation_mode, created_at, updated_at, sort_order)
                 SELECT 'sample-workflow', project_id, 'Draft workflow', agent_kind, config,

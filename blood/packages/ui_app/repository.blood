@@ -37,7 +37,37 @@ pub enum GitMessage {
     Sync { index: u64 }
 }
 
+/// Review changes exposes both totals even when one side is visually
+/// folded. Cache the localized description when host data changes.
+pub struct ReviewLabel {
+    pub title:str=""
+    pub additions:u64=0
+    pub deletions:u64=0
+    pub value:str=""
+}
+
+priv fn refresh_review_label(mut s:Model) {
+    let plus=0u64
+    let minus=0u64
+    if s.page==.Conversation && s.connection.phase==.Live {
+        let id=s.connection.timeline.thread
+        if s.connection.workspace.summaries.get_view(id) is .Some(summary) {
+            plus=summary.additions
+            minus=summary.deletions
+        } else if !thread_changes(s,id).is_empty() {
+            let status=s.git.repo.snapshot.status
+            plus=std.num.max(0i64,status.additions).to_u64()
+            minus=std.num.max(0i64,status.deletions).to_u64()
+        }
+    }
+    let label=s.catalog.text("Review changes")
+    if s.git.review.additions==plus && s.git.review.deletions==minus && s.git.review.title==label {return}
+    let value=if plus==0 && minus==0 {""} else {"$label, +$plus -$minus"}
+    s.git.review=ReviewLabel {title:label.to_owned(),additions:plus,deletions:minus,value:move value}
+}
+
 pub struct GitPanel {
+    pub review:ReviewLabel=ReviewLabel {}
     pub visible: bool = false
     pub files: bool = false
     pub staged_closed: bool = false
@@ -76,6 +106,7 @@ priv fn save_message(mut panel: GitPanel) {
 }
 
 pub fn Model.refresh_repository(mut s: Model) {
+    defer {refresh_review_label(mut s)}
     if s.connection.phase != .Live { return }
     let .Some(index) = s.project_index() else { return }
     let project = s.connection.workspace.projects[index]

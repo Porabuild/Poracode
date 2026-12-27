@@ -52,6 +52,24 @@ test "compact usage has an iconless ring and a separate preview for the active a
     h.model.reconcile()
     h.redraw()
     assert h.speak("$stage/chips/diff/target").contains("Review changes")
+    for (add,remove,label) in [(5u64,0u64,"+5 -0"),(0u64,7u64,"+0 -7"),(3u64,91u64,"+3 -91")] {
+        h.model.connection.workspace.summaries.insert("thread-fixture-001",protocol.Summary {
+            repo:true,branch:"main",counts:protocol.change_count(add.to_i64(),remove.to_i64()),
+            additions:add,deletions:remove,ahead:0,behind:0,pr:"null",raw:"{}"
+        })
+        h.model.reconcile()
+        h.redraw()
+        let _=h.settle(90)
+        assert h.speak("$stage/chips/diff/target").contains("Review changes, $label")
+        let allocations=std.perf.heap_allocs()
+        redraw_summary(mut h)
+        assert std.perf.heap_allocs()==allocations
+    }
+    h.model.connection.workspace.summaries.clear()
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.git.review.value.is_empty()
+    assert !h.speak("$stage/chips/diff/target").contains("+3 -91")
 }
 
 test "permission glyph levels follow the full host policy ordering, including a binary control" {
