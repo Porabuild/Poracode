@@ -1,0 +1,118 @@
+namespace ui_app
+
+priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.PickerState,width:f32,busy:bool,kind:str) {
+    if kind!="font_ui" && kind!="font_code" {
+        hero.select(mut v,key,label,picker,s.theme,hero.Picker {width,rows:6,disabled:busy}) {move event=>
+            .Appearance(.Picker {kind:kind.clone(),event:move event})
+        }
+        return
+    }
+    let spec=hero.Picker {width:std.f32.max(64.0,width-24.0),rows:6,disabled:busy,
+        invalid:!protocol.valid_font_family(picker.data.query().to_owned())}
+    v.row("family",ui.Box {w:.Fixed(width),h:.Fixed(36.0),align:.Center}) {mut v=>
+        let field=v.scope_id().child(key)
+        let trigger=field.child("field").child("control").child("action")
+        let first=field.child("place").child("panel").child("menu").child("rows").index(0)
+        hero.combo_box(mut v,key,label,picker,s.theme,spec) {move event=>
+            .Appearance(.Picker {kind:kind.clone(),event:move event})
+        }
+        if picker.overlay.open && picker.data.len()==0 {
+            v.key(.Enter,ui.Mods {},.Appearance(.FontCommit {kind:kind.clone()}))
+        }
+        let event=if picker.overlay.open {hero.PickerEvent.Close} else {hero.PickerEvent.Open {trigger,first,active:.Some(0)}}
+        action(mut v,"suggestions",s.catalog.text("Show font suggestions"),"",s.theme,
+            ActionStyle {icon:.Some(.ChevronDown),height:36.0,width:24.0,center:true,label:false,inset:0.0,muted:true,disabled:busy},
+            .Appearance(.Picker {kind:kind.clone(),event}))
+    }
+}
+
+pub fn typography_section(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let t=s.theme
+    let busy=appearance_busy(s)
+    let narrow=width<520.0
+    let phone=compact(s.surface,v.width())
+    v.col("typography",ui.Box {gap:8.0}) { mut v =>
+        section_heading(s,mut v,"heading","Typography")
+        v.col("rows",ui.Box {gap:0.0,style:v.style(setting_surface(s.theme))}) { mut v =>
+            v.col("ui-font",ui.Box {pad:ui.Insets.xy(16.0,14.0),gap:10.0}) { mut v =>
+                let font_w=if narrow {std.f32.max(120.0,width-44.0)} else {240.0}
+                let size_w=if narrow {120.0} else {100.0}
+                if narrow {
+                    v.col("head",ui.Box {gap:8.0}) { mut v =>
+                        v.col("copy",ui.Box {gap:2.0}) { mut v =>
+                            row_title(s,mut v,"title",s.catalog.text("Interface & chat font"),true)
+                            row_desc(s,mut v,"description",s.catalog.text("Font family and base text size for chat messages."),true)
+                        }
+                        v.col("controls",ui.Box {gap:8.0}) { mut v =>
+                            font_select(s,mut v,"font",s.catalog.text("Interface & chat font"),s.appearance_ui.font_ui,font_w,busy,"font_ui")
+                            font_select(s,mut v,"size",s.catalog.text("GUI chat font size"),s.appearance_ui.font_size,size_w,busy,"font_size")
+                        }
+                    }
+                } else {
+                    v.row("head",ui.Box {gap:12.0,align:.Center}) { mut v =>
+                        v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                            row_title(s,mut v,"title",s.catalog.text("Interface & chat font"),phone)
+                            row_desc(s,mut v,"description",s.catalog.text("Font family and base text size for chat messages."),phone)
+                        }
+                        v.row("controls",ui.Box {gap:8.0,align:.Center,w:.Hug}) { mut v =>
+                            font_select(s,mut v,"font",s.catalog.text("Interface & chat font"),s.appearance_ui.font_ui,font_w,busy,"font_ui")
+                            font_select(s,mut v,"size",s.catalog.text("GUI chat font size"),s.appearance_ui.font_size,size_w,busy,"font_size")
+                        }
+                    }
+                }
+                v.col("preview",ui.Box {pad:ui.Insets.xy(14.0,10.0),gap:4.0,style:v.style(ui.Style {
+                    bg:.Some(hero.ink(t.background)),radius:6.0,border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.15))),border_w:1.0
+                })}) { mut v =>
+                    v.decorative()
+                    let text="${s.catalog.text("Updated the layout tokens in")} SettingsForm.tsx ${s.catalog.text("and verified alignment across light and dark themes.")}"
+                    hero.text(mut v,"sample",text,t,hero.Text {size:s.chat_size,width:.Fill,line_height:s.chat_size*1.55})
+                }
+            }
+            v.col("code-font",ui.Box {pad:ui.Insets.xy(16.0,14.0),gap:10.0}) { mut v =>
+                let font_w=if narrow {std.f32.max(120.0,width-44.0)} else {240.0}
+                if narrow {
+                    v.col("head",ui.Box {gap:8.0}) { mut v =>
+                        v.col("copy",ui.Box {gap:2.0}) { mut v =>
+                            row_title(s,mut v,"title",s.catalog.text("Code font"),true)
+                            row_desc(s,mut v,"description",s.catalog.text("Monospace font for code blocks, inline code, and diffs."),true)
+                        }
+                        font_select(s,mut v,"font",s.catalog.text("Code font"),s.appearance_ui.font_code,font_w,busy,"font_code")
+                    }
+                } else {
+                    v.row("head",ui.Box {gap:12.0,align:.Center}) { mut v =>
+                        v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                            row_title(s,mut v,"title",s.catalog.text("Code font"),phone)
+                            row_desc(s,mut v,"description",s.catalog.text("Monospace font for code blocks, inline code, and diffs."),phone)
+                        }
+                        font_select(s,mut v,"font",s.catalog.text("Code font"),s.appearance_ui.font_code,font_w,busy,"font_code")
+                    }
+                }
+                v.col("preview",ui.Box {gap:0.0,style:v.style(ui.Style {
+                    bg:.Some(hero.ink(t.background)),radius:6.0,border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.15))),border_w:1.0,clip_children:true
+                })}) { mut v =>
+                    v.row("bar",ui.Box {pad:ui.Insets.xy(12.0,6.0),align:.Center,gap:6.0}) { mut v =>
+                        v.decorative()
+                        hero.text(mut v,"file","src/formatUser.ts",t,hero.Text {size:11.0,muted:true,width:.Fill})
+                        hero.text(mut v,"minus","-1",t,hero.Text {size:11.0,color:.Some(t.danger)})
+                        hero.text(mut v,"plus","+1",t,hero.Text {size:11.0,color:.Some(t.success)})
+                    }
+                    v.col("lines",ui.Box {pad:ui.Insets.xy(12.0,6.0),gap:0.0}) { mut v =>
+                        v.decorative()
+                        hero.text(mut v,"line1"," 1  export function formatUser(user: User) {",t,hero.Text {size:12.0,face:ui.FACE_MONO,width:.Fill,line_height:20.0})
+                        hero.text(mut v,"line2"," 2  return user.name.toUpperCase();",t,hero.Text {size:12.0,face:ui.FACE_MONO,width:.Fill,line_height:20.0,color:.Some(t.danger)})
+                        hero.text(mut v,"line3"," 2  return user.name <user.email>; // 0O 1lI",t,hero.Text {size:12.0,face:ui.FACE_MONO,width:.Fill,line_height:20.0,color:.Some(t.success)})
+                        hero.text(mut v,"line4"," 3  }",t,hero.Text {size:12.0,face:ui.FACE_MONO,width:.Fill,line_height:20.0,muted:true})
+                    }
+                }
+            }
+            v.row("word-wrap",ui.Box {pad:row_padding(s,phone),gap:16.0,align:.Center}) { mut v =>
+                v.col("copy",ui.Box {gap:2.0,w:.Fill}) { mut v =>
+                    row_title(s,mut v,"title",s.catalog.text("Word wrap"),phone)
+                    row_desc(s,mut v,"description",s.catalog.text("Wrap long lines in code blocks and diffs."),phone)
+                }
+                hero.switch(mut v,"toggle",s.catalog.text("Word wrap"),s.appearance.code_wrap,t,hero.Choice {compact:true,disabled:busy},
+                    .Appearance(.WordWrap {value:!s.appearance.code_wrap}))
+            }
+        }
+    }
+}

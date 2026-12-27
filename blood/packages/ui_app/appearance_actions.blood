@@ -1,0 +1,273 @@
+namespace ui_app
+
+pub fn Model.appearance_action(mut s:Model, action:AppearanceAction, mut cmds:ui.Cmds<Msg>) {
+    match action {
+        .Mode { value }=>{
+            if value!="system" && value!="light" && value!="dark" {return}
+            if s.appearance.mode==value || s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"themeMode",std.json.encode(value))
+        }
+        .SelectTheme { id }=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            if s.appearance.preset==id {return}
+            if protocol.find_theme(s.appearance.presets,id) is .None && protocol.find_theme(s.appearance.custom,id) is .None {return}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"themePreset",std.json.encode(id))
+        }
+        .Expand=>{s.appearance.expanded=!s.appearance.expanded}
+        .Restore=>{
+            let remote=appearance_remote(s)
+            let _=s.appearance.restore_defaults(mut s.prefs,mut s.connection,remote)
+        }
+        .MoveOption {width,index}=>{
+            if index>=3 || s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let value=if width {["standard","wide","full"][index].clone()} else {["compact","comfortable","spacious"][index].clone()}
+            let key=if width {"chatWidth"} else {"uiDensity"}
+            cmds.focus(appearance_choice_id(width,index))
+            if value!=if width {s.appearance.chat_width} else {s.appearance.density} {
+                let _=s.appearance.save_preference(mut s.prefs,mut s.connection,key,std.json.encode(value))
+            }
+        }
+        .ChatWidth { value }=>{
+            if value!="standard" && value!="wide" && value!="full" {return}
+            if s.prefs.pending || !s.appearance.queue.is_empty() || s.appearance.chat_width==value {return}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"chatWidth",std.json.encode(value))
+        }
+        .Density { value }=>{
+            if value!="compact" && value!="comfortable" && value!="spacious" {return}
+            if s.prefs.pending || !s.appearance.queue.is_empty() || s.appearance.density==value {return}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"uiDensity",std.json.encode(value))
+        }
+        .Contrast { value }=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let next=std.num.clamp(std.f32.round(value).to_i64(),80i64,140i64).to_u64()
+            if next==s.appearance.contrast {return}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"interfaceContrast","$next")
+        }
+        .Badges { value }=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() || s.appearance.colorful_badges==value {return}
+            let encoded=if value {"true"} else {"false"}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"colorfulProjectBadges",encoded)
+        }
+        .Translucent { value }=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() || s.appearance.translucent==value {return}
+            let encoded=if value {"true"} else {"false"}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"sidebarTranslucency",encoded)
+        }
+        .WordWrap { value }=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() || s.appearance.code_wrap==value {return}
+            let encoded=if value {"true"} else {"false"}
+            let _=s.appearance.save_preference(mut s.prefs,mut s.connection,"codeWordWrap",encoded)
+        }
+        .Tint { value }=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let next=std.num.clamp(std.f32.round(value).to_i64(),0i64,100i64).to_u64()
+            let dark=appearance_dark(s)
+            let _=s.appearance.set_tint(mut s.prefs,mut s.connection,dark,.Some(next))
+        }
+        .ResetTint=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let dark=appearance_dark(s)
+            let _=s.appearance.set_tint(mut s.prefs,mut s.connection,dark,.None)
+        }
+        .FontCommit {kind}=>{
+            if kind!="font_code" && kind!="font_ui" {return}
+            let picker=if kind=="font_code" {s.appearance_ui.font_code} else {s.appearance_ui.font_ui}
+            if !picker.overlay.open {return}
+            let candidate=protocol.trim_js(picker.data.query().to_owned())
+            if !protocol.valid_font_family(candidate) {return}
+            let family=if kind=="font_ui" && std.text.lower(candidate)==std.text.lower(s.catalog.text("System UI").to_owned()) {
+                protocol.SYSTEM_UI_FONT.clone()
+            } else {candidate}
+            let key=if kind=="font_code" {"codeFontFamily"} else {"uiFontFamily"}
+            if s.appearance.save_preference(mut s.prefs,mut s.connection,key,std.json.encode(family)) {
+                s.appearance_sync_pickers()
+                cmds.focus(ui.Id.none())
+            }
+        }
+        .Picker { kind, event }=>{
+            if kind=="font_ui" {
+                if s.appearance_ui.pick_font_ui(event,mut cmds) is .Some(key) {
+                    if key=="other" {
+                        s.appearance.open_font("ui",s.appearance.ui_font.clone())
+                        s.appearance_sync_pickers()
+                    } else if !s.prefs.pending && s.appearance.queue.is_empty() {
+                        let value=if key=="default" {""} else if key.starts_with("font:") {key[5..key.len()].clone()} else {""}
+                        if value!=s.appearance.ui_font && s.appearance.save_preference(mut s.prefs,mut s.connection,"uiFontFamily",std.json.encode(value)) {
+                            // The pending commit disables further edits until the platform reply.
+                        } else {s.appearance_sync_pickers()}
+                    } else {s.appearance_sync_pickers()}
+                }
+                return
+            }
+            if kind=="font_code" {
+                if s.appearance_ui.pick_font_code(event,mut cmds) is .Some(key) {
+                    if key=="other" {
+                        s.appearance.open_font("code",s.appearance.code_font.clone())
+                        s.appearance_sync_pickers()
+                    } else if !s.prefs.pending && s.appearance.queue.is_empty() {
+                        let value=if key=="default" {""} else if key.starts_with("font:") {key[5..key.len()].clone()} else {""}
+                        if value!=s.appearance.code_font && s.appearance.save_preference(mut s.prefs,mut s.connection,"codeFontFamily",std.json.encode(value)) {
+                        } else {s.appearance_sync_pickers()}
+                    } else {s.appearance_sync_pickers()}
+                }
+                return
+            }
+            if kind=="font_size" {
+                if s.appearance_ui.pick_font_size(event,mut cmds) is .Some(key) {
+                    if !s.prefs.pending && s.appearance.queue.is_empty() {
+                        let size=std.num.parse_u64(key) catch {
+                            std.Malformed { .. } => s.appearance.gui_font
+                            std.Overflow { .. } => s.appearance.gui_font
+                        }
+                        if size!=s.appearance.gui_font && size>=8 && size<=20 &&
+                            s.appearance.save_preference(mut s.prefs,mut s.connection,"guiChatFontSize",key) {
+                        } else {s.appearance_sync_pickers()}
+                    } else {s.appearance_sync_pickers()}
+                }
+                return
+            }
+            if kind=="palette" {
+                if s.appearance_ui.pick_palette(event,mut cmds) is .Some(key) {
+                    if key=="light" || key=="dark" {
+                        let editor=std.mem.replace(mut s.appearance.editor,.None)
+                        if editor is .Some(ed) {
+                            ed.mode=key.clone()
+                            s.appearance.editor=.Some(move ed)
+                        }
+                        s.appearance.palette_mode=key.clone()
+                        s.appearance_ui.color_key=""
+                        s.appearance_ui.color_state=.None
+                    }
+                }
+                return
+            }
+        }
+        .Create=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let label=s.catalog.text("My theme").to_owned()
+            let mode=appearance_mode_name(s)
+            s.appearance.begin_create(label,mode)
+            s.appearance_editor_ui()
+        }
+        .Import=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            s.appearance.begin_import()
+            s.appearance_ui.color_key=""
+            s.appearance_ui.color_state=.None
+        }
+        .Edit=>{
+            if s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let mode=appearance_mode_name(s)
+            if s.appearance.begin_edit(mode) {s.appearance_editor_ui()}
+        }
+        .DeleteOpen { id }=>{
+            if protocol.find_theme(s.appearance.custom,id) is .Some(_) {s.appearance.delete_id=id.clone()}
+        }
+        .DeleteClose=>s.appearance.delete_id=""
+        .DeleteConfirm=>{
+            if s.appearance.delete_id.is_empty() || s.prefs.pending || !s.appearance.queue.is_empty() {return}
+            let id=s.appearance.delete_id.clone()
+            let _=s.appearance.delete_theme(mut s.prefs,mut s.connection,id)
+        }
+        .EditorClose=>{
+            s.appearance.close_editor()
+            s.appearance_editor_ui()
+        }
+        .EditorName { value }=>{
+            let editor=std.mem.replace(mut s.appearance.editor,.None)
+            if editor is .Some(ed) {
+                if protocol.utf16_len(value)<=80 {
+                    ed.name=value.clone()
+                    ed.save_error=false
+                }
+                s.appearance.editor=.Some(move ed)
+            }
+        }
+        .EditorColor { key, value }=>{
+            let trimmed=protocol.trim_js(value)
+            if trimmed.len()>7 {return}
+            s.appearance_set_color(key,trimmed)
+        }
+        .EditorFill { value }=>{
+            let editor=std.mem.replace(mut s.appearance.editor,.None)
+            if editor is .Some(ed) {
+                ed.set_fill(value)
+                s.appearance.editor=.Some(move ed)
+            }
+        }
+        .EditorSave=>{
+            if s.appearance.save_editor(mut s.prefs,mut s.connection) {s.appearance_editor_ui()}
+        }
+        .EditorExport=>{
+            if s.appearance.export_editor() is .Some(text) {
+                let _=s.appearance.queue_export(text)
+            }
+        }
+        .ColorOpen { key }=>{
+            let raw=editor_color_value(s.appearance,key)
+            let state=hero.ColorPickerState {value:parse_picker_color(raw),draft:.None,invalid:false}
+            s.appearance_ui.color_key=key.clone()
+            s.appearance_ui.color_state=.Some(move state)
+        }
+        .ColorClose=>{
+            s.appearance_ui.color_key=""
+            s.appearance_ui.color_state=.None
+        }
+        .ColorSet { key, value }=>{
+            if s.appearance_ui.color_key!=key {return}
+            let next=std.text.ascii_lower_str(value.to_hex())
+            s.appearance_set_color(key,next)
+        }
+        .ColorHex { key, event }=>{
+            if s.appearance_ui.color_key!=key {return}
+            let taken=std.mem.replace(mut s.appearance_ui.color_state,.None)
+            let .Some(state)=taken else {return}
+            let is_commit=event is .Commit
+            let is_cancel=event is .Cancel
+            state.apply(event,mut cmds)
+            if is_cancel {
+                s.appearance_ui.color_key=""
+                s.appearance_ui.color_state=.None
+                return
+            }
+            if is_commit {
+                if !state.invalid {
+                    let next=std.text.ascii_lower_str(state.value.to_hex())
+                    s.appearance_update_editor(key,next)
+                    let updated=hero.ColorPickerState {value:state.value,draft:.None,invalid:false}
+                    s.appearance_ui.color_state=.Some(updated)
+                } else {s.appearance_ui.color_state=.Some(state)}
+                return
+            }
+            if state.draft is .Some(raw) {
+                let trimmed=protocol.trim_js(raw)
+                if protocol.hex_color(trimmed) {
+                    let parsed=parse_picker_color(trimmed)
+                    let updated=hero.ColorPickerState {value:parsed,draft:.Some(trimmed.clone()),invalid:false}
+                    s.appearance_ui.color_state=.Some(updated)
+                    s.appearance_update_editor(key,trimmed)
+                } else {
+                    let updated=hero.ColorPickerState {value:state.value,draft:.Some(trimmed.clone()),invalid:true}
+                    s.appearance_ui.color_state=.Some(updated)
+                }
+            } else {s.appearance_ui.color_state=.Some(state)}
+        }
+        .ContrastToggle=>s.appearance.contrast_open=!s.appearance.contrast_open
+        .FontOpen { kind }=>{
+            let value=if kind=="ui" {s.appearance.ui_font.clone()} else {s.appearance.code_font.clone()}
+            s.appearance.open_font(kind,value)
+        }
+        .FontClose=>s.appearance.close_font()
+        .FontEdit { value }=>{
+            if protocol.utf16_len(value)<=1024 {
+                s.appearance.font_draft=value.clone()
+                s.appearance.font_error=false
+            }
+        }
+        .FontSave=>{
+            if s.appearance.save_font(mut s.prefs,mut s.connection) {
+                s.appearance_sync_pickers()
+            }
+        }
+    }
+}

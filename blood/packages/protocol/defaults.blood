@@ -13,6 +13,20 @@ pub const BACKFILL_COMMAND_IDS: str = r#"["composer.toggle-work-plan","composer.
 pub const TOGGLE_FAST_DEFAULT: str = r#"{"key":"Ctrl+Shift+F","mac":"Meta+Shift+F"}"#
 pub const TOGGLE_FAST_LEGACY_DEFAULT: str = r#"{"key":"Ctrl+F","mac":"Meta+F"}"#
 
+pub fn badge_colors(slot:u64) -> (u32,u32) {
+    match slot {
+        0 => (0xc2410cff,0xfdba7473)
+        1 => (0xa16207ff,0xfde04773)
+        2 => (0x0e7490ff,0x67e8f973)
+        3 => (0x15803dff,0x86efac73)
+        4 => (0xb91c1cff,0xfca5a573)
+        5 => (0xbe185dff,0xf9a8d473)
+        6 => (0x2563ebff,0x93c5fd73)
+        7 => (0x7c3aedff,0xd8b4fe73)
+        _ => (0x3f3f46ff,0xd4d4d859)
+    }
+}
+
 priv fn expanded_upper(point: u32) -> str {
     match point {
         223 => "SS"

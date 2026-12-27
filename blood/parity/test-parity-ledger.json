@@ -23687,9 +23687,12 @@
         "clears inline overrides for default values",
         "applies full chat width, system UI font stack, and CSS-safe hex escaping"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["appearance-choices"],
+        "2": ["appearance-choices"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/theme/baseControlStyles.test.ts",
@@ -23769,9 +23772,16 @@
         "boots from the previous cache shape and ignores corrupt new palettes",
         "derives muted text against the actual $mode content background"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["device-themes"],
+        "2": ["device-themes"],
+        "4": ["device-themes"],
+        "5": ["device-themes"],
+        "6": ["device-themes"],
+        "7": ["device-themes"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/theme/keyboardFieldFocus.test.ts",
@@ -23837,9 +23847,14 @@
         "sets the variant's anchor color and follows appearance",
         "clears managed overrides for the base default theme"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["preset-variants"],
+        "2": ["preset-variants"],
+        "6": ["preset-variants"],
+        "7": ["preset-variants"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/thinkingAnimator.test.tsx",
@@ -29076,9 +29091,17 @@
         "shows translucent sidebar with browser copy while hiding native frosting in remote sessions",
         "shows one row of themes by default, keeps a deep selection visible, and toggles Show more"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["appearance-choices"],
+        "2": ["appearance-choices"],
+        "3": ["appearance-choices"],
+        "4": ["appearance-choices"],
+        "5": ["appearance-choices"],
+        "6": ["appearance-choices"],
+        "7": ["appearance-choices"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.test.tsx",
@@ -29169,9 +29192,20 @@
         "does not reopen a stale imported theme after Create and Cancel",
         "imports with a fresh id and rejects unsupported files"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["custom-theme-editor"],
+        "2": ["custom-theme-editor"],
+        "3": ["custom-theme-editor"],
+        "4": ["custom-theme-editor"],
+        "5": ["custom-theme-editor"],
+        "6": ["custom-theme-editor"],
+        "7": ["custom-theme-editor"],
+        "8": ["custom-theme-editor"],
+        "9": ["custom-theme-editor"],
+        "10": ["custom-theme-editor"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.test.tsx",

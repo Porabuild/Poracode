@@ -68,6 +68,7 @@ pub enum Msg {
     Project { index: u64 }
     Thread { index: u64 }
     Settings
+    Appearance {action:AppearanceAction}
 }
 
 pub struct Model {
@@ -92,6 +93,11 @@ pub struct Model {
     pub sidebar: bool = true
     pub title: str = "Home"
     pub prefs:state.Preferences = state.Preferences {}
+    pub appearance:state.Appearance=state.Appearance {}
+    pub appearance_ui:AppearanceUi
+    pub platform:str="linux"
+    pub remote_session:bool=false
+    pub native_material:bool=false
     pub form:state.SettingsForm = state.SettingsForm {}
     pub project_options:state.ProjectOptions = state.ProjectOptions.new()
     pub links:state.SidebarLinks=state.SidebarLinks {}
@@ -132,7 +138,9 @@ pub fn new(surface: Surface, dark: bool) -> Model {
 }
 
 pub fn for_platform(surface: Surface, dark: bool, platform: str) -> Model {
-    Model { surface, theme: palette(dark), keys: ShortcutMap.defaults(platform) }
+    let appearance_ui=AppearanceUi.new()
+    appearance_ui.system_dark=dark
+    Model {surface,theme:palette(dark),keys:ShortcutMap.defaults(platform),platform:platform.clone(),appearance_ui}
 }
 
 pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }
@@ -141,6 +149,7 @@ impl ui.App<Msg> for Model {
     fn draw(s: Model, mut v: ui.View<Msg>) {
         if s.connection.phase == .Live || s.connection.revision > 0 {
             v.stack("surface", ui.Box { h: .Fill }) { mut v => workspace(s, mut v) }
+            if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}
             return
         }
         let t = s.theme
@@ -273,6 +282,7 @@ impl ui.App<Msg> for Model {
             .ExpandTool { position, revision } => s.connection.expand_tool(position,revision)
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
             .Options(action) => s.options_action(action)
+            .Appearance(action)=>s.appearance_action(action,mut cmds)
             .Pins(e)=>s.edit_sidebar(e,mut cmds)
             .SidebarLink {index,generation}=>s.visit_link(index,generation)
             .Overflow(skip)=>{s.navigation.skip=skip;s.navigation.menu=.Overflow}

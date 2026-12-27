@@ -14,6 +14,8 @@ priv struct Delivery {
     public_notes:bool = false
     preferences:bool = false
     learning:bool=false
+    theme_import:bool=false
+    theme_export:bool=false
     picture:Option<image.Image> = .None
     data: str = ""
     pin: str = ""
@@ -115,11 +117,17 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     defer scene.close()
     hero.scene.reserve_motion(mut scene)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    model.native_material=model.platform=="darwin" || model.platform=="win32"
+    let style=WindowStyle {}
     let armed = false
     let reading_notes=false
     while sh.is_open() {
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if reply.theme_import || reply.theme_export {
+                if theme_result(mut model,reply) {scene.invalidate()}
+                continue
+            }
             if reply.picture is .Some(pixels) {
                 let key=reply.serial.to_u32()
                 if ready_file(files,key) {
@@ -178,6 +186,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.selection.finish(serial,copied)
             scene.invalidate()
         }
+        if theme_io(mut model,jobs) {scene.invalidate()}
         if file_actions(mut model,mut sh,files,jobs) {scene.invalidate()}
         if model.managed && jobs.len()<16 && model.additions.learning.take(model.connection) is .Some(job) {
             let id=job.revision
@@ -195,12 +204,14 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         if model.releases.reload {
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
+        if sync_window_style(mut style,mut sh,mut model) {scene.invalidate()}
         let pre_tick=model.pullreq.revision
         model.tick_reads(std.sys.Clock.now()/1000000)
         if pre_tick!=model.pullreq.revision {scene.invalidate()}
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
         model.track_controls(scene)
+        sh.core.sidebar_w=if ui_app.glass_enabled(model) {ui_app.glass_width(scene)} else {0.0}
         while inbox.len() < 24 && model.connection.take() is .Some(req) {
             if req.upload is .Some(part) {dispatch_upload(files,part.handle,req.serial)}
             if inbox.try_send(move req).is_err() { return 1 }

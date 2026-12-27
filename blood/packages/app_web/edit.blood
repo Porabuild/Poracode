@@ -59,6 +59,25 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
             }
         }
     }
+    if s.model.page==.Settings && s.model.directory.active=="appearance" {
+        for node in mut s.surface.controls {
+            if node.role==8u8 && ui_app.appearance_font(node.id) {
+                node.reserved=node.reserved | 4096u16
+            } else if node.role==7u8 && ui_app.appearance_more(node.id) {
+                node.reserved=node.reserved | 8192u16
+                if s.model.appearance.expanded {node.flags=node.flags | ui.EXPANDED}
+            } else if (node.role==4u8 || node.role==7u8) && (node.flags & ui.SELECTABLE)!=0 {
+                if node.label_len==0 && node.value_len>0 {
+                    node.reserved=node.reserved | 2048u16
+                    node.label_at=node.value_at
+                    node.label_len=node.value_len
+                    node.value_len=0
+                } else {node.reserved=node.reserved | (ui_app.appearance_group(node.id)<<7u16)}
+            } else if node.role==7u8 && node.value_len>0 {
+                node.reserved=node.reserved | (ui_app.appearance_slider(node.id)<<9u16)
+            }
+        }
+    }
     if s.model.git.visible {
         for node in mut s.surface.controls {
             if node.id == ui_app.tab_id(true).bits || node.id == ui_app.tab_id(false).bits {

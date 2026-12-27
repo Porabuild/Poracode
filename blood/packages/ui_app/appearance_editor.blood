@@ -1,0 +1,319 @@
+namespace ui_app
+
+// modals
+
+priv fn color_label(key:str) -> str {
+    match key {
+        "bg"=>"Background","surface"=>"Surface","fg"=>"Text color","accent"=>"Accent"
+        "accentFg"=>"Text on accent","border"=>"Border","sidebar"=>"Sidebar background"
+        "content"=>"Content background","composer"=>"Composer background","sidebarRowActive"=>"Selected sidebar row"
+        _=>""
+    }
+}
+
+priv fn color_required(key:str) -> bool {
+    match key {
+        "bg" | "surface" | "fg" | "accent" | "accentFg" | "border"=>true
+        _=>false
+    }
+}
+
+priv fn ratio_of(rows:Vec<(str,Option<f64>)>,key:str) -> Option<f64> {
+    for (name,value) in rows {if name==key {return value}}
+    .None
+}
+
+priv fn low_contrast(editor:state.ThemeEditor) -> bool {
+    for dark in [false,true] {
+        let json=if dark {editor.dark.json()} else {editor.light.json()}
+        let rows=protocol.text_contrast(std.json.Cursor.new(json),dark)
+        for (name,value) in rows {
+            let _=name
+            if value is .Some(ratio) && ratio<4.5 {return true}
+        }
+    }
+    false
+}
+
+priv fn ratio_text(value:Option<f64>) -> str {
+    let .Some(number)=value else {return "—"}
+    let hundredths=std.f64.floor(number*100.0+0.5).to_u64()
+    let whole=hundredths/100
+    let frac=hundredths%100
+    let tail=if frac<10 {"0$frac"} else {"$frac"}
+    "${whole}.${tail}:1"
+}
+
+priv fn contrast_table(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor) {
+    let t=s.theme
+    let light=protocol.text_contrast(std.json.Cursor.new(editor.light.json()),false)
+    let dark_rows=protocol.text_contrast(std.json.Cursor.new(editor.dark.json()),true)
+    v.row("header-row",ui.Box {gap:8.0,pad:ui.Insets.xy(2.0,2.0)}) { mut v =>
+        v.text_box("surface",s.catalog.text("Surface"),.Fill,.Fixed(18.0),v.style(ui.Style {
+            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true},color:.Some(hero.ink(t.muted))
+        }))
+        v.text_box("light",s.catalog.text("Light"),.Fixed(66.0),.Fixed(18.0),v.style(ui.Style {
+            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true,align:.Right},color:.Some(hero.ink(t.muted))
+        }))
+        v.text_box("dark",s.catalog.text("Dark"),.Fixed(66.0),.Fixed(18.0),v.style(ui.Style {
+            font:ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true,align:.Right},color:.Some(hero.ink(t.muted))
+        }))
+    }
+    let row_index=0u64
+    for (key,label) in [
+        ("content","Content background"),("muted","Secondary text"),("surface","Surface"),
+        ("sidebar","Sidebar background"),("composer","Composer background"),
+        ("sidebarRowActive","Selected sidebar row"),("accent","Text on accent")
+    ] {
+        let lr=ratio_of(light,key)
+        let dr=ratio_of(dark_rows,key)
+        v.row_ix(row_index,ui.Box {gap:8.0,pad:ui.Insets.xy(2.0,3.0),align:.Center}) { mut v =>
+            hero.text(mut v,"label",s.catalog.text(label),t,hero.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+            contrast_cell(s,mut v,"light",lr)
+            contrast_cell(s,mut v,"dark",dr)
+        }
+        row_index+=1
+    }
+    hero.text(mut v,"note1",s.catalog.text("— means an automatic fill or an invalid color."),t,hero.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+    hero.text(mut v,"note2",s.catalog.text("Ratios for opaque theme surfaces. Aim for at least 4.5:1 for text."),t,hero.Text {size:12.0,muted:true,width:.Fill,line_height:16.0})
+}
+
+priv fn contrast_cell(s:Model,mut v:ui.View<Msg>,key:str,value:Option<f64>) {
+    let t=s.theme
+    let good=if value is .Some(ratio) {ratio>=4.5} else {false}
+    let present=value.is_some()
+    let tint=if !present {t.muted} else if good {t.success} else {t.warning}
+    v.row(key,ui.Box {w:.Fixed(66.0),justify:.End,align:.Center,gap:3.0}) { mut v =>
+        if present {
+            hero.hero_icon(mut v,"mark",if good {.Check} else {.TriangleAlert},12.0,tint,"")
+        }
+        hero.text(mut v,"value",ratio_text(value),t,hero.Text {size:12.0,color:.Some(tint),align:.Right})
+        if present {
+            v.describe(ui.READ_ONLY,if good {"Good contrast"} else {"Low contrast"})
+        }
+    }
+}
+
+priv fn color_field_block(s:Model,mut v:ui.View<Msg>,index:u64,key:str,raw:str,cell_w:f32,disabled:bool) {
+    let t=s.theme
+    let required=color_required(key)
+    let label=s.catalog.text(color_label(key)).to_owned()
+    let valid=protocol.hex_color(raw)
+    let invalid=if required {!valid} else {!raw.is_empty() && !valid}
+    v.col_ix(index,ui.Box {gap:4.0,w:.Fixed(cell_w)}) { mut v =>
+        hero.label(mut v,"label",label,required,t)
+        v.row("row",ui.Box {gap:4.0,align:.Center}) { mut v =>
+            hero.input(mut v,"input",label,raw,t,hero.Input {invalid}) { move value => .Appearance(.EditorColor {key:key.clone(),value:move value}) }
+            v.stack("choose",ui.Box {w:.Fixed(34.0),h:.Fixed(34.0)}) { mut v =>
+                let choose_label=s.catalog.text("Choose color for {label}").to_owned().replace("{label}",label)
+                let open=s.appearance_ui.color_key==key
+                let style=ui.Style {
+                    bg:.Some(hero.ink(t.default)),hover_bg:.Some(hero.ink(t.hover(.Default))),pressed_bg:.Some(hero.ink(t.pressed(.Default)))
+                    radius:6.0,color:.Some(ui.Color.clear()),pad:ui.Insets.zero()
+                    border:.Some(hero.ink(if open {t.accent} else {t.border})),border_w:1.0
+                }
+                v.button_box("action",choose_label,.Fill,.Fill,v.style(style),.Appearance(.ColorOpen {key:key.clone()}))
+                v.describe(if open {ui.EXPANDED} else {0u8},"")
+                v.row("mark",ui.Box {h:.Fill,align:.Center,justify:.Center}) { mut v =>
+                    v.decorative()
+                    if valid {
+                        let dot=ui.Style {bg:.Some(hero.ink(rgb_color(protocol.rgb(raw)))),radius:8.0}
+                        v.rect("dot",ui.Box {w:.Fixed(16.0),h:.Fixed(16.0),style:v.style(dot)})
+                    } else {hero.hero_icon(mut v,"icon",.Pipette,16.0,t.muted,"")}
+                }
+            }
+        }
+    }
+}
+
+priv fn color_panel(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f32,disabled:bool) {
+    let t=s.theme
+    let key=s.appearance_ui.color_key.clone()
+    if key.is_empty() {return}
+    let .Some(color_state)=s.appearance_ui.color_state else {return}
+    let label=s.catalog.text(color_label(key)).to_owned()
+    let required=color_required(key)
+    let raw=editor_color_value(s.appearance,key)
+    let panel_w=std.f32.min(width,340.0)
+    let area_w=std.f32.max(120.0,panel_w-28.0)
+    let area_h=std.f32.min(140.0,std.f32.max(96.0,v.height()*0.18))
+    v.col("color-panel",ui.Box {pad:ui.Insets.all(12.0),gap:10.0,style:v.style(ui.Style {
+        bg:.Some(hero.ink(t.surface_secondary)),radius:8.0,border:.Some(hero.ink(t.border)),border_w:1.0
+    })}) { mut v =>
+        v.key(.Escape,ui.Mods {},.Appearance(.ColorClose))
+        v.row("head",ui.Box {align:.Center,gap:8.0}) { mut v =>
+            hero.text(mut v,"title",label,t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+            hero.close_button(mut v,"close",s.catalog.text("Close"),t,.Appearance(.ColorClose))
+        }
+        hero.color_area(mut v,"area",color_state.value,t,hero.ColorArea {width:area_w,height:area_h,disabled}, { value => .Appearance(.ColorSet {key:key.clone(),value:value}) })
+        hero.color_slider(mut v,"hue",s.catalog.text("Hue"),color_state.value,t,hero.ColorSlider {width:area_w,show_label:false,disabled}, { value => .Appearance(.ColorSet {key:key.clone(),value:value}) })
+        hero.color_field(mut v,"hex",s.catalog.text("Hex color"),color_state,t,hero.Input {width:.Fill,disabled},
+            { move event => .Appearance(.ColorHex {key:key.clone(),event:move event}) })
+        if !required {
+            hero.button(mut v,"automatic",s.catalog.text("Automatic"),t,hero.Button {
+                variant:.Ghost,size:.Sm,disabled:disabled || raw.is_empty()
+            },.Appearance(.EditorColor {key:key.clone(),value:""}))
+        }
+    }
+}
+
+priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f32,body_h:f32) {
+    let t=s.theme
+    let busy=appearance_busy(s)
+    let valid=editor.valid()
+    let hidden_invalid=editor.other_invalid()
+    v.scroll("form",ui.Box {max_h:body_h,gap:12.0}) { mut v =>
+        hero.field(mut v,"name",s.catalog.text("Theme name"),true,t) { mut v =>
+            hero.input(mut v,"input",s.catalog.text("Theme name"),editor.name,t,hero.Input {
+                invalid:protocol.trim_js(editor.name).is_empty()
+            }) { move value => .Appearance(.EditorName {value:move value}) }
+        }
+        v.row("controls",ui.Box {gap:12.0,align:.Center}) { mut v =>
+            let mode_w=std.f32.min(160.0,std.f32.max(100.0,width*0.32))
+            font_select(s,mut v,"mode",s.catalog.text("Palette mode"),s.appearance_ui.palette_mode,mode_w,busy,"palette")
+            v.spacer("space",.Fill,.Hug)
+            if valid {
+                let file=protocol.ThemeFile {id:editor.id.clone(),name:protocol.trim_js(editor.name),light:editor.light.clone(),dark:editor.dark.clone()}
+                v.row("swatches",ui.Box {gap:10.0,align:.End}) { mut v =>
+                    v.col("light",ui.Box {gap:2.0,align:.Center}) { mut v =>
+                        hero.text(mut v,"label",s.catalog.text("Light"),t,hero.Text {size:11.0,muted:true})
+                        theme_swatch(s,mut v,"swatch",file.clone(),false,54.0,28.0)
+                    }
+                    v.col("dark",ui.Box {gap:2.0,align:.Center}) { mut v =>
+                        hero.text(mut v,"label",s.catalog.text("Dark"),t,hero.Text {size:11.0,muted:true})
+                        theme_swatch(s,mut v,"swatch",file.clone(),true,54.0,28.0)
+                    }
+                }
+            }
+        }
+        hero.description(mut v,"hint",s.catalog.text("Use #rgb or #rrggbb colors. Leave optional colors blank to derive them automatically."),t)
+        let cols:u64=if width>=560.0 {3} else {2}
+        let gap=10.0f32
+        let cell_w=std.f32.max(90.0,(width-gap*(cols-1).to_f32())/cols.to_f32())
+        let tracks:[ui.GridTrack;3]=[ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w),ui.GridTrack.fixed(cell_w)]
+        let palette=editor.palette()
+        v.grid("fields",ui.Box {gap},tracks[0..cols]) { mut v =>
+            let field_index=0u64
+            for key in ["bg","surface","fg","accent","accentFg","border","sidebar","content","composer","sidebarRowActive"] {
+                let raw=palette.get(key).clone()
+                color_field_block(s,mut v,field_index,key,raw,cell_w,busy)
+                field_index+=1
+            }
+        }
+        hero.switch(mut v,"sidebar-fill",s.catalog.text("Use sidebar background for the docked sidebar"),palette.fill??false,t,hero.Choice {disabled:busy},
+            .Appearance(.EditorFill {value:!(palette.fill??false)}))
+        color_panel(s,mut v,editor,width,busy)
+        v.col("contrast",ui.Box {gap:8.0,pad:ui.Insets.all(10.0),style:v.style(ui.Style {
+            bg:.Some(hero.ink(t.surface)),radius:8.0,border:.Some(hero.ink(t.border)),border_w:1.0
+        })}) { mut v =>
+            let has_low=low_contrast(editor)
+            v.stack("header",ui.Box {h:.Fixed(28.0)}) { mut v =>
+                let style=ui.Style {
+                    bg:.Some(ui.Color.clear()),hover_bg:.Some(hero.ink(t.default)),radius:6.0,color:.Some(ui.Color.clear())
+                    pad:ui.Insets.zero()
+                }
+                let title=s.catalog.text("Text contrast").to_owned()
+                v.button_box("trigger",title,.Fill,.Fill,v.style(style),.Appearance(.ContrastToggle))
+                v.describe(if s.appearance.contrast_open {ui.EXPANDED} else {0u8},if s.appearance.contrast_open {"Expanded"} else {"Collapsed"})
+                v.row("line",ui.Box {h:.Fill,align:.Center,gap:6.0}) { mut v =>
+                    hero.text(mut v,"text",title,t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+                    if has_low {
+                        hero.hero_icon(mut v,"warn",.TriangleAlert,12.0,t.warning,"")
+                        hero.text(mut v,"warning",s.catalog.text("Low contrast"),t,hero.Text {size:12.0,color:.Some(t.warning)})
+                    }
+                    hero.hero_icon(mut v,"chevron",if s.appearance.contrast_open {.ChevronUp} else {.ChevronDown},14.0,t.muted,"")
+                }
+            }
+            if s.appearance.contrast_open {
+                contrast_table(s,mut v,editor)
+            }
+        }
+        if !valid {
+            let message=if hidden_invalid {
+                let name=if editor.mode=="light" {s.catalog.text("Dark")} else {s.catalog.text("Light")}
+                s.catalog.text("Check the {invalidPaletteName} palette for invalid colors.").to_owned().replace("{invalidPaletteName}",name)
+            } else {s.catalog.text("Enter a theme name and valid hex colors in both palettes.").to_owned()}
+            hero.field_error(mut v,"invalid-error",message,t)
+        }
+        if s.appearance.export_failed {
+            let caption="${s.catalog.text("Export theme")} · ${s.catalog.text("Failed")}"
+            hero.field_error(mut v,"export-error",caption,t)
+        }
+        if editor.save_error {
+            hero.field_error(mut v,"save-error",s.catalog.text("The custom theme limit has been reached. Delete a theme before adding another."),t)
+        }
+    }
+    v.row("footer",ui.Box {gap:8.0,align:.Center}) { mut v =>
+        v.spacer("space",.Fill,.Hug)
+        hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.EditorClose))
+        hero.button(mut v,"export",s.catalog.text("Export theme"),t,hero.Button {variant:.Secondary,size:.Sm,disabled:!valid},.Appearance(.EditorExport))
+        hero.button(mut v,"save",s.catalog.text("Save and apply"),t,hero.Button {size:.Sm,disabled:!valid || busy},.Appearance(.EditorSave))
+    }
+}
+
+priv fn theme_swatch(s:Model,mut v:ui.View<Msg>,key:str,file:protocol.ThemeFile,dark:bool,w:f32,h:f32) {
+    let _=s
+    let tokens=protocol.theme_tokens(if dark {file.dark.clone()} else {file.light.clone()},dark)
+    let bg=rgb_ink(tokens.background)
+    let panel=rgb_ink(tokens.sidebar_base)
+    let fg=rgb_ink(tokens.foreground)
+    let accent=rgb_ink(tokens.accent)
+    v.row(key,ui.Box {w:.Fixed(w),h:.Fixed(h),style:v.style(ui.Style {
+        bg:.Some(hero.ink(bg)),radius:5.0,border:.Some(hero.ink(rgb_ink(tokens.border))),border_w:1.0,clip_children:true
+    })}) { mut v =>
+        v.decorative()
+        v.col("side",ui.Box {w:.Fixed(w*0.33),h:.Fill,
+            style:v.style(ui.Style {bg:.Some(hero.ink(panel))})}) { mut _v => () }
+        v.col("main",ui.Box {w:.Fill,h:.Fill,pad:ui.Insets.all(4.0),gap:3.0}) { mut v =>
+            v.decorative()
+            v.rect("a",ui.Box {w:.Fill,h:.Fixed(3.0),style:v.style(ui.Style {bg:.Some(hero.ink(fg)),radius:2.0})})
+            v.rect("b",ui.Box {w:.Fixed(w*0.22),h:.Fixed(4.0),style:v.style(ui.Style {bg:.Some(hero.ink(accent)),radius:2.0})})
+        }
+    }
+}
+
+pub fn appearance_modals(s:Model,mut v:ui.View<Msg>) {
+    if s.appearance.editor is .Some(editor) {
+        let small=compact(s.surface,v.width())
+        let title=if small {s.catalog.text("Custom theme").to_owned()} else {""}
+        let panel=if small {hero.Panel {width:640.0,padding:24.0,gap:12.0}} else {hero.Panel {width:640.0,padding:24.0,gap:12.0,close_button:false}}
+        modal(s,mut v,"theme-editor",title,s.theme,panel,Msg.Appearance(.EditorClose)) { mut v =>
+            if !small {
+                v.row("modal-head",ui.Box {align:.Center,gap:8.0}) { mut v =>
+                    hero.text(mut v,"title",s.catalog.text("Custom theme"),s.theme,hero.Text {size:16.0,face:ui.FACE_MEDIUM,width:.Fill})
+                    hero.close_button(mut v,"close",s.catalog.text("Close"),s.theme,.Appearance(.EditorClose))
+                }
+            }
+            let body_h=std.f32.max(120.0,v.height()-(if small {210.0} else {232.0}))
+            let content_w=std.f32.min(if small {v.width()-24.0} else {592.0},640.0-48.0)
+            editor_body(s,mut v,editor,content_w,body_h)
+        }
+    }
+    if !s.appearance.delete_id.is_empty() {
+        let title=s.catalog.text("Delete theme").to_owned()
+        modal(s,mut v,"theme-delete",title,s.theme,hero.Panel {width:420.0,padding:24.0,gap:14.0,close_button:false,dismiss_outside:false},Msg.Appearance(.DeleteClose)) { mut v =>
+            hero.text(mut v,"body",s.catalog.text("Delete this custom theme? If it is active, Poracode will use the default theme."),s.theme,
+                hero.Text {size:14.0,muted:true,width:.Fill,line_height:22.0})
+            v.row("actions",ui.Box {justify:.End,gap:8.0}) { mut v =>
+                hero.button(mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.DeleteClose))
+                hero.button(mut v,"confirm",s.catalog.text("Delete"),s.theme,hero.Button {variant:.Danger,size:.Sm},.Appearance(.DeleteConfirm))
+            }
+        }
+    }
+    if !s.appearance.font_kind.is_empty() {
+        let is_ui=s.appearance.font_kind=="ui"
+        let title=if is_ui {s.catalog.text("Interface & chat font").to_owned()} else {s.catalog.text("Code font").to_owned()}
+        modal(s,mut v,"font-dialog",title,s.theme,hero.Panel {width:420.0,padding:24.0,gap:14.0,close_button:false},Msg.Appearance(.FontClose)) { mut v =>
+            hero.field(mut v,"family",title,false,s.theme) { mut v =>
+                hero.input(mut v,"input",title,s.appearance.font_draft,s.theme,hero.Input {invalid:s.appearance.font_error}) { move value => .Appearance(.FontEdit {value:move value}) }
+            }
+            if s.appearance.font_error {
+                hero.field_error(mut v,"invalid",s.catalog.text("Enter a font family of up to 256 characters without control characters."),s.theme)
+            }
+            v.row("actions",ui.Box {justify:.End,gap:8.0}) { mut v =>
+                hero.button(mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.FontClose))
+                hero.button(mut v,"save",s.catalog.text("Save"),s.theme,hero.Button {size:.Sm},.Appearance(.FontSave))
+            }
+        }
+    }
+}

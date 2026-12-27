@@ -3,6 +3,11 @@
 
 def window(source, replace):
     source = replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
+        radioGroup: (d.getUint16(A11Y.reserved, true) >> 7) & 3,
+        familyInput: !!(d.getUint16(A11Y.reserved,true) & 4096),
+        expandable: !!(d.getUint16(A11Y.reserved,true) & 8192),
+        choiceOption: !!(d.getUint16(A11Y.reserved,true) & 2048),
+        rangeKind: (d.getUint16(A11Y.reserved, true) >> 9) & 3,
         multiline: (d.getUint16(A11Y.reserved, true) & 1) !== 0,
         leading: (d.getUint16(A11Y.reserved, true) & 4) !== 0,
         workspaceTab: !!(d.getUint16(A11Y.reserved, true) & 8),
@@ -24,9 +29,31 @@ def host(source, replace):
     cleanups.push(installHolds(surface, ui.port, () => {releasePointer();send(ev.cancel)}, () => send()))
     const hasTabIndex =""")
     source = replace(source, "        const desc = !input", """
-        if(c.workspaceTab){
-          b.id = 'workspace-tab-'+c.id.toString(16)
-          b.role='tab'
+        if(c.expandable || c.familyInput)b.ariaExpanded=String(!!(c.flags & A11Y_FLAG.expanded))
+        if(c.familyInput){
+          b.role='combobox'
+          b.setAttribute('aria-controls','family-options')
+          b.setAttribute('aria-autocomplete','list')
+          b.maxLength=256
+        }
+        if(c.rangeKind){
+          b.role='slider'
+          b.ariaValueMin=c.rangeKind===1?'80':'0'
+          b.ariaValueMax=c.rangeKind===1?'140':'100'
+          b.ariaValueNow=c.value
+          b.ariaValueText=c.value+'%'
+        }
+        if(c.radioGroup){
+          b.id = 'appearance-choice-'+c.id.toString(16)
+          b.role='radio'
+          b.ariaDisabled=String(!!(c.flags & A11Y_FLAG.readOnly))
+          b.removeAttribute('aria-pressed')
+          b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
+          b.tabIndex=c.flags & A11Y_FLAG.selected ? 0 : -1
+        }
+        if(c.choiceOption||c.workspaceTab){
+          b.id = (c.choiceOption?'choice-option-':'workspace-tab-')+c.id.toString(16)
+          b.role=c.choiceOption?'option':'tab'
           b.removeAttribute('aria-pressed')
           b.ariaSelected=String(!!(c.flags & A11Y_FLAG.selected))
         }else b.removeAttribute('aria-selected')
@@ -95,6 +122,18 @@ def host(source, replace):
     const names = document.createElement('div')
     names.className = 'semantic-text'
     surface.append(names)
+    const radioGroups = [1,2].map(()=>{
+      const node=document.createElement('div')
+      node.setAttribute('role','radiogroup')
+      node.className='semantic-text'
+      surface.append(node)
+      return node
+    })
+    const choiceList=document.createElement('div')
+    choiceList.id='family-options'
+    choiceList.setAttribute('role','listbox')
+    choiceList.className='semantic-text'
+    surface.append(choiceList)
     const tabList = document.createElement('div')
     tabList.setAttribute('role','tablist')
     tabList.className = 'semantic-text'
@@ -102,6 +141,17 @@ def host(source, replace):
   function send(type = 0,""")
     return replace(source, "      sync(frame, type === ev.down)", """
       sync(frame, type === ev.down)
+      for(const [index,group] of radioGroups.entries()){
+        const members=frame.controls.filter(c=>c.radioGroup===index+1)
+        group.hidden=members.length===0
+        if(members.length){
+          group.ariaLabel=members[0].value
+          group.setAttribute('aria-owns',members.map(c=>'appearance-choice-'+c.id.toString(16)).join(' '))
+        }
+      }
+      const choices=frame.controls.filter(c=>c.choiceOption)
+      choiceList.hidden=!choices.length
+      if(choices.length)choiceList.setAttribute('aria-owns',choices.map(item=>'choice-option-'+item.id.toString(16)).join(' '))
       const tabs=frame.controls.filter(c=>c.workspaceTab)
       tabList.hidden=tabs.length===0
       if(tabs.length){

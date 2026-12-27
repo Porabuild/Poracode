@@ -147,3 +147,15 @@ html.light {
   pointer-events: none;
   object-fit: contain;
 }
+
+html,
+html body,
+html.light,
+html.light body {
+  background: var(--blood-window, #09090b);
+  color: var(--blood-ink, #fafafa);
+}
+#surface input,
+#surface textarea {
+  font-family: var(--blood-ui, Geist, system-ui, sans-serif);
+}

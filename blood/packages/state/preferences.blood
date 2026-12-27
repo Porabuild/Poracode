@@ -29,7 +29,10 @@ pub fn host_field(key:str) -> bool {
 
 pub fn device_field(key:str) -> bool {
     match key {
-        "audio" | "themeMode" | "codeWordWrap" | "guiChatFontSize" | "locale" | "chatWidth" | "usageDisplayMode" |
+        "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |
+        "chatWidth" | "uiDensity" | "interfaceContrast" | "uiFontFamily" | "codeFontFamily" |
+        "colorfulProjectBadges" | "sidebarTranslucency" | "sidebarGlassTint" |
+        "locale" | "usageDisplayMode" |
         "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
         "notificationsEnabled" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
         "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" => true
@@ -52,6 +55,10 @@ pub fn device_fields(raw:str) -> str fails { std.json.Bad,protocol.Rejection } {
         if key=="audio" {
             let audio=field.value.decode<AudioSettings>()??AudioSettings {}
             accepted.push(std.json.encode(audio))
+        } else if key=="customThemes" {
+            let custom_source=std.text.from_utf8_slice(field.value.raw()?)??"[]"
+            let clean=protocol.serialize_themes(protocol.custom_themes(custom_source))
+            accepted.push(clean)
         } else {accepted.push(std.text.from_utf8_slice(field.value.raw()?)??"null")}
     }
     accepted.push("}")

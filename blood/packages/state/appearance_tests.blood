@@ -1,0 +1,293 @@
+namespace state
+
+priv fn merged_patch(raw:str, change:str) -> str fails { std.json.Bad } {
+    let edit=std.json.Cursor.new(change)
+    let key=edit.field("key")?.as_str()?
+    let patch=edit.field("patch")?
+    let value=protocol.field_json(patch,key)?
+    let source=std.json.Cursor.new(raw)
+    if source.get_field(key)? is .Some(child) {
+        let old=std.text.from_utf8_slice(child.raw()?)??"null"
+        let needle="\"$key\":$old"
+        return raw.replace(needle,"\"$key\":$value")
+    }
+    let body=raw.trim()
+    if body=="{}" {return "{\"$key\":$value}"}
+    let end=body.len()-1
+    "${body[0..end]},\"$key\":$value}"
+}
+
+priv fn drain_queue(mut a:Appearance, mut p:Preferences, mut c:Connection, raw:str) -> str fails { std.json.Bad } {
+    let data=raw.clone()
+    let guard=0u64
+    while (p.pending || !a.queue.is_empty()) && guard<32 {
+        if !p.pending {
+            let _=a.pump(mut p,mut c)
+        }
+        if p.pending {
+            let revision=p.revision
+            let change=p.take()
+            let next=merged_patch(data,change)?
+            assert p.commit_local(revision,true,next)
+            data=move next
+            a.sync(data,"host",1)
+        }
+        guard+=1
+    }
+    assert !p.pending && a.queue.is_empty()
+    move data
+}
+
+test "appearance projection normalizes defaults, invalid values and mixed custom theme records" {
+    let a=Appearance {}
+    a.sync("{}","host",1)
+    assert a.mode=="dark" && a.preset=="default" && a.chat_width=="standard" && a.density=="comfortable"
+    assert a.contrast==100 && a.gui_font==13 && a.ui_font.is_empty() && a.code_font.is_empty()
+    assert !a.code_wrap && !a.colorful_badges && a.translucent && a.tint_light.is_none() && a.tint_dark.is_none()
+    assert a.presets.len()==13 && a.current_theme().id=="default"
+    let good="{\"version\":1,\"id\":\"custom:good\",\"label\":\"Good\",\"light\":{\"bg\":\"#111111\",\"surface\":\"#222222\",\"fg\":\"#ffffff\",\"accent\":\"#346bf1\",\"accentFg\":\"#fff\",\"border\":\"#333\"},\"dark\":{\"bg\":\"#101010\",\"surface\":\"#222222\",\"fg\":\"#ffffff\",\"accent\":\"#346bf1\",\"accentFg\":\"#fff\",\"border\":\"#333\"}}"
+    let corrupt=good.replace("custom:good","custom:bad").replace("#111111","#xyz")
+    let raw="{\"themeMode\":\"light\",\"themePreset\":\"custom:good\",\"customThemes\":[$good,$corrupt,$good,{\"version\":2,\"id\":\"custom:future\",\"label\":\"Future\",\"light\":{},\"dark\":{}}],\"guiChatFontSize\":22,\"chatWidth\":\"bogus\",\"uiDensity\":\"spacious\",\"interfaceContrast\":130,\"uiFontFamily\":\"Inter\",\"codeFontFamily\":\"Bad\\nFont\",\"codeWordWrap\":true,\"colorfulProjectBadges\":true,\"sidebarTranslucency\":false,\"sidebarGlassTint\":{\"light\":80,\"dark\":null},\"privacy\":true,\"token\":\"secret\"}"
+    a.sync(raw,"host",1)
+    assert a.mode=="light" && a.preset=="custom:good" && a.custom.len()==1 && a.custom[0].id=="custom:good"
+    assert a.gui_font==13 && a.chat_width=="standard" && a.density=="spacious" && a.contrast==130
+    assert a.ui_font=="Inter" && a.code_font.is_empty() && a.code_wrap && a.colorful_badges && !a.translucent
+    assert a.tint_light==.Some(80) && a.tint_dark.is_none()
+    assert a.current_theme().name=="Good"
+    a.sync(raw.replace("\"interfaceContrast\":130","\"interfaceContrast\":130.5").replace("\"themeMode\":\"light\"","\"themeMode\":\"other\""),"host",1)
+    assert a.contrast==100 && a.mode=="dark"
+}
+
+test "appearance persistence filters device fields, normalizes custom themes and rejects stale commits" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    let raw="{\"codeWordWrap\":true,\"themeMode\":\"system\",\"themePreset\":\"github\",\"customThemes\":[{\"version\":1,\"id\":\"custom:a\",\"label\":\"A\",\"light\":{\"bg\":\"#111111\",\"surface\":\"#222222\",\"fg\":\"#fff\",\"accent\":\"#346bf1\",\"accentFg\":\"#fff\",\"border\":\"#333\"},\"dark\":{\"bg\":\"#101010\",\"surface\":\"#222222\",\"fg\":\"#fff\",\"accent\":\"#346bf1\",\"accentFg\":\"#fff\",\"border\":\"#333\"}},{\"broken\":true}],\"uiDensity\":\"compact\",\"interfaceContrast\":120,\"uiFontFamily\":\"Inter\",\"codeFontFamily\":\"JetBrains Mono\",\"colorfulProjectBadges\":true,\"sidebarTranslucency\":false,\"sidebarGlassTint\":{\"light\":null,\"dark\":65},\"privacy\":true,\"providerConfigs\":{}}"
+    assert prefs.accept_local(raw)
+    assert !prefs.local.contains("privacy") && !prefs.local.contains("providerConfigs")
+    assert prefs.local.contains("\"themePreset\":\"github\"") && prefs.local.contains("custom:a")
+    assert !prefs.local.contains("broken")
+    let a=Appearance {}
+    a.sync(prefs.local,"host",1)
+    assert a.code_wrap && a.mode=="system" && a.preset=="github" && a.custom.len()==1
+    assert a.density=="compact" && a.contrast==120 && a.ui_font=="Inter" && a.code_font=="JetBrains Mono"
+    assert a.colorful_badges && !a.translucent && a.tint_dark==.Some(65)
+    assert a.save_preference(mut prefs,mut c,"themeMode","\"light\"")
+    assert prefs.pending && prefs.key=="themeMode"
+    let revision=prefs.revision
+    let change=prefs.take()
+    assert change.contains("\"key\":\"themeMode\"") && change.contains("\"base\":\"\\\"system\\\"\"")
+    let next=merged_patch(prefs.local,change)?
+    assert !prefs.commit_local(revision-1,true,next)
+    assert prefs.pending
+    assert prefs.commit_local(revision,true,next)
+    a.sync(next,"host",1)
+    assert !prefs.pending && !prefs.failed && a.mode=="light"
+    assert prefs.start(mut c,"chatWidth","\"wide\"")
+    let rev=prefs.revision
+    assert prefs.commit_local(rev,false,next) && prefs.failed
+    assert a.save_preference(mut prefs,mut c,"chatWidth","\"full\"")
+    let rev2=prefs.revision
+    let change2=prefs.take()
+    let next2=merged_patch(next,change2)?
+    assert prefs.commit_local(rev2,true,next2) && !prefs.failed
+    a.sync(next2,"host",1)
+    assert a.chat_width=="full"
+}
+
+test "custom theme save and delete persist through queued device transactions and apply immediately" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    let raw="{}"
+    assert prefs.accept_local(raw)
+    let a=Appearance {}
+    a.sync(raw,"host",1)
+    a.begin_create("My theme","dark")
+    let .Some(editor)=a.editor else {assert false;return}
+    assert editor.name=="My theme" && editor.mode=="dark"
+    let id=editor.id.clone()
+    let editor2=std.mem.replace(mut a.editor,.None)
+    let .Some(ed)=editor2 else {assert false;return}
+    ed.set_color("accent","#abc")
+    ed.set_color("bg","#101010")
+    ed.set_color("composer","#141414")
+    ed.set_fill(true)
+    a.editor=.Some(move ed)
+    assert a.save_editor(mut prefs,mut c)
+    assert a.editor.is_none() && prefs.pending && prefs.key=="customThemes"
+    let data=drain_queue(mut a,mut prefs,mut c,raw)?
+    assert a.custom.len()==1 && a.custom[0].id==id && a.preset==id
+    assert a.current_theme().dark.bg=="#101010"
+    assert a.current_theme().dark.accent=="#abc"
+    assert a.current_theme().dark.composer=="#141414" && (a.current_theme().dark.fill??false)
+    assert data.contains("\"themePreset\":\"$id\"") && data.contains("\"customThemes\"")
+    a.begin_edit("light")
+    let editing=std.mem.replace(mut a.editor,.None)
+    let .Some(edit)=editing else {assert false;return}
+    assert edit.mode=="light" && edit.id==id
+    edit.set_color("bg","#202020")
+    a.editor=.Some(move edit)
+    assert a.save_editor(mut prefs,mut c)
+    let data2=drain_queue(mut a,mut prefs,mut c,data)?
+    assert a.custom.len()==1 && a.current_theme().light.bg=="#202020"
+    assert a.delete_theme(mut prefs,mut c,id)
+    let data3=drain_queue(mut a,mut prefs,mut c,data2)?
+    assert a.custom.is_empty() && a.preset=="default" && a.current_theme().id=="default"
+    assert data3.contains("\"themePreset\":\"default\"")
+}
+
+test "custom theme limit, import generation authority and export hooks are bounded" {
+    let presets=protocol.theme_presets()?
+    let base=presets[0].clone()
+    let full="["
+    for i in 0..protocol.THEME_LIMIT {
+        if i>0 {full.push(",")}
+        let item=base.clone()
+        item.id="custom:theme-$i"
+        item.name="Theme $i"
+        full.push(item.json(true))
+    }
+    full.push("]")
+    let a=Appearance {}
+    a.sync("{\"customThemes\":$full}","host",1)
+    assert a.custom.len()==100
+    a.begin_create("Overflow","dark")
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    assert prefs.accept_local("{}")
+    assert !a.save_editor(mut prefs,mut c)
+    let .Some(blocked)=a.editor else {assert false;return}
+    assert blocked.save_error && a.custom.len()==100
+    a.close_editor()
+    a.begin_import()
+    let generation=a.import_generation
+    assert a.import_awaiting && a.import_request==generation
+    let valid=base.json(false)
+    assert !a.import_file(generation-1,valid,"dark")
+    assert a.import_awaiting
+    let bad=a.import_file(generation,valid.replace("\"version\":1","\"version\":2"),"dark")
+    assert !bad && a.import_error && !a.import_awaiting && a.editor.is_none()
+    a.begin_import()
+    let second=a.import_generation
+    let too_big=valid.clone()
+    while too_big.len()<=protocol.THEME_BYTES {too_big.push(" ")}
+    assert !a.import_file(second,too_big,"dark") && a.import_error
+    a.begin_import()
+    let third=a.import_generation
+    let with_id=valid.replace("{\"version\":1,","{\"version\":1,\"id\":\"custom:existing\",")
+    assert a.import_file(third,with_id,"light")
+    let .Some(imported)=a.editor else {assert false;return}
+    assert imported.id!="custom:existing" && protocol.custom_id(imported.id) && imported.mode=="light"
+    assert imported.name=="Poracode"
+    let exported=a.export_editor()
+    let .Some(text)=exported else {assert false;return}
+    assert !text.contains("\"id\"") && text.contains("\"version\":1")
+    assert a.queue_export(text.clone()) && a.export_waiting && a.export_serial==1
+    let taken=a.take_export()
+    assert taken==text && a.export_text.is_empty() && !a.export_waiting
+    a.close_editor()
+    a.begin_import()
+    let stale=a.import_generation
+    a.begin_create("Fresh","dark")
+    assert a.import_request==a.import_generation-1
+    assert !a.import_file(stale,valid,"dark") && a.editor is .Some(fresh) && fresh.name=="Fresh"
+    a.close_editor()
+    assert !a.import_failed(stale) && !a.import_cancelled(stale)
+}
+
+test "restore defaults queues every differing appearance field, preserves remote glass tint and clears drafts on epoch change" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    let start="{\"themeMode\":\"light\",\"themePreset\":\"github\",\"chatWidth\":\"wide\",\"uiDensity\":\"compact\",\"interfaceContrast\":120,\"colorfulProjectBadges\":true,\"sidebarTranslucency\":false,\"sidebarGlassTint\":{\"light\":80,\"dark\":70},\"guiChatFontSize\":16,\"uiFontFamily\":\"Inter\",\"codeFontFamily\":\"Fira Code\",\"codeWordWrap\":true}"
+    assert prefs.accept_local(start)
+    let a=Appearance {}
+    a.sync(prefs.local,"host",1)
+    assert a.has_customizations(false) && a.has_customizations(true)
+    let only_tint="{\"sidebarGlassTint\":{\"light\":80,\"dark\":null}}"
+    let tint_only=Appearance {}
+    tint_only.sync(only_tint,"host",1)
+    assert tint_only.has_customizations(false) && !tint_only.has_customizations(true)
+    assert tint_only.restore_defaults(mut prefs,mut c,true)==false
+    let prefs2=Preferences {}
+    assert prefs2.accept_local(start)
+    let b=Appearance {}
+    b.sync(prefs2.local,"host",1)
+    assert b.restore_defaults(mut prefs2,mut c,false)
+    let data=drain_queue(mut b,mut prefs2,mut c,start)?
+    assert b.mode=="dark" && b.preset=="default" && b.chat_width=="standard" && b.density=="comfortable"
+    assert b.contrast==100 && !b.colorful_badges && b.translucent && b.gui_font==13 && b.ui_font.is_empty()
+    assert b.code_font.is_empty() && !b.code_wrap && b.tint_light.is_none() && b.tint_dark.is_none()
+    assert data.contains("\"themeMode\":\"dark\"") && data.contains("\"sidebarGlassTint\":{\"light\":null,\"dark\":null}")
+    let prefs3=Preferences {}
+    assert prefs3.accept_local("{\"sidebarGlassTint\":{\"light\":80,\"dark\":70}}")
+    let view2=Appearance {}
+    view2.sync(prefs3.local,"host",1)
+    assert view2.restore_defaults(mut prefs3,mut c,true)==false
+    assert !prefs3.pending
+    assert prefs3.accept_local("{\"themeMode\":\"light\",\"sidebarGlassTint\":{\"light\":80,\"dark\":70}}")
+    let view3=Appearance {}
+    view3.sync(prefs3.local,"host",1)
+    assert view3.restore_defaults(mut prefs3,mut c,true)
+    let remote_start=prefs3.local.clone()
+    let remote_data=drain_queue(mut view3,mut prefs3,mut c,remote_start)?
+    assert view3.mode=="dark" && view3.tint_light==.Some(80) && view3.tint_dark==.Some(70)
+    assert remote_data.contains("\"sidebarGlassTint\":{\"light\":80,\"dark\":70}")
+    let prefs4=Preferences {}
+    assert prefs4.accept_local("{\"themeMode\":\"light\",\"codeWordWrap\":true}")
+    let d=Appearance {}
+    d.sync(prefs4.local,"host",1)
+    d.begin_import()
+    let generation=d.import_generation
+    d.begin_create("Draft","light")
+    d.sync(prefs4.local,"other-host",1)
+    assert d.editor.is_none() && d.import_generation>generation && !d.import_awaiting
+    assert d.mode=="light" && d.code_wrap
+    let e=Appearance {}
+    e.sync(prefs4.local,"host",1)
+    e.begin_create("Draft","light")
+    e.open_font("ui","Inter")
+    e.font_draft="Inter"
+    assert e.save_font(mut prefs4,mut c)
+    assert e.font_kind.is_empty() && prefs4.pending && prefs4.key=="uiFontFamily"
+    let rev=prefs4.revision
+    assert prefs4.commit_local(rev,true,"{\"themeMode\":\"light\",\"codeWordWrap\":true,\"uiFontFamily\":\"Inter\"}")
+    e.sync(prefs4.local,"host",1)
+    assert e.ui_font=="Inter"
+    e.open_font("code","Bad\nFont")
+    assert !e.save_font(mut prefs4,mut c) && e.font_error
+    e.open_font("ui","System UI")
+    assert e.save_font(mut prefs4,mut c)
+    let change=prefs4.take()
+    assert change.contains("\"uiFontFamily\":\"system\"")
+    c.host_id="another"
+    prefs4.bind(c)
+    assert !prefs4.pending && prefs4.take().is_empty()
+}
+
+test "appearance edits fail closed offline and stale replies after host changes are ignored" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    assert prefs.accept_local("{\"themeMode\":\"dark\"}")
+    let a=Appearance {}
+    a.sync(prefs.local,"host",1)
+    c.phase=.Disconnected
+    assert !a.save_preference(mut prefs,mut c,"themeMode","\"light\"")
+    assert prefs.failed && !prefs.pending && a.queue.is_empty()
+    assert !prefs.commit_local(prefs.revision,true,"{\"themeMode\":\"light\"}")
+    c.phase=.Live
+    assert a.save_preference(mut prefs,mut c,"themeMode","\"light\"")
+    assert prefs.pending && !prefs.failed
+    let revision=prefs.revision
+    let change=prefs.take()
+    assert change.contains("\"themeMode\":\"light\"")
+    c.host_id="other-host"
+    prefs.bind(c)
+    a.sync(prefs.local,c.host_id,c.epoch)
+    assert !prefs.pending && prefs.take().is_empty()
+    assert !prefs.commit_local(revision,true,"{\"themeMode\":\"light\"}")
+    assert a.mode=="dark" && prefs.local=="{\"themeMode\":\"dark\"}"
+    a.begin_create("Draft","dark")
+    a.begin_import()
+    assert a.editor.is_none() && a.import_awaiting
+    a.sync(prefs.local,"third-host",c.epoch)
+    assert !a.import_awaiting && a.editor.is_none() && a.import_request==0
+}

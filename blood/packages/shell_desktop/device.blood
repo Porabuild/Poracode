@@ -5,6 +5,8 @@ priv enum DeviceJob {
     ReadMarker { value:str }
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64}
+    ReadTheme {ticket:u64,path:str}
+    WriteTheme {ticket:u64,path:str,data:str}
     Learning {job:state.LearningJob}
 }
 
@@ -38,6 +40,12 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
     loop {
         let .Ok(job)=try jobs.recv() else { return }
         match job {
+            .ReadTheme {ticket,path}=>{
+                if !jobs.is_closed() {let _=emit(window,out,load_theme(path,ticket))}
+            }
+            .WriteTheme {ticket,path,data}=>{
+                let _=emit(window,out,store_theme(path,ticket,data))
+            }
             .Preview {id,size}=>{
                 if jobs.is_closed() {continue}
                 let picture=render_file(files,id,size)

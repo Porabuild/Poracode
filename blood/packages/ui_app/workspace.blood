@@ -73,7 +73,7 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     let small = compact(s.surface, v.width())
     if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
     let t = s.theme
-    let inset = if small { 6.0 } else { std.f32.max(12.0, (width - 920.0) * 0.5) }
+    let inset = if small { 6.0 } else { std.f32.max(12.0, (width - s.appearance.column(width)) * 0.5) }
     v.row("top", ui.Box { h: .Fixed(if small { 48.0 } else { 32.0 }), pad: ui.Insets.xy(inset, 0.0), align: .Center, gap: 6.0 }) { mut v =>
         if small { icon_button(mut v, "menu", s.catalog.text("Home"), .ChevronLeft, t, .Home) }
         else if s.page == .Conversation && s.project_index() is .Some(i) {
@@ -122,7 +122,9 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let content = v.width() - sidebar - panel
         let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
         let bg = if small { mobile_theme(t).background } else { t.background }
-        v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(bg)) }) }) { mut v =>
+        let glass=glass_enabled(s)
+        if glass {sidebar_backdrop(mut v,sidebar,t)}
+        v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: if glass {.None} else {.Some(hero.ink(bg))} }) }) { mut v =>
             if !small { rail(s, mut v) }
             if content > 1.0 {
                 v.col("body", ui.Box { h: .Fill }) { mut v =>

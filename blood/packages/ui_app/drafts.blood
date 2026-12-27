@@ -230,6 +230,10 @@ pub fn Model.reconcile(mut s: Model) {
         s.page = .Start
         s.terminal_open = false
     }
+    if !s.appearance.host.is_empty() && (s.appearance.host!=s.connection.host_id || s.appearance.epoch!=s.connection.epoch) {
+        s.appearance_leave()
+        s.appearance_values()
+    }
     s.transfer_tick()
     s.servers.update(mut s.connection)
     if s.connection.phase == .Live {

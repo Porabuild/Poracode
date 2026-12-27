@@ -31,7 +31,7 @@ pub struct Directory {
 }
 
 priv fn Directory.add(mut d:Directory,id:str,group:str,label:str,agent:Option<u64>) {
-    d.pages.push(Destination { id:id.clone(),group:group.clone(),label:label.clone(),agent,
+    d.pages.push(Destination { id:id.clone(),group:std.text.upper(group),label:label.clone(),agent,
         pin:"settings:$id",search:std.text.lower("$group $label $id") })
 }
 

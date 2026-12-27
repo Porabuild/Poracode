@@ -39,10 +39,11 @@ priv fn po_general(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_
             let label = s.catalog.text("Change project icon")
             po_pill_button(mut v, "icon", label, t, 240.0, 36.0, .ProjectOptions(.ToggleIcon)) { mut v =>
                 let initial = state.monogram(data.name)
-                let bg = hero.core.mix_oklab(t.default, t.foreground, 0.09)
-                v.col("avatar", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(bg)), radius: 4.0 }) }) { mut v =>
+                let badge=badge_style(p.project_id,t,16.0,s.appearance.colorful_badges)
+                v.col("avatar", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: v.style(badge) }) { mut v =>
                     v.decorative()
-                    hero.text(mut v, "letter", initial, t, hero.Text { size: 10.0, line_height: 12.0, face: ui.FACE_SEMIBOLD, width: .Hug })
+                    hero.text(mut v, "letter", initial, t, hero.Text {size:10.0,line_height:12.0,face:ui.FACE_SEMIBOLD,width:.Hug,
+                        color:if s.appearance.colorful_badges {.Some(hero.core.rgba32(0xFFFFFFFF))} else {.None}})
                 }
                 v.text_box("label", po_icon_name(data.icon).clone(), .Fill, .Fixed(16.0), v.style(ui.Style {
                     font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }

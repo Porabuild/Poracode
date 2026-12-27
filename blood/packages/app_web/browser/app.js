@@ -1,4 +1,5 @@
 import { observeViewport } from "./viewport.js";
+import { paintBoot } from "./themes.js";
 import { start } from "./host.js";
 
 function readLink() {
@@ -35,6 +36,7 @@ const appearance = () => {
   return { dark, wrap, fontSize };
 };
 const { dark } = appearance();
+paintBoot(dark);
 const surface = document.querySelector("#surface");
 const disconnectViewport = observeViewport(surface, window, document.documentElement, "__TARGET__");
 try {

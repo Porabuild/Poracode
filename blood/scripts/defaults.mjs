@@ -2,6 +2,10 @@
 // No renderer entry, platform API or profile is initialized by this generator.
 import { buildSync } from "esbuild";
 import { fileURLToPath } from "node:url";
+import {
+  PROJECT_MONOGRAM_PALETTE,
+  PROJECT_MONOGRAM_VARIANTS,
+} from "../../src/shared/projectMonogram.ts";
 import { DISCOVERABLE_FEATURE_IDS } from "../../src/shared/featureDiscovery.ts";
 import {
   AI_LANGUAGE_VALUES,
@@ -117,6 +121,27 @@ const generated = [
     if (data.includes('"#')) throw Error("Raw string requires a longer delimiter");
     return "pub const " + name + ': str = r#"' + data + '"#';
   }),
+  "",
+  "pub fn badge_colors(slot:u64) -> (u32,u32) {",
+  "    match slot {",
+  ...PROJECT_MONOGRAM_VARIANTS.map((variant, index) => {
+    const { bg, border } = PROJECT_MONOGRAM_PALETTE[variant];
+    const [r, g, b, a] = border.slice(5, -1).split(",").map(Number);
+    const stroke = [r, g, b, Math.round(a * 255)]
+      .map((n) => n.toString(16).padStart(2, "0"))
+      .join("");
+    return (
+      "        " +
+      (variant === "gray" ? "_" : index) +
+      " => (0x" +
+      bg.slice(1) +
+      "ff,0x" +
+      stroke +
+      ")"
+    );
+  }),
+  "    }",
+  "}",
   "",
   "priv fn expanded_upper(point: u32) -> str {",
   "    match point {",

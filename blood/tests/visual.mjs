@@ -377,7 +377,7 @@ async function browserCapture(client, dir, scene, resized = false) {
       else await press(page, destination);
       const body = reference
         ? page.locator('[data-settings-scroll-area="true"]').first()
-        : button(page, scene === "settings-appearance" ? "Color scheme" : "Language");
+        : button(page, scene === "settings-appearance" ? "System" : "Language");
       await body.waitFor({ timeout: 7000 });
     }
   } else if (onThread(scene)) {

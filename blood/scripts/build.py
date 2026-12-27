@@ -44,8 +44,10 @@ def runtime(name):
         src = 'import { paintParagraph } from "./text.js";\n' + src
         src = replace(src, "ink.fillText(text, tx, cy)", "paintParagraph(ink, r, tx, cy, scale)")
         src = replace(src, "ink.fillText(text, tx, 0)", "paintParagraph(ink, r, tx, 0, scale)")
-        src = src.replace("{s}px system-ui", "{s}px Geist,system-ui")
-        src = src.replace("{s}px ui-monospace", "{s}px GeistMono,ui-monospace")
+        src = 'import { faceStack } from "./themes.js";\n' + src
+        src = replace(src, """ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))""",
+                      """ink.font = (FACES[face] ?? FACES[0]).split(' ', 1)[0] + ' ' + size + 'px ' +
+        faceStack(face === FACE.mono || face === FACE.tabularMono)""")
     if name == "window.js":
         src = web_controls.window(src, replace)
         src = 'import { bridge } from "./transport.js";\n' + src

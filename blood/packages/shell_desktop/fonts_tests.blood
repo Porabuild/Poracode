@@ -1,0 +1,10 @@
+namespace shell_desktop
+
+test "native appearance preferences accept font families without turning them into file reads" {
+    for name in ["","system","/tmp/vendor.ttf","..\\Windows\\Fonts\\font","file:font","local.otf","sample.TTC","x\npath"] {
+        assert !safe_family(name)
+    }
+    for name in ["Inter","IBM Plex Sans","SF Pro Text","Source Code Pro","Fira Code","ＭＳ ゴシック"] {
+        assert safe_family(name)
+    }
+}

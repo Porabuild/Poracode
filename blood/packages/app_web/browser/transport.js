@@ -1,3 +1,4 @@
+import { themeFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
 import { dictation } from "./dictation.js";
 import { deviceSettings } from "./device-settings.js";
@@ -16,6 +17,19 @@ export function bridge(exports, handle, guard, reserve) {
         return callback(ptr, bytes.byteLength);
       } finally {
         buffer().fill(0);
+      }
+    });
+  }
+  function readText(fn, capacity) {
+    return guard(() => {
+      const ptr = reserve(capacity);
+      const n = fn(handle, ptr, capacity) >>> 0;
+      if (!n || n > capacity) return "";
+      const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+      try {
+        return decoder.decode(bytes);
+      } finally {
+        bytes.fill(0);
       }
     });
   }
@@ -183,6 +197,22 @@ export function bridge(exports, handle, guard, reserve) {
           data.fill(0);
         }
       });
+    },
+    themeJob() {
+      return guard(() => exports.poracode_theme_job(handle));
+    },
+    themeLimit() {
+      return guard(() => exports.poracode_theme_limit()) >>> 0;
+    },
+    themeImport(id, status, bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_theme_import(handle, id, status, ptr, n));
+    },
+    themeExport(capacity) {
+      return readText(exports.poracode_theme_export, capacity);
+    },
+    theme() {
+      const text = readText(exports.poracode_theme, 8192);
+      return text ? JSON.parse(text) : null;
     },
     devicePatch() {
       return guard(() => {
@@ -391,6 +421,20 @@ export async function transport(port, redraw, options) {
       redraw();
       return;
     }
+    if (
+      field &&
+      e.target?.role === "combobox" &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      ["Escape", "Enter", "ArrowUp", "ArrowDown"].includes(e.key)
+    ) {
+      if (port.key(e.key === "Enter" ? 13 : e.key === "Escape" ? 27 : keys.get(e.key), mods)) {
+        e.preventDefault();
+        redraw();
+      }
+      return;
+    }
     if (field || e.metaKey || (e.ctrlKey && e.key.toLowerCase() === "v")) return;
     const char = [...e.key].length === 1;
     const code = keys.get(e.key) ?? (char && (e.ctrlKey || e.altKey) ? e.key.codePointAt(0) : 0);
@@ -513,20 +557,14 @@ export async function transport(port, redraw, options) {
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
   port.deviceZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const ink = document.createElement("canvas").getContext("2d");
-  if (ink) {
-    const widths = [];
-    for (const weight of [400, 500, 600, 700]) {
-      ink.font = weight + " 100px Geist";
-      for (let code = 32; code <= 126; code++)
-        widths.push(ink.measureText(String.fromCharCode(code)).width / 100);
-    }
-    port.advances(new Float32Array(widths));
-  }
+  const themeIO = themeFiles(port, redraw);
   const pointer = matchMedia("(pointer: coarse)");
   function appearance() {
     if (closed) return;
     const { dark, wrap, fontSize } = options.appearance();
-    if (port.appearance(dark, wrap, fontSize, pointer.matches)) redraw();
+    const changed = port.appearance(dark, wrap, fontSize, pointer.matches);
+    applyTheme(port, ink);
+    if (changed) redraw();
   }
   const initial = options.appearance();
   port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches);
@@ -551,6 +589,7 @@ export async function transport(port, redraw, options) {
     }
   }
   const settings = deviceSettings(port, redraw, appearance, loadLanguage);
+  applyTheme(port, ink);
   const storageKey = "poracode.browser.keybindings.v1";
   try {
     const stored = localStorage.getItem(storageKey);
@@ -652,6 +691,7 @@ export async function transport(port, redraw, options) {
     frame(frame) {
       if (closed) return;
       localFiles.frame(frame);
+      themeIO.frame();
       scheduleRead();
       updates.frame();
       const link = port.externalUrl();
@@ -688,6 +728,7 @@ export async function transport(port, redraw, options) {
       closed = true;
       voice.close();
       localFiles.close();
+      themeIO.close();
       updates.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);

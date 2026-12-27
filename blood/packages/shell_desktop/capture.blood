@@ -56,6 +56,13 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             // The paired capture is a second client of the Electron-owned
             // desktop. Include the same machine-specific destinations.
             copy.managed=true
+            copy.remote_session=false
+            copy.native_material=copy.platform=="darwin" || copy.platform=="win32"
+            if shot.scene=="settings-appearance" {
+                // Exercise the same preference hydration as a real launch.
+                if !copy.prefs.accept_local("{\"themeMode\":${std.json.encode(shot.theme)}}") {fail .Bootstrap}
+                copy.device_values()
+            }
             if shot.scene=="whats-new" {copy.release_action(.Open)}
             else {copy.open_options(if shot.scene=="settings" {"general"} else {"appearance"},false)}
         }

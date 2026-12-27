@@ -1,0 +1,228 @@
+namespace state
+
+/// Full Appearance projection: persisted device values parsed from
+/// Preferences.local plus authoring drafts and file hooks. Persistence always
+/// flows through Preferences so revision, host and epoch authority stay in one
+/// place.
+pub fn Appearance.column(a:Appearance,available:f32) -> f32 {
+    if protocol.chat_column_width(a.chat_width) is .Some(limit) {std.f32.min(available,limit.to_f32())} else {available}
+}
+
+pub struct ThemeEditor {
+    pub id:str
+    pub name:str
+    pub light:protocol.Palette
+    pub dark:protocol.Palette
+    pub mode:str = "dark"
+    pub save_error:bool = false
+}
+
+pub struct QueuedChange {
+    pub key:str
+    pub value:str
+}
+
+pub struct Appearance {
+    pub presets:Vec<protocol.ThemeFile> = []
+    pub custom:Vec<protocol.ThemeFile> = []
+    pub mode:str = "dark"
+    pub preset:str = protocol.DEFAULT_THEME_ID
+    pub gui_font:u64 = 13
+    pub chat_width:str = "standard"
+    pub density:str = "comfortable"
+    pub contrast:u64 = 100
+    pub ui_font:str = ""
+    pub code_font:str = ""
+    pub code_wrap:bool = false
+    pub colorful_badges:bool = false
+    pub translucent:bool = true
+    pub tint_light:Option<u64> = .None
+    pub tint_dark:Option<u64> = .None
+    pub loaded:str = ""
+    pub host:str = ""
+    pub epoch:u64 = 0
+    pub revision:u64 = 0
+    pub expanded:bool = false
+    pub editor:Option<ThemeEditor> = .None
+    pub delete_id:str = ""
+    pub palette_mode:str = "dark"
+    pub contrast_open:bool = false
+    pub import_error:bool = false
+    pub import_generation:u64 = 0
+    pub import_request:u64 = 0
+    pub import_awaiting:bool = false
+    pub export_serial:u64 = 0
+    pub export_text:str = ""
+    pub export_waiting:bool = false
+    pub export_failed:bool=false
+    pub queue:Vec<QueuedChange> = []
+    pub font_kind:str = ""
+    pub font_draft:str = ""
+    pub font_error:bool = false
+}
+
+priv fn read_integer(source:std.json.Cursor,key:str,fallback:u64,lo:u64,hi:u64) -> u64 {
+    let .Some(child)=source.get_field(key) catch { std.json.Bad { .. } => .None } else {return fallback}
+    match child.kind() catch { std.json.Bad { .. } => return fallback } {
+        .Number=>{
+            let value=child.as_f64() catch { std.json.Bad { .. } => return fallback }
+            if !value.is_finite() || value.trunc()!=value || value<lo.to_f64() || value>hi.to_f64() {return fallback}
+            value.to_u64()
+        }
+        _=>fallback
+    }
+}
+
+priv fn read_opt_tint(source:std.json.Cursor,key:str) -> Option<u64> {
+    let .Some(group)=source.get_field("sidebarGlassTint") catch { std.json.Bad { .. } => .None } else {return .None}
+    let .Some(child)=group.get_field(key) catch { std.json.Bad { .. } => .None } else {return .None}
+    match child.kind() catch { std.json.Bad { .. } => return .None } {
+        .Null=>.None
+        .Number=>{
+            let value=child.as_f64() catch { std.json.Bad { .. } => return .None }
+            if !value.is_finite() || value.trunc()!=value || value<0.0 || value>100.0 {return .None}
+            .Some(value.to_u64())
+        }
+        _=>.None
+    }
+}
+
+priv fn read_local(mut a:Appearance, raw:str) {
+    let source=std.json.Cursor.new(raw)
+    let mode=source.str_or("themeMode","")??""
+    a.mode=if mode=="light" || mode=="system" {mode} else {"dark"}
+    let preset=source.str_or("themePreset","")??""
+    a.preset=if preset.is_empty() {protocol.DEFAULT_THEME_ID.clone()} else {preset}
+    let custom_raw=protocol.field_json(source,"customThemes") ?? ""
+    a.custom=if custom_raw.is_empty() {[]} else {protocol.custom_themes(custom_raw)}
+    a.gui_font=read_integer(source,"guiChatFontSize",13,8,20)
+    let width=source.str_or("chatWidth","standard")??"standard"
+    a.chat_width=if width=="wide" || width=="full" {width} else {"standard"}
+    let density=source.str_or("uiDensity","comfortable")??"comfortable"
+    a.density=if density=="compact" || density=="spacious" {density} else {"comfortable"}
+    a.contrast=read_integer(source,"interfaceContrast",100,80,140)
+    let ui=source.str_or("uiFontFamily","")??""
+    a.ui_font=if protocol.valid_font_family(ui) {ui} else {""}
+    let code=source.str_or("codeFontFamily","")??""
+    a.code_font=if protocol.valid_font_family(code) {code} else {""}
+    a.code_wrap=source.bool_or("codeWordWrap",false)??false
+    a.colorful_badges=source.bool_or("colorfulProjectBadges",false)??false
+    a.translucent=source.bool_or("sidebarTranslucency",true)??true
+    a.tint_light=read_opt_tint(source,"light")
+    a.tint_dark=read_opt_tint(source,"dark")
+}
+
+priv fn clear_transient(mut a:Appearance) {
+    a.editor=.None
+    a.delete_id=""
+    a.palette_mode=""
+    a.contrast_open=false
+    a.import_error=false
+    a.import_awaiting=false
+    a.export_failed=false
+    if a.export_serial!=0 {a.export_serial+=1}
+    a.import_request=0
+    a.import_generation+=1
+    a.export_text=""
+    a.export_waiting=false
+    a.queue.clear()
+    a.font_kind=""
+    a.font_draft=""
+    a.font_error=false
+}
+
+pub fn Appearance.sync(mut a:Appearance, raw:str, host:str, epoch:u64) {
+    let authority_changed=a.host!=host || a.epoch!=epoch
+    if authority_changed && (!a.host.is_empty() || a.epoch!=0) {clear_transient(mut a)}
+    if !authority_changed && a.loaded==raw && !a.presets.is_empty() {return}
+    if a.presets.is_empty() {
+        let loaded:Option<Vec<protocol.ThemeFile>> = try protocol.theme_presets()
+        if loaded is .Some(presets) {a.presets=move presets}
+    }
+    read_local(mut a,raw)
+    a.loaded=raw.clone()
+    a.host=host.clone()
+    a.epoch=epoch
+    a.revision+=1
+}
+
+pub fn Appearance.current_theme(a:Appearance) -> protocol.ThemeFile {
+    protocol.resolve_theme_file(a.presets,a.custom,a.preset)
+}
+
+pub fn Appearance.current_palette(a:Appearance,dark:bool) -> protocol.Palette {
+    let file=a.current_theme()
+    if dark {file.dark} else {file.light}
+}
+
+pub fn Appearance.active_custom(a:Appearance) -> Option<u64> {
+    protocol.find_theme(a.custom,a.preset)
+}
+
+pub fn Appearance.has_customizations(a:Appearance,remote:bool) -> bool {
+    if a.mode!="dark" || a.preset!="default" || a.chat_width!="standard" || a.density!="comfortable" ||
+        a.contrast!=100 || a.colorful_badges || !a.translucent || a.gui_font!=13 ||
+        !a.ui_font.is_empty() || !a.code_font.is_empty() || a.code_wrap {return true}
+    !remote && (a.tint_light.is_some() || a.tint_dark.is_some())
+}
+
+pub fn Appearance.tint_for(a:Appearance,dark:bool) -> Option<u64> {
+    if dark {a.tint_dark} else {a.tint_light}
+}
+
+pub fn glass_tint_default(platform:str,dark:bool) -> u64 {
+    if platform=="darwin" {if dark {65} else {35}} else if dark {85} else {65}
+}
+
+pub fn Appearance.effective_tint(a:Appearance,dark:bool,platform:str) -> u64 {
+    a.tint_for(dark) ?? glass_tint_default(platform,dark)
+}
+
+pub fn appearance_tint_json(light:Option<u64>,dark:Option<u64>) -> str {
+    let left=if light is .Some(value) {"$value"} else {"null"}
+    let right=if dark is .Some(value) {"$value"} else {"null"}
+    "{\"light\":$left,\"dark\":$right}"
+}
+
+pub fn Appearance.save_preference(mut a:Appearance, mut p:Preferences, mut c:Connection, key:str, value:str) -> bool {
+    if !a.queue.is_empty() || p.pending {return false}
+    a.queue.push(QueuedChange {key:key.clone(),value:value.clone()})
+    a.pump(mut p,mut c)
+}
+
+pub fn Appearance.pump(mut a:Appearance, mut p:Preferences, mut c:Connection) -> bool {
+    if p.pending || a.queue.is_empty() {return false}
+    let .Some(next)=a.queue.try_remove(0) else {return false}
+    if !p.start(mut c,next.key,next.value) {
+        p.failed=true
+        a.queue.clear()
+        return false
+    }
+    true
+}
+
+pub fn Appearance.set_tint(mut a:Appearance, mut p:Preferences, mut c:Connection, dark:bool, value:Option<u64>) -> bool {
+    let light=if dark {a.tint_light} else {value}
+    let dark_value=if dark {value} else {a.tint_dark}
+    let encoded=appearance_tint_json(light,dark_value)
+    a.save_preference(mut p,mut c,"sidebarGlassTint",encoded)
+}
+
+pub fn Appearance.restore_defaults(mut a:Appearance, mut p:Preferences, mut c:Connection, remote:bool) -> bool {
+    if !a.queue.is_empty() || p.pending || !a.has_customizations(remote) {return false}
+    if a.mode!="dark" {a.queue.push(QueuedChange {key:"themeMode",value:"\"dark\""})}
+    if a.preset!="default" {a.queue.push(QueuedChange {key:"themePreset",value:"\"default\""})}
+    if a.chat_width!="standard" {a.queue.push(QueuedChange {key:"chatWidth",value:"\"standard\""})}
+    if a.density!="comfortable" {a.queue.push(QueuedChange {key:"uiDensity",value:"\"comfortable\""})}
+    if a.contrast!=100 {a.queue.push(QueuedChange {key:"interfaceContrast",value:"100"})}
+    if a.colorful_badges {a.queue.push(QueuedChange {key:"colorfulProjectBadges",value:"false"})}
+    if !a.translucent {a.queue.push(QueuedChange {key:"sidebarTranslucency",value:"true"})}
+    if !remote && (a.tint_light.is_some() || a.tint_dark.is_some()) {
+        a.queue.push(QueuedChange {key:"sidebarGlassTint",value:appearance_tint_json(.None,.None)})
+    }
+    if a.gui_font!=13 {a.queue.push(QueuedChange {key:"guiChatFontSize",value:"13"})}
+    if !a.ui_font.is_empty() {a.queue.push(QueuedChange {key:"uiFontFamily",value:"\"\""})}
+    if !a.code_font.is_empty() {a.queue.push(QueuedChange {key:"codeFontFamily",value:"\"\""})}
+    if a.code_wrap {a.queue.push(QueuedChange {key:"codeWordWrap",value:"false"})}
+    a.pump(mut p,mut c)
+}

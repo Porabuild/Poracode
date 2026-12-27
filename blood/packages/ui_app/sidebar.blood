@@ -109,7 +109,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let side = 32.0
-    v.col("sidebar", ui.Box { w: .Fixed(48.0), h: .Fill, pad: ui.Insets { top: if s.surface == .Desktop { 32.0 } else { 8.0 }, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
+    v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}), pad: ui.Insets { top: if s.surface == .Desktop { 32.0 } else { 8.0 }, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         compact_action(mut v, "home", s.catalog.text("Home"), .House, t, side, .Home)
         compact_action(mut v, "search", s.catalog.text("Search"), .Search, t, side, .Navigate(.Search))
         compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, side, .Git(.Toggle))
@@ -145,8 +145,7 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
     let width = sidebar_width(v.width(), s.sidebar)
     if width == 48.0 { slim_rail(s, mut v); return }
     let t = s.theme
-    let fill = if s.surface == .Desktop { t.background }
-        else { hero.core.rgba32(if t.is_dark() { 0x0D0D14FF } else { 0xEDEDF1FF }) }
+    let fill=sidebar_color(s)
     v.col("sidebar", ui.Box {
         w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg:.Some(hero.ink(fill)) }), gap: 4.0, pad: ui.Insets { top: 3.0, left: 8.0, right: 9.0, bottom: 8.0 }
     }) { mut v =>

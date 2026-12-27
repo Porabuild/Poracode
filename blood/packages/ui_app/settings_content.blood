@@ -27,8 +27,10 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
     let label=s.catalog.text(field.label)
     let disabled=s.prefs.pending || field.read_only
     let revision=s.form.revision
+    let row_x:f32=if s.appearance.density=="compact" {10.0} else if s.appearance.density=="spacious" {14.0} else {12.0}
+    let row_y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
     v.row_at("setting",index,ui.Box {
-        gap:10.0,align:.Center,pad:ui.Insets.xy(12.0,12.0)
+        gap:10.0,align:.Center,pad:ui.Insets.xy(row_x,row_y)
         style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})
     }) { mut v =>
         hero.text(mut v,"label",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
@@ -81,6 +83,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if s.prefs.failed {
         hero.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
+    if d.active=="appearance" {appearance_content(s,mut v,width);return}
     for i in 0..s.form.rows.len() { setting(s,mut v,i,width) }
     if d.active=="general" {pin_trigger(s,mut v)}
     if d.active=="changelog" { release_history(s,mut v);return }

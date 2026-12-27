@@ -4,6 +4,7 @@ namespace shell_desktop
 
 pub extern service Installation {
     fn open_https(link:[u8]) -> u32 = "pc_open_https"
+    fn theme_path(mut out:[u8],save:u32) -> u32 = "pc_theme_path"
     fn choose(mut out:[u8]) -> u32 = "pc_pick_files"
     fn zone(mut out:[u8]) -> u32 = "pc_calendar_zone"
     fn locale(mut out: [u8]) -> u32 = "pc_preferred_locale"

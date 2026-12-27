@@ -115,7 +115,7 @@ pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
     let small = compact(s.surface, v.width())
     let gutter: f32 = if small { 22.4 } else if v.width() < 660.0 || (s.git.visible && sidebar > 350.0) { 24.0 } else if draft { 48.0 } else { 116.0 }
     let available = v.width() - sidebar - gutter
-    let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { 920.0 }, available))
+    let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { s.appearance.column(available) }, available))
     let inset = (v.width() - sidebar - width) * 0.5
     if !draft { timeline(s, mut v, width, inset) }
     v.col("stage", ui.Box {

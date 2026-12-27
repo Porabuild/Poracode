@@ -1,0 +1,76 @@
+namespace ui_app
+
+pub fn appearance_choice_id(width:bool,index:u64) -> ui.Id {
+    ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("appearance").child("sections").child("interface").child("rows")
+        .child(if width {"chat-width"} else {"density"}).child("options").index(index).child("choice")
+}
+
+pub fn appearance_group(id:u64) -> u16 {
+    for index in 0..3u64 {
+        if id==appearance_choice_id(true,index).bits {return 1}
+        if id==appearance_choice_id(false,index).bits {return 2}
+    }
+    0
+}
+
+pub fn appearance_slider(id:u64) -> u16 {
+    let rows=ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("appearance").child("sections").child("interface").child("rows")
+    for (n,key) in [(1u16,"contrast"),(2u16,"frosting")] {
+        if id==rows.child(key).child("control").child("slider").child("slider").child("action").bits {return n}
+    }
+    0
+}
+
+pub fn appearance_font(id:u64) -> bool {
+    let rows=ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("appearance").child("sections").child("typography").child("rows")
+    for group in [rows.child("ui-font").child("head").child("controls"),rows.child("code-font").child("head")] {
+        if id==group.child("family").child("font").child("field").child("control").child("action").bits {return true}
+    }
+    false
+}
+
+pub fn appearance_more(id:u64) -> bool {
+    id==ui.Id.root().child("surface").child("settings").child("detail").child("page")
+        .child("appearance").child("sections").child("theme").child("actions").child("more").child("action").bits
+}
+
+fn appearance_segments(s:Model,mut v:ui.View<Msg>,values:[str;3],labels:[str;3],current:str,disabled:bool,kind:str) {
+    let t=s.theme
+    let width=kind=="width"
+    let style=ui.Style {
+        font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},text_trim:.Cap,
+        color:.Some(hero.ink(t.foreground)),hover_bg:.Some(hero.ink(t.surface_secondary))
+        pad:ui.Insets.xy(9.0,0.0),opacity:if disabled {0.6} else {1.0},radius:4.0
+    }
+    let muted=s.catalog.text(if width {"Chat width"} else {"UI density"})
+    hero.button_group(mut v,"options",.Horizontal) {mut v=>
+        for i in 0..3u64 {
+            let selected=current==values[i]
+            let target=appearance_choice_id(width,i)
+            let bg=if selected {hero.core.rgba32(if t.is_dark() {0x36363DFF} else {0xFFFFFFFF})} else {t.default}
+            let option=v.style(ui.Style {bg:.Some(hero.ink(bg)),focus_for:target,..style})
+            let extent=std.f32.ceil(advance(s,mut v,labels[i],style.font))+20.0
+            v.row_ix(i,ui.Box {w:.Fixed(extent)}) {mut v=>
+                let pick=Msg.Appearance(.MoveOption {width,index:i})
+                v.button_box("choice",labels[i],.Fill,.Fixed(28.0),option,move pick)
+                let flags=ui.SELECTABLE | (if selected {ui.SELECTED|ui.CHECKED} else {0u8})
+                // Keep keyboard focus while the device preference commit is
+                // in flight. The reducer fences changes until its receipt.
+                v.describe(if disabled {flags | ui.READ_ONLY} else {flags},muted)
+                if !disabled {
+                    let previous=(i+2)%3
+                    let next=(i+1)%3
+                    v.on_key(.Left,ui.Mods {},.Appearance(.MoveOption {width,index:if v.rtl() {next} else {previous}}))
+                    v.on_key(.Right,ui.Mods {},.Appearance(.MoveOption {width,index:if v.rtl() {previous} else {next}}))
+                    v.on_key(.Up,ui.Mods {},.Appearance(.MoveOption {width,index:previous}))
+                    v.on_key(.Down,ui.Mods {},.Appearance(.MoveOption {width,index:next}))
+                    v.on_key(.Home,ui.Mods {},.Appearance(.MoveOption {width,index:0}))
+                    v.on_key(.End,ui.Mods {},.Appearance(.MoveOption {width,index:2}))
+                }
+            }
+        }
+    }
+}

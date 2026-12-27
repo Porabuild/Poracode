@@ -373,8 +373,8 @@
     },
     {
       "id": "discovery:custom-themes",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["custom-theme-editor"]
     },
     {
       "id": "discovery:mcp-servers",
@@ -5480,7 +5480,7 @@
       "id": "view:SettingsOverlay",
       "source": "src/renderer/views/SettingsOverlay",
       "status": "partial",
-      "proofs": ["preference-pages"]
+      "proofs": ["device-themes", "preference-pages"]
     },
     {
       "id": "view:WelcomeOverlay",

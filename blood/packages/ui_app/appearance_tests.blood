@@ -1,0 +1,798 @@
+namespace ui_app
+
+priv fn appearance_model(surface:Surface,width:f32,height:f32) -> hero.scene.Harness<Model,Msg>
+    needs { std.sys.Fs } fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model=ready_model(surface)?
+    model.open_options("appearance",true)
+    let h=hero.scene.Harness.open<Model,Msg>(move model,width,height,true)
+    h.redraw()
+    move h
+}
+
+priv fn merged_patch(raw:str, change:str) -> str fails { std.json.Bad } {
+    let edit=std.json.Cursor.new(change)
+    let key=edit.field("key")?.as_str()?
+    let patch=edit.field("patch")?
+    let value=protocol.field_json(patch,key)?
+    let source=std.json.Cursor.new(raw)
+    if source.get_field(key)? is .Some(child) {
+        let old=std.text.from_utf8_slice(child.raw()?)??"null"
+        let needle="\"$key\":$old"
+        return raw.replace(needle,"\"$key\":$value")
+    }
+    let body=raw.trim()
+    if body=="{}" {return "{\"$key\":$value}"}
+    let end=body.len()-1
+    "${body[0..end]},\"$key\":$value}"
+}
+
+priv fn commit_pending(mut h:hero.scene.Harness<Model,Msg>, raw:str) -> str fails { std.json.Bad } {
+    assert h.model.prefs.pending
+    let revision=h.model.prefs.revision
+    let change=h.model.prefs.take()
+    let next=merged_patch(raw,change)?
+    h.model.device_result(revision,true,next)
+    h.redraw()
+    move next
+}
+
+priv fn drain_pending(mut h:hero.scene.Harness<Model,Msg>, raw:str) -> str fails { std.json.Bad } {
+    let data=raw.clone()
+    let guard=0u64
+    while h.model.prefs.pending && guard<24 {
+        data=commit_pending(mut h,data)?
+        guard+=1
+    }
+    assert !h.model.prefs.pending
+    move data
+}
+
+priv fn current_editor(a:state.Appearance) -> state.ThemeEditor fails { protocol.Rejection, std.json.Bad } {
+    if a.editor is .Some(ed) {return ed.clone()}
+    let base=protocol.theme_presets()?[0].clone()
+    state.ThemeEditor {id:"",name:"",light:base.light,dark:base.dark}
+}
+
+priv fn scroll_by(mut h:hero.scene.Harness<Model,Msg>, x:f32, y:f32, dy:f32) {
+    h.input(.Wheel {x,y,dy})
+    h.redraw()
+}
+
+priv fn replace_input(mut h:hero.scene.Harness<Model,Msg>, path:str, text:str) {
+    h.input(.Focus(hero.scene.id(path)))
+    h.input(.Key {key:.Char(97),mods:ui.Mods {cmd:true}})
+    h.input(.Commit {text:text.clone()})
+}
+
+test "appearance page opens with color scheme cards, collapsed preset gallery and responsive controls" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    assert h.find("$page/header/title").is_some()
+    assert h.find("$page/sections/scheme/cards/#0/card/action").is_some()
+    assert h.find("$page/sections/scheme/cards/#1/card/action").is_some()
+    assert h.find("$page/sections/scheme/cards/#2/card/action").is_some()
+    assert h.speak("$page/sections/scheme/cards/#0/card/action").contains("System")
+    assert h.speak("$page/sections/scheme/cards/#1/card/action").contains("Light")
+    assert h.speak("$page/sections/scheme/cards/#2/card/action").contains("Dark")
+    assert h.find("$page/sections/theme/grid/#0/card/action").is_some()
+    assert h.find("$page/sections/theme/grid/#3/card/action").is_some()
+    assert h.find("$page/sections/theme/grid/#4/card/action").is_none()
+    assert h.speak("$page/sections/theme/actions/more/action").contains("Show more")
+    assert h.find("$page/sections/theme/actions/custom/create/action").is_some()
+    assert h.find("$page/sections/theme/actions/custom/import/action").is_some()
+    assert h.find("$page/sections/theme/actions/edit/action").is_none()
+    assert h.find("$page/header/restore/action").is_none()
+    let _=h
+}
+
+test "appearance scheme, density, width, contrast and switches drive hero tokens and restore defaults" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let raw="{}"
+    assert h.click("$page/sections/scheme/cards/#1/card/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="themeMode" && h.model.prefs.value=="\"light\""
+    raw=commit_pending(mut h,raw)?
+    assert !h.model.theme.is_dark()
+    assert h.speak("$page/sections/scheme/cards/#1/card/action").contains("Selected")
+    assert h.find("$page/header/restore/action").is_some()
+    assert h.click("$page/sections/scheme/cards/#0/card/action")
+    h.redraw()
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.mode=="system" && h.model.theme.is_dark()
+    h.model.appearance_ui.system_dark=false
+    h.model.device_values()
+    h.redraw()
+    assert !h.model.theme.is_dark()
+    h.model.appearance_ui.system_dark=true
+    h.model.device_values()
+    h.redraw()
+    assert h.model.theme.is_dark()
+    scroll_by(mut h,640.0,420.0,420.0)
+    let chat_opt="$page/sections/interface/rows/chat-width/options/#1/choice"
+    assert h.find(chat_opt).is_some()
+    assert h.click(chat_opt)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="chatWidth" && h.model.prefs.value=="\"wide\""
+    raw=commit_pending(mut h,raw)?
+    assert h.model.chat_width=="wide"
+    let density_opt="$page/sections/interface/rows/density/options/#0/choice"
+    assert h.find(density_opt).is_some()
+    assert h.click(density_opt)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="uiDensity"
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.density=="compact" && h.model.theme.spacing<3.9
+    assert h.click("$page/sections/interface/rows/badges/toggle/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="colorfulProjectBadges" && h.model.prefs.value=="true"
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.colorful_badges
+    assert h.click("$page/sections/interface/rows/translucent/toggle/action")
+    h.redraw()
+    raw=commit_pending(mut h,raw)?
+    assert !h.model.appearance.translucent
+    let slider="$page/sections/interface/rows/contrast/control/slider/slider/action"
+    assert h.find(slider).is_some()
+    h.input(.Focus(hero.scene.id(slider)))
+    h.key(.End)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="interfaceContrast" && h.model.prefs.value=="140"
+    let before_border=h.model.theme.border.packed()
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.contrast==140
+    assert h.model.theme.border.packed()!=before_border
+    assert h.click("$page/sections/interface/rows/contrast/control/top/reset/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="interfaceContrast" && h.model.prefs.value=="100"
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.contrast==100
+    scroll_by(mut h,640.0,420.0,-900.0)
+    assert h.click("$page/header/restore/action")
+    h.redraw()
+    raw=drain_pending(mut h,raw)?
+    assert h.model.appearance.mode=="dark" && h.model.appearance.preset=="default"
+    assert h.model.chat_width=="standard" && h.model.appearance.density=="comfortable"
+    assert h.model.appearance.contrast==100 && !h.model.appearance.colorful_badges
+    assert h.model.appearance.translucent && h.model.theme.spacing>3.9 && h.model.theme.is_dark()
+    assert h.find("$page/header/restore/action").is_none()
+    let _=raw
+}
+
+test "theme gallery expands, applies authored presets and keeps a deep selection visible when collapsed" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    assert h.speak("$page/sections/theme/grid/#0/card/action").contains("Poracode")
+    assert h.speak("$page/sections/theme/grid/#3/card/action").contains("GitHub")
+    assert h.click("$page/sections/theme/actions/more/action")
+    h.redraw()
+    assert h.model.appearance.expanded
+    assert h.find("$page/sections/theme/grid/#12/card/action").is_some()
+    assert h.find("$page/sections/theme/grid/#13/card/action").is_none()
+    assert h.speak("$page/sections/theme/actions/more/action").contains("Show less")
+    assert h.speak("$page/sections/theme/grid/#12/card/action").contains("Monokai")
+    h.input(.Wheel {x:640.0,y:420.0,dy:500.0})
+    h.redraw()
+    assert h.click("$page/sections/theme/grid/#12/card/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="themePreset" && h.model.prefs.value=="\"monokai\""
+    let raw=commit_pending(mut h,"{}")?
+    assert h.model.appearance.preset=="monokai"
+    let presets=protocol.theme_presets()?
+    let monokai=presets[12]
+    let expected=rgb_color(protocol.theme_tokens(monokai.dark,true).background)
+    assert h.model.theme.background.packed()==expected.packed()
+    assert h.speak("$page/sections/theme/grid/#12/card/action").contains("Selected")
+    h.input(.Wheel {x:640.0,y:420.0,dy:-900.0})
+    h.redraw()
+    assert h.click("$page/sections/theme/actions/more/action")
+    h.redraw()
+    assert h.find("$page/sections/theme/grid/#4/card/action").is_none()
+    assert h.speak("$page/sections/theme/grid/#3/card/action").contains("Monokai")
+    assert h.speak("$page/sections/theme/grid/#0/card/action").contains("Poracode")
+    let _=raw
+}
+
+test "custom theme authoring validates, exports, saves, edits and deletes through the modal" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let modal_path="surface/theme-editor/place/panel"
+    let raw="{}"
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.model.appearance.editor.is_some()
+    let created=current_editor(h.model.appearance)?
+    assert created.id=="custom:theme-1" && created.name=="My theme" && created.mode=="dark"
+    assert h.find("$modal_path/form/name/input/edit").is_some()
+    replace_input(mut h, "$modal_path/form/name/input/edit", "Personal blue")
+    h.redraw()
+    assert current_editor(h.model.appearance)?.name=="Personal blue"
+    replace_input(mut h, "$modal_path/form/fields/#0/row/input/edit", "#101010")
+    h.redraw()
+    assert current_editor(h.model.appearance)?.dark.bg=="#101010"
+    replace_input(mut h, "$modal_path/form/fields/#8/row/input/edit", "#141414")
+    h.redraw()
+    replace_input(mut h, "$modal_path/form/fields/#0/row/input/edit", "#xyz")
+    h.redraw()
+    let bad_editor=current_editor(h.model.appearance)?
+    assert bad_editor.dark.bg=="#xyz" && !bad_editor.valid()
+    assert h.find("$modal_path/form/invalid-error").is_some()
+    let save_button="$modal_path/footer/save/action"
+    assert ((h.flags(save_button) ?? 0) & ui.DISABLED)!=0
+    let export_button="$modal_path/footer/export/action"
+    assert ((h.flags(export_button) ?? 0) & ui.DISABLED)!=0
+    replace_input(mut h, "$modal_path/form/fields/#0/row/input/edit", "#101010")
+    h.redraw()
+    assert h.find("$modal_path/form/invalid-error").is_none()
+    assert ((h.flags(save_button) ?? 0) & ui.DISABLED)==0
+    assert h.click(export_button)
+    h.redraw()
+    assert h.model.appearance.export_waiting && h.model.appearance.export_serial==1
+    let exported=h.model.appearance_take_export()
+    let document=std.json.Cursor.new(exported)
+    assert document.field("version")?.as_u64()?==1
+    assert document.field("label")?.as_str()?=="Personal blue"
+    assert document.get_field("id")?.is_none()
+    assert h.model.appearance.custom.is_empty()
+    replace_input(mut h, "$modal_path/form/fields/#3/row/input/edit", "#abc")
+    h.redraw()
+    assert h.click("$modal_path/form/fields/#3/row/choose/action")
+    h.redraw()
+    assert h.model.appearance_ui.color_key=="accent" && h.find("$modal_path/form/color-panel").is_some()
+    assert h.find("$modal_path/form/color-panel/hex/edit").is_some()
+    h.input(.Wheel {x:640.0,y:350.0,dy:800.0})
+    h.redraw()
+    replace_input(mut h, "$modal_path/form/color-panel/hex/edit", "#123456")
+    h.redraw()
+    assert current_editor(h.model.appearance)?.dark.accent=="#123456"
+    h.key(.Escape)
+    h.redraw()
+    assert h.model.appearance_ui.color_key.is_empty() && h.model.appearance.editor .is_some()
+    h.input(.Wheel {x:640.0,y:350.0,dy:200.0})
+    h.redraw()
+    assert h.click("$modal_path/form/sidebar-fill/action")
+    h.redraw()
+    let filled_editor=current_editor(h.model.appearance)?
+    assert (filled_editor.dark.fill??false)
+    assert h.click(save_button)
+    h.redraw()
+    assert h.model.appearance.editor.is_none() && h.model.prefs.pending && h.model.prefs.key=="customThemes"
+    raw=commit_pending(mut h,raw)?
+    assert h.model.prefs.pending && h.model.prefs.key=="themePreset"
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.custom.len()==1
+    let saved=h.model.appearance.custom[0]
+    let id=saved.id.clone()
+    assert id=="custom:theme-1" && saved.name=="Personal blue" && saved.dark.bg=="#101010"
+    assert saved.dark.accent=="#123456" && saved.dark.composer=="#141414" && (saved.dark.fill??false)
+    assert h.model.appearance.preset==id
+    assert h.model.theme.background.packed()==rgb_color(protocol.rgb("#101010")).packed()
+    assert h.model.prefs.local.contains("Personal blue")
+    let _=h.settle(120)
+    h.redraw()
+    assert h.find("$page/sections/theme/actions/edit/action").is_some()
+    assert h.find("$page/sections/theme/actions/delete/action").is_some()
+    assert h.speak("$page/sections/theme/grid/#3/card/action").contains("Personal blue")
+    assert h.speak("$page/sections/theme/grid/#3/card/action").contains("Selected")
+    assert h.click("$page/sections/theme/actions/edit/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert current_editor(h.model.appearance)?.name=="Personal blue"
+    replace_input(mut h, "$modal_path/form/fields/#0/row/input/edit", "#202020")
+    h.redraw()
+    assert h.click(save_button)
+    h.redraw()
+    raw=drain_pending(mut h,raw)?
+    assert h.model.appearance.custom.len()==1
+    assert h.model.theme.background.packed()==rgb_color(protocol.rgb("#202020")).packed()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.click("$page/sections/theme/actions/delete/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.model.appearance.delete_id==id
+    let delete_modal="surface/theme-delete/place/panel"
+    assert h.find("$delete_modal/body").is_some()
+    assert h.speak("$delete_modal/body").contains("Delete this custom theme")
+    assert h.click("$delete_modal/actions/cancel/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.appearance.delete_id.is_empty() && h.model.appearance.custom.len()==1
+    assert h.click("$page/sections/theme/actions/delete/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.click("$delete_modal/actions/confirm/action")
+    h.redraw()
+    raw=drain_pending(mut h,raw)?
+    assert h.model.appearance.custom.is_empty() && h.model.appearance.preset=="default"
+    assert h.model.theme.background.packed()==palette(true).background.packed()
+    let _=raw
+}
+
+test "custom theme editor discards drafts, nests escape dismissal and reports live contrast" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let modal_path="surface/theme-editor/place/panel"
+    let form="$modal_path/form"
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.find("$modal_path/modal-head/title").is_some()
+    assert h.speak("$modal_path/modal-head/close/action").contains("Close")
+    replace_input(mut h, "$form/name/input/edit", "Unsaved palette")
+    h.redraw()
+    assert current_editor(h.model.appearance)?.name=="Unsaved palette"
+    assert h.click("$modal_path/footer/cancel/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.appearance.editor.is_none() && h.model.appearance.custom.is_empty()
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert current_editor(h.model.appearance)?.name=="My theme"
+    assert h.click("$form/fields/#3/row/choose/action")
+    h.redraw()
+    assert h.model.appearance_ui.color_key=="accent" && h.find("$form/color-panel").is_some()
+    h.key(.Escape)
+    h.redraw()
+    assert h.model.appearance_ui.color_key.is_empty() && h.model.appearance.editor.is_some()
+    assert h.click("$form/controls/mode/field/control/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.find("$form/controls/mode/place/panel").is_some()
+    h.key(.Escape)
+    h.redraw()
+    assert h.find("$form/controls/mode/place/panel").is_none() && h.model.appearance.editor.is_some()
+    h.key(.Escape)
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.appearance.editor.is_none()
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.input(.Wheel {x:640.0,y:350.0,dy:200.0})
+    h.redraw()
+    assert h.click("$form/contrast/header/trigger")
+    h.redraw()
+    assert h.model.appearance.contrast_open
+    assert h.click("$form/contrast/header/trigger")
+    h.redraw()
+    assert !h.model.appearance.contrast_open
+    replace_input(mut h, "$form/fields/#2/row/input/edit", "#000000")
+    h.redraw()
+    replace_input(mut h, "$form/fields/#7/row/input/edit", "#000000")
+    h.redraw()
+    assert low_contrast(current_editor(h.model.appearance)?)
+    assert h.find("$form/contrast/header/line/warning").is_some()
+    assert h.speak("$form/contrast/header/line/warning").contains("Low contrast")
+    assert h.click("$form/contrast/header/trigger")
+    h.redraw()
+    assert h.find("$form/contrast/header-row").is_some()
+    assert h.speak("$form/contrast/#0/dark/value").contains("1.00:1")
+    assert h.speak("$form/contrast/#0/dark/value").contains("Low contrast")
+    replace_input(mut h, "$form/fields/#2/row/input/edit", "#ffffff")
+    h.redraw()
+    assert !low_contrast(current_editor(h.model.appearance)?)
+    assert h.find("$form/contrast/header/line/warning").is_none()
+    assert h.speak("$form/contrast/#0/dark/value").contains("21.00:1")
+    assert h.speak("$form/contrast/#0/dark/value").contains("Good contrast")
+    replace_input(mut h, "$form/fields/#0/row/input/edit", "#12345")
+    h.redraw()
+    let reopened=current_editor(h.model.appearance)?
+    assert !reopened.valid()
+    assert h.click("$modal_path/modal-head/close/action")
+    h.redraw()
+    assert h.model.appearance.editor.is_none()
+}
+
+test "import file hooks reject stale, malformed and oversized files and accept fresh ids" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let raw="{}"
+    assert h.click("$page/sections/theme/actions/custom/import/action")
+    h.redraw()
+    assert h.model.appearance.import_awaiting
+    let first=h.model.appearance.import_generation
+    assert first>0 && h.model.appearance.import_request==first
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.model.appearance.import_request==first
+    let after_create=h.model.appearance.import_generation
+    assert after_create>first && !h.model.appearance.import_awaiting
+    let presets=protocol.theme_presets()?
+    let valid=presets[0].json(false)
+    assert !h.model.appearance_import_file(first,valid)
+    assert h.click("surface/theme-editor/place/panel/footer/cancel/action")
+    h.redraw()
+    assert h.model.appearance.editor.is_none()
+    assert h.click("$page/sections/theme/actions/custom/import/action")
+    h.redraw()
+    let second=h.model.appearance.import_generation
+    assert !h.model.appearance_import_file(second,valid.replace("\"version\":1","\"version\":2"))
+    h.redraw()
+    assert h.model.appearance.import_error && h.model.appearance.editor.is_none()
+    assert h.find("$page/sections/theme/import-error").is_some()
+    let huge=valid.clone()
+    while huge.len()<=protocol.THEME_BYTES {huge.push(" ")}
+    assert h.click("$page/sections/theme/actions/custom/import/action")
+    h.redraw()
+    let third=h.model.appearance.import_generation
+    assert !h.model.appearance_import_file(third,huge)
+    h.redraw()
+    assert h.model.appearance.import_error
+    assert h.click("$page/sections/theme/actions/custom/import/action")
+    h.redraw()
+    let fourth=h.model.appearance.import_generation
+    assert h.model.appearance_import_cancelled(fourth)
+    h.redraw()
+    assert !h.model.appearance.import_awaiting && !h.model.appearance.import_error
+    assert h.click("$page/sections/theme/actions/custom/import/action")
+    h.redraw()
+    let fifth=h.model.appearance.import_generation
+    assert h.model.appearance_import_failed(fifth)
+    h.redraw()
+    assert h.model.appearance.import_error && h.find("$page/sections/theme/import-error").is_some()
+    assert h.click("$page/sections/theme/actions/custom/import/action")
+    h.redraw()
+    let sixth=h.model.appearance.import_generation
+    let with_id=valid.replace("{\"version\":1,","{\"version\":1,\"id\":\"custom:existing\",")
+    assert h.model.appearance_import_file(sixth,with_id.replace("Poracode","Imported palette"))
+    h.redraw()
+    let imported=current_editor(h.model.appearance)?
+    assert imported.id!="custom:existing" && protocol.custom_id(imported.id)
+    assert imported.name=="Imported palette" && imported.mode=="dark"
+    assert h.find("surface/theme-editor/place/panel/form/name/input/edit").is_some()
+    assert h.click("surface/theme-editor/place/panel/footer/save/action")
+    h.redraw()
+    raw=commit_pending(mut h,raw)?
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.custom.len()==1 && h.model.appearance.custom[0].name=="Imported palette"
+    assert h.model.appearance.custom[0].id!=("custom:existing")
+    let _=raw
+}
+
+test "first paint restores saved custom theme tokens before the first frame and ignores corrupt records" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let presets=protocol.theme_presets()?
+    let sample=presets[0].clone()
+    sample.name="Personal palette"
+    sample.id="custom:sample"
+    sample.dark.bg="#101010"
+    let saved="{\"themeMode\":\"dark\",\"themePreset\":\"custom:sample\",\"customThemes\":[${sample.json(true)}]}"
+    assert model.prefs.accept_local(saved)
+    model.device_values()
+    assert model.appearance.custom.len()==1 && model.appearance.preset=="custom:sample"
+    assert model.theme.background.packed()==rgb_color(protocol.rgb("#101010")).packed()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.model.theme.background.packed()==rgb_color(protocol.rgb("#101010")).packed()
+    h.model.open_options("appearance",true)
+    h.redraw()
+    assert h.model.appearance.preset=="custom:sample"
+    assert h.find("surface/settings/detail/page/appearance/sections/theme/actions/edit/action").is_some()
+    let model2=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let corrupt="{\"themeMode\":\"dark\",\"themePreset\":\"custom:sample\",\"customThemes\":[{\"version\":1,\"id\":\"custom:sample\",\"label\":\"Personal palette\",\"light\":{},\"dark\":{}}]}"
+    assert model2.prefs.accept_local(corrupt)
+    model2.device_values()
+    assert model2.appearance.custom.is_empty()
+    assert model2.theme.background.packed()==ui_app.palette(true).background.packed()
+    let h2=hero.scene.Harness.open<Model,Msg>(move model2,1280.0,800.0,true)
+    h2.redraw()
+    assert h2.model.theme.background.packed()==ui_app.palette(true).background.packed()
+}
+
+test "responsive widths keep appearance controls reachable and compact PWA uses phone layout" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        for width in [390.0f32,767.0f32,768.0f32,1280.0f32] {
+            let h=provide {std.sys.Host} {appearance_model(surface,width,844.0)?}
+            let page="surface/settings/detail/page/appearance"
+            let small=compact(surface,width)
+            if small {
+                assert h.find("$page/header/title").is_none()
+                assert h.find("$page/sections/scheme/heading").is_some()
+            } else {
+                let .Some(title)=h.find("$page/header/title") else {assert false;return}
+                assert title.x>=0.0 && title.x+title.w<=width+0.5
+            }
+            let .Some(card)=h.find("$page/sections/scheme/cards/#0/card/action") else {assert false;return}
+            assert card.x>=0.0 && card.x+card.w<=width+0.5
+            h.input(.Wheel {x:width*0.5,y:400.0,dy:1800.0})
+            h.redraw()
+            let toggle="$page/sections/typography/rows/word-wrap/toggle/action"
+            let .Some(word)=h.find(toggle) else {assert false;return}
+            assert word.x>=0.0 && word.x+word.w<=width+0.5
+            assert h.click(toggle)
+            h.redraw()
+            assert h.model.prefs.pending && h.model.prefs.key=="codeWordWrap"
+            let revision=h.model.prefs.revision
+            h.model.device_result(revision,true,"{\"codeWordWrap\":true}")
+            h.redraw()
+            assert !h.model.prefs.pending && h.model.code_wrap
+        }
+    }
+}
+
+test "native sidebar frosting visibility and reset follow local versus remote authority" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    assert model.prefs.accept_local("{\"sidebarGlassTint\":{\"light\":80,\"dark\":null}}")
+    model.native_material=true
+    model.open_options("appearance",true)
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let page="surface/settings/detail/page/appearance"
+    h.input(.Wheel {x:600.0,y:400.0,dy:500.0})
+    h.redraw()
+    let frost="$page/sections/interface/rows/frosting"
+    assert h.find(frost).is_some()
+    let slider="$frost/control/slider/slider/action"
+    h.input(.Focus(hero.scene.id(slider)))
+    h.key(.End)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="sidebarGlassTint"
+    assert h.model.prefs.value=="{\"light\":80,\"dark\":100}"
+    let rev=h.model.prefs.revision
+    h.model.device_result(rev,true,"{\"sidebarGlassTint\":{\"light\":80,\"dark\":100}}")
+    h.redraw()
+    assert h.model.appearance.tint_dark==.Some(100)
+    assert h.find("$frost/control/top/reset/action").is_some()
+    assert h.click("$frost/control/top/reset/action")
+    h.redraw()
+    assert h.model.prefs.value=="{\"light\":80,\"dark\":null}"
+    let rev2=h.model.prefs.revision
+    h.model.device_result(rev2,true,"{\"sidebarGlassTint\":{\"light\":80,\"dark\":null}}")
+    h.redraw()
+    assert h.model.appearance.tint_light==.Some(80) && h.model.appearance.tint_dark.is_none()
+    assert h.find("$frost/control/top/reset/action").is_none()
+    assert h.find("$page/header/restore/action").is_some()
+    h.model.remote_session=true
+    h.model.device_values()
+    h.redraw()
+    assert h.find(frost).is_none()
+    assert h.find("$page/header/restore/action").is_none()
+    let description="$page/sections/interface/rows/translucent/copy/description"
+    assert h.find(description).is_some()
+    assert h.speak(description).contains("Translucent tint on the sidebar.")
+    h.model.remote_session=false
+    h.model.native_material=false
+    h.model.device_values()
+    h.redraw()
+    assert h.find(frost).is_none()
+}
+
+test "typography font pickers, custom family dialog, font size and word wrap persist" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let raw="{}"
+    h.input(.Wheel {x:640.0,y:420.0,dy:1800.0})
+    h.redraw()
+    let ui_path="$page/sections/typography/rows/ui-font"
+    let code_path="$page/sections/typography/rows/code-font"
+    assert h.find("$ui_path/head/controls/family/font/field/control/action").is_some()
+    assert h.speak("$ui_path/head/copy/title").contains("Interface & chat font")
+    assert h.speak("$ui_path/head/controls/family/font/field/control/action").contains("Geist (Default)")
+    assert h.speak("$ui_path/head/controls/size/field/control/action").contains("13px")
+    assert h.speak("$code_path/head/copy/title").contains("Code font")
+    assert h.speak("$code_path/head/family/font/field/control/action").contains("Geist Mono (Default)")
+    assert h.find("$ui_path/preview").is_some() && h.find("$code_path/preview").is_some()
+    assert h.find("$ui_path/head/controls/family/font/place/panel").is_none()
+    assert h.click("$ui_path/head/controls/family/suggestions/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    assert h.find("$ui_path/head/controls/family/font/place/panel").is_some()
+    h.key(.Down)
+    let _=h.settle(120)
+    h.redraw()
+    h.key(.Enter)
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="uiFontFamily" && h.model.prefs.value=="\"system\""
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.ui_font=="system"
+    assert h.speak("$ui_path/head/controls/family/font/field/control/action").contains("System UI")
+    assert h.click("$ui_path/head/controls/family/suggestions/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    for _step in 0..7 {
+        h.key(.Down)
+        let _=h.settle(60)
+        h.redraw()
+    }
+    h.key(.Enter)
+    let _=h.settle(120)
+    h.redraw()
+    let _=h.settle(120)
+    assert h.model.appearance.font_kind=="ui" && h.find("surface/font-dialog/place/panel").is_some()
+    let font_input="surface/font-dialog/place/panel/family/input/edit"
+    let too_long=""
+    for _i in 0..257 {too_long.push("a")}
+    replace_input(mut h,font_input,too_long)
+    h.redraw()
+    assert h.click("surface/font-dialog/place/panel/actions/save/action")
+    h.redraw()
+    assert h.model.appearance.font_error && h.find("surface/font-dialog/place/panel/invalid").is_some()
+    replace_input(mut h,font_input,"Fira Code")
+    h.redraw()
+    assert h.click("surface/font-dialog/place/panel/actions/save/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="uiFontFamily" && h.model.prefs.value=="\"Fira Code\""
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.ui_font=="Fira Code" && h.model.appearance.font_kind.is_empty()
+    assert h.speak("$ui_path/head/controls/family/font/field/control/action").contains("Fira Code")
+    assert h.click("$ui_path/head/controls/size/field/control/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    h.key(.Down)
+    let _=h.settle(60)
+    h.redraw()
+    h.key(.Enter)
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="guiChatFontSize"
+    raw=commit_pending(mut h,raw)?
+    assert h.model.chat_size==9.0
+    assert h.click("$code_path/head/family/suggestions/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    h.key(.Down)
+    let _=h.settle(120)
+    h.redraw()
+    h.key(.Enter)
+    let _=h.settle(120)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="codeFontFamily" && h.model.prefs.value=="\"JetBrains Mono\""
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.code_font=="JetBrains Mono"
+    assert h.click("$page/sections/typography/rows/word-wrap/toggle/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="codeWordWrap" && h.model.prefs.value=="true"
+    raw=commit_pending(mut h,raw)?
+    assert h.model.code_wrap && h.model.appearance.code_wrap
+    let _=raw
+}
+
+
+test "custom theme editor opens on the current appearance and identifies an invalid hidden palette" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let form="surface/theme-editor/place/panel/form"
+    assert h.click("$page/sections/scheme/cards/#1/card/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="themeMode"
+    let raw=commit_pending(mut h,"{}")?
+    assert h.model.appearance.mode=="light" && !h.model.theme.is_dark()
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert current_editor(h.model.appearance)?.mode=="light"
+    replace_input(mut h, "$form/fields/#0/row/input/edit", "#12345")
+    h.redraw()
+    assert current_editor(h.model.appearance)?.light.bg=="#12345"
+    assert h.model.appearance.editor.is_some()
+    let save_button="surface/theme-editor/place/panel/footer/save/action"
+    assert ((h.flags(save_button) ?? 0) & ui.DISABLED)!=0
+    assert h.click("$form/controls/mode/field/control/action")
+    h.redraw()
+    let _=h.settle(120)
+    h.redraw()
+    h.key(.Down)
+    let _=h.settle(60)
+    h.redraw()
+    h.key(.Enter)
+    let _=h.settle(60)
+    h.redraw()
+    let hidden=current_editor(h.model.appearance)?
+    assert hidden.mode=="dark" && hidden.other_invalid()
+    assert h.find("$form/invalid-error").is_some()
+    let problem=h.speak("$form/invalid-error")
+    assert problem.contains("Check the Light palette for invalid colors.")
+    let _=raw
+}
+
+test "picked color, automatic fill clearing and optional composer omission work end to end" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let form="surface/theme-editor/place/panel/form"
+    let raw="{}"
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert current_editor(h.model.appearance)?.dark.composer.is_empty()
+    assert h.click("$form/fields/#8/row/choose/action")
+    h.redraw()
+    let automatic="$form/color-panel/automatic/action"
+    assert h.find(automatic).is_some()
+    assert ((h.flags(automatic) ?? 0) & ui.DISABLED)!=0
+    h.input(.Wheel {x:640.0,y:350.0,dy:800.0})
+    h.redraw()
+    h.input(.Focus(hero.scene.id("$form/color-panel/area/action")))
+    h.key(.Right)
+    h.redraw()
+    let picked=current_editor(h.model.appearance)?.dark.composer
+    assert !picked.is_empty() && protocol.hex_color(picked)
+    assert ((h.flags(automatic) ?? 0) & ui.DISABLED)==0
+    assert h.click(automatic)
+    h.redraw()
+    assert current_editor(h.model.appearance)?.dark.composer.is_empty()
+    assert ((h.flags(automatic) ?? 0) & ui.DISABLED)!=0
+    assert h.click("$form/color-panel/head/close/action")
+    h.redraw()
+    assert h.model.appearance_ui.color_key.is_empty() && h.model.appearance.editor.is_some()
+    assert h.click("surface/theme-editor/place/panel/footer/export/action")
+    h.redraw()
+    let exported=h.model.appearance_take_export()
+    let doc=std.json.Cursor.new(exported)
+    assert doc.field("dark")?.get_field("composer")?.is_none()
+    assert h.click("surface/theme-editor/place/panel/footer/save/action")
+    h.redraw()
+    raw=commit_pending(mut h,raw)?
+    raw=commit_pending(mut h,raw)?
+    assert h.model.appearance.custom.len()==1
+    assert h.model.appearance.custom[0].dark.composer.is_empty()
+    assert !h.model.prefs.local.contains("composer")
+    let _=raw
+}
+
+test "light custom palette and stored System UI font label survive first paint and opening appearance" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let presets=protocol.theme_presets()?
+    let sample=presets[0].clone()
+    sample.name="Light palette"
+    sample.id="custom:light-sample"
+    sample.light.bg="#fafafa"
+    sample.dark.bg="#111111"
+    let saved="{\"themeMode\":\"light\",\"themePreset\":\"custom:light-sample\",\"customThemes\":[${sample.json(true)}],\"uiFontFamily\":\"system\"}"
+    assert model.prefs.accept_local(saved)
+    model.device_values()
+    assert model.appearance.mode=="light" && !model.theme.is_dark()
+    assert model.theme.background.packed()==rgb_color(protocol.rgb("#fafafa")).packed()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    h.model.open_options("appearance",true)
+    h.redraw()
+    h.input(.Wheel {x:640.0,y:420.0,dy:1800.0})
+    h.redraw()
+    let picker="surface/settings/detail/page/appearance/sections/typography/rows/ui-font/head/controls/family/font/field/control/action"
+    assert h.find(picker).is_some()
+    let spoken=h.speak(picker)
+    assert spoken.contains("System UI") && !spoken.contains("font:system")
+    assert h.model.appearance.ui_font=="system"
+}
+
+test "leaving the appearance section clears drafts, color popovers and pending imports" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    let page="surface/settings/detail/page/appearance"
+    let form="surface/theme-editor/place/panel/form"
+    assert h.click("$page/sections/theme/actions/custom/create/action")
+    h.redraw()
+    let _=h.settle(120)
+    assert h.model.appearance.editor.is_some()
+    assert h.click("$form/fields/#3/row/choose/action")
+    h.redraw()
+    assert !h.model.appearance_ui.color_key.is_empty()
+    h.model.open_options("general",false)
+    h.redraw()
+    assert h.model.appearance.editor.is_none() && h.model.appearance_ui.color_key.is_empty()
+    assert h.model.directory.active=="general"
+    assert h.find("surface/theme-editor/place/panel").is_none()
+    h.model.open_options("appearance",true)
+    h.redraw()
+    assert h.click("$page/sections/theme/actions/custom/import/action")
+    h.redraw()
+    assert h.model.appearance.import_awaiting
+    h.model.open_options("general",false)
+    h.redraw()
+    assert !h.model.appearance.import_awaiting && !h.model.appearance.import_error
+    h.model.open_options("appearance",true)
+    h.redraw()
+    assert h.model.appearance.editor.is_none()
+}

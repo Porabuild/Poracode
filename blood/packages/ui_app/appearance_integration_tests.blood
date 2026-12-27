@@ -1,0 +1,101 @@
+namespace ui_app
+
+test "appearance settings apply chat width, native face overrides and the sidebar's platform surface" {
+    let h=provide {std.sys.Host} {appearance_model(.Desktop,1280.0,800.0)?}
+    assert h.model.appearance.column(1400.0)==920.0
+    assert h.model.appearance.column(390.0)==390.0
+    h.model.appearance.chat_width="wide"
+    assert h.model.appearance.column(1440.0)==1160.0 && h.model.appearance.column(350.0)==350.0
+    h.model.appearance.chat_width="full"
+    assert h.model.appearance.column(1320.0)==1320.0
+    h.model.native_material=true
+    h.model.platform="darwin"
+    h.model.appearance_ui.faces=7
+    h.redraw()
+    assert glass_enabled(h.model) && glass_width(h.scene)==350.0
+    assert (h.scene.slab.v.decl.font.any {f=>f.face==ui.FACE_USER})
+    assert (h.scene.slab.v.decl.font.any {f=>f.face==ui.FACE_USER+2})
+    assert !(h.scene.slab.v.decl.font.any {f=>f.face==ui.FACE_USER+4})
+    assert sidebar_color(h.model).packed()&255u32==166u32
+    h.model.appearance.tint_dark=.Some(20)
+    assert sidebar_color(h.model).packed()&255u32==51u32
+    h.model.appearance.translucent=false
+    h.model.appearance_ui.faces=0
+    h.redraw()
+    assert !glass_enabled(h.model) && glass_width(h.scene)==0.0
+    assert !(h.scene.slab.v.decl.font.any {f=>f.face>=ui.FACE_USER})
+    h.model.appearance.translucent=true
+    h.model.remote_session=true
+    assert !glass_enabled(h.model)
+}
+
+test "appearance controls retain single-choice keyboard focus after an asynchronous preference receipt" {
+    let h=provide {std.sys.Host} {appearance_model(.Browser,1280.0,800.0)?}
+    let path="surface/settings/detail/page/appearance/sections/interface/rows"
+    let wide="$path/chat-width/options/#1/choice"
+    assert appearance_group(hero.scene.id(wide).bits)==1
+    assert appearance_group(hero.scene.id("$path/density/options/#2/choice").bits)==2
+    assert appearance_slider(hero.scene.id("$path/contrast/control/slider/slider/action").bits)==1
+    assert h.click(wide)
+    h.redraw()
+    let raw=commit_pending(mut h,"{}")?
+    assert h.model.chat_width=="wide" && h.scene.focused()==appearance_choice_id(true,1)
+    h.key(.Right)
+    h.redraw()
+    raw=commit_pending(mut h,raw)?
+    assert h.model.chat_width=="full" && h.scene.focused()==appearance_choice_id(true,2)
+    h.key(.Right)
+    h.redraw()
+    let _=commit_pending(mut h,raw)?
+    assert h.model.chat_width=="standard" && h.scene.focused()==appearance_choice_id(true,0)
+}
+
+test "mobile theme actions fold below Show more and preserve the gallery and split system preview" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let h=provide {std.sys.Host} {appearance_model(surface,390.0,844.0)?}
+        let base="surface/settings/detail/page/appearance/sections"
+        let .Some(swatch)=h.find("$base/scheme/cards/#0/card/body/preview") else {assert false;return}
+        let .Some(card)=h.find("$base/scheme/cards/#0/card/action") else {assert false;return}
+        assert swatch.y>card.y && swatch.x>card.x && swatch.w==card.w-22.0 && swatch.h==80.0
+        let .Some(expand)=h.find("$base/theme/actions/more/action") else {assert false;return}
+        let .Some(create)=h.find("$base/theme/actions/custom/create/action") else {assert false;return}
+        let .Some(import)=h.find("$base/theme/actions/custom/import/action") else {assert false;return}
+        assert create.y>=expand.y+expand.h && create.y==import.y && create.x+create.w<import.x
+        assert import.x+import.w<=390.0 && create.w>=140.0 && import.w>=98.0
+        if surface==.Browser {assert import.h==44.0 && expand.h==44.0}
+    }
+}
+
+test "colorful badges are one device preference for paired and desktop appearance pages" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
+        let page="surface/settings/detail/page/appearance"
+        let toggle="$page/sections/interface/rows/badges/toggle/action"
+        assert !h.model.appearance.colorful_badges && (h.flags(toggle)??ui.CHECKED)&ui.CHECKED==0
+        assert h.click(toggle)
+        h.redraw()
+        let raw=commit_pending(mut h,"{}")?
+        let row=std.json.Cursor.new(raw)
+        assert row.field("colorfulProjectBadges")?.as_bool()? && h.model.appearance.colorful_badges
+        assert (h.flags(toggle)??0u8)&ui.CHECKED!=0
+        h.model.remote_session=true
+        h.model.device_values()
+        h.redraw()
+        assert (h.flags(toggle)??0u8)&ui.CHECKED!=0 && h.model.appearance.colorful_badges
+        assert h.find("$page/sections/interface/rows/frosting").is_none()
+    }
+}
+
+test "desktop settings preserve the visible navigation rows above the anchored footer" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
+        let base="surface/settings/sidebar"
+        let .Some(first)=h.find("$base/sections/#0/open/action") else {assert false;return}
+        let .Some(section)=h.find("$base/sections/#3/open/action") else {assert false;return}
+        let .Some(list)=h.find("$base/sections") else {assert false;return}
+        let .Some(back)=h.find("$base/back/action") else {assert false;return}
+        assert first.y==91.0 && first.h==28.0
+        assert section.y==181.0 && section.h==28.0
+        assert list.y+list.h==703.0 && back.y==724.0
+    }
+}

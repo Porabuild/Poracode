@@ -14,20 +14,16 @@ pub fn thread_changes(s: Model, id: str) -> view str from { s } {
     ""
 }
 
-pub fn project_tile(mut v: ui.View<Msg>, p: state.Project, t:hero.theme.Theme, side:f32) {
+pub fn project_tile(mut v: ui.View<Msg>, p: state.Project, t:hero.theme.Theme, side:f32,colorful:bool) {
     if p.id == "__lightcode_home__" {
         hero.hero_icon(mut v,"home",.House,side,t.muted,"")
         return
     }
-    let style = ui.Style {
-        bg:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.09)))
-        border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.14))),border_w:0.5
-        radius:if side > 10.0 {4.0} else {3.0}
-    }
+    let style=badge_style(p.id,t,side,colorful)
     v.col("avatar",ui.Box { w:.Fixed(side),h:.Fixed(side),align:.Center,justify:.Center,style:v.style(style) }) { mut v =>
         let font = ui.Font { size_pt:if side > 10.0 {10.0} else {7.0},align:.Center,explicit_face:true,face:ui.FACE_SEMIBOLD }
         v.text_box("letter",p.initial,.Fill,.Fill,v.style(ui.Style {
-            font,color:.Some(hero.ink(t.foreground)),text_align:.Some(.Center)
+            font,color:.Some(hero.ink(if colorful {hero.core.rgba32(0xFFFFFFFF)} else {t.foreground})),text_align:.Some(.Center)
         }))
     }
 }
@@ -45,7 +41,7 @@ pub fn phone_header(s: Model, mut v: ui.View<Msg>) {
                 let font = ui.Font { size_pt:10.0, face:ui.FACE_REGULAR, explicit_face:true }
                 if s.project_index() is .Some(i) {
                     let p = s.connection.workspace.projects[i]
-                    project_tile(mut v,p,t,10.0)
+                    project_tile(mut v,p,t,10.0,s.appearance.colorful_badges)
                     let extent = std.f32.max(1.0, std.f32.min(v.width()-211.0,advance(s,mut v,p.name,font)))
                     v.text_box("project",p.name,.Fixed(extent),.Fill,v.style(ui.Style {
                         font,color:.Some(hero.ink(hero.core.with_alpha(t.muted,0.7)))
