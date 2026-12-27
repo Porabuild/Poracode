@@ -1,0 +1,165 @@
+namespace state
+
+/// Slots have identity across prefetches, even if they point to the same
+/// item. A new source can replace the unseen suffix but never the current item.
+pub struct NewsSlot {
+    pub key:str
+    pub id:str
+    pub kind:str
+    pub subject:str
+    pub category:str
+    pub batch:u64
+}
+
+pub struct NewsStream {
+    pub slots:Vec<NewsSlot> = []
+    pub known:Vec<str> = []
+    pub sequence:u64=0
+    pub random:NewsRandom
+}
+
+pub fn NewsStream.new(seed:u32) -> NewsStream {
+    NewsStream {random:NewsRandom {value:if seed==0 {1u32} else {seed}}}
+}
+
+pub fn news_target(index:u64) -> u64 { (index.saturating_add(2)/5).saturating_add(1).saturating_mul(5) }
+
+priv fn add_entries(mut output:Vec<NewsEntry>,list:Vec<NewsEntry>) {
+    for entry in list {output.push(entry.clone())}
+}
+
+pub fn NewsSources.candidates(s:NewsSources) -> Vec<NewsEntry> {
+    let list=s.usage.clone()
+    add_entries(mut list,s.insights)
+    add_entries(mut list,s.announcements)
+    add_entries(mut list,s.discovery)
+    add_entries(mut list,s.changelog)
+    add_entries(mut list,s.tips)
+    move list
+}
+
+@derive(Copy)
+priv struct Exposure {count:u64=0,last:u64=0}
+
+priv struct Visit {
+    seen:Map<str,Exposure> = Map.new()
+    promotion:u64=0
+}
+
+priv fn Visit.track(mut visit:Visit,item:NewsSlot,at:u64) {
+    let current=visit.seen.get(item.id)??Exposure {}
+    visit.seen.insert(item.id.clone(),Exposure {count:current.count+1,last:at+1})
+    if item.kind=="promotion" {visit.promotion=at+1}
+}
+
+@derive(Copy)
+priv struct Score {
+    duplicate:bool
+    count:u64
+    recent:bool
+    rating:f64
+    last:u64
+}
+
+priv fn Score.before(a:Score,b:Score,promo:bool) -> bool {
+    if a.duplicate!=b.duplicate {return !a.duplicate}
+    if a.count!=b.count {return a.count<b.count}
+    if a.recent!=b.recent {return !a.recent}
+    if promo && a.last!=b.last {return a.last<b.last}
+    if a.rating!=b.rating {return a.rating<b.rating}
+    a.last<b.last
+}
+
+priv fn penalty(entry:NewsEntry,previous:Vec<NewsSlot>,from:u64) -> f64 {
+    let current=0u64
+    let recent=0u64
+    let category=0u64
+    let subject=0u64
+    let cost=0.0f64
+    for i in from.saturating_sub(5)..previous.len() {
+        let slot=previous[i]
+        let n=if i<from {1u64} else {2u64}
+        if slot.kind==entry.kind {
+            if i+1==previous.len() {cost+=6.0}
+            if i<from {recent+=1} else {current+=1}
+        }
+        if !entry.category.is_empty() && slot.category==entry.category {category+=n}
+        if !entry.subject.is_empty() && slot.subject==entry.subject {subject+=n}
+    }
+    cost+=current.to_f64()*4.5
+    cost+=recent.to_f64()*1.4
+    cost+=category.to_f64()*2.4
+    cost+=subject.to_f64()*3.0
+    cost-std.f64.clamp(entry.weight.to_f64(),0.5,2.0)*0.6
+}
+
+priv fn choose_entry(entries:Vec<NewsEntry>,promo:bool,visit:Visit,slots:Vec<NewsSlot>,from:u64,mut rng:NewsRandom) -> u64 {
+    if slots.is_empty() && !promo {
+        if (entries.find_index {entry=>entry.urgent}) is .Some(i) {return i}
+    }
+    let at=0u64
+    let best=Score {duplicate:false,count:0,recent:false,rating:0.0,last:0}
+    for i in 0..entries.len() {
+        let item=entries[i]
+        let seen=visit.seen.get(item.id)??Exposure {}
+        let duplicate=if promo {entries.len()>1 && visit.promotion>0 && seen.last==visit.promotion}
+            else {seen.last>from}
+        let rating=if promo {rng.next()} else {penalty(item,slots,from)+rng.next()*3.2}
+        let score=Score {duplicate,count:seen.count,recent:!promo && seen.last>slots.len().saturating_sub(10),
+            rating,last:seen.last}
+        if i==0 || score.before(best,promo) {best=score;at=i}
+    }
+    at
+}
+
+priv fn promotion_offset(start:u64,length:u64,previous:u64,mut rng:NewsRandom) -> u64 {
+    if start==0 {return if length>1 {1u64} else {0u64}}
+    let since=if previous==0 {4u64} else {start-previous}
+    let first=3u64.saturating_sub(since)
+    if first>=length {return length}
+    let last=std.num.min(length-1,first+2)
+    first+std.f64.floor(rng.next()*(last-first+1).to_f64()).to_u64()
+}
+
+pub fn NewsStream.sync(mut stream:NewsStream,sources:NewsSources,target:u64,viewed:u64) {
+    let ordinary=sources.candidates()
+    let ids=Set.new<str>()
+    let active:Vec<str> = []
+    for item in ordinary {
+        let _=ids.insert(item.id.clone())
+        if !active.contains(item.kind) {active.push(item.kind.clone())}
+    }
+    for promo in sources.promotions {let _=ids.insert(promo.id.clone())}
+    if !sources.promotions.is_empty() {active.push("promotion")}
+    let newer=!stream.slots.is_empty() && (active.find_index {kind=>!stream.known.contains(kind)}).is_some()
+    stream.known=move active
+    stream.slots.retain {slot=>ids.contains(slot.id)}
+    if ids.is_empty() {return}
+    if newer && viewed.saturating_add(1)<stream.slots.len() {stream.slots.truncate(viewed+1)}
+    let desired=if ordinary.is_empty() && sources.promotions.len()==1 {1u64} else {target}
+    let visit=Visit {}
+    for i in 0..stream.slots.len() {visit.track(stream.slots[i],i)}
+    for _batch in 0..16 {
+        let start=stream.slots.len()
+        if start>=desired {break}
+        let n=std.num.min(5u64,desired-start)
+        let target_promo=if sources.promotions.is_empty() || ordinary.is_empty() {n}
+            else {promotion_offset(start,n,visit.promotion,mut stream.random)}
+        for offset in 0..n {
+            let item=if ordinary.is_empty() || offset==target_promo {
+                let idx=choose_entry(sources.promotions,true,visit,stream.slots,start,mut stream.random)
+                sources.promotions[idx].clone()
+            } else {
+                let idx=choose_entry(ordinary,false,visit,stream.slots,start,mut stream.random)
+                ordinary[idx].clone()
+            }
+            let slot=NewsSlot {
+                key:"${item.id}#${stream.sequence}",id:move item.id,kind:move item.kind
+                subject:move item.subject,category:move item.category,batch:start/5
+            }
+            visit.track(slot,stream.slots.len())
+            stream.slots.push(move slot)
+            stream.sequence+=1
+        }
+    }
+}

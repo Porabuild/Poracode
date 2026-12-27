@@ -1,0 +1,91 @@
+namespace state
+
+/// The news index uses the UI's 32-bit seeded sequence. Ordering includes
+/// draws for empty sources so changing one source never re-seeds the others.
+@derive(Copy)
+pub struct NewsRandom { pub value:u32 }
+
+pub fn NewsRandom.next(mut random:NewsRandom) -> f64 {
+    random.value=random.value.wrapping_add(0x6d2b79f5)
+    let t=random.value
+    t=(t^(t>>15)).wrapping_mul(t|1)
+    t=t^t.wrapping_add((t^(t>>7)).wrapping_mul(t|61))
+    (t^(t>>14)).to_f64()/4294967296.0
+}
+
+pub fn shuffle_news<T>(mut values:Vec<T>,mut random:NewsRandom) {
+    let n=values.len()
+    while n>1 {
+        let i=std.f64.floor(random.next()*n.to_f64()).to_u64()
+        values.swap(n-1,i)
+        n-=1
+    }
+}
+
+@derive(std.Json)
+pub struct NewsEntry {
+    pub id:str
+    pub kind:str
+    pub urgent:bool=false
+    pub category:str=""
+    pub subject:str=""
+    pub weight:u64=1
+}
+
+@derive(std.Json)
+pub struct NewsSources {
+    pub insights:Vec<NewsEntry> = []
+    pub changelog:Vec<NewsEntry> = []
+    pub announcements:Vec<NewsEntry> = []
+    pub discovery:Vec<NewsEntry> = []
+    pub usage:Vec<NewsEntry> = []
+    pub tips:Vec<NewsEntry> = []
+    pub promotions:Vec<NewsEntry> = []
+}
+
+priv struct QueueRank {items:Vec<NewsEntry>,rank:f64,ordinal:u64}
+
+pub fn news_playlist(sources:NewsSources,mut rng:NewsRandom) -> Vec<NewsEntry> {
+    let items:Vec<NewsEntry> = []
+    let usage:Vec<NewsEntry> = []
+    for item in sources.usage {
+        if item.urgent {items.push(item.clone())} else {usage.push(item.clone())}
+    }
+    let queues:Vec<QueueRank> = []
+    for group in [sources.insights.clone(),sources.changelog.clone(),sources.announcements.clone(),
+        sources.discovery.clone(),sources.tips.clone(),move usage] {
+        let rank=rng.next()
+        if group.is_empty() {continue}
+        let ordinal=queues.len()
+        queues.push(QueueRank {items:group.clone(),rank,ordinal})
+    }
+    queues.sort_by {a,b=>
+        if a.rank<b.rank || (a.rank==b.rank && a.ordinal<b.ordinal) {.Less}
+        else if a.rank>b.rank || (a.rank==b.rank && a.ordinal>b.ordinal) {.Greater}
+        else {.Equal}
+    }
+    let i=0u64
+    while items.len()<12 {
+        let prev=items.len()
+        for queue in queues {
+            if i>=queue.items.len() {continue}
+            items.push(queue.items[i].clone())
+            if items.len()==12 {break}
+        }
+        if prev==items.len() {break}
+        i+=1
+    }
+    let promos=sources.promotions.clone()
+    shuffle_news(mut promos,mut rng)
+    if items.is_empty() {return move promos}
+    let result:Vec<NewsEntry> = []
+    let j=0u64
+    for at in 0..items.len() {
+        result.push(items[at].clone())
+        if at%4==0 && j<promos.len() {
+            result.push(promos[j].clone())
+            j+=1
+        }
+    }
+    move result
+}

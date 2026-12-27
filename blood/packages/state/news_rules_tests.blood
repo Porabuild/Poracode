@@ -1,0 +1,126 @@
+namespace state
+
+priv fn insight_json(fact:Insight) -> str {
+    let details=match fact {
+        .Streak {current,longest}=>"\"current\":$current,\"longest\":$longest"
+        .Week {prompts,daily,busiest}=>"\"prompts\":$prompts,\"daily\":${std.json.encode(daily)},\"busiestDay\":${std.json.encode(busiest)}"
+        .TopModel {label,percent}=>"\"label\":${std.json.encode(label)},\"percent\":$percent"
+        .Hour(hour)=>"\"hour\":$hour"
+        .Longest(minutes)=>"\"minutes\":$minutes"
+    }
+    "{\"id\":\"${fact.id()}\",$details}"
+}
+
+priv fn fixture_rng(row:std.json.Cursor) -> NewsRandom fails { std.json.Bad } {
+    NewsRandom {value:row.field("seed")?.as_u64()?.to_u32()}
+}
+
+test "client-news-rules: every profile is schema-validated before thresholds, rounding and week ordering" {
+    let input=provide {std.sys.Host} {read_case("client-news-rules")?}
+    let schema=provide {std.sys.Host} {std.sys.Fs.read_text("contracts/v3.schema")?}
+    let contract=protocol.Schema.load(schema)?
+    let root=std.json.Cursor.new(input)
+    assert root.field("formatVersion")?.as_u64()?==1
+    let stats=root.field("stats")?
+    let count=0u64
+    while stats.next_elem()? is .Some(row) {
+        let wire=contract.project("route.profile-core-stats.response",protocol.field_json(row,"input")?)?
+        let core=std.json.decode<PersonalStats>(wire)?
+        let actual=insight_facts(.Some(move core))
+        let expected=row.field("expected")?
+        for fact in actual {
+            let .Some(sample)=expected.next_elem()? else {assert false;return}
+            assert same_json(sample,insight_json(fact))?
+        }
+        assert expected.next_elem()?.is_none()
+        count+=1
+    }
+    assert count==3
+    let invalid:Option<str> = try contract.project("route.profile-core-stats.response","{}")
+    assert invalid.is_none()
+}
+
+test "client-news-rules: seeded samples, shuffled visits, queue rankings and promotion spacing" {
+    let input=provide {std.sys.Host} {read_case("client-news-rules")?}
+    let root=std.json.Cursor.new(input)
+    let draws=root.field("randomCases")?
+    let count=0u64
+    while draws.next_elem()? is .Some(row) {
+        let rng=fixture_rng(row)?
+        let expected=row.field("values")?.decode<Vec<f64>>()?
+        for value in expected {assert rng.next()==value;count+=1}
+        let shuffled:Vec<str> = ["a","b","c","d","e"]
+        let visit=fixture_rng(row)?
+        shuffle_news(mut shuffled,mut visit)
+        assert shuffled==row.field("shuffled")?.decode<Vec<str>>()?
+    }
+    assert count==36
+    let lists=root.field("playlists")?
+    count=0
+    while lists.next_elem()? is .Some(row) {
+        let source=row.field("sources")?.decode<NewsSources>()?
+        let rng=fixture_rng(row)?
+        let playlist=news_playlist(source,mut rng)
+        let ids:Vec<str> = []
+        for entry in playlist {ids.push(entry.id.clone())}
+        assert ids==row.field("expected")?.decode<Vec<str>>()?
+        count+=1
+    }
+    assert count==5
+}
+
+test "client-news-rules: ordered full highlight identity, Unicode, priority, history and retirement" {
+    let input=provide {std.sys.Host} {read_case("client-news-rules")?}
+    let source=std.json.Cursor.new(input).field("highlights")?
+    let releases=source.field("releases")?.decode<Vec<protocol.Release>>()?
+    let pool=highlight_pool(releases,source.field("currentVersion")?.as_str()?)
+    let expected=source.field("expectedPool")?
+    for entry in pool {
+        let .Some(row)=expected.next_elem()? else {assert false;return}
+        assert entry.id==row.field("id")?.as_str()? && entry.version==row.field("version")?.as_str()?
+        assert entry.position==row.field("position")?.as_u64()? && entry.total==row.field("total")?.as_u64()?
+        let want=row.field("change")?.decode<protocol.ReleaseChange>()?
+        assert std.json.encode(entry.change)==std.json.encode(want)
+    }
+    assert !pool.is_empty() && expected.next_elem()?.is_none()
+    let cases=source.field("cases")?
+    let count=0u64
+    while cases.next_elem()? is .Some(row) {
+        let history=HighlightHistory.read(protocol.field_json(row,"history")?)
+        let rng=fixture_rng(row)?
+        let picks=pick_highlights(pool,history,3,mut rng)
+        let ids:Vec<str> = []
+        for i in picks {ids.push(pool[i].id.clone())}
+        assert ids==row.field("expected")?.decode<Vec<str>>()?
+        count+=1
+    }
+    assert count==2
+}
+
+test "unread highlights rotate through the entire window twice, then retire and prune stale history" {
+    let source=provide {std.sys.Host} {read_case("client-news-rules")?}
+    let row=std.json.Cursor.new(source).field("highlights")?
+    let pool=highlight_pool(row.field("releases")?.decode<Vec<protocol.Release>>()?,row.field("currentVersion")?.as_str()?)
+    let history=HighlightHistory.read("not json")
+    assert history.shown.is_empty() && history.retired.is_empty()
+    let broken=HighlightHistory.read(r#"{"shown":{"a":"x","b":2},"retired":[1,"c"]}"#)
+    assert broken.shown.len()==1 && broken.shown.get("b")?==2.0 && broken.retired==["c"]
+    let rng=NewsRandom {value:42}
+    let seen=Set.new<str>()
+    for i in 0..pool.len()*2 {
+        let picks=pick_highlights(pool,history,1,mut rng)
+        assert picks.len()==1
+        let key=pool[picks[0]].id
+        if i<pool.len() {assert seen.insert(key.clone())}
+        history.record(key,pool)
+        history=HighlightHistory.read(history.json())
+    }
+    assert pick_highlights(pool,history,10,mut rng).is_empty()
+    let key=pool[0].id
+    broken.retire(key)
+    broken.retire(key)
+    assert !pick_highlights(pool,broken,10,mut rng).contains(0)
+    broken.record(key,pool)
+    broken.record(key,pool)
+    assert broken.shown.len()==1 && broken.shown.get(key)?==2.0 && broken.retired==[key.clone()]
+}

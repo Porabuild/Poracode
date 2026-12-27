@@ -605,14 +605,14 @@
     {
       "id": "fixture:client-news-feed",
       "digest": "1eef77f21fc87f6dec0e153fb2bd379677fb0ab98870eb103e3ed4f790db7726",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:client-news-feed"]
     },
     {
       "id": "fixture:client-news-rules",
       "digest": "bfbcf2ba885eebb3f6795e867e6a67c314db3cb0d40b1660cec8368d0216c787",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:client-news-rules"]
     },
     {
       "id": "fixture:client-presentation-input",

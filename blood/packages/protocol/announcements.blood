@@ -1,0 +1,198 @@
+namespace protocol
+
+pub struct Localized {
+    pub tags:Vec<str> = []
+    pub phrases:Vec<str> = []
+}
+
+priv fn news_text(value:str) -> str {
+    let output=""
+    let space=false
+    for cp in value.chars() {
+        if cp<32 || (cp>=127 && cp<=159) || js_space(cp) { space=!output.is_empty();continue }
+        if space {output.push(" ");space=false}
+        std.text.push_scalar(mut output,cp)
+    }
+    move output
+}
+
+priv fn localized(row:std.json.Cursor,limit:u64) -> Localized fails { std.json.Bad, Rejection } {
+    let table=Localized {}
+    let fields=row
+    while fields.next_field()? is .Some(entry) {
+        let clean=news_text(entry.value.as_str()?)
+        if clean.is_empty() || utf16_len(clean)>limit {continue}
+        let key=std.text.lower(entry.key_str()?)
+        if (table.tags.find_index {tag=>tag==key}) is .Some(index) { table.phrases[index]=move clean }
+        else { table.tags.push(move key);table.phrases.push(move clean) }
+    }
+    if !table.tags.contains("en") {fail .Invalid}
+    move table
+}
+
+pub fn Localized.pick(table:Localized,locale:str) -> str {
+    let lang=std.text.lower(locale)
+    let base=lang[0..lang.find("-")??lang.len()]
+    let english=""
+    let first=""
+    for i in 0..table.tags.len() {
+        let tag=table.tags[i]
+        if tag==lang {return table.phrases[i].clone()}
+        if tag=="en" {english=table.phrases[i].clone()}
+        if first.is_empty() && base==tag[0..tag.find("-")??tag.len()] {first=table.phrases[i].clone()}
+    }
+    if first.is_empty() {move english} else {move first}
+}
+
+pub fn Localized.json(table:Localized) -> str {
+    let text="{"
+    for i in 0..table.tags.len() {
+        if i!=0 {text.push(",")}
+        text.push("${std.json.encode(table.tags[i])}:${std.json.encode(table.phrases[i])}")
+    }
+    text.push("}")
+    move text
+}
+
+/// Public actions do not use pairing URL semantics. Reject userinfo
+/// before parsing and resolve encoded dot segments before checking the
+/// organization boundary. A query never contributes to a trusted path.
+pub fn allowed_news_url(raw:str) -> bool {
+    let trimmed=raw.trim()
+    if trimmed.len()<9 || !std.text.ascii_lower_str(trimmed).starts_with("https://") {return false}
+    let rest=trimmed[8..trimmed.len()]
+    let stop=std.num.min(rest.find("/")??rest.len(),std.num.min(rest.find("?")??rest.len(),rest.find("#")??rest.len()))
+    if rest[0..stop].contains("@") {return false}
+    let .Ok(u)=try url(raw) else {return false}
+    if u.scheme!="https" {return false}
+    if u.hostname=="poracode.com" || u.hostname=="www.poracode.com" || u.hostname=="x.com" {return true}
+    if u.hostname!="github.com" {return false}
+    let parts:Vec<str> = []
+    let path=std.text.ascii_lower_str(u.path)
+    let segments=path.split("/")
+    for i in 1..segments.len() {
+        let item=segments[i]
+        let normal=item.replace("%2e",".")
+        if normal=="." || normal==".." {
+            if normal==".." {let _=parts.pop()??""}
+            if i+1==segments.len() {parts.push("")}
+        } else {parts.push(item.clone())}
+    }
+    parts.len()>=2 && parts[0]=="porabuild"
+}
+
+pub struct NewsAction {
+    pub kind:str=""
+    pub destination:str=""
+    pub label:Localized=Localized {}
+}
+
+priv fn news_action(row:std.json.Cursor,features:Vec<str>) -> NewsAction fails {std.json.Bad,Rejection} {
+    let action=NewsAction {kind:row.field("type")?.as_str()?}
+    match action.kind {
+        "feature"=>{
+            action.destination=row.field("feature")?.as_str()?
+            if !features.contains(action.destination) {fail .Invalid}
+        }
+        "url"=>{
+            action.destination=row.field("url")?.as_str()?
+            if !allowed_news_url(action.destination) {fail .Invalid}
+            if row.get_field("label")? is .Some(label) { action.label=localized(label,32)? }
+        }
+        "whats-new"=>()
+        _=>fail .Invalid
+    }
+    move action
+}
+
+pub struct Bulletin {
+    pub id:str
+    pub kind:str
+    pub weight:u64=1
+    pub content:Localized=Localized {}
+    pub template:str=""
+    pub count:u64=0
+    pub action:NewsAction=NewsAction {}
+    pub start:Option<i64> = .None
+    pub end:Option<i64> = .None
+    pub min_version:str=""
+    pub max_version:str=""
+    pub platforms:Option<Vec<str>> = .None
+    pub unless:Vec<str> = []
+    pub only:Vec<str> = []
+}
+
+pub struct Feed {
+    pub paused:bool=false
+    pub entries:Vec<Bulletin> = []
+    pub features:Vec<str> = []
+}
+
+priv fn news_date(row:std.json.Cursor,key:str) -> Option<i64> fails {std.json.Bad,Rejection} {
+    let .Some(child)=row.get_field(key)? else {return .None}
+    let value=child.as_str()?
+    let stamp=if value.len()==10 {"${value}T00:00:00Z"} else {move value}
+    let .Ok(t)=try std.time.parse_rfc3339(stamp) else {fail .Invalid}
+    .Some(t.ns/1000000)
+}
+
+priv fn announcement(row:std.json.Cursor,features:Vec<str>) -> Bulletin fails {std.json.Bad,Rejection} {
+    let id=row.field("id")?.as_str()?
+    if id.len()<2 || id.len()>64 || id.byte(0)==45 {fail .Invalid}
+    for i in 0..id.len() {
+        let c=id.byte(i)
+        if c!=45 && !std.text.is_ascii_digit(c) && (c<97 || c>122) {fail .Invalid}
+    }
+    let item=Bulletin {id:move id,kind:row.field("kind")?.as_str()?,start:news_date(row,"start")?,end:news_date(row,"end")?}
+    if item.kind!="announcement" && item.kind!="community" {fail .Invalid}
+    if row.get_field("weight")? is .Some(weight) {
+        item.weight=weight.as_u64()?
+        if item.weight<1 || item.weight>5 {fail .Invalid}
+    }
+    if row.get_field("text")? is .Some(text) {
+        if row.get_field("template")?.is_some() {fail .Invalid}
+        item.content=localized(text,140)?
+    } else {
+        let template=row.field("template")?
+        item.template=template.field("name")?.as_str()?
+        item.count=template.field("count")?.as_u64()?
+        if item.count==0 || item.count>9007199254740991 ||
+            (item.template!="github-stars-milestone" && item.template!="good-first-issues") {fail .Invalid}
+    }
+    if row.get_field("action")? is .Some(action) {item.action=news_action(action,features)?}
+    if row.get_field("minAppVersion")? is .Some(low) {item.min_version=low.as_str()?}
+    if row.get_field("maxAppVersion")? is .Some(high) {item.max_version=high.as_str()?}
+    if row.get_field("platforms")? is .Some(platforms) {
+        let list=platforms.decode<Vec<str>>()?
+        for target in list {
+            match target {
+                "darwin" | "win32" | "linux" | "web" | "ios"=>()
+                _=>fail .Invalid
+            }
+        }
+        item.platforms=.Some(move list)
+    }
+    if row.get_field("unlessUsed")? is .Some(values) {item.unless=values.decode<Vec<str>>()?}
+    if row.get_field("onlyIfUsed")? is .Some(values) {item.only=values.decode<Vec<str>>()?}
+    move item
+}
+
+pub fn Feed.parse(source:str) -> Feed fails {std.json.Bad,Rejection} {
+    if source.len()>4194304 {fail .Limit}
+    let doc=std.json.Cursor.new(source)
+    doc.skip_value()?
+    if !doc.at_end() {fail .Invalid}
+    let row=std.json.Cursor.new(source)
+    if row.field("version")?.as_f64()?!=1.0 {fail .Version}
+    let feed=Feed {features:std.json.decode<Vec<str>>(DISCOVERABLE_FEATURE_IDS)?}
+    if row.get_field("paused")? is .Some(paused) {feed.paused=paused.as_bool()?}
+    let list=row.field("items")?
+    let seen=Set.new<str>()
+    for _i in 0..50 {
+        let .Some(entry)=list.next_elem()? else {break}
+        let item:Option<Bulletin> = try announcement(entry,feed.features)
+        let .Some(accepted)=item else {continue}
+        if seen.insert(accepted.id.clone()) {feed.entries.push(move accepted)}
+    }
+    move feed
+}

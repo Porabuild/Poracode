@@ -7916,9 +7916,16 @@
         "picks the most-used window at or above half, marking 80% as urgent",
         "ignores disabled, unknown, failed, and lightly used providers"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["personal-news"],
+        "2": ["personal-news"],
+        "3": ["personal-news"],
+        "4": ["personal-news"],
+        "5": ["personal-news"],
+        "6": ["personal-news"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/newsLine/newsPlaylist.test.ts",
@@ -7938,9 +7945,22 @@
         "starts with 5 items and prepares 5 more when reaching item 4 of each batch",
         "keeps repeating promotions infinitely even after all promotions have been shown"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["news-rotation"],
+        "2": ["news-rotation"],
+        "3": ["news-rotation"],
+        "4": ["news-rotation"],
+        "5": ["news-rotation"],
+        "6": ["news-rotation"],
+        "7": ["news-rotation"],
+        "8": ["news-rotation"],
+        "9": ["news-rotation"],
+        "10": ["news-rotation"],
+        "11": ["news-rotation"],
+        "12": ["news-rotation"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/newsLine/newsRules.native.test.ts",
@@ -7952,9 +7972,14 @@
         "pins source ranking, urgent limits and infrequent promotions",
         "pins unicode highlight identity, priority and retirement"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["fixture:client-news-rules"],
+        "2": ["fixture:client-news-rules"],
+        "3": ["fixture:client-news-rules"],
+        "4": ["fixture:client-news-rules"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/newsLine/useFeatureContext.test.ts",

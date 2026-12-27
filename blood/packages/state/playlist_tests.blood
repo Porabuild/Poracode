@@ -1,0 +1,149 @@
+namespace state
+
+priv fn news_items(kind:str,count:u64) -> Vec<NewsEntry> {
+    let entries:Vec<NewsEntry> = []
+    for i in 0..count { entries.push(NewsEntry {id:"$kind:$i",kind:kind.clone()}) }
+    move entries
+}
+
+priv fn ordered(source:NewsSources,seed:u32) -> Vec<NewsEntry> {
+    let rng=NewsRandom {value:seed}
+    news_playlist(source,mut rng)
+}
+
+priv fn news_ids(playlist:Vec<NewsEntry>,kind:str) -> Vec<str> {
+    let ids:Vec<str> = []
+    for item in playlist {if kind.is_empty() || item.kind==kind {ids.push(item.id.clone())}}
+    move ids
+}
+
+test "first slot is organic, second is promoted, and the next rotations preserve four sources and spacing" {
+    let playlist=ordered(NewsSources {
+        insights:news_items("insight",3),changelog:news_items("changelog",3)
+        usage:news_items("usage",1),tips:news_items("tip",2),promotions:news_items("promotion",3)
+    },1)
+    assert playlist[0].kind!="promotion" && playlist[1].kind=="promotion"
+    let kinds=Set.new<str>()
+    for i in 0..5 {if i!=1 {assert kinds.insert(playlist[i].kind.clone())}}
+    assert kinds.len()==4
+    let rotations=ordered(NewsSources {insights:news_items("insight",6),
+        changelog:news_items("changelog",6),promotions:news_items("promotion",3)},2)
+    let positions:Vec<u64> = []
+    for i in 0..rotations.len() {if rotations[i].kind=="promotion" {positions.push(i)}}
+    assert positions==[1u64,6u64,11u64]
+}
+
+test "twenty seeds vary the first source but preserve changelog and announcement ordering" {
+    let sources=NewsSources {insights:news_items("insight",2),changelog:news_items("changelog",2),
+        tips:news_items("tip",2),promotions:news_items("promotion",1)}
+    let kinds=Set.new<str>()
+    for seed in 1..=20 {let _=kinds.insert(ordered(sources,seed.to_u32())[0].kind.clone())}
+    assert kinds.len()>1
+    sources.promotions.clear()
+    let full=news_ids(ordered(sources,7),"")
+    full.retain {id=>id!="tip:1"}
+    let _=sources.tips.pop()?
+    assert full==news_ids(ordered(sources,7),"")
+    sources.tips=news_items("tip",2)
+    sources.changelog[0].id="changelog:newest"
+    sources.changelog[1].id="changelog:older"
+    sources.announcements=news_items("announcement",2)
+    sources.announcements[0].id="announcement:weight-5"
+    sources.announcements[1].id="announcement:weight-1"
+    for seed in 1..=20 {
+        let result=ordered(sources,seed.to_u32())
+        assert news_ids(result,"changelog")==["changelog:newest","changelog:older"]
+        assert news_ids(result,"announcement")==["announcement:weight-5","announcement:weight-1"]
+    }
+}
+
+test "urgent usage leads, short and promotion-only queues keep their items, long queues are capped" {
+    let urgent=NewsSources {insights:news_items("insight",2),usage:news_items("usage",1),promotions:news_items("promotion",1)}
+    urgent.usage[0].urgent=true
+    assert ordered(urgent,3)[0].kind=="usage"
+    let short=ordered(NewsSources {insights:news_items("insight",1),changelog:news_items("changelog",1),
+        promotions:news_items("promotion",2)},4)
+    assert short.len()==3 && short[1].kind=="promotion"
+    let only=ordered(NewsSources {promotions:news_items("promotion",2)},5)
+    let ids=news_ids(only,"promotion")
+    ids.sort()
+    assert only.len()==2 && ids==["promotion:0","promotion:1"]
+    assert ordered(NewsSources {insights:news_items("insight",20),changelog:news_items("changelog",20)},6).len()==12
+}
+
+test "shuffle is a deterministic permutation with seed-dependent order" {
+    let values:Vec<u64> = [0,1,2,3,4,5,6,7]
+    let a=values.clone()
+    let b=values.clone()
+    let c=values.clone()
+    let x=NewsRandom {value:42}
+    let y=x
+    let z=NewsRandom {value:7}
+    shuffle_news(mut a,mut x)
+    shuffle_news(mut b,mut y)
+    shuffle_news(mut c,mut z)
+    assert a==b && a!=c
+    a.sort()
+    assert a==values
+}
+
+test "five-slot prefetch preserves prior slot keys and avoids repeats in the next batch" {
+    assert news_target(0)==5 && news_target(2)==5 && news_target(3)==10 && news_target(4)==10 && news_target(8)==15
+    let sources=NewsSources {
+        insights:news_items("insight",8),changelog:news_items("changelog",4),discovery:news_items("discovery",4)
+        tips:news_items("tip",3),promotions:news_items("promotion",2)
+    }
+    for i in 0..8 {
+        sources.insights[i].category="cat-${i%3}"
+        sources.insights[i].subject="subj-$i"
+    }
+    let stream=NewsStream.new(11)
+    stream.sync(sources,news_target(0),0)
+    assert stream.slots.len()==5 && stream.slots[1].kind=="promotion"
+    let initial=stream.slots.clone()
+    stream.sync(sources,news_target(3),3)
+    assert stream.slots.len()==10
+    for i in 0..5 {assert initial[i].key==stream.slots[i].key}
+    stream.sync(sources,news_target(8),8)
+    assert stream.slots.len()==15
+    // Captured with three successive syncNewsStream calls on the renderer.
+    let keys:Vec<str> = []
+    for slot in stream.slots {keys.push(slot.key.clone())}
+    assert keys==["insight:6#0","promotion:0#1","discovery:2#2","changelog:3#3","tip:0#4",
+        "insight:7#5","discovery:3#6","promotion:1#7","changelog:2#8","tip:1#9",
+        "insight:0#10","changelog:1#11","promotion:0#12","discovery:0#13","tip:2#14"]
+    assert stream.random.value==2752802279
+    let ids=Set.new<str>()
+    let promos=Set.new<str>()
+    for i in 0..15 {
+        let slot=stream.slots[i]
+        if slot.kind=="promotion" {assert promos.insert(slot.key.clone())}
+        else if i<10 {assert ids.insert(slot.id.clone())}
+    }
+    assert promos.len()>=3
+}
+
+test "a repeated promotion has unique identity and new sources replace only unseen slots" {
+    let sources=NewsSources {insights:news_items("insight",10),changelog:news_items("changelog",5),
+        tips:news_items("tip",5),promotions:news_items("promotion",1)}
+    sources.promotions[0].id="promotion:only-one"
+    let stream=NewsStream.new(42)
+    for idx in [0u64,3,8,13,18,23] {stream.sync(sources,news_target(idx),idx)}
+    assert stream.slots.len()==30
+    let seen=Set.new<str>()
+    let count=0u64
+    for row in stream.slots {
+        if row.kind=="promotion" {count+=1}
+        assert seen.insert(row.key.clone())
+    }
+    assert count>=5 && seen.len()==30
+    sources.discovery=news_items("discovery",2)
+    let old=stream.slots.clone()
+    stream.sync(sources,30,3)
+    for i in 0..4 {assert stream.slots[i].key==old[i].key}
+    assert stream.slots[4].key!=old[4].key
+    stream.sync(NewsSources {},30,0)
+    assert stream.slots.is_empty() && stream.known.is_empty()
+    stream.sync(NewsSources {promotions:news_items("promotion",1)},20,0)
+    assert stream.slots.len()==1
+}
