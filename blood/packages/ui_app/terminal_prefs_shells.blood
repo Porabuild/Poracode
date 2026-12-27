@@ -56,14 +56,14 @@ priv fn terminal_shell_controls(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool)
     terminal_section(s,mut v,"shells","Windows shells") { mut v =>
         scoped_setting_row(s,mut v,"shell",s.catalog.text("Terminal panel shell"),s.catalog.text("Shell for interactive terminal sessions."),phone,
                 settings_stack(s, width, input_width, phone)) { mut v =>
-            hero.select(mut v,"select",s.catalog.text("Terminal panel shell"),s.terminal_ui.shell,t,
+            settings_select(s,mut v,"select",s.catalog.text("Terminal panel shell"),s.terminal_ui.shell,
                 hero.Picker {width:input_width,rows:6,disabled:!can_shell}) { move event =>
                 .TerminalPrefs(.Picker {kind:"shell",event:move event})
             }
         }
         scoped_setting_row(s,mut v,"internal",s.catalog.text("Internal commands and agents"),s.catalog.text("Shell for agents, installs, and internal commands."),phone,
                 settings_stack(s, width, input_width, phone)) { mut v =>
-            hero.select(mut v,"select",s.catalog.text("Internal commands and agents"),s.terminal_ui.internal_shell,t,
+            settings_select(s,mut v,"select",s.catalog.text("Internal commands and agents"),s.terminal_ui.internal_shell,
                 hero.Picker {width:input_width,rows:6,disabled:!can_internal}) { move event =>
                 .TerminalPrefs(.Picker {kind:"internal_shell",event:move event})
             }

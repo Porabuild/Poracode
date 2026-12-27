@@ -1,22 +1,5 @@
 namespace ui_app
 
-priv fn terminal_make_picker(move items:Vec<hero.Item>, key:str) -> hero.PickerState {
-    let state=hero.PickerState.new(move items)
-    let keys:Vec<str>=[]
-    if !key.is_empty() {keys.push(key.clone())}
-    state.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(), .Single)
-    move state
-}
-
-priv fn terminal_picker_key(mut state:hero.PickerState, event:hero.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
-    let picked=state.apply(event, mut cmds)
-    let key:Option<str>=.None
-    if picked is .Some(index) {
-        if state.data.item(index) is .Some(item) {key=.Some(item.key.clone())}
-    }
-    move key
-}
-
 pub fn terminal_font_input_id(s:Model) -> ui.Id {
     let root=ui.Id.root().child("surface").child("settings").child("detail").child("page").child("terminal")
     let base=if s.terminal_prefs_windows() {root.child("scopes").child("device").child("client")} else {root.child("client")}
@@ -106,21 +89,21 @@ pub fn Model.terminal_prefs_sync_pickers(mut s:Model) {
         s.terminal_ui.locale==s.catalog.locale {return}
     let values=prefs.values
     let position_items=terminal_picker_items(s,"position")
-    s.terminal_ui.position=terminal_make_picker(move position_items,values.position)
+    s.terminal_ui.position=make_picker(move position_items,values.position)
     let cli_items=terminal_picker_items(s,"cli")
-    s.terminal_ui.cli=terminal_make_picker(move cli_items,values.cli_picker_target)
+    s.terminal_ui.cli=make_picker(move cli_items,values.cli_picker_target)
     let agent_items=terminal_picker_items(s,"agent_size")
-    s.terminal_ui.agent_size=terminal_make_picker(move agent_items,"${values.agent_font_size}")
+    s.terminal_ui.agent_size=make_picker(move agent_items,"${values.agent_font_size}")
     let panel_items=terminal_picker_items(s,"panel_size")
-    s.terminal_ui.panel_size=terminal_make_picker(move panel_items,"${values.panel_font_size}")
+    s.terminal_ui.panel_size=make_picker(move panel_items,"${values.panel_font_size}")
     let scroll_items=terminal_picker_items(s,"scroll")
-    s.terminal_ui.scroll=terminal_make_picker(move scroll_items,"${values.scroll_speed}")
+    s.terminal_ui.scroll=make_picker(move scroll_items,"${values.scroll_speed}")
     let shell_control=prefs.shell_control("panel")
     let shell_items=terminal_picker_items(s,"shell")
-    s.terminal_ui.shell=terminal_make_picker(move shell_items,shell_control.selected_id)
+    s.terminal_ui.shell=make_picker(move shell_items,shell_control.selected_id)
     let internal_control=prefs.shell_control("internal")
     let internal_items=terminal_picker_items(s,"internal_shell")
-    s.terminal_ui.internal_shell=terminal_make_picker(move internal_items,internal_control.selected_id)
+    s.terminal_ui.internal_shell=make_picker(move internal_items,internal_control.selected_id)
     s.terminal_ui.values_revision=prefs.values_revision
     s.terminal_ui.shell_revision=prefs.shells.revision
     s.terminal_ui.locale=s.catalog.locale.clone()

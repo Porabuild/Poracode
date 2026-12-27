@@ -1,6 +1,6 @@
 namespace ui_app
 
-// A pointer opening a 0.1.4 picker leaves focus on the trigger. In
+// A pointer opening an inline picker leaves focus on the trigger. In
 // Poracode, Down must advance from the first available option so pointer
 // and keyboard users get the same selection when they switch input modes.
 priv fn picker_event(field:ui.Id,picker:hero.PickerState,move event:hero.PickerEvent) -> hero.PickerEvent {
@@ -14,4 +14,67 @@ priv fn picker_event(field:ui.Id,picker:hero.PickerState,move event:hero.PickerE
         }
     }
     move event
+}
+
+priv fn empty_picker() -> hero.PickerState {
+    let items:Vec<hero.Item> = []
+    hero.PickerState.new(move items)
+}
+
+priv fn make_picker(move items:Vec<hero.Item>, key:str) -> hero.PickerState {
+    let state=hero.PickerState.new(move items)
+    let keys:Vec<str> = []
+    if !key.is_empty() {keys.push(key.clone())}
+    state.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(), .Single)
+    move state
+}
+
+priv fn picker_key(mut state:hero.PickerState, event:hero.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
+    let picked=state.apply(event, mut cmds)
+    let key:Option<str> = .None
+    if picked is .Some(index) {
+        if state.data.item(index) is .Some(item) {key=.Some(item.key.clone())}
+    }
+    move key
+}
+
+
+/// Native windows use the regular HeroUI picker, including at the narrow
+/// rail size. A phone uses the same item collection in a full-page dialog.
+priv fn settings_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.PickerState,
+    spec:hero.Picker,send:(move hero.PickerEvent)->Msg) {
+    if !compact(s.surface,v.width()) {
+        hero.select(mut v,key,label,picker,settings_field(s.theme,false),spec,send)
+        return
+    }
+    let trigger=v.scope_id().child(key).child("field").child("control").child("action")
+    v.col(key,ui.Box {w:.Fixed(spec.width)}) {mut v=>
+        v.col("field",ui.Box {}) {mut v=>
+            scoped_choice(s,mut v,"control",label,picker.data.label(label),spec.disabled,true,spec.width,
+                send(.Open {trigger,first:ui.Id.none()}))
+        }
+    }
+}
+
+priv fn settings_select_sheet(s:Model,mut v:ui.View<Msg>,label:str,picker:hero.PickerState,send:(move hero.PickerEvent)->Msg) {
+    if !picker.overlay.open || !compact(s.surface,v.width()) {return}
+    let t=s.theme
+    modal(s,mut v,"settings-select",label,t,hero.Panel {},send(.Close)) {mut v=>
+        v.scroll("choices",ui.Box {h:.Fill,gap:4.0}) {mut v=>
+            for i in 0..picker.data.len() {
+                let .Some(index)=picker.data.source(i) else {continue}
+                let .Some(row)=picker.data.item(index) else {continue}
+                let active=picker.data.selected.contains(row.key)
+                v.col_ix(i,ui.Box {}) {mut v=>
+                    action(mut v,"pick",row.label,row.label,t,ActionStyle {
+                        active,height:48.0,size:16.0,disabled:row.disabled || row.heading
+                        trailing:if active {.Some(.Check)} else {.None}
+                    },send(.List(.Pick(index))))
+                    if !row.detail.is_empty() {
+                        hero.text(mut v,"detail",row.detail,t,hero.Text {muted:true,size:12.0,width:.Fill})
+                    }
+                }
+            }
+        }
+    }
 }

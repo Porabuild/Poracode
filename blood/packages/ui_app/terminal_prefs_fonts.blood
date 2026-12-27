@@ -21,15 +21,17 @@ priv fn terminal_reset_button(s:Model,mut v:ui.View<Msg>,key:str,name:str,text:s
 }
 
 priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool) {
+    let phone=compact(s.surface,v.width())
+    let height:f32=if phone {44.0} else {36.0}
     let picker=s.terminal_prefs.picker
     let label=s.catalog.text("Terminal font face")
     let placeholder=s.catalog.text("Default")
-    v.stack("field",ui.Box {w:.Fixed(width),h:.Fixed(36.0),style:v.style(ui.Style {
+    v.stack("field",ui.Box {w:.Fixed(width),h:.Fixed(height),style:v.style(ui.Style {
         bg:.Some(hero.ink(t.field)),border:.Some(hero.ink(t.field_border)),border_w:t.field_border_width,
         radius:t.field_radius,opacity:if disabled {t.disabled_opacity} else {1.0}
     })}) { mut v =>
         let show_text=!picker.draft.is_empty()
-        let input_w=std.f32.max(1.0,width-32.0)
+        let input_w=std.f32.max(1.0,width-30.0)
         if !show_text {
             v.row("placeholder",ui.Box {w:.Fixed(input_w),h:.Fill,align:.Center,pad:ui.Insets {left:12.0,right:4.0}}) { mut v =>
                 v.decorative()
@@ -72,7 +74,7 @@ priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:
             (if picker.invalid {hero.INVALID} else {0u8}) | (if disabled {ui.DISABLED} else {0u8})
         v.describe(flags,"")
         v.row("icon",ui.Box {h:.Fill,justify:.End,align:.Center,pad:ui.Insets {right:4.0}}) { mut v =>
-            v.stack("mark",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0)}) { mut v =>
+            v.stack("mark",ui.Box {w:.Fixed(24.0),h:.Fill}) { mut v =>
                 if !disabled {
                     let toggle_style=ui.Style {
                         corners:.Capsule,pad:ui.Insets.all(0.0),bg:.Some(ui.Color.clear()),color:.Some(ui.Color.clear())
@@ -102,7 +104,7 @@ priv fn terminal_font_row(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
                 settings_stack(s, width, picker_w, phone)) { mut v =>
         v.col("control",ui.Box {w:.Fixed(picker_w),gap:8.0,align:.End}) { mut v =>
             v.col("picker",ui.Box {w:.Fixed(picker_w),gap:4.0,align:.End}) { mut v =>
-                terminal_font_field(s,mut v,t,picker_w,disabled)
+                terminal_font_field(s,mut v,settings_field(t,phone),picker_w,disabled)
                 if picker.invalid {
                     field_alert(mut v,"invalid",s.catalog.text("Enter a font family of up to 256 characters without control characters."),t)
                 } else if !disabled && picker.hint_visible() {
@@ -117,7 +119,11 @@ priv fn terminal_font_row(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
             if families.capabilities.supported && families.status!=.Ready {
                 let loading=families.status==.Loading
                 let text=if loading {s.catalog.text("Loading fonts…")} else {s.catalog.text("Load installed fonts")}
-                hero.button(mut v,"load",text,t,hero.Button {variant:.Ghost,size:.Sm,disabled:loading},.TerminalPrefs(.FontLoad))
+                if phone {
+                    action(mut v,"load",text,text,t,ActionStyle {height:44.0,size:12.0,width:135.0,center:true,disabled:loading},.TerminalPrefs(.FontLoad))
+                } else {
+                    hero.button(mut v,"load",text,t,hero.Button {variant:.Ghost,size:.Sm,disabled:loading},.TerminalPrefs(.FontLoad))
+                }
             }
             if !families.capabilities.supported {
                 hero.text(mut v,"unsupported",s.catalog.text("Installed-font selection is unavailable in this client."),t,
@@ -133,6 +139,7 @@ priv fn terminal_font_row(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
 
 pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
     if s.page!=.Settings || s.directory.active!="terminal" || s.directory.suspended {return}
+    if compact(s.surface,v.width()) && terminal_choice_sheet(s,mut v) {return}
     let picker=s.terminal_prefs.picker
     if !picker.open {return}
     let t=s.theme

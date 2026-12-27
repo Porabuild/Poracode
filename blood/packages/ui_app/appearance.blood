@@ -54,32 +54,10 @@ pub struct AppearanceUi {
     pub color_state:Option<hero.ColorPickerState> = .None
 }
 
-priv fn empty_picker() -> hero.PickerState {
-    let items:Vec<hero.Item> = []
-    hero.PickerState.new(move items)
-}
-
 pub fn AppearanceUi.new() -> AppearanceUi {
     AppearanceUi {
         font_ui:empty_picker(),font_code:empty_picker(),font_size:empty_picker(),palette_mode:empty_picker()
     }
-}
-
-priv fn make_picker(move items:Vec<hero.Item>, key:str) -> hero.PickerState {
-    let state=hero.PickerState.new(move items)
-    let keys:Vec<str> = []
-    keys.push(key.clone())
-    state.data.selected=hero.core.SelectedKeys.from_keys(keys.view_of(), .Single)
-    move state
-}
-
-priv fn picker_key(mut state:hero.PickerState, event:hero.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {
-    let picked=state.apply(event, mut cmds)
-    let key:Option<str> = .None
-    if picked is .Some(index) {
-        if state.data.item(index) is .Some(item) {key=.Some(item.key.clone())}
-    }
-    move key
 }
 
 pub fn AppearanceUi.pick_font_ui(mut u:AppearanceUi, event:hero.PickerEvent, mut cmds:ui.Cmds<Msg>) -> Option<str> {

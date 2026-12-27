@@ -23,13 +23,13 @@ priv fn terminal_save_host(mut s:Model,key:str,value:str) -> bool {
 
 priv fn terminal_pick_picker(mut s:Model,kind:str,event:hero.PickerEvent,mut cmds:ui.Cmds<Msg>) {
     let picked:Option<str>=match kind {
-        "position"=>terminal_picker_key(mut s.terminal_ui.position,event,mut cmds)
-        "cli"=>terminal_picker_key(mut s.terminal_ui.cli,event,mut cmds)
-        "agent_size"=>terminal_picker_key(mut s.terminal_ui.agent_size,event,mut cmds)
-        "panel_size"=>terminal_picker_key(mut s.terminal_ui.panel_size,event,mut cmds)
-        "scroll"=>terminal_picker_key(mut s.terminal_ui.scroll,event,mut cmds)
-        "shell"=>terminal_picker_key(mut s.terminal_ui.shell,event,mut cmds)
-        "internal_shell"=>terminal_picker_key(mut s.terminal_ui.internal_shell,event,mut cmds)
+        "position"=>picker_key(mut s.terminal_ui.position,event,mut cmds)
+        "cli"=>picker_key(mut s.terminal_ui.cli,event,mut cmds)
+        "agent_size"=>picker_key(mut s.terminal_ui.agent_size,event,mut cmds)
+        "panel_size"=>picker_key(mut s.terminal_ui.panel_size,event,mut cmds)
+        "scroll"=>picker_key(mut s.terminal_ui.scroll,event,mut cmds)
+        "shell"=>picker_key(mut s.terminal_ui.shell,event,mut cmds)
+        "internal_shell"=>picker_key(mut s.terminal_ui.internal_shell,event,mut cmds)
         _=>.None
     }
     let .Some(key)=picked else {return}

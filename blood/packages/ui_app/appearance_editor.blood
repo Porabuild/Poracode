@@ -273,6 +273,12 @@ priv fn theme_swatch(s:Model,mut v:ui.View<Msg>,key:str,file:protocol.ThemeFile,
 }
 
 pub fn appearance_modals(s:Model,mut v:ui.View<Msg>) {
+    if s.appearance_ui.font_size.overlay.open && compact(s.surface,v.width()) {
+        settings_select_sheet(s,mut v,s.catalog.text("GUI chat font size"),s.appearance_ui.font_size) {move event=>
+            .Appearance(.Picker {kind:"font_size",event:move event})
+        }
+        return
+    }
     if s.appearance.editor is .Some(editor) {
         let small=compact(s.surface,v.width())
         let title=if small {s.catalog.text("Custom theme").to_owned()} else {""}

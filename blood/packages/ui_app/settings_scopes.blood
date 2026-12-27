@@ -98,7 +98,7 @@ priv fn scoped_setting_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, 
 priv fn scoped_choice(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,disabled:bool,phone:bool,
     width:f32,move pick:Msg) {
     let t=s.theme
-    let fill=control_tint(t.surface,t.foreground,if t.is_dark() {0.065} else {0.075})
+    let fill=settings_field_fill(t)
     let choice=hero.theme.Theme {default:fill,..t}
     action(mut v,key,label,value,choice,ActionStyle {
         height:if phone {44.0} else {36.0},width,size:if phone {16.0} else {14.0}
@@ -118,4 +118,19 @@ pub fn settings_slider(id:u64) -> u16 {
         .child("automation").child("control").child("slider").child("slider").child("action")
     if id==git.bits {return 3}
     0
+}
+
+/// The fill belongs to the field's containing surface. Resolve it once
+/// for select triggers, static choices and editable family inputs.
+priv fn settings_field_fill(t:hero.theme.Theme) -> hero.core.RgbaColor {
+    control_tint(t.surface,t.foreground,if t.is_dark() {0.065} else {0.075})
+}
+
+priv fn settings_field(t:hero.theme.Theme,phone:bool) -> hero.theme.Theme {
+    let fill=settings_field_fill(t)
+    hero.theme.Theme {
+        field:fill,field_border:fill,field_border_width:0.0,field_radius:4.0
+        field_foreground:t.foreground,field_placeholder:t.muted
+        font_sm:if phone {16.0} else {14.0},..t
+    }
 }

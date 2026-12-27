@@ -1,0 +1,50 @@
+namespace ui_app
+
+test "terminal selectors have distinct setting names and full-height triggers and menus on the phone" {
+    let h=provide {std.sys.Host} {tp_desktop_open(.Browser,390.0,844.0)?}
+    let root="surface/settings/detail/page/terminal/client"
+    for (row,label) in [
+        ("panel/rows/cli-target","Browser pick target for CLI threads")
+        ("display/rows/agent-size","Agent terminal font size")
+        ("display/rows/panel-size","Terminal panel font size")
+        ("display/rows/scroll-speed","Terminal scroll speed")
+    ] {
+        let path="$root/$row/select/field/control/action"
+        assert h.speak(path).contains(label)
+        let .Some(box)=h.find(path) else {assert false;return}
+        assert box.w==180.0 && box.h==44.0 && box.x>=0.0 && box.x+box.w<=390.0
+    }
+    let field="$root/display/rows/font/control/picker/field"
+    assert h.find(field) is .Some(font) && font.h==44.0 && font.w==240.0
+    assert h.find("$field/icon/mark/toggle") is .Some(toggle) && toggle.w==24.0 && toggle.h==44.0
+    let picker="$root/panel/rows/cli-target/select/field/control/action"
+    assert h.click(picker)
+    h.redraw()
+    let _=h.settle(90)
+    let sheet="surface/settings-select/place/panel"
+    assert h.find(sheet) is .Some(menu) && menu.w==390.0 && menu.h==844.0
+    assert h.speak("$sheet/title/text").contains("Browser pick target for CLI threads")
+    assert h.speak("$sheet/choices/#2/pick/action").contains("Composer")
+    h.key(.Escape)
+    h.redraw()
+    let _=h.settle(90)
+    assert h.find(sheet).is_none() && h.model.page==.Settings && h.model.directory.active=="terminal"
+    assert !h.model.prefs.pending
+    assert h.click(picker)
+    h.redraw()
+    let _=h.settle(90)
+    assert h.click("$sheet/choices/#1/pick/action")
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key=="cliPickerTarget" && h.model.prefs.value=="\"terminal\""
+    assert h.model.connection.take().is_none()
+}
+
+test "active terminal selections retain desktop keyboard navigation even on narrow native windows" {
+    let h=provide {std.sys.Host} {tp_desktop_open(.Desktop,390.0,844.0)?}
+    let path="surface/settings/detail/page/terminal/client/panel/rows/position/select/field/control/action"
+    assert h.find(path) is .Some(hit) && hit.h==36.0 && hit.w==180.0
+    assert h.speak(path).contains("Bottom")
+    tp_choose_option(mut h,path,1)
+    assert h.find("surface/settings-select/place/panel").is_none()
+    assert h.model.prefs.pending && h.model.prefs.key=="terminalPosition" && h.model.prefs.value=="\"right\""
+}

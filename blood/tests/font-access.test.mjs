@@ -218,3 +218,57 @@ await test("Terminal font suggestions own IME and Escape, restore focus and reta
     assert.equal(await input.inputValue(), "");
   });
 });
+
+await test("the phone exposes named terminal pickers and retains their device choices across the desktop breakpoint", async () => {
+  await session(async ({ page, link, target, press, stored }) => {
+    const writes = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && new URL(r.url()).pathname === "/api/settings")
+        writes.push(r.url());
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(link);
+    await press("More");
+    await press("Settings");
+    await press("Terminal Fonts and scrolling");
+    const agent = target("Agent terminal font size");
+    const panel = target("Terminal panel font size");
+    const destination = target("Browser pick target for CLI threads");
+    await destination.waitFor();
+    for (const field of [destination, agent, panel, target("Terminal scroll speed")]) {
+      const rect = await field.boundingBox();
+      // Chromium subtracts fractional edges after translating the control.
+      // Assert both the actual CSS size and Blood's single-precision bounds.
+      assert.ok(rect);
+      assert.deepEqual([Math.fround(rect.width), Math.fround(rect.height)], [180, 44]);
+      assert.deepEqual(await field.evaluate((node) => [node.style.width, node.style.height]), [
+        "180px",
+        "44px",
+      ]);
+    }
+    await press("Browser pick target for CLI threads");
+    await target("Terminal input").waitFor();
+    await page.keyboard.press("Escape");
+    await target("Terminal input").waitFor({ state: "detached" });
+    assert.equal((await stored())?.cliPickerTarget, undefined);
+    await press("Agent terminal font size");
+    await press("14px");
+    await page.waitForFunction(
+      (k) => JSON.parse(localStorage.getItem(k) ?? "{}").agentTerminalFontSize === 14,
+      key,
+    );
+    assert.equal((await stored()).terminalPanelFontSize, undefined);
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await target("14px").waitFor();
+    assert.equal(await agent.count(), 0);
+    await target("Auto-show terminal panel", "switch").waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await agent.waitFor();
+    await press("Agent terminal font size");
+    await target("14px").waitFor();
+    assert.equal(await target("12px").count(), 1);
+    await page.keyboard.press("Escape");
+    assert.equal((await stored()).agentTerminalFontSize, 14);
+    assert.deepEqual(writes, []);
+  });
+});

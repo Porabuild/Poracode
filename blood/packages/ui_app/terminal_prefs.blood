@@ -44,15 +44,10 @@ pub struct TerminalUi {
     pub font_anchor:ui.Rect = ui.Rect.new(0.0,0.0,240.0,36.0)
 }
 
-priv fn terminal_empty_picker() -> hero.PickerState {
-    let items:Vec<hero.Item> = []
-    hero.PickerState.new(move items)
-}
-
 pub fn TerminalUi.new() -> TerminalUi {
     TerminalUi {
-        position:terminal_empty_picker(),cli:terminal_empty_picker(),agent_size:terminal_empty_picker()
-        panel_size:terminal_empty_picker(),scroll:terminal_empty_picker(),shell:terminal_empty_picker()
-        internal_shell:terminal_empty_picker()
+        position:empty_picker(),cli:empty_picker(),agent_size:empty_picker()
+        panel_size:empty_picker(),scroll:empty_picker(),shell:empty_picker()
+        internal_shell:empty_picker()
     }
 }
