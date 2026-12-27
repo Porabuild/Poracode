@@ -46,22 +46,24 @@ def host(source, replace):
     source = replace(source, "b ??= create(c.id, input)", "b ??= create(c.id, input, c.multiline)")
     source = replace(source, "if (b && input !== isInputElement(b))",
                      "if (b && (input !== isInputElement(b) || (b.tagName === 'TEXTAREA') !== c.multiline))")
-    # A browser select() can deliver focus with an existing range. Capture
-    # the UTF-16 selection before Blood's first sync repositions the caret.
+    # Chromium can dispatch focus *inside* input.select(), before publishing
+    # the new range. Synchronous focus would write the previous caret back
+    # over it. Read the final UTF-16 range and commit it against the same node.
     source = replace(source, """      action(focus, id)
       if (input && !b.readOnly) {
         const end = encoder.encode(b.value).length
         commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
-      }""", """      const range = input && b.selectionStart !== b.selectionEnd ? [
-        encoder.encode(b.value.slice(0, b.selectionStart)).length,
-        encoder.encode(b.value.slice(0, b.selectionEnd)).length,
-        b.selectionDirection === 'backward'
-      ] : null
-      action(focus, id)
-      if (input && !b.readOnly && document.activeElement === b && nodes.get(id) === b) {
-        const [start, end, backward] = range || [encoder.encode(b.value).length, encoder.encode(b.value).length, false]
-        commit(id, EDIT_OP.select, backward ? end : start, backward ? start : end, '', b.syncEditor.rev())
-      }""")
+      }""", """      if (!input || b.readOnly) { action(focus, id); return }
+      queueMicrotask(() => {
+        if (destroyed || nodes.get(id) !== b || document.activeElement !== b ||
+            b.readOnly || b.disabled || b.isComposing?.()) return
+        const a = encoder.encode(b.value.slice(0, b.selectionStart)).length
+        const z = encoder.encode(b.value.slice(0, b.selectionEnd)).length
+        const back = b.selectionDirection === 'backward'
+        action(focus, id)
+        if (nodes.get(id) === b && document.activeElement === b)
+          commit(id, EDIT_OP.select, back ? z : a, back ? a : z, '', b.syncEditor.rev())
+      })""")
     source = replace(source, "          return commit(cid, op, anchor, caret, text, basis)", """
           if (lastFocus !== id && document.activeElement === b && b.isConnected && !b.disabled && !b.readOnly) {
             action(focus, id)

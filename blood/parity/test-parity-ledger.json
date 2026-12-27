@@ -10954,9 +10954,12 @@
         "regroups into image_group on incremental tail updates and drops removed user attachments",
         "folds adjacent in-progress image_view calls into the preceding image_group without folding lone pending calls"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "41": ["answer-actions"],
+        "42": ["answer-actions"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/chatPathUtils.test.ts",
@@ -11255,9 +11258,17 @@
         "rebuilds the fence ordinal map once when a reference definition regroups many fences",
         "subscribes by itemId and updates the windowed tail without passing streamed text props"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "20": ["answer-actions"],
+        "22": ["answer-actions"],
+        "23": ["answer-actions"],
+        "24": ["answer-actions"],
+        "25": ["answer-actions"],
+        "26": ["answer-actions"],
+        "27": ["answer-actions"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/ChatExternalLink.test.tsx",
@@ -23845,9 +23856,15 @@
         "starts a new week on Monday across a year boundary",
         "switches to weekday after local midnight"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["message-time"],
+        "2": ["message-time"],
+        "3": ["message-time"],
+        "4": ["message-time"],
+        "5": ["message-time"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/utils/gitHelpers.openFile.test.ts",

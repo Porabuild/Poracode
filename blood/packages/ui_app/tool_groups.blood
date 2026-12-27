@@ -26,19 +26,26 @@ priv fn activity_symbol(mut v: ui.View<Msg>, entry: state.ActivityCount, color: 
 pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32) {
     let t = s.theme
     let label = ui.Font { size_pt: 12.0, line_height: 16.0, face: ui.FACE_MONO, explicit_face: true }
-    let natural = 41.0f32
-    for part in group.counts { natural += 32.0 + v.measure_text(part.label, label) }
-    if !group.diff.is_empty() { natural += v.measure_text(group.diff,label) + 4.0 }
-    let narrow = natural > width
-    let gap: f32 = if narrow { 3.0 } else { 6.0 }
-    v.stack_at("group", group.first, ui.Box { h: .Fixed(28.0) }) { mut v =>
+    let natural = 16.0f32
+    let stats_font = ui.Font { size_pt:12.0, face:ui.FACE_MEDIUM, explicit_face:true,tabular_digits:true }
+    let changes = if group.diff.is_empty() { 0.0 } else { advance(s,mut v,group.diff,stats_font)+4.0 }
+    for i in 0..group.counts.len() {
+        let part = group.counts[i]
+        natural += 16.0 + part.label.len().to_f32() * 7.21875 - 3.0
+        if i > 0 { natural += 18.4 }
+    }
+    natural += changes
+    let narrow = natural + 16.0 > width
+    let hit_width = if narrow || !group.shared.is_empty() { width-16.0 } else { natural }
+    let gap: f32 = if narrow { 3.0 } else { 8.0 }
+    v.stack_at("group", group.first, ui.Box { h:.Fixed(28.0), pad:ui.Insets { left:16.0 } }) { mut v =>
         let clear = ui.Color.clear()
         let hit = ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.surface)), pad: ui.Insets.zero(), radius: 8.0 }
-        v.button_box("trigger", group.label, .Fill, .Fill, v.style(hit),
+        v.button_box("trigger", group.label, .Fixed(std.f32.max(1.0,hit_width)), .Fill, v.style(hit),
             Msg.ExpandGroup { index, revision: s.connection.timeline.revision })
         v.describe(if group.open { ui.EXPANDED } else { 0u8 }, group.diff)
         v.row("content", ui.Box {
-            h: .Fill, align: .Center, gap, pad: ui.Insets { left: 24.0, right: 6.0 }
+            h: .Fill, align: .Center, gap, pad: ui.Insets { left: 8.0, right: 6.0 }
             style: v.style(ui.Style { clip_children: true })
         }) { mut v =>
             v.decorative()
@@ -46,24 +53,30 @@ pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolG
                 let part = group.counts[i]
                 if !group.shared.is_empty() && part.category != .Edit { continue }
                 let space = if narrow { part.number.len() } else { part.label.len() }
-                let w = 7.3 * space.to_f32() + 1.0
+                let w = 7.21875 * space.to_f32() - (if narrow { 0.0 } else { 3.0 })
                 let extra: f32 = if part.category == .Edit && !group.diff.is_empty() && !narrow {
-                    group.diff.len().to_f32() * 7.0 + 5.0
+                    changes
                 } else { 0.0 }
-                let point: f32 = if i == 0 || !group.shared.is_empty() { 0.0 } else if narrow { 7.0 } else { 11.0 }
+                let point: f32 = if i == 0 || !group.shared.is_empty() { 0.0 } else if narrow { 7.0 } else { 10.4 }
                 let extent = w + extra + 16.0 + point
                 v.row_at("part", i, ui.Box { h: .Fill, w: .Fixed(extent), align: .Center, gap: 4.0 }) { mut v =>
                     if point > 0.0 {
-                        hero.text(mut v, "dot", "·", t, hero.Text { muted: true, size: 12.0, width: .Fixed(point - 4.0) })
+                        hero.text(mut v, "dot", "·", t, hero.Text { color:.Some(hero.core.with_alpha(t.muted,0.4)), size:12.0, width:.Fixed(point-4.0) })
                     }
                     let color = if part.running && !group.open { t.accent } else { t.muted }
                     activity_symbol(mut v,part,color)
-                    v.text_box("count", if narrow { part.number } else { part.label }, .Fixed(w),.Fixed(16.0),
-                        v.style(ui.Style { font: label, color: .Some(hero.ink(color)) }))
+                    let text = v.style(ui.Style { font:label, color:.Some(hero.ink(color)) })
+                    v.row("count",ui.Box { w:.Fixed(w), h:.Fixed(16.0) }) { mut v =>
+                        let digits = part.number.len().to_f32() * 7.21875
+                        v.text_box("number",part.number,.Fixed(if narrow { w } else { digits+4.21875 }),.Fill,text)
+                        if !narrow {
+                            let name = part.label[part.number.len()+1..part.label.len()]
+                            v.text_box("noun",name,.Fixed(w-digits-4.21875),.Fill,text)
+                        }
+                    }
                     if extra > 0.0 {
-                        hero.text(mut v, "stats",group.diff,t,hero.Text {
-                            width: .Fixed(extra - 4.0), size: 11.0, face: ui.FACE_MEDIUM, color: .Some(t.success)
-                        })
+                        v.text_box("stats",group.diff,.Fixed(extra-4.0),.Fixed(16.0),
+                            v.style(ui.Style { font:stats_font,color:.Some(hero.ink(t.success)) }))
                     }
                 }
             }
@@ -74,7 +87,7 @@ pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolG
     }
 }
 
-pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32) {
+pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32, context: TurnContext) {
     let items = s.connection.timeline.items
     let over = group.segments.len() > 8 && group.shared.is_empty()
     if over {
@@ -95,7 +108,7 @@ pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGr
             if !segment.expanded { continue }
         }
         for i in segment.first..segment.end {
-            v.col_at("item", i, ui.Box {}) { mut v => block(s,mut v,i,items[i],width) }
+            v.col_at("item", i, ui.Box {}) { mut v => block(s,mut v,i,items[i],width,context) }
         }
     }
 }

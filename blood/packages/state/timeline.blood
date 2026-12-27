@@ -9,6 +9,10 @@ pub struct Item {
     pub text: str = ""
     pub caption: str = ""
     pub elapsed: str = ""
+    pub answer: Answer = .None
+    pub timestamp: str = ""
+    pub turn_start: str = ""
+    pub turn_end: str = ""
     pub worked_label: str = ""
     pub streams: Vec<Stream> = []
     pub blocks: Vec<protocol.Block> = []
@@ -44,6 +48,9 @@ pub struct Timeline {
     pub warning: str = ""
     pub pending_steer: Option<protocol.Staged> = .None
     pub followups: Option<protocol.QueueState> = .None
+    pub last_top: Option<u64> = .None
+    pub latest: Option<u64> = .None
+    pub pending_time: bool = false
     pub groups: Vec<ToolGroup> = []
     pub groups_dirty: bool = false
     pub needs_advice: bool = false
@@ -72,6 +79,7 @@ pub fn Timeline.append(mut t: Timeline, move item: Item) fails { protocol.Reject
     if tool_candidate(item.kind) { t.changed_items.push(item.id.clone()) }
     t.positions.insert(item.id.clone(), t.items.len())
     t.items.push(move item)
+    t.note_answer(t.items.len() - 1)
     t.revision += 1
 }
 
@@ -80,6 +88,7 @@ priv fn drop_item(mut t: Timeline, position: u64) {
     let _ = t.positions.remove(t.items[position].id)
     let _ = t.items.try_remove(position)
     for i in position..t.items.len() { t.positions.insert(t.items[i].id.clone(), i) }
+    t.reindex_answers()
     t.revision += 1
 }
 
@@ -213,6 +222,7 @@ priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.B
             return
         }
         t.items[index].status = "completed"
+        if !t.items[index].turn_start.is_empty() { t.latest_answer() }
     } else if t.items[index].status != "completed" { t.items[index].status = "updated" }
     if t.items[index].kind == "reasoning" { t.groups_dirty = true }
     if tool_candidate(t.items[index].kind) { t.changed_items.push(e.item.clone()) }
@@ -250,6 +260,17 @@ pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.jso
             }
             let removed = std.json.decode<Vec<str>>(e.payload)?
             t.turns.retain { turn => !removed.contains(turn.anchor) }
+            for id in removed {
+                if t.index(id) is .Some(i) {
+                    t.items[i].turn_start = ""
+                    t.items[i].turn_end = ""
+                    t.items[i].worked_label = ""
+                    t.items[i].elapsed = ""
+                    t.items[i].timestamp = ""
+                }
+            }
+            t.reindex_answers()
+            t.revision += 1
         }
         "warning" => t.warning = e.message.clone()
         "error" => t.last_error = e.message.clone()

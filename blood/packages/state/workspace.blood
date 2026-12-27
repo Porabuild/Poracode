@@ -3,6 +3,7 @@ namespace state
 pub struct Project {
     pub id: str
     pub name: str
+    pub initial: str = "?"
     pub path: str
     pub last_draft: str = ""
     pub location: str
@@ -44,10 +45,19 @@ pub struct Workspace {
     pub origin: str = ""
 }
 
+pub fn monogram(name: str) -> str {
+    let label = protocol.trim_js(name)
+    if label.is_empty() { return "?" }
+    let first = label[0..std.text.next_grapheme(label,0)].clone()
+    protocol.capitalize(first)
+}
+
 pub fn project(row: std.json.Cursor) -> Project fails { std.json.Bad, protocol.Rejection } {
     let path = if row.opt_field("location")? is .Some(loc) { loc.str_or("path", "")? } else { "" }
+    let name = row.str_or("name", "")?
+    let initial = monogram(name)
     Project {
-        id: protocol.required(row, "id")?, name: row.str_or("name", "")?, path: move path
+        id: protocol.required(row, "id")?, name: move name, initial:move initial, path: move path
         last_draft: protocol.field_json(row,"lastDraftConfig")?
         location: protocol.field_json(row, "location")?, raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }

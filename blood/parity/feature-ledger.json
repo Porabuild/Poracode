@@ -327,7 +327,7 @@
       "id": "component:thread",
       "source": "src/renderer/components/thread",
       "status": "partial",
-      "proofs": ["markdown", "ui-chat"]
+      "proofs": ["fork-conversation", "markdown", "ui-chat"]
     },
     {
       "id": "component:ui",
@@ -1773,7 +1773,7 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
       "status": "partial",
-      "proofs": ["chat", "runtime-choice"]
+      "proofs": ["chat", "fork-conversation", "runtime-choice"]
     },
     {
       "id": "http:thread-goal",
@@ -1787,7 +1787,7 @@
       "method": "GET",
       "path": "/api/threads/{threadId}/history",
       "status": "partial",
-      "proofs": ["chat"]
+      "proofs": ["chat", "fork-conversation"]
     },
     {
       "id": "http:thread-history-changes",

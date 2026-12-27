@@ -218,6 +218,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         return
     }
     s.active = .None
+    if s.complete_json(serial,code,data) { return }
     if op == "thread-item-presentations" {
         s.finish_advice(code, data)
         return

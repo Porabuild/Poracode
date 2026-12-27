@@ -121,7 +121,7 @@ pub fn Model.working(s: Model) -> bool {
 
 pub fn Model.can_edit(s: Model) -> bool {
     (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
-        s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
+        s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
         !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
@@ -186,6 +186,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.selection = TranscriptSelection { serial: s.selection.serial + 1 }
         s.git = GitPanel {}
         s.explorer = Explorer {}
+        s.fork = state.Fork {}
         s.composer = Composer { host: s.connection.host_id.clone() }
         s.selected_project = ""
         s.page = .Start
@@ -193,6 +194,7 @@ pub fn Model.reconcile(mut s: Model) {
     }
     if s.connection.phase != .Live { return }
     s.refresh_files()
+    if s.fork.update(mut s.connection) is .Some(target) && s.page == .Conversation { s.conversation(target) }
     if s.composer.pending.is_some() && !s.connection.sending {
         let .Some(sent) = std.mem.replace(mut s.composer.pending, .None) else { return }
         complete(mut s, move sent)

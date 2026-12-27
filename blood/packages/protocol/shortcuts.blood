@@ -157,7 +157,7 @@ pub fn key_event(key: str, mods: Modifiers, platform: str) -> str {
     assemble(mods, [move part])
 }
 
-priv fn first_upper(s: str) -> str {
+pub fn capitalize(s: str) -> str {
     if s.is_empty() { return "" }
     let c = std.text.decode_char(s, 0)
     if c.c > 65535 { return s.clone() }
@@ -179,7 +179,7 @@ pub fn display_shortcut(chord: str, platform: str) -> str {
             "meta" => if mac { "⌘" } else { "Meta" }
             "alt" => if mac { "⌥" } else { "Alt" }
             "shift" => if mac { "⇧" } else { "Shift" }
-            _ => first_upper(key)
+            _ => capitalize(key)
         }
         label.push(value)
     }

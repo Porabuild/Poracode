@@ -1,0 +1,36 @@
+namespace app_web
+
+/// Supply local offsets across the browser boundary instead of reinterpreting
+/// the message document, which remains owned by the shared core.
+@export("poracode_times")
+pub fn message_times(handle: u64, mut out: [i64]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.connection.timeline.pending_time { return 0 }
+    let n = s.model.connection.timeline.turns.len()
+    if out.len() >= n {
+        let times = s.model.connection.timeline.turn_times()
+        for i in 0..n { out[i] = times[i] }
+    }
+    n.to_u32()
+}
+
+@export("poracode_localize")
+pub fn localize(handle: u64, now: i64, current: i32, offsets: [i32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.connection.timeline.pending_time || offsets.len() != s.model.connection.timeline.turns.len() ||
+        now < 0 || now > 9223372036854 || current < -86400 || current > 86400 { return false }
+    let instant = std.time.Timestamp { ns: now * 1000000 }
+    let date = std.time.at_offset(instant, current.to_i64()).date
+    let times = s.model.connection.timeline.turn_times()
+    let local: Vec<std.time.DateTime> = []
+    for i in 0..offsets.len() {
+        let offset = offsets[i]
+        if offset < -86400 || offset > 86400 { return false }
+        let recorded = std.time.Timestamp { ns: times[i] * 1000000 }
+        local.push(std.time.at_offset(recorded,offset.to_i64()))
+    }
+    s.model.connection.timeline.labels(s.model.catalog.locale,date,local)
+    true
+}

@@ -3,6 +3,7 @@ namespace state
 /// The stable token survives credential rotation. A changed serial invalidates
 /// pending transport callbacks but does not rename the waiting consumer.
 pub struct Receipt {
+    pub http: bool = false
     pub token: u64
     pub serial: u64
     pub name: str

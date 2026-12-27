@@ -9,7 +9,53 @@ import {
 } from "../../src/shared/keybindings.ts";
 
 const output = new URL("../packages/protocol/defaults.blood", import.meta.url);
+// Pin Intl's short forms once. The adapters supply local civil time for
+// each timestamp so historical DST offsets stay specific to the message.
+function patterns(locale) {
+  function formatter(options) {
+    return new Intl.DateTimeFormat(locale, { timeZone: "UTC", ...options });
+  }
+  const time = { hour: "numeric", minute: "2-digit" };
+  const sample = (day, hour = 9) => new Date(Date.UTC(2024, 0, day, hour, 5));
+  const weekday = formatter({ weekday: "short", ...time });
+  const dayPart = (date, name) =>
+    weekday.formatToParts(date).find((part) => part.type === name)?.value ?? "";
+  function style(fmt) {
+    const { hour12 } = fmt.resolvedOptions();
+    const parts = fmt.formatToParts(sample(1));
+    return parts
+      .map(({ type, value }) => {
+        if (type === "literal") return value.replaceAll("\u202f", " ");
+        if (type === "year") return value.length === 2 ? "{yy}" : "{year}";
+        if (type === "month") return value.length === 2 ? "{mm}" : "{month}";
+        if (type === "day") return value.length === 2 ? "{dd}" : "{day}";
+        if (type === "hour") return hour12 ? "{twelve}" : value.length === 2 ? "{hh}" : "{hour}";
+        if (type === "minute") return "{minute}";
+        if (type === "weekday") return "{weekday}";
+        if (type === "dayPeriod") return "{period}";
+        throw Error("Unhandled date field " + type);
+      })
+      .join("");
+  }
+  return {
+    today: style(formatter(time)),
+    week: style(weekday),
+    older: style(formatter({ dateStyle: "short", timeStyle: "short" })),
+    weekdays: Array.from({ length: 7 }, (_, i) => dayPart(sample(i + 1), "weekday")),
+    morning: dayPart(sample(1), "dayPeriod"),
+    afternoon: dayPart(sample(1, 20), "dayPeriod"),
+  };
+}
+const locales = Object.keys(
+  JSON.parse(readFileSync(new URL("../parity/message-catalogs.json", import.meta.url), "utf8"))
+    .locales,
+);
+const MESSAGE_TIMES = Object.fromEntries(
+  [...locales, "en-GB"].map((locale) => [locale, patterns(locale)]),
+);
+
 const declarations = {
+  MESSAGE_TIMES,
   DEFAULT_KEYBINDINGS,
   BACKFILL_COMMAND_IDS,
   TOGGLE_FAST_DEFAULT,

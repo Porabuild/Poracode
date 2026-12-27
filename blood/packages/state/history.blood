@@ -30,11 +30,15 @@ pub fn Timeline.restore(mut t: Timeline, row: std.json.Cursor) fails { std.json.
             anchor: turn.str_or("anchorItemId", "")?, raw: std.text.from_utf8_slice(turn.raw()?) ?? ""
         }
         if t.index(record.anchor) is .Some(i) {
+            t.items[i].turn_start = record.start.clone()
+            t.items[i].turn_end = record.end.clone()
+            t.pending_time = true
             let time = elapsed_seconds(record.start, record.end)
             if time > 0 { t.items[i].elapsed = elapsed(time) }
         }
         t.turns.push(move record)
     }
+    t.latest_answer()
 }
 
 pub fn history(text: str, seed: str) -> Timeline fails { std.json.Bad, protocol.Rejection } {

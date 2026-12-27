@@ -1702,5 +1702,72 @@
       "packages/state/selection_tests.blood#runtime variants and crew bindings",
       "packages/state/selection_tests.blood#edited selections follow host"
     ]
+  },
+  "message-time": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/time.blood",
+      "packages/app_web/calendar.blood",
+      "packages/shell_desktop/time.blood",
+      "packages/protocol/defaults.blood"
+    ],
+    "checks": [
+      "packages/state/time_tests.blood#message timestamp switches at local",
+      "packages/state/time_tests.blood#all thirteen catalog locales render recorded"
+    ],
+    "suites": {
+      "src/renderer/utils/formatTime.test.ts": {
+        "digest": "8a28683c9ad43903d89c5002a5f74ac71ce1c05c57c98d299f6401da0d6c96db",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "answer-actions": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/answers.blood",
+      "packages/state/timeline.blood",
+      "packages/state/history.blood",
+      "packages/ui_app/turn_actions.blood",
+      "packages/ui_app/clipboard.blood"
+    ],
+    "checks": [
+      "packages/state/answers_tests.blood#answer projection ignores children",
+      "packages/state/answers_tests.blood#metadata stays stable on deltas",
+      "packages/ui_app/turn_tests.blood#active and settled replies",
+      "packages/ui_app/turn_tests.blood#desktop pins only",
+      "packages/ui_app/turn_tests.blood#a later turn without",
+      "packages/ui_app/turn_tests.blood#persisted timestamp, fork title"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/AssistantMessage.test.tsx": {
+        "digest": "ac63ab4758d7174c94e2a06ff48f036dc1084d8a2646941f7bf1b359d92cc633",
+        "cases": [20, 22, 23, 24, 25, 26, 27]
+      },
+      "src/renderer/components/thread/ChatPane/chatPaneSelectors.test.ts": {
+        "digest": "207c4fb9264d62656d42137919eebbf905e7b92c03745a863e66f86dc8542a4b",
+        "cases": [41, 42]
+      }
+    }
+  },
+  "fork-conversation": {
+    "complete": false,
+    "features": ["http:thread-command", "http:thread-history", "component:thread"],
+    "implementation": [
+      "packages/state/forks.blood",
+      "packages/state/json_calls.blood",
+      "packages/ui_app/turn_actions.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/state/forks_tests.blood#fork retries share a command identity",
+      "packages/state/forks_tests.blood#fork eligibility rejects",
+      "packages/state/forks_tests.blood#fork never adopts malformed",
+      "packages/ui_app/turn_tests.blood#persisted timestamp, fork title",
+      "tests/fork-browser.test.mjs#fork through a finished answer",
+      "tests/visual.mjs#verifyFork(wasm.page"
+    ]
   }
 }

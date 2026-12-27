@@ -9,6 +9,7 @@ pub enum Msg {
     Manual
     Git { event: GitMessage }
     Files { action: FileMessage }
+    Fork { action: ForkAction }
     Shortcut { index: u64 }
     ToggleFiles
     CycleOption { menu: Menu }
@@ -66,6 +67,7 @@ pub struct Model {
     pub managed: bool = false
     pub surface: Surface
     pub page: Page = .Start
+    pub fork: state.Fork = state.Fork {}
     pub explorer: Explorer = Explorer {}
     pub selection: TranscriptSelection = TranscriptSelection {}
     pub git: GitPanel = GitPanel {}
@@ -153,6 +155,7 @@ impl ui.App<Msg> for Model {
             }
             .Git(event) => s.repository_action(event)
             .Files(action) => s.file_action(action)
+            .Fork(action) => s.fork_action(action)
             .Manual => s.manual = true
             .ToggleTerminal => {
                 s.close_navigation()

@@ -142,7 +142,7 @@ export function bridge(exports, handle, guard, reserve) {
       });
     },
     receive(req, code, body) {
-      return transfer(body, (ptr, n) =>
+      const accepted = transfer(body, (ptr, n) =>
         exports.poracode_receive(
           handle,
           BigInt(req.epoch),
@@ -154,6 +154,27 @@ export function bridge(exports, handle, guard, reserve) {
           n,
         ),
       );
+      if (accepted)
+        guard(() => {
+          const n = exports.poracode_times(handle, 0, 0) >>> 0;
+          if (!n || n > 100000) return;
+          const ptr = reserve(n * 8);
+          if (exports.poracode_times(handle, ptr, n) !== n) return;
+          const data = new DataView(exports.memory.buffer, ptr, n * 8);
+          for (let i = 0; i < n; i++) {
+            const time = new Date(Number(data.getBigInt64(i * 8, true)));
+            data.setInt32(i * 4, -60 * time.getTimezoneOffset(), true);
+          }
+          const now = new Date();
+          exports.poracode_localize(
+            handle,
+            BigInt(now.getTime()),
+            -60 * now.getTimezoneOffset(),
+            ptr,
+            n,
+          );
+        });
+      return accepted;
     },
   };
 }

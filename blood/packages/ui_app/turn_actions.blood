@@ -1,0 +1,115 @@
+namespace ui_app
+
+pub enum ForkAction {
+    Open { index:u64, revision:u64 }
+    Title { title:str }
+    Submit
+    Dismiss
+}
+
+pub fn Model.fork_action(mut s: Model, action: ForkAction) {
+    match action {
+        .Open { index,revision } => {
+            if s.page != .Conversation || s.connection.timeline.revision != revision ||
+                index >= s.connection.timeline.items.len() { return }
+            let item = s.connection.timeline.items[index]
+            if item.turn_start.is_empty() || item.status != "completed" { return }
+            let title = s.catalog.text("{0} (fork)").to_owned().replace("{0}",s.title)
+            let _ = s.fork.begin(s.connection, item.id, title)
+        }
+        .Title(value) => {
+            if s.fork.stage == .Naming && s.fork.target.is_empty() { s.fork.title = value.clone() }
+        }
+        .Dismiss => { if !s.fork.busy() { s.fork = state.Fork {} } }
+        .Submit => s.fork.submit(mut s.connection)
+    }
+}
+
+pub fn fork_dialog(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let fork = s.fork
+    let busy = fork.busy()
+    let close = Msg.Fork(.Dismiss)
+    let panel = hero.Panel { width:416.0, dismiss_outside:!busy,close_button:!busy }
+    modal(s,mut v,"fork",s.catalog.text("Fork thread"),t,panel,close) { mut v =>
+        let explanation = s.catalog.text("Creates an independent conversation through a completed turn. Files stay in the same checkout.")
+        hero.text(mut v,"about",explanation,t,hero.Text { size:14.0,muted:true,width:.Fill })
+        let name = s.catalog.text("Thread name")
+        v.col("field",ui.Box { gap:6.0 }) { mut v =>
+            hero.text(mut v,"label",name,t,hero.Text { size:13.0,face:ui.FACE_MEDIUM })
+            hero.input(mut v,"name",name,fork.title,t,
+                hero.Input { disabled:busy || !fork.target.is_empty() }) { move title => .Fork(.Title(move title)) }
+            v.on_key(.Enter,ui.Mods {},.Fork(.Submit))
+        }
+        if fork.stage == .Unsupported || fork.stage == .Failed || fork.stage == .Unavailable {
+            let text = if fork.stage == .Unsupported { "Update the host to fork conversations." }
+                else if fork.committed { "The fork's saved conversation is unavailable." }
+                else { "The source conversation is unavailable." }
+            hero.field_error(mut v,"warning",s.catalog.text(text),t)
+        }
+        v.row("buttons",ui.Box { gap:8.0,justify:.End }) { mut v =>
+            hero.button(mut v,"dismiss",s.catalog.text("Cancel"),t,hero.Button { variant:.Ghost, disabled:busy },.Fork(.Dismiss))
+            let disabled = busy || fork.title.trim_view().is_empty() || fork.stage == .Unsupported ||
+                (fork.target.is_empty() && !s.connection.forkable())
+            hero.button(mut v,"create",s.catalog.text("Create fork"),t,hero.Button { disabled,pending:busy },.Fork(.Submit))
+        }
+    }
+}
+
+@derive(Copy)
+pub struct TurnContext {
+    pub active: bool
+    pub can_fork: bool
+}
+
+pub fn turn_actions(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, context: TurnContext) {
+    let t = s.theme
+    let data = s.connection.timeline
+    let small = compact(s.surface, v.width())
+    if !item.parent.is_empty() { return }
+    let anchor = !item.turn_start.is_empty()
+    let copy = item.can_copy(context.active)
+    let reserve = item.answer != .None && !item.body().is_empty()
+    let fork = anchor && context.can_fork
+    let space: f32 = if !item.worked_label.is_empty() { if small { 101.5 } else { 80.0 } } else if reserve || anchor { if small { 48.0 } else { 28.0 } } else { 0.0 }
+    if space == 0.0 { return }
+    let id = v.scope_id()
+    let visible = (copy && data.latest == .Some(index)) || small || v.hover_within(id)
+    let side: f32 = if small { 44.0 } else { 24.0 }
+    let copied = s.selection.owner == item.id && s.selection.block.is_none()
+    let pad = ui.Insets { left:12.0, top:4.0, bottom:15.0 }
+    v.col("time",ui.Box { h:.Fixed(space),pad }) { mut v =>
+        if visible && (copy || fork) {
+            v.row("actions",ui.Box { h:.Fixed(side),gap:2.0,align:.Center }) { mut v =>
+                if copy {
+                    let icon = if copied && s.selection.copied { hero.theme.IconName.Check } else { hero.theme.IconName.Copy }
+                    action(mut v,"copy",s.catalog.text("Copy message"),"",t,ActionStyle {
+                        icon:.Some(icon), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true, label:false
+                    },.Transcript(.CopyMessage {
+                        item:index,revision:data.revision
+                    }))
+                }
+                if fork {
+                    action(mut v,"fork",s.catalog.text("Fork from here"),"",t,ActionStyle {
+                        extra:.Some(.GitFork), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true,label:false
+                    },.Fork(.Open {
+                        index,revision:data.revision
+                    }))
+                }
+                if copied && s.selection.failed {
+                    hero.text(mut v,"error",s.catalog.text("Copy failed"),t,hero.Text { size:11.0,color:.Some(t.danger) })
+                } else if copy && !item.timestamp.is_empty() {
+                    let font = ui.Font { size_pt:std.f32.max(8.0,s.chat_size - 2.0),explicit_face:true,tabular_digits:true }
+                    v.text_box("timestamp",item.timestamp,.Fill,.Fixed(24.0),
+                        v.style(ui.Style { font,pad:ui.Insets.xy(4.0,0.0),color:.Some(hero.ink(t.muted)) }))
+                }
+            }
+        }
+        if !item.worked_label.is_empty() {
+            v.spacer("air",.Hug,.Fill)
+            hero.text(mut v,"duration",item.worked_label,t,hero.Text {
+                muted:true,size:std.f32.max(8.0,s.chat_size - 2.0),line_height:16.0
+            })
+        }
+    }
+}

@@ -56,11 +56,15 @@ def main():
     parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS), nargs="+", default=SIZES)
     parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
     parser.add_argument("--scene", choices=SCENES, nargs="+", default=SCENES)
+    parser.add_argument("--verify-fork", action="store_true", help="exercise the last tools capture against a disposable owner")
     args = parser.parse_args()
+    if args.verify_fork and (args.session or args.scene[-1] != "tools"):
+        parser.error("--verify-fork requires a new disposable owner and tools as the final scene")
     TMP.mkdir(exist_ok=True, parents=True)
     OUT.mkdir(exist_ok=True, parents=True)
     env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
                PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
+    env["PORACODE_BLOOD_VERIFY_FORK"] = "1" if args.verify_fork else "0"
     if args.session:
         session = args.session.resolve(strict=True)
         return compare(args, {**env, "PORACODE_SMOKE_ROOT": str(session.parent.parent)}, session)

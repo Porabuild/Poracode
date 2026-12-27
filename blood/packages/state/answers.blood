@@ -1,0 +1,46 @@
+namespace state
+
+/// The open tail reserves the action strip before it can expose a copy
+/// action. A following user is the sole top-level boundary that confirms
+/// an earlier answer. Children never end their parent's answer.
+@derive(Copy, Eq)
+pub enum Answer { None, Candidate, Confirmed }
+
+pub fn Item.answer_status(row: Item, active: bool) -> Answer {
+    if !active && row.answer == .Candidate { return .Confirmed }
+    row.answer
+}
+
+pub fn Item.can_copy(row: Item, active: bool) -> bool {
+    row.answer_status(active) == .Confirmed && row.status == "completed" && !row.body().is_empty()
+}
+
+/// O(1) per append. Text deltas never invalidate an unrelated row.
+pub fn Timeline.note_answer(mut t: Timeline, index: u64) {
+    if !t.items[index].parent.is_empty() { return }
+    if t.last_top is .Some(i) && t.items[i].kind == "assistant_message" {
+        let confirmed = t.items[index].kind == "user_message"
+        t.items[i].answer = if confirmed { .Confirmed } else { .None }
+    }
+    t.last_top = .Some(index)
+    if t.items[index].kind == "assistant_message" { t.items[index].answer = .Candidate }
+}
+
+pub fn Timeline.latest_answer(mut t: Timeline) {
+    t.latest = .None
+    let j = t.turns.len()
+    while j > 0 {
+        j -= 1
+        let .Some(index) = t.index(t.turns[j].anchor) else { continue }
+        if t.items[index].kind == "assistant_message" && t.items[index].status == "completed" {
+            t.latest = .Some(index)
+            return
+        }
+    }
+}
+
+pub fn Timeline.reindex_answers(mut t: Timeline) {
+    t.last_top = .None
+    for i in 0..t.items.len() { t.note_answer(i) }
+    t.latest_answer()
+}

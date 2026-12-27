@@ -1,0 +1,30 @@
+namespace state
+
+priv fn utc_value(iso: str) -> std.time.DateTime fails { std.Malformed } {
+    std.time.utc(std.time.parse_rfc3339(iso)?)
+}
+
+test "message timestamp switches at local midnight and uses Monday boundaries across years" {
+    let gb = time_format("en-GB")
+    let now = utc_value("2026-10-23T14:30:00Z")?.date
+    assert gb.display(utc_value("2026-10-23T09:05:00Z")?,now) == "9:05"
+    assert gb.display(utc_value("2026-10-22T09:05:00Z")?,now) == "Thu 09:05"
+    assert gb.display(utc_value("2026-10-18T09:05:00Z")?,now) == "18/10/2026, 09:05"
+    let monday = utc_value("2024-01-01T00:01:00Z")?.date
+    assert gb.display(utc_value("2023-12-31T23:59:00Z")?,monday) == "31/12/2023, 23:59"
+    let midnight = utc_value("2026-10-23T00:00:00Z")?.date
+    assert gb.display(utc_value("2026-10-22T23:59:00Z")?,midnight) == "Thu 23:59"
+    let time = std.time.parse_rfc3339("2026-10-20T10:02:00Z")?
+    assert time_format("en").display(std.time.at_offset(time, 7200), utc_value("2026-12-06T08:30:00Z")?.date) == "10/20/26, 12:02 PM"
+}
+
+test "all thirteen catalog locales render recorded message times using their own date and time order" {
+    let date = utc_value("2026-10-18T09:05:00Z")?
+    let now = utc_value("2026-10-23T14:30:00Z")?.date
+    for (locale,expected) in [
+        ("en","10/18/26, 9:05 AM"),("de","18.10.26, 09:05"),("es","18/10/26, 9:05"),("fr","18/10/2026 09:05")
+        ("ru","18.10.2026, 09:05"),("pl","18.10.2026, 09:05"),("tr","18.10.2026 09:05"),("uk","18.10.26, 09:05")
+        ("pt-BR","18/10/2026, 09:05"),("zh-CN","2026/10/18 09:05"),("ko","26. 10. 18. 오전 9:05")
+        ("ja","2026/10/18 9:05"),("vi","09:05 18/10/26")
+    ] { assert time_format(locale).display(date,now) == expected }
+}

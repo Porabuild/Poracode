@@ -115,6 +115,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.connection.advance(std.sys.Clock.now() / 1000000)
             let _ = model.connection.receive(reply.epoch, reply.serial, reply.socket, reply.status, reply.data, reply.pin)
             model.reconcile()
+            message_times(mut model)
             scene.invalidate()
         }
         if !model.selection.source.is_empty() {

@@ -10,7 +10,7 @@ priv fn code_ink(t: hero.theme.Theme, tone: state.Highlight) -> hero.core.RgbaCo
         .Property => hero.core.rgba32(if dark { 0xFFA657FF } else { 0x953800FF })
         .Muted => t.muted
         .Added => t.success, .Removed => t.danger
-        _ => t.foreground
+        _ => hero.core.rgba32(if dark { 0xE6EDF3FF } else { 0x1F2328FF })
     }
 }
 
@@ -24,7 +24,7 @@ priv fn rich_font(piece: state.RichPiece, heading: u64, base: f32) -> ui.Font {
 }
 
 priv fn piece_style(t: hero.theme.Theme, part: state.RichPiece, code: bool, face: ui.Font) -> ui.Style {
-    let ink = if !part.link.is_empty() { t.accent } else if part.strike { t.muted } else { code_ink(t,part.tone) }
+    let ink = if !part.link.is_empty() { t.accent } else if part.strike { t.muted } else if code { code_ink(t,part.tone) } else { t.foreground }
     let inline_code = !code && part.monospace
     ui.Style {
         font:face, color:.Some(hero.ink(ink)), skip_text_measure:true
@@ -41,7 +41,7 @@ priv struct SourceLine {
     width: f32
 }
 
-priv fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
+pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
     if text.is_empty() { return 0.0 }
     if face.face == ui.FACE_MONO {
         let cells = 0u64
@@ -81,8 +81,8 @@ priv fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 
 /// even when a preceding inline run wraps at a different viewport width.
 priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: state.RichBlock, spec: SourceLine) {
     let code = block.kind == .Code
-    let height: f32 = if code { s.chat_size + 3.0 } else {
-        match block.level { 1 => s.chat_size + 18.0, 2 => s.chat_size + 13.0, 3 => s.chat_size + 10.0, _ => s.chat_size + 7.0 }
+    let height: f32 = if code { s.chat_size * 0.875 * 1.375 } else {
+        match block.level { 1 => s.chat_size + 18.0, 2 => s.chat_size + 13.0, 3 => s.chat_size + 10.0, _ => s.chat_size * 1.375 }
     }
     let row = ui.Box { h:.Fixed(height), align:.Center }
     let ordinal = 0u64
@@ -158,14 +158,20 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
 priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.RichBlock, item: u64, width: f32) {
     let t = s.theme
     let small = compact(s.surface, v.width())
-    let side: f32 = if small { 30.0 } else { 24.0 }
+    let side: f32 = if small { 44.0 } else { 24.0 }
+    let size = s.chat_size * 0.875
+    let inset = size * 0.25
+    let corner = 24.0 + 2.0*inset
     let revision = s.connection.timeline.revision
     let available = std.f32.max(1.0,width - 16.0 - 2.0 * side)
     let limit = block.longest.saturating_sub((available / (s.chat_size * 0.525)).to_u64())
     let copied = s.selection.owner == s.connection.timeline.items[item].id && s.selection.block == .Some(index)
-    let bg = ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true }
+    let bg = ui.Style {
+        bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true
+        border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.06))), border_w:1.0
+    }
     v.stack("code", ui.Box { style:v.style(bg) }) { mut v =>
-        v.col("source",ui.Box { pad:ui.Insets.xy(7.0,7.5) }) { mut v =>
+        v.col("source",ui.Box { pad:ui.Insets.xy(1.0 + size * 0.5,size * 0.375), min_h:corner+1.0 }) { mut v =>
             if limit > 0 && !block.wrap {
                 v.on_drag { drag =>
                     let delta = std.f32.round((drag.start_x - drag.x) / 7.3).to_i64()
@@ -187,12 +193,12 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
             }
             for k in 0..block.lines.len() {
                 v.col_ix(k,ui.Box {}) { mut v =>
-                    let extent = width - 16.0 - (if k == 0 { 2.0 * side } else { 0.0 })
+                    let extent = width - 16.0 - (if k.to_f32() * size * 1.375 < corner - size * 0.375 { 2.0 * side } else { 0.0 })
                     render_line(s,mut v,block.lines[k],block,SourceLine { item,block:index,line:k,width:extent })
                 }
             }
         }
-        v.row("actions",ui.Box { h:.Fixed(30.0), align:.Center, justify:.End, pad:ui.Insets.xy(3.0,0.0) }) { mut v =>
+        v.row("actions",ui.Box { h:.Fixed(corner), align:.Start, justify:.End, pad:ui.Insets { top:inset,right:inset+1.0 } }) { mut v =>
             let clear = ui.Color.clear()
             let wrap = ui.Style {
                 color:.Some(clear),bg:.Some(hero.ink(if block.wrap { t.default } else { t.surface }))
@@ -205,11 +211,13 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
                 v.describe(ui.SELECTABLE | if block.wrap { ui.SELECTED } else { 0u8 },"")
                 v.row("mark",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
                     v.decorative()
-                    hero.hero_icon(mut v,"icon",.CornerDownLeft,14.0,t.muted,"")
+                    glyph(mut v,"icon",.WrapText,14.0,t.muted)
                 }
             }
-            let glyph = if copied && s.selection.copied { hero.theme.IconName.Check } else { hero.theme.IconName.Copy }
-            compact_action(mut v,"copy",s.catalog.text("Copy code"),glyph,t,side,.Transcript(.CopyCode {
+            let mark = if copied && s.selection.copied { hero.theme.IconName.Check } else { hero.theme.IconName.Copy }
+            action(mut v,"copy",s.catalog.text("Copy code"),"",t,ActionStyle {
+                icon:.Some(mark), glyph:14.0, width:side, height:side, center:true, inset:0.0, muted:true, label:false
+            },.Transcript(.CopyCode {
                 item,revision:s.connection.timeline.revision,block:index
             }))
         }
@@ -236,8 +244,12 @@ priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, 
 pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item: u64, width: f32) {
     for index in 0..doc.blocks.len() {
         let block = doc.blocks[index]
-        let indent = block.indent.to_f32() * 20.0 + block.depth.to_f32() * 14.0
-        let gap: f32 = if index == 0 || (block.tight && doc.blocks[index - 1].tight) { 0.0 } else { 12.0 }
+        let indent = block.indent.to_f32() * s.chat_size * 1.5 + block.depth.to_f32() * 14.0
+        let gap: f32 = if index == 0 { 0.0 }
+            else if block.tight && doc.blocks[index - 1].tight {
+                if block.marker.ends_with(".") { s.chat_size * 0.3 } else { s.chat_size * 0.1 }
+            } else if doc.blocks[index - 1].tight { s.chat_size * 0.75 + 1.0 }
+            else if block.tight { 16.0 } else { 12.0 }
         let length = std.f32.max(1.0,width - indent)
         v.col_at("markdown",index,ui.Box { pad:ui.Insets { top:gap } }) { mut v =>
             match block.kind {
@@ -249,7 +261,7 @@ pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item:
                     v.row("paragraph",ui.Box { pad:ui.Insets { left },align:.Start }) { mut v =>
                         if !block.marker.is_empty() {
                             hero.text(mut v,"marker",block.marker,s.theme,hero.Text {
-                                size:13.0,width:.Fixed(18.0),line_height:20.0,align:.Center
+                                size:s.chat_size + 2.0,width:.Fixed(18.0),line_height:s.chat_size * 1.375,align:.Center
                             })
                         }
                         v.col("lines",ui.Box {}) { mut v =>

@@ -1,6 +1,6 @@
 namespace ui_app
 
-priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_width: f32) {
+priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_width: f32, context: TurnContext) {
     let t = s.theme
     if item.tool is .Some(tool) && (!tool.display.title.is_empty() || tool.plan.is_some() ||
         !s.connection.tools.layout(item.kind).is_empty()) {
@@ -9,16 +9,21 @@ priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, ma
     }
     let mine = item.kind == "user_message"
     let thought = item.kind == "reasoning"
-    let spoken = mine || item.kind == "assistant_message"
+    let answer = item.kind == "assistant_message"
+    let spoken = mine || answer
     let inset: f32 = if spoken { 0.0 } else { 6.0 }
-    let left: f32 = if item.parent.is_empty() { inset } else { inset + 22.0 }
+    let left: f32 = if mine { 1.0 } else if item.parent.is_empty() { inset } else { inset + 22.0 }
     let paint = if mine || !spoken {
-        v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 })
+        v.style(ui.Style {
+            bg: .Some(hero.ink(t.surface)), radius: 8.0
+            border: .Some(hero.ink(hero.core.with_alpha(t.foreground,0.06))), border_w: if mine { 1.0 } else { 0.0 }
+        })
     } else { v.style(ui.Style {}) }
     let width: ui.Sizing = .Fill
-    let pad = ui.Insets.xy(13.0, if mine || !spoken { 8.0 } else { 6.0 })
+    let pad = if answer { ui.Insets { left:12.0, right:12.0, top:8.0 } }
+        else { ui.Insets.xy(if mine { 12.0 } else { 13.0 },8.0) }
     v.row("line", ui.Box {
-        pad: ui.Insets { left, top: 2.0, bottom: 2.0 }
+        pad: ui.Insets { left,right: if mine { 1.0 } else { 0.0 }, top: 2.0, bottom: if answer { 0.0 } else { 2.0 } }
         justify: .Start
     }) { mut v =>
         v.col("message", ui.Box {
@@ -33,7 +38,7 @@ priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, ma
                 }
             }
             if item.rich is .Some(doc) && !doc.blocks.is_empty() {
-                render_markdown(s,mut v,doc,position,std.f32.max(1.0,max_width - left - 26.0))
+                render_markdown(s,mut v,doc,position,std.f32.max(1.0,max_width - left - (if answer { 24.0 } else { 26.0 })))
             } else if !item.body().is_empty() {
                 hero.text(mut v, "text", item.body(), t, hero.Text {
                     size: if spoken { s.chat_size } else { std.f32.max(8.0,s.chat_size - 1.0) }, width, line_height: s.chat_size + 7.0, muted: thought
@@ -51,22 +56,15 @@ priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, ma
             }
         }
     }
-    if !item.worked_label.is_empty() {
-        let small = compact(s.surface, v.width())
-        let height: f32 = if small { 92.0 } else { 72.0 }
-        v.col("time", ui.Box {
-            h: .Fixed(height), pad: ui.Insets { left: 13.0, top: height - 31.0 }
-        }) { mut v =>
-            hero.text(mut v, "duration", item.worked_label, t, hero.Text { muted: true, size: 11.0 })
-        }
-    }
+    turn_actions(s,mut v,position,item,context)
 }
 
 pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
     let data = s.connection.timeline
     let t = s.theme
+    let context = TurnContext { active:s.working(), can_fork:s.connection.forkable() && s.connection.permits("thread-command") }
     v.scroll("timeline", ui.Box { h: .Fill, pad: ui.Insets { left: inset, top: if compact(s.surface, v.width()) { 4.0 } else { 6.0 }, bottom: 16.0 } }) { mut v =>
-        v.col("transcript", ui.Box { w: .Fixed(width), gap: 1.0 }) { mut v =>
+        v.col("transcript", ui.Box { w: .Fixed(width), gap: 2.0 }) { mut v =>
             if data.loading && data.items.is_empty() {
                 hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true })
             }
@@ -76,11 +74,11 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
                 if gi < data.groups.len() && data.groups[gi].first == i {
                     let group = data.groups[gi]
                     summary_row(s,mut v,gi,group,width)
-                    if group.open { group_rows(s,mut v,gi,group,width) }
+                    if group.open { group_rows(s,mut v,gi,group,width,context) }
                     i = group.end
                     gi += 1
                 } else {
-                    v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, i, data.items[i], width) }
+                    v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, i, data.items[i], width,context) }
                     i += 1
                 }
             }
@@ -115,7 +113,7 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
 
 pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
     let small = compact(s.surface, v.width())
-    let gutter: f32 = if small { 22.0 } else if v.width() < 660.0 || (s.git.visible && sidebar > 350.0) { 24.0 } else if draft { 48.0 } else { 116.0 }
+    let gutter: f32 = if small { 22.4 } else if v.width() < 660.0 || (s.git.visible && sidebar > 350.0) { 24.0 } else if draft { 48.0 } else { 116.0 }
     let available = v.width() - sidebar - gutter
     let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { 920.0 }, available))
     let inset = (v.width() - sidebar - width) * 0.5

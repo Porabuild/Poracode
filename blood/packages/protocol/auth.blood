@@ -12,6 +12,7 @@ pub struct Environment {
     pub scopes: Vec<str>
     pub bounded: bool = false
     pub runtime_selection: bool = false
+    pub thread_forks: bool = false
     pub runtime_notices: bool = false
     pub terminal_input: bool
     pub terminal_sync: u64
@@ -62,6 +63,7 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
     let scopes = narrow(auth.field("scopes")?.decode<Vec<str>>()?)?
     let bounded = false
     let sync = 0u64
+    let forks = false
     let notices = false
     let selection = false
     let input = false
@@ -71,6 +73,9 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
         }
         if caps.opt_field("threadRuntimeSelection")? is .Some(versions) {
             selection = versions.field("versions")?.decode<Vec<u64>>()?.contains(1)
+        }
+        if caps.opt_field("threadForks")? is .Some(versions) {
+            forks = versions.field("versions")?.decode<Vec<u64>>()?.contains(1)
         }
         if caps.opt_field("runtimeHistoryNotices")? is .Some(items) {
             notices = items.field("versions")?.decode<Vec<u64>>()?.contains(1)
@@ -87,7 +92,7 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
     Environment {
         id: required(row, "desktopId")?, label: required(row, "label")?
         version: required(row, "appVersion")?, platform: row.str_or("platform", "")?
-        bounded, runtime_selection: selection, runtime_notices: notices, mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input
+        bounded, thread_forks: forks, runtime_selection: selection, runtime_notices: notices, mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input
         tool_presentation: field_json(row, "toolPresentation")?
     }
 }

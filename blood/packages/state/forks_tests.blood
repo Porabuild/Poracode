@@ -1,0 +1,102 @@
+namespace state
+
+priv fn fork_source(enabled:bool) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    let .Some(env) = std.mem.replace(mut c.descriptor,.None) else { fail .Invalid }
+    env.thread_forks = enabled
+    c.descriptor = .Some(move env)
+    c.timeline = history(read_case("thread-history")?,c.nonce)?
+    move c
+}
+
+test "fork retries share a command identity and a committed fork retries only its bounded read" {
+    let s = provide { std.sys.Host } { fork_source(true)? }
+    let f = Fork {}
+    assert f.begin(s,"item-fixture-assistant","  New name  ")
+    assert f.stage == .Naming && !f.busy() && s.take().is_none()
+    f.submit(mut s)
+    assert f.stage == .Waiting && f.busy()
+    f.submit(mut s)
+    let .Some(command) = s.take() else { assert false; return }
+    assert command.operation == "thread-command" && command.method == "POST"
+    assert command.path == "/api/threads/${f.target}/command" && command.command == f.command
+    assert !command.command.is_empty() && f.target != s.timeline.thread && !f.target.is_empty()
+    let row = std.json.Cursor.new(command.body)
+    assert row.field("kind")?.as_str()? == "fork" && row.field("title")?.as_str()? == "New name"
+    assert row.field("sourceThreadId")?.as_str()? == s.timeline.thread
+    assert row.field("throughItemId")?.as_str()? == "item-fixture-assistant"
+    assert s.accept(command,599,"","") && f.update(mut s).is_none()
+    assert f.stage == .Failed && !f.committed && s.take().is_none()
+    f.submit(mut s)
+    let .Some(retry) = s.take() else { assert false; return }
+    assert command.body == retry.body && command.command == retry.command && command.path == retry.path
+    assert s.accept(retry,200,"{\"ok\":true}","")
+    assert f.update(mut s).is_none() && f.committed && f.stage == .Reading
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "thread-history" && read.method == "GET"
+    assert read.path == "/api/threads/${f.target}/history?projection=details-v1&deferBodies=file_change&reads=bounded-v1&runtimePage=1&completedTurnsLimit=200&omitScrollback=1&notices=v1"
+    assert s.workspace.threads.len() == 1
+    assert s.accept(read,502,"{}","") && f.update(mut s).is_none()
+    assert f.stage == .Failed && f.committed && s.jobs.is_empty()
+    f.submit(mut s)
+    let .Some(again) = s.take() else { assert false; return }
+    assert again.path == read.path && again.method == "GET" && again.command.is_empty()
+    let source = provide { std.sys.Host } { read_case("thread-history")? }
+    let target = f.target.clone()
+    assert s.accept(again,200,source.replace(f.source,target),"")
+    let .Some(index) = f.update(mut s) else { assert false; return }
+    assert index == 1 && s.workspace.threads[index].id == target && f.stage == .Closed
+    assert s.timeline.thread == "thread-fixture-001"
+    assert s.retained == 0 && s.jobs.is_empty() && s.take().is_none() && f.update(mut s).is_none()
+}
+
+test "fork eligibility rejects terminal, working, unpersisted, missing scope and unsupported sources" {
+    let s = provide { std.sys.Host } { fork_source(false)? }
+    let f = Fork {}
+    for status in ["idle","inactive","error"] {
+        s.workspace.threads[0].status = status.clone()
+        assert s.forkable()
+    }
+    for status in ["active","working","exited","starting"] {
+        s.workspace.threads[0].status = status.clone()
+        assert !f.begin(s,"","Title")
+    }
+    s.workspace.threads[0].status = "idle"
+    s.workspace.threads[0].presentation = "terminal"
+    assert !s.forkable()
+    s.workspace.threads[0].presentation = "gui"
+    assert !f.begin(s,"streaming","Title")
+    assert f.begin(s,"","Title") && f.stage == .Unsupported
+    f.submit(mut s)
+    assert s.take().is_none()
+    f = Fork {}
+    s.scopes = 0
+    assert !f.begin(s,"","Title")
+}
+
+test "fork never adopts malformed or misrouted history and navigation wins over late replies" {
+    let s = provide { std.sys.Host } { fork_source(true)? }
+    let f = Fork {}
+    assert f.begin(s,"","    ")
+    f.submit(mut s)
+    assert s.take().is_none()
+    f.title = "Fork"
+    f.submit(mut s)
+    let .Some(first) = s.take() else { assert false; return }
+    assert std.json.Cursor.new(first.body).get_field("throughItemId")?.is_none()
+    assert s.accept(first,200,"{}","") && f.update(mut s).is_none() && f.stage == .Failed
+    f.submit(mut s)
+    let .Some(second) = s.take() else { assert false; return }
+    assert s.accept(second,200,"{\"ok\":true}","") && f.update(mut s).is_none()
+    let .Some(read) = s.take() else { assert false; return }
+    let source = provide { std.sys.Host } { read_case("thread-history")? }
+    assert s.accept(read,200,source,"") && f.update(mut s).is_none() && f.stage == .Failed
+    assert s.workspace.threads.len() == 1
+    f.submit(mut s)
+    let .Some(late) = s.take() else { assert false; return }
+    s.timeline = Timeline.new("different","")
+    assert s.accept(late,200,source.replace(f.source,f.target),"")
+    assert f.update(mut s).is_none() && f.stage == .Closed && s.jobs.is_empty()
+    assert s.workspace.threads.len() == 1 && s.timeline.thread == "different"
+}

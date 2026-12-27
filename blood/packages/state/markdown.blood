@@ -53,7 +53,7 @@ priv fn tone(kind: syntax.Tone) -> Highlight {
         .Keyword | .Operator => .Keyword
         .Type => .Type
         .Property => .Property
-        .Parameter | .Variable | .Constant => .Name
+        .Parameter | .Constant => .Name
         .Number => .Number
         .StringLit => .Quoted
         .Function => .Call

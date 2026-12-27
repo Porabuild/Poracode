@@ -1,0 +1,41 @@
+namespace state
+
+/// A command with its own UI lifecycle uses a stable receipt token. Replies
+/// are delivered once to that consumer even if the bearer rotated in flight.
+pub fn Connection.request_json(mut s: Connection, operation: str, cmd: Command) -> u64 fails { protocol.Rejection } {
+    let .Some(route) = protocol.route(operation) else { fail .Invalid }
+    if route.dynamic || route.auth != "bearer" || route.wire != "json" || !s.permits(operation) ||
+        s.phase != .Live || s.contract.is_none() { fail .Scopes }
+    if s.jobs.len() >= 32 { fail .Limit }
+    if (route.body == "json") != !cmd.body.is_empty() || (route.body != "json" && route.body != "empty") { fail .Invalid }
+    s.enqueue(operation,cmd)?
+    let token = s.next_id
+    s.jobs.push(Receipt { token, serial: token, name: operation.clone(), http: true })
+    token
+}
+
+priv fn checked_reply(graph: protocol.Schema, operation: str, body: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    let name = "route.$operation.response"
+    graph.project(name, body)?
+}
+
+pub fn Connection.complete_json(mut s: Connection, serial: u64, code: u64, data: str) -> bool {
+    for job in mut s.jobs {
+        if job.serial != serial || !job.http || job.completed { continue }
+        job.completed = true
+        job.code = code
+        let .Some(spec) = protocol.route(job.name) else { job.error = "invalid-route"; return true }
+        if code != spec.status {
+            job.error = std.json.Cursor.new(data).str_or("code","host-error") ?? "host-error"
+            return true
+        }
+        let .Some(graph) = s.contract else { job.error = "missing-contract"; return true }
+        let parsed: Option<str> = try checked_reply(graph,job.name,data)
+        let .Some(value) = parsed else { job.error = "invalid-response"; return true }
+        if value.len() > protocol.DECODE_LIMIT - s.retained { job.error = "over-budget"; return true }
+        s.retained += value.len()
+        job.data = move value
+        return true
+    }
+    false
+}

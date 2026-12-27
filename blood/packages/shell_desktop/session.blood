@@ -26,6 +26,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                     continue
                 }
                 model.reconcile()
+                message_times(mut model)
                 let .Some(next) = model.connection.take() else {
                     if selected && open_git {
                         if !model.git.repo.snapshot.status.repo { std.sys.Stdio.eprintln("No repository snapshot for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }

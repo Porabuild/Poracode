@@ -49,6 +49,7 @@ pub fn Model.transcript_action(mut s: Model, action: TranscriptAction, mut cmds:
         }
         .CopyMessage { item, revision } => {
             if t.revision != revision || item >= t.items.len() { return }
+            if t.items[item].kind == "assistant_message" && !t.items[item].can_copy(s.working()) { return }
             s.selection.offer(t.items[item].id,.None,t.items[item].body().to_owned())
         }
         .CopyLink { item, revision, block, line, part } => {

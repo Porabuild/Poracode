@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
 import { sheet } from "./compare.mjs";
+import { verifyFork } from "./fork.mjs";
 import { captureControls } from "./visual-controls.mjs";
 
 const [manifest, scenes, dimensions, themes] = process.argv.slice(2);
@@ -476,6 +477,13 @@ async function main() {
           const title = [scene, mode, size].join(" · ");
           const metrics = await sheet(dir, title, captures, mode);
           console.log(title, JSON.stringify(metrics));
+        }
+        if (
+          process.env.PORACODE_BLOOD_VERIFY_FORK === "1" &&
+          mode === themes.split(",").at(-1) &&
+          size === dimensions.split(",").at(-1)
+        ) {
+          await verifyFork(wasm.page, press);
         }
         await react.page.close();
         await wasm.page.close();

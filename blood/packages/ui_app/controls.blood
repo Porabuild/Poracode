@@ -24,6 +24,7 @@ pub fn palette(dark: bool) -> hero.theme.Theme {
 
 @derive(Copy)
 pub struct ActionStyle {
+    pub extra: Option<Glyph> = .None
     pub icon: Option<hero.theme.IconName> = .None
     pub trailing: Option<hero.theme.IconName> = .None
     pub width: f32 = 0.0
@@ -59,7 +60,8 @@ pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.them
             justify: if spec.center { .Center } else { .Start }, style: v.style(inner)
         }) { mut v =>
             v.decorative()
-            if spec.icon is .Some(icon) { hero.hero_icon(mut v, "icon", icon, spec.glyph, ink, "") }
+            if spec.extra is .Some(symbol) { glyph(mut v,"icon",symbol,spec.glyph,ink) }
+            else if spec.icon is .Some(icon) { hero.hero_icon(mut v, "icon", icon, spec.glyph, ink, "") }
             if spec.label {
                 let style = ui.Style {
                     font: ui.Font { size_pt: spec.size, face: spec.face, explicit_face: true }

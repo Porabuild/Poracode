@@ -89,6 +89,25 @@ export async function standalone(exercise, options = {}) {
         }),
       );
     }
+    if (options.seedTools) {
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          [
+            "from blood.scripts.visual_fixture import seed",
+            "from pathlib import Path",
+            "import os,sys",
+            "fixture=Path(sys.argv[1])/'sample'",
+            "seed(fixture,os.environ,True)",
+            "(fixture/'data').rename(sys.argv[2])",
+          ].join("\n"),
+          dir,
+          root,
+        ],
+        { cwd: repo, env },
+      );
+    }
     const args = [
       "--serve",
       "--root",
@@ -100,7 +119,7 @@ export async function standalone(exercise, options = {}) {
       "--profile-namespace",
       env.PORACODE_BASE_DIR,
       "--host-mode",
-      "cli",
+      options.standaloneDefault ? "helper" : "cli",
       "--host-control",
       "--mint-pairing-token",
       "--exit-on-stdin-eof",
