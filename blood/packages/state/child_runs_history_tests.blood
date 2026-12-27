@@ -1,0 +1,320 @@
+namespace state
+
+test "child runs: partitions settled agent rows consistently across idle and active states" {
+    let p = child_run_partition_older(false, [], [])
+    assert p.inline_item_ids == [] && p.hidden_item_ids == []
+    assert p.hidden_failed_count == 0 && p.variant == .More
+    let one = child_run_partition_older(false, ["a"], [true])
+    assert one.inline_item_ids == ["a"] && one.hidden_item_ids == [] && one.hidden_failed_count == 0
+    let four = child_run_partition_older(false, ["a", "b", "c", "d"], [true, false, true, false])
+    assert four.inline_item_ids == ["a", "b", "c", "d"] && four.hidden_item_ids == []
+    assert four.hidden_failed_count == 0
+    let six = child_run_partition_older(false, ["a", "b", "c", "d", "e", "f"], [true, false, false, false, false, true])
+    assert six.inline_item_ids == ["a", "b", "c", "d"]
+    assert six.hidden_item_ids == ["e", "f"] && six.hidden_failed_count == 1
+    assert six.variant == .More
+    let active = child_run_partition_older(true, ["a", "b"], [true, false])
+    assert active.inline_item_ids == [] && active.hidden_item_ids == ["a", "b"]
+    assert active.hidden_failed_count == 1 && active.variant == .Older
+}
+
+test "child runs: starts collapsed for settled runs when idle and folds them under collapsed Older while active" {
+    let settled = cr_settled("sub:settled-1", "Audit the dock", false)
+    let active = cr_live("sub:live", "Live task")
+    let terminal = child_run_select_terminal_window(["sub:settled-1"], [settled.clone()])
+    let dock = child_run_dock_state()
+    let idle = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert idle.collapsed && idle.visible_older_item_ids.is_empty()
+    let collapsed = dock.toggle_section("thread-1", "subagent")
+    assert !collapsed
+    let expanded = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert !expanded.collapsed && expanded.visible_older_item_ids == ["sub:settled-1"]
+    assert expanded.partition.inline_item_ids == ["sub:settled-1"]
+    assert !expanded.disclosure_open
+    let live_selection = child_run_select_active([settled.clone(), active]);
+    let active_rows = dock.section_rows("thread-1", .Subagent, .Right, live_selection, terminal)
+    assert !active_rows.collapsed
+    assert active_rows.active_item_ids == ["sub:live"]
+    assert active_rows.partition.variant == .Older
+    assert active_rows.partition.inline_item_ids.is_empty()
+    assert active_rows.partition.hidden_item_ids == ["sub:settled-1"]
+    assert active_rows.visible_older_item_ids.is_empty()
+    assert dock.toggle_disclosure("thread-1", "subagent")
+    let older_open = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([cr_live("sub:live", "Live task")]), terminal)
+    assert older_open.visible_older_item_ids == ["sub:settled-1"]
+}
+
+test "child runs: shows up to 4 most recent settled runs inline when idle and folds the rest under More" {
+    let ids: Vec<str> = ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5", "sub:6"]
+    let items = [
+        cr_settled("sub:1", "First run", false), cr_settled("sub:2", "Second run", false),
+        cr_settled("sub:3", "Third run", false), cr_settled("sub:4", "Fourth run", false),
+        cr_settled("sub:5", "Fifth run", false), cr_settled("sub:6", "Sixth run", false)
+    ]
+    let terminal = child_run_select_terminal_window(ids, items)
+    assert terminal.item_ids == ["sub:6", "sub:5", "sub:4", "sub:3", "sub:2", "sub:1"]
+    let dock = child_run_dock_state()
+    let idle = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert idle.collapsed
+    let collapsed = dock.toggle_section("thread-1", "subagent")
+    assert !collapsed
+    let expanded = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert !expanded.collapsed
+    assert expanded.older_item_ids == ["sub:6", "sub:5", "sub:4", "sub:3", "sub:2", "sub:1"]
+    assert expanded.partition.inline_item_ids == ["sub:6", "sub:5", "sub:4", "sub:3"]
+    assert expanded.partition.hidden_item_ids == ["sub:2", "sub:1"]
+    assert expanded.visible_older_item_ids == ["sub:6", "sub:5", "sub:4", "sub:3"]
+    assert expanded.disclosure_open == false
+    assert expanded.partition.variant == .More && expanded.partition.hidden_failed_count == 0
+    assert dock.toggle_disclosure("thread-1", "subagent")
+    let more_open = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert more_open.disclosure_open
+    assert more_open.visible_older_item_ids == ["sub:6", "sub:5", "sub:4", "sub:3", "sub:2", "sub:1"]
+}
+
+test "child runs: shows all 4 settled runs inline with no disclosure when exactly 4 exist" {
+    let ids: Vec<str> = ["sub:1", "sub:2", "sub:3", "sub:4"]
+    let items = [
+        cr_settled("sub:1", "First run", false), cr_settled("sub:2", "Second run", false),
+        cr_settled("sub:3", "Third run", false), cr_settled("sub:4", "Fourth run", false)
+    ]
+    let terminal = child_run_select_terminal_window(ids, items)
+    let partition = child_run_partition_older(false, terminal.item_ids, terminal.failed)
+    assert partition.inline_item_ids == ["sub:4", "sub:3", "sub:2", "sub:1"]
+    assert partition.hidden_item_ids.is_empty() && partition.hidden_failed_count == 0
+    assert partition.variant == .More
+}
+
+test "child runs: scopes idle More failure whisper strictly to hidden slice" {
+    let ids: Vec<str> = ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5", "sub:6"]
+    let first_items = [
+        cr_settled("sub:1", "First ok", false), cr_settled("sub:2", "Second ok", false),
+        cr_settled("sub:3", "Third ok", false), cr_settled("sub:4", "Fourth ok", false),
+        cr_settled("sub:5", "Fifth failed", true), cr_settled("sub:6", "Sixth ok", false)
+    ]
+    let first_terminal = child_run_select_terminal_window(ids, first_items)
+    let first = child_run_partition_older(false, first_terminal.item_ids, first_terminal.failed)
+    assert first.inline_item_ids == ["sub:6", "sub:5", "sub:4", "sub:3"]
+    assert first.inline_failed == [false, true, false, false]
+    assert first.hidden_item_ids == ["sub:2", "sub:1"] && first.hidden_failed == [false, false]
+    assert first.hidden_failed_count == 0
+
+    let second_items = [
+        cr_settled("sub:1", "First ok", false), cr_settled("sub:2", "Second failed", true),
+        cr_settled("sub:3", "Third ok", false), cr_settled("sub:4", "Fourth ok", false),
+        cr_settled("sub:5", "Fifth failed", true), cr_settled("sub:6", "Sixth ok", false)
+    ]
+    let second_terminal = child_run_select_terminal_window(ids, second_items)
+    let second = child_run_partition_older(false, second_terminal.item_ids, second_terminal.failed)
+    assert second.inline_failed == [false, true, false, false]
+    assert second.hidden_failed == [true, false] && second.hidden_failed_count == 1
+}
+
+test "child runs: promotes the 5th settled run inline when a top-4 run is dismissed" {
+    let ids: Vec<str> = ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5"]
+    let items = [
+        cr_settled("sub:1", "Oldest fifth", false), cr_settled("sub:2", "Fourth run", false),
+        cr_settled("sub:3", "Third run", false), cr_settled("sub:4", "Second run", false),
+        cr_settled("sub:5", "Newest run", false)
+    ]
+    let terminal = child_run_select_terminal_window(ids, items)
+    let before = child_run_partition_older(false, terminal.item_ids.clone(), terminal.failed.clone())
+    assert before.inline_item_ids == ["sub:5", "sub:4", "sub:3", "sub:2"]
+    assert before.hidden_item_ids == ["sub:1"]
+    let dock = child_run_dock_state()
+    assert dock.dismiss("thread-1", "sub:5")
+    assert !dock.dismiss("thread-1", "sub:5")
+    let visible = dock.visible_terminal("thread-1", terminal)
+    assert visible.item_ids == ["sub:4", "sub:3", "sub:2", "sub:1"]
+    let after = child_run_partition_older(false, visible.item_ids, visible.failed)
+    assert after.inline_item_ids == ["sub:4", "sub:3", "sub:2", "sub:1"]
+    assert after.hidden_item_ids.is_empty()
+}
+
+test "child runs: auto-expands when a live run starts and auto-collapses when the last finishes" {
+    let base_ids: Vec<str> = ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5"]
+    let base = [
+        cr_settled("sub:1", "First run", false), cr_settled("sub:2", "Second run", false),
+        cr_settled("sub:3", "Third run", false), cr_settled("sub:4", "Fourth run", false),
+        cr_settled("sub:5", "Fifth run", false)
+    ]
+    let base_terminal = child_run_select_terminal_window(base_ids, base.clone())
+    let dock = child_run_dock_state()
+    let idle = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), base_terminal)
+    assert idle.collapsed
+    let collapsed = dock.toggle_section("thread-1", "subagent")
+    assert !collapsed
+    let _ = dock.toggle_disclosure("thread-1", "subagent")
+    let initial_expanded = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), base_terminal)
+    assert !initial_expanded.collapsed && initial_expanded.disclosure_open
+    let live_a = cr_live("sub:6", "Live task A")
+    let live_b = cr_live("sub:7", "Live task B")
+    let both_live = child_run_select_active([live_a.clone(), live_b.clone()]);
+    let rows = dock.section_rows("thread-1", .Subagent, .Right, both_live, base_terminal)
+    assert !rows.collapsed && rows.active_item_ids == ["sub:6", "sub:7"]
+    assert rows.partition.variant == .Older
+    assert rows.partition.hidden_item_ids == ["sub:5", "sub:4", "sub:3", "sub:2", "sub:1"]
+    assert !rows.disclosure_open && rows.visible_older_item_ids.is_empty()
+    let settled_six = cr_settled("sub:6", "Sixth run", false)
+    let settled_seven = cr_settled("sub:7", "Seventh run", false)
+    let mid = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([live_b]),
+        child_run_select_terminal_window(
+            ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5", "sub:6"],
+            [base[0].clone(), base[1].clone(), base[2].clone(), base[3].clone(), base[4].clone(), settled_six.clone()]
+        ))
+    assert !mid.collapsed && mid.active_item_ids == ["sub:7"]
+    let done = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]),
+        child_run_select_terminal_window(
+            ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5", "sub:6", "sub:7"],
+            [base[0].clone(), base[1].clone(), base[2].clone(), base[3].clone(), base[4].clone(), settled_six, settled_seven]
+        ))
+    assert done.collapsed && done.visible_older_item_ids.is_empty()
+    let collapsed_again = dock.toggle_section("thread-1", "subagent")
+    assert !collapsed_again
+    let resurfaced = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]),
+        child_run_select_terminal_window(
+            ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5", "sub:6", "sub:7"],
+            [base[0].clone(), base[1].clone(), base[2].clone(), base[3].clone(), base[4].clone(),
+             cr_settled("sub:6", "Sixth run", false), cr_settled("sub:7", "Seventh run", false)]
+        ))
+    assert resurfaced.partition.inline_item_ids == ["sub:7", "sub:6", "sub:5", "sub:4"]
+    assert resurfaced.partition.hidden_item_ids == ["sub:3", "sub:2", "sub:1"]
+    assert resurfaced.partition.variant == .More
+    let _ = dock.toggle_section("thread-1", "subagent")
+    let fresh = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([cr_live("sub:8", "Fresh live run")]),
+        child_run_select_terminal_window(
+            ["sub:1", "sub:2", "sub:3", "sub:4", "sub:5", "sub:6", "sub:7"],
+            [base[0].clone(), base[1].clone(), base[2].clone(), base[3].clone(), base[4].clone(),
+             cr_settled("sub:6", "Sixth run", false), cr_settled("sub:7", "Seventh run", false)]
+        ))
+    assert !fresh.collapsed && fresh.active_item_ids == ["sub:8"]
+}
+
+test "child runs: resets idle subagent expansion when switching to another thread" {
+    let first_settled = cr_settled("sub:1", "Thread 1 settled", false)
+    let second_settled = cr_settled("sub:2", "Thread 2 settled", false)
+    let dock = child_run_dock_state()
+    let first = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]),
+        child_run_select_terminal_window(["sub:1"], [first_settled]))
+    assert first.collapsed
+    let expanded = dock.toggle_section("thread-1", "subagent")
+    assert !expanded
+    let thread_one = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]),
+        child_run_select_terminal_window(["sub:1"], [cr_settled("sub:1", "Thread 1 settled", false)]))
+    assert !thread_one.collapsed
+    dock.activate_thread("thread-2")
+    let thread_two = dock.section_rows("thread-2", .Subagent, .Right,
+        child_run_select_active([]),
+        child_run_select_terminal_window(["sub:2"], [second_settled]))
+    assert thread_two.collapsed
+    dock.activate_thread("thread-1")
+    let reset_first = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]),
+        child_run_select_terminal_window(["sub:1"], [cr_settled("sub:1", "Thread 1 settled", false)]))
+    assert reset_first.collapsed
+}
+
+test "child runs: shows the collapsed failure whisper on an older-only card header and hides it when expanded" {
+    let first = cr_settled("sub:settled-1", "Audit the dock", false)
+    let second = cr_settled("sub:settled-2", "Fix flaky test", true)
+    let third = cr_item("sub:settled-3", "", "tool_call", "completed",
+        "{\"name\":\"Task\",\"status\":\"error\",\"subAgentStatus\":\"cancelled\",\"args\":{\"description\":\"Paused migration\",\"subagent_type\":\"Explore\"}}", false)
+    assert child_run_status_key(first) == "completed"
+    assert child_run_status_key(second) == "failed"
+    assert child_run_status_key(third) == "cancelled"
+    let terminal = child_run_select_terminal_window(
+        ["sub:settled-1", "sub:settled-2", "sub:settled-3"], [first, second, third])
+    let dock = child_run_dock_state()
+    let idle = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert idle.collapsed && idle.older_failed_count == 1
+    assert idle.show_header_failure_whisper == true
+    let expanded = dock.toggle_section("thread-1", "subagent")
+    assert !expanded
+    let open = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert !open.collapsed && open.older_failed_count == 1
+    assert open.show_header_failure_whisper == false
+}
+
+test "child runs: dismisses Older rows individually" {
+    let first = cr_settled("sub:settled-1", "Audit the dock", false)
+    let second = cr_settled("sub:settled-2", "Review the diff", false)
+    let live = cr_live("sub:live", "Live task")
+    let terminal = child_run_select_terminal_window(
+        ["sub:settled-1", "sub:settled-2"], [first, second])
+    let dock = child_run_dock_state()
+    assert dock.dismiss("thread-1", "sub:settled-1")
+    assert dock.is_dismissed("thread-1", "sub:settled-1")
+    assert !dock.is_dismissed("thread-2", "sub:settled-1")
+    assert !dock.dismiss("thread-1", "sub:settled-1")
+    let rows = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([live]), terminal)
+    assert rows.partition.hidden_item_ids == ["sub:settled-2"]
+    assert dock.visible_terminal("thread-1", terminal).item_ids == ["sub:settled-2"]
+}
+
+test "child runs: announces Older run and failure counts and shows collapsed failure whisper" {
+    let first = cr_settled("sub:settled-1", "Audit the dock", false)
+    let second = cr_settled("sub:settled-2", "Fix flaky test", true)
+    let third = cr_item("sub:settled-3", "", "tool_call", "completed",
+        "{\"name\":\"Task\",\"status\":\"error\",\"subAgentStatus\":\"cancelled\",\"args\":{\"description\":\"Paused migration\",\"subagent_type\":\"Explore\"}}", false)
+    let terminal = child_run_select_terminal_window(
+        ["sub:settled-1", "sub:settled-2", "sub:settled-3"], [first, second, third])
+    let dock = child_run_dock_state()
+    let active = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([cr_live("sub:live", "Live task")]), terminal)
+    assert active.older_item_ids.len() == 3 && active.older_failed_count == 1
+    assert active.partition.variant == .Older && active.partition.hidden_item_ids.len() == 3
+    assert active.partition.hidden_failed_count == 1
+    assert !active.show_header_failure_whisper
+    let idle = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert idle.collapsed && idle.older_failed_count == 1
+    assert idle.show_header_failure_whisper
+}
+
+test "child runs: omits the Older failure whisper when no settled row failed" {
+    let terminal = child_run_select_terminal_window(
+        ["sub:settled-1", "sub:settled-2"],
+        [cr_settled("sub:settled-1", "Audit the dock", false),
+         cr_settled("sub:settled-2", "Review the diff", false)])
+    let dock = child_run_dock_state()
+    let active = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([cr_live("sub:live", "Live task")]), terminal)
+    assert active.partition.variant == .Older
+    assert active.partition.hidden_failed_count == 0 && active.older_failed_count == 0
+    let idle = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), terminal)
+    assert idle.collapsed && !idle.show_header_failure_whisper
+}
+
+test "child runs: keeps settled runs out of the composer strip" {
+    let terminal = child_run_select_terminal_window(
+        ["sub:settled-1"], [cr_settled("sub:settled-1", "Audit the dock", false)])
+    let dock = child_run_dock_state()
+    let rows = dock.section_rows("thread-1", .Subagent, .Composer,
+        child_run_select_active([cr_live("sub:live", "Live task")]), terminal)
+    assert rows.active_item_ids == ["sub:live"]
+    assert rows.older_item_ids.is_empty() && rows.partition.hidden_item_ids.is_empty()
+    assert !rows.collapsed && rows.older_failed_count == 0
+    let settled_only = dock.section_rows("thread-1", .Subagent, .Composer,
+        child_run_select_active([]),
+        child_run_select_terminal_window(
+            ["sub:settled-1"], [cr_settled("sub:settled-1", "Audit the dock", false)]))
+    assert settled_only.active_item_ids.is_empty() && settled_only.older_item_ids.is_empty()
+}

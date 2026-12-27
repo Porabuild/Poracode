@@ -1,0 +1,123 @@
+/// Per-row runtime item listener hub behind the stateful child viewer. One
+/// shared store listener routes notifications to the changed row and thread
+/// only, keeps background or hidden threads subscribed, and releases the
+/// shared listener when the last subscription detaches. Stale unsubscribe
+/// tokens are inert so an old cleanup cannot retire a newer mount.
+namespace state
+
+@derive(Copy, Eq)
+pub struct ChildRunSubscriptionToken {
+    pub id: u64 = 0
+}
+
+pub struct ChildRunSubscriptionNotice {
+    pub token: u64 = 0
+    pub thread_id: str = ""
+    pub item_id: str = ""
+}
+
+/// Item-map change shape from the store reducer. `kind` is `"none"` for
+/// unrelated state writes, `"delta"` for a single-item content delta,
+/// `"threads"` for a multi-thread structural commit, or `"snapshot"` for a
+/// replacement/removal without a diff hint.
+pub struct ChildRunItemChange {
+    pub kind: str = "none"
+    pub thread_ids: Vec<str> = []
+    pub delta_item_id: str = ""
+}
+
+priv struct ChildRunSubscriptionRow {
+    token: u64 = 0
+    thread_id: str = ""
+    item_id: str = ""
+}
+
+pub struct ChildRunSubscriptionHub {
+    priv next_token: u64 = 0
+    priv rows: Vec<ChildRunSubscriptionRow> = []
+    priv attached: bool = false
+    pub source_listener_attaches: u64 = 0
+}
+
+pub fn child_run_subscription_hub() -> ChildRunSubscriptionHub {
+    ChildRunSubscriptionHub {}
+}
+
+pub fn ChildRunSubscriptionHub.new() -> ChildRunSubscriptionHub {
+    ChildRunSubscriptionHub {}
+}
+
+pub fn ChildRunSubscriptionHub.source_attached(h: ChildRunSubscriptionHub) -> bool {
+    h.attached
+}
+
+pub fn ChildRunSubscriptionHub.row_count(h: ChildRunSubscriptionHub) -> u64 {
+    h.rows.len()
+}
+
+/// Subscribe one row listener. The first subscription attaches the single
+/// shared source listener; later ones reuse it.
+pub fn ChildRunSubscriptionHub.subscribe(
+    mut h: ChildRunSubscriptionHub,
+    thread_id: str,
+    item_id: str,
+) -> ChildRunSubscriptionToken {
+    h.next_token += 1
+    let token = h.next_token
+    if !h.attached {
+        h.attached = true
+        h.source_listener_attaches += 1
+    }
+    h.rows.push(ChildRunSubscriptionRow {
+        token: token,
+        thread_id: thread_id.clone(),
+        item_id: item_id.clone()
+    })
+    ChildRunSubscriptionToken { id: token }
+}
+
+/// Detach one subscription by its exact token. Returning false means the
+/// token was already retired or belongs to an older mount.
+pub fn ChildRunSubscriptionHub.unsubscribe(
+    mut h: ChildRunSubscriptionHub,
+    token: ChildRunSubscriptionToken,
+) -> bool {
+    if token.id == 0 { return false }
+    for i in 0..h.rows.len() {
+        if h.rows[i].token == token.id {
+            let _ = h.rows.try_remove(i)
+            if h.rows.is_empty() && h.attached {
+                h.attached = false
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn ChildRunSubscriptionHub.source_attached_for_test(h: ChildRunSubscriptionHub) -> bool {
+    h.attached
+}
+
+/// Resolve the notices produced by one item-map change. Callers snapshot this
+/// list before invoking listeners; listeners may unmount synchronously.
+pub fn ChildRunSubscriptionHub.notify(
+    h: ChildRunSubscriptionHub,
+    change: ChildRunItemChange,
+) -> Vec<ChildRunSubscriptionNotice> {
+    let notices: Vec<ChildRunSubscriptionNotice> = []
+    if change.kind == "none" { return notices }
+    let filter_threads = !change.thread_ids.is_empty()
+    let delta_item = !change.delta_item_id.is_empty()
+    for i in 0..h.rows.len() {
+        let row = h.rows[i].clone()
+        if filter_threads && !change.thread_ids.contains(row.thread_id) { continue }
+        if delta_item && row.item_id != change.delta_item_id { continue }
+        notices.push(ChildRunSubscriptionNotice {
+            token: row.token,
+            thread_id: row.thread_id,
+            item_id: row.item_id
+        })
+    }
+    move notices
+}

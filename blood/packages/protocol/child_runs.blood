@@ -1,0 +1,172 @@
+namespace protocol
+
+/// Procedures exposed by the paired host for watching a delegated child run.
+/// The client identifies a mounted viewer with a stable UUID and renews the
+/// same viewer identity; legacy hosts strip `viewerId` and return parent-only
+/// history without a lease.
+pub const CHILD_RUN_SUBSCRIBE_PROCEDURE: str = "subagentSubscribe"
+pub const CHILD_RUN_UNSUBSCRIBE_PROCEDURE: str = "subagentUnsubscribe"
+
+/// Parsed host reply for `subagentSubscribe`. `history` keeps the drained
+/// legacy-host event order; `lease_ms` is present only when the host granted
+/// a scoped viewer lease.
+pub struct ChildRunSubscribeResult {
+    pub history_json: str = "[]"
+    pub history: Vec<RuntimeEvent> = []
+    pub lease_ms: Option<u64> = .None
+}
+
+/// Host-declared delegated-run payload fields shared by selection, timing and
+/// subscription logic. Nothing here names a provider; labels and icons come
+/// from host descriptors owned by the client UI layer.
+pub struct ChildRunToolPayload {
+    pub name: str = ""
+    pub title: str = ""
+    pub status: str = ""
+    pub server_id: str = ""
+    pub is_subagent: bool = false
+    pub is_crossagent: bool = false
+    pub is_subagent_resume: bool = false
+    pub crossagent_provider: str = ""
+    pub crossagent_status: str = ""
+    pub subagent_status: str = ""
+    pub subagent_type: str = ""
+    pub progress_model: str = ""
+    pub progress_effort: str = ""
+    pub progress_tokens: Option<u64> = .None
+    pub progress_last_tool_name: str = ""
+    pub progress_description: str = ""
+    pub progress_step_count: Option<u64> = .None
+    pub progress_duration_ms: Option<u64> = .None
+}
+
+/// Build the strict JSON payload for a scoped subscribe/renewal. Empty
+/// identifiers fail before a request can reach the transport.
+pub fn child_run_subscribe_payload(thread_id: str, parent_item_id: str, viewer_id: str) -> str
+    fails { Rejection } {
+    if thread_id.is_empty() || parent_item_id.is_empty() || viewer_id.is_empty() { fail .Invalid }
+    "{\"threadId\":${std.json.encode(thread_id)},\"parentItemId\":${std.json.encode(parent_item_id)},\"viewerId\":${std.json.encode(viewer_id)}}"
+}
+
+/// Build the strict JSON payload for releasing a viewer lease or legacy
+/// parent slot. The viewer identity is always carried so scoped leases release
+/// exactly their own viewer while legacy hosts strip it to the parent slot.
+pub fn child_run_unsubscribe_payload(thread_id: str, parent_item_id: str, viewer_id: str) -> str
+    fails { Rejection } {
+    if thread_id.is_empty() || parent_item_id.is_empty() || viewer_id.is_empty() { fail .Invalid }
+    "{\"threadId\":${std.json.encode(thread_id)},\"parentItemId\":${std.json.encode(parent_item_id)},\"viewerId\":${std.json.encode(viewer_id)}}"
+}
+
+/// Decode a `subagentSubscribe` result envelope body. The history is
+/// validated as runtime events before it is handed to the reducer; a
+/// non-positive lease is rejected as malformed.
+pub fn child_run_parse_subscribe_result(data: str) -> ChildRunSubscribeResult
+    fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let history = row.field("history")?
+    if !(history.kind()? is .Array) { fail .Invalid }
+    let history_json = std.text.from_utf8_slice(history.raw()?) ?? "[]"
+    let events: Vec<RuntimeEvent> = []
+    while history.next_elem()? is .Some(element) {
+        if events.len() >= 65536 { fail .Limit }
+        events.push(runtime(element)?)
+    }
+    let lease: Option<u64> = .None
+    if row.opt_field("leaseMs")? is .Some(raw) {
+        let value = raw.as_u64()?
+        if value == 0 { fail .Invalid }
+        lease = .Some(value)
+    }
+    ChildRunSubscribeResult {
+        history_json: move history_json,
+        history: move events,
+        lease_ms: lease
+    }
+}
+
+/// Recognize MCP tool names using the same canonical spellings as the shared
+/// tool classifier, plus an explicit host `serverId`.
+pub fn child_run_is_mcp_name(name: str, server_id: str) -> bool {
+    if !server_id.is_empty() { return true }
+    if name.starts_with("mcp__") && name.len() > 7 {
+        let marker = name.find_from("__", 6) ?? name.len()
+        if marker + 2 < name.len() { return true }
+    }
+    if name.len() > 13 {
+        let marker = name.find_from("-mcp-server-", 1) ?? name.len()
+        if marker + 12 < name.len() { return true }
+    }
+    false
+}
+
+priv fn child_run_payload_text(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Str { return value.as_str()? }
+    }
+    ""
+}
+
+priv fn child_run_payload_flag(row: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Bool { return value.as_bool()? }
+    }
+    false
+}
+
+priv fn child_run_payload_int(row: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Number {
+            let parsed: Option<u64> = try value.as_u64()
+            if parsed is .Some(number) { return .Some(number) }
+        }
+    }
+    .None
+}
+
+priv fn child_run_parse_tool_payload_strict(text: str) -> ChildRunToolPayload
+    fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { return ChildRunToolPayload {} }
+    let payload = ChildRunToolPayload {
+        name: child_run_payload_text(row, "name")?,
+        title: child_run_payload_text(row, "title")?,
+        status: child_run_payload_text(row, "status")?,
+        server_id: child_run_payload_text(row, "serverId")?,
+        is_subagent: child_run_payload_flag(row, "isSubAgent")?,
+        is_crossagent: child_run_payload_flag(row, "isCrossagent")?,
+        is_subagent_resume: child_run_payload_flag(row, "isSubAgentResume")?,
+        crossagent_provider: child_run_payload_text(row, "crossagentProvider")?,
+        crossagent_status: child_run_payload_text(row, "crossagentStatus")?,
+        subagent_status: child_run_payload_text(row, "subAgentStatus")?
+    }
+    if row.get_field("args")? is .Some(args) && (args.kind()? is .Object) {
+        for key in ["subagent_type", "agent_type", "agentType"] {
+            if payload.subagent_type.is_empty() && (args.get_field(key)? is .Some(value)) {
+                if value.kind()? is .Str {
+                    let found = value.as_str()?
+                    if !found.is_empty() { payload.subagent_type = move found; break }
+                }
+            }
+        }
+    }
+    if row.get_field("progress")? is .Some(progress) && (progress.kind()? is .Object) {
+        payload.progress_model = child_run_payload_text(progress, "model")?
+        payload.progress_effort = child_run_payload_text(progress, "effort")?
+        payload.progress_tokens = child_run_payload_int(progress, "tokens")?
+        payload.progress_last_tool_name = child_run_payload_text(progress, "lastToolName")?
+        payload.progress_description = child_run_payload_text(progress, "description")?
+        payload.progress_step_count = child_run_payload_int(progress, "stepCount")?
+        payload.progress_duration_ms = child_run_payload_int(progress, "durationMs")?
+    }
+    move payload
+}
+
+/// Lenient parse for one persisted or streamed payload JSON object. Invalid
+/// or absent payloads normalize to empty fields instead of failing a reducer.
+pub fn child_run_parse_tool_payload(text: str) -> ChildRunToolPayload {
+    if text.is_empty() { return ChildRunToolPayload {} }
+    let parsed: Option<ChildRunToolPayload> = try child_run_parse_tool_payload_strict(text)
+    if parsed is .Some(value) { return value }
+    ChildRunToolPayload {}
+}

@@ -1,0 +1,270 @@
+namespace state
+
+/// Dock dismissal and expansion state shared by the right-panel sections.
+/// Dismissals are per thread; expansion state resets when a section remounts
+/// or its active state flips.
+pub struct ChildRunDockState {
+    priv dismissed: Vec<ChildRunDismissal> = []
+    priv sections: Vec<ChildRunDockSectionState> = []
+}
+
+priv struct ChildRunDismissal {
+    thread_id: str = ""
+    item_id: str = ""
+}
+
+pub fn child_run_dock_state() -> ChildRunDockState {
+    ChildRunDockState {}
+}
+
+pub fn ChildRunDockState.is_dismissed(s: ChildRunDockState, thread_id: str, item_id: str) -> bool {
+    for row in s.dismissed {
+        if row.thread_id == thread_id && row.item_id == item_id { return true }
+    }
+    false
+}
+
+/// Record a dismissal once; repeated dismissals are inert.
+pub fn ChildRunDockState.dismiss(mut s: ChildRunDockState, thread_id: str, item_id: str) -> bool {
+    if s.is_dismissed(thread_id, item_id) { return false }
+    s.dismissed.push(ChildRunDismissal { thread_id: thread_id.clone(), item_id: item_id.clone() })
+    true
+}
+
+/// Clear dismissals and section expansion state for one thread.
+pub fn ChildRunDockState.reset(mut s: ChildRunDockState, thread_id: str) {
+    s.dismissed.retain { row => row.thread_id != thread_id }
+    s.sections.retain { row => row.thread_id != thread_id }
+}
+
+/// Clear section expansion state when focus moves to another thread, matching
+/// the keyed section remount of the interactive dock.
+pub fn ChildRunDockState.activate_thread(mut s: ChildRunDockState, thread_id: str) {
+    s.sections.retain { row => row.thread_id == thread_id }
+}
+
+pub fn ChildRunDockState.visible_active(
+    s: ChildRunDockState,
+    thread_id: str,
+    selection: ChildRunActiveSelection,
+) -> ChildRunActiveSelection {
+    let result = ChildRunActiveSelection {}
+    for i in 0..selection.item_ids.len() {
+        let id = selection.item_ids[i].clone()
+        if s.is_dismissed(thread_id, id) { continue }
+        result.item_ids.push(id)
+        result.kinds.push(selection.kinds[i])
+        if selection.kinds[i] != .Workflow { result.has_active_native = true }
+    }
+    move result
+}
+
+pub fn ChildRunDockState.visible_terminal(
+    s: ChildRunDockState,
+    thread_id: str,
+    selection: ChildRunTerminalSelection,
+) -> ChildRunTerminalSelection {
+    let result = ChildRunTerminalSelection {}
+    for i in 0..selection.item_ids.len() {
+        let id = selection.item_ids[i].clone()
+        if s.is_dismissed(thread_id, id) { continue }
+        result.item_ids.push(id)
+        result.kinds.push(selection.kinds[i])
+        result.failed.push(selection.failed[i])
+    }
+    move result
+}
+
+@derive(Copy, Eq)
+pub struct ChildRunSectionSync {
+    pub collapsed: bool = false
+    pub effective_collapsed: bool = false
+    pub changed: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct ChildRunSectionFlags {
+    pub is_right_card: bool = false
+    pub has_active: bool = false
+}
+
+@derive(Eq)
+pub struct ChildRunTargetInput {
+    pub item_present: bool = false
+    pub thread_known: bool = false
+    pub threads_available: bool = false
+    pub hydration_status: Option<str> = .None
+    pub runtime_ids_known: bool = false
+}
+
+/// Synchronize one section's collapsed state with its active state. Right
+/// panels start collapsed while idle and auto-expand/collapse on active
+/// transitions; the composer strip is never collapsed.
+pub fn ChildRunDockState.sync_section(
+    mut s: ChildRunDockState,
+    thread_id: str,
+    section: str,
+    flags: ChildRunSectionFlags,
+) -> ChildRunSectionSync {
+    let found: Option<u64> = .None
+    for i in 0..s.sections.len() {
+        if s.sections[i].thread_id == thread_id && s.sections[i].section == section {
+            found = .Some(i)
+            break
+        }
+    }
+    let result = ChildRunSectionSync {}
+    if found is .Some(position) {
+        let index = position
+        let state = s.sections[index].clone()
+        if state.has_active != flags.has_active {
+            let next = state.clone()
+            next.has_active = flags.has_active
+            next.collapsed = flags.is_right_card && !flags.has_active
+            next.disclosure_open = false
+            s.sections[index] = move next
+            result.changed = true
+        }
+        let now = s.sections[index].clone()
+        result.collapsed = now.collapsed
+        result.effective_collapsed = flags.is_right_card && now.collapsed
+        return result
+    }
+    let collapsed = flags.is_right_card && !flags.has_active
+    s.sections.push(ChildRunDockSectionState {
+        thread_id: thread_id.clone(), section: section.clone(), collapsed, has_active: flags.has_active
+    })
+    result.collapsed = collapsed
+    result.effective_collapsed = collapsed
+    move result
+}
+
+pub fn ChildRunDockState.toggle_section(
+    mut s: ChildRunDockState,
+    thread_id: str,
+    section: str,
+) -> bool {
+    for i in 0..s.sections.len() {
+        if s.sections[i].thread_id == thread_id && s.sections[i].section == section {
+            let next = s.sections[i].clone()
+            next.collapsed = !next.collapsed
+            next.disclosure_open = false
+            s.sections[i] = move next
+            return s.sections[i].collapsed
+        }
+    }
+    s.sections.push(ChildRunDockSectionState {
+        thread_id: thread_id.clone(), section: section.clone(), collapsed: true, has_active: false
+    })
+    true
+}
+
+/// Toggle the Older/More disclosure inside an expanded section. Collapsing
+/// the section or switching the disclosure variant closes it.
+pub fn ChildRunDockState.toggle_disclosure(
+    mut s: ChildRunDockState,
+    thread_id: str,
+    section: str,
+) -> bool {
+    for i in 0..s.sections.len() {
+        if s.sections[i].thread_id == thread_id && s.sections[i].section == section {
+            let next = s.sections[i].clone()
+            next.disclosure_open = !next.disclosure_open
+            s.sections[i] = move next
+            return s.sections[i].disclosure_open
+        }
+    }
+    false
+}
+
+pub fn ChildRunDockState.section_collapsed(
+    s: ChildRunDockState,
+    thread_id: str,
+    section: str,
+    is_right_card: bool,
+) -> bool {
+    for state in s.sections {
+        if state.thread_id == thread_id && state.section == section {
+            return is_right_card && state.collapsed
+        }
+    }
+    false
+}
+
+/// Build the visible rows for one dock section: active rows for that kind
+/// (minus dismissed ids), settled rows only on the right panel (minus
+/// dismissed ids), and the inline/hidden partition scoped to the section.
+pub fn ChildRunDockState.section_rows(
+    mut s: ChildRunDockState,
+    thread_id: str,
+    kind: ChildRunKind,
+    placement: ChildRunPlacement,
+    active: ChildRunActiveSelection,
+    terminal: ChildRunTerminalSelection,
+) -> ChildRunDockSectionRows {
+    let is_right = placement == .Right
+    let visible_active = s.visible_active(thread_id, active)
+    let section_active = child_run_filter_active_kind(visible_active, kind)
+    let visible_terminal = s.visible_terminal(thread_id, terminal)
+    let section_terminal = child_run_filter_terminal_kind(visible_terminal, kind)
+    let older = if is_right { section_terminal } else { ChildRunTerminalSelection {} }
+    let has_active = !section_active.item_ids.is_empty()
+    let sync = s.sync_section(thread_id, child_run_kind_key(kind), ChildRunSectionFlags { is_right_card: is_right, has_active: has_active })
+    let partition = child_run_partition_older(has_active, older.item_ids.view_of(), older.failed.view_of())
+    let variant_key = match partition.variant {
+        .Older => "older",
+        .More => "more"
+    }
+    for i in 0..s.sections.len() {
+        if s.sections[i].thread_id != thread_id || s.sections[i].section != child_run_kind_key(kind) { continue }
+        let current = s.sections[i].clone()
+        if current.disclosure_variant != variant_key {
+            current.disclosure_variant = variant_key.clone()
+            current.disclosure_open = false
+            s.sections[i] = move current
+        }
+        break
+    }
+    let disclosure_open = false
+    for state in s.sections {
+        if state.thread_id == thread_id && state.section == child_run_kind_key(kind) {
+            disclosure_open = state.disclosure_open
+            break
+        }
+    }
+    let older_failed_count = 0u64
+    for flag in older.failed.clone() { if flag { older_failed_count += 1 } }
+    let is_older_only = is_right && !has_active && !older.item_ids.is_empty()
+    let show_whisper = is_older_only && sync.effective_collapsed && older_failed_count > 0
+    let visible_older: Vec<str> = []
+    if !sync.effective_collapsed {
+        for i in 0..partition.inline_item_ids.len() { visible_older.push(partition.inline_item_ids[i].clone()) }
+        if disclosure_open {
+            for i in 0..partition.hidden_item_ids.len() { visible_older.push(partition.hidden_item_ids[i].clone()) }
+        }
+    }
+    ChildRunDockSectionRows {
+        kind: kind,
+        active_item_ids: section_active.item_ids,
+        older_item_ids: older.item_ids,
+        older_failed: older.failed,
+        partition: move partition,
+        collapsed: sync.effective_collapsed,
+        disclosure_open,
+        visible_older_item_ids: move visible_older,
+        older_failed_count,
+        show_header_failure_whisper: show_whisper
+    }
+}
+
+/// Target availability gate: only a missing target after history hydration
+/// settled is reported as missing.
+pub fn child_run_target_state(input: ChildRunTargetInput) -> ChildRunTargetState {
+    if input.item_present { return .Found }
+    let hydration_pending = match input.hydration_status {
+        .Some(status) => status == "pending",
+        .None => !input.runtime_ids_known
+    }
+    if (input.thread_known || !input.threads_available) && hydration_pending { return .Loading }
+    .Missing
+}

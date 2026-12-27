@@ -1,0 +1,81 @@
+/// Timing and terminal-outcome derivation for a child run viewer. A running
+/// run reports elapsed time from its start; a settled run freezes at its
+/// completed timestamps or the host-reported duration.
+namespace state
+
+@derive(Copy, Eq)
+pub struct ChildRunTiming {
+    pub started_at_ms: u64 = 0
+    pub ended_at_ms: Option<u64> = .None
+}
+
+/// Resolve the viewer footer timing for a parent item. Running rows without a
+/// host start timestamp show no elapsed timer; completed rows freeze at the
+/// exact completed duration (or the host progress duration fallback).
+pub fn child_run_turn_timing(item: ChildRunItem, running: bool) -> Option<ChildRunTiming> {
+    if running {
+        let .Some(started) = item.started_at_ms else { return .None }
+        return .Some(ChildRunTiming { started_at_ms: started, ended_at_ms: .None })
+    }
+    let duration: Option<u64> = .None
+    if item.started_at_ms is .Some(started) && item.completed_at_ms is .Some(completed) {
+        if completed > started { duration = .Some(completed - started) }
+        else { duration = .Some(0) }
+    } else {
+        duration = item.payload.progress_duration_ms
+    }
+    let .Some(elapsed) = duration else { return .None }
+    .Some(ChildRunTiming { started_at_ms: 0, ended_at_ms: .Some(elapsed) })
+}
+
+pub fn child_run_resolve_turn_timing(item: ChildRunItem) -> Option<ChildRunTiming> {
+    child_run_turn_timing(item, child_run_item_active(item))
+}
+
+/// Elapsed milliseconds clamped at zero: frozen timings never grow, live
+/// timings advance with the supplied wall clock sample.
+pub fn child_run_timing_elapsed_ms(timing: ChildRunTiming, now_ms: u64) -> u64 {
+    if timing.ended_at_ms is .Some(end) {
+        if end > timing.started_at_ms { return end - timing.started_at_ms }
+        return 0
+    }
+    if now_ms > timing.started_at_ms { now_ms - timing.started_at_ms }
+    else { 0 }
+}
+
+/// Terminal footer outcome for a Crossagent parent. Native subagents have no
+/// separate footer. The new status field wins; persisted rows without it
+/// derive completed/failed from the tool-call status.
+pub fn child_run_crossagent_outcome(item: ChildRunItem) -> Option<ChildRunOutcome> {
+    if !child_run_is_crossagent_payload(item.payload) { return .None }
+    if child_run_item_active(item) { return .None }
+    let raw = item.payload.crossagent_status.clone()
+    if raw == "running" { return .None }
+    if !raw.is_empty() {
+        match raw {
+            "completed" => return .Some(.Completed)
+            "failed" => return .Some(.Failed)
+            "cancelled" => return .Some(.Cancelled)
+            "paused" => return .Some(.Paused)
+            _ => return .None
+        }
+    }
+    if item.payload.status == "success" { return .Some(.Completed) }
+    .Some(.Failed)
+}
+
+/// The child transcript is live only while its parent can still emit output;
+/// a settled parent's final tool group must not animate as live.
+pub fn child_run_transcript_live(item: ChildRunItem) -> bool {
+    child_run_item_active(item)
+}
+
+@derive(Copy, Eq)
+pub struct ChildRunLiveGroup {
+    pub parent_running: bool = false
+    pub group_live: bool = false
+}
+
+pub fn child_run_tool_group_live(group: ChildRunLiveGroup) -> bool {
+    group.parent_running && group.group_live
+}

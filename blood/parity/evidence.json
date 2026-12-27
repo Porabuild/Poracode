@@ -9268,5 +9268,176 @@
         "cases": [1, 2, 3, 4, 5, 6]
       }
     }
+  },
+  "child-runs-chatpaneselectors": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/child_runs.blood",
+      "packages/state/child_runs_dock.blood",
+      "packages/state/child_runs_lease.blood",
+      "packages/state/child_runs_lifecycle.blood",
+      "packages/state/child_runs_open.blood",
+      "packages/state/child_runs_reveal.blood",
+      "packages/state/child_runs_selection.blood",
+      "packages/state/child_runs_subscriptions.blood",
+      "packages/state/child_runs_terminal.blood",
+      "packages/state/child_runs_timing.blood",
+      "packages/state/child_runs_viewer.blood"
+    ],
+    "checks": [
+      "packages/state/child_runs_tests.blood#child runs: bounds terminal view-cache retention with an insertion-order LRU",
+      "packages/state/child_runs_tests.blood#child runs: collects settled delegated-agent rows newest-first for the Older disclosure",
+      "packages/state/child_runs_tests.blood#child runs: does not rescan history index for content-only window deltas",
+      "packages/state/child_runs_tests.blood#child runs: drops workflows hydrated from history and keeps live workflow background rows",
+      "packages/state/child_runs_tests.blood#child runs: flags failed settled runs across the merged view with window precedence",
+      "packages/state/child_runs_tests.blood#child runs: hides Crossagent spawn calls and only treats the synthetic tile as an agent",
+      "packages/state/child_runs_tests.blood#child runs: ignores a stale history-index boundary for terminal rows",
+      "packages/state/child_runs_tests.blood#child runs: keeps provider-native subagents nested inside their Crossagent",
+      "packages/state/child_runs_tests.blood#child runs: lets any live window copy shadow a stale terminal index copy of the same run",
+      "packages/state/child_runs_tests.blood#child runs: merges window and history-index terminal rows newest-first with window dedupe",
+      "packages/state/child_runs_tests.blood#child runs: returns no terminal agent rows for threads without settled delegated items",
+      "packages/state/child_runs_tests.blood#child runs: selects terminal agent rows with dock kinds over the runtime view",
+      "packages/state/child_runs_tests.blood#child runs: tracks running delegated calls without retaining completed ones"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/chatPaneSelectors.test.ts": {
+        "digest": "207c4fb9264d62656d42137919eebbf905e7b92c03745a863e66f86dc8542a4b",
+        "cases": [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
+      }
+    }
+  },
+  "child-runs-subagentoverlay-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/child_runs.blood",
+      "packages/state/child_runs_dock.blood",
+      "packages/state/child_runs_lease.blood",
+      "packages/state/child_runs_lifecycle.blood",
+      "packages/state/child_runs_open.blood",
+      "packages/state/child_runs_reveal.blood",
+      "packages/state/child_runs_selection.blood",
+      "packages/state/child_runs_subscriptions.blood",
+      "packages/state/child_runs_terminal.blood",
+      "packages/state/child_runs_timing.blood",
+      "packages/state/child_runs_viewer.blood"
+    ],
+    "checks": [
+      "packages/state/child_runs_authority_tests.blood#a child viewer never releases its lease to a different client, endpoint or host",
+      "packages/state/child_runs_authority_tests.blood#a restarted client has exclusive access to its child history despite coincident request ids",
+      "packages/state/child_runs_history_tests.blood#child runs: announces Older run and failure counts and shows collapsed failure whisper",
+      "packages/state/child_runs_history_tests.blood#child runs: auto-expands when a live run starts and auto-collapses when the last finishes",
+      "packages/state/child_runs_history_tests.blood#child runs: dismisses Older rows individually",
+      "packages/state/child_runs_history_tests.blood#child runs: keeps settled runs out of the composer strip",
+      "packages/state/child_runs_history_tests.blood#child runs: omits the Older failure whisper when no settled row failed",
+      "packages/state/child_runs_history_tests.blood#child runs: partitions settled agent rows consistently across idle and active states",
+      "packages/state/child_runs_history_tests.blood#child runs: promotes the 5th settled run inline when a top-4 run is dismissed",
+      "packages/state/child_runs_history_tests.blood#child runs: resets idle subagent expansion when switching to another thread",
+      "packages/state/child_runs_history_tests.blood#child runs: scopes idle More failure whisper strictly to hidden slice",
+      "packages/state/child_runs_history_tests.blood#child runs: shows all 4 settled runs inline with no disclosure when exactly 4 exist",
+      "packages/state/child_runs_history_tests.blood#child runs: shows the collapsed failure whisper on an older-only card header and hides it when expanded",
+      "packages/state/child_runs_history_tests.blood#child runs: shows up to 4 most recent settled runs inline when idle and folds the rest under More",
+      "packages/state/child_runs_history_tests.blood#child runs: starts collapsed for settled runs when idle and folds them under collapsed Older while active",
+      "packages/state/child_runs_reveal_tests.blood#child runs: applies complete tool-group appends and truncations without restarting the reveal",
+      "packages/state/child_runs_reveal_tests.blood#child runs: defers the first child timeline render until idle",
+      "packages/state/child_runs_reveal_tests.blood#child runs: derives the terminal status for persisted Crossagents without the new status field",
+      "packages/state/child_runs_reveal_tests.blood#child runs: does not present the final child tool group as live after the subagent completes",
+      "packages/state/child_runs_reveal_tests.blood#child runs: does not restart the timer fallback when child entries arrive",
+      "packages/state/child_runs_reveal_tests.blood#child runs: keeps the child subscription while hidden and catches up its retained transcript on reveal",
+      "packages/state/child_runs_reveal_tests.blood#child runs: keeps the pending idle reveal while child entries continue arriving",
+      "packages/state/child_runs_reveal_tests.blood#child runs: mounts the complete tool-group count in one idle pass",
+      "packages/state/child_runs_reveal_tests.blood#child runs: shows an explicit terminal status for a cancelled Crossagent",
+      "packages/state/child_runs_reveal_tests.blood#child runs: shows cached Crossagent content while resubscribing after a remount",
+      "packages/state/child_runs_reveal_tests.blood#child runs: waits for history replay and Markdown before mounting an uncached transcript",
+      "packages/state/child_runs_reveal_tests.blood#child runs: waits for the panel to settle and does not mount late history during exit",
+      "packages/state/child_runs_timing_tests.blood#child runs: counts index-only failed runs in the Older failure whisper",
+      "packages/state/child_runs_timing_tests.blood#child runs: does not open an Older row when the panel closes during hydration",
+      "packages/state/child_runs_timing_tests.blood#child runs: does not open an Older row when the right-panel tab changes during hydration",
+      "packages/state/child_runs_timing_tests.blood#child runs: does not open an Older row when the user navigates away during hydration",
+      "packages/state/child_runs_timing_tests.blood#child runs: does not open an index-only Older row when history exhausts before the parent lands",
+      "packages/state/child_runs_timing_tests.blood#child runs: falls back to window-only terminal rows when the index boundary is stale",
+      "packages/state/child_runs_timing_tests.blood#child runs: hands an open target to its host and consumes the transient store signal",
+      "packages/state/child_runs_timing_tests.blood#child runs: opens an in-window settled row without paging history",
+      "packages/state/child_runs_timing_tests.blood#child runs: pages history until an index-only Older row's parent hydrates then opens the panel",
+      "packages/state/child_runs_timing_tests.blood#child runs: renders status-distinct categories and terminal outcomes for settled plain rows",
+      "packages/state/child_runs_timing_tests.blood#child runs: shows the frozen subagent duration after completion and live elapsed while running",
+      "packages/state/child_runs_timing_tests.blood#child runs: surfaces settled runs that only exist in the loaded history index",
+      "packages/state/child_runs_timing_tests.blood#child runs: waits for parent history before declaring a subagent target missing"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.test.tsx": {
+        "digest": "feda6d934263541308add2f6822afe8e63436bd6f9096aa30251c0eb4b7a7297",
+        "cases": [
+          1, 4, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+          48, 49, 51, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67
+        ]
+      }
+    }
+  },
+  "child-runs-subagentoverlay": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/child_runs.blood",
+      "packages/state/child_runs_dock.blood",
+      "packages/state/child_runs_lease.blood",
+      "packages/state/child_runs_lifecycle.blood",
+      "packages/state/child_runs_open.blood",
+      "packages/state/child_runs_reveal.blood",
+      "packages/state/child_runs_selection.blood",
+      "packages/state/child_runs_subscriptions.blood",
+      "packages/state/child_runs_terminal.blood",
+      "packages/state/child_runs_timing.blood",
+      "packages/state/child_runs_viewer.blood"
+    ],
+    "checks": [
+      "packages/state/child_runs_authority_tests.blood#a child viewer never releases its lease to a different client, endpoint or host",
+      "packages/state/child_runs_authority_tests.blood#a restarted client has exclusive access to its child history despite coincident request ids",
+      "packages/state/child_runs_lease_tests.blood#child runs: grants a viewer lease only for active parents and releases completed ones",
+      "packages/state/child_runs_lease_tests.blood#child runs: releases a granted viewer when the panel closes before subscribe resolves",
+      "packages/state/child_runs_lease_tests.blood#child runs: releases a late scoped lease after the same target remounts",
+      "packages/state/child_runs_lease_tests.blood#child runs: releases the last legacy viewer on close",
+      "packages/state/child_runs_lease_tests.blood#child runs: renews the same viewer while active and stops on parent completion",
+      "packages/state/child_runs_lease_tests.blood#child runs: retries a rejected initial subscribe with the same viewer before renewing",
+      "packages/state/child_runs_lease_tests.blood#child runs: skips a late legacy release when a newer watcher owns the same target",
+      "packages/state/child_runs_reveal_tests.blood#child runs: still applies legacy-host subscribe history after the overlay unmounts"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.test.tsx": {
+        "digest": "feda6d934263541308add2f6822afe8e63436bd6f9096aa30251c0eb4b7a7297",
+        "cases": [68, 69, 70, 71, 72, 73, 74, 75]
+      }
+    }
+  },
+  "child-runs-threadruntimeitemsubscriptions": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/child_runs.blood",
+      "packages/state/child_runs_dock.blood",
+      "packages/state/child_runs_lease.blood",
+      "packages/state/child_runs_lifecycle.blood",
+      "packages/state/child_runs_open.blood",
+      "packages/state/child_runs_reveal.blood",
+      "packages/state/child_runs_selection.blood",
+      "packages/state/child_runs_subscriptions.blood",
+      "packages/state/child_runs_terminal.blood",
+      "packages/state/child_runs_timing.blood",
+      "packages/state/child_runs_viewer.blood"
+    ],
+    "checks": [
+      "packages/state/child_runs_lease_tests.blood#child runs subscriptions: covers every changed thread in a multi-thread reducer commit",
+      "packages/state/child_runs_lease_tests.blood#child runs subscriptions: ignores non-item changes and releases its sole source listener after unmount",
+      "packages/state/child_runs_lease_tests.blood#child runs subscriptions: notifies only the changed thread across five streaming transcripts",
+      "packages/state/child_runs_lease_tests.blood#child runs subscriptions: refreshes all mounted threads for snapshots, removal and recovery",
+      "packages/state/child_runs_lease_tests.blood#child runs subscriptions: routes a text delta to just its row but refreshes siblings after replacement"
+    ],
+    "suites": {
+      "src/renderer/state/threadRuntimeItemSubscriptions.test.ts": {
+        "digest": "f03d446a7e74e2e3b45a9e14a56cd64f2455a1c4da13cc1522573798ae98bd46",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
   }
 }

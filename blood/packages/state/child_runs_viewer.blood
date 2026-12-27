@@ -1,0 +1,250 @@
+/// Host-bound lifetime of one mounted child-run viewer. Subscriptions use
+/// the real paired `Connection` procedure path (`subagentSubscribe` /
+/// `subagentUnsubscribe`), consume receipts once, fence replies by connection
+/// epoch and host, renew scoped leases on a single scheduled deadline, retry
+/// rejected attempts with the same viewer identity and bounded backoff, and
+/// release the exact scoped viewer or legacy parent slot on close. Hidden
+/// panes do not tear the viewer down; only unmount/completion release it.
+namespace state
+
+pub const CHILD_RUN_INITIAL_RETRY_MS: u64 = 1000
+pub const CHILD_RUN_MAX_RETRY_MS: u64 = 15000
+pub const CHILD_RUN_LEASE_RENEW_DIVISOR: u64 = 3
+
+/// One viewer lease/legacy subscription lifetime. Created by `mount`, driven
+/// by `attempt`/`update`/`advance`/`parent_changed`/`unmount`.
+pub struct ChildRunViewer {
+    priv client:str=""
+    priv endpoint:str=""
+    priv host:str=""
+    pub handle: u64 = 0
+    pub thread_id: str = ""
+    pub parent_item_id: str = ""
+    pub viewer_id: str = ""
+    pub closed: bool = false
+    pub stopped: bool = false
+    pub scoped_lease: bool = false
+    pub legacy_subscribed: bool = false
+    pub in_flight: bool = false
+    pub initial_settled: bool = false
+    pub history_ready: bool = false
+    pub retry_delay_ms: u64 = CHILD_RUN_INITIAL_RETRY_MS
+    pub retry_at_ms: Option<u64> = .None
+    pub renew_at_ms: Option<u64> = .None
+    pub lease_ms: Option<u64> = .None
+    pub subscribe_count: u64 = 0
+    pub unsubscribe_count: u64 = 0
+    pub renewals: u64 = 0
+    pub last_error: str = ""
+    priv token: u64 = 0
+    priv call_epoch: u64 = 0
+    priv call_host: str = ""
+    priv release_state: str = "none"
+    priv release_token: u64 = 0
+    priv release_epoch: u64 = 0
+    priv release_host: str = ""
+}
+
+/// Public snapshot of one viewer for diagnostics and integration tests.
+pub struct ChildRunViewerView {
+    pub handle: u64 = 0
+    pub thread_id: str = ""
+    pub parent_item_id: str = ""
+    pub viewer_id: str = ""
+    pub closed: bool = false
+    pub stopped: bool = false
+    pub scoped_lease: bool = false
+    pub legacy_subscribed: bool = false
+    pub in_flight: bool = false
+    pub initial_settled: bool = false
+    pub history_ready: bool = false
+    pub retry_delay_ms: u64 = CHILD_RUN_INITIAL_RETRY_MS
+    pub retry_at_ms: Option<u64> = .None
+    pub renew_at_ms: Option<u64> = .None
+    pub lease_ms: Option<u64> = .None
+    pub subscribe_count: u64 = 0
+    pub unsubscribe_count: u64 = 0
+    pub renewals: u64 = 0
+    pub release_state: str = "none"
+    pub last_error: str = ""
+}
+
+/// Outcome of an operation. History is populated even when the pane closed
+/// before the subscribe reply arrived so legacy-host history is never lost;
+/// `history_after_close` marks that case for the caller.
+pub struct ChildRunViewerReport {
+    pub history: Vec<protocol.RuntimeEvent> = []
+    pub history_json: str = ""
+    pub history_after_close: bool = false
+    pub history_ready: bool = false
+    pub subscribed: bool = false
+    pub lease_granted: bool = false
+    pub lease_ms: Option<u64> = .None
+    pub failed: bool = false
+    pub error: str = ""
+    pub stopped: bool = false
+    pub pending: bool = false
+    pub release_requested: bool = false
+    pub release_skipped: bool = false
+    pub release_state: str = ""
+    pub retry_at_ms: Option<u64> = .None
+    pub renew_at_ms: Option<u64> = .None
+    pub token: u64 = 0
+}
+
+/// Mounted viewers keyed by an internal handle. Multiple viewers may target
+/// the same thread+parent across remounts; legacy release is skipped when a
+/// newer mounted viewer owns that slot.
+pub struct ChildRunViewers {
+    priv next_handle: u64 = 1
+    priv viewers: Vec<ChildRunViewer> = []
+}
+
+pub fn child_run_viewers() -> ChildRunViewers {
+    ChildRunViewers {}
+}
+
+pub fn ChildRunViewers.new() -> ChildRunViewers {
+    ChildRunViewers {}
+}
+
+pub fn ChildRunViewers.mount(
+    mut v: ChildRunViewers,
+    conn:Connection,
+    thread_id: str,
+    parent_item_id: str,
+    viewer_id: str,
+) -> Option<u64> {
+    if conn.host_id.is_empty() || conn.endpoint.is_empty() || conn.nonce.is_empty() {return .None}
+    if thread_id.is_empty() || parent_item_id.is_empty() || viewer_id.is_empty() { return .None }
+    for existing in v.viewers {
+        if !existing.closed && existing.viewer_id == viewer_id { return .None }
+    }
+    let handle = v.next_handle
+    v.next_handle += 1
+    v.viewers.push(ChildRunViewer {
+        host:conn.host_id.clone(),client:conn.nonce.clone(),endpoint:conn.endpoint.clone(),
+        handle: handle,
+        thread_id: thread_id.clone(),
+        parent_item_id: parent_item_id.clone(),
+        viewer_id: viewer_id.clone()
+    })
+    .Some(handle)
+}
+
+pub fn ChildRunViewers.viewer_count(v: ChildRunViewers) -> u64 {
+    v.viewers.len()
+}
+
+pub fn ChildRunViewers.snapshot(v: ChildRunViewers, handle: u64) -> Option<ChildRunViewerView> {
+    for viewer in v.viewers {
+        if viewer.handle != handle { continue }
+        return .Some(ChildRunViewerView {
+            handle: viewer.handle,
+            thread_id: viewer.thread_id.clone(),
+            parent_item_id: viewer.parent_item_id.clone(),
+            viewer_id: viewer.viewer_id.clone(),
+            closed: viewer.closed,
+            stopped: viewer.stopped,
+            scoped_lease: viewer.scoped_lease,
+            legacy_subscribed: viewer.legacy_subscribed,
+            in_flight: viewer.in_flight,
+            initial_settled: viewer.initial_settled,
+            history_ready: viewer.history_ready,
+            retry_delay_ms: viewer.retry_delay_ms,
+            retry_at_ms: viewer.retry_at_ms,
+            renew_at_ms: viewer.renew_at_ms,
+            lease_ms: viewer.lease_ms,
+            subscribe_count: viewer.subscribe_count,
+            unsubscribe_count: viewer.unsubscribe_count,
+            renewals: viewer.renewals,
+            release_state: viewer.release_state.clone(),
+            last_error: viewer.last_error.clone()
+        })
+    }
+    .None
+}
+
+/// Next timer deadline for this viewer, or None when no timer is scheduled.
+/// The host schedules one callback and calls `advance` at the deadline.
+pub fn ChildRunViewers.deadline(v: ChildRunViewers, handle: u64) -> Option<u64> {
+    for viewer in v.viewers {
+        if viewer.handle != handle { continue }
+        if viewer.closed || viewer.stopped || viewer.in_flight { return .None }
+        if viewer.retry_at_ms is .Some(retry) {
+            if viewer.renew_at_ms is .Some(renew) {
+                return .Some(std.num.min(retry, renew))
+            }
+            return .Some(retry)
+        }
+        return viewer.renew_at_ms
+    }
+    .None
+}
+
+/// Remove closed viewers whose release reached a terminal state.
+pub fn ChildRunViewers.prune(mut v: ChildRunViewers) {
+    v.viewers.retain { viewer =>
+        if !viewer.closed || viewer.in_flight { return true }
+        viewer.release_state == "pending" || viewer.release_state == "sent"
+    }
+}
+
+priv fn child_run_viewers_index(v: ChildRunViewers, handle: u64) -> Option<u64> {
+    for i in 0..v.viewers.len() {
+        if v.viewers[i].handle == handle { return .Some(i) }
+    }
+    .None
+}
+
+// A reconnect may keep its grants and acquire another epoch. A different
+// client must never consume the pending receipt or unsubscribe a previous
+// viewer through its own transport. The original owner expires that lease.
+priv fn child_run_admit(mut v:ChildRunViewers,index:u64,c:Connection) -> bool {
+    if v.viewers[index].client==c.nonce && v.viewers[index].endpoint==c.endpoint &&
+        v.viewers[index].host==c.host_id && !c.host_id.is_empty() {return true}
+    let id=v.viewers[index].handle
+    v.viewers[index]=ChildRunViewer {handle:id,closed:true,stopped:true,release_state:"skipped"}
+    false
+}
+
+priv fn child_run_viewers_has_newer(v: ChildRunViewers, index: u64) -> bool {
+    let current = v.viewers[index].clone()
+    for i in 0..v.viewers.len() {
+        if i == index { continue }
+        let other = v.viewers[i].clone()
+        if other.closed || other.client!=current.client || other.host!=current.host || other.endpoint!=current.endpoint {continue}
+        if other.thread_id == current.thread_id && other.parent_item_id == current.parent_item_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn child_run_viewer_clear_deadlines(mut viewer: ChildRunViewer) {
+    viewer.retry_at_ms = .None
+    viewer.renew_at_ms = .None
+}
+
+priv fn child_run_viewer_empty(viewer: ChildRunViewer) -> ChildRunViewerReport {
+    ChildRunViewerReport {
+        stopped: viewer.stopped,
+        pending: viewer.in_flight,
+        lease_ms: viewer.lease_ms,
+        retry_at_ms: viewer.retry_at_ms,
+        renew_at_ms: viewer.renew_at_ms,
+        release_state: viewer.release_state.clone(),
+        token: viewer.token
+    }
+}
+
+priv fn child_run_viewer_fill(viewer: ChildRunViewer, move report: ChildRunViewerReport) -> ChildRunViewerReport {
+    report.stopped = viewer.stopped
+    report.pending = viewer.in_flight
+    report.lease_ms = viewer.lease_ms
+    report.retry_at_ms = viewer.retry_at_ms
+    report.renew_at_ms = viewer.renew_at_ms
+    report.release_state = viewer.release_state.clone()
+    report.token = viewer.token
+    move report
+}

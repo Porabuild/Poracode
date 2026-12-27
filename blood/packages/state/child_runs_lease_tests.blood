@@ -1,0 +1,356 @@
+namespace state
+
+test "child runs: skips a late legacy release when a newer watcher owns the same target" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let first = cr_start_viewer(mut views, mut c, "legacy-remount", "parent-1",
+        "00000000-0000-4000-8000-000000000031", 0, true)
+    let first_unmount = views.unmount(first, mut c)
+    assert !first_unmount.release_requested
+    let second = cr_start_viewer(mut views, mut c, "legacy-remount", "parent-1",
+        "00000000-0000-4000-8000-000000000032", 0, true)
+    let _ = cr_accept_subscribe(mut c, .None)
+    let late = views.update(first, mut c, 10, true)
+    assert late.release_skipped && !late.release_requested
+    let first_snap = views.snapshot(first)
+    let .Some(first_after) = first_snap else { assert false; return }
+    assert first_after.unsubscribe_count == 0 && first_after.release_state == "skipped"
+    let second_request = cr_take_procedure(mut c, "subagentSubscribe")
+    assert cr_request_viewer_id(second_request)? == "00000000-0000-4000-8000-000000000032"
+    assert c.accept(second_request, 200, "{\"result\":{\"history\":[]}}", "")
+    let second_update = views.update(second, mut c, 10, true)
+    assert second_update.subscribed
+    let second_unmount = views.unmount(second, mut c)
+    assert second_unmount.release_requested
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000032"
+}
+
+test "child runs: releases a late scoped lease after the same target remounts" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let first = cr_start_viewer(mut views, mut c, "scoped-remount", "parent-1",
+        "00000000-0000-4000-8000-000000000041", 0, true)
+    let leaving = views.unmount(first, mut c)
+    assert !leaving.release_requested
+    let second = cr_start_viewer(mut views, mut c, "scoped-remount", "parent-1",
+        "00000000-0000-4000-8000-000000000042", 0, true)
+    let _ = cr_accept_subscribe(mut c, .Some(90_000))
+    let scoped = views.update(first, mut c, 10, true)
+    assert scoped.lease_granted && scoped.release_requested && !scoped.release_skipped
+    let first_snap = views.snapshot(first)
+    let .Some(first_after) = first_snap else { assert false; return }
+    assert first_after.scoped_lease && first_after.unsubscribe_count == 1
+    let second_request = cr_take_procedure(mut c, "subagentSubscribe")
+    assert cr_request_viewer_id(second_request)? == "00000000-0000-4000-8000-000000000042"
+    assert c.accept(second_request, 200, "{\"result\":{\"history\":[]}}", "")
+    let second_update = views.update(second, mut c, 10, true)
+    assert second_update.subscribed
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000041"
+    assert c.accept(release, 200, "{}", "")
+    let consumed = views.update(first, mut c, 10, true)
+    assert consumed.release_state == "done"
+}
+
+test "child runs: releases the last legacy viewer on close" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let handle = cr_start_viewer(mut views, mut c, "legacy-last-close", "parent-1",
+        "00000000-0000-4000-8000-000000000051", 0, true)
+    let unmount = views.unmount(handle, mut c)
+    assert !unmount.release_requested
+    let _ = cr_accept_subscribe(mut c, .None)
+    let closed = views.update(handle, mut c, 10, true)
+    assert closed.release_requested && !closed.release_skipped
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000051"
+    let snap = views.snapshot(handle)
+    let .Some(after) = snap else { assert false; return }
+    assert after.unsubscribe_count == 1 && after.release_state == "sent"
+    assert c.accept(release, 200, "{}", "")
+    let done = views.update(handle, mut c, 10, true)
+    assert done.release_state == "done"
+}
+
+test "child runs: grants a viewer lease only for active parents and releases completed ones" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let completed_parent = cr_settled("parent-1", "Completed", false)
+    assert !child_run_parent_active(.Some(completed_parent))
+    let handle = cr_start_viewer(mut views, mut c, "completed-lease", "parent-1",
+        "00000000-0000-4000-8000-000000000061", 0, false)
+    let _ = cr_accept_subscribe(mut c, .Some(90_000))
+    let report = views.update(handle, mut c, 0, false)
+    assert report.lease_granted && report.lease_ms == .Some(90_000)
+    assert report.history_ready && report.stopped && report.release_requested
+    let snap = views.snapshot(handle)
+    let .Some(after) = snap else { assert false; return }
+    assert after.subscribe_count == 1 && after.unsubscribe_count == 1
+    assert after.renew_at_ms is .None && after.stopped
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000061"
+    assert c.accept(release, 200, "{}", "")
+    let _ = views.update(handle, mut c, 0, false)
+    assert views.deadline(handle) is .None
+    let later = views.advance(handle, mut c, 180_000, false)
+    assert !later.failed && !later.pending && later.token == 0
+    let final = views.snapshot(handle)
+    let .Some(done) = final else { assert false; return }
+    assert done.subscribe_count == 1 && done.last_error.is_empty()
+    assert c.take().is_none()
+}
+
+test "child runs: renews the same viewer while active and stops on parent completion" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let active_parent = cr_live("parent-1", "Running")
+    assert child_run_parent_active(.Some(active_parent))
+    let views = child_run_viewers()
+    let handle = cr_start_viewer(mut views, mut c, "active-lease", "parent-1",
+        "00000000-0000-4000-8000-000000000071", 0, true)
+    let _ = cr_accept_subscribe(mut c, .Some(90_000))
+    let first = views.update(handle, mut c, 0, true)
+    assert first.lease_granted && first.renew_at_ms == .Some(30_000)
+    assert views.deadline(handle) == .Some(30_000)
+    let early = views.advance(handle, mut c, 29_999, true)
+    assert early.token == 0 && early.pending == false
+    let renew = views.advance(handle, mut c, 30_000, true)
+    assert renew.pending && renew.token != 0
+    let renew_request = cr_take_procedure(mut c, "subagentSubscribe")
+    assert cr_request_viewer_id(renew_request)? == "00000000-0000-4000-8000-000000000071"
+    assert c.accept(renew_request, 200, "{\"result\":{\"history\":[],\"leaseMs\":90000}}", "")
+    let renewed = views.update(handle, mut c, 30_000, true)
+    assert renewed.renew_at_ms == .Some(60_000)
+    let mid = views.snapshot(handle)
+    let .Some(after_renew) = mid else { assert false; return }
+    assert after_renew.subscribe_count == 2 && after_renew.renewals == 1
+    assert after_renew.unsubscribe_count == 0
+    let stopped = views.parent_changed(handle, mut c, false)
+    assert stopped.stopped && stopped.release_requested
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000071"
+    assert c.accept(release, 200, "{}", "")
+    let _ = views.update(handle, mut c, 30_000, false)
+    assert views.deadline(handle) is .None
+    let late = views.advance(handle, mut c, 180_000, false)
+    assert late.token == 0 && !late.pending
+    let final = views.snapshot(handle)
+    let .Some(done) = final else { assert false; return }
+    assert done.subscribe_count == 2 && done.unsubscribe_count == 1
+    assert c.take().is_none()
+}
+
+test "child runs: retries a rejected initial subscribe with the same viewer before renewing" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let handle = cr_start_viewer(mut views, mut c, "retry-lease", "parent-1",
+        "00000000-0000-4000-8000-000000000081", 0, true)
+    let first_request = cr_take_procedure(mut c, "subagentSubscribe")
+    assert cr_request_viewer_id(first_request)? == "00000000-0000-4000-8000-000000000081"
+    assert c.accept(first_request, 503, "{\"error\":{\"code\":\"host_busy\",\"message\":\"Try again later.\"}}", "")
+    let failed = views.update(handle, mut c, 0, true)
+    assert failed.failed && failed.history_ready && failed.retry_at_ms == .Some(1_000)
+    assert failed.lease_granted == false
+    let after_fail = views.snapshot(handle)
+    let .Some(state_after) = after_fail else { assert false; return }
+    assert state_after.subscribe_count == 1 && state_after.initial_settled
+    assert state_after.retry_delay_ms == 2_000 && state_after.unsubscribe_count == 0
+    let early = views.advance(handle, mut c, 999, true)
+    assert early.token == 0 && early.pending == false
+    let retry = views.advance(handle, mut c, 1_000, true)
+    assert retry.pending && retry.token != 0
+    let retry_request = cr_take_procedure(mut c, "subagentSubscribe")
+    assert cr_request_viewer_id(retry_request)? == "00000000-0000-4000-8000-000000000081"
+    assert c.accept(retry_request, 200, "{\"result\":{\"history\":[],\"leaseMs\":90000}}", "")
+    let ok = views.update(handle, mut c, 1_000, true)
+    assert ok.lease_granted && !ok.failed && ok.renew_at_ms == .Some(31_000)
+    let final = views.snapshot(handle)
+    let .Some(done) = final else { assert false; return }
+    assert done.subscribe_count == 2 && done.unsubscribe_count == 0
+    assert done.retry_delay_ms == 1_000 && done.retry_at_ms is .None
+    assert c.take().is_none()
+}
+
+test "child runs: releases a granted viewer when the panel closes before subscribe resolves" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let handle = cr_start_viewer(mut views, mut c, "close-before-subscribe", "parent-1",
+        "00000000-0000-4000-8000-000000000091", 0, true)
+    let leaving = views.unmount(handle, mut c)
+    assert !leaving.release_requested
+    let pending = views.snapshot(handle)
+    let .Some(before) = pending else { assert false; return }
+    assert before.in_flight && before.closed && before.unsubscribe_count == 0
+    let _ = cr_accept_subscribe(mut c, .Some(90_000))
+    let late = views.update(handle, mut c, 10, true)
+    assert late.lease_granted && !late.history_ready && late.release_requested
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000091"
+    assert c.take().is_none()
+    let snap = views.snapshot(handle)
+    let .Some(after) = snap else { assert false; return }
+    assert after.subscribe_count == 1 && after.unsubscribe_count == 1 && after.closed
+    assert c.accept(release, 200, "{}", "")
+    let done = views.update(handle, mut c, 10, true)
+    assert done.release_state == "done"
+}
+
+test "child runs: fences stale epoch replies and resubscribes on the new connection" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let handle = cr_start_viewer(mut views, mut c, "epoch-lease", "parent-1",
+        "00000000-0000-4000-8000-000000000101", 0, true)
+    let _ = cr_take_procedure(mut c, "subagentSubscribe")
+    // The connection is replaced before the old request can reply. The stale
+    // epoch token must not be mistaken for a new job with the same serial.
+    c.disconnect()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.endpoint="https://first.example.test"
+    c.nonce="viewer-session"
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    let fenced = views.update(handle, mut c, 5_000, true)
+    assert fenced.failed && fenced.error == "connection-changed"
+    assert fenced.history_ready && fenced.retry_at_ms == .Some(6_000)
+    assert c.take().is_none()
+    let retry = views.advance(handle, mut c, 6_000, true)
+    assert retry.pending
+    let request = cr_take_procedure(mut c, "subagentSubscribe")
+    assert cr_request_viewer_id(request)? == "00000000-0000-4000-8000-000000000101"
+    assert c.accept(request, 200, "{\"result\":{\"history\":[],\"leaseMs\":90000}}", "")
+    let ok = views.update(handle, mut c, 6_000, true)
+    assert ok.lease_granted && ok.renew_at_ms == .Some(36_000)
+    let snap = views.snapshot(handle)
+    let .Some(after) = snap else { assert false; return }
+    assert after.subscribe_count == 2 && after.scoped_lease
+}
+
+test "child runs: defers release while permissions are revoked and sends it after refresh" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    c.scopes = 0
+    let mounted = views.mount(c,"permission-lease", "parent-1", "00000000-0000-4000-8000-000000000111")
+    let .Some(handle) = mounted else { assert false; return }
+    let failed = views.attempt(handle, mut c, 0, true)
+    assert failed.failed && failed.error == "unavailable" && failed.retry_at_ms == .Some(1_000)
+    assert failed.history_ready
+    assert c.take().is_none()
+    let blocked = views.snapshot(handle)
+    let .Some(waiting) = blocked else { assert false; return }
+    assert waiting.subscribe_count == 0 && waiting.retry_delay_ms == 2_000
+    c.scopes = protocol.ALL_SCOPES
+    let retry = views.advance(handle, mut c, 1_000, true)
+    assert retry.pending
+    let request = cr_take_procedure(mut c, "subagentSubscribe")
+    assert cr_request_viewer_id(request)? == "00000000-0000-4000-8000-000000000111"
+    assert c.accept(request, 200, "{\"result\":{\"history\":[],\"leaseMs\":90000}}", "")
+    let ok = views.update(handle, mut c, 1_000, true)
+    assert ok.lease_granted && ok.renew_at_ms == .Some(31_000)
+
+    c.scopes = 0
+    let unmount = views.unmount(handle, mut c)
+    assert unmount.release_state == "pending" && !unmount.release_requested
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    let resent = views.update(handle, mut c, 1_001, false)
+    assert resent.release_requested
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000111"
+    assert c.accept(release, 200, "{}", "")
+    let done = views.update(handle, mut c, 1_002, false)
+    assert done.release_state == "done"
+    views.prune()
+    assert views.viewer_count() == 0
+}
+
+test "child runs subscriptions: notifies only the changed thread across five streaming transcripts" {
+    let hub = child_run_subscription_hub()
+    let counts: Vec<u64> = [0, 0, 0, 0, 0]
+    for thread in 0..5 {
+        for _ in 0..100 {
+            let _ = hub.subscribe("$thread", "item")
+        }
+    }
+    for notice in hub.notify(ChildRunItemChange {
+        kind: "threads", thread_ids: ["4"], delta_item_id: ""
+    }) {
+        assert notice.thread_id == "4"
+        counts[4] += 1
+    }
+    assert counts == [0, 0, 0, 0, 100]
+    assert hub.source_listener_attaches == 1
+    for _ in hub.notify(ChildRunItemChange {
+        kind: "threads", thread_ids: ["4"], delta_item_id: ""
+    }) {
+        counts[4] += 1
+    }
+    assert counts == [0, 0, 0, 0, 200]
+    assert hub.row_count() == 500
+}
+
+test "child runs subscriptions: routes a text delta to just its row but refreshes siblings after replacement" {
+    let hub = child_run_subscription_hub()
+    let live = hub.subscribe("a", "live")
+    let older = hub.subscribe("a", "older")
+    for _ in 0..100 {
+        let notices = hub.notify(ChildRunItemChange {
+            kind: "delta", thread_ids: ["a"], delta_item_id: "live"
+        })
+        assert notices.len() == 1 && notices[0].token == live.id
+    }
+    let replacement = hub.notify(ChildRunItemChange { kind: "snapshot" })
+    assert replacement.len() == 2
+    assert replacement[0].token == live.id && replacement[1].token == older.id
+    assert hub.unsubscribe(live)
+    assert hub.unsubscribe(older)
+}
+
+test "child runs subscriptions: covers every changed thread in a multi-thread reducer commit" {
+    let hub = child_run_subscription_hub()
+    let a = hub.subscribe("a", "item")
+    let b = hub.subscribe("b", "item")
+    let c = hub.subscribe("c", "item")
+    let notices = hub.notify(ChildRunItemChange {
+        kind: "threads", thread_ids: ["a", "b"], delta_item_id: ""
+    })
+    assert notices.len() == 2
+    assert notices[0].token == a.id && notices[1].token == b.id
+    let c_notices = hub.notify(ChildRunItemChange {
+        kind: "delta", thread_ids: ["c"], delta_item_id: "item"
+    })
+    assert c_notices.len() == 1 && c_notices[0].token == c.id
+}
+
+test "child runs subscriptions: refreshes all mounted threads for snapshots, removal and recovery" {
+    let hub = child_run_subscription_hub()
+    let a = hub.subscribe("a", "item")
+    let b = hub.subscribe("b", "item")
+    let first = hub.notify(ChildRunItemChange { kind: "snapshot" })
+    assert first.len() == 2 && first[0].thread_id == "a" && first[1].thread_id == "b"
+    let removal = hub.notify(ChildRunItemChange { kind: "snapshot" })
+    assert removal.len() == 2 && removal[0].token == a.id && removal[1].token == b.id
+    let recovery = hub.notify(ChildRunItemChange { kind: "snapshot" })
+    assert recovery.len() == 2
+}
+
+test "child runs subscriptions: ignores non-item changes and releases its sole source listener after unmount" {
+    let hub = child_run_subscription_hub()
+    let first = hub.subscribe("a", "item")
+    assert hub.source_attached() && hub.source_listener_attaches == 1
+    assert hub.notify(ChildRunItemChange { kind: "none" }).is_empty()
+    assert hub.unsubscribe(first)
+    assert !hub.source_attached() && hub.row_count() == 0
+    assert !hub.unsubscribe(first)
+    let second = hub.subscribe("a", "item")
+    assert hub.source_attached() && hub.source_listener_attaches == 2
+    // A retired cleanup cannot remove the newly mounted listener.
+    assert !hub.unsubscribe(first)
+    assert hub.source_attached()
+    let notices = hub.notify(ChildRunItemChange {
+        kind: "delta", thread_ids: ["a"], delta_item_id: "item"
+    })
+    assert notices.len() == 1 && notices[0].token == second.id
+    assert hub.unsubscribe(second)
+    assert !hub.source_attached() && hub.source_listener_attaches == 2
+}

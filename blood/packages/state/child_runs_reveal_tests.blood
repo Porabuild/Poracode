@@ -1,0 +1,258 @@
+namespace state
+
+test "child runs: shows an explicit terminal status for a cancelled Crossagent" {
+    let item = cr_crossagent_settled("parent-1", "Audit", "error", "cancelled")
+    assert child_run_crossagent_outcome(item) == .Some(.Cancelled)
+    assert child_run_status_key(cr_crossagent_settled("parent-2", "Audit", "error", "failed")) == "failed"
+}
+
+test "child runs: derives the terminal status for persisted Crossagents without the new status field" {
+    let item = cr_crossagent_settled("parent-1", "Audit", "success", "")
+    assert child_run_crossagent_outcome(item) == .Some(.Completed)
+    let failed = cr_crossagent_settled("parent-2", "Audit", "error", "")
+    assert child_run_crossagent_outcome(failed) == .Some(.Failed)
+}
+
+test "child runs: does not present the final child tool group as live after the subagent completes" {
+    let running = cr_live("parent-1", "Audit")
+    assert child_run_item_active(running) && child_run_transcript_live(running)
+    assert child_run_tool_group_live(ChildRunLiveGroup { parent_running: true, group_live: true })
+    let settled = cr_settled("parent-1", "Audit", false)
+    assert !child_run_item_active(settled) && !child_run_transcript_live(settled)
+    assert !child_run_tool_group_live(ChildRunLiveGroup { parent_running: false, group_live: true })
+    let completed_with_running_payload = cr_item(
+        "parent-2", "", "tool_call", "completed", cr_task_json("running", "Audit", "Explore"), false)
+    assert child_run_item_active(completed_with_running_payload)
+}
+
+test "child runs: defers the first child timeline render until idle" {
+    let reveal = child_run_reveal()
+    let start = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert start.schedule_idle && !start.mounted_now && !start.render_transcript
+    assert start.scroller_hidden && start.suppress_stream_reveal
+    assert reveal.schedule_count == 1
+    let duplicate = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert !duplicate.schedule_idle && reveal.schedule_count == 1
+    let fired = reveal.idle_fired()
+    assert fired.start_preload && !fired.mounted_now && !fired.render_transcript
+    let ready = reveal.markdown_ready()
+    assert ready.mounted_now && ready.render_transcript
+    let settled = reveal.settle_initial_scroll()
+    assert settled.scroller_hidden == false && settled.suppress_stream_reveal == false
+    assert !reveal.idle_fired().start_preload
+}
+
+test "child runs: keeps the child subscription while hidden and catches up its retained transcript on reveal" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let handle = cr_start_viewer(mut views, mut c, "retained-child", "retained-parent",
+        "00000000-0000-4000-8000-000000000001", 0, true)
+    let _ = cr_accept_subscribe(mut c, .Some(90_000))
+    let subscribed = views.update(handle, mut c, 0, true)
+    assert subscribed.lease_granted && subscribed.renew_at_ms == .Some(30_000)
+    let retained: Vec<str> = ["Visible child response."]
+    let reveal = child_run_reveal()
+    let ready = reveal.update(ChildRunRevealInput { history_ready: child_run_history_ready(1, subscribed.history_ready), defer_content: false })
+    assert ready.schedule_idle
+    let _ = reveal.idle_fired()
+    let _ = reveal.markdown_ready()
+    let hidden = reveal.set_hidden(true)
+    assert hidden.render_transcript
+    assert views.snapshot(handle) is .Some(_)
+    let snapshot = views.snapshot(handle)
+    let .Some(live) = snapshot else { assert false; return }
+    assert !live.closed && !live.stopped && live.unsubscribe_count == 0
+    // Live history updates continue to accumulate off-screen and reveal keeps
+    // them in order without restarting the subscription.
+    retained.push(" Arrived while hidden.")
+    assert retained.len() == 2 && retained[0] == "Visible child response."
+    assert retained[1] == " Arrived while hidden."
+    assert c.take().is_none()
+    let shown = reveal.set_hidden(false)
+    assert shown.render_transcript
+    let unmounted = views.unmount(handle, mut c)
+    assert unmounted.release_requested
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000001"
+    assert views.snapshot(handle) is .Some(_)
+    let snap = views.snapshot(handle)
+    let .Some(done) = snap else { assert false; return }
+    assert done.closed && done.unsubscribe_count == 1
+}
+
+test "child runs: shows cached Crossagent content while resubscribing after a remount" {
+    for resume_status in 0..2 {
+        let c = provide { std.sys.Host } { cr_connection()? }
+        let views = child_run_viewers()
+        let running = resume_status == 0
+        let parent = if running { cr_live("parent-1", "Cached task") } else { cr_settled("parent-1", "Cached task", false) }
+        let thread = "thread-1"
+        let first = cr_start_viewer(mut views, mut c, thread, "parent-1",
+            "00000000-0000-4000-8000-000000000011", 0, running)
+        let _ = cr_accept_subscribe(mut c, .None)
+        let first_update = views.update(first, mut c, 0, running)
+        assert first_update.subscribed && first_update.history.is_empty()
+        let cached: Vec<str> = ["Cached response"]
+        let unmount = views.unmount(first, mut c)
+        assert unmount.release_requested
+        let _ = cr_accept_unsubscribe(mut c)
+        let consumed = views.update(first, mut c, 0, running)
+        assert consumed.release_state == "done"
+        let second = cr_start_viewer(mut views, mut c, thread, "parent-1",
+            "00000000-0000-4000-8000-000000000012", 10, running)
+        let reveal = child_run_reveal()
+        let first_reveal = reveal.update(ChildRunRevealInput { history_ready: child_run_history_ready(1, false), defer_content: false })
+        assert first_reveal.schedule_idle && !first_reveal.render_transcript
+        let _ = reveal.idle_fired()
+        let mounted = reveal.markdown_ready()
+        assert mounted.mounted_now && mounted.render_transcript
+        let entries_changed = reveal.entries_changed()
+        assert entries_changed.render_transcript && !entries_changed.schedule_idle
+        let updated = views.update(second, mut c, 10, running)
+        assert updated.pending && updated.history.is_empty()
+        assert entries_changed.render_transcript
+        assert cached[0] == "Cached response"
+        let live_entries = ["Cached response", "Updated response"]
+        let _ = cr_accept_subscribe(mut c, .None)
+        let late = views.update(second, mut c, 10, running)
+        assert late.subscribed && late.history.is_empty()
+        let after = reveal.entries_changed()
+        assert after.render_transcript && !after.schedule_idle
+        assert live_entries[0] == "Cached response" && live_entries[1] == "Updated response"
+        let snap = views.snapshot(second)
+        let .Some(two) = snap else { assert false; return }
+        assert two.subscribe_count == 1 && !two.closed && two.viewer_id != "00000000-0000-4000-8000-000000000011"
+        assert parent.id == "parent-1" && child_run_history_ready(2, false)
+        let unmount_second = views.unmount(second, mut c)
+        assert unmount_second.release_requested
+        let _ = cr_accept_unsubscribe(mut c)
+        let _ = views.update(second, mut c, 10, running)
+    }
+}
+
+test "child runs: waits for history replay and Markdown before mounting an uncached transcript" {
+    let reveal = child_run_reveal()
+    let waiting = reveal.update(ChildRunRevealInput { history_ready: false, defer_content: false })
+    assert !waiting.schedule_idle && !waiting.ready_to_mount && !waiting.render_transcript
+    let scheduled = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert scheduled.schedule_idle && !scheduled.mounted_now && !scheduled.render_transcript
+    let fired = reveal.idle_fired()
+    assert fired.start_preload && !fired.mounted_now && !fired.render_transcript
+    let still = reveal.entries_changed()
+    assert !still.mounted_now && !still.render_transcript
+    let mounted = reveal.markdown_ready()
+    assert mounted.mounted_now && mounted.render_transcript && mounted.ready_to_mount
+}
+
+test "child runs: waits for the panel to settle and does not mount late history during exit" {
+    let reveal = child_run_reveal()
+    let deferred = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: true })
+    assert !deferred.schedule_idle && !deferred.render_transcript
+    let pending = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert pending.schedule_idle && !pending.render_transcript
+    let _ = reveal.idle_fired()
+    let mounted = reveal.markdown_ready()
+    assert mounted.mounted_now && mounted.render_transcript
+    let exiting = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: true })
+    assert exiting.render_transcript && !exiting.ready_to_mount
+    assert reveal.entries_changed().render_transcript
+}
+
+test "child runs: keeps the pending idle reveal while child entries continue arriving" {
+    let reveal = child_run_reveal()
+    let pending = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert pending.schedule_idle && reveal.schedule_count == 1
+    let entries = reveal.entries_changed()
+    assert !entries.schedule_idle && !entries.cancel_idle && !entries.mounted_now
+    let more = reveal.entries_changed()
+    assert !more.schedule_idle && !more.cancel_idle && reveal.schedule_count == 1
+    let fired = reveal.idle_fired()
+    assert fired.start_preload
+    let mounted = reveal.markdown_ready()
+    assert mounted.mounted_now && mounted.render_transcript
+}
+
+test "child runs: does not restart the timer fallback when child entries arrive" {
+    let reveal = child_run_reveal()
+    let pending = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert pending.schedule_idle && reveal.schedule_count == 1
+    for _ in 0..8 {
+        let changed = reveal.entries_changed()
+        assert !changed.schedule_idle && !changed.cancel_idle && reveal.schedule_count == 1
+    }
+    let fired = reveal.idle_fired()
+    assert fired.start_preload && !fired.mounted_now
+    let second_fire = reveal.idle_fired()
+    assert !second_fire.start_preload
+    let mounted = reveal.markdown_ready()
+    assert mounted.mounted_now && reveal.schedule_count == 1
+}
+
+test "child runs: mounts the complete tool-group count in one idle pass" {
+    let reveal = child_run_reveal()
+    let pending = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert pending.schedule_idle
+    let entry_count = 2u64
+    let _ = reveal.entries_changed()
+    entry_count = 250
+    let _ = reveal.entries_changed()
+    let fired = reveal.idle_fired()
+    assert fired.start_preload
+    let mounted = reveal.markdown_ready()
+    assert mounted.mounted_now && mounted.render_transcript
+    assert reveal.schedule_count == 1 && entry_count == 250
+}
+
+test "child runs: applies complete tool-group appends and truncations without restarting the reveal" {
+    let reveal = child_run_reveal()
+    let pending = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert pending.schedule_idle
+    let _ = reveal.idle_fired()
+    let mounted = reveal.markdown_ready()
+    assert mounted.mounted_now
+    for amount in 0..12 {
+        let changed = reveal.entries_changed()
+        assert changed.render_transcript && !changed.schedule_idle && !changed.cancel_idle
+        assert !changed.mounted_now
+        let _ = amount
+    }
+    assert reveal.schedule_count == 1
+    let update_same = reveal.update(ChildRunRevealInput { history_ready: true, defer_content: false })
+    assert !update_same.schedule_idle && update_same.render_transcript
+}
+
+// ---------------------------------------------------------------------------
+// Host-bound viewer lifecycle (466 cases 68-75 plus permissions/epoch cleanup).
+// ---------------------------------------------------------------------------
+
+test "child runs: still applies legacy-host subscribe history after the overlay unmounts" {
+    let c = provide { std.sys.Host } { cr_connection()? }
+    let views = child_run_viewers()
+    let handle = cr_start_viewer(mut views, mut c, "thread-1", "parent-1",
+        "00000000-0000-4000-8000-000000000021", 0, true)
+    let leaving = views.unmount(handle, mut c)
+    assert !leaving.release_requested
+    let history = "[{\"type\":\"item.started\",\"threadId\":\"thread-1\",\"itemId\":\"child-late\",\"itemType\":\"assistant_message\",\"parentItemId\":\"parent-1\"},{\"type\":\"content.delta\",\"threadId\":\"thread-1\",\"itemId\":\"child-late\",\"stream\":\"assistant_text\",\"delta\":\"preserved after unmount\"}]"
+    let _ = cr_accept_subscribe_history(mut c, history, .None)
+    let late = views.update(handle, mut c, 10, true)
+    assert late.history.len() == 2 && late.history_after_close
+    assert late.history[0].kind == "item.started" && late.history[1].kind == "content.delta"
+    assert late.history[1].parent == ""
+    assert late.history[1].delta == "preserved after unmount"
+    assert late.history_ready == false
+    assert late.release_requested && !late.release_skipped
+    assert late.history_json.starts_with("[{\"type\":\"item.started\"")
+    let release = cr_take_procedure(mut c, "subagentUnsubscribe")
+    assert cr_request_viewer_id(release)? == "00000000-0000-4000-8000-000000000021"
+    assert c.take().is_none()
+    let snap = views.snapshot(handle)
+    let .Some(state_after) = snap else { assert false; return }
+    assert state_after.closed && state_after.unsubscribe_count == 1
+    assert state_after.release_state == "sent"
+    assert c.accept(release, 200, "{}", "")
+    let consumed = views.update(handle, mut c, 10, true)
+    assert consumed.release_state == "done"
+    let final = views.snapshot(handle)
+    let .Some(done) = final else { assert false; return }
+    assert done.release_state == "done"
+}

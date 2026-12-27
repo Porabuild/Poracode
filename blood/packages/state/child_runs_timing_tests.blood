@@ -1,0 +1,303 @@
+namespace state
+
+test "child runs: surfaces settled runs that only exist in the loaded history index" {
+    let live = cr_live("sub:live", "Live task")
+    let indexed_sub = cr_settled("sub:indexed-1", "Digested old session", false)
+    let indexed_cross = cr_crossagent_settled("xa:indexed-1", "Reviewed the archive", "success", "completed")
+    let cache = child_run_terminal_view_cache()
+    let result = cache.select(cr_view_query(
+        "thread-1", ["sub:live"], [live.clone()], 1, 1,
+        [indexed_sub, indexed_cross], 1, true))
+    assert result.selection.item_ids == ["xa:indexed-1", "sub:indexed-1"]
+    assert result.selection.kinds == [.Crossagent, .Subagent]
+    let dock = child_run_dock_state()
+    let active = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([live]), result.selection)
+    assert active.partition.variant == .Older
+    assert active.partition.hidden_item_ids == ["sub:indexed-1"]
+    let finished = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), result.selection)
+    assert finished.collapsed
+    let _ = dock.toggle_section("thread-1", "subagent")
+    let expanded = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), result.selection)
+    assert expanded.partition.inline_item_ids == ["sub:indexed-1"]
+    let cross = child_run_filter_terminal_kind(
+        child_run_select_terminal_index([
+            cr_settled("sub:indexed-1", "Digested old session", false),
+            cr_crossagent_settled("xa:indexed-1", "Reviewed the archive", "success", "completed")
+        ]), .Crossagent)
+    assert cross.item_ids == ["xa:indexed-1"]
+}
+
+test "child runs: counts index-only failed runs in the Older failure whisper" {
+    let indexed = [
+        cr_settled("sub:indexed-ok", "Old completed run", false),
+        cr_settled("sub:indexed-failed", "Old failed run", true)
+    ]
+    let selection = child_run_select_terminal_view(cr_view_query(
+        "thread-1", ["sub:live"], [cr_live("sub:live", "Live task")], 1, 1, indexed, 1, true))
+    assert selection.item_ids == ["sub:indexed-failed", "sub:indexed-ok"]
+    assert selection.failed == [true, false]
+    let dock = child_run_dock_state()
+    let active = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([cr_live("sub:live", "Live task")]), selection)
+    assert active.older_failed_count == 1 && active.partition.hidden_failed_count == 1
+    let idle = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([]), selection)
+    assert idle.collapsed && idle.older_failed_count == 1 && idle.show_header_failure_whisper
+}
+
+test "child runs: falls back to window-only terminal rows when the index boundary is stale" {
+    let window_settled = cr_settled("sub:window-1", "Window settled session", false)
+    let indexed = cr_settled("sub:indexed-1", "Stale indexed session", false)
+    let selection = child_run_select_terminal_view(cr_view_query(
+        "thread-1",
+        ["sub:window-1", "sub:live"],
+        [window_settled, cr_live("sub:live", "Live task")],
+        1, 1,
+        [indexed],
+        1, false
+    ))
+    assert selection.item_ids == ["sub:window-1"]
+    let dock = child_run_dock_state()
+    let rows = dock.section_rows("thread-1", .Subagent, .Right,
+        child_run_select_active([cr_live("sub:live", "Live task")]), selection)
+    assert rows.partition.hidden_item_ids == ["sub:window-1"]
+}
+
+test "child runs: renders status-distinct categories and terminal outcomes for settled plain rows" {
+    let done = cr_settled("sub:done", "Audit the dock", false)
+    let failed = cr_settled("sub:failed", "Fix the flaky test", true)
+    let cancelled = cr_crossagent_settled("xa:cancelled", "Cancel the migration", "error", "cancelled")
+    let paused = cr_item("sub:paused", "", "tool_call", "completed",
+        "{\"name\":\"Task\",\"status\":\"error\",\"subAgentStatus\":\"paused\",\"args\":{\"description\":\"Paused\",\"subagent_type\":\"Explore\"}}", false)
+    assert child_run_status_key(done) == "completed"
+    assert child_run_status_key(failed) == "failed"
+    assert child_run_status_key(cancelled) == "cancelled"
+    assert child_run_status_key(paused) == "paused"
+    let terminal = child_run_select_terminal_window(
+        ["sub:done", "sub:failed", "xa:cancelled", "sub:paused"],
+        [done, failed, cancelled, paused])
+    assert terminal.item_ids == ["sub:paused", "xa:cancelled", "sub:failed", "sub:done"]
+    assert terminal.kinds == [.Subagent, .Crossagent, .Subagent, .Subagent]
+    assert terminal.failed == [false, false, true, false]
+}
+
+test "child runs: waits for parent history before declaring a subagent target missing" {
+    assert child_run_target_state(ChildRunTargetInput {
+        item_present: false, thread_known: true, threads_available: true,
+        hydration_status: .Some("pending"), runtime_ids_known: true
+    }) == .Loading
+    assert child_run_target_state(ChildRunTargetInput {
+        item_present: false, thread_known: true, threads_available: true,
+        hydration_status: .None, runtime_ids_known: true
+    }) == .Missing
+    assert child_run_target_state(ChildRunTargetInput {
+        item_present: true, thread_known: true, threads_available: true,
+        hydration_status: .Some("pending"), runtime_ids_known: false
+    }) == .Found
+    assert child_run_target_state(ChildRunTargetInput {
+        item_present: false, thread_known: false, threads_available: false,
+        hydration_status: .None, runtime_ids_known: false
+    }) == .Loading
+    assert child_run_target_state(ChildRunTargetInput {
+        item_present: false, thread_known: false, threads_available: true,
+        hydration_status: .None, runtime_ids_known: false
+    }) == .Missing
+}
+
+// ---------------------------------------------------------------------------
+// Open signal, hydration guards (466 cases 44-49, 67).
+// ---------------------------------------------------------------------------
+
+test "child runs: pages history until an index-only Older row's parent hydrates then opens the panel" {
+    let open = child_run_open_coordinator()
+    let action = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:indexed-1", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: false
+    })
+    let .PageHistory { request_id, thread_id, item_id } = action else {
+        assert false
+        return
+    }
+    assert request_id == 1 && thread_id == "thread-1" && item_id == "sub:indexed-1"
+    let context = ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: true, right_panel_tab: "docks", right_panel_split_tab: ""
+    }
+    let still_missing = open.page_result(request_id, .ParentMissing, context)
+    let .PageHistory { request_id: second_id, thread_id: second_thread, item_id: second_item } = still_missing else {
+        assert false
+        return
+    }
+    assert second_id == request_id && second_thread == "thread-1" && second_item == "sub:indexed-1"
+    let loaded = open.page_result(request_id, .ParentLoaded, context)
+    let .OpenPanel { thread_id: opened_thread, item_id: opened_item } = loaded else {
+        assert false
+        return
+    }
+    assert opened_thread == "thread-1" && opened_item == "sub:indexed-1"
+}
+
+test "child runs: opens an in-window settled row without paging history" {
+    let open = child_run_open_coordinator()
+    let action = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:settled-1", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: true
+    })
+    let .OpenPanel { thread_id, item_id } = action else {
+        assert false
+        return
+    }
+    assert thread_id == "thread-1" && item_id == "sub:settled-1"
+}
+
+test "child runs: does not open an index-only Older row when history exhausts before the parent lands" {
+    let open = child_run_open_coordinator()
+    let action = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:indexed-1", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: false
+    })
+    let .PageHistory { request_id, thread_id: _, item_id: _ } = action else {
+        assert false
+        return
+    }
+    let failed = open.page_result(request_id, .Unavailable, ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: false, right_panel_tab: "", right_panel_split_tab: ""
+    })
+    assert failed == .ToastFailedToLoadEarlier
+    let again = open.page_result(request_id, .ParentLoaded, ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: true, right_panel_tab: "docks", right_panel_split_tab: ""
+    })
+    assert again == .None
+}
+
+test "child runs: does not open an Older row when the user navigates away during hydration" {
+    let open = child_run_open_coordinator()
+    let first = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:indexed-1", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: false
+    })
+    let .PageHistory { request_id, thread_id: _, item_id: _ } = first else {
+        assert false
+        return
+    }
+    let navigated = open.page_result(request_id, .ParentLoaded, ChildRunOpenContext {
+        focused_thread_id: "thread-other", panel_open: true, right_panel_tab: "docks", right_panel_split_tab: ""
+    })
+    assert navigated == .None
+    let second = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:indexed-2", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: false
+    })
+    let .PageHistory { request_id: second_id, thread_id: _, item_id: second_item } = second else {
+        assert false
+        return
+    }
+    assert second_id == 2 && second_item == "sub:indexed-2"
+    let stale_first = open.page_result(request_id, .ParentLoaded, ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: true, right_panel_tab: "docks", right_panel_split_tab: ""
+    })
+    assert stale_first == .None
+    let latest = open.page_result(second_id, .ParentLoaded, ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: true, right_panel_tab: "docks", right_panel_split_tab: ""
+    })
+    let .OpenPanel { thread_id: latest_thread, item_id: latest_item } = latest else {
+        assert false
+        return
+    }
+    assert latest_thread == "thread-1" && latest_item == "sub:indexed-2"
+}
+
+test "child runs: does not open an Older row when the right-panel tab changes during hydration" {
+    let open = child_run_open_coordinator()
+    let action = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:indexed-1", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: false
+    })
+    let .PageHistory { request_id, thread_id: _, item_id: _ } = action else {
+        assert false
+        return
+    }
+    let changed = open.page_result(request_id, .ParentLoaded, ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: true, right_panel_tab: "files", right_panel_split_tab: ""
+    })
+    assert changed == .None
+}
+
+test "child runs: does not open an Older row when the panel closes during hydration" {
+    let open = child_run_open_coordinator()
+    let action = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:indexed-1", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: false
+    })
+    let .PageHistory { request_id, thread_id: _, item_id: _ } = action else {
+        assert false
+        return
+    }
+    let closed = open.page_result(request_id, .ParentLoaded, ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: false, right_panel_tab: "docks", right_panel_split_tab: ""
+    })
+    assert closed == .None
+    let open_split = open.begin(ChildRunOpenRequest {
+        thread_id: "thread-1", item_id: "sub:indexed-1", placement: .Right,
+        focused_thread_id: "thread-1", item_in_window: false
+    })
+    let .PageHistory { request_id: split_id, thread_id: _, item_id: _ } = open_split else {
+        assert false
+        return
+    }
+    let opened = open.page_result(split_id, .ParentLoaded, ChildRunOpenContext {
+        focused_thread_id: "thread-1", panel_open: true, right_panel_tab: "", right_panel_split_tab: "docks"
+    })
+    let .OpenPanel { thread_id: _, item_id } = opened else {
+        assert false
+        return
+    }
+    assert item_id == "sub:indexed-1"
+}
+
+test "child runs: hands an open target to its host and consumes the transient store signal" {
+    let signal = child_run_open_signal()
+    assert signal.poll(.None) is .None
+    assert signal.poll(.Some("parent-1")) == .Some("parent-1")
+    assert signal.poll(.Some("parent-1")) is .None
+    assert signal.poll(.None) is .None
+    assert signal.poll(.Some("parent-1")) == .Some("parent-1")
+    assert signal.poll(.Some("")) is .None
+    assert signal.poll(.Some("parent-2")) == .Some("parent-2")
+}
+
+// ---------------------------------------------------------------------------
+// Timing, outcomes and reveal/idle gate (466 cases 1, 3, 4, 56-66).
+// ---------------------------------------------------------------------------
+
+test "child runs: shows the frozen subagent duration after completion and live elapsed while running" {
+    let settled = ChildRunItem {
+        id: "parent-1", parent_item_id: "", item_type: "tool_call",
+        state: "completed",
+        payload: cr_payload(cr_task_json("success", "Audit", "Explore")),
+        started_at_ms: .Some(1_000),
+        completed_at_ms: .Some(76_000)
+    }
+    let frozen = child_run_resolve_turn_timing(settled)
+    let .Some(timing) = frozen else { assert false; return }
+    assert timing.started_at_ms == 0 && timing.ended_at_ms == .Some(75_000)
+    assert child_run_timing_elapsed_ms(timing, 999_999) == 75_000
+    let live = ChildRunItem {
+        id: "parent-2", parent_item_id: "", item_type: "tool_call",
+        state: "started",
+        payload: cr_payload(cr_task_json("running", "Audit", "Explore")),
+        started_at_ms: .Some(1_000)
+    }
+    let live_timing = child_run_resolve_turn_timing(live)
+    let .Some(running) = live_timing else { assert false; return }
+    assert running.started_at_ms == 1_000 && running.ended_at_ms is .None
+    assert child_run_timing_elapsed_ms(running, 71_000) == 70_000
+    let no_start = ChildRunItem {
+        id: "parent-3", parent_item_id: "", item_type: "tool_call",
+        state: "started",
+        payload: cr_payload(cr_task_json("running", "Audit", "Explore"))
+    }
+    assert child_run_resolve_turn_timing(no_start) is .None
+}
