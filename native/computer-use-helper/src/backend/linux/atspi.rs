@@ -47,7 +47,8 @@ fn atspi_error(context: &str, error: impl std::fmt::Display) -> HelperError {
 
 fn object_handle(reference: &ObjectRefOwned) -> Option<Handle> {
     Some(Handle {
-        bus_name: reference.name()?.to_string(),
+        // A well-known name can change owners between a snapshot and an action.
+        bus_name: reference.unique_name()?.to_string(),
         path: reference.path().to_string(),
     })
 }
@@ -66,21 +67,6 @@ async fn connect() -> Result<AccessibilityConnection> {
         .map_err(|error| atspi_error("connection", error))
 }
 
-async fn accessible<'a>(
-    connection: &'a zbus::Connection,
-    handle: &'a Handle,
-) -> Result<AccessibleProxy<'a>> {
-    AccessibleProxy::builder(connection)
-        .destination(handle.bus_name.as_str())
-        .map_err(|error| atspi_error("accessible destination", error))?
-        .path(handle.path.as_str())
-        .map_err(|error| atspi_error("accessible path", error))?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await
-        .map_err(|error| atspi_error("accessible proxy", error))
-}
-
 macro_rules! interface_proxy {
     ($name:ident, $proxy:ident, $label:literal) => {
         async fn $name<'a>(
@@ -89,9 +75,7 @@ macro_rules! interface_proxy {
         ) -> Result<$proxy<'a>> {
             $proxy::builder(connection)
                 .destination(handle.bus_name.as_str())
-                .map_err(|error| atspi_error(concat!($label, " destination"), error))?
                 .path(handle.path.as_str())
-                .map_err(|error| atspi_error(concat!($label, " path"), error))?
                 .cache_properties(CacheProperties::No)
                 .build()
                 .await
@@ -100,6 +84,7 @@ macro_rules! interface_proxy {
     };
 }
 
+interface_proxy!(accessible, AccessibleProxy, "accessible");
 interface_proxy!(action, ActionProxy, "action");
 interface_proxy!(component, ComponentProxy, "component");
 interface_proxy!(editable_text, EditableTextProxy, "editable text");
@@ -768,7 +753,7 @@ pub async fn focus_window(window: &WindowInfo) -> Result<InteractiveResult> {
 
 #[cfg(test)]
 mod tests {
-    use super::{element_role, focus_delivery, same_element, window_active};
+    use super::{element_role, focus_delivery, object_handle, same_element, window_active};
     use crate::elements::canonical_role;
     use crate::protocol::actions::{Delivered, ElementBounds, ElementInfo, Route, Verified};
     use atspi::{State, StateSet};
@@ -792,6 +777,15 @@ mod tests {
             actions: Vec::new(),
             depth: 1,
         }
+    }
+
+    #[test]
+    fn cached_handles_require_unique_bus_names() {
+        let unique = serde_json::from_str(r#"[":1.42","/window"]"#).unwrap();
+        let alias = serde_json::from_str(r#"["org.example.Editor","/window"]"#).unwrap();
+
+        assert_eq!(object_handle(&unique).unwrap().bus_name, ":1.42");
+        assert!(object_handle(&alias).is_none());
     }
 
     #[test]
