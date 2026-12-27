@@ -1,0 +1,288 @@
+namespace protocol
+
+priv fn ss_executable(word: str) -> str {
+    std.text.lower(shell_summary_basename_from_path(word))
+}
+
+priv fn ss_redirection_word(word: str) -> bool {
+    if word.is_empty() { return false }
+    let p = 0u64
+    while p < word.len() && std.text.is_ascii_digit(word.byte(p)) { p += 1 }
+    p < word.len() && word.byte(p) == 62
+}
+
+/// Parse the first statement of a sed invocation with a numeric line range.
+pub fn shell_summary_parse_sed_view(command: str) -> Option<ShellSummaryLineView> {
+    let words = shell_summary_split_shell_words(shell_summary_first_shell_statement(command))
+    if words.len() < 3 { return .None }
+    let executable = ss_executable(words[0])
+    if executable != "sed" && executable != "gsed" { return .None }
+
+    let script: Option<str> = .None
+    let path: Option<str> = .None
+    let i = 1u64
+    while i < words.len() {
+        let word = words[i]
+        if word == "--" {
+            i += 1
+            continue
+        }
+        if word == "-e" {
+            i += 1
+            if i < words.len() {
+                script = .Some(words[i].clone())
+            } else {
+                script = .None
+            }
+            i += 1
+            continue
+        }
+        if word.starts_with("-") {
+            i += 1
+            continue
+        }
+        if script.is_none() {
+            script = .Some(word.clone())
+            i += 1
+            continue
+        }
+        path = .Some(word.clone())
+        break
+    }
+
+    if script.is_none() || path.is_none() { return .None }
+    let .Some(script_text) = script else { return .None }
+    let .Some(path_text) = path else { return .None }
+    if path_text == "-" { return .None }
+
+    let trimmed = trim_js(script_text)
+    if trimmed.len() < 2 || trimmed.byte(trimmed.len() - 1) != 112 { return .None } // 'p'
+    let body = trimmed[0..trimmed.len() - 1]
+    let comma = 0u64
+    let commas = 0u64
+    for j in 0..body.len() {
+        if body.byte(j) == 44 {
+            comma = j
+            commas += 1
+        }
+    }
+    if commas > 1 { return .None }
+    if commas == 1 {
+        if !ss_digits_range(body, 0, comma) || !ss_digits_range(body, comma + 1, body.len()) {
+            return .None
+        }
+        let start = body[0..comma]
+        let end = body[comma + 1..body.len()]
+        return .Some(ShellSummaryLineView { path: path_text, lines: "$start-$end" })
+    }
+    if !ss_digits_range(body, 0, body.len()) { return .None }
+    .Some(ShellSummaryLineView { path: path_text, lines: body.clone() })
+}
+
+priv fn ss_nl_consumes_value(option: str) -> bool {
+    if option.len() == 2 && option.byte(0) == 45 {
+        let b = option.byte(1)
+        if b == 98 || b == 100 || b == 102 || b == 104 || b == 105 || b == 108 || b == 110 ||
+            b == 115 || b == 118 || b == 119 {
+            return true
+        }
+    }
+    option == "--body-numbering" || option == "--section-delimiter" ||
+        option == "--footer-numbering" || option == "--header-numbering" ||
+        option == "--line-increment" || option == "--join-blank-lines" ||
+        option == "--number-format" || option == "--number-separator" ||
+        option == "--starting-line-number" || option == "--number-width"
+}
+
+priv fn ss_piped_readable_path(words: Vec<str>) -> Option<str> {
+    if words.is_empty() { return .None }
+    let executable = ss_executable(words[0])
+    if executable != "cat" && executable != "type" && executable != "nl" { return .None }
+    let i = 1u64
+    while i < words.len() {
+        let word = words[i]
+        if word == "--" {
+            if i + 1 < words.len() { return .Some(words[i + 1].clone()) }
+            return .None
+        }
+        if word.starts_with("-") {
+            if executable == "nl" && ss_nl_consumes_value(word) { i += 1 }
+            i += 1
+            continue
+        }
+        if ss_redirection_word(word) {
+            i += 1
+            continue
+        }
+        return .Some(word.clone())
+    }
+    .None
+}
+
+/// Parse `<reader> | sed ...` pipelines over one readable file operand.
+pub fn shell_summary_parse_piped_file_view(command: str) -> Option<ShellSummaryLineView> {
+    let parts = shell_summary_split_shell_pipeline(command)
+    if parts.len() < 2 { return .None }
+    let .Some(path) = ss_piped_readable_path(shell_summary_split_shell_words(parts[0])) else {
+        return .None
+    }
+    let sed_part: Option<str> = .None
+    for index in 1..parts.len() {
+        let words = shell_summary_split_shell_words(parts[index])
+        if words.is_empty() { continue }
+        let executable = ss_executable(words[0])
+        if executable == "sed" || executable == "gsed" {
+            sed_part = .Some(parts[index].clone())
+            break
+        }
+    }
+    let .Some(sed) = sed_part else { return .None }
+    let combined = "$sed $path"
+    if shell_summary_parse_sed_view(combined) is .Some(view) {
+        return .Some(ShellSummaryLineView { path, lines: view.lines.clone() })
+    }
+    .None
+}
+
+priv struct SsHeadInvocation {
+    path: Option<str> = .None
+    lines: str
+}
+
+priv fn ss_parse_head_invocation(words: Vec<str>) -> Option<SsHeadInvocation> {
+    if words.is_empty() { return .None }
+    let executable = ss_executable(words[0])
+    if executable != "head" && executable != "ghead" { return .None }
+
+    let count = 10u64
+    let path: Option<str> = .None
+    let i = 1u64
+    while i < words.len() {
+        let word = words[i]
+        if word == "--" {
+            if i + 1 < words.len() { path = .Some(words[i + 1].clone()) }
+            break
+        }
+        let legacy_len = word.len()
+        if legacy_len >= 2 && word.byte(0) == 45 && ss_digits_range(word, 1, legacy_len) {
+            let .Some(value) = ss_parse_digits_range(word, 1, legacy_len) else { return .None }
+            count = value
+            i += 1
+            continue
+        }
+        if word == "-n" || word == "--lines" {
+            i += 1
+            let value: Option<str> = if i < words.len() { .Some(words[i].clone()) } else { .None }
+            let .Some(parsed) = shell_summary_read_nonnegative_integer(value) else { return .None }
+            count = parsed
+            i += 1
+            continue
+        }
+        if word.starts_with("-n") && ss_digits_range(word, 2, word.len()) {
+            let .Some(value) = ss_parse_digits_range(word, 2, word.len()) else { return .None }
+            count = value
+            i += 1
+            continue
+        }
+        if word.starts_with("--lines=") && ss_digits_range(word, 8, word.len()) {
+            let .Some(value) = ss_parse_digits_range(word, 8, word.len()) else { return .None }
+            count = value
+            i += 1
+            continue
+        }
+        if word.starts_with("-c") || word == "--bytes" || word.starts_with("--bytes=") {
+            return .None
+        }
+        if word == "-" {
+            i += 1
+            continue
+        }
+        if ss_redirection_word(word) {
+            i += 1
+            continue
+        }
+        if word.starts_with("-") {
+            i += 1
+            continue
+        }
+        if path.is_none() { path = .Some(word.clone()) }
+        i += 1
+    }
+
+    if count == 0 { return .None }
+    let lines = if count == 1 { "1" } else { "1-$count" }
+    .Some(SsHeadInvocation { path, lines })
+}
+
+/// Parse bare `head [flags] file` and `<reader> | head [flags]` line windows.
+pub fn shell_summary_parse_head_file_view(command: str) -> Option<ShellSummaryLineView> {
+    let parts = shell_summary_split_shell_pipeline(command)
+    if parts.is_empty() || parts.len() > 2 { return .None }
+    let .Some(invocation) = ss_parse_head_invocation(shell_summary_split_shell_words(parts[parts.len() - 1])) else {
+        return .None
+    }
+    let path: Option<str> = if parts.len() == 2 {
+        ss_piped_readable_path(shell_summary_split_shell_words(parts[0]))
+    } else {
+        invocation.path
+    }
+    let .Some(found) = path else { return .None }
+    if found.is_empty() { return .None }
+    .Some(ShellSummaryLineView { path: found, lines: invocation.lines })
+}
+
+/// Parse the first `find` statement into scope text and optional name pattern.
+pub fn shell_summary_parse_find_search(command: str) -> Option<ShellSummaryFindSearch> {
+    let parts = shell_summary_split_shell_pipeline(command)
+    let first = if parts.is_empty() { command } else { parts[0] }
+    let words = shell_summary_split_shell_words(first)
+    if words.len() < 2 { return .None }
+    let executable = ss_executable(words[0])
+    if executable != "find" && executable != "gfind" { return .None }
+
+    let scopes: Vec<str> = []
+    let pattern: Option<str> = .None
+    let i = 1u64
+    while i < words.len() {
+        let word = words[i]
+        if word == "-name" || word == "-iname" || word == "-path" || word == "-regex" {
+            if i + 1 < words.len() {
+                pattern = .Some(words[i + 1].clone())
+            } else {
+                pattern = .None
+            }
+            i += 2
+            continue
+        }
+        if word.starts_with("-") {
+            let consumes = word == "-maxdepth" || word == "-mindepth" || word == "-type" ||
+                word == "-perm" || word == "-mtime" || word == "-size"
+            i += 1
+            if consumes { i += 1 }
+            continue
+        }
+        if word == "-o" || word == "(" || word == ")" {
+            i += 1
+            continue
+        }
+        if !word.starts_with("!") { scopes.push(word.clone()) }
+        i += 1
+    }
+
+    if scopes.is_empty() { return .None }
+    .Some(ShellSummaryFindSearch { scope: std.text.join(scopes, " "), pattern })
+}
+
+/// Parse a directory listing command into its explicit or default path.
+pub fn shell_summary_parse_list_directory(command: str) -> Option<str> {
+    let parts = shell_summary_split_shell_pipeline(command)
+    let first = if parts.is_empty() { command } else { parts[0] }
+    let words = shell_summary_split_shell_words(first)
+    if words.len() < 2 { return .None }
+    let executable = ss_executable(words[0])
+    if executable != "ls" && executable != "dir" { return .None }
+    for i in 1..words.len() {
+        if !words[i].starts_with("-") { return .Some(words[i].clone()) }
+    }
+    .Some(".")
+}

@@ -1,0 +1,483 @@
+namespace protocol
+
+test "shell summary engine: summarize strips wrappers, environment setup and quotes" {
+    let a = r#"cd C:\Users\work\proj && "C:\\Program Files\\pwsh\\pwsh.exe" -Command 'Get-Content src/renderer/state/slices/runtimeEventSlice.ts'"#
+    assert shell_summary_summarize_command(a) ==
+        "Get-Content src/renderer/state/slices/runtimeEventSlice.ts"
+    assert shell_summary_summarize_command(r#"/bin/zsh -lc "sed -n '1,260p' src/supervisor/runtime.ts""#) ==
+        "sed -n '1,260p' src/supervisor/runtime.ts"
+    assert shell_summary_summarize_command("cd /tmp && pwsh -Command 'Write-Output ''hi'''") ==
+        "Write-Output 'hi'"
+    assert shell_summary_summarize_command("cd /a && cd /b && pnpm exec oxfmt src/foo.ts") ==
+        "pnpm exec oxfmt src/foo.ts"
+    assert shell_summary_summarize_command("  ls -la  ") == "ls -la"
+
+    let setup = r#"export PATH="$HOME/.blood/bin:$HOME/.blood/toolchains/v0.0.23:$HOME/.local/bin:$PATH" BLOOD_JOBS=3 BLOOD_BUILD_MODE=release"#
+    for command in ["blood build gallery", "node scripts/screenshots.mjs"] {
+        let full = "cd /tmp && /bin/bash -lc '${setup}\n${command}'"
+        assert shell_summary_summarize_command(full) == command
+    }
+
+    assert shell_summary_summarize_command(
+        r#"export PATH="/a b;/c:$PATH"; export JOBS=3 && MODE=test make check"#
+    ) == "make check"
+    assert shell_summary_summarize_command(r#"/bin/sh -c 'export A=1&&echo "a && b"'"#) ==
+        r#"echo "a && b""#
+    assert shell_summary_summarize_command(r#"/bin/sh -c "export PATH=\"/a b:$PATH\"; make check""#) ==
+        "make check"
+    assert shell_summary_summarize_command("python3 -c 'x=1; print(x)'") == "x=1; print(x)"
+    assert shell_summary_summarize_command(
+        r#"/bin/bash -lc 'export MODE=test; echo '"'"'gallery preview'"'"''"#
+    ) == "echo 'gallery preview'"
+    assert shell_summary_summarize_command("export A=1\r\nB=2 git status") == "git status"
+    assert shell_summary_summarize_command("export PATH=/bin; export JOBS=3") ==
+        "export PATH=/bin; export JOBS=3"
+    assert shell_summary_summarize_command("export PATH=/bin") == "export PATH=/bin"
+    assert shell_summary_summarize_command(r#"echo "export PATH=/bin; npm test""#) ==
+        r#"echo "export PATH=/bin; npm test""#
+}
+
+test "shell summary engine: shared command meanings keep source, range, patterns and locale tokens" {
+    let casual = shell_summary_derive_intent(r#"/bin/zsh -lc "sed -n '2,9p' src/東京.ts""#)
+    assert casual.kind == .View
+    let .Some(path) = casual.path else { assert false; return }
+    assert path.path == "src/東京.ts" && path.file_path.is_none()
+    let casual_display = shell_summary_format_intent(casual, shell_summary_default_labels())
+    assert casual_display.title == "View 2:9: src/東京.ts"
+    let .Some(parts) = casual_display.parts else { assert false; return }
+    assert parts.prefix == "View 2:9: " && parts.path == "src/東京.ts"
+
+    let win = shell_summary_command_display(
+        r"pwsh -Command 'Get-Content -LiteralPath C:\work\src\App.tsx'"
+    )
+    assert win.title == "View: App.tsx"
+    let .Some(win_parts) = win.parts else { assert false; return }
+    assert win_parts.path == r"C:\work\src\App.tsx" && win_parts.file_path == .Some(true)
+
+    let batched = shell_summary_command_display("sed -n '1,5p' a.ts; sed -n '6,10p' a.ts")
+    assert batched.title == "View 1:5: a.ts"
+    let .Some(batched_parts) = batched.parts else { assert false; return }
+    assert batched_parts.path == "a.ts" && batched_parts.file_path.is_none()
+
+    let search = shell_summary_command_display("rg -n -e 'view state' -e 'active' /work/project/src")
+    assert search.title == "Search: \"view state\" in src +1"
+    assert search.kind == .Search && search.parts.is_none()
+
+    let many_scopes = shell_summary_command_display("rg -e a -e b s1 s2")
+    assert many_scopes.title == "Search: \"a\" +1"
+    assert many_scopes.kind == .Search
+
+    let lint = shell_summary_command_display("npm run lint")
+    assert lint.kind == .Check && lint.title == "Check: npm run lint"
+    let fmt = shell_summary_command_display("pnpm exec oxfmt src/a.ts")
+    assert fmt.kind == .Command && fmt.title == "Format files"
+    let git = shell_summary_command_display("git status --short")
+    assert git.kind == .Git && git.title == "Git: git status --short"
+    let install = shell_summary_command_display("yarn add typescript")
+    assert install.kind == .Install && install.title == "Install packages: yarn add"
+    let config = shell_summary_command_display("npm config get registry")
+    assert config.kind == .Package && config.title == "Package config: npm config get"
+    let echo = shell_summary_command_display("echo ready")
+    assert echo.kind == .Command && echo.title == "Run: echo ready"
+
+    let ranged = shell_summary_command_display(r#"cd C:\Users\sdsle\work\poracode && "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.6.1.0_x64__8wekyb3d8bbwe\\pwsh.exe" -Command 'Get-Content -Path src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx | Select-Object -Skip 550 -First 110'"#)
+    assert ranged.title ==
+        "View 551:660: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx"
+    let .Some(ranged_parts) = ranged.parts else { assert false; return }
+    assert ranged_parts.path ==
+        "src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx"
+    assert ranged_parts.file_path == .Some(true)
+
+    let slices = shell_summary_command_display(r#"pwsh -Command '$lines = Get-Content src/renderer/commands/registry.ts; $lines[430..490] -join "`n"'"#)
+    assert slices.title == "View 431:491: src/renderer/commands/registry.ts"
+    assert slices.kind == .View
+    let .Some(slice_parts) = slices.parts else { assert false; return }
+    assert slice_parts.path == "src/renderer/commands/registry.ts"
+
+    let ranges_loop = shell_summary_command_display(r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command '$p='"'src/supervisor/agents/base/index.ts'; "'$lines=Get-Content -LiteralPath $p; foreach($range in @(@(250,315),@(380,430),@(610,650))){ for($i=$range[0];$i -le $range[1];$i++){ if($i -le $lines.Length){ '"'{0}: {1}' -f "'$i,$lines[$i-1] }} }'"#)
+    assert ranges_loop.title ==
+        "View 250:315,380:430,610:650: src/supervisor/agents/base/index.ts"
+    assert ranges_loop.kind == .View
+    let .Some(loop_parts) = ranges_loop.parts else { assert false; return }
+    assert loop_parts.path == "src/supervisor/agents/base/index.ts"
+    assert loop_parts.file_path == .Some(true)
+
+    let all_lines = shell_summary_command_display(r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'rg -n "''^" src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts | Select-Object -Skip 1 -First 180'"#)
+    assert all_lines.title ==
+        "View 2:181: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts"
+    assert all_lines.kind == .View
+    let .Some(lines_parts) = all_lines.parts else { assert false; return }
+    assert lines_parts.path == "src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts"
+    assert lines_parts.file_path == .Some(true)
+
+    let numbered = shell_summary_command_display(r#"nl -ba src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts | sed -n '1,260p'"#)
+    assert numbered.title ==
+        "View 1:260: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts"
+    let .Some(numbered_parts) = numbered.parts else { assert false; return }
+    assert numbered_parts.path == "src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts"
+    assert numbered_parts.file_path.is_none()
+
+    assert shell_summary_format_view_prefix("View", .Some("2-9")) == "View 2:9: "
+    assert shell_summary_format_view_prefix("View", .Some("250-315,380-430")) ==
+        "View 250:315,380:430: "
+    assert shell_summary_format_view_prefix("View", .None) == "View: "
+
+    let labels = ShellSummaryLabels {
+        run: "Lancer", view: "Voir", search: "Chercher", list: "Lister", check: "Verifier",
+        git: "Git-local", format_files: "Formater", package_manager: "Gestionnaire",
+        install_packages: "Installer", list_packages: "Paquets",
+        package_config: "Config paquets", search_in: "Chercher «{query}» dans {scope}"
+    }
+    let meaning = shell_summary_derive_intent("sed -n '2,9p' src/app.ts")
+    let local = shell_summary_format_intent(meaning, labels)
+    assert local.title == "Voir 2:9: src/app.ts"
+    let .Some(local_parts) = local.parts else { assert false; return }
+    assert local_parts.prefix == "Voir 2:9: " && local_parts.path == "src/app.ts"
+    let local_search = shell_summary_format_intent(shell_summary_derive_intent("rg state src"), labels)
+    assert local_search.title == "Chercher «state» dans src"
+    assert local_search.kind == .Search
+    let long_ranges = ShellSummaryIntent {
+        kind: .View,
+        title: .View {
+            text: "src/supervisor/agents/base/index.ts",
+            lines: .Some("250-315,380-430,610-650")
+        },
+        path: .Some(ShellSummaryPath {
+            path: "src/supervisor/agents/base/index.ts",
+            file_path: .Some(true)
+        })
+    }
+    let long_view = shell_summary_format_intent(long_ranges, shell_summary_default_labels())
+    assert long_view.title ==
+        "View 250:315,380:430,610:650: src/supervisor/agents/base/index.ts"
+    let .Some(long_parts) = long_view.parts else { assert false; return }
+    assert long_parts.prefix == "View 250:315,380:430,610:650: "
+}
+
+test "shell summary engine: actions preserve multiple paths, roles, trims and partial knowledge" {
+    let reads = shell_summary_actions_display(.Some([
+        ShellSummaryAction { kind: "read", path: .Some("/repo/a.ts") },
+        ShellSummaryAction {
+            kind: "read", path: .Some("/repo/b.ts"), name: .Some("bee.ts")
+        },
+        ShellSummaryAction {
+            kind: "read", path: .Some("/repo/c.ts"), name: .Some("")
+        }
+    ]))
+    let .Some(view) = reads else { assert false; return }
+    assert view.title == "View: a.ts, bee.ts" && view.kind == .View && view.parts.is_none()
+
+    let empty_labels = shell_summary_actions_display(.Some([
+        ShellSummaryAction { kind: "read", path: .Some("/") },
+        ShellSummaryAction { kind: "read", name: .Some("") }
+    ]))
+    assert empty_labels.is_none()
+
+    let list_then_search = shell_summary_actions_display(.Some([
+        ShellSummaryAction { kind: "list", path: .Some("/repo") },
+        ShellSummaryAction {
+            kind: "search", query: .Some("foo"), path: .Some("/repo/src")
+        }
+    ]))
+    let .Some(mixed) = list_then_search else { assert false; return }
+    assert mixed.title == "List: /repo +1" && mixed.kind == .Search && mixed.parts.is_none()
+
+    let search_first = shell_summary_actions_display(.Some([
+        ShellSummaryAction {
+            kind: "search", query: .Some("  needle  "), path: .Some("/work/project/src")
+        },
+        ShellSummaryAction { kind: "read", path: .Some("/repo/a.ts") }
+    ]))
+    let .Some(scoped) = search_first else { assert false; return }
+    assert scoped.title == "Search: \"needle\" in src +1"
+    assert scoped.kind == .Search && scoped.parts.is_none()
+
+    let path_only = shell_summary_actions_display(.Some([
+        ShellSummaryAction { kind: "search", query: .Some("   "), path: .Some("/work/src") }
+    ]))
+    let .Some(label_only) = path_only else { assert false; return }
+    assert label_only.title == "Search: src" && label_only.kind == .Search
+
+    let query_empty = shell_summary_actions_display(.Some([
+        ShellSummaryAction { kind: "search", query: .Some("   "), path: .Some("") }
+    ]))
+    assert query_empty.is_none()
+
+    let variable_read = shell_summary_actions_display(.Some([
+        ShellSummaryAction { kind: "read", path: .Some(r"$env:X\notes.txt") }
+    ]))
+    let .Some(variable_view) = variable_read else { assert false; return }
+    assert variable_view.title == "View: notes.txt"
+    let .Some(variable_parts) = variable_view.parts else { assert false; return }
+    assert variable_parts.file_path == .Some(false)
+
+    for malformed in [
+        r#"{"actions":"no"}"#,
+        r#"{"actions":[{"kind":"read","path":123}]}"#,
+        r#"{"actions":[{"kind":"read","path":null}]}"#,
+        r#"{"actions":null}"#,
+        r#"{"actions":[{"path":"/a"}]}"#,
+        r#"{"actions":[{"kind":"read","name":false}]}"#,
+        r#"{"actions":[{"kind":"write","path":"/a"}]}"#
+    ] {
+        let fallback = shell_summary_payload_display(std.json.Cursor.new(malformed), "git status")
+        assert fallback.kind == .Git && fallback.title == "Git: git status"
+    }
+    let valid = r#"{"command":"ignored","actions":[{"kind":"read","path":"/repo/a.ts","extra":1}]}"#
+    let preferred = shell_summary_payload_display(std.json.Cursor.new(valid), "git status")
+    assert preferred.kind == .View && preferred.title == "View: a.ts"
+    assert shell_summary_payload_activity(std.json.Cursor.new(valid), "git status") == .View
+    assert shell_summary_command_activity("rg needle src") == .Search
+    assert shell_summary_command_activity("ls src") == .View
+    assert shell_summary_command_activity("git status") == .Command
+}
+
+test "shell summary engine: Unicode text, quoting variants and multiline scripts keep identity" {
+    let path = "src/東京/データ.ts"
+    let command = "sed -n '1,2p' $path"
+    let display = shell_summary_command_display(command)
+    assert display.title == "View 1:2: src/東京/データ.ts"
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.path == path
+
+    let unicode_grep = shell_summary_command_display(r#"rg -n "café" src/日本語"#)
+    assert unicode_grep.title == "Search: \"café\" in src/日本語"
+    let absolute_grep = shell_summary_command_display(r#"rg -n "café" /repo/日本語"#)
+    assert absolute_grep.title == "Search: \"café\" in 日本語"
+
+    let windows = shell_summary_command_display(
+        r"pwsh -Command 'Get-Content -LiteralPath C:\Users\名\notes.md'"
+    )
+    assert windows.title == "View: notes.md"
+    let .Some(win_parts) = windows.parts else { assert false; return }
+    assert win_parts.path == r"C:\Users\名\notes.md" && win_parts.file_path == .Some(true)
+
+    let double_quoted = shell_summary_command_display(
+        r#"pwsh -Command "Get-Content -LiteralPath 'C:\\Users\\me\\node\\データ.md'""#
+    )
+    let .Some(double_parts) = double_quoted.parts else { assert false; return }
+    assert double_parts.path == r"C:\Users\me\node\データ.md"
+
+    let joined = shell_summary_command_display(
+        r#"pwsh -Command "Get-Content -Path 'a.ts','b.ts'""#
+    )
+    assert joined.kind == .View && joined.title == "View: a.ts, b.ts" && joined.parts.is_none()
+
+    assert shell_summary_summarize_command(
+        r"pwsh -Command 'Write-Output ''héllo 東京'''"
+    ) == "Write-Output 'héllo 東京'"
+    assert shell_summary_summarize_command(
+        r#"/bin/bash -lc 'echo '"'"'héllo 東京'"'"''"#
+    ) == "echo 'héllo 東京'"
+
+    let env_path = shell_summary_command_display(
+        r#"pwsh -Command "Get-Content -LiteralPath (Join-Path $env:USERPROFILE 'メモ.txt')""#
+    )
+    assert env_path.kind == .View
+    assert env_path.title == "View: メモ.txt"
+    let .Some(env_parts) = env_path.parts else { assert false; return }
+    assert env_parts.path == r"$env:USERPROFILE/メモ.txt" && env_parts.file_path == .Some(false)
+
+    let single_range = shell_summary_command_display(
+        r#"pwsh -Command "Get-Content src/a.ts | Select-Object -First 5""#
+    )
+    assert single_range.title == "View 1:5: src/a.ts"
+    let .Some(range_parts) = single_range.parts else { assert false; return }
+    assert range_parts.file_path == .Some(true)
+
+    let accented = std.text.repeat("é", 200)
+    let clipped = shell_summary_finalize_title(accented)
+    assert utf16_len(clipped) == 120 && clipped.ends_with("…")
+
+    let emoji = std.text.repeat("🧭", 100)
+    let clipped_emoji = shell_summary_finalize_title(emoji)
+    assert utf16_len(clipped_emoji) == 119 && clipped_emoji.ends_with("…")
+    assert std.text.char_count(clipped_emoji) == 60
+
+    let long_git = shell_summary_command_display("git ${std.text.repeat("é", 200)}")
+    assert long_git.kind == .Git
+    assert long_git.title.starts_with("Git: git ")
+    assert long_git.title.ends_with("…") && utf16_len(long_git.title) <= 77
+}
+
+test "shell summary engine: malformed and bounded inputs never crash or invent views" {
+    for source in [
+        "sed -n '1,5p src/a.ts",
+        "pwsh -Command 'Get-Content src/a.ts",
+        "cat x |",
+        "head -n -5 file",
+        "head -n abc file",
+        "head -n 0 file",
+        "head -n 999999999999999999999999 file",
+        "head --bytes=5 src/a.ts",
+        "sed -n '1,2,3p' a.ts",
+        "sed -n 'p' a.ts",
+        "sed -n '1..2p' a.ts",
+        "sed -n '1,2p' -",
+        "pwsh -Command ''",
+        "bash -c ''",
+        "|",
+        " | | "
+    ] {
+        let display = shell_summary_command_display(source)
+        assert display.kind == .Command
+    }
+
+    let nested = ""
+    for _i in 0..80 { nested.push("(Join-Path ") }
+    nested.push(r"$env:ROOT")
+    for _i in 0..80 { nested.push(" 'x')") }
+    let deep = shell_summary_command_display("pwsh -Command 'Get-Content -LiteralPath $nested'")
+    assert deep.kind == .Command && deep.title.starts_with("Run:")
+
+    let huge_select = shell_summary_command_display(
+        "pwsh -Command 'Get-Content src/a.ts | Select-Object -First 999999999999999999999999'"
+    )
+    assert huge_select.kind == .View && huge_select.title == "View: a.ts"
+}
+
+test "shell summary engine: invocation formatting prefixes cwd once and reads nested args" {
+    assert shell_summary_format_invocation(.None, "") == ""
+    assert shell_summary_format_invocation(.None, "  ls -la  ") == "ls -la"
+    assert shell_summary_format_invocation(.Some("/repo"), "ls") == "cd /repo && ls"
+    assert shell_summary_format_invocation(.Some("/my work"), "ls") == "cd \"/my work\" && ls"
+    assert shell_summary_format_invocation(.Some(""), "ls") == "ls"
+    assert shell_summary_format_invocation(.Some("/repo"), "cd /x && ls") == "cd /x && ls"
+    assert shell_summary_format_invocation(.Some("/repo"), r#""a b" && ls"#) == r#""a b" && ls"#
+    assert shell_summary_format_invocation(.Some("/repo"), "(cd /x && ls)") == "(cd /x && ls)"
+    let direct = r#"{"command":"ls","cwd":"/repo"}"#
+    assert shell_summary_read_command_invocation(std.json.Cursor.new(direct)) == "cd /repo && ls"
+    let nested = r#"{"args":{"command":"pwd","cwd":"/tmp"}}"#
+    assert shell_summary_read_command_invocation(std.json.Cursor.new(nested)) == "cd /tmp && pwd"
+    let top_empty_cwd = r#"{"command":"ls","cwd":"","args":{"cwd":"/nested"}}"#
+    assert shell_summary_read_command_invocation(std.json.Cursor.new(top_empty_cwd)) == "ls"
+    let wrong_type = r#"{"command":123,"args":{"command":"pwd","cwd":"/tmp"}}"#
+    assert shell_summary_read_command_invocation(std.json.Cursor.new(wrong_type)) == "cd /tmp && pwd"
+    assert shell_summary_read_command_invocation(std.json.Cursor.new("not json")) == ""
+
+    assert ShellSummaryKind.from_name("view") == .Some(.View)
+    assert ShellSummaryKind.from_name("unknown").is_none()
+    assert ShellSummaryTitleLabel.msgid(.FormatFiles) == "Format files"
+    assert ShellSummaryTitleLabel.msgid(.PackageConfig) == "Package config"
+    assert shell_summary_default_labels().search_in == "Search: \"{query}\" in {scope}"
+}
+
+test "shell summary engine: seeded wrapping and quoting preserves final command" (seed: u64) {
+    let command = if seed % 2 == 0 { "echo item-$seed" } else { "pnpm run lint" }
+    let wrapped = match seed % 6 {
+        0 => "cd /work && $command"
+        1 => "cd \"/work dir\" && $command"
+        2 => "/bin/bash -lc 'export FOO=1; $command'"
+        3 => "pwsh -Command '$command'"
+        4 => "export WORK=1\n$command"
+        _ => "  $command  "
+    }
+    assert shell_summary_extract_command(wrapped) == command
+    assert shell_summary_summarize_command(wrapped) == command
+    let display = shell_summary_command_display(wrapped)
+    if command == "pnpm run lint" {
+        assert display.kind == .Check && display.title == "Check: pnpm run lint"
+    } else {
+        assert display.kind == .Command && display.title == "Run: $command"
+    }
+}
+
+test "shell summary engine: seeded grep pattern lists and scopes match counts" (seed: u64) {
+    let count = 1 + seed % 5
+    let command = "rg -n"
+    for i in 0..count { command.push(" -e 'p$i'") }
+    let mode = seed % 3
+    let scope_text = ""
+    if mode == 1 {
+        scope_text = "scope-$seed"
+        command.push(" $scope_text")
+    } else if mode == 2 {
+        scope_text = "dir-$seed"
+        command.push(" /work/$scope_text")
+    }
+    let suffix = if count > 1 { " +${count - 1}" } else { "" }
+    let expected = if mode == 0 {
+        "Search: \"p0\"$suffix"
+    } else {
+        "Search: \"p0\" in $scope_text$suffix"
+    }
+    let display = shell_summary_command_display(command)
+    assert display.kind == .Search
+    assert display.title == expected
+    assert display.parts.is_none()
+}
+
+test "shell summary engine: seeded head windows and byte-window rejection" (seed: u64) {
+    let count = 1 + seed % 50
+    let file = "src/file-$seed.ts"
+    let expected = if count == 1 {
+        "View 1: $file"
+    } else {
+        "View 1:$count: $file"
+    }
+    for command in [
+        "head -n $count $file",
+        "head $file -n $count",
+        "head -$count $file",
+        "cat $file | head -$count"
+    ] {
+        let display = shell_summary_command_display(command)
+        assert display.kind == .View
+        assert display.title == expected
+        let .Some(parts) = display.parts else { assert false; return }
+        assert parts.path == file && parts.file_path.is_none()
+    }
+    assert shell_summary_command_display("cat $file | head").title == "View 1:10: $file"
+    assert shell_summary_command_display("cat $file | head -c $count").kind == .Command
+    assert shell_summary_command_display("head --bytes=$count $file").kind == .Command
+}
+
+test "shell summary engine: seeded Unicode paths keep exact basename and scope" (seed: u64) {
+    let names = ["東京.ts", "café.md", "данные.json", "한글.txt", "emoji🧭.log"]
+    let name = names[seed % names.len()]
+    let path = "/repo/日本語/$name"
+    let display = shell_summary_command_display("sed -n '1,7p' $path")
+    assert display.kind == .View
+    assert display.title == "View 1:7: $path"
+    let .Some(parts) = display.parts else { assert false; return }
+    assert parts.path == path
+    assert shell_summary_basename_from_path(path) == name
+    assert shell_summary_scope_display_path(path) == name
+    let windows = "C:\\work\\$name"
+    assert shell_summary_basename_from_path(windows) == name
+    assert shell_summary_scope_display_path(windows) == name
+    let relative = "src/$name"
+    assert shell_summary_scope_display_path(relative) == relative
+    let grep = shell_summary_command_display("rg -n 'needle' $path")
+    assert grep.title == "Search: \"needle\" in $name"
+    let long = shell_summary_finalize_title(std.text.repeat("${name} ", 60))
+    assert utf16_len(long) <= 120 && long.ends_with("…")
+    assert shell_summary_basename_from_path(path) == name
+    assert shell_summary_scope_display_path(path) == name
+
+    let extended = shell_summary_command_display("sed -n '1,7p' /repo/日本語/$name")
+    let .Some(extended_parts) = extended.parts else { assert false; return }
+    assert extended_parts.path == path
+}
+
+test "shell summary engine: seeded malformed token soup is total and deterministic" (seed: u64) {
+    let pieces = [
+        "'", "\"", "|", ";", "&&", "cd ", "head ", "-n", "999999999999999999999999", "(",
+        ")", "\\", "\n", " ", r"$env:", "rg", "sed", "-e", "-10", "2>/dev/null", "é", "東京"
+    ]
+    let soup = ""
+    for i in 0..14 {
+        let index = (seed + i * 7) % pieces.len()
+        soup.push(pieces[index])
+    }
+    let first = shell_summary_command_display(soup)
+    let second = shell_summary_command_display(soup)
+    assert first.title == second.title && first.kind == second.kind
+    assert !first.title.is_empty()
+    let roundtrip = ShellSummaryKind.from_name(first.kind.name())
+    assert roundtrip == .Some(first.kind)
+    if first.parts is .Some(parts) { assert !parts.prefix.is_empty() }
+    assert !shell_summary_summarize_command(soup).is_empty()
+    let fallback = shell_summary_payload_display(std.json.Cursor.new(soup), soup)
+    assert fallback.title == first.title && fallback.kind == first.kind
+}

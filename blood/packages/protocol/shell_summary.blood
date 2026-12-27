@@ -1,0 +1,86 @@
+namespace protocol
+
+// Public entry points for inert command summary display. All parsing is pure
+// text/data work; no shell or host operation is performed.
+
+/// Format a wrapped shell command with caller-resolved labels.
+pub fn shell_summary_command_display_with(
+    full_command_line: str,
+    labels: ShellSummaryLabels,
+) -> ShellSummaryDisplay {
+    shell_summary_format_intent(shell_summary_derive_intent(full_command_line), labels)
+}
+
+/// Format a wrapped shell command with the default English catalog labels.
+pub fn shell_summary_command_display(full_command_line: str) -> ShellSummaryDisplay {
+    shell_summary_command_display_with(full_command_line, shell_summary_default_labels())
+}
+
+/// One-line title for a wrapped shell command with default labels.
+pub fn shell_summary_command_title(full_command_line: str) -> str {
+    shell_summary_command_display(full_command_line).title
+}
+
+/// Format host-declared actions only when every action kind is understood.
+/// Absent action lists return none.
+pub fn shell_summary_actions_display_with(
+    actions: Option<Vec<ShellSummaryAction>>,
+    labels: ShellSummaryLabels,
+) -> Option<ShellSummaryDisplay> {
+    let .Some(list) = actions else { return .None }
+    if shell_summary_derive_actions_intent(list) is .Some(intent) {
+        return .Some(shell_summary_format_intent(intent, labels))
+    }
+    .None
+}
+
+pub fn shell_summary_actions_display(
+    actions: Option<Vec<ShellSummaryAction>>,
+) -> Option<ShellSummaryDisplay> {
+    shell_summary_actions_display_with(actions, shell_summary_default_labels())
+}
+
+/// Prefer host-declared actions parsed from a payload; otherwise fall back to
+/// inert shell text heuristics.
+pub fn shell_summary_payload_display_with(
+    payload: std.json.Cursor,
+    command_line: str,
+    labels: ShellSummaryLabels,
+) -> ShellSummaryDisplay {
+    if shell_summary_payload_actions(payload) is .Some(actions) {
+        if shell_summary_actions_display_with(.Some(actions), labels) is .Some(display) {
+            return display
+        }
+    }
+    shell_summary_command_display_with(command_line, labels)
+}
+
+pub fn shell_summary_payload_display(
+    payload: std.json.Cursor,
+    command_line: str,
+) -> ShellSummaryDisplay {
+    shell_summary_payload_display_with(payload, command_line, shell_summary_default_labels())
+}
+
+/// Intent for a payload cursor, preferring validated actions over command text.
+pub fn shell_summary_derive_payload_intent(
+    payload: std.json.Cursor,
+    command_line: str,
+) -> ShellSummaryIntent {
+    if shell_summary_payload_actions(payload) is .Some(actions) {
+        if shell_summary_derive_actions_intent(actions) is .Some(intent) {
+            return intent
+        }
+    }
+    shell_summary_derive_intent(command_line)
+}
+
+/// Activity grouping token for a wrapped shell command line.
+pub fn shell_summary_command_activity(full_command_line: str) -> Activity {
+    shell_summary_derive_intent(full_command_line).kind.activity()
+}
+
+/// Activity grouping token for a payload, preferring host-declared actions.
+pub fn shell_summary_payload_activity(payload: std.json.Cursor, command_line: str) -> Activity {
+    shell_summary_derive_payload_intent(payload, command_line).kind.activity()
+}

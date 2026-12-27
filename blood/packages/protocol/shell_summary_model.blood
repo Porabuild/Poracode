@@ -1,0 +1,149 @@
+namespace protocol
+
+/// Classification of an inert shell command line, used by command rows and
+/// activity grouping. The canonical names match the command presentation model.
+@derive(Copy, Eq)
+pub enum ShellSummaryKind { Check, Command, Git, Install, List, Package, Search, View }
+
+pub fn ShellSummaryKind.name(kind: ShellSummaryKind) -> str {
+    match kind {
+        .Check => "check", .Command => "command", .Git => "git", .Install => "install"
+        .List => "list", .Package => "package", .Search => "search", .View => "view"
+    }
+}
+
+pub fn ShellSummaryKind.from_name(name: str) -> Option<ShellSummaryKind> {
+    match name {
+        "check" => .Some(.Check), "command" => .Some(.Command), "git" => .Some(.Git)
+        "install" => .Some(.Install), "list" => .Some(.List), "package" => .Some(.Package)
+        "search" => .Some(.Search), "view" => .Some(.View), _ => .None
+    }
+}
+
+/// Map the command intent to the existing timeline activity vocabulary.
+/// List views group as views, searches as searches, everything else as commands.
+pub fn ShellSummaryKind.activity(kind: ShellSummaryKind) -> Activity {
+    match kind {
+        .View | .List => .View, .Search => .Search, _ => .Command
+    }
+}
+
+/// Localizable title labels; `msgid` returns the exact catalog message key.
+@derive(Copy, Eq)
+pub enum ShellSummaryTitleLabel {
+    Run, View, Search, List, Check, Git, FormatFiles, PackageManager, InstallPackages,
+    ListPackages, PackageConfig
+}
+
+pub fn ShellSummaryTitleLabel.msgid(label: ShellSummaryTitleLabel) -> str {
+    match label {
+        .Run => "Run", .View => "View", .Search => "Search", .List => "List", .Check => "Check"
+        .Git => "Git", .FormatFiles => "Format files", .PackageManager => "Package manager"
+        .InstallPackages => "Install packages", .ListPackages => "List packages"
+        .PackageConfig => "Package config"
+    }
+}
+
+/// Resolved display labels. Defaults are the English catalog msgids; a state
+/// caller fills the same fields from the selected host catalog.
+pub struct ShellSummaryLabels {
+    pub run: str = "Run"
+    pub view: str = "View"
+    pub search: str = "Search"
+    pub list: str = "List"
+    pub check: str = "Check"
+    pub git: str = "Git"
+    pub format_files: str = "Format files"
+    pub package_manager: str = "Package manager"
+    pub install_packages: str = "Install packages"
+    pub list_packages: str = "List packages"
+    pub package_config: str = "Package config"
+    pub search_in: str = "Search: \"{query}\" in {scope}"
+}
+
+pub fn shell_summary_default_labels() -> ShellSummaryLabels { ShellSummaryLabels {} }
+
+/// Label text for one fixed title token.
+pub fn ShellSummaryLabels.label(labels: ShellSummaryLabels, key: ShellSummaryTitleLabel) -> str {
+    match key {
+        .Run => labels.run.clone(), .View => labels.view.clone(), .Search => labels.search.clone()
+        .List => labels.list.clone(), .Check => labels.check.clone(), .Git => labels.git.clone()
+        .FormatFiles => labels.format_files.clone(), .PackageManager => labels.package_manager.clone()
+        .InstallPackages => labels.install_packages.clone(), .ListPackages => labels.list_packages.clone()
+        .PackageConfig => labels.package_config.clone()
+    }
+}
+
+/// Title payload before localization. Mirrors the shared command meaning model.
+pub enum ShellSummaryTitle {
+    Label { label: ShellSummaryTitleLabel, text: Option<str> }
+    View { text: str, lines: Option<str> }
+    Search { query: str, scope: Option<str>, additional_patterns: u64 }
+}
+
+pub struct ShellSummaryPath {
+    pub path: str
+    pub file_path: Option<bool> = .None
+}
+
+pub struct ShellSummaryIntent {
+    pub kind: ShellSummaryKind
+    pub title: ShellSummaryTitle
+    pub path: Option<ShellSummaryPath> = .None
+    pub additional_actions: u64 = 0
+}
+
+pub fn ShellSummaryIntent.activity(intent: ShellSummaryIntent) -> Activity {
+    intent.kind.activity()
+}
+
+@derive(Eq)
+pub struct ShellSummaryParts {
+    pub prefix: str
+    pub path: str
+    pub file_path: Option<bool> = .None
+}
+
+@derive(Eq)
+pub struct ShellSummaryDisplay {
+    pub title: str
+    pub kind: ShellSummaryKind
+    pub parts: Option<ShellSummaryParts> = .None
+}
+
+pub fn ShellSummaryDisplay.activity(display: ShellSummaryDisplay) -> Activity {
+    display.kind.activity()
+}
+
+/// One host-declared command action. Unknown kinds invalidate the whole list.
+pub struct ShellSummaryAction {
+    pub kind: str
+    pub path: Option<str> = .None
+    pub name: Option<str> = .None
+    pub query: Option<str> = .None
+}
+
+/// File view primitive shared by PowerShell and grep-like recognizers.
+pub struct ShellSummaryFileView {
+    pub path: str = ""
+    pub lines: Option<str> = .None
+    pub aggregate_label: Option<str> = .None
+}
+
+/// Line-range view primitive returned by sed, pipe, and head recognizers.
+pub struct ShellSummaryLineView {
+    pub path: str
+    pub lines: str
+}
+
+/// Grep-like search primitive: ordered patterns and scopes.
+pub struct ShellSummaryGrepSearch {
+    pub patterns: Vec<str> = []
+    pub scopes: Vec<str> = []
+}
+
+/// Find recognizer output: scope text and optional name pattern.
+pub struct ShellSummaryFindSearch {
+    pub scope: str = ""
+    pub pattern: Option<str> = .None
+}

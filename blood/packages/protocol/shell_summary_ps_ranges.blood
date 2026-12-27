@@ -1,0 +1,359 @@
+namespace protocol
+
+@derive(Copy)
+priv struct SsPsRangeSpan {
+    start_a: u64
+    end_a: u64
+    start_b: u64
+    end_b: u64
+}
+
+priv fn ss_ps_parse_foreach_ranges(command: str) -> Option<str> {
+    let search = 0u64
+    let n = command.len()
+    while ss_find_fold(command, "foreach", search) is .Some(idx) {
+        search = idx + 1
+        let open = ss_skip_space(command, idx + 7)
+        if open >= n || command.byte(open) != 40 { continue }
+        let dollar = ss_skip_space(command, open + 1)
+        if dollar >= n || command.byte(dollar) != 36 { continue }
+        let name_start = dollar + 1
+        let name_end = name_start
+        while name_end < n && ss_ascii_word_byte(command.byte(name_end)) { name_end += 1 }
+        if name_end == name_start { continue }
+        let .Some(spaced) = ss_skip_space_required(command, name_end) else { continue }
+        if !ss_starts_with_fold(command[spaced..n], "in") { continue }
+        let .Some(after_in) = ss_skip_space_required(command, spaced + 2) else { continue }
+        if after_in + 1 >= n || command.byte(after_in) != 64 || command.byte(after_in + 1) != 40 {
+            continue
+        }
+        let cursor = ss_skip_space(command, after_in + 2)
+        let spans: Vec<SsPsRangeSpan> = []
+        let malformed = false
+        let scanning = true
+        while scanning {
+            if cursor >= n || command.byte(cursor) != 64 ||
+                cursor + 1 >= n || command.byte(cursor + 1) != 40 {
+                break
+            }
+            let a_start = ss_skip_space(command, cursor + 2)
+            let a_end = a_start
+            while a_end < n && std.text.is_ascii_digit(command.byte(a_end)) { a_end += 1 }
+            if a_end == a_start {
+                malformed = true
+                break
+            }
+            let comma_pos = ss_skip_space(command, a_end)
+            if comma_pos >= n || command.byte(comma_pos) != 44 {
+                malformed = true
+                break
+            }
+            let b_start = ss_skip_space(command, comma_pos + 1)
+            let b_end = b_start
+            while b_end < n && std.text.is_ascii_digit(command.byte(b_end)) { b_end += 1 }
+            if b_end == b_start {
+                malformed = true
+                break
+            }
+            let close_item = ss_skip_space(command, b_end)
+            if close_item >= n || command.byte(close_item) != 41 {
+                malformed = true
+                break
+            }
+            spans.push(SsPsRangeSpan {
+                start_a: a_start, end_a: a_end, start_b: b_start, end_b: b_end
+            })
+            let next = ss_skip_space(command, close_item + 1)
+            if next < n && command.byte(next) == 44 {
+                cursor = ss_skip_space(command, next + 1)
+            } else {
+                cursor = next
+            }
+        }
+        if malformed || spans.is_empty() { continue }
+        if cursor >= n || command.byte(cursor) != 41 { continue }
+        let after_outer = ss_skip_space(command, cursor + 1)
+        if after_outer >= n || command.byte(after_outer) != 41 { continue }
+        let ranges: Vec<str> = []
+        for span in spans {
+            let .Some(start_value) = ss_parse_digits_range(command, span.start_a, span.end_a) else {
+                return .None
+            }
+            let .Some(end_value) = ss_parse_digits_range(command, span.start_b, span.end_b) else {
+                return .None
+            }
+            if end_value < start_value { return .None }
+            if end_value == start_value {
+                ranges.push("$start_value")
+            } else {
+                ranges.push("$start_value-$end_value")
+            }
+        }
+        return .Some(std.text.join(ranges, ","))
+    }
+    .None
+}
+
+priv fn ss_ps_parse_slice_lines(command: str, content_var: Option<str>) -> Option<str> {
+    let .Some(variable_name) = content_var else { return .None }
+    if variable_name.is_empty() { return .None }
+    let n = command.len()
+    let i = 0u64
+    while i < n {
+        if command.byte(i) == 36 {
+            let start = i + 1
+            let p = start
+            while p < n && ss_ascii_word_byte(command.byte(p)) { p += 1 }
+            if p > start && std.text.lower(command[start..p]) == variable_name {
+                let q = ss_skip_space(command, p)
+                if q < n && command.byte(q) == 91 {
+                    let q2 = ss_skip_space(command, q + 1)
+                    let d1 = q2
+                    let r = d1
+                    while r < n && std.text.is_ascii_digit(command.byte(r)) { r += 1 }
+                    if r > d1 {
+                        let q3 = ss_skip_space(command, r)
+                        if q3 + 1 < n && command.byte(q3) == 46 && command.byte(q3 + 1) == 46 {
+                            let q4 = ss_skip_space(command, q3 + 2)
+                            let d2 = q4
+                            let s = d2
+                            while s < n && std.text.is_ascii_digit(command.byte(s)) { s += 1 }
+                            if s > d2 {
+                                let q5 = ss_skip_space(command, s)
+                                if q5 < n && command.byte(q5) == 93 {
+                                    let .Some(start_index) = ss_parse_digits_range(command, d1, r) else {
+                                        return .None
+                                    }
+                                    let .Some(end_index) = ss_parse_digits_range(command, d2, s) else {
+                                        return .None
+                                    }
+                                    if end_index < start_index { return .None }
+                                    return .Some("${start_index + 1}-${end_index + 1}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = p
+            continue
+        }
+        let d = std.text.decode_char(command, i)
+        i += d.len
+    }
+    .None
+}
+
+priv fn ss_ps_parse_indexed(command: str) -> Option<ShellSummaryFileView> {
+    let n = command.len()
+    let mut_p = ss_skip_space(command, 0)
+    if mut_p >= n || command.byte(mut_p) != 36 { return .None }
+    let name1_start = mut_p + 1
+    let mut_q = name1_start
+    while mut_q < n && ss_ascii_word_byte(command.byte(mut_q)) { mut_q += 1 }
+    if mut_q == name1_start { return .None }
+    let name1 = std.text.lower(command[name1_start..mut_q])
+    let eq = ss_skip_space(command, mut_q)
+    if eq >= n || command.byte(eq) != 61 { return .None }
+    let content_start = ss_skip_space(command, eq + 1)
+    if content_start >= n { return .None }
+
+    let prefix_len = if ss_starts_with_fold(command[content_start..n], "get-content") &&
+        ss_ps_boundary_after(command, content_start + 11) { 11u64 } else if
+        ss_starts_with_fold(command[content_start..n], "gc") &&
+        ss_ps_boundary_after(command, content_start + 2) { 2u64 } else { return .None }
+    let prefix_end = content_start + prefix_len
+
+    // Capture 2 cannot cross a line terminator; a trailing whitespace run may.
+    let line_end = 0u64
+    let found_line_end = false
+    let scan = content_start
+    while scan < n {
+        let d = std.text.decode_char(command, scan)
+        if ss_is_line_terminator(d.c) {
+            line_end = scan
+            found_line_end = true
+            break
+        }
+        scan += d.len
+    }
+    let max_end = if found_line_end { line_end } else { n }
+
+    let semicolon = content_start
+    while semicolon < n {
+        if command.byte(semicolon) == 59 {
+            let e = ss_skip_back_space(command, semicolon, prefix_end)
+            if e >= prefix_end && e <= max_end {
+                let capture2 = command[content_start..e]
+                let rest = semicolon + 1
+                let p = ss_skip_space(command, rest)
+                if p < n && command.byte(p) == 36 {
+                    let name3_start = p + 1
+                    let q = name3_start
+                    while q < n && ss_ascii_word_byte(command.byte(q)) { q += 1 }
+                    if q > name3_start {
+                        let name3 = std.text.lower(command[name3_start..q])
+                        let bracket = ss_skip_space(command, q)
+                        if bracket < n && command.byte(bracket) == 91 {
+                            let d1 = ss_skip_space(command, bracket + 1)
+                            let d1_end = d1
+                            let r = d1_end
+                            while r < n && std.text.is_ascii_digit(command.byte(r)) { r += 1 }
+                            if r > d1_end {
+                                let dots = ss_skip_space(command, r)
+                                if dots + 1 < n && command.byte(dots) == 46 &&
+                                    command.byte(dots + 1) == 46 {
+                                    let d2 = ss_skip_space(command, dots + 2)
+                                    let d2_end = d2
+                                    let t = d2_end
+                                    while t < n && std.text.is_ascii_digit(command.byte(t)) { t += 1 }
+                                    if t > d2_end {
+                                        let close = ss_skip_space(command, t)
+                                        if close < n && command.byte(close) == 93 {
+                                            // Structural match; the regex has already chosen this split.
+                                            if name1 != name3 { return .None }
+                                            let words = shell_summary_split_ps_words(capture2)
+                                            let empty: Option<Map<str, str>> = .None
+                                            let .Some(path) = ss_ps_extract_path(words, empty) else {
+                                                return .None
+                                            }
+                                            if path.is_empty() || !ss_ps_resolved_path(path) { return .None }
+                                            let .Some(start_index) = ss_parse_digits_range(command, d1_end, r) else {
+                                                return .None
+                                            }
+                                            let .Some(end_index) = ss_parse_digits_range(command, d2_end, t) else {
+                                                return .None
+                                            }
+                                            if end_index < start_index { return .None }
+                                            return .Some(ShellSummaryFileView {
+                                                path,
+                                                lines: .Some("${start_index + 1}-${end_index + 1}"),
+                                                aggregate_label: .None
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        semicolon += 1
+    }
+    .None
+}
+
+priv fn ss_skip_back_space(s: str, at: u64, floor: u64) -> u64 {
+    let p = at
+    while p > floor {
+        let prev = ss_prev_scalar_start(s, p)
+        let d = std.text.decode_char(s, prev)
+        if !js_space(d.c) { break }
+        p = prev
+    }
+    p
+}
+
+/// Parse a PowerShell Get-Content script as a view when every top-level
+/// statement is a path assignment, Get-Content pipeline, or allowlisted
+/// output expression. Multiple paths aggregate into one label.
+pub fn shell_summary_parse_powershell_view(command: str) -> Option<ShellSummaryFileView> {
+    if ss_ps_parse_indexed(command) is .Some(view) { return .Some(view) }
+    let statements = ss_ps_split_statements(command)
+    let variables = Map.new<str, str>()
+    let paths: Vec<str> = []
+    let select_lines: Option<str> = .None
+    let content_var: Option<str> = .None
+
+    for raw in statements {
+        let statement = trim_js(raw)
+        if statement.is_empty() { continue }
+        let .Some(classified) = ss_ps_classify_statement(statement, variables) else { return .None }
+        match classified {
+            .AssignPath { name, path } => {
+                variables.insert(move name, move path)
+            }
+            .Content { paths: more, lines, content_var: variable } => {
+                for path in move more { paths.push(move path) }
+                if lines is .Some(value) && !value.is_empty() && select_lines.is_none() {
+                    select_lines = .Some(value.clone())
+                }
+                if variable is .Some(name) { content_var = .Some(name.clone()) }
+            }
+            .Expression => ()
+        }
+    }
+
+    if paths.is_empty() { return .None }
+    for path in paths {
+        if !ss_ps_resolved_path(path) { return .None }
+    }
+    if paths.len() > 1 {
+        let labels: Vec<str> = []
+        for path in move paths {
+            labels.push(shell_summary_basename_from_path(path))
+        }
+        return .Some(ShellSummaryFileView {
+            path: "", lines: .None, aggregate_label: .Some(std.text.join(labels, ", "))
+        })
+    }
+    let path = paths[0].clone()
+    let lines: Option<str> = if select_lines is .Some(value) && !value.is_empty() {
+        .Some(value.clone())
+    } else if ss_ps_parse_foreach_ranges(command) is .Some(value) {
+        .Some(value)
+    } else {
+        ss_ps_parse_slice_lines(command, content_var)
+    }
+    .Some(ShellSummaryFileView { path, lines, aggregate_label: .None })
+}
+
+/// Read `Select-Object -Skip N -First M` line window flags in any order.
+pub fn shell_summary_parse_select_object_line_window(words: Vec<str>) -> Option<str> {
+    if words.is_empty() { return .None }
+    let executable = ss_executable(words[0])
+    if executable != "select-object" && executable != "select" { return .None }
+    let skip = 0u64
+    let first: Option<u64> = .None
+    let i = 1u64
+    while i < words.len() {
+        let word = words[i]
+        let lower = std.text.lower(word)
+        if lower == "-skip" {
+            i += 1
+            if i < words.len() {
+                let value: Option<str> = .Some(words[i].clone())
+                if shell_summary_read_nonnegative_integer(value) is .Some(parsed) { skip = parsed }
+            }
+            i += 1
+            continue
+        }
+        if lower.starts_with("-skip:") {
+            let value: Option<str> = .Some(word[6..word.len()].clone())
+            if shell_summary_read_nonnegative_integer(value) is .Some(parsed) { skip = parsed }
+            i += 1
+            continue
+        }
+        if lower == "-first" {
+            i += 1
+            if i < words.len() {
+                let value: Option<str> = .Some(words[i].clone())
+                if shell_summary_read_nonnegative_integer(value) is .Some(parsed) { first = .Some(parsed) }
+            }
+            i += 1
+            continue
+        }
+        if lower.starts_with("-first:") {
+            let value: Option<str> = .Some(word[7..word.len()].clone())
+            if shell_summary_read_nonnegative_integer(value) is .Some(parsed) { first = .Some(parsed) }
+            i += 1
+            continue
+        }
+        i += 1
+    }
+    let .Some(count) = first else { return .None }
+    let start = skip + 1
+    let end = start + count - 1
+    .Some("$start-$end")
+}

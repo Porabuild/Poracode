@@ -1,0 +1,180 @@
+namespace protocol
+
+priv enum SsPsPipeline {
+    NotContent
+    Invalid
+    Content { paths: Vec<str>, lines: Option<str> }
+}
+
+priv fn ss_ps_parse_pipeline(input: str, variables: Map<str, str>) -> SsPsPipeline {
+    let segments = shell_summary_split_ps_pipeline(input)
+    if segments.is_empty() { return .NotContent }
+    let head = segments[0]
+    if !ss_ps_get_content_prefix(head) { return .NotContent }
+
+    let tokens = ss_ps_split_expr_words(head)
+    let operand: Option<str> = .None
+    let i = 1u64
+    while i < tokens.len() {
+        let token = tokens[i]
+        let lower = std.text.lower(token)
+        if lower == "-path" || lower == "-literalpath" {
+            i += 1
+            if i < tokens.len() {
+                operand = .Some(tokens[i].clone())
+            } else {
+                operand = .None
+            }
+            break
+        }
+        if lower.starts_with("-literalpath:") {
+            operand = .Some(token[13..token.len()].clone())
+            break
+        }
+        if lower.starts_with("-path:") {
+            operand = .Some(token[6..token.len()].clone())
+            break
+        }
+        if token.starts_with("-") {
+            if ss_ps_get_content_consumes(lower) { i += 1 }
+            i += 1
+            continue
+        }
+        operand = .Some(token.clone())
+        break
+    }
+    let .Some(operand_text) = operand else { return .Invalid }
+    if operand_text.is_empty() { return .Invalid }
+
+    let paths: Vec<str> = []
+    let comma_parts = ss_ps_split_comma_list(operand_text)
+    if comma_parts.is_empty() { return .Invalid }
+    for part in move comma_parts {
+        let .Some(resolved) = ss_ps_resolve_path(part, variables, 0) else { return .Invalid }
+        if !ss_ps_resolved_path(resolved) { return .Invalid }
+        paths.push(move resolved)
+    }
+    if paths.is_empty() { return .Invalid }
+
+    let lines: Option<str> = .None
+    for s in 1..segments.len() {
+        let segment = trim_js(segments[s])
+        if !ss_ps_select_prefix(segment) { return .Invalid }
+        let window = shell_summary_parse_select_object_line_window(shell_summary_split_ps_words(segment))
+        if window is .Some(value) {
+            if lines.is_none() && !value.is_empty() { lines = .Some(value.clone()) }
+        }
+    }
+    .Content { paths, lines }
+}
+
+priv fn ss_ps_is_allowed_word(word: str) -> bool {
+    match word {
+        "get-content" | "gc" | "select-object" | "select" | "join-path" | "get-location" |
+        "write-output" | "write-host" | "echo" | "out-string" | "foreach-object" => true
+        "foreach" | "for" | "if" | "elseif" | "else" | "while" | "do" | "until" | "switch" |
+        "try" | "catch" | "finally" | "return" | "throw" | "begin" | "process" | "end" |
+        "param" | "function" | "filter" | "data" | "dynamicparam" | "in" | "trap" | "using" |
+        "var" | "break" | "continue" | "exit" => true
+        _ => false
+    }
+}
+
+priv fn ss_ps_is_allowed_output_expr(statement: str) -> bool {
+    let unquoted = ss_ps_strip_quoted_strings(statement)
+    let n = unquoted.len()
+    let pos = 0u64
+    while pos < n {
+        let b = unquoted.byte(pos)
+        let word_start = n
+        let matched = false
+        if pos == 0 {
+            let first = unquoted.byte(0)
+            if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95 {
+                word_start = 0
+                matched = true
+            }
+        }
+        if !matched && (b == 124 || b == 123 || b == 40 || b == 96 || b == 59) {
+            let after = ss_skip_space(unquoted, pos + 1)
+            if after < n {
+                let first = unquoted.byte(after)
+                if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95 {
+                    word_start = after
+                    matched = true
+                }
+            }
+        }
+        if !matched {
+            let d = std.text.decode_char(unquoted, pos)
+            pos += d.len
+            continue
+        }
+        let word_end = word_start + 1
+        while word_end < n {
+            let c = unquoted.byte(word_end)
+            if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+                c == 95 || c == 45 {
+                word_end += 1
+            } else {
+                break
+            }
+        }
+        let word = std.text.lower(unquoted[word_start..word_end])
+        if !ss_ps_is_allowed_word(word) { return false }
+        pos = word_end
+    }
+    true
+}
+
+priv enum SsPsStatement {
+    AssignPath { name: str, path: str }
+    Content { paths: Vec<str>, lines: Option<str>, content_var: Option<str> }
+    Expression
+}
+
+priv fn ss_ps_classify_statement(statement: str, variables: Map<str, str>) -> Option<SsPsStatement> {
+    if statement.starts_with("$") {
+        let p = 1u64
+        while p < statement.len() && ss_ascii_word_byte(statement.byte(p)) { p += 1 }
+        if p > 1 {
+            let after_name = ss_skip_space(statement, p)
+            if after_name < statement.len() && statement.byte(after_name) == 61 &&
+                !(after_name + 1 < statement.len() && statement.byte(after_name + 1) == 61) {
+                if after_name + 1 < statement.len() {
+                    let after_eq = ss_skip_space(statement, after_name + 1)
+                    let rhs = if after_eq < statement.len() {
+                        trim_js(statement[after_eq..statement.len()])
+                    } else {
+                        ""
+                    }
+                    let name = std.text.lower(statement[1..p])
+                    match ss_ps_parse_pipeline(rhs, variables) {
+                        .Invalid => return .None,
+                        .Content { paths, lines } => {
+                            return .Some(.Content { paths, lines, content_var: .Some(name) })
+                        }
+                        .NotContent => {
+                            if ss_ps_resolve_path(rhs, variables, 0) is .Some(path) {
+                                if ss_ps_resolved_path(path) && !ss_ps_is_bare_cmdlet_path(path) {
+                                    return .Some(.AssignPath { name, path })
+                                }
+                            }
+                            return .None
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    match ss_ps_parse_pipeline(statement, variables) {
+        .Invalid => .None,
+        .Content { paths, lines } => {
+            .Some(.Content { paths, lines, content_var: .None })
+        }
+        .NotContent => {
+            if ss_ps_is_allowed_output_expr(statement) { .Some(.Expression) } else { .None }
+        }
+    }
+}

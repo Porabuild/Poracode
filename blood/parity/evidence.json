@@ -9439,5 +9439,92 @@
         "cases": [1, 2, 3, 4, 5]
       }
     }
+  },
+  "shell-summary-commandsummary": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/shell_summary.blood",
+      "packages/protocol/shell_summary_actions.blood",
+      "packages/protocol/shell_summary_command.blood",
+      "packages/protocol/shell_summary_format.blood",
+      "packages/protocol/shell_summary_grep.blood",
+      "packages/protocol/shell_summary_interpret.blood",
+      "packages/protocol/shell_summary_model.blood",
+      "packages/protocol/shell_summary_ps.blood",
+      "packages/protocol/shell_summary_ps_pipeline.blood",
+      "packages/protocol/shell_summary_ps_ranges.blood",
+      "packages/protocol/shell_summary_ps_syntax.blood",
+      "packages/protocol/shell_summary_segments.blood",
+      "packages/protocol/shell_summary_syntax.blood",
+      "packages/protocol/shell_summary_views.blood",
+      "packages/protocol/shell_summary_wrappers.blood",
+      "packages/state/shell_summary.blood"
+    ],
+    "checks": [
+      "packages/state/shell_summary_tests.blood#shell summary: absolute path uses basename scope",
+      "packages/state/shell_summary_tests.blood#shell summary: aggregates multiple Get-Content statements into one view",
+      "packages/state/shell_summary_tests.blood#shell summary: array with 1 element",
+      "packages/state/shell_summary_tests.blood#shell summary: array with 2 elements",
+      "packages/state/shell_summary_tests.blood#shell summary: collects repeated -e patterns into a +n suffix",
+      "packages/state/shell_summary_tests.blood#shell summary: defaults a bare head to its 10-line window",
+      "packages/state/shell_summary_tests.blood#shell summary: describes Get-Content as a file view",
+      "packages/state/shell_summary_tests.blood#shell summary: describes a single read action as a view with file parts",
+      "packages/state/shell_summary_tests.blood#shell summary: describes cat piped through head as viewed lines",
+      "packages/state/shell_summary_tests.blood#shell summary: describes cat piped through head inside an && chain",
+      "packages/state/shell_summary_tests.blood#shell summary: describes cat piped through sed as viewed lines",
+      "packages/state/shell_summary_tests.blood#shell summary: describes directory listings and package manager commands",
+      "packages/state/shell_summary_tests.blood#shell summary: describes egrep/fgrep as searches",
+      "packages/state/shell_summary_tests.blood#shell summary: describes find commands as searches",
+      "packages/state/shell_summary_tests.blood#shell summary: describes head -n N file as viewed lines",
+      "packages/state/shell_summary_tests.blood#shell summary: describes plain grep commands as searches",
+      "packages/state/shell_summary_tests.blood#shell summary: describes recursive grep with multiple paths as a search",
+      "packages/state/shell_summary_tests.blood#shell summary: describes ripgrep commands as searches",
+      "packages/state/shell_summary_tests.blood#shell summary: describes sed -n ranges as viewed lines",
+      "packages/state/shell_summary_tests.blood#shell summary: does not include a statement separator in a batched sed view path",
+      "packages/state/shell_summary_tests.blood#shell summary: does not invent a view path from named-parameter Join-Path",
+      "packages/state/shell_summary_tests.blood#shell summary: does not treat a filtered pipeline before head as a file view",
+      "packages/state/shell_summary_tests.blood#shell summary: does not treat head byte windows as line views",
+      "packages/state/shell_summary_tests.blood#shell summary: does not treat ripgrep context-count options as the pattern",
+      "packages/state/shell_summary_tests.blood#shell summary: empty array",
+      "packages/state/shell_summary_tests.blood#shell summary: falls back to heuristics without actions",
+      "packages/state/shell_summary_tests.blood#shell summary: handles grep -e PATTERN form",
+      "packages/state/shell_summary_tests.blood#shell summary: joins multiple read actions into one view title",
+      "packages/state/shell_summary_tests.blood#shell summary: keeps grep option values out of the pattern",
+      "packages/state/shell_summary_tests.blood#shell summary: keeps grep piped through head as a search, not a view",
+      "packages/state/shell_summary_tests.blood#shell summary: labels blank and pipe-only commands without crashing",
+      "packages/state/shell_summary_tests.blood#shell summary: labels oxfmt via pnpm exec",
+      "packages/state/shell_summary_tests.blood#shell summary: list with default path",
+      "packages/state/shell_summary_tests.blood#shell summary: list with explicit path",
+      "packages/state/shell_summary_tests.blood#shell summary: marks git commands with git intent",
+      "packages/state/shell_summary_tests.blood#shell summary: marks read paths containing variables as non-file paths",
+      "packages/state/shell_summary_tests.blood#shell summary: path without a query",
+      "packages/state/shell_summary_tests.blood#shell summary: path-like string (19 chars)",
+      "packages/state/shell_summary_tests.blood#shell summary: path-like string (21 chars)",
+      "packages/state/shell_summary_tests.blood#shell summary: prefers provider actions over command-line heuristics",
+      "packages/state/shell_summary_tests.blood#shell summary: preserves Windows paths containing a backslash followed by n inside double-quoted -Command",
+      "packages/state/shell_summary_tests.blood#shell summary: preserves Windows paths in PowerShell Get-Content -LiteralPath",
+      "packages/state/shell_summary_tests.blood#shell summary: query without a path",
+      "packages/state/shell_summary_tests.blood#shell summary: rejects scripts containing non-view cmdlets",
+      "packages/state/shell_summary_tests.blood#shell summary: resolves Join-Path variable assignments into a ranged view",
+      "packages/state/shell_summary_tests.blood#shell summary: resolves environment variable paths literally with filePath disabled",
+      "packages/state/shell_summary_tests.blood#shell summary: skips shell redirections when locating the head file operand",
+      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd …; before intent",
+      "packages/state/shell_summary_tests.blood#shell summary: summarizes mixed actions as first title plus a count",
+      "packages/state/shell_summary_tests.blood#shell summary: undefined",
+      "packages/state/shell_summary_tests.blood#shell summary: unescapes double-quoted -Command without mangling backslash paths",
+      "packages/state/shell_summary_tests.blood#shell summary: uses Check: for lint/typecheck scripts",
+      "packages/state/shell_summary_tests.blood#shell summary: uses the full scoped message plus count for repeated patterns with one scope"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/commandSummary.test.ts": {
+        "digest": "5c5f0feef277ffe7103de2d156045a2eea7fd3c26a0fdf6dba283c911a7e3ed3",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+          48, 49, 50, 51, 52, 53
+        ]
+      }
+    }
   }
 }

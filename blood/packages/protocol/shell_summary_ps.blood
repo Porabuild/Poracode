@@ -1,0 +1,279 @@
+namespace protocol
+
+const SS_PS_MAX_DEPTH: u64 = 32
+
+priv fn ss_ps_boundary_after(s: str, at: u64) -> bool {
+    if at >= s.len() { return true }
+    let d = std.text.decode_char(s, at)
+    !ss_ascii_word(d.c)
+}
+
+priv fn ss_ps_get_content_prefix(s: str) -> bool {
+    if ss_starts_with_fold(s, "get-content") && ss_ps_boundary_after(s, 11) { return true }
+    if ss_starts_with_fold(s, "gc") && ss_ps_boundary_after(s, 2) { return true }
+    false
+}
+
+priv fn ss_ps_select_prefix(s: str) -> bool {
+    if ss_starts_with_fold(s, "select-object") && ss_ps_boundary_after(s, 13) { return true }
+    if ss_starts_with_fold(s, "select") && ss_ps_boundary_after(s, 6) { return true }
+    false
+}
+
+priv fn ss_ps_get_content_consumes(option: str) -> bool {
+    match option {
+        "-encoding" | "-filter" | "-include" | "-exclude" | "-readcount" | "-totalcount" |
+        "-tail" | "-delimiter" | "-stream" | "-credential" => true
+        _ => false
+    }
+}
+
+priv fn ss_ps_is_bare_cmdlet_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    let first = path.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    let i = 1u64
+    while i < path.len() && ((path.byte(i) >= 65 && path.byte(i) <= 90) ||
+        (path.byte(i) >= 97 && path.byte(i) <= 122) ||
+        (path.byte(i) >= 48 && path.byte(i) <= 57)) {
+        i += 1
+    }
+    let groups = 0u64
+    while i < path.len() {
+        if path.byte(i) != 45 { return false }
+        i += 1
+        let start = i
+        while i < path.len() && ((path.byte(i) >= 65 && path.byte(i) <= 90) ||
+            (path.byte(i) >= 97 && path.byte(i) <= 122) ||
+            (path.byte(i) >= 48 && path.byte(i) <= 57)) {
+            i += 1
+        }
+        if i == start { return false }
+        groups += 1
+    }
+    groups >= 1
+}
+
+priv fn ss_ps_resolved_path(path: str) -> bool {
+    let i = 0u64
+    let n = path.len()
+    while i < n {
+        let b = path.byte(i)
+        if b == 36 {
+            if !ss_starts_with_fold_at(path, i, r"$env:") { return false }
+            let name_start = i + 5
+            if name_start >= n { return false }
+            let c = path.byte(name_start)
+            if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95) { return false }
+            let p = name_start + 1
+            while p < n && ss_ascii_word_byte(path.byte(p)) { p += 1 }
+            i = p
+            continue
+        }
+        if b == 40 { return false }
+        let d = std.text.decode_char(path, i)
+        i += d.len
+    }
+    true
+}
+
+priv fn ss_ps_read_quoted(expr: str) -> Option<str> {
+    if expr.is_empty() { return .None }
+    let quote = expr.byte(0)
+    if quote != 39 && quote != 34 { return .None }
+    let out = ""
+    let i = 1u64
+    let n = expr.len()
+    while i < n {
+        let d = std.text.decode_char(expr, i)
+        let ch = d.c
+        if quote == 39 {
+            if ch == '\'' {
+                if i + d.len < n && expr.byte(i + d.len) == 39 {
+                    out.push("'")
+                    i += d.len + 1
+                    continue
+                }
+                i += d.len
+                break
+            }
+            std.text.push_scalar(mut out, ch)
+            i += d.len
+            continue
+        }
+        if ch == '`' {
+            if i + d.len < n {
+                let next = std.text.decode_char(expr, i + d.len)
+                std.text.push_scalar(mut out, next.c)
+                i += d.len + next.len
+                continue
+            }
+            i += d.len
+            continue
+        }
+        if ch == '"' {
+            i += d.len
+            break
+        }
+        std.text.push_scalar(mut out, ch)
+        i += d.len
+    }
+    if trim_js(expr[i..n]).is_empty() { return .Some(out) }
+    .None
+}
+
+priv fn ss_ps_is_wrapped(expr: str) -> bool {
+    if expr.len() < 2 || expr.byte(0) != 40 || expr.byte(expr.len() - 1) != 41 { return false }
+    let depth: i64 = 0
+    let single = false
+    let double = false
+    let i = 0u64
+    let n = expr.len()
+    while i < n {
+        let d = std.text.decode_char(expr, i)
+        let ch = d.c
+        if single {
+            if ch == '\'' { single = false }
+            i += d.len
+            continue
+        }
+        if double {
+            if ch == '`' {
+                if i + d.len < n {
+                    let next = std.text.decode_char(expr, i + d.len)
+                    i += d.len + next.len
+                    continue
+                }
+                i += d.len
+                continue
+            }
+            if ch == '"' { double = false }
+            i += d.len
+            continue
+        }
+        if ch == '\'' {
+            single = true
+            i += d.len
+            continue
+        }
+        if ch == '"' {
+            double = true
+            i += d.len
+            continue
+        }
+        if ch == '(' { depth += 1 }
+        if ch == ')' {
+            depth -= 1
+            if depth == 0 && i + d.len < n { return false }
+        }
+        i += d.len
+    }
+    depth == 0
+}
+
+priv fn ss_ps_strip_leading_dot_slash(text: str) -> str {
+    if text.len() >= 2 && text.byte(0) == 46 && (text.byte(1) == 47 || text.byte(1) == 92) {
+        return text[2..text.len()].clone()
+    }
+    text.clone()
+}
+
+priv fn ss_ps_resolve_path(raw_expr: str, variables: Map<str, str>, depth: u64) -> Option<str> {
+    if depth > SS_PS_MAX_DEPTH { return .None }
+    let initial = trim_js(raw_expr)
+    let trimmed_end = initial.len()
+    while trimmed_end > 0 && initial.byte(trimmed_end - 1) == 59 { trimmed_end -= 1 }
+    let current0 = trim_js(initial[0..trimmed_end])
+    // Unwrap balanced parentheses iteratively with a fixed guard.
+    let current = current0
+    let guard = 0u64
+    while ss_ps_is_wrapped(current) && guard < 256 {
+        current = trim_js(current[1..current.len() - 1])
+        guard += 1
+    }
+    if current.is_empty() { return .None }
+    let current2 = trim_js(ss_ps_strip_leading_dot_slash(current))
+    if current2.is_empty() { return .None }
+
+    if ss_ps_read_quoted(current2) is .Some(quoted) {
+        return .Some(ss_ps_strip_leading_dot_slash(quoted))
+    }
+
+    if ss_starts_with_fold(current2, "join-path") && ss_ps_boundary_after(current2, 9) {
+        let args_text = current2[9..current2.len()]
+        let tokens = ss_ps_split_expr_words(args_text)
+        if tokens.is_empty() { return .None }
+        let parts: Vec<str> = []
+        for token in tokens {
+            if token.starts_with("-") { return .None }
+            let .Some(resolved) = ss_ps_resolve_path(token, variables, depth + 1) else {
+                return .None
+            }
+            parts.push(move resolved)
+        }
+        let joined = std.text.join(parts, "/")
+        return .Some(ss_ps_strip_leading_dot_slash(joined))
+    }
+
+    if ss_starts_with_fold(current2, r"$env:") { return .Some(current2.clone()) }
+    if ss_eq_fold(current2, "get-location") || ss_eq_fold(current2, r"$pwd") || current2 == "." {
+        return .Some(".")
+    }
+
+    if current2.starts_with("$") && current2.len() >= 2 {
+        let first = current2.byte(1)
+        if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95 {
+            let p = 2u64
+            while p < current2.len() && ss_ascii_word_byte(current2.byte(p)) { p += 1 }
+            if p == current2.len() {
+                let key = std.text.lower(current2[1..p])
+                if variables.get_cloned_str(key) is .Some(found) { return .Some(found) }
+                return .None
+            }
+        }
+    }
+
+    for cp in current2.chars() {
+        if cp == '(' || js_space(cp) { return .None }
+    }
+    .Some(current2)
+}
+
+priv fn ss_ps_resolve_operand(value: Option<str>, variables: Option<Map<str, str>>) -> Option<str> {
+    if value is .Some(text) {
+        if text.is_empty() { return .None }
+        if variables is .Some(map) {
+            if map.get_cloned_str(std.text.lower(text)) is .Some(found) { return .Some(found) }
+        }
+        return .Some(text.clone())
+    }
+    .None
+}
+
+priv fn ss_ps_extract_path(words: Vec<str>, variables: Option<Map<str, str>>) -> Option<str> {
+    if words.is_empty() { return .None }
+    let executable = ss_executable(words[0])
+    if executable != "get-content" && executable != "gc" { return .None }
+    let i = 1u64
+    while i < words.len() {
+        let word = words[i]
+        let lower = std.text.lower(word)
+        if lower == "-path" || lower == "-literalpath" {
+            let next: Option<str> = if i + 1 < words.len() { .Some(words[i + 1].clone()) } else { .None }
+            return ss_ps_resolve_operand(next, variables)
+        }
+        if lower.starts_with("-path:") {
+            return ss_ps_resolve_operand(.Some(word[6..word.len()].clone()), variables)
+        }
+        if lower.starts_with("-literalpath:") {
+            return ss_ps_resolve_operand(.Some(word[13..word.len()].clone()), variables)
+        }
+        if word.starts_with("-") {
+            if ss_ps_get_content_consumes(lower) { i += 1 }
+            i += 1
+            continue
+        }
+        return ss_ps_resolve_operand(.Some(word.clone()), variables)
+    }
+    .None
+}

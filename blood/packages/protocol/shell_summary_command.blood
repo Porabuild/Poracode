@@ -1,0 +1,313 @@
+namespace protocol
+
+const SS_TITLE_LIMIT: u64 = 120
+const SS_INLINE_TITLE_LIMIT: u64 = 72
+
+priv fn ss_collapse_whitespace(text: str) -> str {
+    let out = ""
+    let in_space = false
+    for ch in text.chars() {
+        if js_space(ch) {
+            if !in_space { out.push(" ") }
+            in_space = true
+            continue
+        }
+        std.text.push_scalar(mut out, ch)
+        in_space = false
+    }
+    move out
+}
+
+priv fn ss_slice_utf16_prefix(text: str, max_units: u64) -> str {
+    let out = ""
+    let units = 0u64
+    for ch in text.chars() {
+        let width = if ch > 65535 { 2u64 } else { 1u64 }
+        if units + width > max_units { break }
+        std.text.push_scalar(mut out, ch)
+        units += width
+    }
+    move out
+}
+
+priv fn ss_truncate_title(text: str, limit: u64) -> str {
+    if utf16_len(text) <= limit { return text.clone() }
+    let out = ss_slice_utf16_prefix(text, limit - 1)
+    out.push("…")
+    move out
+}
+
+/// Collapse whitespace and clip an inline command title on a scalar boundary.
+pub fn shell_summary_finalize_title(text: str) -> str {
+    let collapsed = ss_collapse_whitespace(trim_js(text))
+    ss_truncate_title(collapsed, SS_TITLE_LIMIT)
+}
+
+/// Last path segment for either slash style; trailing separators yield "".
+pub fn shell_summary_basename_from_path(path: str) -> str {
+    let cut = 0u64
+    let found = false
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 47 || b == 92 {
+            cut = i + 1
+            found = true
+        }
+    }
+    if found { path[cut..path.len()].clone() } else { path.clone() }
+}
+
+/// Absolute paths display by basename as search/list scope; relative paths stay.
+pub fn shell_summary_scope_display_path(path: str) -> str {
+    let absolute = path.starts_with("/") || path.starts_with("~") || path.starts_with("\\\\")
+    if !absolute && path.len() >= 3 {
+        let letter = path.byte(0)
+        let colon = path.byte(1)
+        let slash = path.byte(2)
+        if ((letter >= 65 && letter <= 90) || (letter >= 97 && letter <= 122)) && colon == 58 &&
+            (slash == 47 || slash == 92) {
+            absolute = true
+        }
+    }
+    if absolute { shell_summary_basename_from_path(path) } else { path.clone() }
+}
+
+priv fn ss_prev_scalar_start(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 {
+        i -= 1
+        if (s.byte(i) & 0xC0) != 0x80 { return i }
+    }
+    0
+}
+
+priv fn ss_prev_space(s: str, at: u64) -> bool {
+    if at == 0 { return false }
+    let start = ss_prev_scalar_start(s, at)
+    js_space(std.text.decode_char(s, start).c)
+}
+
+priv fn ss_skip_environment_setup(script: str) -> str {
+    let pos = 0u64
+    let exporting = false
+    let n = script.len()
+    while pos < n {
+        // `export` accepts only literal spaces and tabs after it.
+        if pos + 6 < n && std.text.matches_at(script, pos, "export") {
+            let p = pos + 6
+            let q = p
+            while q < n && (script.byte(q) == 32 || script.byte(q) == 9) { q += 1 }
+            if q > p {
+                exporting = true
+                pos = q
+            }
+        }
+
+        // Assignment word: NAME= followed by unquoted, escaped, or quoted value text.
+        let word_start = pos
+        if word_start >= n { return script.clone() }
+        let first = script.byte(word_start)
+        if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+            let rest = script[pos..n]
+            if exporting || rest.starts_with("#") || rest.starts_with(";") ||
+                rest.starts_with("&") || rest.starts_with("|") || rest.starts_with("<") ||
+                rest.starts_with(">") {
+                return script.clone()
+            }
+            return rest.clone()
+        }
+        let p = word_start + 1
+        while p < n && ss_ascii_word_byte(script.byte(p)) { p += 1 }
+        if p >= n || script.byte(p) != 61 {
+            let rest = script[pos..n]
+            if exporting || rest.starts_with("#") || rest.starts_with(";") ||
+                rest.starts_with("&") || rest.starts_with("|") || rest.starts_with("<") ||
+                rest.starts_with(">") {
+                return script.clone()
+            }
+            return rest.clone()
+        }
+        p += 1 // '='
+
+        // Value repetition. A failed quoted alternative leaves the value before it.
+        while p < n {
+            let d = std.text.decode_char(script, p)
+            let ch = d.c
+            if ch == '\\' {
+                if p + d.len < n {
+                    let next = std.text.decode_char(script, p + d.len)
+                    if ss_is_line_terminator(next.c) { break }
+                    p += d.len + next.len
+                    continue
+                }
+                break
+            }
+            if ch == '\'' {
+                let q = p + d.len
+                let closed = false
+                let r = q
+                while r < n {
+                    let inside = std.text.decode_char(script, r)
+                    if inside.c == '\'' {
+                        p = r + inside.len
+                        closed = true
+                        break
+                    }
+                    r += inside.len
+                }
+                if !closed { break }
+                continue
+            }
+            if ch == '"' {
+                let r = p + d.len
+                let closed = false
+                let bad = false
+                while r < n {
+                    let inside = std.text.decode_char(script, r)
+                    if inside.c == '\\' {
+                        if r + inside.len < n {
+                            let next = std.text.decode_char(script, r + inside.len)
+                            if ss_is_line_terminator(next.c) {
+                                bad = true
+                                break
+                            }
+                            r += inside.len + next.len
+                            continue
+                        }
+                        bad = true
+                        break
+                    }
+                    if inside.c == '"' {
+                        p = r + inside.len
+                        closed = true
+                        break
+                    }
+                    r += inside.len
+                }
+                if bad || !closed { break }
+                continue
+            }
+            let excluded = js_space(ch) || ch == '\'' || ch == '"' || ch == '\\' || ch == ';' ||
+                ch == '&' || ch == '|' || ch == '(' || ch == ')' || ch == '<' || ch == '>' ||
+                ch == '`'
+            if excluded { break }
+            p += d.len
+        }
+
+        let rest_start = p
+        // Optional separator: [ \t]*(?:;|&&|\n)\s*
+        let sep = rest_start
+        while sep < n && (script.byte(sep) == 32 || script.byte(sep) == 9) { sep += 1 }
+        let has_separator = sep < n && (script.byte(sep) == 59 ||
+            (script.byte(sep) == 38 && sep + 1 < n && script.byte(sep + 1) == 38) ||
+            script.byte(sep) == 10)
+        if has_separator {
+            let after = if script.byte(sep) == 38 { sep + 2 } else { sep + 1 }
+            pos = ss_skip_space(script, after)
+            exporting = false
+            continue
+        }
+        if rest_start < n && (script.byte(rest_start) == 32 || script.byte(rest_start) == 9) {
+            let q = rest_start
+            while q < n && (script.byte(q) == 32 || script.byte(q) == 9) { q += 1 }
+            pos = q
+            continue
+        }
+        return script.clone()
+    }
+    script.clone()
+}
+
+priv fn ss_extract_powershell_command_shell_word(s: str) -> Option<str> {
+    let words = shell_summary_split_shell_words(s)
+    let command_index = for i in 0..words.len() {
+        if std.text.lower(words[i]) == "-command" { break i }
+    } else { words.len() }
+    if command_index + 1 >= words.len() { return .None }
+    let command = words[command_index + 1]
+    if trim_js(command).is_empty() { return .None }
+    .Some(command.clone())
+}
+
+priv fn ss_extract_powershell_quoted_command(s: str) -> Option<str> {
+    let n = s.len()
+    let search = 0u64
+    while ss_find_fold(s, "-command", search) is .Some(idx) {
+        let after = ss_skip_space(s, idx + 8)
+        if after == idx + 8 || after >= n || s.byte(after) != 39 {
+            search = idx + 1
+            continue
+        }
+        let out = ""
+        let j = after + 1
+        let closed = false
+        while j < n {
+            if s.byte(j) == 39 {
+                if j + 1 < n && s.byte(j + 1) == 39 {
+                    out.push("'")
+                    j += 2
+                    continue
+                }
+                j += 1
+                closed = true
+                break
+            }
+            let d = std.text.decode_char(s, j)
+            std.text.push_scalar(mut out, d.c)
+            j += d.len
+        }
+        if !closed {
+            search = idx + 1
+            continue
+        }
+        if j < n && (s.byte(j) == 39 || s.byte(j) == 34) {
+            if ss_extract_powershell_command_shell_word(s) is .Some(joined) {
+                if !joined.is_empty() { return .Some(joined) }
+            }
+        }
+        return .Some(out)
+    }
+
+    let search_dq = 0u64
+    while ss_find_fold(s, "-command", search_dq) is .Some(idx) {
+        let after = ss_skip_space(s, idx + 8)
+        if after == idx + 8 || after >= n || s.byte(after) != 34 {
+            search_dq = idx + 1
+            continue
+        }
+        let out = ""
+        let j = after + 1
+        let closed = false
+        let bad = false
+        while j < n {
+            let b = s.byte(j)
+            if b == 34 {
+                j += 1
+                closed = true
+                break
+            }
+            if b == 92 {
+                if j + 1 >= n { bad = true; break }
+                let next = std.text.decode_char(s, j + 1)
+                if ss_is_line_terminator(next.c) { bad = true; break }
+                if next.c == '$' || next.c == '`' || next.c == '"' || next.c == '\\' {
+                    std.text.push_scalar(mut out, next.c)
+                } else {
+                    out.push("\\")
+                    std.text.push_scalar(mut out, next.c)
+                }
+                j += 1 + next.len
+                continue
+            }
+            let d = std.text.decode_char(s, j)
+            std.text.push_scalar(mut out, d.c)
+            j += d.len
+        }
+        if bad || !closed {
+            search_dq = idx + 1
+            continue
+        }
+        return .Some(out)
+    }
+    .None
+}
