@@ -1,0 +1,283 @@
+/// Hook-level lifecycle for host-scoped Git refresh: effect activation and
+/// teardown, per-project run fences, watch ownership, watcher debounce and
+/// follow-up details timers, startup grace/fetch capacity, WSL status polling
+/// and input-diff subscriptions. All time comes from injected `now_ms`.
+namespace state
+
+priv fn gr_hook_location_key(location: GitRefreshLocation) -> str {
+    if location.kind == "wsl" {
+        "wsl:${location.distro}:${location.linux_path}:${location.unc_path}"
+    } else if location.kind == "windows" {
+        "windows:${location.path}"
+    } else {
+        "posix:${location.path}"
+    }
+}
+
+pub fn git_refresh_scope_key(world: GitRefreshWorld) -> str {
+    let scope = world.ui.scope_project
+    if !scope.is_empty() {
+        for project in world.projects {
+            if project.id == scope {
+                if project.disabled { return "" }
+                return "${project.id}:${gr_hook_location_key(project.location)}"
+            }
+        }
+        return ""
+    }
+    let keys: Vec<str> = []
+    for project in world.projects {
+        if project.disabled { continue }
+        keys.push("${project.id}:${gr_hook_location_key(project.location)}")
+    }
+    keys.sort_by { left, right => std.text.cmp(left, right) }
+    let out = ""
+    for i in 0..keys.len() {
+        if i > 0 { out.push("|") }
+        out.push(keys[i])
+    }
+    move out
+}
+
+priv fn gr_hook_owns(world: GitRefreshWorld) -> bool {
+    world.ui.window_kind != "thread"
+}
+
+priv fn gr_hook_effect_projects(world: GitRefreshWorld) -> Vec<str> {
+    let result: Vec<str> = []
+    let scope = world.ui.scope_project
+    for project in world.projects {
+        if project.disabled { continue }
+        if !scope.is_empty() && project.id != scope { continue }
+        result.push(project.id.clone())
+    }
+    move result
+}
+
+priv fn gr_hook_reachable_effect_projects(world: GitRefreshWorld) -> Vec<str> {
+    let result: Vec<str> = []
+    for project_id in gr_hook_effect_projects(world) {
+        let .Some(project) = git_refresh_world_project(project_id, world) else { continue }
+        if git_refresh_remote_reachable(project, world) { result.push(project.id) }
+    }
+    move result
+}
+
+priv fn gr_release_project_watch(mut g: GitRefresh, project_id: str, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    if !gr_hook_owns(world) { return }
+    if git_refresh_world_project(project_id, world) is .Some(project) {
+        if !git_refresh_remote_reachable(project, world) { return }
+    }
+    let _ = gr_issue(mut g, mut out
+        GitRefreshCall { kind: .UnwatchProject, project: project_id.clone() }
+        "check", 0, "unwatch", 0)
+}
+
+priv fn gr_clear_project_timers(mut g: GitRefresh, project_id: str) {
+    let _ = g.debounce_scopes.remove(project_id)
+    let _ = g.debounce_due.remove(project_id)
+    let _ = g.details_scopes.remove(project_id)
+    let _ = g.details_due.remove(project_id)
+}
+
+/// Full teardown of the current effect run. Stops every scheduled timer
+/// releases reachable project watches, clears per-project scheduler state and
+/// settles jobs that were waiting on a retired refresh; a pending host call
+/// keeps its queue slot until its reply arrives.
+priv fn gr_effect_teardown(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    g.effect_active = false
+    // Release watches owned by this surface for reachable projects.
+    for project_id in g.active_projects.clone() {
+        gr_release_project_watch(mut g, project_id, world, mut out)
+    }
+    g.project_runs = std.OrderedMap.new<str, u64>()
+    g.active_projects = []
+    g.effect_projects = []
+    g.watched_project_ids = []
+    g.local_status_watches = []
+    g.native_wsl_watches = std.OrderedMap.new<str, Vec<str>>()
+    g.wsl_fallback = []
+    g.wsl_poll_due = 0
+    g.startup_settled = false
+    g.startup_due = 0
+    g.startup_fetches = []
+    g.initialized_projects = []
+    g.debounce_scopes = std.OrderedMap.new<str, GrWatcherScope>()
+    g.debounce_due = std.OrderedMap.new<str, u64>()
+    g.details_scopes = std.OrderedMap.new<str, GrWatcherScope>()
+    g.details_due = std.OrderedMap.new<str, u64>()
+    g.pending_pr_projects = []
+    g.pending_pr_queued = []
+    g.pending_pr.clear()
+    g.pending_pr_active = 0
+    g.post_push.clear()
+    // Settle initial jobs that were waiting on a refresh run we are dropping.
+    let waiting: Vec<u64> = []
+    for i in 0..g.jobs.len() {
+        if g.jobs[i].state == "waiting_refresh" { waiting.push(g.jobs[i].id) }
+    }
+    let none: Vec<str> = []
+    git_refresh_cleanup(mut g, none)
+    for job_id in waiting {
+        gr_job_initial_refresh_done(mut g, job_id, world, now_ms, mut out)
+    }
+}
+
+/// Activate or reconcile the hook effect for the current app/host inputs.
+/// Reruns only when the scoped active-project key or hydration changes.
+pub fn git_refresh_effect_sync(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if !world.ui.hydrated {
+        if g.effect_active { gr_effect_teardown(mut g, world, now_ms, mut out) }
+        g.effect_key = ""
+        return move out
+    }
+    let key = git_refresh_scope_key(world)
+    if g.effect_active && g.effect_key == key { return move out }
+    if g.effect_active { gr_effect_teardown(mut g, world, now_ms, mut out) }
+    g.effect_active = true
+    g.effect_id += 1
+    g.effect_key = key
+    g.effect_scope = world.ui.scope_project.clone()
+    g.effect_started = now_ms
+    g.startup_settled = false
+    g.startup_due = now_ms + GIT_REFRESH_STARTUP_MS
+    g.startup_fetches = []
+    g.initialized_projects = []
+    g.watched_project_ids = []
+    g.local_status_watches = []
+    g.native_wsl_watches = std.OrderedMap.new<str, Vec<str>>()
+    g.wsl_fallback = []
+    g.wsl_poll_due = 0
+    g.debounce_scopes = std.OrderedMap.new<str, GrWatcherScope>()
+    g.debounce_due = std.OrderedMap.new<str, u64>()
+    g.details_scopes = std.OrderedMap.new<str, GrWatcherScope>()
+    g.details_due = std.OrderedMap.new<str, u64>()
+    g.effect_projects = gr_hook_effect_projects(world)
+    g.active_projects = gr_hook_reachable_effect_projects(world)
+    g.project_runs = std.OrderedMap.new<str, u64>()
+    for project_id in g.active_projects.clone() {
+        let _ = gr_hook_add_refresh_fence(mut g, project_id)
+    }
+    gr_hook_sync_active_worktrees(mut g, world, now_ms, mut out)
+    for project_id in g.active_projects.clone() {
+        gr_hook_enqueue_initial(mut g, project_id, world, now_ms, mut out)
+    }
+    move out
+}
+
+/// Cleanup + release watches when the hook effect unmounts.
+pub fn git_refresh_effect_unmount(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if g.effect_active {
+        gr_effect_teardown(mut g, world, now_ms, mut out)
+        g.effect_key = ""
+    }
+    move out
+}
+
+/// React to host reachability transitions without rerunning the effect for
+/// unaffected projects: added reachable projects get a fresh run fence and
+/// initial job; removed projects lose their run fence and eligible watches.
+pub fn git_refresh_reachability_sync(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if !g.effect_active { return move out }
+    let next_projects = gr_hook_reachable_effect_projects(world)
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    for project_id in next_projects.clone() {
+        if !g.project_runs.contains(project_id.clone()) { added.push(project_id.clone()) }
+    }
+    for project_id in g.active_projects.clone() {
+        if !next_projects.contains(project_id) { removed.push(project_id.clone()) }
+    }
+    if added.is_empty() && removed.is_empty() { return move out }
+    g.active_projects = next_projects.clone()
+    for project_id in removed.clone() {
+        let _ = g.project_runs.remove(project_id.clone())
+        let _ = gr_vec_remove(mut g.watched_project_ids, project_id)
+        let _ = gr_vec_remove(mut g.local_status_watches, project_id)
+        let _ = g.native_wsl_watches.remove(project_id.clone())
+        gr_clear_project_timers(mut g, project_id)
+        let _ = gr_vec_remove(mut g.initialized_projects, project_id)
+        gr_release_project_watch(mut g, project_id, world, mut out)
+    }
+    // Remember runs of removed projects whose initial jobs were waiting.
+    let orphan_jobs: Vec<u64> = []
+    for token in g.refresh_runs.keys() {
+        let .Some(run) = g.refresh_runs.get_view(token) else { continue }
+        if removed.contains(run.project) && run.job != 0 { orphan_jobs.push(run.job) }
+    }
+    git_refresh_cleanup(mut g, next_projects)
+    for job_id in orphan_jobs {
+        gr_job_initial_refresh_done(mut g, job_id, world, now_ms, mut out)
+    }
+    for project_id in added {
+        let _ = gr_hook_add_refresh_fence(mut g, project_id)
+        gr_hook_enqueue_initial(mut g, project_id, world, now_ms, mut out)
+    }
+    gr_hook_sync_active_worktrees(mut g, world, now_ms, mut out)
+    move out
+}
+
+/// Hook `syncActiveWorktrees`: reconcile watched worktrees, pending PR
+/// targets and WSL polling for the current active project list.
+priv fn gr_hook_sync_active_worktrees(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    if !g.effect_active { return }
+    for project_id in g.active_projects.clone() {
+        if g.watched_project_ids.contains(project_id.clone()) {
+            let _ = gr_sync_watched_worktrees(mut g, project_id, world, mut out)
+        }
+    }
+    gr_pr_pending_sync(mut g, g.active_projects.clone(), world, now_ms, mut out)
+    gr_hook_sync_wsl(mut g, world, now_ms)
+}
+
+/// Public worktree-watch reconciliation for the effect (used on panel
+/// terminal, settings and auxiliary-window changes).
+pub fn git_refresh_sync_worktree_watches(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if g.effect_active { gr_hook_sync_active_worktrees(mut g, world, now_ms, mut out) }
+    move out
+}
+
+/// Sync watches and prefetch all active projects (projects, sidebar and
+/// experiment store changes).
+pub fn git_refresh_sync_and_prefetch(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if !g.effect_active { return move out }
+    gr_hook_sync_active_worktrees(mut g, world, now_ms, mut out)
+    gr_pr_prefetch_visible(mut g, [], false, world, now_ms, mut out)
+    move out
+}
+
+/// Watched worktrees for one project (single-project calls, including a
+/// detached thread window which reads without replacing shared watches).
+pub fn git_refresh_sync_watched_worktree(mut g: GitRefresh, project_id: str, world: GitRefreshWorld) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    let _ = gr_sync_watched_worktrees(mut g, project_id, world, mut out)
+    move out
+}
+
+priv fn gr_sync_watched_worktrees(mut g: GitRefresh, project_id: str, world: GitRefreshWorld, mut out: GitRefreshOutput) -> Vec<str> {
+    let worktree_paths = git_refresh_active_worktree_paths(project_id, world)
+    out.worktree_syncs.push(project_id.clone())
+    if !gr_hook_owns(world) { return worktree_paths }
+    let signature = ""
+    for i in 0..worktree_paths.len() {
+        if i > 0 { signature.push("\x00") }
+        signature.push(worktree_paths[i])
+    }
+    let changed = if g.watched_worktree_paths.get_view(project_id) is .Some(previous) {
+        previous != signature
+    } else { true }
+    if changed {
+        let _ = g.watched_worktree_paths.insert(project_id.clone(), signature)
+        let _ = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .WatchWorktrees, project: project_id.clone(), paths: worktree_paths.clone() }
+            "check", 0, "watch_worktrees", 0)
+    }
+    worktree_paths
+}
+
+// ---- input diffs and supervisor events ----------------------------------------

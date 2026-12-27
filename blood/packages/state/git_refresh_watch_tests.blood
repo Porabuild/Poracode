@@ -1,0 +1,274 @@
+namespace state
+
+test "worktree watcher statuses refresh ahead of the cache, skip main status and keep hidden rows lightweight" {
+    // Thread worktree statuses resolve before the full worktree catalog catches up.
+    let world = gt_world([gt_project("p1")])
+    let t1 = gt_thread("t1", "p1", "/repo-wt", "feature/wt")
+    let hidden = gt_thread("t-hidden", "p1", "/repo-hidden", "feature/hidden")
+    hidden.updated_at = "2026-04-03T00:00:00.000Z"
+    world.threads = [t1.clone(), hidden.clone()]
+    let _ = world.worktrees.insert("p1", [gt_wt("/repo", "main", true), gt_wt("/repo-old", "feature/old", false)])
+    let _ = world.sidebar.thread_list_limits.insert("p1", 1)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, GitRefreshOptions {}, world, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    assert status_call.detail is .Some(detail) && detail == "summary"
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt"] && batch.detail is .Some(detail) && detail == "summary"
+    let wt_status = gt_full_status("feature/wt", 3, 1, [], [gt_file("src/changed.ts", false, 3, 1)])
+    let _ = git_refresh_complete_call(mut g, status_call.id, gt_status_reply(gt_status()), world, 10)
+    let out = git_refresh_complete_call(mut g, batch.id, gt_wt_reply([gt_wt_entry("/repo-wt", wt_status)]), world, 10)
+    git_refresh_apply(mut world, out)
+    if world.worktree_statuses.get_view("/repo-wt") is .Some(stored) {
+        assert stored.branch == "feature/wt" && stored.additions == 3 && stored.unstaged.len() == 1
+    } else { assert false }
+    // Scoped worktree watcher skips main-checkout status.
+    let world2 = gt_world([gt_project("p1")])
+    let t2 = gt_thread("t2", "p1", "/repo-wt-2", "feature/wt-2")
+    world2.threads = [t1.clone(), t2]
+    let _ = world2.sidebar.thread_list_limits.insert("p1", 10)
+    let g2 = git_refresh_new("host-a", 1)
+    let options = GitRefreshOptions { has_worktree_paths: true, worktree_paths: ["/repo-wt-2"], include_main_status: .Some(false) }
+    let out = git_refresh_refresh_project(mut g2, world2.projects[0].clone(), .Watcher, .Status, options, world2, 0)
+    assert gt_count(out, .GitStatus) == 0
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt-2"] && batch.detail is .Some(detail) && detail == "summary"
+    // Cached repository watcher refreshes stay status-only for both scopes.
+    let world3 = gt_world([gt_project("p1")])
+    world3.threads = [t1.clone(), hidden.clone()]
+    let _ = world3.statuses.insert("p1", gt_status())
+    world3.panel = GitRefreshPanel { git_review_project: "p1", git_review_worktree: "", git_review_as_panel: true, right_panel_tab: "git" }
+    assert git_refresh_watcher_mode("p1", world3) is .Status
+    let g3 = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g3, world3.projects[0].clone(), .Watcher, .Status, GitRefreshOptions {}, world3, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    assert status_call.detail is .Some(detail) && detail == "full"
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-hidden", "/repo-wt"] && batch.detail is .Some(detail) && detail == "summary"
+    assert gt_count(out, .ListBranches) == 0 && gt_count(out, .ListWorktrees) == 0 && gt_count(out, .ProjectSnapshot) == 0
+    let world4 = gt_world([gt_project("p1")])
+    world4.threads = [t1.clone(), hidden.clone()]
+    let _ = world4.statuses.insert("p1", gt_status())
+    world4.panel = GitRefreshPanel { git_review_project: "p1", git_review_worktree: "/repo-wt", git_review_as_panel: true, right_panel_tab: "git" }
+    let g4 = git_refresh_new("host-a", 1)
+    let options = GitRefreshOptions { has_worktree_paths: true, worktree_paths: ["/repo-wt"], include_main_status: .Some(false) }
+    let out = git_refresh_refresh_project(mut g4, world4.projects[0].clone(), .Watcher, .Status, options, world4, 0)
+    assert gt_count(out, .GitStatus) == 0
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt"] && batch.detail is .Some(detail) && detail == "full"
+}
+
+test "watcher status detail follows review visibility for main and worktree roots across surfaces" {
+    let six: Vec<GitRefreshThread> = []
+    for i in 0..6u64 {
+        six.push(gt_thread("watcher-$i", "p1", "/repo-wt-$i", "feature/wt-$i"))
+    }
+    for open in [false, true] {
+        let world = gt_world([gt_project("p1")])
+        world.threads = six.clone()
+        world.view = GitRefreshView { kind: "thread", panes: ["watcher-0"] }
+        world.panel = GitRefreshPanel {
+            git_review_project: "p1", git_review_worktree: "/repo-wt-0"
+            git_review_as_panel: open, right_panel_tab: "git"
+        }
+        let g = git_refresh_new("host-a", 1)
+        let details: Vec<str> = []
+        for i in 0..6u64 {
+            let options = GitRefreshOptions {
+                has_worktree_paths: true, worktree_paths: ["/repo-wt-$i"], include_main_status: .Some(false)
+            }
+            let out = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, options, world, 100 + i)
+            let batch = gt_call1(out, .WorktreeStatusBatch)
+            assert batch.paths == ["/repo-wt-$i"]
+            details.push(batch.detail ?? "")
+            let done = git_refresh_complete_call(mut g, batch.id, gt_wt_reply([]), world, 100 + i)
+            assert !git_refresh_refreshing(g, "p1")
+            let _ = done
+        }
+        assert details[0] == if open { "full" } else { "summary" }
+        for i in 1..6u64 { assert details[i] == "summary" }
+    }
+    // Hidden roots remain summary; full is requested only for the visible root.
+    let world = gt_world([gt_project("p1")])
+    let t1 = gt_thread("t1", "p1", "/repo-wt", "feature/wt")
+    let hidden = gt_thread("t-hidden", "p1", "/repo-hidden", "feature/hidden")
+    world.threads = [t1.clone(), hidden.clone()]
+    world.panel = GitRefreshPanel { git_review_project: "p1", git_review_worktree: "", git_review_as_panel: true, right_panel_tab: "git" }
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, GitRefreshOptions {}, world, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    assert status_call.detail is .Some(detail) && detail == "full"
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-hidden", "/repo-wt"] && batch.detail is .Some(detail) && detail == "summary"
+    let _ = git_refresh_complete_call(mut g, status_call.id, gt_status_reply(gt_status()), world, 0)
+    let _ = git_refresh_complete_call(mut g, batch.id, gt_wt_reply([]), world, 0)
+    let world_wt = gt_world([gt_project("p1")])
+    world_wt.threads = [t1.clone(), hidden.clone()]
+    world_wt.panel = GitRefreshPanel { git_review_project: "p1", git_review_worktree: "/repo-wt", git_review_as_panel: true, right_panel_tab: "git" }
+    let g_wt = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g_wt, world_wt.projects[0].clone(), .Watcher, .Status, GitRefreshOptions {}, world_wt, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    assert status_call.detail is .Some(detail) && detail == "summary"
+    let batches = gt_calls(out, .WorktreeStatusBatch)
+    assert batches.len() == 2
+}
+
+test "review visibility uses surfaces, terminal docking and compact rendered pages rather than stale docks" {
+    let surfaces: Vec<str> = ["overlay", "split", "bottom", "hidden", "other-project"]
+    for surface in surfaces {
+        let world = gt_world([gt_project("p1")])
+        world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+        world.terminal.position = "bottom"
+        world.panel = GitRefreshPanel {
+            git_review_project: if surface == "other-project" { "p2" } else { "p1" }
+            git_review_worktree: "/repo-wt", git_review_as_panel: true
+            git_overlay_open: surface == "overlay"
+            right_panel_tab: if surface == "other-project" { "git" } else { "files" }
+            right_panel_split_git: surface == "split"
+            bottom_left_git: surface == "bottom"
+        }
+        let visible = git_refresh_review_root_visible(world, "p1", "/repo-wt")
+        assert visible == (surface == "overlay" || surface == "split" || surface == "bottom")
+        let g = git_refresh_new("host-a", 1)
+        let options = GitRefreshOptions { has_worktree_paths: true, worktree_paths: ["/repo-wt"], include_main_status: .Some(false) }
+        let out = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, options, world, 0)
+        let batch = gt_call1(out, .WorktreeStatusBatch)
+        assert batch.detail is .Some(detail) && detail == if visible { "full" } else { "summary" }
+    }
+    // Compact uses the rendered phone workspace; a terminal dock alone does not count.
+    let compact_cases = [
+        ("workspace", "git", false, "full")
+        ("workspace", "files", false, "summary")
+        ("settings", "git", false, "summary")
+        ("githubActions", "git", false, "summary")
+        ("", "git", false, "summary")
+        ("settings", "files", true, "full")
+    ]
+    for item in compact_cases {
+        let page = item.0.clone()
+        let tab = item.1.clone()
+        let overlay = item.2
+        let expected = item.3.clone()
+        let world = gt_world([gt_project("p1")])
+        world.ui.compact = true
+        world.terminal.position = "bottom"
+        world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+        world.panel = GitRefreshPanel {
+            git_review_project: "p1", git_review_worktree: "/repo-wt", git_review_as_panel: true
+            git_overlay_open: overlay, mobile_utility_page: page, right_panel_tab: tab
+            right_panel_split_git: true, bottom_left_git: true
+        }
+        let visible = git_refresh_review_root_visible(world, "p1", "/repo-wt")
+        assert visible == (expected == "full")
+        let g = git_refresh_new("host-a", 1)
+        let options = GitRefreshOptions { has_worktree_paths: true, worktree_paths: ["/repo-wt"], include_main_status: .Some(false) }
+        let out = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, options, world, 0)
+        let batch = gt_call1(out, .WorktreeStatusBatch)
+        assert batch.detail is .Some(detail) && detail == expected
+        // A buffer summary is discarded when the compact review opens and hydrates.
+        let world2 = gt_world([gt_project("p1")])
+        world2.ui.compact = true
+        world2.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+        let g2 = git_refresh_new("host-a", 1)
+        let start = git_refresh_refresh_project(mut g2, world2.projects[0].clone(), .Watcher, .Status, options, world2, 0)
+        let pending = gt_call1(start, .WorktreeStatusBatch)
+        world2.panel = GitRefreshPanel {
+            git_review_project: "p1", git_review_worktree: "/repo-wt", git_review_as_panel: true
+            mobile_utility_page: "workspace", right_panel_tab: "git"
+        }
+        let hydrated = gt_full_status("feature/wt", 17, 0, [], [gt_file("new.ts", false, 17, 0)])
+        let _ = world2.worktree_statuses.insert("/repo-wt", hydrated.clone())
+        let done = git_refresh_complete_call(mut g2, pending.id, gt_wt_reply([gt_wt_entry("/repo-wt", gt_summary_status("feature/wt", 0, 0, [], [gt_file("new.ts", false, 0, 0)]))]), world2, 0)
+        git_refresh_apply(mut world2, done)
+        if world2.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 17 && stored.full } else { assert false }
+        assert gt_count(start, .WorktreeStatusBatch) == 1 && gt_count(done, .WorktreeStatusBatch) == 0
+    }
+    // Manual worktree refresh stays full even when review is closed.
+    let world = gt_world([gt_project("p1")])
+    world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    let g = git_refresh_new("host-a", 1)
+    let options = GitRefreshOptions { has_worktree_paths: true, worktree_paths: ["/repo-wt"], include_main_status: .Some(false) }
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Manual, .Status, options, world, 0)
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt"] && batch.detail is .Some(detail) && detail == "full"
+}
+
+test "discarded buffered summaries keep hydrated review status for main and worktree roots" {
+    for root in ["main", "worktree"] {
+        let world = gt_world([gt_project("p1")])
+        if root == "worktree" {
+            world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+        }
+        let g = git_refresh_new("host-a", 1)
+        let options = if root == "worktree" {
+            GitRefreshOptions { has_worktree_paths: true, worktree_paths: ["/repo-wt"], include_main_status: .Some(false) }
+        } else { GitRefreshOptions {} }
+        let out = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, options, world, 0)
+        let call = if root == "main" { gt_call1(out, .GitStatus) } else { gt_call1(out, .WorktreeStatusBatch) }
+        let hydrated = gt_full_status("feature/wt", 7, 0, [], [gt_file("new.ts", false, 7, 0)])
+        if root == "main" {
+            world.panel = GitRefreshPanel { git_review_project: "p1", git_review_worktree: "", git_review_as_panel: true, right_panel_tab: "git" }
+            let _ = world.statuses.insert("p1", hydrated.clone())
+            let done = git_refresh_complete_call(mut g, call.id, gt_status_reply(gt_summary_status("feature/wt", 0, 0, [], [gt_file("new.ts", false, 0, 0)])), world, 0)
+            git_refresh_apply(mut world, done)
+            if world.statuses.get_view("p1") is .Some(stored) { assert stored.additions == 7 && stored.branch == "feature/wt" && stored.full } else { assert false }
+        } else {
+            world.panel = GitRefreshPanel { git_review_project: "p1", git_review_worktree: "/repo-wt", git_review_as_panel: true, right_panel_tab: "git" }
+            let _ = world.worktree_statuses.insert("/repo-wt", hydrated.clone())
+            let done = git_refresh_complete_call(mut g, call.id, gt_wt_reply([gt_wt_entry("/repo-wt", gt_summary_status("feature/wt", 0, 0, [], [gt_file("new.ts", false, 0, 0)]))]), world, 0)
+            git_refresh_apply(mut world, done)
+            if world.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 7 && stored.full } else { assert false }
+        }
+        assert out.calls.len() == 1
+    }
+}
+
+test "summary polls escalate to full when staged externally and retry after a transient full failure" {
+    let world = gt_world([gt_project("p1")])
+    world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    let previous = gt_full_status("feature/wt", 5, 1, [], [gt_file("src/changed.ts", false, 5, 1)])
+    let _ = world.worktree_statuses.insert("/repo-wt", previous)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut g, world.projects[0], .Poll, .Status, GitRefreshOptions {}, world, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    assert batch.paths == ["/repo-wt"] && batch.detail is .Some(detail) && detail == "summary"
+    let _ = git_refresh_complete_call(mut g, status_call.id, gt_status_reply(gt_status()), world, 0)
+    let summary = gt_summary_status("feature/wt", 0, 0, [gt_file("src/changed.ts", true, 0, 0)], [])
+    let full = gt_full_status("feature/wt", 5, 1, [gt_file("src/changed.ts", true, 5, 1)], [])
+    let escalated = git_refresh_complete_call(mut g, batch.id, gt_wt_reply([gt_wt_entry("/repo-wt", summary)]), world, 0)
+    git_refresh_apply(mut world, escalated)
+    if world.worktree_statuses.get_view("/repo-wt") is .Some(stored) {
+        assert stored.additions == 5 && stored.deletions == 1 && stored.full == false && stored.staged[0].additions == 0
+    } else { assert false }
+    let full_call = gt_call1(escalated, .WorktreeStatusBatch)
+    assert full_call.paths == ["/repo-wt"] && full_call.detail is .Some(detail) && detail == "full"
+    let done = git_refresh_complete_call(mut g, full_call.id, gt_wt_reply([gt_wt_entry("/repo-wt", full)]), world, 0)
+    git_refresh_apply(mut world, done)
+    if world.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 5 && stored.full && stored.staged[0].additions == 5 } else { assert false }
+    // A transient full failure leaves the pending escalation for the next poll.
+    let retry_world = gt_world([gt_project("p1")])
+    retry_world.threads = [gt_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    let _ = retry_world.worktree_statuses.insert("/repo-wt", gt_full_status("feature/wt", 5, 1, [], [gt_file("src/changed.ts", false, 5, 1)]))
+    let rg = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_project(mut rg, retry_world.projects[0], .Poll, .Status, GitRefreshOptions {}, retry_world, 0)
+    let status_call = gt_call1(out, .GitStatus)
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    let _ = git_refresh_complete_call(mut rg, status_call.id, gt_status_reply(gt_status()), retry_world, 0)
+    let escalated = git_refresh_complete_call(mut rg, batch.id, gt_wt_reply([gt_wt_entry("/repo-wt", gt_summary_status("feature/wt", 0, 0, [gt_file("src/changed.ts", true, 0, 0)], []))]), retry_world, 0)
+    git_refresh_apply(mut retry_world, escalated)
+    if retry_world.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 5 && !stored.full } else { assert false }
+    let full_call = gt_call1(escalated, .WorktreeStatusBatch)
+    let failed = git_refresh_complete_call(mut rg, full_call.id, GitRefreshReply { ok: false, error: "bridge_unavailable" }, retry_world, 0)
+    let _ = failed
+    let out = git_refresh_refresh_project(mut rg, retry_world.projects[0], .Poll, .Status, GitRefreshOptions {}, retry_world, 30000)
+    let status_call = gt_call1(out, .GitStatus)
+    let batch = gt_call1(out, .WorktreeStatusBatch)
+    let _ = git_refresh_complete_call(mut rg, status_call.id, gt_status_reply(gt_status()), retry_world, 30000)
+    let escalated = git_refresh_complete_call(mut rg, batch.id, gt_wt_reply([gt_wt_entry("/repo-wt", gt_summary_status("feature/wt", 0, 0, [gt_file("src/changed.ts", true, 0, 0)], []))]), retry_world, 30000)
+    git_refresh_apply(mut retry_world, escalated)
+    let retry_call = gt_call1(escalated, .WorktreeStatusBatch)
+    let done = git_refresh_complete_call(mut rg, retry_call.id, gt_wt_reply([gt_wt_entry("/repo-wt", full)]), retry_world, 30000)
+    git_refresh_apply(mut retry_world, done)
+    if retry_world.worktree_statuses.get_view("/repo-wt") is .Some(stored) { assert stored.additions == 5 && stored.full } else { assert false }
+}

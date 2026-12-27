@@ -1,0 +1,241 @@
+namespace state
+
+priv fn gr_job_find(g: GitRefresh, job_id: u64) -> Option<u64> {
+    for i in 0..g.jobs.len() {
+        if g.jobs[i].id == job_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gr_job_put(mut g: GitRefresh, index: u64, move job: GrJob) {
+    g.jobs[index] = move job
+}
+
+priv fn gr_hook_enqueue_initial(mut g: GitRefresh, project_id: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(project) = git_refresh_world_project(project_id, world) else { return }
+    let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { 0 }
+    if run == 0 { return }
+    let host = if project.remote.is_empty() { "local" } else { project.remote.clone() }
+    let key = "git:initial:$host"
+    let id = g.next_job
+    g.next_job += 1
+    g.jobs.push(GrJob { id, key: key.clone(), kind: "initial", project: project_id.clone(), run, state: "queued" })
+    gr_job_pump(mut g, key, world, now_ms, mut out)
+}
+
+priv fn gr_job_pump(mut g: GitRefresh, key: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    for job in g.jobs {
+        if job.key == key && job.state != "queued" { return }
+    }
+    let found: Option<u64> = .None
+    for i in 0..g.jobs.len() {
+        if g.jobs[i].key == key && g.jobs[i].state == "queued" { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return }
+    let job = g.jobs[index].clone()
+    job.state = "running"
+    gr_job_put(mut g, index, job.clone())
+    if !gr_run_active(g, job.project, job.run) {
+        gr_job_finish(mut g, job.id, key, world, now_ms, mut out)
+        return
+    }
+    let .Some(project) = git_refresh_world_project(job.project, world) else {
+        gr_job_finish(mut g, job.id, key, world, now_ms, mut out)
+        return
+    }
+    if job.kind == "initial" {
+        if gr_hook_owns(world) {
+            let call = gr_issue(mut g, mut out
+                GitRefreshCall { kind: .WatchProject, project: project.id.clone(), location: project.location.clone() }
+                "job", 0, "watch_project", job.id)
+            job.state = "waiting_watch"
+            job.call = call
+            gr_job_put(mut g, index, move job)
+            return
+        }
+        gr_job_initial_after_watch(mut g, job.id, false, world, now_ms, mut out)
+        return
+    }
+    if job.kind == "background_fetch" {
+        let call = gr_issue(mut g, mut out
+            GitRefreshCall { kind: .Fetch, project: project.id.clone(), location: project.location.clone() }
+            "job", 0, "fetch", job.id)
+        job.state = "waiting_fetch"
+        job.call = call
+        gr_job_put(mut g, index, move job)
+    }
+}
+
+priv fn gr_job_finish(mut g: GitRefresh, job_id: u64, key: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(index) = gr_job_find(g, job_id) else { return }
+    let _ = g.jobs.try_remove(index)
+    gr_job_pump(mut g, key, world, now_ms, mut out)
+}
+
+priv fn gr_job_initial_after_watch(mut g: GitRefresh, job_id: u64, registered: bool, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(index) = gr_job_find(g, job_id) else { return }
+    let job = g.jobs[index].clone()
+    if !gr_run_active(g, job.project, job.run) {
+        gr_job_finish(mut g, job_id, job.key, world, now_ms, mut out)
+        return
+    }
+    let .Some(project) = git_refresh_world_project(job.project, world) else {
+        gr_job_finish(mut g, job_id, job.key, world, now_ms, mut out)
+        return
+    }
+    let _ = gr_vec_add(mut g.watched_project_ids, project.id)
+    if registered && project.remote.is_empty() && !world.ui.browser {
+        let _ = gr_vec_add(mut g.local_status_watches, project.id)
+    }
+    // The project watch dropped its worktree watchers: clear this project's
+    // cached registrations before re-registering its current worktree set.
+    let keep: Vec<str> = []
+    for id in g.active_projects.clone() { if id != project.id { keep.push(id.clone()) } }
+    git_refresh_cleanup(mut g, keep)
+    let _ = gr_sync_watched_worktrees(mut g, project.id, world, mut out)
+    gr_pr_prefetch_visible(mut g, [project.id.clone()], true, world, now_ms, mut out)
+    let options = GitRefreshOptions { run: job.run }
+    gr_refresh_start(mut g, project, .Initial, .Full, options, world, now_ms, mut out, job.id)
+    let .Some(after) = gr_job_find(g, job_id) else { return }
+    let waiting = g.jobs[after].clone()
+    if waiting.state == "running" {
+        waiting.state = "waiting_refresh"
+        if g.refreshing.get_view(waiting.project) is .Some(token) { waiting.refresh_token = token.to_owned() }
+        gr_job_put(mut g, after, move waiting)
+    }
+}
+
+priv fn gr_job_initial_refresh_done(mut g: GitRefresh, job_id: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(index) = gr_job_find(g, job_id) else { return }
+    let job = g.jobs[index].clone()
+    if gr_run_active(g, job.project, job.run) {
+        let _ = gr_vec_add(mut g.initialized_projects, job.project)
+        if g.startup_settled {
+            gr_hook_fetch_startup(mut g, job.project, world, now_ms, mut out)
+        }
+    }
+    gr_job_finish(mut g, job_id, job.key, world, now_ms, mut out)
+}
+
+priv fn gr_job_on_reply(
+    mut g: GitRefresh
+    inflight: GrInflightCall
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) {
+    let .Some(index) = gr_job_find(g, inflight.job) else { return }
+    let job = g.jobs[index].clone()
+    if job.call != inflight.call.id { return }
+    if job.state == "waiting_watch" {
+        gr_job_initial_after_watch(mut g, job.id, reply.ok, world, now_ms, mut out)
+        return
+    }
+    if job.state == "waiting_fetch" {
+        let fetched = reply.ok
+        if gr_run_active(g, job.project, job.run) {
+            if git_refresh_world_project(job.project, world) is .Some(project) {
+                let watched = fetched && g.local_status_watches.contains(project.id.clone()) &&
+                    !g.wsl_fallback.contains(project.id.clone())
+                let options = GitRefreshOptions { run: job.run, status_watched: watched }
+                gr_refresh_start(mut g, project, .Fetch, .Full, options, world, now_ms, mut out, 0)
+            }
+        }
+        gr_job_finish(mut g, job.id, job.key, world, now_ms, mut out)
+    }
+}
+
+// ---- startup fetch and WSL status polling -------------------------------------
+
+priv fn gr_hook_startup_timer(mut g: GitRefresh, due: u64, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    g.startup_settled = true
+    for project_id in g.active_projects.clone() {
+        gr_hook_fetch_startup(mut g, project_id, world, due, mut out)
+    }
+}
+
+priv fn gr_hook_fetch_startup(mut g: GitRefresh, project_id: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let .Some(project) = git_refresh_world_project(project_id, world) else { return }
+    if !project.remote.is_empty() || world.ui.browser || !gr_hook_owns(world) ||
+        !g.startup_settled || !g.initialized_projects.contains(project_id.clone()) ||
+        g.startup_fetches.contains(project_id.clone()) || git_refresh_has_no_repository_at_root(project) ||
+        !world.ui.has_focus { return }
+    let _ = gr_vec_add(mut g.startup_fetches, project_id)
+    let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { return }
+    let id = g.next_job
+    g.next_job += 1
+    g.jobs.push(GrJob { id, key: "git:background-fetch:local", kind: "background_fetch", project: project_id.clone(), run, state: "queued" })
+    gr_job_pump(mut g, "git:background-fetch:local", world, now_ms, mut out)
+}
+
+priv fn gr_priority_projects(world: GitRefreshWorld) -> Vec<str> {
+    let result: Vec<str> = []
+    let view = world.view
+    if view.kind == "draft" {
+        if !view.project.is_empty() { result.push(view.project.clone()) }
+        return move result
+    }
+    if view.kind == "experiment" {
+        if !view.project.is_empty() { result.push(view.project.clone()) }
+        return move result
+    }
+    if view.kind != "thread" { return move result }
+    for pane in view.panes {
+        if pane.starts_with("draft:") {
+            let rest = pane[6..pane.len()].clone()
+            let sep = rest.find("#") ?? rest.len()
+            let id = rest[0..sep].clone()
+            if !id.is_empty() && !result.contains(id.clone()) { result.push(id) }
+            continue
+        }
+        for thread in world.threads {
+            if thread.id == pane {
+                if !thread.project.is_empty() && !result.contains(thread.project.clone()) {
+                    result.push(thread.project.clone())
+                }
+                break
+            }
+        }
+    }
+    move result
+}
+
+priv fn gr_hook_sync_wsl(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) {
+    g.wsl_fallback = []
+    for project_id in g.active_projects.clone() {
+        let .Some(project) = git_refresh_world_project(project_id, world) else { continue }
+        if project.location.kind != "wsl" { continue }
+        let ready: Vec<str> = if g.native_wsl_watches.get_view(project_id) is .Some(value) {
+            value.to_owned()
+        } else { [] }
+        let paths = git_refresh_active_worktree_paths(project_id, world)
+        let kept: Vec<str> = []
+        for path in ready {
+            if path.is_empty() || paths.contains(path.clone()) { kept.push(path.clone()) }
+        }
+        ready = move kept
+        let _ = g.native_wsl_watches.insert(project_id.clone(), ready.clone())
+        let complete = ready.contains("") && ready.len() == paths.len() + 1
+        if !complete { g.wsl_fallback.push(project_id.clone()) }
+    }
+    if !g.wsl_fallback.is_empty() {
+        if g.wsl_poll_due == 0 { g.wsl_poll_due = now_ms + GIT_REFRESH_WSL_POLL_MS }
+    } else {
+        g.wsl_poll_due = 0
+    }
+}
+
+priv fn gr_hook_poll_wsl(mut g: GitRefresh, now_ms: u64, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    if !g.effect_active || !world.ui.has_focus { return }
+    let priority = gr_priority_projects(world)
+    for project_id in g.active_projects.clone() {
+        if !g.wsl_fallback.contains(project_id.clone()) { continue }
+        if !git_refresh_world_should_poll(project_id, world) { continue }
+        if !priority.contains(project_id.clone()) { continue }
+        let .Some(project) = git_refresh_world_project(project_id, world) else { continue }
+        let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { 0 }
+        if run == 0 { continue }
+        gr_refresh_start(mut g, project, .Poll, .Status, GitRefreshOptions { run }, world, now_ms, mut out, 0)
+    }
+}

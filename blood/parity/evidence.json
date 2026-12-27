@@ -7686,5 +7686,133 @@
         "cases": [1, 2, 3, 4, 5, 6]
       }
     }
+  },
+  "git-refresh-gitrefresh": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/git_refresh_policy.blood",
+      "packages/state/git_refresh.blood",
+      "packages/state/git_refresh_after_push.blood",
+      "packages/state/git_refresh_effects.blood",
+      "packages/state/git_refresh_events.blood",
+      "packages/state/git_refresh_hook.blood",
+      "packages/state/git_refresh_jobs.blood",
+      "packages/state/git_refresh_model.blood",
+      "packages/state/git_refresh_pr.blood",
+      "packages/state/git_refresh_pr_pending.blood",
+      "packages/state/git_refresh_receipts.blood",
+      "packages/state/git_refresh_schedule.blood",
+      "packages/state/git_refresh_single_pr.blood",
+      "packages/state/git_refresh_snapshots.blood",
+      "packages/state/git_refresh_startup.blood",
+      "packages/state/git_refresh_subscriptions.blood",
+      "packages/state/git_refresh_worktrees.blood"
+    ],
+    "checks": [
+      "packages/protocol/git_refresh_policy_tests.blood#combined checks and pending settle match loaded details priority",
+      "packages/protocol/git_refresh_policy_tests.blood#dirty summary with no recoverable rows keeps prior totals and clean summaries clear them",
+      "packages/protocol/git_refresh_policy_tests.blood#merged rows are canonical against delayed earlier snapshots",
+      "packages/protocol/git_refresh_policy_tests.blood#prefetch visibility honours timestamps, missing rows and author field presence",
+      "packages/protocol/git_refresh_policy_tests.blood#source identity and details equality separate identity from capabilities",
+      "packages/protocol/git_refresh_policy_tests.blood#summary backfill matches rows by section, path and status and misses new rows",
+      "packages/state/git_refresh_authority_tests.blood#Git owner binding fences a replaced client, a changed endpoint, reconnect and permission loss",
+      "packages/state/git_refresh_authority_tests.blood#switching Git owners retires old callbacks even when both projects have the same id",
+      "packages/state/git_refresh_pending_tests.blood#discovery null removes old cache and a new PR number loads under its own details key",
+      "packages/state/git_refresh_pending_tests.blood#forge activity re-reads a worktree PR by its thread branch, polls pushed PRs and coalesces bursts",
+      "packages/state/git_refresh_pending_tests.blood#late discovery and scoped detail replies cannot replace newer rows or a canonical merge",
+      "packages/state/git_refresh_pending_tests.blood#pending PR polling pauses for unloaded WSL projects, stops when threads disappear and respects paging",
+      "packages/state/git_refresh_pending_tests.blood#pending PR polling refetches pending checks until terminal and emits one settled check watch",
+      "packages/state/git_refresh_pending_tests.blood#post-push grace polls open PRs briefly and writes the latest settled or pending status",
+      "packages/state/git_refresh_pending_tests.blood#stops pending polling when the worktree thread is removed",
+      "packages/state/git_refresh_pr_tests.blood#bulk PR query maps one branch list to every worktree and main key and reapplies its cache",
+      "packages/state/git_refresh_pr_tests.blood#identity refusals clear scoped cache and recover through current discovery",
+      "packages/state/git_refresh_pr_tests.blood#single PR discovery follows current source identity, scopes details and keeps unchanged cache",
+      "packages/state/git_refresh_pr_tests.blood#transient discovery and detail failures preserve scoped snapshots and refusals clear after discovery",
+      "packages/state/git_refresh_pr_tests.blood#visible Git panel prefetch requires a matching context and an available source host",
+      "packages/state/git_refresh_snapshot_tests.blood#branch reads share one worktree lookup, stay bounded and reuse the bulk PR prefetch",
+      "packages/state/git_refresh_snapshot_tests.blood#fetch snapshots reuse watched checkouts, refresh WSL stats and poll metadata without double scans",
+      "packages/state/git_refresh_snapshot_tests.blood#hidden thread worktrees stay watched while open in panes or the Git panel and stale snapshots do not drop them",
+      "packages/state/git_refresh_snapshot_tests.blood#many distinct worktrees keep source and PR fan-out bounded and batch lookups replace per-branch reads",
+      "packages/state/git_refresh_snapshot_tests.blood#merged PRs keep their association when a buffered full refresh finishes and source hosts use the same flow",
+      "packages/state/git_refresh_tests.blood#WSL background polling requires loaded threads or an open terminal",
+      "packages/state/git_refresh_tests.blood#a project without a root repository issues no Git call before or after repository discovery",
+      "packages/state/git_refresh_tests.blood#detached thread views keep their worktree active without replacing shared worktree watches",
+      "packages/state/git_refresh_tests.blood#queued watcher details rerun with full metadata after a non-repo snapshot resolves",
+      "packages/state/git_refresh_tests.blood#retired refresh requests neither publish status nor consume the queued count rerun",
+      "packages/state/git_refresh_tests.blood#running experiments keep collapsed worktrees active and decided panels or overlays add their candidate",
+      "packages/state/git_refresh_watch_tests.blood#discarded buffered summaries keep hydrated review status for main and worktree roots",
+      "packages/state/git_refresh_watch_tests.blood#review visibility uses surfaces, terminal docking and compact rendered pages rather than stale docks",
+      "packages/state/git_refresh_watch_tests.blood#summary polls escalate to full when staged externally and retry after a transient full failure",
+      "packages/state/git_refresh_watch_tests.blood#watcher status detail follows review visibility for main and worktree roots across surfaces",
+      "packages/state/git_refresh_watch_tests.blood#worktree watcher statuses refresh ahead of the cache, skip main status and keep hidden rows lightweight"
+    ],
+    "suites": {
+      "src/renderer/state/gitRefresh.test.ts": {
+        "digest": "7ded10abde6ff2a45a17eb87ead69fbc87093f7b0a514764f30ad791e019a1f6",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+          48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59
+        ]
+      }
+    }
+  },
+  "git-refresh-usegitrefresh": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/git_refresh_policy.blood",
+      "packages/state/git_refresh.blood",
+      "packages/state/git_refresh_after_push.blood",
+      "packages/state/git_refresh_effects.blood",
+      "packages/state/git_refresh_events.blood",
+      "packages/state/git_refresh_hook.blood",
+      "packages/state/git_refresh_jobs.blood",
+      "packages/state/git_refresh_model.blood",
+      "packages/state/git_refresh_pr.blood",
+      "packages/state/git_refresh_pr_pending.blood",
+      "packages/state/git_refresh_receipts.blood",
+      "packages/state/git_refresh_schedule.blood",
+      "packages/state/git_refresh_single_pr.blood",
+      "packages/state/git_refresh_snapshots.blood",
+      "packages/state/git_refresh_startup.blood",
+      "packages/state/git_refresh_subscriptions.blood",
+      "packages/state/git_refresh_worktrees.blood"
+    ],
+    "checks": [
+      "packages/state/git_refresh_authority_tests.blood#Git owner binding fences a replaced client, a changed endpoint, reconnect and permission loss",
+      "packages/state/git_refresh_authority_tests.blood#switching Git owners retires old callbacks even when both projects have the same id",
+      "packages/state/git_refresh_event_tests.blood#bounds initial Git batches per host while another host remains usable",
+      "packages/state/git_refresh_event_tests.blood#coalesces six scoped watcher events without refreshing the main checkout",
+      "packages/state/git_refresh_event_tests.blood#does not fetch on focus, connectivity, navigation, watcher activity or idle time",
+      "packages/state/git_refresh_event_tests.blood#does not re-prefetch for streamed thread updates that leave PR inputs unchanged",
+      "packages/state/git_refresh_event_tests.blood#does not re-sync watched worktrees on volatile thread runtime ticks",
+      "packages/state/git_refresh_event_tests.blood#keeps main edits local, unions changed worktrees and widens for shared Git metadata",
+      "packages/state/git_refresh_event_tests.blood#limits long fetches and avoids duplicating waiting projects on repeated events",
+      "packages/state/git_refresh_event_tests.blood#never unwatches projects on a paired host it can no longer reach and still unwatches reachable hosts on teardown",
+      "packages/state/git_refresh_event_tests.blood#re-prefetches when a worktree branch appears or a thread finishes its turn for only that project",
+      "packages/state/git_refresh_event_tests.blood#re-syncs worktree watches for Git review visibility changes",
+      "packages/state/git_refresh_event_tests.blood#refreshes Files and open buffers without scheduling Git for ignored-file events",
+      "packages/state/git_refresh_event_tests.blood#shares capacity across effect replacements and skips obsolete queued projects",
+      "packages/state/git_refresh_event_tests.blood#syncs only local origin and leaves paired host updates to its subscription",
+      "packages/state/git_refresh_event_tests.blood#uses the watch after successful fetches and retains recovery for watch or fetch failures",
+      "packages/state/git_refresh_hook_tests.blood#keeps Git prefetch and recovery active for a reachable server error",
+      "packages/state/git_refresh_hook_tests.blood#keeps local Git work running when a paired host repeatedly reconnects",
+      "packages/state/git_refresh_hook_tests.blood#limits a thread window's refresh and watch ownership to its project",
+      "packages/state/git_refresh_hook_tests.blood#refreshes a detached view without replacing or releasing main's watches",
+      "packages/state/git_refresh_hook_tests.blood#registers a project's worktrees only after its watch settles, on mount and on reconnect",
+      "packages/state/git_refresh_hook_tests.blood#skips Git work while the remote transport is connecting",
+      "packages/state/git_refresh_hook_tests.blood#starts an offline host when it recovers and fences its retired refresh",
+      "packages/state/git_refresh_hook_tests.blood#uses WSL status polling until native watch readiness and after watch failure"
+    ],
+    "suites": {
+      "src/renderer/hooks/useGitRefresh.test.tsx": {
+        "digest": "8cf7179d47408f83a65db34daf9a546f7779eef2300ebcba19e73d5d8384d054",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+        ]
+      }
+    }
   }
 }

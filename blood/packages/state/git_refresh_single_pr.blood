@@ -1,0 +1,228 @@
+namespace state
+
+priv fn gr_pr_slot_source_identity(slot: protocol.GitRefreshSlot) -> str {
+    match slot {
+        .Current { pr } => protocol.git_refresh_source_identity(pr.data.source)
+        _ => ""
+    }
+}
+
+priv fn gr_pr_clear_cache(mut out: GitRefreshOutput, details_cache_key: str, project_id: str, expected: protocol.GitRefreshSlot) {
+    if !details_cache_key.is_empty() { gr_clear_pr_cache(mut out, details_cache_key) }
+    if !project_id.is_empty() {
+        if expected is .Current { pr } {
+            let key = "${project_id}#${pr.data.number}"
+            gr_clear_pr_cache(mut out, key)
+        }
+    }
+}
+
+priv fn gr_pr_single_get(g: GitRefresh, token: u64) -> GrSinglePrRun {
+    if g.single_runs.get_view(token) is .Some(run) { return run.to_owned() }
+    GrSinglePrRun { token }
+}
+
+priv fn gr_pr_single_put(mut g: GitRefresh, move run: GrSinglePrRun) {
+    let _ = g.single_runs.insert(run.token, move run)
+}
+
+priv fn gr_pr_single_current(g: GitRefresh, run: GrSinglePrRun, world: GitRefreshWorld) -> bool {
+    if g.single_tokens.get_view(run.pr_key) is .Some(token) {
+        if token != run.token { return false }
+    } else { return false }
+    protocol.git_refresh_slot_equal(git_refresh_world_pr_slot(run.pr_key, world), run.expected)
+}
+
+priv fn gr_pr_single_start(
+    mut g: GitRefresh
+    params: GitRefreshSinglePr
+    waiter: str
+    waiter_key: str
+    world: GitRefreshWorld
+    mut out: GitRefreshOutput
+) -> u64 {
+    let token = g.next_token
+    g.next_token += 1
+    let previous = git_refresh_world_pr_slot(params.pr_key, world)
+    let run = GrSinglePrRun {
+        token, project: params.project_id.clone(), project_location: params.project_location.clone(), pr_key: params.pr_key.clone()
+        branch: params.branch.clone(), details_cache_key: params.details_cache_key.clone(), pr_number: params.pr_number
+        stage: "discover", previous: previous.clone(), expected: previous, waiter: waiter.clone(), waiter_key: waiter_key.clone()
+    }
+    gr_pr_single_put(mut g, run.clone())
+    let _ = g.single_tokens.insert(params.pr_key.clone(), token)
+    let call = gr_issue(mut g, mut out
+        GitRefreshCall { kind: .PollPr, project: params.project_id.clone(), location: params.project_location.clone(), branch: params.branch.clone() }
+        "single", token, "discover", 0)
+    let next = run.clone()
+    next.call = call
+    gr_pr_single_put(mut g, next)
+    token
+}
+
+priv fn gr_pr_single_on_reply(
+    mut g: GitRefresh
+    inflight: GrInflightCall
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) {
+    let token = inflight.token
+    let run = gr_pr_single_get(g, token)
+    if run.token == 0 { return }
+    if inflight.purpose == "discover" {
+        gr_pr_single_on_discover(mut g, run, reply, world, now_ms, mut out)
+        return
+    }
+    gr_pr_single_on_details(mut g, run, reply, world, now_ms, mut out)
+}
+
+priv fn gr_pr_single_finish(mut g: GitRefresh, run: GrSinglePrRun, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let _ = g.single_runs.remove(run.token)
+    if g.single_tokens.get_view(run.pr_key) is .Some(token) {
+        if token == run.token { let _ = g.single_tokens.remove(run.pr_key) }
+    }
+    if run.waiter == "pending" {
+        gr_pr_pending_single_done(mut g, run.waiter_key, world, now_ms, mut out)
+    } else if run.waiter == "forge" {
+        gr_pr_forge_pr_done(mut g, run.waiter_key, world, now_ms, mut out)
+    }
+}
+
+priv fn gr_pr_single_on_discover(
+    mut g: GitRefresh
+    run: GrSinglePrRun
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) {
+    if !gr_pr_single_current(g, run, world) {
+        gr_pr_single_finish(mut g, run, world, now_ms, mut out)
+        return
+    }
+    if !reply.ok {
+        if protocol.git_refresh_is_identity_refusal(reply.error) && gr_pr_single_current(g, run, world) {
+            gr_pr_clear_cache(mut out, run.details_cache_key, run.project, run.expected)
+            let _ = gr_store_pr(mut out, run.pr_key, .Empty, world, true)
+            let refused = run
+            refused.expected = .Empty
+            gr_pr_single_put(mut g, refused.clone())
+            gr_pr_single_finish(mut g, refused, world, now_ms, mut out)
+            return
+        }
+        gr_pr_single_finish(mut g, run, world, now_ms, mut out)
+        return
+    }
+    let incoming = gr_slot(reply.pr.clone())
+    let same_as_previous = protocol.git_refresh_slot_equal(run.expected, run.previous)
+    if protocol.git_refresh_is_merged_regression(run.expected, incoming, same_as_previous) {
+        gr_pr_single_finish(mut g, run, world, now_ms, mut out)
+        return
+    }
+    let previous_identity = gr_pr_slot_source_identity(run.previous)
+    let incoming_identity = gr_pr_slot_source_identity(incoming)
+    if incoming is .Empty || previous_identity != incoming_identity {
+        gr_pr_clear_cache(mut out, run.details_cache_key, run.project, run.expected)
+    }
+    let stored = gr_store_pr(mut out, run.pr_key, incoming.clone(), world, true)
+    let actual = if stored { incoming.clone() } else { git_refresh_world_pr_slot(run.pr_key, world) }
+    let next = run.clone()
+    next.expected = actual.clone()
+    if incoming is .Empty {
+        gr_pr_single_put(mut g, next.clone())
+        gr_pr_single_finish(mut g, next, world, now_ms, mut out)
+        return
+    }
+    let .Some(pr) = reply.pr.clone() else {
+        gr_pr_single_put(mut g, next.clone())
+        gr_pr_single_finish(mut g, next, world, now_ms, mut out)
+        return
+    }
+    let details_key = if !next.details_cache_key.is_empty() && pr.data.number == next.pr_number {
+        next.details_cache_key.clone()
+    } else if !next.project.is_empty() && pr.data.number != next.pr_number {
+        "${next.project}#${pr.data.number}"
+    } else { "" }
+    if details_key.is_empty() {
+        gr_pr_single_put(mut g, next.clone())
+        gr_pr_single_finish(mut g, next, world, now_ms, mut out)
+        return
+    }
+    next.stage = "details"
+    next.details_key = details_key
+    let details_call = GitRefreshCall {
+        kind: .PrDetails, project: next.project.clone(), location: next.project_location.clone()
+        branch: next.branch.clone(), pr_number: pr.data.number
+    }
+    if pr.data.source is .Some(source) {
+        details_call.scoped = true
+        details_call.forge_repository = source.repository.clone()
+        if source.account is .Some(account) {
+            details_call.account_set = true
+            details_call.account_forge = account.forge.clone()
+            details_call.account_host = account.host.clone()
+            details_call.account_login = account.login.clone()
+        }
+    }
+    let call = gr_issue(mut g, mut out, details_call, "single", next.token, "details", 0)
+    next.call = call
+    gr_pr_single_put(mut g, next)
+}
+
+priv fn gr_pr_single_on_details(
+    mut g: GitRefresh
+    run: GrSinglePrRun
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) {
+    if !gr_pr_single_current(g, run, world) {
+        gr_pr_single_finish(mut g, run, world, now_ms, mut out)
+        return
+    }
+    if !reply.ok {
+        if protocol.git_refresh_is_identity_refusal(reply.error) && gr_pr_single_current(g, run, world) {
+            gr_pr_clear_cache(mut out, run.details_cache_key, run.project, run.expected)
+            let _ = gr_store_pr(mut out, run.pr_key, .Empty, world, true)
+            let refused = run
+            refused.expected = .Empty
+            gr_pr_single_put(mut g, refused.clone())
+            gr_pr_single_finish(mut g, refused, world, now_ms, mut out)
+            return
+        }
+        gr_pr_single_finish(mut g, run, world, now_ms, mut out)
+        return
+    }
+    let .Some(details) = reply.details.clone() else {
+        gr_pr_single_finish(mut g, run, world, now_ms, mut out)
+        return
+    }
+    if details.source is .Some(source) {
+        let current_source = gr_pr_slot_source_identity(run.expected)
+        if protocol.git_refresh_source_identity(.Some(source.clone())) != current_source {
+            gr_pr_clear_cache(mut out, run.details_cache_key, run.project, run.expected)
+            let _ = gr_store_pr(mut out, run.pr_key, .Empty, world, true)
+            let refused = run
+            refused.expected = .Empty
+            gr_pr_single_put(mut g, refused.clone())
+            gr_pr_single_finish(mut g, refused, world, now_ms, mut out)
+            return
+        }
+    }
+    gr_set_pr_details(mut out, run.details_key, details, world)
+    gr_pr_single_finish(mut g, run, world, now_ms, mut out)
+}
+
+/// Refresh one branch's PR snapshot, then its scoped details. Discovery reads
+/// the current host identity; the detail read is pinned to the discovered
+/// source. Stale replies and identity refusals clear only matching cache entries.
+pub fn git_refresh_refresh_single_pr(mut g: GitRefresh, params: GitRefreshSinglePr, world: GitRefreshWorld) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    let _ = gr_pr_single_start(mut g, params, "", "", world, mut out)
+    move out
+}
+
+// ---- pending PR polling -------------------------------------------------------

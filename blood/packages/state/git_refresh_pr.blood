@@ -1,0 +1,215 @@
+/// Branch PR prefetch cache, single-PR identity refresh, pending PR polling
+/// post-push grace polling and forge-activity coalescing. All operations emit
+/// host calls through the shared authority-scoped call queue.
+namespace state
+
+// ---- bulk branch PR prefetch --------------------------------------------------
+
+priv fn gr_pr_prefetch_get(g: GitRefresh, project_id: str) -> GrPrefetch {
+    if g.prefetch.get_view(project_id) is .Some(state) { return state.to_owned() }
+    GrPrefetch {}
+}
+
+priv fn gr_pr_prefetch_put(mut g: GitRefresh, project_id: str, move state: GrPrefetch) {
+    let _ = g.prefetch.insert(project_id.clone(), move state)
+}
+
+priv fn gr_pr_prefetch_reset(mut g: GitRefresh, project_id: str) {
+    let state = gr_pr_prefetch_get(g, project_id)
+    if !state.has_run && state.last_run == 0 { return }
+    let next = state.clone()
+    next.has_run = false
+    next.last_run = 0
+    gr_pr_prefetch_put(mut g, project_id, move next)
+}
+
+priv fn gr_pr_queue_update(
+    mut pending: std.OrderedMap<str, protocol.GitRefreshSlot>
+    key: str
+    pr: protocol.GitRefreshPr
+    fill_missing_only: bool
+    world: GitRefreshWorld
+) {
+    let existing = git_refresh_world_pr_slot(key, world)
+    if !protocol.git_refresh_should_apply_prefetched(existing, pr, fill_missing_only) { return }
+    let merged = protocol.git_refresh_merge_prefetched(existing, pr.clone())
+    let slot: protocol.GitRefreshSlot = .Current { pr: merged }
+    if protocol.git_refresh_is_merged_regression(existing, slot, true) { return }
+    if protocol.git_refresh_slot_equal(existing, slot) { return }
+    let _ = pending.insert(key.clone(), move slot)
+}
+
+priv fn gr_pr_apply_prefetched(
+    mut out: GitRefreshOutput
+    project_id: str
+    prs: std.OrderedMap<str, protocol.GitRefreshPr>
+    fill_missing_only: bool
+    world: GitRefreshWorld
+) {
+    let pending = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    for branch in prs.keys() {
+        let .Some(pr) = prs.get_view(branch) else { continue }
+        let key = git_refresh_branch_name_key(project_id, branch)
+        gr_pr_queue_update(mut pending, key, pr.clone(), fill_missing_only, world)
+    }
+    let worktree_branches = std.OrderedMap.new<str, str>()
+    for thread in world.threads {
+        if thread.project == project_id && !thread.archived && !thread.worktree_path.is_empty() &&
+            !thread.worktree_branch.is_empty() {
+            let _ = worktree_branches.insert(thread.worktree_path.clone(), thread.worktree_branch.clone())
+        }
+    }
+    if world.worktrees.get_view(project_id) is .Some(trees) {
+        for tree in trees.to_owned() {
+            if !tree.is_main && !tree.branch.is_empty() {
+                let _ = worktree_branches.insert(tree.path.clone(), tree.branch.clone())
+            }
+        }
+    }
+    for path in worktree_branches.keys() {
+        let .Some(value) = worktree_branches.get_view(path) else { continue }
+        let branch = value.to_owned()
+        if prs.get_view(branch) is .Some(pr) {
+            gr_pr_queue_update(mut pending, path, pr, fill_missing_only, world)
+        }
+    }
+    if world.statuses.get_view(project_id) is .Some(status) {
+        let branch = status.branch
+        if !branch.is_empty() && prs.get_view(branch) is .Some(pr) {
+            let key = git_refresh_branch_pr_key(project_id)
+            gr_pr_queue_update(mut pending, key, pr.clone(), fill_missing_only, world)
+        }
+    }
+    for key in pending.keys() {
+        let .Some(slot) = pending.get_view(key) else { continue }
+        let _ = out.updates.pr_updates.insert(key.clone(), slot.to_owned())
+    }
+}
+
+priv fn gr_pr_prefetch_start(
+    mut g: GitRefresh
+    project: GitRefreshProject
+    reset_throttle: bool
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) -> GrPrefetchStart {
+    let project_id = project.id
+    let state = gr_pr_prefetch_get(g, project_id)
+    if state.has_cache {
+        gr_pr_apply_prefetched(mut out, project_id, state.cache, true, world)
+    }
+    if state.in_flight {
+        return GrPrefetchStart { waiting: true }
+    }
+    if !reset_throttle && state.has_run && now_ms >= state.last_run &&
+        now_ms - state.last_run < GIT_REFRESH_PREFETCH_THROTTLE_MS {
+        if state.has_cache { return GrPrefetchStart { result: .Some(state.cache) } }
+        return GrPrefetchStart {}
+    }
+    if !(world.gh_available.get_view(project_id) is .Some(true)) {
+        return GrPrefetchStart {}
+    }
+    let token = g.next_token
+    g.next_token += 1
+    let next = state.clone()
+    next.has_run = true
+    next.last_run = now_ms
+    next.in_flight = true
+    next.token = token
+    let call_id = gr_issue(mut g, mut out
+        GitRefreshCall { kind: .PollPrList, project: project_id.clone(), location: project.location.clone() }
+        "prefetch", token, "list", 0)
+    next.call = call_id
+    gr_pr_prefetch_put(mut g, project_id, move next)
+    GrPrefetchStart { waiting: true }
+}
+
+priv fn gr_pr_prefetch_evict(mut g: GitRefresh, keep_count: u64) {
+    while g.prefetch_order.len() >= keep_count && !g.prefetch_order.is_empty() {
+        let oldest = g.prefetch_order.try_remove(0) ?? ""
+        if oldest.is_empty() { break }
+        if g.prefetch.get_view(oldest) is .Some(state) {
+            let next = state.to_owned()
+            next.has_cache = false
+            next.has_run = false
+            next.last_run = 0
+            gr_pr_prefetch_put(mut g, oldest, move next)
+        }
+    }
+}
+
+priv fn gr_pr_prefetch_on_reply(
+    mut g: GitRefresh
+    inflight: GrInflightCall
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) {
+    let project_id = inflight.call.project
+    let state = gr_pr_prefetch_get(g, project_id)
+    if !state.in_flight || state.call != inflight.call.id || state.token != inflight.token { return }
+    let next = state.clone()
+    next.in_flight = false
+    next.call = 0
+    let result: Option<std.OrderedMap<str, protocol.GitRefreshPr>> = if !reply.ok || reply.error == "blocked" {
+        .None
+    } else {
+        let prs = std.OrderedMap.new<str, protocol.GitRefreshPr>()
+        for entry in reply.prs { let _ = prs.insert(entry.branch.clone(), entry.pr.clone()) }
+        gr_pr_prefetch_evict(mut g, GIT_REFRESH_PREFETCH_MAX)
+        // Drop the project from the recency order before re-inserting it.
+        let order: Vec<str> = []
+        for id in g.prefetch_order.clone() { if id != project_id { order.push(id.clone()) } }
+        order.push(project_id.clone())
+        g.prefetch_order = move order
+        next.has_cache = true
+        next.cache = prs.clone()
+        gr_pr_prefetch_put(mut g, project_id, next.clone())
+        gr_pr_apply_prefetched(mut out, project_id, prs, false, world)
+        .Some(prs)
+    }
+    if !reply.ok || reply.error == "blocked" {
+        gr_pr_prefetch_put(mut g, project_id, next)
+    }
+    let effective = gr_world_overlay(world, out.updates.clone())
+    gr_refresh_prefetch_done(mut g, project_id, result, effective, now_ms, mut out)
+    gr_pr_forge_prefetch_done(mut g, project_id, effective, now_ms, mut out)
+}
+
+/// Bulk branch-PR prefetch. Dedupes in-flight requests, reapplies the cached
+/// result to newly visible worktrees/branches, and throttles repeat calls.
+pub fn git_refresh_prefetch_branch_pr(mut g: GitRefresh, project_id: str, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    let .Some(project) = git_refresh_world_project(project_id, world) else { return move out }
+    let _ = gr_pr_prefetch_start(mut g, project, false, world, now_ms, mut out)
+    move out
+}
+
+/// Refresh bulk PR data only while the Git review panel is visible and scoped
+/// to this exact project/worktree.
+pub fn git_refresh_prefetch_visible_panel(mut g: GitRefresh, project_id: str, worktree_path: str, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if git_refresh_is_home_id(project_id) { return move out }
+    let panel = world.panel
+    if !panel.git_review_as_panel || panel.git_review_project != project_id ||
+        panel.git_review_worktree != worktree_path { return move out }
+    let .Some(project) = git_refresh_world_project(project_id, world) else { return move out }
+    let _ = gr_pr_prefetch_start(mut g, project, false, world, now_ms, mut out)
+    move out
+}
+
+priv fn gr_pr_prefetch_visible(mut g: GitRefresh, only: Vec<str>, restrict: bool, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    if !g.effect_active { return }
+    for project_id in g.active_projects.clone() {
+        if restrict && !only.contains(project_id) { continue }
+        let .Some(project) = git_refresh_world_project(project_id, world) else { continue }
+        if !git_refresh_remote_reachable(project, world) { continue }
+        if !git_refresh_world_should_poll(project_id, world) { continue }
+        out.prefetch_requests.push(project_id.clone())
+        let _ = gr_pr_prefetch_start(mut g, project, false, world, now_ms, mut out)
+    }
+}
+
+// ---- single PR refresh with identity/cache fencing ----------------------------

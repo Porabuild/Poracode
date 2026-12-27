@@ -1,0 +1,209 @@
+namespace state
+
+priv fn gr_thread_protected(thread: GitRefreshThread) -> bool {
+    thread.starred || thread.status == "working" || thread.status == "launching" ||
+        thread.status == "needs_approval" || thread.status == "needs_reply" || thread.status == "error"
+}
+
+priv fn gr_thread_same(a: GitRefreshThread, b: GitRefreshThread) -> bool {
+    a.id == b.id && a.title == b.title && a.project == b.project && a.worktree_path == b.worktree_path &&
+        a.worktree_branch == b.worktree_branch && a.archived == b.archived && a.done == b.done &&
+        a.starred == b.starred && a.status == b.status && a.attention == b.attention && a.updated_at == b.updated_at &&
+        a.created_at == b.created_at && a.group_id == b.group_id && a.pr_number == b.pr_number
+}
+
+priv fn gr_flag(value: bool) -> str {
+    if value { "1" } else { "0" }
+}
+
+priv fn gr_project_key_map(threads: Vec<GitRefreshThread>, prefetch: bool) -> std.OrderedMap<str, str> {
+    let by_project = std.OrderedMap.new<str, Vec<str>>()
+    for thread in threads {
+        let entry = if prefetch {
+            let active = if thread.status == "inactive" { "0" } else { "1" }
+            "${thread.id}\x00${gr_flag(thread.archived)}\x00$active\x00${thread.worktree_path}\x00${thread.worktree_branch}"
+        } else {
+            "${thread.id}\x00${gr_flag(thread.archived)}\x00${gr_flag(thread.done)}\x00${gr_flag(thread.starred)}\x00${gr_flag(gr_thread_protected(thread))}\x00${thread.group_id}\x00${thread.worktree_path}\x00${thread.worktree_branch}\x00${thread.updated_at}\x00${thread.created_at}"
+        }
+        let list: Vec<str> = if by_project.get_view(thread.project) is .Some(found) { found.to_owned() } else { [] }
+        list.push(move entry)
+        let _ = by_project.insert(thread.project.clone(), move list)
+    }
+    let keys = std.OrderedMap.new<str, str>()
+    for project_id in by_project.keys() {
+        let .Some(found) = by_project.get_view(project_id) else { continue }
+        let list = found.to_owned()
+        if prefetch { list.sort_by { left, right => std.text.cmp(left, right) } }
+        let joined = ""
+        for i in 0..list.len() {
+            if i > 0 { joined.push("\x01") }
+            joined.push(list[i])
+        }
+        let _ = keys.insert(project_id.clone(), joined)
+    }
+    move keys
+}
+
+priv fn gr_diff_project_keys(previous: std.OrderedMap<str, str>, next: std.OrderedMap<str, str>) -> Vec<str> {
+    let changed: Vec<str> = []
+    for project_id in next.keys() {
+        let same = if previous.get_view(project_id) is .Some(old) {
+            if next.get_view(project_id) is .Some(new) { old == new } else { false }
+        } else { false }
+        if !same { changed.push(project_id.clone()) }
+    }
+    for project_id in previous.keys() {
+        if !next.contains(project_id) && !changed.contains(project_id) { changed.push(project_id.clone()) }
+    }
+    move changed
+}
+
+priv struct GrThreadDiff {
+    pub watches_changed: bool = false
+    pub prefetch: Vec<str> = []
+}
+
+priv fn gr_diff_threads(previous: Vec<GitRefreshThread>, next: Vec<GitRefreshThread>) -> GrThreadDiff {
+    if previous.len() == next.len() {
+        let result = GrThreadDiff {}
+        for i in 0..next.len() {
+            let a = previous[i]
+            let b = next[i]
+            if gr_thread_same(a, b) { continue }
+            if a.id != b.id || a.project != b.project {
+                return gr_diff_catalog(previous, next)
+            }
+            let worktree_changed = a.archived != b.archived || a.worktree_path != b.worktree_path ||
+                a.worktree_branch != b.worktree_branch
+            if worktree_changed || (a.status == "inactive") != (b.status == "inactive") {
+                if !result.prefetch.contains(b.project) { result.prefetch.push(b.project.clone()) }
+            }
+            if worktree_changed || a.done != b.done || a.starred != b.starred ||
+                gr_thread_protected(a) != gr_thread_protected(b) || a.group_id != b.group_id ||
+                a.updated_at != b.updated_at || a.created_at != b.created_at {
+                result.watches_changed = true
+            }
+        }
+        return move result
+    }
+    gr_diff_catalog(previous, next)
+}
+
+priv fn gr_diff_catalog(previous: Vec<GitRefreshThread>, next: Vec<GitRefreshThread>) -> GrThreadDiff {
+    let prev_watch = gr_project_key_map(previous, false)
+    let next_watch = gr_project_key_map(next, false)
+    let watch_changed = gr_diff_project_keys(prev_watch, next_watch)
+    let prev_prefetch = gr_project_key_map(previous, true)
+    let next_prefetch = gr_project_key_map(next, true)
+    GrThreadDiff { watches_changed: !watch_changed.is_empty(), prefetch: gr_diff_project_keys(prev_prefetch, next_prefetch) }
+}
+
+/// Apply a thread-store change (streamed updates, finished turns or worktree
+/// branch appearance). Watches re-sync only when their structure changed;
+/// branch-PR prefetch runs only for projects whose PR inputs changed.
+pub fn git_refresh_threads_changed(
+    mut g: GitRefresh
+    previous: Vec<GitRefreshThread>
+    world: GitRefreshWorld
+    now_ms: u64
+) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if !g.effect_active { return move out }
+    let diff = gr_diff_threads(previous, world.threads)
+    if diff.watches_changed { gr_hook_sync_active_worktrees(mut g, world, now_ms, mut out) }
+    if !diff.prefetch.is_empty() {
+        gr_pr_prefetch_visible(mut g, diff.prefetch, true, world, now_ms, mut out)
+    }
+    move out
+}
+
+/// Apply a supervisor project/git watcher event.
+pub fn git_refresh_supervisor_event(mut g: GitRefresh, event: GitRefreshEvent, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    if event.kind == "project-tree-changed" && !event.wsl_watch.is_empty() {
+        if g.native_wsl_watches.get_view(event.project) is .Some(ready_view) {
+            let available = event.wsl_watch == "native-v1"
+            let path = event.worktree_path
+            let ready = ready_view.to_owned()
+            let has = ready.contains(path.clone())
+            if has != available {
+                if available { ready.push(path.clone()) } else { let _ = gr_vec_remove(mut ready, path) }
+                let _ = g.native_wsl_watches.insert(event.project.clone(), ready)
+                gr_hook_sync_wsl(mut g, world, now_ms)
+            }
+        }
+    }
+    let should_schedule = event.kind == "git-changed" ||
+        (event.kind == "project-tree-changed" && !(event.git_changed is .Some(false)))
+    if should_schedule {
+        if g.effect_active && g.active_projects.contains(event.project) {
+            gr_hook_schedule_watcher(mut g, event.project.clone(), event.worktree_path.clone(), event.kind == "git-changed", now_ms)
+        }
+    }
+    if event.kind == "project-tree-changed" {
+        out.refresh_files.push(GitRefreshFileRefresh { project: event.project.clone(), worktree_path: event.worktree_path.clone() })
+    }
+    move out
+}
+
+priv fn gr_hook_schedule_watcher(mut g: GitRefresh, project_id: str, worktree_path: str, shared_metadata: bool, now_ms: u64) {
+    if !g.effect_active { return }
+    let scope: GrWatcherScope = if g.debounce_scopes.get_view(project_id) is .Some(existing) {
+        existing.to_owned()
+    } else { GrWatcherScope {} }
+    let pending_details = g.details_scopes.get_view(project_id) is .Some(_)
+    let details: GrWatcherScope = if g.details_scopes.get_view(project_id) is .Some(existing) {
+        existing.to_owned()
+    } else { GrWatcherScope {} }
+    if worktree_path.is_empty() {
+        scope.include_main = true
+        details.include_main = true
+        if shared_metadata {
+            scope.all_worktrees = true
+            details.all_worktrees = true
+        }
+    } else {
+        if !scope.all_worktrees && !scope.paths.contains(worktree_path) { scope.paths.push(worktree_path.clone()) }
+        if !details.all_worktrees && !details.paths.contains(worktree_path) { details.paths.push(worktree_path.clone()) }
+    }
+    let _ = g.debounce_scopes.insert(project_id.clone(), move scope)
+    let _ = g.debounce_due.insert(project_id.clone(), now_ms + GIT_REFRESH_DEBOUNCE_MS)
+    let _ = g.details_scopes.insert(project_id.clone(), move details)
+    if !pending_details {
+        let _ = g.details_due.insert(project_id.clone(), now_ms + GIT_REFRESH_DETAILS_MS)
+    }
+}
+
+priv fn gr_hook_fire_watcher(mut g: GitRefresh, project_id: str, details_timer: bool, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    if !g.effect_active { return }
+    if g.project_runs.get_view(project_id) is .None { return }
+    let scope: Option<GrWatcherScope> = if details_timer {
+        g.details_scopes.remove(project_id.clone())
+    } else {
+        g.debounce_scopes.remove(project_id.clone())
+    }
+    let .Some(scope) = scope else { return }
+    let run = if g.project_runs.get_view(project_id) is .Some(value) { value.to_owned() } else { 0 }
+    if run == 0 { return }
+    let .Some(project) = git_refresh_world_project(project_id, world) else { return }
+    let options: GitRefreshOptions = if scope.all_worktrees {
+        if scope.include_main {
+            GitRefreshOptions { run }
+        } else {
+            GitRefreshOptions { run, include_main_status: .Some(false) }
+        }
+    } else {
+        GitRefreshOptions {
+            run, has_worktree_paths: true, worktree_paths: scope.paths
+            include_main_status: .Some(scope.include_main)
+        }
+    }
+    if details_timer {
+        gr_refresh_start(mut g, project, .WatcherDetails, .Status, options, world, now_ms, mut out, 0)
+    } else {
+        let mode = git_refresh_watcher_mode(project_id, world)
+        gr_refresh_start(mut g, project, .Watcher, mode, options, world, now_ms, mut out, 0)
+    }
+}
+
+// ---- jobs: per-host initial queue and shared background fetch -----------------

@@ -1,0 +1,337 @@
+namespace state
+
+test "discovery null removes old cache and a new PR number loads under its own details key" {
+    let key = "__branch:p1"
+    let source = gp_source("alice", "team/app")
+    let previous = gp_with_source(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z"), source.clone())
+    let world = gp_world([gp_project("p1")])
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: previous.clone() })
+    let _ = world.pr_details.insert("p1#42", gp_details([gp_check("PENDING", "")]))
+    let _ = world.pr_files.insert("p1#42", ["old.ts"])
+    let g = git_refresh_new("host-a", 1)
+    let input = gp_single("p1", key, "feature/pr-checks", "p1#42", 42)
+    let out = git_refresh_refresh_single_pr(mut g, input, world)
+    let poll = gp_call1(out, .PollPr)
+    let out = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: true }, world, 100)
+    git_refresh_apply(mut world, out)
+    assert !gp_has_pr(world, key) && !world.pr_details.contains("p1#42") && !world.pr_files.contains("p1#42")
+    assert out.updates.pr_cache_clear.contains("p1#42") && gp_count(out, .PrDetails) == 0
+    // A newly discovered PR 43 uses its own detail key.
+    let next_source = gp_source("alice", "team/other")
+    let expected = gp_with_source(gp_pr(43, "open", "PENDING", "2026-04-04T00:00:00.000Z"), next_source.clone())
+    let expected_details = gp_details([gp_check("PENDING", "")])
+    expected_details.number = 43
+    expected_details.source = .Some(next_source.clone())
+    let out = git_refresh_refresh_single_pr(mut g, input, world)
+    let poll = gp_call1(out, .PollPr)
+    let discovered = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: true, pr: .Some(expected.clone()) }, world, 200)
+    git_refresh_apply(mut world, discovered)
+    let detail = gp_call1(discovered, .PrDetails)
+    assert detail.pr_number == 43 && detail.forge_repository == "team/other" && detail.account_login == "alice"
+    assert !world.pr_details.contains("p1#42")
+    let done = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: true, details: .Some(expected_details.clone()) }, world, 300)
+    git_refresh_apply(mut world, done)
+    assert gp_pr_number(world, key) == 43 && world.pr_details.get_view("p1#43") is .Some(stored) && stored.number == 43 && !world.pr_details.contains("p1#42")
+}
+
+test "late discovery and scoped detail replies cannot replace newer rows or a canonical merge" {
+    let key = "__branch:p1"
+    let source_a = gp_source("alice", "team/app")
+    let source_b = gp_source("bob", "team/app")
+    let previous = gp_with_source(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z"), source_a.clone())
+    let current = gp_with_source(gp_pr(42, "open", "SUCCESS", "2026-04-05T00:00:00.000Z"), source_b.clone())
+    let input = gp_single("p1", key, "feature/pr-checks", "p1#42", 42)
+    // A newer refresh wins while the first discovery is still pending.
+    let world = gp_world([gp_project("p1")])
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: previous.clone() })
+    let g = git_refresh_new("host-a", 1)
+    let first = git_refresh_refresh_single_pr(mut g, input, world)
+    let call_a = gp_call1(first, .PollPr)
+    let second = git_refresh_refresh_single_pr(mut g, input, world)
+    let call_b = gp_call1(second, .PollPr)
+    let out = git_refresh_complete_call(mut g, call_b.id, GitRefreshReply { ok: true, pr: .Some(current.clone()) }, world, 100)
+    git_refresh_apply(mut world, out)
+    assert gp_pr_number(world, key) == 42 && gp_pr_state(world, key) == "open"
+    let detail_call = gp_call1(out, .PrDetails)
+    let held = git_refresh_complete_call(mut g, call_a.id, GitRefreshReply { ok: true, pr: .Some(previous.clone()) }, world, 100)
+    assert held.calls.is_empty() && held.updates.pr_updates.is_empty() && gp_pr_state(world, key) == "open"
+    // Late details from the superseded refresh are ignored after the new details land.
+    let current_details = gp_details([gp_check("COMPLETED", "SUCCESS")])
+    current_details.source = .Some(source_b.clone())
+    let out = git_refresh_complete_call(mut g, detail_call.id, GitRefreshReply { ok: true, details: .Some(current_details.clone()) }, world, 200)
+    git_refresh_apply(mut world, out)
+    if world.pr_details.get_view("p1#42") is .Some(stored) {
+        assert stored.checks[0].conclusion == "SUCCESS"
+    } else { assert false }
+    let out = git_refresh_complete_call(mut g, detail_call.id, GitRefreshReply { ok: true, details: .Some(gp_details([gp_check("PENDING", "")])) }, world, 300)
+    assert out.updates.pr_detail_updates.is_empty()
+    // A stale details reply is also ignored after an external source update.
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: previous.clone() })
+    let out = git_refresh_refresh_single_pr(mut g, input, world)
+    let poll = gp_call1(out, .PollPr)
+    let discovered = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: true, pr: .Some(previous.clone()) }, world, 400)
+    git_refresh_apply(mut world, discovered)
+    let detail = gp_call1(discovered, .PrDetails)
+    let external = gp_with_source(gp_pr(42, "open", "SUCCESS", "2026-04-06T00:00:00.000Z"), source_b.clone())
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: external })
+    let _ = world.pr_details.insert("p1#42", current_details.clone())
+    let late = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: true, details: .Some(gp_details([gp_check("PENDING", "")])) }, world, 500)
+    assert late.updates.pr_detail_updates.is_empty() && late.updates.pr_updates.is_empty()
+    if world.pr_details.get_view("p1#42") is .Some(stored) {
+        assert stored.checks[0].conclusion == "SUCCESS"
+    } else { assert false }
+    // Canonical merged rows survive delayed open/empty responses.
+    let merged = gp_pr(42, "merged", "SUCCESS", "2026-04-07T00:00:00.000Z")
+    let merged_details = gp_details([gp_check("COMPLETED", "SUCCESS")])
+    merged_details.merged_at = "2026-04-07T00:10:00.000Z"
+    for delayed in 0..2u64 {
+        let merge_world = gp_world([gp_project("p1")])
+        let _ = merge_world.pr_data.insert(key.clone(), .Current { pr: previous.clone() })
+        let _ = merge_world.pr_details.insert("p1#42", gp_details([gp_check("PENDING", "")]))
+        let mg = git_refresh_new("host-a", 1)
+        let out = git_refresh_refresh_single_pr(mut mg, input, merge_world)
+        let poll = gp_call1(out, .PollPr)
+        let _ = merge_world.pr_data.insert(key.clone(), .Current { pr: merged.clone() })
+        let _ = merge_world.pr_details.insert("p1#42", merged_details.clone())
+        let reply = if delayed == 0 { GitRefreshReply { ok: true, pr: .Some(previous.clone()) } }
+            else { GitRefreshReply { ok: true } }
+        let out = git_refresh_complete_call(mut mg, poll.id, reply, merge_world, 600)
+        assert out.updates.pr_updates.is_empty() && out.updates.pr_detail_updates.is_empty() && gp_count(out, .PrDetails) == 0
+        assert gp_pr_state(merge_world, key) == "merged"
+        if merge_world.pr_details.get_view("p1#42") is .Some(stored) {
+            assert stored.merged_at == "2026-04-07T00:10:00.000Z"
+        } else { assert false }
+    }
+}
+
+test "pending PR polling refetches pending checks until terminal and emits one settled check watch" {
+    let world = gp_world([gp_project("p1")])
+    let _ = world.statuses.insert("p1", gp_status())
+    let key = "__branch:p1"
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z") })
+    let pending = gp_details([gp_check("PENDING", "")])
+    let _ = world.pr_details.insert("p1#42", pending.clone())
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_sync_pending(mut g, ["p1"], world, 0)
+    let first = gp_call1(out, .PollPr)
+    assert first.branch == "feature/pr-checks" && gp_location_eq(first.location, gp_loc())
+    let out = git_refresh_complete_call(mut g, first.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z")) }, world, 0)
+    git_refresh_apply(mut world, out)
+    let detail_call = gp_call1(out, .PrDetails)
+    assert detail_call.pr_number == 42
+    let out = git_refresh_complete_call(mut g, detail_call.id, GitRefreshReply { ok: true, details: .Some(pending) }, world, 0)
+    git_refresh_apply(mut world, out)
+    assert gp_count(out, .CheckPrWatch) == 0
+    let ticked = git_refresh_tick(mut g, world, 30000)
+    let second_poll = gp_call1(ticked, .PollPr)
+    assert second_poll.branch == "feature/pr-checks"
+    let out = git_refresh_complete_call(mut g, second_poll.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(42, "open", "SUCCESS", "2026-04-04T00:01:00.000Z")) }, world, 30000)
+    git_refresh_apply(mut world, out)
+    let detail_call = gp_call1(out, .PrDetails)
+    assert detail_call.pr_number == 42
+    let success_details = gp_details([gp_check("COMPLETED", "SUCCESS")])
+    let out = git_refresh_complete_call(mut g, detail_call.id, GitRefreshReply { ok: true, details: .Some(success_details) }, world, 30000)
+    git_refresh_apply(mut world, out)
+    assert gp_pr_state(world, key) == "open" && gp_pr1(world, key).data.checks_status == "SUCCESS"
+    if world.pr_details.get_view("p1#42") is .Some(stored) { assert stored.checks[0].conclusion == "SUCCESS" } else { assert false }
+    let watches = gp_calls(out, .CheckPrWatch)
+    assert watches.len() == 1 && watches[0].project == "p1" && watches[0].pr_number == 42
+    let later = git_refresh_tick(mut g, world, 60000)
+    assert gp_count(later, .PollPr) == 0
+    // Stale failed summary plus pending loaded details still polls.
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: gp_pr(42, "open", "FAILURE", "2026-04-04T00:00:00.000Z") })
+    let _ = world.pr_details.insert("p1#42", gp_details([gp_check("PENDING", "")]))
+    let out = git_refresh_sync_pending(mut g, ["p1"], world, 61000)
+    assert gp_count(out, .PollPr) == 1
+}
+
+test "pending PR polling pauses for unloaded WSL projects, stops when threads disappear and respects paging" {
+    let wsl = gp_wsl_project("p1")
+    let world = gp_world([wsl.clone()])
+    let thread = gp_thread("t1", "p1", "/repo-wt", "feature/wt")
+    world.threads = [thread.clone()]
+    let _ = world.statuses.insert("p1", gp_status())
+    let _ = world.pr_data.insert("__branch:p1", .Current { pr: gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z") })
+    let _ = world.pr_data.insert("/repo-wt", .Current { pr: gp_pr(43, "open", "PENDING", "2026-04-04T00:00:00.000Z") })
+    let g = git_refresh_new("host-a", 1)
+    let first = git_refresh_sync_pending(mut g, ["p1"], world, 0)
+    assert gp_count(first, .PollPr) == 2
+    // Finish the two initial polls so the shared pending capacity returns before pausing.
+    for poll in gp_calls(first, .PollPr) {
+        let number = if poll.branch == "feature/wt" { 43u64 } else { 42u64 }
+        let out = git_refresh_complete_call(mut g, poll.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(number, "open", "PENDING", "2026-04-04T00:00:00.000Z")) }, world, 0)
+        git_refresh_apply(mut world, out)
+        let detail = gp_call1(out, .PrDetails)
+        let out = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: true, details: .Some(gp_details([gp_check("PENDING", "")])) }, world, 0)
+        git_refresh_apply(mut world, out)
+    }
+    // An inactive-only WSL project stops polling and drops entries without watch emission.
+    world.threads[0].status = "inactive"
+    let paused = git_refresh_sync_pending(mut g, ["p1"], world, 100)
+    assert gp_count(paused, .PollPr) == 0 && gp_count(paused, .CheckPrWatch) == 0
+    let ticked = git_refresh_tick(mut g, world, 30100)
+    assert gp_count(ticked, .PollPr) == 0
+    world.threads[0].status = "working"
+    let resumed = git_refresh_sync_pending(mut g, ["p1"], world, 30200)
+    assert gp_count(resumed, .PollPr) == 2
+    // Removing the thread stops its worktree target; main status polling remains.
+    world.threads = []
+    let removed = git_refresh_sync_pending(mut g, ["p1"], world, 30300)
+    assert gp_count(removed, .PrDetails) == 0
+    let _ = removed
+    // Hidden threads behind See more are not polled; orphaned details never are.
+    let paged = gp_world([gp_project("p1")])
+    let t1 = gp_thread("t1", "p1", "/repo-wt", "feature/wt")
+    let t2 = gp_thread("t-hidden", "p1", "/repo-hidden", "feature/hidden")
+    t2.updated_at = "2026-04-03T00:00:00.000Z"
+    paged.threads = [t1, t2]
+    let _ = paged.pr_data.insert("/repo-wt", .Current { pr: gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z") })
+    let _ = paged.pr_data.insert("/repo-hidden", .Current { pr: gp_pr(43, "open", "PENDING", "2026-04-04T00:00:00.000Z") })
+    let _ = paged.sidebar.thread_list_limits.insert("p1", 1)
+    let g2 = git_refresh_new("host-a", 1)
+    let out = git_refresh_sync_pending(mut g2, ["p1"], paged, 0)
+    let polls = gp_calls(out, .PollPr)
+    assert polls.len() == 1 && polls[0].branch == "feature/wt"
+    let orphan = gp_world([gp_project("p1")])
+    let _ = orphan.pr_details.insert("p1#42", gp_details([gp_check("PENDING", "")]))
+    let g3 = git_refresh_new("host-a", 1)
+    let out = git_refresh_sync_pending(mut g3, ["p1"], orphan, 0)
+    assert out.calls.is_empty()
+}
+
+test "stops pending polling when the worktree thread is removed" {
+    let world = gp_world([gp_project("p1")])
+    world.threads = [gp_thread("t1", "p1", "/repo-wt", "feature/wt")]
+    let _ = world.pr_data.insert("/repo-wt", .Current { pr: gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z") })
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_sync_pending(mut g, ["p1"], world, 0)
+    let first = gp_call1(out, .PollPr)
+    assert first.branch == "feature/wt"
+    let out = git_refresh_complete_call(mut g, first.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z")) }, world, 0)
+    git_refresh_apply(mut world, out)
+    let detail = gp_call1(out, .PrDetails)
+    let out = git_refresh_complete_call(mut g, detail.id, GitRefreshReply { ok: true, details: .Some(gp_details([gp_check("PENDING", "")])) }, world, 0)
+    git_refresh_apply(mut world, out)
+    world.threads = []
+    let removed = git_refresh_sync_pending(mut g, ["p1"], world, 10)
+    assert gp_count(removed, .PollPr) == 0
+    let ticked = git_refresh_tick(mut g, world, 30010)
+    assert gp_count(ticked, .PollPr) == 0
+}
+
+test "post-push grace polls open PRs briefly and writes the latest settled or pending status" {
+    let world = gp_world([gp_project("p1")])
+    let _ = world.statuses.insert("p1", gp_status())
+    let key = "__branch:p1"
+    let _ = world.pr_data.insert(key.clone(), .Current { pr: gp_pr(42, "open", "SUCCESS", "2026-04-04T00:00:00.000Z") })
+    let g = git_refresh_new("host-a", 1)
+    let target = GitRefreshPostPushTarget {
+        project_id: "p1", project_location: gp_loc(), pr_key: key.clone(), branch: "feature/pr-checks"
+    }
+    let out = git_refresh_start_post_push(mut g, target, world, 0)
+    assert out.calls.is_empty()
+    let out = git_refresh_tick(mut g, world, 5000)
+    let first = gp_call1(out, .PollPr)
+    assert first.branch == "feature/pr-checks"
+    let out = git_refresh_complete_call(mut g, first.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(42, "open", "SUCCESS", "2026-04-04T00:00:30.000Z")) }, world, 5000)
+    git_refresh_apply(mut world, out)
+    assert gp_pr1(world, key).data.checks_status == "SUCCESS" && out.updates.pr_updates.is_empty()
+    let out = git_refresh_tick(mut g, world, 10000)
+    let second_poll = gp_call1(out, .PollPr)
+    let out = git_refresh_complete_call(mut g, second_poll.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(42, "open", "PENDING", "2026-04-04T00:01:00.000Z")) }, world, 10000)
+    git_refresh_apply(mut world, out)
+    assert gp_pr1(world, key).data.checks_status == "PENDING"
+    let later = git_refresh_tick(mut g, world, 15000)
+    assert gp_count(later, .PollPr) == 0
+    // Green or red PRs are checked for 15 seconds, then the latest response lands.
+    let red_world = gp_world([gp_project("p1")])
+    let _ = red_world.statuses.insert("p1", gp_status())
+    let _ = red_world.pr_data.insert(key.clone(), .Current { pr: gp_pr(42, "open", "FAILURE", "2026-04-04T00:00:00.000Z") })
+    let rg = git_refresh_new("host-a", 1)
+    let _ = git_refresh_start_post_push(mut rg, target, red_world, 0)
+    let replies = [
+        gp_pr(42, "open", "FAILURE", "2026-04-04T00:00:30.000Z")
+        gp_pr(42, "open", "SUCCESS", "2026-04-04T00:01:00.000Z")
+        gp_pr(42, "open", "SUCCESS", "2026-04-04T00:01:30.000Z")
+    ]
+    for i in 0..3u64 {
+        let out = git_refresh_tick(mut rg, red_world, 5000 * (i + 1))
+        let poll = gp_call_or_empty(out, .PollPr)
+        assert poll.id != 0
+        let out = git_refresh_complete_call(mut rg, poll.id, GitRefreshReply { ok: true, pr: .Some(replies[i].clone()) }, red_world, 5000 * (i + 1))
+        git_refresh_apply(mut red_world, out)
+        if i < 2 {
+            let out = git_refresh_tick(mut rg, red_world, 5000 * (i + 1) + 1)
+            assert gp_count(out, .PollPr) == 0
+        }
+    }
+    assert gp_pr1(red_world, key).data.checks_status == "SUCCESS"
+    let done = git_refresh_tick(mut rg, red_world, 20000)
+    assert gp_count(done, .PollPr) == 0
+}
+
+test "forge activity re-reads a worktree PR by its thread branch, polls pushed PRs and coalesces bursts" {
+    let project_world = gp_world([gp_project("p1")])
+    project_world.threads = [gp_thread("t-forge", "p1", "/wt/a", "feat-a")]
+    let _ = project_world.gh_available.insert("p1", true)
+    let g = git_refresh_new("host-a", 1)
+    // Home project does nothing.
+    let home = git_refresh_refresh_after_activity(mut g, GitRefreshForgeInput { project_id: "__lightcode_home__", worktree_path: "/wt/a", action: "push" }, project_world, 0)
+    assert home.calls.is_empty()
+    // Re-reads the thread branch and stores PR/details under the worktree and discovered number.
+    let out = git_refresh_refresh_after_activity(mut g, GitRefreshForgeInput { project_id: "p1", worktree_path: "/wt/a", action: "create" }, project_world, 0)
+    let poll_call = gp_call1(out, .PollPr)
+    let list_call = gp_call1(out, .PollPrList)
+    assert poll_call.branch == "feat-a"
+    let out = git_refresh_complete_call(mut g, poll_call.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(77, "open", "PENDING", "2026-04-04T00:00:00.000Z")) }, project_world, 0)
+    git_refresh_apply(mut project_world, out)
+    let detail_call = gp_call1(out, .PrDetails)
+    assert detail_call.pr_number == 77 && !detail_call.scoped && !project_world.pr_details.contains("p1#77")
+    let base_details = gp_details([gp_check("PENDING", "")])
+    let out = git_refresh_complete_call(mut g, detail_call.id, GitRefreshReply { ok: true, details: .Some(base_details.clone()) }, project_world, 0)
+    git_refresh_apply(mut project_world, out)
+    let _ = git_refresh_complete_call(mut g, list_call.id, GitRefreshReply { ok: true }, project_world, 0)
+    assert gp_pr_number(project_world, "/wt/a") == 77 && project_world.pr_details.get_view("p1#77") is .Some(stored) && stored.number == 42
+    // Pushed open PR polls immediately and again during the grace period.
+    let push_world = gp_world([gp_project("p1")])
+    push_world.threads = [gp_thread("t-forge", "p1", "/wt/a", "feat-a")]
+    let _ = push_world.gh_available.insert("p1", true)
+    let _ = push_world.pr_data.insert("/wt/a", .Current { pr: gp_pr(42, "open", "PENDING", "2026-04-04T00:00:00.000Z") })
+    let pg = git_refresh_new("host-a", 1)
+    let out = git_refresh_refresh_after_activity(mut pg, GitRefreshForgeInput { project_id: "p1", worktree_path: "/wt/a", action: "push" }, push_world, 0)
+    let first_poll = gp_call1(out, .PollPr)
+    let list_call = gp_call1(out, .PollPrList)
+    assert first_poll.branch == "feat-a"
+    let out = git_refresh_complete_call(mut pg, first_poll.id, GitRefreshReply { ok: true, pr: .Some(gp_pr(42, "open", "PENDING", "2026-04-04T00:00:30.000Z")) }, push_world, 0)
+    git_refresh_apply(mut push_world, out)
+    let detail_call = gp_call1(out, .PrDetails)
+    let _ = git_refresh_complete_call(mut pg, detail_call.id, GitRefreshReply { ok: true, details: .Some(base_details.clone()) }, push_world, 0)
+    let _ = git_refresh_complete_call(mut pg, list_call.id, GitRefreshReply { ok: true }, push_world, 0)
+    let ticked = git_refresh_tick(mut pg, push_world, 5000)
+    let second_poll = gp_call1(ticked, .PollPr)
+    assert second_poll.branch == "feat-a"
+    // Burst coalescing: three frames issue one run plus at most one follow-up.
+    let burst_world = gp_world([gp_project("p1")])
+    burst_world.threads = [gp_thread("t-forge", "p1", "/wt/a", "feat-a")]
+    let _ = burst_world.gh_available.insert("p1", true)
+    let bg = git_refresh_new("host-a", 1)
+    let one = git_refresh_refresh_after_activity(mut bg, GitRefreshForgeInput { project_id: "p1", worktree_path: "/wt/a", action: "create" }, burst_world, 0)
+    let _two = git_refresh_refresh_after_activity(mut bg, GitRefreshForgeInput { project_id: "p1", worktree_path: "/wt/a", action: "create" }, burst_world, 0)
+    let _three = git_refresh_refresh_after_activity(mut bg, GitRefreshForgeInput { project_id: "p1", worktree_path: "/wt/a", action: "create" }, burst_world, 0)
+    let poll_one = gp_call1(one, .PollPr)
+    let list_one = gp_call1(one, .PollPrList)
+    let out = git_refresh_complete_call(mut bg, poll_one.id, GitRefreshReply { ok: true }, burst_world, 0)
+    git_refresh_apply(mut burst_world, out)
+    let out = git_refresh_complete_call(mut bg, list_one.id, GitRefreshReply { ok: true }, burst_world, 0)
+    git_refresh_apply(mut burst_world, out)
+    let poll_two = gp_call1(out, .PollPr)
+    let list_two = gp_call1(out, .PollPrList)
+    let out = git_refresh_complete_call(mut bg, poll_two.id, GitRefreshReply { ok: true }, burst_world, 0)
+    git_refresh_apply(mut burst_world, out)
+    let out = git_refresh_complete_call(mut bg, list_two.id, GitRefreshReply { ok: true }, burst_world, 0)
+    git_refresh_apply(mut burst_world, out)
+    assert gp_count(out, .PollPr) == 0 && gp_count(out, .PollPrList) == 0
+    // A repeat event bypasses the bulk prefetch throttle.
+    let repeat = git_refresh_refresh_after_activity(mut bg, GitRefreshForgeInput { project_id: "p1", worktree_path: "/wt/a", action: "create" }, burst_world, 100)
+    assert gp_count(repeat, .PollPrList) == 1
+}

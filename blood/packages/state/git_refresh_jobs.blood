@@ -1,0 +1,309 @@
+namespace state
+
+pub fn git_refresh_project_run(g: GitRefresh, project_id: str) -> u64 {
+    if g.project_runs.get_view(project_id) is .Some(run) { return run.to_owned() }
+    0
+}
+
+pub fn git_refresh_run_active(g: GitRefresh, project_id: str, run: u64) -> bool {
+    if run == 0 || !g.effect_active { return false }
+    if g.project_runs.get_view(project_id) is .Some(current) { return current == run }
+    false
+}
+
+priv fn gr_run_active(g: GitRefresh, project_id: str, run: u64) -> bool {
+    git_refresh_run_active(g, project_id, run)
+}
+
+pub fn git_refresh_refreshing(g: GitRefresh, project_id: str) -> bool {
+    g.refreshing.get_view(project_id) is .Some(_)
+}
+
+pub fn git_refresh_pending_pr_count(g: GitRefresh) -> u64 {
+    g.pending_pr.len()
+}
+
+pub fn git_refresh_effect_active(g: GitRefresh) -> bool {
+    g.effect_active
+}
+
+pub fn git_refresh_watched_paths(g: GitRefresh, project_id: str) -> str {
+    if g.watched_worktree_paths.get_view(project_id) is .Some(paths) { return paths.to_owned() }
+    ""
+}
+
+/// Next timer deadline, or none when no scheduled work is pending.
+pub fn git_refresh_deadline(g: GitRefresh) -> Option<u64> {
+    let best: Option<u64> = .None
+    if g.startup_due > 0 { best = .Some(g.startup_due) }
+    if g.wsl_poll_due > 0 { best = gr_min_deadline(best, g.wsl_poll_due) }
+    for i in 0..g.debounce_due.len() {
+        if g.debounce_due.value_view_at(i) is .Some(value) { best = gr_min_deadline(best, value.to_owned()) }
+    }
+    for i in 0..g.details_due.len() {
+        if g.details_due.value_view_at(i) is .Some(value) { best = gr_min_deadline(best, value.to_owned()) }
+    }
+    for token in g.refresh_runs.keys() {
+        let .Some(run) = g.refresh_runs.get_view(token) else { continue }
+        if run.timeout_due > 0 { best = gr_min_deadline(best, run.timeout_due) }
+    }
+    for key in g.pending_pr.keys() {
+        let .Some(entry) = g.pending_pr.get_view(key) else { continue }
+        if entry.due > 0 { best = gr_min_deadline(best, entry.due) }
+    }
+    for key in g.post_push.keys() {
+        let .Some(entry) = g.post_push.get_view(key) else { continue }
+        if entry.due > 0 { best = gr_min_deadline(best, entry.due) }
+    }
+    move best
+}
+
+priv fn gr_min_deadline(current: Option<u64>, value: u64) -> Option<u64> {
+    if value == 0 { return current }
+    if current is .Some(existing) {
+        if existing <= value { return .Some(existing) }
+    }
+    .Some(value)
+}
+
+// ---- timer evaluation ---------------------------------------------------------
+
+/// Advance all due timers up to `now_ms`, evaluating each at its own deadline.
+pub fn git_refresh_tick(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    let guard = 0u64
+    while guard < 4096 {
+        guard += 1
+        let next = gr_next_timer(g, now_ms)
+        let .Some(due) = next else { break }
+        gr_fire_timer(mut g, due, world, mut out)
+    }
+    let _ = g
+    move out
+}
+
+priv fn gr_next_timer(g: GitRefresh, now_ms: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    if g.startup_due > 0 && g.startup_due <= now_ms { best = gr_min_deadline(best, g.startup_due) }
+    if g.wsl_poll_due > 0 && g.wsl_poll_due <= now_ms { best = gr_min_deadline(best, g.wsl_poll_due) }
+    for i in 0..g.debounce_due.len() {
+        if g.debounce_due.value_view_at(i) is .Some(value) {
+            if value.to_owned() <= now_ms { best = gr_min_deadline(best, value.to_owned()) }
+        }
+    }
+    for i in 0..g.details_due.len() {
+        if g.details_due.value_view_at(i) is .Some(value) {
+            if value.to_owned() <= now_ms { best = gr_min_deadline(best, value.to_owned()) }
+        }
+    }
+    for token in g.refresh_runs.keys() {
+        let .Some(run) = g.refresh_runs.get_view(token) else { continue }
+        if run.timeout_due > 0 && run.timeout_due <= now_ms { best = gr_min_deadline(best, run.timeout_due) }
+    }
+    for key in g.pending_pr.keys() {
+        let .Some(entry) = g.pending_pr.get_view(key) else { continue }
+        if entry.due > 0 && entry.due <= now_ms { best = gr_min_deadline(best, entry.due) }
+    }
+    for key in g.post_push.keys() {
+        let .Some(entry) = g.post_push.get_view(key) else { continue }
+        if entry.due > 0 && entry.due <= now_ms { best = gr_min_deadline(best, entry.due) }
+    }
+    move best
+}
+
+priv fn gr_fire_timer(mut g: GitRefresh, due: u64, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    if g.startup_due > 0 && g.startup_due == due {
+        g.startup_due = 0
+        gr_hook_startup_timer(mut g, due, world, mut out)
+        return
+    }
+    // Watcher debounce timers.
+    for i in 0..g.debounce_due.len() {
+        if g.debounce_due.value_view_at(i) is .Some(value) {
+            if value.to_owned() == due {
+                let .Some(key) = g.debounce_due.key_view_at(i) else { continue }
+                let project_id = key.to_owned()
+                let _ = g.debounce_due.remove(project_id.clone())
+                gr_hook_fire_watcher(mut g, project_id, false, world, due, mut out)
+                return
+            }
+        }
+    }
+    for i in 0..g.details_due.len() {
+        if g.details_due.value_view_at(i) is .Some(value) {
+            if value.to_owned() == due {
+                let .Some(key) = g.details_due.key_view_at(i) else { continue }
+                let project_id = key.to_owned()
+                let _ = g.details_due.remove(project_id.clone())
+                gr_hook_fire_watcher(mut g, project_id, true, world, due, mut out)
+                return
+            }
+        }
+    }
+    if g.wsl_poll_due > 0 && g.wsl_poll_due == due {
+        g.wsl_poll_due = due + GIT_REFRESH_WSL_POLL_MS
+        gr_hook_poll_wsl(mut g, due, world, mut out)
+        return
+    }
+    // Refresh timeouts.
+    for token in g.refresh_runs.keys() {
+        let .Some(run) = g.refresh_runs.get_view(token) else { continue }
+        if run.timeout_due == due {
+            let token_id = token
+            gr_finish_refresh(mut g, token_id, world, due, mut out)
+            return
+        }
+    }
+    // Pending PR intervals.
+    for key in g.pending_pr.keys() {
+        let .Some(entry) = g.pending_pr.get_view(key) else { continue }
+        if entry.due == due {
+            let key_id = key.clone()
+            let updated = entry.to_owned()
+            updated.due = due + GIT_REFRESH_PENDING_PR_MS
+            let _ = g.pending_pr.insert(key_id.clone(), updated)
+            gr_pr_pending_refresh(mut g, key_id, world, mut out)
+            return
+        }
+    }
+    // Post-push grace polls.
+    for key in g.post_push.keys() {
+        let .Some(entry) = g.post_push.get_view(key) else { continue }
+        if entry.due == due {
+            let key_id = key.clone()
+            gr_pr_post_push_fire(mut g, key_id, world, mut out)
+            return
+        }
+    }
+}
+
+// ---- cleanup ------------------------------------------------------------------
+
+/// Drop all per-project state for projects no longer active. Watches and
+/// in-flight calls are fenced; no host call is emitted here.
+pub fn git_refresh_cleanup(mut g: GitRefresh, active_ids: Vec<str>) {
+    let tokens = g.refresh_runs.keys()
+    for token in tokens {
+        let .Some(view_run) = g.refresh_runs.get_view(token) else { continue }
+        let run = view_run.to_owned()
+        if active_ids.contains(run.project.clone()) { continue }
+        let _ = g.refresh_runs.remove(token)
+        if g.refreshing.get_view(run.project) is .Some(mapped) && mapped == token {
+            let _ = g.refreshing.remove(run.project)
+        }
+    }
+    let projects = g.refreshing.keys()
+    for project_id in projects {
+        if !active_ids.contains(project_id.clone()) {
+            let _ = g.refreshing.remove(project_id)
+            let _ = g.pending_scopes.remove(project_id)
+        }
+    }
+    let watched = g.watched_worktree_paths.keys()
+    for project_id in watched {
+        if !active_ids.contains(project_id.clone()) { let _ = g.watched_worktree_paths.remove(project_id) }
+    }
+    let pending = g.pending_scopes.keys()
+    for project_id in pending {
+        if !active_ids.contains(project_id.clone()) { let _ = g.pending_scopes.remove(project_id) }
+    }
+    // Prefetch caches, throttle and in-flight markers.
+    let prefetch_keys = g.prefetch.keys()
+    for project_id in prefetch_keys {
+        if !active_ids.contains(project_id.clone()) { let _ = g.prefetch.remove(project_id) }
+    }
+    let order: Vec<str> = []
+    let prev_order = g.prefetch_order.clone()
+    for project_id in prev_order {
+        if active_ids.contains(project_id.clone()) { order.push(project_id.clone()) }
+    }
+    g.prefetch_order = move order
+    // Single PR tokens/runs whose project is gone.
+    let single_tokens = g.single_tokens.keys()
+    for pr_key in single_tokens {
+        let token = if g.single_tokens.get_view(pr_key) is .Some(value) { value.to_owned() } else { 0 }
+        let run_project = if g.single_runs.get_view(token) is .Some(view_run) { view_run.project.clone() } else { "" }
+        let exists = !run_project.is_empty() && (active_ids.contains(run_project.clone()) || g.watched_worktree_paths.contains(run_project))
+        if !exists {
+            let _ = g.single_tokens.remove(pr_key)
+            let _ = g.single_runs.remove(token)
+        }
+    }
+    // Post-push timers for inactive projects.
+    let post_keys = g.post_push.keys()
+    for key in post_keys {
+        let .Some(view_entry) = g.post_push.get_view(key) else { continue }
+        let project_id = view_entry.target.project_id.clone()
+        if !active_ids.contains(project_id) { let _ = g.post_push.remove(key) }
+    }
+    // Forge activity coalescing entries keyed by project id prefix.
+    let forge_keys = g.forge_activity.keys()
+    for key in forge_keys {
+        let sep = key.find("\0") ?? 0
+        let project_id = if sep > 0 { key[0..sep].clone() } else { key.clone() }
+        if !active_ids.contains(project_id) { let _ = g.forge_activity.remove(key) }
+    }
+}
+
+/// Cancel pending-PR polling intervals and post-push grace timers without
+/// touching watches. Called on effect teardown.
+pub fn git_refresh_stop_pending(mut g: GitRefresh) {
+    g.pending_pr_projects = []
+    g.pending_pr_queued = []
+    g.pending_pr.clear()
+    g.post_push.clear()
+}
+
+// Request ids are the correlation key at the adapter boundary. Keeping
+// these counters monotonic prevents an old reply from consuming a newer
+// owner's outstanding call when project ids happen to be identical.
+priv fn GitRefresh.retire(mut g:GitRefresh,host:str,epoch:u64) {
+    g=GitRefresh {
+        host:host.clone(),epoch,next_id:g.next_id,next_token:g.next_token,
+        next_job:g.next_job,effect_id:g.effect_id
+    }
+}
+
+pub fn git_refresh_set_authority(mut g:GitRefresh,host:str,epoch:u64) -> GitRefreshOutput {
+    if g.host!=host || g.epoch!=epoch {g.retire(host,epoch)}
+    GitRefreshOutput {}
+}
+
+/// Reconcile before issuing requests, applying a snapshot or dispatching a
+/// timer. Permission loss and replacement of a paired client retire every
+/// subscription, queued request and pending refresh for that owner.
+pub fn GitRefresh.bind(mut g:GitRefresh,c:Connection) -> bool {
+    if c.host_id.is_empty() || c.endpoint.is_empty() || c.nonce.is_empty() || !c.can_call("getGitStatus") {
+        if !g.host.is_empty() {g.retire("",0)}
+        return false
+    }
+    if g.host!=c.host_id || g.epoch!=c.epoch || g.client!=c.nonce || g.endpoint!=c.endpoint {
+        g.retire(c.host_id,c.epoch)
+        g.endpoint=c.endpoint.clone()
+        g.client=c.nonce.clone()
+    }
+    true
+}
+
+/// Re-register active watches and refresh every project after an epoch reset.
+pub fn git_refresh_resume(mut g: GitRefresh, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    if !g.effect_active {return git_refresh_effect_sync(mut g,world,now_ms)}
+    let out = GitRefreshOutput {}
+    let ids = g.active_projects.clone()
+    for project_id in ids {
+        let .Some(project) = git_refresh_world_project(project_id, world) else { continue }
+        let run = git_refresh_project_run(g, project_id)
+        if run == 0 { continue }
+        gr_refresh_start(mut g, project, .Initial, .Full, GitRefreshOptions { run }, world, now_ms, mut out, 0)
+    }
+    move out
+}
+
+// ---- shared hook helpers called by the effect module --------------------------
+
+priv fn gr_hook_add_refresh_fence(mut g: GitRefresh, project_id: str) -> u64 {
+    let run = g.next_token
+    g.next_token += 1
+    let _ = g.project_runs.insert(project_id.clone(), run)
+    run
+}

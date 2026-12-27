@@ -1,0 +1,144 @@
+namespace state
+
+priv fn gr_pr_pending_visit(
+    mut targets: std.OrderedMap<str, GrPendingPr>
+    project: GitRefreshProject
+    pr_key: str
+    branch: str
+    world: GitRefreshWorld
+) {
+    let slot = git_refresh_world_pr_slot(pr_key, world)
+    let .Current { pr } = slot else { return }
+    let details_key = "${project.id}#${pr.data.number}"
+    let details: Option<protocol.Details> = if world.pr_details.get_view(details_key) is .Some(value) {
+        .Some(value.to_owned())
+    } else { .None }
+    let details_status = if details is .Some(det) {
+        protocol.aggregate_checks_status(det.checks)
+    } else { "" }
+    let combined = protocol.combine_checks_status(details_status, pr.data.checks_status)
+    if pr.data.state != "open" || combined != "PENDING" { return }
+    let target = GrPendingPr {
+        key: details_key.clone(), project: project.id.clone(), location: project.location.clone()
+        pr_key: pr_key.clone(), branch: branch.clone(), details_cache_key: details_key, pr_number: pr.data.number
+    }
+    let _ = targets.insert(target.key.clone(), target)
+}
+
+priv fn gr_pr_pending_targets(active_ids: Vec<str>, world: GitRefreshWorld) -> std.OrderedMap<str, GrPendingPr> {
+    let targets = std.OrderedMap.new<str, GrPendingPr>()
+    for project_id in active_ids {
+        let .Some(project) = git_refresh_world_project(project_id, world) else { continue }
+        if !git_refresh_world_should_poll(project_id, world) { continue }
+        if world.statuses.get_view(project_id) is .Some(status) {
+            let branch = status.branch.clone()
+            if !branch.is_empty() {
+                gr_pr_pending_visit(mut targets, project, git_refresh_branch_pr_key(project_id), branch, world)
+            }
+        }
+        let active = git_refresh_active_worktree_paths(project_id, world)
+        if active.is_empty() { continue }
+        for thread in world.threads {
+            if thread.project != project_id || thread.worktree_path.is_empty() ||
+                thread.worktree_branch.is_empty() || !active.contains(thread.worktree_path) { continue }
+            gr_pr_pending_visit(mut targets, project, thread.worktree_path, thread.worktree_branch, world)
+        }
+    }
+    move targets
+}
+
+priv fn gr_pr_pending_settled(entry: GrPendingPr, world: GitRefreshWorld) -> bool {
+    let slot = git_refresh_world_pr_slot(entry.pr_key, world)
+    let details: Option<protocol.Details> = if world.pr_details.get_view(entry.key) is .Some(value) {
+        .Some(value.to_owned())
+    } else { .None }
+    protocol.git_refresh_pending_settled(slot, details, entry.pr_number)
+}
+
+priv fn gr_pr_pending_refresh(mut g: GitRefresh, key: str, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    let .Some(entry) = g.pending_pr.get_view(key) else { return }
+    let entry = entry.to_owned()
+    if entry.in_flight { return }
+    if g.pending_pr_active >= GIT_REFRESH_PENDING_CONCURRENCY {
+        gr_vec_add(mut g.pending_pr_queued, key)
+        return
+    }
+    let next = entry.clone()
+    next.in_flight = true
+    let _ = g.pending_pr.insert(key.clone(), next.clone())
+    g.pending_pr_active += 1
+    let params = GitRefreshSinglePr {
+        project_location: next.location, pr_key: next.pr_key, branch: next.branch
+        project_id: next.project, details_cache_key: next.details_cache_key, pr_number: next.pr_number
+    }
+    let _ = gr_pr_single_start(mut g, params, "pending", key, world, mut out)
+}
+
+priv fn gr_pr_pending_drain(mut g: GitRefresh, world: GitRefreshWorld, mut out: GitRefreshOutput) {
+    while g.pending_pr_active < GIT_REFRESH_PENDING_CONCURRENCY && !g.pending_pr_queued.is_empty() {
+        let key = g.pending_pr_queued.try_remove(0) ?? ""
+        if key.is_empty() { break }
+        if !g.pending_pr.contains(key) { continue }
+        gr_pr_pending_refresh(mut g, key, world, mut out)
+    }
+}
+
+priv fn gr_pr_pending_sync(mut g: GitRefresh, active_ids: Vec<str>, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    g.pending_pr_projects = active_ids.clone()
+    let targets = gr_pr_pending_targets(active_ids, world)
+    for key in g.pending_pr.keys() {
+        let .Some(existing) = g.pending_pr.get_view(key) else { continue }
+        let entry = existing.to_owned()
+        let .Some(target) = targets.get_view(key) else {
+            let _ = g.pending_pr.remove(key)
+            if active_ids.contains(entry.project) && git_refresh_world_should_poll(entry.project, world) &&
+                gr_pr_pending_settled(entry, world) {
+                let _ = gr_issue(mut g, mut out
+                    GitRefreshCall { kind: .CheckPrWatch, project: entry.project.clone(), pr_number: entry.pr_number }
+                    "check", 0, "settled", 0)
+            }
+            continue
+        }
+        entry.project = target.project.clone()
+        entry.location = target.location.clone()
+        entry.pr_key = target.pr_key.clone()
+        entry.branch = target.branch.clone()
+        entry.details_cache_key = target.details_cache_key.clone()
+        entry.pr_number = target.pr_number
+        let _ = g.pending_pr.insert(key.clone(), entry)
+    }
+    for key in targets.keys() {
+        if g.pending_pr.contains(key) { continue }
+        let .Some(target) = targets.get_view(key) else { continue }
+        let entry = target.to_owned()
+        entry.due = now_ms + GIT_REFRESH_PENDING_PR_MS
+        entry.in_flight = false
+        let _ = g.pending_pr.insert(key.clone(), entry)
+        gr_pr_pending_refresh(mut g, key, world, mut out)
+    }
+}
+
+priv fn gr_pr_pending_single_done(mut g: GitRefresh, key: str, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    if g.pending_pr_active > 0 { g.pending_pr_active -= 1 }
+    if g.pending_pr.get_view(key) is .Some(existing) {
+        let next = existing.to_owned()
+        next.in_flight = false
+        let _ = g.pending_pr.insert(key.clone(), move next)
+    }
+    let effective = gr_world_overlay(world, out.updates.clone())
+    if !g.pending_pr_projects.is_empty() {
+        let projects = g.pending_pr_projects.clone()
+        gr_pr_pending_sync(mut g, projects, effective, now_ms, mut out)
+    }
+    let effective2 = gr_world_overlay(world, out.updates.clone())
+    gr_pr_pending_drain(mut g, effective2, mut out)
+}
+
+/// Reconcile pending PR polling targets for the given active project ids.
+pub fn git_refresh_sync_pending(mut g: GitRefresh, active_ids: Vec<str>, world: GitRefreshWorld, now_ms: u64) -> GitRefreshOutput {
+    let out = GitRefreshOutput {}
+    gr_pr_pending_sync(mut g, active_ids, world, now_ms, mut out)
+    move out
+}
+
+// ---- post-push grace polling --------------------------------------------------

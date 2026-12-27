@@ -1,0 +1,273 @@
+namespace state
+
+priv fn gr_refresh_on_reply(
+    mut g: GitRefresh
+    inflight: GrInflightCall
+    reply: GitRefreshReply
+    world: GitRefreshWorld
+    now_ms: u64
+    mut out: GitRefreshOutput
+) {
+    let token = inflight.token
+    let run = gr_run_get(g, token)
+    if run.token == 0 { return }
+    let purpose = inflight.purpose
+    let project_id = run.project.clone()
+    if purpose == "escalate_never" { return }
+    if purpose == "repo_load" {
+        if reply.ok && !reply.layout.is_empty() {
+            let _ = out.updates.repo_layout_updates.insert(project_id.clone(), reply.layout.clone())
+        }
+        if reply.ok && (reply.layout == "folder" || reply.layout == "separate") {
+            gr_finish_refresh(mut g, token, world, now_ms, mut out)
+            return
+        }
+        if !gr_run_current(g, run) {
+            gr_finish_refresh(mut g, token, world, now_ms, mut out)
+            return
+        }
+        gr_refresh_begin_after_repo(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if purpose == "fetch" {
+        if !gr_run_current(g, run) {
+            gr_finish_refresh(mut g, token, world, now_ms, mut out)
+            return
+        }
+        gr_refresh_begin_after_repo(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if purpose == "status_main" {
+        if !gr_run_current(g, run) {
+            gr_finish_refresh(mut g, token, world, now_ms, mut out)
+            return
+        }
+        let next = run.clone()
+        let detail_summary = gr_detail_is_summary(inflight.call.detail)
+        if reply.ok && reply.status is .Some(status) {
+            if !(detail_summary && git_refresh_review_root_visible(world, project_id, "")) {
+                gr_set_status(mut out, project_id, status.clone(), world)
+            }
+        }
+        next.main_done = true
+        gr_run_put(mut g, next)
+        gr_refresh_check_status_done(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if purpose == "wt_status" {
+        let next = run.clone()
+        if reply.ok {
+            let detail_summary = gr_detail_is_summary(inflight.call.detail)
+            let kept: Vec<GitRefreshStatusEntry> = []
+            for entry in reply.worktree_statuses {
+                if detail_summary && git_refresh_review_root_visible(world, project_id, entry.path) { continue }
+                kept.push(entry.clone())
+            }
+            if !kept.is_empty() {
+                let escalate = next.reason != "watcher"
+                let .Some(project) = git_refresh_world_project(project_id, world) else { return }
+                gr_apply_worktree_batch(mut g, mut out, project_id, project.location, kept, escalate, world)
+            }
+        }
+        if next.stage == "status" {
+            if next.wt_status_pending > 0 { next.wt_status_pending -= 1 }
+            gr_run_put(mut g, next)
+            gr_refresh_check_status_done(mut g, token, world, now_ms, mut out)
+            return
+        }
+        if next.wt_status_pending > 0 { next.wt_status_pending -= 1 }
+        gr_worktree_maybe_done(mut next)
+        gr_run_put(mut g, next)
+        gr_refresh_try_finish(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if purpose == "snapshot" {
+        let next = run.clone()
+        if reply.ok && reply.snapshot is .Some(snapshot) {
+            next.snap_status = snapshot.status.clone()
+            next.snap_branches = snapshot.branches.clone()
+            next.snap_worktrees = snapshot.worktrees.clone()
+            next.snap_gh = snapshot.gh_available
+        }
+        gr_run_put(mut g, next)
+        gr_refresh_snapshot_resolved(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if purpose == "meta_status" || purpose == "meta_branches" || purpose == "meta_worktrees" || purpose == "meta_gh" {
+        let next = run.clone()
+        if purpose == "meta_status" {
+            if reply.ok { next.meta_status = reply.status.clone() }
+        } else if purpose == "meta_branches" {
+            if reply.ok { next.meta_branches = reply.branches.clone() }
+        } else if purpose == "meta_worktrees" {
+            if reply.ok { next.meta_worktrees = reply.worktrees.clone() }
+        } else if reply.ok {
+            next.meta_gh = reply.gh_available
+        }
+        if next.meta_pending > 0 { next.meta_pending -= 1 }
+        if next.meta_pending == 0 {
+            next.snap_status = next.meta_status.clone()
+            next.snap_branches = next.meta_branches.clone()
+            next.snap_worktrees = next.meta_worktrees.clone()
+            next.snap_gh = next.meta_gh
+            gr_run_put(mut g, next)
+            gr_refresh_snapshot_resolved(mut g, token, world, now_ms, mut out)
+            return
+        }
+        gr_run_put(mut g, next)
+        return
+    }
+    if purpose == "wt_source_batch" {
+        let next = run.clone()
+        if reply.ok {
+            for entry in reply.source_info {
+                let _ = next.source_results.insert(entry.branch.clone(), entry.info.clone())
+            }
+            gr_refresh_source_publish(mut out, next)
+            next.source_stage = "done"
+        } else if reply.error == "unsupported" || reply.error == "git_procedure_not_allowed" {
+            next.source_stage = "individual"
+            next.source_queue_pos = 0
+            next.source_active = 0
+            gr_run_put(mut g, next)
+            gr_source_pump(mut g, token, world, 0, mut out)
+            return
+        } else {
+            next.source_stage = "done"
+        }
+        gr_worktree_maybe_done(mut next)
+        gr_run_put(mut g, next)
+        gr_refresh_try_finish(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if purpose == "wt_source" {
+        let next = run.clone()
+        let branch = inflight.call.branch
+        if reply.ok {
+            for entry in reply.source_info {
+                if entry.branch == branch { let _ = next.source_results.insert(branch.clone(), entry.info.clone()) }
+            }
+        }
+        if next.source_active > 0 { next.source_active -= 1 }
+        gr_run_put(mut g, next)
+        gr_source_pump(mut g, token, world, 0, mut out)
+        return
+    }
+    if purpose == "wt_pr" {
+        let next = run.clone()
+        if reply.ok {
+            let path = if inflight.call.paths.len() > 0 { inflight.call.paths[0].clone() } else { "" }
+            let _ = next.pr_updates.insert(path, gr_slot(reply.pr.clone()))
+        }
+        if next.wt_pr_active > 0 { next.wt_pr_active -= 1 }
+        gr_run_put(mut g, next)
+        gr_wt_pr_maybe_done(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if purpose == "project_pr" {
+        let next = run.clone()
+        if reply.ok {
+            let key = git_refresh_branch_pr_key(project_id)
+            let _ = next.pr_updates.insert(key, gr_slot(reply.pr.clone()))
+        }
+        next.project_pr_done = true
+        gr_run_put(mut g, next)
+        gr_refresh_try_finish(mut g, token, world, now_ms, mut out)
+        return
+    }
+    let _ = now_ms
+}
+
+// ---- snapshot resolution and fan-out ------------------------------------------
+
+priv fn gr_refresh_snapshot_resolved(mut g: GitRefresh, token: u64, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    if run.token == 0 || run.finalized { return }
+    let next = run.clone()
+    let project_id = next.project.clone()
+    let .Some(project) = git_refresh_world_project(project_id, world) else {
+        gr_finish_refresh(mut g, token, world, now_ms, mut out)
+        return
+    }
+    if !gr_run_current(g, next) {
+        gr_finish_refresh(mut g, token, world, now_ms, mut out)
+        return
+    }
+    // Apply the snapshot rows (main summary is discarded when review became visible).
+    let snap_status_opt = next.snap_status.clone()
+    if snap_status_opt is .Some(status) {
+        let dropped = next.main_detail == "summary" && git_refresh_review_root_visible(world, project_id, "")
+        if !dropped { gr_set_status(mut out, project_id, status.clone(), world) }
+    }
+    let snap_branches_opt = next.snap_branches.clone()
+    if snap_branches_opt is .Some(branches) {
+        if !gr_branches_equal(gr_world_branches(world, project_id), branches) {
+            let _ = out.updates.branch_updates.insert(project_id.clone(), branches.clone())
+        }
+    }
+    let snap_worktrees_opt = next.snap_worktrees.clone()
+    if snap_worktrees_opt is .Some(trees) {
+        if !gr_worktrees_equal(gr_world_worktrees(world, project_id), trees) {
+            let _ = out.updates.worktree_updates.insert(project_id.clone(), trees.clone())
+        }
+    }
+    if next.snap_gh is .Some(true) && !next.cached_gh {
+        let _ = out.updates.gh_updates.insert(project_id.clone(), true)
+    }
+    next.snapshot_resolved = true
+    next.gh_result = next.cached_gh || next.snap_gh is .Some(true)
+    if next.metadata_only {
+        if world.statuses.get_view(project_id) is .Some(status) {
+            next.status_value = .Some(status.to_owned())
+        } else { next.status_value = .None }
+    } else {
+        next.status_value = next.snap_status.clone()
+    }
+    gr_run_put(mut g, next)
+    // Prefetch and worktree work both begin as soon as the snapshot resolves.
+    let effective = gr_world_overlay(world, out.updates.clone())
+    gr_refresh_start_prefetch(mut g, token, project, effective, now_ms, mut out)
+    let effective2 = gr_world_overlay(world, out.updates.clone())
+    gr_refresh_start_worktrees(mut g, token, project, effective2, mut out)
+    let effective3 = gr_world_overlay(world, out.updates.clone())
+    gr_refresh_start_pr(mut g, token, effective3, mut out)
+    let effective4 = gr_world_overlay(world, out.updates.clone())
+    gr_refresh_try_finish(mut g, token, effective4, now_ms, mut out)
+}
+
+priv fn gr_refresh_start_prefetch(mut g: GitRefresh, token: u64, project: GitRefreshProject, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let run = gr_run_get(g, token)
+    let next = run.clone()
+    let reset = next.reason == "manual" || next.reason == "fetch"
+    let started = gr_pr_prefetch_start(mut g, project, reset, world, now_ms, mut out)
+    if started.waiting {
+        next.prefetch_waiting = true
+        next.prefetch_resolved = false
+        gr_run_put(mut g, next)
+        return
+    }
+    next.prefetch_waiting = false
+    next.prefetch_resolved = true
+    next.bulk_prs = started.result
+    gr_run_put(mut g, next)
+}
+
+/// Prefetch settled (immediately or via its host reply): forward the bulk PR
+/// map to every refresh run waiting for this project and start its PR fans.
+priv fn gr_refresh_prefetch_done(mut g: GitRefresh, project_id: str, result: Option<std.OrderedMap<str, protocol.GitRefreshPr>>, world: GitRefreshWorld, now_ms: u64, mut out: GitRefreshOutput) {
+    let tokens: Vec<u64> = []
+    for token in g.refresh_runs.keys() {
+        let .Some(run) = g.refresh_runs.get_view(token) else { continue }
+        if run.project == project_id && run.prefetch_waiting { tokens.push(token) }
+    }
+    for token in tokens {
+        let run = gr_run_get(g, token)
+        let next = run.clone()
+        next.prefetch_waiting = false
+        next.prefetch_resolved = true
+        next.bulk_prs = result.clone()
+        gr_run_put(mut g, next)
+        gr_refresh_start_pr(mut g, token, world, mut out)
+        gr_refresh_try_finish(mut g, token, world, now_ms, mut out)
+    }
+}

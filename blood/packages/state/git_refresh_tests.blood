@@ -1,0 +1,310 @@
+namespace state
+
+priv fn gt_loc() -> GitRefreshLocation { GitRefreshLocation { kind: "posix", path: "/repo" } }
+
+priv fn gt_wsl_loc() -> GitRefreshLocation {
+    GitRefreshLocation { kind: "wsl", distro: "Ubuntu", linux_path: "/repo", unc_path: "\\\\wsl.localhost\\Ubuntu\\repo" }
+}
+
+priv fn gt_project(move id: str) -> GitRefreshProject {
+    GitRefreshProject { id, location: gt_loc(), repo_known: false, repo_layout: "" }
+}
+
+priv fn gt_wsl_project(move id: str) -> GitRefreshProject {
+    GitRefreshProject { id, location: gt_wsl_loc(), repo_known: false, repo_layout: "" }
+}
+
+priv fn gt_status() -> protocol.GitStatus {
+    protocol.GitStatus {
+        repo: true, full: true, branch: "feature/pr-checks", has_remote: true, remote: "owner/repo"
+    }
+}
+
+priv fn gt_nonrepo_status() -> protocol.GitStatus {
+    protocol.GitStatus { repo: false, full: true, branch: "", has_remote: false, remote: "" }
+}
+
+priv fn gt_summary_status(move branch: str, add: i64, del: i64, move staged: Vec<protocol.FileChange>, move unstaged: Vec<protocol.FileChange>) -> protocol.GitStatus {
+    protocol.GitStatus {
+        repo: true, full: false, branch, has_remote: true, remote: "owner/repo"
+        additions: add, deletions: del, staged, unstaged
+    }
+}
+
+priv fn gt_full_status(move branch: str, add: i64, del: i64, move staged: Vec<protocol.FileChange>, move unstaged: Vec<protocol.FileChange>) -> protocol.GitStatus {
+    protocol.GitStatus {
+        repo: true, full: true, branch, has_remote: true, remote: "owner/repo"
+        additions: add, deletions: del, staged, unstaged
+    }
+}
+
+priv fn gt_file(move path: str, staged: bool, add: i64, del: i64) -> protocol.FileChange {
+    protocol.FileChange { path, old_path: "", status: "M", staged, additions: add, deletions: del, counts: "" }
+}
+
+priv fn gt_thread(move id: str, project: str, move path: str, move branch: str) -> GitRefreshThread {
+    GitRefreshThread {
+        id, project: project.clone(), worktree_path: path, worktree_branch: branch, status: "idle"
+        updated_at: "2026-04-04T00:00:00.000Z", created_at: "2026-04-04T00:00:00.000Z"
+    }
+}
+
+priv fn gt_pr(number: u64) -> protocol.GitRefreshPr {
+    protocol.GitRefreshPr {
+        data: protocol.PrData {
+            number, state: "open", checks_status: "PENDING", updated_at: "2026-04-04T00:00:00.000Z"
+            title: "Improve PR checks", url: "https://example.test/owner/repo/pull/$number", base_branch: "main", viewer_did_author: false
+        }
+        viewer_did_author: false, viewer_did_author_set: false
+    }
+}
+
+priv fn gt_details() -> protocol.Details {
+    protocol.Details { number: 42, checks: [protocol.Check { name: "CI", state: "PENDING", conclusion: "" }] }
+}
+
+priv fn gt_world(move projects: Vec<GitRefreshProject>) -> GitRefreshWorld {
+    GitRefreshWorld { projects, source_batch_available: true }
+}
+
+priv fn gt_branches(move current: str) -> GitRefreshBranches {
+    GitRefreshBranches { current: current, default_branch: "main", branches: [] }
+}
+
+priv fn gt_wt(move path: str, move branch: str, is_main: bool) -> GitRefreshWorktree {
+    GitRefreshWorktree { path, branch, commit: "abc123", is_main }
+}
+
+priv fn gt_source_info(move branch: str, commits: i64, ahead: i64) -> GitRefreshSourceInfo {
+    GitRefreshSourceInfo { source_branch: .Some(branch), commits_ahead: commits, source_ahead: ahead }
+}
+
+priv fn gt_call(out: GitRefreshOutput, kind: GitRefreshCallKind) -> Option<GitRefreshCall> {
+    for call in out.calls {
+        if call.kind == kind { return .Some(call.clone()) }
+    }
+    .None
+}
+
+priv fn gt_call1(out: GitRefreshOutput, kind: GitRefreshCallKind) -> GitRefreshCall {
+    if gt_call(out, kind) is .Some(call) { return call }
+    assert false
+    GitRefreshCall {}
+}
+
+priv fn gt_calls(out: GitRefreshOutput, kind: GitRefreshCallKind) -> Vec<GitRefreshCall> {
+    let result: Vec<GitRefreshCall> = []
+    for call in out.calls {
+        if call.kind == kind { result.push(call.clone()) }
+    }
+    move result
+}
+
+priv fn gt_count(out: GitRefreshOutput, kind: GitRefreshCallKind) -> u64 {
+    gt_calls(out, kind).len()
+}
+
+priv fn gt_branch_call(out: GitRefreshOutput, kind: GitRefreshCallKind, branch: str) -> Option<GitRefreshCall> {
+    for call in out.calls {
+        if call.kind == kind && call.branch == branch { return .Some(call.clone()) }
+    }
+    .None
+}
+
+priv fn gt_region_call(out: GitRefreshOutput, kind: GitRefreshCallKind, branch: str) -> GitRefreshCall {
+    if gt_branch_call(out, kind, branch) is .Some(call) { return call }
+    assert false
+    GitRefreshCall {}
+}
+
+priv fn gt_snapshot_reply(status: protocol.GitStatus, branches: Option<GitRefreshBranches>, worktrees: Option<Vec<GitRefreshWorktree>>, gh: Option<bool>) -> GitRefreshReply {
+    GitRefreshReply {
+        ok: true
+        snapshot: .Some(GitRefreshSnapshot { status: .Some(status.clone()), branches: branches.clone(), worktrees: worktrees.clone(), gh_available: gh })
+    }
+}
+
+priv fn gt_snapshot_reply_main(branches: Option<GitRefreshBranches>, trees: Vec<GitRefreshWorktree>, gh: bool) -> GitRefreshReply {
+    gt_snapshot_reply(gt_status(), branches, .Some(trees.clone()), .Some(gh))
+}
+
+priv fn gt_status_reply(status: protocol.GitStatus) -> GitRefreshReply {
+    GitRefreshReply { ok: true, status: .Some(status.clone()) }
+}
+
+priv fn gt_wt_reply(move statuses: Vec<GitRefreshStatusEntry>) -> GitRefreshReply {
+    GitRefreshReply { ok: true, worktree_statuses: statuses }
+}
+
+priv fn gt_wt_entry(move path: str, status: protocol.GitStatus) -> GitRefreshStatusEntry {
+    GitRefreshStatusEntry { path, status: status.clone() }
+}
+
+priv fn gt_batch_details(out: GitRefreshOutput) -> Vec<str> {
+    let result: Vec<str> = []
+    for call in out.calls {
+        if call.kind == .WorktreeStatusBatch { result.push((call.detail ?? "").clone()) }
+    }
+    move result
+}
+
+priv fn gt_batch_paths(out: GitRefreshOutput) -> Vec<Vec<str>> {
+    let result: Vec<Vec<str>> = []
+    for call in out.calls {
+        if call.kind == .WorktreeStatusBatch { result.push(call.paths.clone()) }
+    }
+    move result
+}
+
+test "WSL background polling requires loaded threads or an open terminal" {
+    let world = gt_world([gt_project("p1"), gt_wsl_project("wsl-p1")])
+    let _ = world.projects.push(gt_project("other"))
+    world.threads = [gt_thread("t1", "wsl-p1", "/repo-wt", "feature/wt")]
+    assert git_refresh_world_should_poll("p1", world)
+    assert git_refresh_world_should_poll("wsl-p1", world)
+    world.threads[0].status = "inactive"
+    assert !git_refresh_world_should_poll("wsl-p1", world)
+    world.threads[0].status = "working"
+    assert git_refresh_world_should_poll("wsl-p1", world)
+    world.threads[0].project = "other"
+    assert !git_refresh_world_should_poll("wsl-p1", world)
+    world.terminal = GitRefreshTerminal { is_open: true, active_project: "wsl-p1", active_worktree: "/repo-wt" }
+    assert git_refresh_world_should_poll("wsl-p1", world)
+    world.terminal = GitRefreshTerminal {}
+    assert !git_refresh_world_should_poll("wsl-p1", world)
+}
+
+test "running experiments keep collapsed worktrees active and decided panels or overlays add their candidate" {
+    let world = gt_world([gt_project("p1")])
+    world.sidebar.collapsed_projects = ["p1"]
+    let t1 = gt_thread("candidate-1", "p1", "/repo/experiment-one", "poracode/one")
+    let t2 = gt_thread("candidate-2", "p1", "/repo/experiment-two", "poracode/two")
+    world.threads = [t1.clone(), t2.clone()]
+    world.experiments = [
+        GitRefreshExperiment { id: "experiment-1", project: "p1", status: "running", candidates: ["candidate-1", "candidate-2"] }
+    ]
+    let active = git_refresh_active_worktree_paths("p1", world)
+    assert active.len() == 2 && active[0] == "/repo/experiment-one" && active[1] == "/repo/experiment-two"
+    // A decided candidate is only active while its Git panel or overlay is visible.
+    world.experiments[0].status = "decided"
+    let hidden = git_refresh_active_worktree_paths("p1", world)
+    assert hidden.is_empty()
+    world.panel = GitRefreshPanel {
+        git_review_project: "p1", git_review_worktree: "/repo/experiment-one"
+        git_review_as_panel: true, right_panel_tab: "git"
+    }
+    assert git_refresh_active_worktree_paths("p1", world).contains("/repo/experiment-one")
+    world.panel = GitRefreshPanel {
+        git_review_project: "p1", git_review_worktree: "/repo/experiment-one"
+        git_review_as_panel: false, git_overlay_open: true, right_panel_tab: "files"
+    }
+    assert git_refresh_active_worktree_paths("p1", world).contains("/repo/experiment-one")
+    // An explicit experiment view also keeps the candidate active.
+    world.panel = GitRefreshPanel {}
+    world.view = GitRefreshView { kind: "experiment", experiment: "experiment-1", project: "p1" }
+    assert git_refresh_active_worktree_paths("p1", world).len() == 2
+}
+
+test "detached thread views keep their worktree active without replacing shared worktree watches" {
+    let world = gt_world([gt_project("p1")])
+    world.sidebar.collapsed_projects = ["p1"]
+    let detached = gt_thread("detached-git", "p1", "/repo-detached", "")
+    detached.archived = false
+    world.threads = [detached.clone()]
+    world.own_window_threads = ["detached-git"]
+    assert git_refresh_active_worktree_paths("p1", world) == ["/repo-detached"]
+    // A thread window reads active paths but owns no watches.
+    world.ui.window_kind = "thread"
+    world.view = GitRefreshView { kind: "thread", panes: ["detached-git"] }
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_sync_watched_worktree(mut g, "p1", world)
+    assert out.worktree_syncs == ["p1"] && out.calls.is_empty()
+    assert git_refresh_active_worktree_paths("p1", world) == ["/repo-detached"]
+    // A main window registers the changed path set once and dedupes repeats.
+    world.ui.window_kind = "main"
+    world.sidebar.collapsed_projects = []
+    let g2 = git_refresh_new("host-a", 1)
+    let out = git_refresh_sync_watched_worktree(mut g2, "p1", world)
+    let call = gt_call1(out, .WatchWorktrees)
+    assert call.project == "p1" && call.paths == ["/repo-detached"]
+    let again = git_refresh_sync_watched_worktree(mut g2, "p1", world)
+    assert again.calls.is_empty()
+}
+
+test "a project without a root repository issues no Git call before or after repository discovery" {
+    let layouts: Vec<str> = ["folder", "separate"]
+    for layout in layouts {
+        for mode in [GitRefreshMode.Full, GitRefreshMode.Status] {
+            let world = gt_world([gt_project("p1")])
+            world.projects[0].repo_known = true
+            let g = git_refresh_new("host-a", 1)
+            let out = git_refresh_refresh_project(mut g, world.projects[0], .Manual, mode, GitRefreshOptions { fetch_remote: true }, world, 100)
+            let repo_call = gt_call1(out, .ListRepositories)
+            assert repo_call.project == "p1" && out.calls.len() == 1
+            let done = git_refresh_complete_call(mut g, repo_call.id, GitRefreshReply { ok: true, layout: layout.clone() }, world, 100)
+            git_refresh_apply(mut world, done)
+            assert done.calls.is_empty() && world.projects[0].repo_layout == layout && !git_refresh_refreshing(g, "p1")
+            let empty = GitRefreshOutput {}
+            assert empty.calls.is_empty()
+        }
+    }
+}
+
+test "queued watcher details rerun with full metadata after a non-repo snapshot resolves" {
+    let world = gt_world([gt_project("p1")])
+    let _ = world.statuses.insert("p1", gt_nonrepo_status())
+    let g = git_refresh_new("host-a", 1)
+    let initial = git_refresh_refresh_project(mut g, world.projects[0], .Initial, .Full, GitRefreshOptions {}, world, 0)
+    let snapshot = gt_call1(initial, .ProjectSnapshot)
+    assert snapshot.include_gh_check
+    let queued = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, git_refresh_watcher_mode("p1", world), GitRefreshOptions {}, world, 100)
+    assert queued.calls.is_empty()
+    let queued = git_refresh_refresh_project(mut g, world.projects[0], .WatcherDetails, .Status, GitRefreshOptions {}, world, 100)
+    assert queued.calls.is_empty()
+    let out = git_refresh_complete_call(mut g, snapshot.id, gt_snapshot_reply(gt_nonrepo_status(), .None, .Some([]), .Some(false)), world, 200)
+    git_refresh_apply(mut world, out)
+    let rerun = gt_call1(out, .ProjectSnapshot)
+    assert rerun.id != snapshot.id && rerun.project == "p1"
+    let last = out.started[out.started.len() - 1]
+    assert last.reason == "watcher-details" && last.mode == "full"
+    let branches = gt_branches("feature/pr-checks")
+    let out = git_refresh_complete_call(mut g, rerun.id,
+        gt_snapshot_reply_main(.Some(branches.clone()), [gt_wt("/repo", "feature/pr-checks", true)], false), world, 300)
+    git_refresh_apply(mut world, out)
+    if world.statuses.get_view("p1") is .Some(status) {
+        assert status.repo && status.branch == "feature/pr-checks"
+    } else { assert false }
+    if world.branches.get_view("p1") is .Some(current) {
+        assert current.current == "feature/pr-checks" && current.default_branch == "main"
+    } else { assert false }
+    if world.worktrees.get_view("p1") is .Some(trees) {
+        assert trees.len() == 1 && trees[0].path == "/repo" && trees[0].is_main
+    } else { assert false }
+}
+
+test "retired refresh requests neither publish status nor consume the queued count rerun" {
+    let world = gt_world([gt_project("p1")])
+    let g = git_refresh_new("host-a", 1)
+    let options = GitRefreshOptions { has_worktree_paths: true, worktree_paths: [], include_main_status: .Some(true) }
+    let old = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, options, world, 0)
+    let retired = gt_call1(old, .GitStatus)
+    assert retired.detail is .Some(detail) && detail == "summary"
+    git_refresh_cleanup(mut g, [])
+    let current = git_refresh_refresh_project(mut g, world.projects[0], .Watcher, .Status, options, world, 100)
+    let live = gt_call1(current, .GitStatus)
+    let queued = git_refresh_refresh_project(mut g, world.projects[0], .WatcherDetails, .Status, options, world, 110)
+    assert queued.calls.is_empty()
+    let old_done = git_refresh_complete_call(mut g, retired.id, gt_status_reply(gt_status()), world, 200)
+    git_refresh_apply(mut world, old_done)
+    assert world.statuses.get_view("p1") is .None && old_done.calls.is_empty()
+    let status = gt_status()
+    status.behind = 1
+    let out = git_refresh_complete_call(mut g, live.id, gt_status_reply(status), world, 200)
+    git_refresh_apply(mut world, out)
+    if world.statuses.get_view("p1") is .Some(current_status) { assert current_status.behind == 1 } else { assert false }
+    let rerun = gt_call1(out, .GitStatus)
+    assert rerun.detail is .None
+    let last = out.started[out.started.len() - 1]
+    assert last.reason == "watcher-details" && last.mode == "status" && last.has_worktree_paths && last.worktree_paths.is_empty() && last.has_include_main && last.include_main
+    let _ = git_refresh_complete_call(mut g, rerun.id, gt_status_reply(gt_status()), world, 200)
+}

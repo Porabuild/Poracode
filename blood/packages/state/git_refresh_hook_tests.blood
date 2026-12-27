@@ -1,0 +1,364 @@
+namespace state
+
+priv fn ghr_loc(move path: str) -> GitRefreshLocation { GitRefreshLocation { kind: "posix", path } }
+
+priv fn ghr_local(move id: str) -> GitRefreshProject {
+    GitRefreshProject { id: id.clone(), location: ghr_loc("/local/$id"), repo_known: false, repo_layout: "" }
+}
+
+priv fn ghr_local_project() -> GitRefreshProject { ghr_local("local-project") }
+
+priv fn ghr_remote() -> GitRefreshProject {
+    GitRefreshProject { id: "remote-project", location: ghr_loc("/repo"), remote: "desktop-1", repo_known: false, repo_layout: "" }
+}
+
+priv fn ghr_wsl(move id: str) -> GitRefreshProject {
+    GitRefreshProject { id, location: GitRefreshLocation { kind: "wsl", distro: "Ubuntu", linux_path: "/repo", unc_path: "\\\\wsl.localhost\\Ubuntu\\repo" } }
+}
+
+priv fn ghr_status() -> protocol.GitStatus {
+    protocol.GitStatus { repo: true, full: true, branch: "main", has_remote: true, remote: "owner/repo" }
+}
+
+priv fn ghr_thread(move id: str, project: str, move path: str, move branch: str) -> GitRefreshThread {
+    GitRefreshThread {
+        id, project: project.clone(), worktree_path: path, worktree_branch: branch, status: "working"
+        updated_at: "2026-04-04T00:00:00.000Z", created_at: "2026-04-04T00:00:00.000Z"
+    }
+}
+
+priv fn ghr_branches() -> GitRefreshBranches {
+    GitRefreshBranches { current: "main", default_branch: "main", branches: [] }
+}
+
+priv fn ghr_world(move projects: Vec<GitRefreshProject>) -> GitRefreshWorld {
+    GitRefreshWorld { projects, source_batch_available: true }
+}
+
+priv fn ghr_world_status(mut world: GitRefreshWorld, project: str) {
+    let _ = world.statuses.insert(project.clone(), ghr_status())
+}
+
+priv fn ghr_call(out: GitRefreshOutput, kind: GitRefreshCallKind) -> Option<GitRefreshCall> {
+    for call in out.calls {
+        if call.kind == kind { return .Some(call.clone()) }
+    }
+    .None
+}
+
+priv fn ghr_call1(out: GitRefreshOutput, kind: GitRefreshCallKind) -> GitRefreshCall {
+    if ghr_call(out, kind) is .Some(call) { return call }
+    assert false
+    GitRefreshCall {}
+}
+
+priv fn ghr_calls(out: GitRefreshOutput, kind: GitRefreshCallKind) -> Vec<GitRefreshCall> {
+    let list: Vec<GitRefreshCall> = []
+    for call in out.calls {
+        if call.kind == kind { list.push(call.clone()) }
+    }
+    move list
+}
+
+priv fn ghr_count(out: GitRefreshOutput, kind: GitRefreshCallKind) -> u64 {
+    ghr_calls(out, kind).len()
+}
+
+priv fn ghr_projects_of(out: GitRefreshOutput, kind: GitRefreshCallKind) -> Vec<str> {
+    let list: Vec<str> = []
+    for call in out.calls {
+        if call.kind == kind { list.push(call.project.clone()) }
+    }
+    move list
+}
+
+priv fn ghr_reply(call: GitRefreshCall) -> GitRefreshReply {
+    match call.kind {
+        .ListRepositories => GitRefreshReply { ok: true, layout: "single" }
+        .ProjectSnapshot => GitRefreshReply {
+            ok: true
+            snapshot: .Some(GitRefreshSnapshot {
+                status: .Some(ghr_status()), branches: .Some(ghr_branches()), worktrees: .Some([]), gh_available: .Some(false)
+            })
+        }
+        .GitStatus => GitRefreshReply { ok: true, status: .Some(ghr_status()) }
+        .ListBranches => GitRefreshReply { ok: true, branches: .Some(ghr_branches()) }
+        .ListWorktrees => GitRefreshReply { ok: true, worktrees: .Some([]) }
+        .CheckGh => GitRefreshReply { ok: true, gh_available: .Some(false) }
+        .PollPrList => GitRefreshReply { ok: true }
+        .PollPr => GitRefreshReply { ok: true }
+        .PrDetails => GitRefreshReply { ok: true, details: .Some(protocol.Details { number: 42 }) }
+        _ => GitRefreshReply { ok: true }
+    }
+}
+
+priv fn ghr_drive(mut g: GitRefresh, mut world: GitRefreshWorld, out: GitRefreshOutput, now_ms: u64) {
+    let queued = out.calls.clone()
+    let guard = 0u64
+    while !queued.is_empty() && guard < 500 {
+        let guard_next = guard + 1
+        let _ = guard
+        guard = guard_next
+        let call = queued.try_remove(0) ?? GitRefreshCall {}
+        if call.id == 0 { break }
+        let done = git_refresh_complete_call(mut g, call.id, ghr_reply(call), world, now_ms)
+        git_refresh_apply(mut world, done)
+        for next in done.calls.clone() { queued.push(next.clone()) }
+    }
+}
+
+priv struct GhrDriveResult {
+    pub fetch_calls: u64 = 0
+    pub fetch_flags: Vec<bool> = []
+    pub initial_projects: Vec<str> = []
+    pub calls: Vec<GitRefreshCall> = []
+    pub started: Vec<GitRefreshStart> = []
+}
+
+priv fn ghr_drive_full(mut g: GitRefresh, mut world: GitRefreshWorld, out: GitRefreshOutput, now_ms: u64, fail_fetch_project: str) -> GhrDriveResult {
+    let result = GhrDriveResult {}
+    let queued = out.calls.clone()
+    for call in out.calls.clone() {
+        let _ = call
+    }
+    let guard = 0u64
+    while !queued.is_empty() && guard < 500 {
+        let guard_next = guard + 1
+        let _ = guard
+        guard = guard_next
+        let call = queued.try_remove(0) ?? GitRefreshCall {}
+        if call.id == 0 { break }
+        if call.kind == .Fetch { result.fetch_calls += 1 }
+        result.calls.push(call.clone())
+        let reply = if call.kind == .Fetch && !fail_fetch_project.is_empty() && call.project == fail_fetch_project {
+            GitRefreshReply { ok: false, error: "offline" }
+        } else { ghr_reply(call.clone()) }
+        let more = git_refresh_complete_call(mut g, call.id, reply, world, now_ms)
+        git_refresh_apply(mut world, more)
+        for start in more.started.clone() {
+            if start.reason == "fetch" { result.fetch_flags.push(start.status_watched) }
+            if start.reason == "initial" && !result.initial_projects.contains(start.project) {
+                result.initial_projects.push(start.project.clone())
+            }
+            result.started.push(start.clone())
+        }
+        for next in more.calls.clone() { queued.push(next.clone()) }
+    }
+    move result
+}
+
+priv fn ghr_starts_reason(out: GitRefreshOutput, reason: str) -> Vec<GitRefreshStart> {
+    let list: Vec<GitRefreshStart> = []
+    for start in out.started {
+        if start.reason == reason { list.push(start.clone()) }
+    }
+    move list
+}
+
+priv fn ghr_watch_paths(out: GitRefreshOutput) -> Vec<Vec<str>> {
+    let list: Vec<Vec<str>> = []
+    for call in out.calls {
+        if call.kind == .WatchWorktrees { list.push(call.paths.clone()) }
+    }
+    move list
+}
+
+priv fn ghr_unwatch_projects(out: GitRefreshOutput) -> Vec<str> {
+    ghr_projects_of(out, .UnwatchProject)
+}
+
+priv fn ghr_watch_projects(out: GitRefreshOutput) -> Vec<str> {
+    ghr_projects_of(out, .WatchProject)
+}
+
+priv fn ghr_online(mut world: GitRefreshWorld, host: str, status: str) {
+    let _ = world.host_status.insert(host.clone(), status.clone())
+}
+
+test "uses WSL status polling until native watch readiness and after watch failure" {
+    let world = ghr_world([ghr_wsl("wsl-project")])
+    world.threads = [ghr_thread("thread-1", "wsl-project", "/external", "feature/ext")]
+    world.view = GitRefreshView { kind: "draft", project: "wsl-project" }
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let now = 0u64
+    assert ghr_starts_reason(GitRefreshOutput {}, "poll").is_empty()
+    let out = git_refresh_tick(mut g, world, 3000)
+    let polls = ghr_starts_reason(out, "poll")
+    assert polls.len() == 1 && polls[0].mode == "status"
+    ghr_drive(mut g, mut world, out, 3000)
+    now = 3000
+    // Root native watch readiness alone keeps fallback polling while the external worktree is unwatched.
+    let out = git_refresh_supervisor_event(mut g, GitRefreshEvent { kind: "project-tree-changed", project: "wsl-project", wsl_watch: "native-v1", git_changed: .Some(false) }, world, now + 10)
+    ghr_drive(mut g, mut world, out, now + 10)
+    now = now + 10
+    let out = git_refresh_tick(mut g, world, now + 3000)
+    assert ghr_starts_reason(out, "poll").len() == 1
+    ghr_drive(mut g, mut world, out, now + 3000)
+    now = now + 3000
+    // The external worktree's native watch completes native coverage and stops polling.
+    let out = git_refresh_supervisor_event(mut g, GitRefreshEvent { kind: "project-tree-changed", project: "wsl-project", worktree_path: "/external", wsl_watch: "native-v1", git_changed: .Some(false) }, world, now + 10)
+    ghr_drive(mut g, mut world, out, now + 10)
+    now = now + 10
+    let out = git_refresh_tick(mut g, world, now + 3000)
+    assert ghr_starts_reason(out, "poll").is_empty()
+    ghr_drive(mut g, mut world, out, now + 3000)
+    now = now + 3000
+    // Losing a native watch restores fallback polling.
+    let out = git_refresh_supervisor_event(mut g, GitRefreshEvent { kind: "project-tree-changed", project: "wsl-project", worktree_path: "/external", wsl_watch: "unavailable", git_changed: .Some(false) }, world, now + 10)
+    ghr_drive(mut g, mut world, out, now + 10)
+    now = now + 10
+    let out = git_refresh_tick(mut g, world, now + 3000)
+    assert ghr_starts_reason(out, "poll").len() == 1
+    ghr_drive(mut g, mut world, out, now + 3000)
+    now = now + 3000
+    // Hiding the active worktree leaves only the natively watched root.
+    world.sidebar.collapsed_projects = ["wsl-project"]
+    let sync = git_refresh_sync_worktree_watches(mut g, world, now + 20)
+    ghr_drive(mut g, mut world, sync, now + 20)
+    now = now + 20
+    let out = git_refresh_tick(mut g, world, now + 3000)
+    assert ghr_starts_reason(out, "poll").is_empty()
+    ghr_drive(mut g, mut world, out, now + 3000)
+    now = now + 3000
+    // Losing the root watch restores polling again.
+    let out = git_refresh_supervisor_event(mut g, GitRefreshEvent { kind: "project-tree-changed", project: "wsl-project", wsl_watch: "unavailable", git_changed: .Some(false) }, world, now + 10)
+    ghr_drive(mut g, mut world, out, now + 10)
+    now = now + 10
+    let out = git_refresh_tick(mut g, world, now + 3000)
+    assert ghr_starts_reason(out, "poll").len() == 1
+}
+
+test "skips Git work while the remote transport is connecting" {
+    let world = ghr_world([ghr_remote()])
+    ghr_online(mut world, "desktop-1", "connecting")
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    assert out.calls.is_empty() && out.started.is_empty() && out.prefetch_requests.is_empty()
+    assert git_refresh_project_run(g, "remote-project") == 0
+}
+
+test "limits a thread window's refresh and watch ownership to its project" {
+    let world = ghr_world([ghr_local_project(), ghr_remote()])
+    ghr_online(mut world, "desktop-1", "online")
+    world.ui.scope_project = "local-project"
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    let watches = ghr_watch_projects(out)
+    assert watches == ["local-project"]
+    let watch = ghr_call1(out, .WatchProject)
+    let done = git_refresh_complete_call(mut g, watch.id, GitRefreshReply { ok: true }, world, 0)
+    let local_start = ghr_starts_reason(done, "initial")
+    assert local_start.len() == 1 && local_start[0].project == "local-project"
+    ghr_drive(mut g, mut world, done, 0)
+    // Changing an out-of-scope project's location does not rerun the scoped effect.
+    let remote = ghr_remote()
+    remote.location.path = "/other"
+    world.projects[1] = remote
+    let again = git_refresh_effect_sync(mut g, world, 100)
+    assert again.calls.is_empty() && again.started.is_empty()
+    let unmount = git_refresh_effect_unmount(mut g, world, 200)
+    assert ghr_unwatch_projects(unmount) == ["local-project"]
+}
+
+test "refreshes a detached view without replacing or releasing main's watches" {
+    let world = ghr_world([ghr_local_project()])
+    world.ui.window_kind = "thread"
+    world.ui.scope_project = "local-project"
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    assert ghr_count(out, .WatchProject) == 0
+    assert ghr_starts_reason(out, "initial").len() == 1
+    let unmount = git_refresh_effect_unmount(mut g, world, 100)
+    assert ghr_count(unmount, .UnwatchProject) == 0
+}
+
+test "keeps Git prefetch and recovery active for a reachable server error" {
+    let world = ghr_world([ghr_remote()])
+    ghr_online(mut world, "desktop-1", "error")
+    let _ = world.gh_available.insert("remote-project", true)
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    let watch = ghr_call1(out, .WatchProject)
+    assert watch.project == "remote-project"
+    let done = git_refresh_complete_call(mut g, watch.id, GitRefreshReply { ok: true }, world, 0)
+    assert ghr_starts_reason(done, "initial").len() == 1
+    assert ghr_count(done, .ProjectSnapshot) == 1
+    assert done.prefetch_requests == ["remote-project"]
+    assert ghr_count(done, .PollPrList) == 1
+}
+
+test "keeps local Git work running when a paired host repeatedly reconnects" {
+    let world = ghr_world([ghr_local_project(), ghr_remote()])
+    ghr_online(mut world, "desktop-1", "online")
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    ghr_drive(mut g, mut world, out, 0)
+    let local_run = git_refresh_project_run(g, "local-project")
+    assert local_run != 0 && git_refresh_run_active(g, "local-project", local_run)
+    for status in ["connecting", "online", "offline", "online"] {
+        ghr_online(mut world, "desktop-1", status)
+        let out = git_refresh_reachability_sync(mut g, world, 100)
+        assert !ghr_watch_projects(out).contains("local-project")
+        assert !ghr_unwatch_projects(out).contains("local-project")
+        assert ghr_starts_reason(out, "initial").is_empty()
+        ghr_drive(mut g, mut world, out, 100)
+        assert git_refresh_run_active(g, "local-project", local_run)
+        assert git_refresh_project_run(g, "local-project") == local_run
+    }
+}
+
+test "starts an offline host when it recovers and fences its retired refresh" {
+    let world = ghr_world([ghr_remote()])
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    assert out.calls.is_empty() && out.started.is_empty()
+    ghr_online(mut world, "desktop-1", "online")
+    let out = git_refresh_reachability_sync(mut g, world, 100)
+    let watch = ghr_call1(out, .WatchProject)
+    let done = git_refresh_complete_call(mut g, watch.id, GitRefreshReply { ok: true }, world, 100)
+    let start = ghr_starts_reason(done, "initial")
+    assert start.len() == 1 && start[0].run != 0 && git_refresh_run_active(g, "remote-project", start[0].run)
+    let first_run = start[0].run
+    assert ghr_count(done, .ProjectSnapshot) == 1
+    world.host_status.insert("desktop-1", "offline")
+    let out = git_refresh_reachability_sync(mut g, world, 200)
+    assert !git_refresh_run_active(g, "remote-project", first_run)
+    assert ghr_unwatch_projects(out).is_empty()
+    ghr_online(mut world, "desktop-1", "online")
+    let out = git_refresh_reachability_sync(mut g, world, 300)
+    let watch = ghr_call1(out, .WatchProject)
+    let done = git_refresh_complete_call(mut g, watch.id, GitRefreshReply { ok: true }, world, 300)
+    let start = ghr_starts_reason(done, "initial")
+    assert start.len() == 1 && start[0].run != first_run && git_refresh_run_active(g, "remote-project", start[0].run)
+    assert !git_refresh_run_active(g, "remote-project", first_run)
+}
+
+test "registers a project's worktrees only after its watch settles, on mount and on reconnect" {
+    let world = ghr_world([ghr_remote()])
+    ghr_online(mut world, "desktop-1", "online")
+    world.threads = [ghr_thread("t1", "remote-project", "/remote-wt", "feature/remote")]
+    let g = git_refresh_new("host-a", 1)
+    let out = git_refresh_effect_sync(mut g, world, 0)
+    let watch = ghr_call1(out, .WatchProject)
+    assert ghr_count(out, .WatchWorktrees) == 0
+    let done = git_refresh_complete_call(mut g, watch.id, GitRefreshReply { ok: true }, world, 0)
+    let paths = ghr_watch_paths(done)
+    assert paths.len() == 1 && paths[0] == ["/remote-wt"]
+    assert ghr_count(done, .ProjectSnapshot) == 1
+    ghr_drive(mut g, mut world, done, 0)
+    // Reconnect starts a fresh watch; worktrees stay unregistered until it settles.
+    ghr_online(mut world, "desktop-1", "connecting")
+    let down = git_refresh_reachability_sync(mut g, world, 100)
+    ghr_drive(mut g, mut world, down, 100)
+    ghr_online(mut world, "desktop-1", "online")
+    let up = git_refresh_reachability_sync(mut g, world, 200)
+    let watch = ghr_call1(up, .WatchProject)
+    assert ghr_count(up, .WatchWorktrees) == 0
+    let change = git_refresh_sync_worktree_watches(mut g, world, 210)
+    assert ghr_count(change, .WatchWorktrees) == 0
+    let done = git_refresh_complete_call(mut g, watch.id, GitRefreshReply { ok: true }, world, 220)
+    let paths = ghr_watch_paths(done)
+    assert paths.len() == 1 && paths[0] == ["/remote-wt"]
+}
