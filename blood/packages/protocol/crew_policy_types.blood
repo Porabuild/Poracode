@@ -1,0 +1,478 @@
+namespace protocol
+
+/// Versioned shared-crew policy data owned by the portable client state.
+/// Bindings pin the lowest runtime version their readers need: 3 above the
+/// V1/V2 size limits, 2 when a member pins a runtime variant, otherwise 1.
+pub const CREW_POLICY_BINDING_VERSION: u64 = 3
+pub const CREW_POLICY_RUNTIME_VERSION: u64 = 2
+pub const CREW_POLICY_LEGACY_VERSION: u64 = 1
+pub const CREW_POLICY_V2_MAX_ROLES: u64 = 6
+pub const CREW_POLICY_V2_MAX_PARALLEL: u64 = 4
+pub const CREW_POLICY_MAX_ROLES: u64 = 64
+pub const CREW_POLICY_MAX_PARALLEL: u64 = 64
+pub const CREW_POLICY_MAX_FALLBACKS: u64 = 3
+pub const CREW_POLICY_NAME_MAX: u64 = 40
+pub const CREW_POLICY_ROLE_LABEL_MAX: u64 = 24
+pub const CREW_POLICY_ROLE_BRIEF_MAX: u64 = 160
+pub const CREW_POLICY_ROLE_ID_MAX: u64 = 32
+
+pub struct CrewPolicySelection {
+    pub agent_kind: str
+    pub model: str
+    pub runtime_variant: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub context_size: Option<str> = .None
+}
+
+pub struct CrewPolicyRole {
+    pub id: str
+    pub label: str
+    pub brief: Option<str> = .None
+    pub no_edits: bool = false
+    pub selection: CrewPolicySelection
+    pub fallbacks: Vec<CrewPolicySelection> = []
+    pub parallel: Option<u64> = .None
+}
+
+pub struct CrewPolicyBinding {
+    pub version: u64
+    pub crew_id: Option<str> = .None
+    pub name: Option<str> = .None
+    pub policy: str = "crew-only"
+    pub roles: Vec<CrewPolicyRole> = []
+}
+
+pub struct CrewPolicySaved {
+    pub id: str
+    pub name: str
+    pub lead: CrewPolicySelection
+    pub roles: Vec<CrewPolicyRole> = []
+    pub policy: str = "crew-only"
+    pub updated_at: Option<u64> = .None
+    pub favorite: Option<bool> = .None
+    pub last_used_at: Option<u64> = .None
+}
+
+pub struct CrewPolicyNormalizedModel {
+    pub model: str
+    pub fast: Option<bool> = .None
+}
+
+pub struct CrewPolicyModelAlias {
+    pub agent_kind: str = ""
+    pub model: str
+    pub canonical: str
+    pub fast: Option<bool> = .None
+}
+
+pub struct CrewPolicyModelNormalizer {
+    pub aliases: Vec<CrewPolicyModelAlias> = []
+}
+
+/// Apply the host/provider declared alias table for one picked model id.
+pub fn crew_policy_normalize_model(normalizer: Option<CrewPolicyModelNormalizer>, agent_kind: str, model: str, caps_json: str) -> CrewPolicyNormalizedModel {
+    let _ = caps_json
+    if normalizer is .Some(table) {
+        for alias in table.aliases {
+            if alias.model != model { continue }
+            if !alias.agent_kind.is_empty() && alias.agent_kind != agent_kind { continue }
+            return CrewPolicyNormalizedModel { model: alias.canonical.clone(), fast: alias.fast }
+        }
+    }
+    CrewPolicyNormalizedModel { model: model.clone() }
+}
+
+pub struct CrewPolicyContextSize {
+    pub id: str
+    pub label: str
+}
+
+pub struct CrewPolicyModelChoice {
+    pub id: str
+    pub label: str
+}
+
+fn cp_text_in(value: str, minimum: u64, maximum: u64) -> bool {
+    let n = utf16_len(value)
+    n >= minimum && n <= maximum
+}
+
+fn cp_object(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    row.kind()? is .Object
+}
+
+fn cp_reject_unknown(row: std.json.Cursor, allowed: Vec<str>) fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let it = row
+    while it.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !allowed.contains(key) { fail .Invalid }
+    }
+}
+
+pub fn crew_policy_policy_valid(policy: str) -> bool {
+    policy == "crew-only" || policy == "crew-first"
+}
+
+pub fn crew_policy_role_id_valid(id: str) -> bool {
+    let n = id.len()
+    if n == 0 || n > 32 { return false }
+    for i in 0..n {
+        let c = id.byte(i)
+        let alpha = (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+        if i == 0 {
+            if !alpha { return false }
+        } else if !alpha && c != 45 { return false }
+    }
+    true
+}
+
+pub fn crew_policy_collapse_whitespace(value: str) -> str {
+    let out = ""
+    let pending = false
+    for cp in trim_js(value).chars() {
+        if js_space(cp) {
+            if out.len() > 0 { pending = true }
+        } else {
+            if pending { out.push(" ") }
+            pending = false
+            out.push_char(cp)
+        }
+    }
+    move out
+}
+
+pub fn crew_policy_selection_equal(left: CrewPolicySelection, right: CrewPolicySelection) -> bool {
+    let left_effort = if left.effort is .Some(v) { if v.is_empty() { "" } else { v } } else { "" }
+    let right_effort = if right.effort is .Some(v) { if v.is_empty() { "" } else { v } } else { "" }
+    let left_context = if left.context_size is .Some(v) { if v.is_empty() { "" } else { v } } else { "" }
+    let right_context = if right.context_size is .Some(v) { if v.is_empty() { "" } else { v } } else { "" }
+    let left_runtime = if left.runtime_variant is .Some(v) { v } else { "" }
+    let right_runtime = if right.runtime_variant is .Some(v) { v } else { "" }
+    left.agent_kind == right.agent_kind && left.model == right.model &&
+        left_runtime == right_runtime &&
+        left_effort == right_effort &&
+        (left.fast is .Some(true)) == (right.fast is .Some(true)) &&
+        left_context == right_context
+}
+
+pub fn crew_policy_role_equal(left: CrewPolicyRole, right: CrewPolicyRole) -> bool {
+    if left.id != right.id || left.label != right.label || left.no_edits != right.no_edits ||
+        !crew_policy_selection_equal(left.selection, right.selection) { return false }
+    if left.brief is .Some(a) {
+        let .Some(b) = right.brief else { return false }
+        if a != b { return false }
+    } else if right.brief is .Some(_) { return false }
+    let lp = left.parallel ?? 1
+    let rp = right.parallel ?? 1
+    if lp != rp || left.fallbacks.len() != right.fallbacks.len() { return false }
+    for i in 0..left.fallbacks.len() {
+        if !crew_policy_selection_equal(left.fallbacks[i], right.fallbacks[i]) { return false }
+    }
+    true
+}
+
+pub fn crew_policy_selection_json(selection: CrewPolicySelection) -> str {
+    let out = "{\"agentKind\":${std.json.encode(selection.agent_kind)},\"model\":${std.json.encode(selection.model)}"
+    if selection.runtime_variant is .Some(v) && !v.is_empty() {
+        out.push(",\"runtimeVariant\":${std.json.encode(v)}")
+    }
+    if selection.effort is .Some(v) { out.push(",\"effort\":${std.json.encode(v)}") }
+    if selection.fast is .Some(v) { out.push(",\"fast\":$v") }
+    if selection.context_size is .Some(v) && !v.is_empty() {
+        out.push(",\"contextSize\":${std.json.encode(v)}")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn crew_policy_role_json(role: CrewPolicyRole) -> str {
+    let out = "{\"id\":${std.json.encode(role.id)},\"label\":${std.json.encode(role.label)}"
+    if role.brief is .Some(v) { out.push(",\"brief\":${std.json.encode(v)}") }
+    if role.no_edits { out.push(",\"noEdits\":true") }
+    out.push(",\"selection\":${crew_policy_selection_json(role.selection)}")
+    if !role.fallbacks.is_empty() {
+        let list = "["
+        for i in 0..role.fallbacks.len() {
+            if i > 0 { list.push(",") }
+            list.push(crew_policy_selection_json(role.fallbacks[i]))
+        }
+        list.push("]")
+        out.push(",\"fallbacks\":$list")
+    }
+    if role.parallel is .Some(value) { out.push(",\"parallel\":$value") }
+    out.push("}")
+    move out
+}
+
+pub fn crew_policy_binding_json(binding: CrewPolicyBinding) -> str {
+    let out = "{\"version\":${binding.version}"
+    if binding.crew_id is .Some(v) { out.push(",\"crewId\":${std.json.encode(v)}") }
+    if binding.name is .Some(v) { out.push(",\"name\":${std.json.encode(v)}") }
+    out.push(",\"policy\":${std.json.encode(binding.policy)},\"roles\":[")
+    for i in 0..binding.roles.len() {
+        if i > 0 { out.push(",") }
+        out.push(crew_policy_role_json(binding.roles[i]))
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn cp_selection_fields(row: std.json.Cursor, strict: bool)
+    -> CrewPolicySelection fails { std.json.Bad, Rejection } {
+    if strict {
+        cp_reject_unknown(row, ["agentKind", "model", "runtimeVariant", "effort", "fast", "contextSize"])?
+    } else if !cp_object(row)? { fail .Invalid }
+    let agent_kind = required(row, "agentKind")?
+    if !cp_text_in(agent_kind, 1, 128) { fail .Invalid }
+    let model = required(row, "model")?
+    if !cp_text_in(model, 1, 256) { fail .Invalid }
+    let runtime: Option<str> = .None
+    if row.opt_field("runtimeVariant")? is .Some(c) {
+        let value = c.as_str()?
+        if !cp_text_in(value, 1, 64) { fail .Invalid }
+        runtime = .Some(move value)
+    }
+    let effort: Option<str> = .None
+    if row.opt_field("effort")? is .Some(c) {
+        let value = c.as_str()?
+        if !cp_text_in(value, 1, 64) { fail .Invalid }
+        effort = .Some(move value)
+    }
+    let fast: Option<bool> = .None
+    if row.opt_field("fast")? is .Some(c) { fast = .Some(c.as_bool()?) }
+    let context: Option<str> = .None
+    if row.opt_field("contextSize")? is .Some(c) {
+        let value = c.as_str()?
+        if !cp_text_in(value, 1, 64) { fail .Invalid }
+        context = .Some(move value)
+    }
+    CrewPolicySelection {
+        agent_kind: move agent_kind, model: move model, runtime_variant: move runtime
+        effort: move effort, fast: move fast, context_size: move context
+    }
+}
+
+/// Parse a crew member selection; strict mode rejects unknown fields.
+pub fn crew_policy_selection_from_json(text: str, strict: bool) -> CrewPolicySelection
+    fails { std.json.Bad, Rejection } {
+    cp_selection_fields(std.json.Cursor.new(text), strict)?
+}
+
+pub fn crew_policy_selection_from_cursor(row: std.json.Cursor, strict: bool)
+    -> CrewPolicySelection fails { std.json.Bad, Rejection } {
+    cp_selection_fields(row, strict)?
+}
+
+pub fn crew_policy_role_from_cursor(row: std.json.Cursor, strict: bool)
+    -> CrewPolicyRole fails { std.json.Bad, Rejection } {
+    if strict {
+        cp_reject_unknown(row, ["id", "label", "brief", "noEdits", "selection", "fallbacks", "parallel"])?
+    } else if !cp_object(row)? { fail .Invalid }
+    let id = required(row, "id")?
+    if !crew_policy_role_id_valid(id) { fail .Invalid }
+    let label = row.field("label")?.as_str()?
+    if !cp_text_in(label, 1, CREW_POLICY_ROLE_LABEL_MAX) { fail .Invalid }
+    let brief: Option<str> = .None
+    if row.opt_field("brief")? is .Some(c) {
+        let value = c.as_str()?
+        if utf16_len(value) > CREW_POLICY_ROLE_BRIEF_MAX { fail .Invalid }
+        brief = .Some(move value)
+    }
+    let no_edits = false
+    if row.opt_field("noEdits")? is .Some(c) {
+        if !c.as_bool()? { fail .Invalid }
+        no_edits = true
+    }
+    let selection = cp_selection_fields(row.field("selection")?, strict)?
+    let fallbacks: Vec<CrewPolicySelection> = []
+    if row.opt_field("fallbacks")? is .Some(list) {
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            if fallbacks.len() >= CREW_POLICY_MAX_FALLBACKS { fail .Invalid }
+            fallbacks.push(cp_selection_fields(item, strict)?)
+        }
+    }
+    let parallel: Option<u64> = .None
+    if row.opt_field("parallel")? is .Some(c) {
+        let value = c.as_u64()?
+        if value < 1 || value > CREW_POLICY_MAX_PARALLEL { fail .Invalid }
+        parallel = .Some(value)
+    }
+    CrewPolicyRole {
+        id: move id, label: move label, brief: move brief, no_edits, selection
+        fallbacks: move fallbacks, parallel: move parallel
+    }
+}
+
+pub fn crew_policy_binding_from_cursor(row: std.json.Cursor)
+    -> CrewPolicyBinding fails { std.json.Bad, Rejection } {
+    cp_reject_unknown(row, ["version", "crewId", "name", "policy", "roles"])?
+    let version = row.field("version")?.as_u64()?
+    if version != CREW_POLICY_LEGACY_VERSION && version != CREW_POLICY_RUNTIME_VERSION &&
+        version != CREW_POLICY_BINDING_VERSION { fail .Invalid }
+    let crew_id: Option<str> = .None
+    if row.opt_field("crewId")? is .Some(c) {
+        let value = c.as_str()?
+        if !cp_text_in(value, 1, 64) { fail .Invalid }
+        crew_id = .Some(move value)
+    }
+    let name: Option<str> = .None
+    if row.opt_field("name")? is .Some(c) {
+        let value = c.as_str()?
+        if !cp_text_in(value, 1, CREW_POLICY_NAME_MAX) { fail .Invalid }
+        name = .Some(move value)
+    }
+    let policy = required(row, "policy")?
+    if !crew_policy_policy_valid(policy) { fail .Invalid }
+    let roles: Vec<CrewPolicyRole> = []
+    let list = row.field("roles")?
+    while list.next_elem()? is .Some(item) {
+        if roles.len() >= CREW_POLICY_MAX_ROLES { fail .Invalid }
+        roles.push(crew_policy_role_from_cursor(item, true)?)
+    }
+    if roles.is_empty() { fail .Invalid }
+    CrewPolicyBinding { version, crew_id: move crew_id, name: move name, policy: move policy, roles: move roles }
+}
+
+pub fn crew_policy_binding_from_json(text: str) -> Option<CrewPolicyBinding> {
+    let result: Option<CrewPolicyBinding> = try crew_policy_binding_from_cursor(std.json.Cursor.new(text))
+    result
+}
+
+pub fn crew_policy_saved_lead_from_cursor(row: std.json.Cursor)
+    -> CrewPolicySelection fails { std.json.Bad, Rejection } {
+    cp_selection_fields(row, false)?
+}
+
+/// Normalize roles exactly like the saved-crew boundary: collapse whitespace,
+/// drop duplicate ids or case-insensitive labels, and drop roles that no
+/// longer fit the schema.
+pub fn crew_policy_normalize_roles(roles: Vec<CrewPolicyRole>) -> Vec<CrewPolicyRole> {
+    let ids = Set.new<str>()
+    let labels = Set.new<str>()
+    let out: Vec<CrewPolicyRole> = []
+    for role in roles {
+        let label = crew_policy_collapse_whitespace(role.label)
+        let key = std.text.lower(label)
+        if label.is_empty() || utf16_len(label) > CREW_POLICY_ROLE_LABEL_MAX ||
+            ids.contains(role.id) || labels.contains(key) { continue }
+        let _ = ids.insert(role.id.clone())
+        let _ = labels.insert(key)
+        let brief: Option<str> = .None
+        if role.brief is .Some(raw) {
+            let cleaned = crew_policy_collapse_whitespace(raw)
+            if !cleaned.is_empty() && utf16_len(cleaned) <= CREW_POLICY_ROLE_BRIEF_MAX {
+                brief = .Some(move cleaned)
+            }
+        }
+        let fallbacks: Vec<CrewPolicySelection> = []
+        if role.fallbacks.len() <= CREW_POLICY_MAX_FALLBACKS {
+            for item in role.fallbacks { fallbacks.push(item.clone()) }
+        }
+        let parallel = role.parallel
+        if parallel is .Some(n) && (n < 1 || n > CREW_POLICY_MAX_PARALLEL) { continue }
+        out.push(CrewPolicyRole {
+            id: role.id.clone(), label: move label, brief: move brief, no_edits: role.no_edits
+            selection: role.selection.clone(), fallbacks: move fallbacks, parallel: move parallel
+        })
+    }
+    move out
+}
+
+pub fn crew_policy_roles_exceed_v2(roles: Vec<CrewPolicyRole>) -> bool {
+    if roles.len() > CREW_POLICY_V2_MAX_ROLES { return true }
+    for role in roles {
+        if (role.parallel ?? 1) > CREW_POLICY_V2_MAX_PARALLEL { return true }
+    }
+    false
+}
+
+/// Stamp the lowest binding version readers need. A binding trimmed back under
+/// the V2 limits drops back to V2 or V1.
+pub fn crew_policy_pin_version(binding: CrewPolicyBinding) -> CrewPolicyBinding {
+    let pins_runtime = false
+    for role in binding.roles {
+        if role.selection.runtime_variant is .Some(_) { pins_runtime = true }
+        for fallback in role.fallbacks {
+            if fallback.runtime_variant is .Some(_) { pins_runtime = true }
+        }
+    }
+    let exceed = crew_policy_roles_exceed_v2(binding.roles)
+    let mut_version = binding.version
+    if exceed { mut_version = CREW_POLICY_BINDING_VERSION }
+    else if binding.version == CREW_POLICY_BINDING_VERSION {
+        mut_version = if pins_runtime { CREW_POLICY_RUNTIME_VERSION } else { CREW_POLICY_LEGACY_VERSION }
+    } else if pins_runtime && binding.version != CREW_POLICY_RUNTIME_VERSION {
+        mut_version = CREW_POLICY_RUNTIME_VERSION
+    }
+    if mut_version == binding.version { return binding.clone() }
+    CrewPolicyBinding {
+        version: mut_version, crew_id: binding.crew_id.clone(), name: binding.name.clone()
+        policy: binding.policy.clone(), roles: binding.roles.clone()
+    }
+}
+
+/// Validate and normalize a saved crew into a runtime binding, pinning the
+/// version its roles require. Absent when no valid role survives.
+pub fn crew_policy_binding_from_saved(saved: CrewPolicySaved) -> Option<CrewPolicyBinding> {
+    let roles = crew_policy_normalize_roles(saved.roles)
+    if roles.is_empty() { return .None }
+    .Some(crew_policy_pin_version(CrewPolicyBinding {
+        version: CREW_POLICY_LEGACY_VERSION,
+        crew_id: .Some(saved.id.clone()), name: .Some(saved.name.clone())
+        policy: saved.policy.clone(), roles: move roles
+    }))
+}
+
+/// Parse the crew field of a thread config. Null or absent means no crew;
+/// unsupported versions and invalid shapes are dropped.
+pub fn crew_policy_binding_from_config(crew_json: str) -> Option<CrewPolicyBinding> {
+    if crew_json.is_empty() || crew_json == "null" { return .None }
+    let parsed: Option<CrewPolicyBinding> = try crew_policy_binding_from_cursor(std.json.Cursor.new(crew_json))
+    let .Some(binding) = parsed else { return .None }
+    let roles = crew_policy_normalize_roles(binding.roles)
+    if roles.is_empty() { return .None }
+    .Some(crew_policy_pin_version(CrewPolicyBinding {
+        version: binding.version, crew_id: binding.crew_id.clone(), name: binding.name.clone()
+        policy: binding.policy.clone(), roles: move roles
+    }))
+}
+
+/// Base slug for a new role id from its label.
+pub fn crew_policy_next_role_id(existing_ids: Vec<str>, label: str) -> str {
+    let collapsed = crew_policy_collapse_whitespace(label)
+    let lower = std.text.lower(collapsed)
+    let raw = ""
+    for cp in lower.chars() {
+        let alpha = (cp >= 97 && cp <= 122) || (cp >= 48 && cp <= 57)
+        if alpha {
+            raw.push_char(cp)
+        } else if !raw.is_empty() && !raw.ends_with("-") {
+            raw.push("-")
+        }
+    }
+    while raw.ends_with("-") { let cut = raw.len() - 1; raw = raw[0..cut].clone() }
+    let base = if raw.len() > 32 { raw[0..32].clone() } else { raw.clone() }
+    let mut_base = base
+    while mut_base.ends_with("-") { let cut = mut_base.len() - 1; mut_base = mut_base[0..cut].clone() }
+    if mut_base.is_empty() { mut_base = "role" }
+    let existing = Set.new<str>()
+    for id in existing_ids { let _ = existing.insert(id.clone()) }
+    if !existing.contains(mut_base) { return move mut_base }
+    let suffix = 2u64
+    loop {
+        let tail = "-$suffix"
+        let room = 32 - tail.len()
+        let head = if mut_base.len() > room { mut_base[0..room].clone() } else { mut_base.clone() }
+        let trimmed = head
+        while trimmed.ends_with("-") {
+            let cut = trimmed.len() - 1
+            trimmed = trimmed[0..cut].clone()
+        }
+        let candidate = "${trimmed}${tail}"
+        if !existing.contains(candidate) { return move candidate }
+        suffix += 1
+    }
+}

@@ -1,0 +1,166 @@
+namespace state
+
+/// Local routing refresh state for helper options. One host epoch owns the
+/// cache: equal inputs keep a completed snapshot stable, a visibility change
+/// starts a new generation, and replies from any older generation are ignored.
+/// Browser/remote sessions never request local routing.
+pub struct CrewPolicyRoutingState {
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub remote: bool = false
+    pub generation: u64 = 0
+    pub initialized: bool = false
+    pub request_id: u64 = 0
+    pub pending_request: u64 = 0
+    pub pending_generation: u64 = 0
+    pub pending: bool = false
+    pub result_generation: u64 = 0
+    pub result_ok: bool = false
+    pub result: str = ""
+    pub requests: u64 = 0
+    pub stale_replies: u64 = 0
+    pub failures: u64 = 0
+    priv inputs: str = ""
+    priv failed_generation: u64 = 0
+}
+
+fn cp_status_signature(status: Agent) -> str {
+    let raw = if status.raw.is_empty() {
+        "${status.kind}|${status.name}|${status.installed}|${status.auth}|${status.environment}|${status.distro}|${status.capabilities}"
+    } else { status.raw.clone() }
+    "${status.kind.len()}:${status.kind}|${raw.len()}:$raw"
+}
+
+fn cp_settings_signature_field(settings_json: str, key: str, fallback: str) -> str {
+    let root = std.json.Cursor.new(if settings_json.is_empty() { "{}" } else { settings_json })
+    let raw: Option<str> = try protocol.field_json(root, key)
+    let .Some(value) = raw else { return fallback.clone() }
+    if value.is_empty() { fallback.clone() } else { value }
+}
+
+/// Stable signature of the inputs routing depends on: provider statuses and
+/// the four visibility settings. Unrelated settings and equal status objects
+/// keep the same signature. A per-field failure set is not possible here.
+pub fn crew_policy_routing_key(statuses: Vec<Agent>, settings_json: str) -> str {
+    let out = ""
+    for status in statuses {
+        let part = cp_status_signature(status)
+        out.push("${part.len()}:$part;")
+    }
+    out.push("|")
+    for (key, fallback) in [
+        ("disabledAgents", "[]"), ("hiddenModels", "{}"),
+        ("crossagentPausedProviders", "[]"), ("crossagentHiddenModels", "{}")
+    ] {
+        let part = cp_settings_signature_field(settings_json, key, fallback)
+        out.push("$key=${part.len()}:$part;")
+    }
+    move out
+}
+
+fn cp_routing_clear_result(mut r: CrewPolicyRoutingState) {
+    r.result_generation = 0
+    r.result_ok = false
+    r.result = ""
+    r.pending = false
+    r.pending_request = 0
+    r.pending_generation = 0
+}
+
+/// Bind routing state to one connection generation and current inputs.
+/// Returns a new request id when the caller must load local routing; the
+/// caller completes it with the matching id. Returns None for unchanged
+/// inputs, browser sessions, or a connection that is not live.
+pub fn crew_policy_routing_bind(mut r: CrewPolicyRoutingState, c: Connection, statuses: Vec<Agent>, settings_json: str, remote: bool) -> Option<u64> {
+    if r.host != c.host_id || r.epoch != c.epoch {
+        r.host = c.host_id.clone()
+        r.epoch = c.epoch
+        r.initialized = false
+        r.generation += 1
+        r.inputs = ""
+        r.failed_generation = 0
+        cp_routing_clear_result(mut r)
+    }
+    r.remote = remote
+    let key = crew_policy_routing_key(statuses, settings_json)
+    if r.initialized && r.inputs == key { return .None }
+    if !remote && (c.phase != .Live || c.host_id.is_empty()) { return .None }
+    r.initialized = true
+    r.inputs = move key
+    r.generation += 1
+    r.failed_generation = 0
+    cp_routing_clear_result(mut r)
+    if remote { return .None }
+    r.request_id += 1
+    r.requests += 1
+    r.pending = true
+    r.pending_request = r.request_id
+    r.pending_generation = r.generation
+    .Some(r.request_id)
+}
+
+/// Publish one local routing reply. Stale replies from an older request or
+/// connection epoch are rejected; a failed or malformed reply leaves the
+/// current generation on the empty routing result unless separately retried.
+pub fn crew_policy_routing_complete(mut r: CrewPolicyRoutingState, c: Connection, request_id: u64, ok: bool, body: str) -> bool {
+    if c.host_id != r.host || c.epoch != r.epoch {
+        r.stale_replies += 1
+        return false
+    }
+    if !r.pending || request_id != r.pending_request {
+        r.stale_replies += 1
+        return false
+    }
+    let generation = r.pending_generation
+    r.pending = false
+    r.pending_request = 0
+    r.pending_generation = 0
+    r.result_generation = generation
+    if ok && crew_policy_routing_from_json(body) is .Some(_) {
+        r.result_ok = true
+        r.result = body.clone()
+    } else {
+        r.result_ok = false
+        r.result = ""
+        r.failed_generation = generation
+        r.failures += 1
+    }
+    true
+}
+
+/// Explicitly retry the current generation after a failed or missing reply.
+pub fn crew_policy_routing_retry(mut r: CrewPolicyRoutingState, c: Connection) -> Option<u64> {
+    if r.remote || r.pending || !r.initialized { return .None }
+    if c.host_id != r.host || c.epoch != r.epoch || c.phase != .Live || c.host_id.is_empty() { return .None }
+    if r.result_generation == r.generation && r.result_ok { return .None }
+    r.request_id += 1
+    r.requests += 1
+    r.pending = true
+    r.pending_request = r.request_id
+    r.pending_generation = r.generation
+    .Some(r.request_id)
+}
+
+/// Cleanup when the surface closes: invalidate any in-flight reply and drop
+/// the cached snapshot while keeping the connection epoch binding.
+pub fn crew_policy_routing_release(mut r: CrewPolicyRoutingState) {
+    r.pending = false
+    r.pending_request = 0
+    r.pending_generation = 0
+    r.request_id += 1
+    r.generation += 1
+    r.initialized = false
+    r.inputs = ""
+    cp_routing_clear_result(mut r)
+}
+
+/// Routing passed into helper options: None is a browser/remote session;
+/// otherwise an accepted snapshot or the empty fallback for the current
+/// generation.
+pub fn crew_policy_routing_options(r: CrewPolicyRoutingState) -> Option<CrewPolicyRouting> {
+    if r.remote { return .None }
+    if r.result_generation == r.generation && r.result_ok {
+        if crew_policy_routing_from_json(r.result) is .Some(value) { return .Some(value) }
+    }
+    .Some(CrewPolicyRouting {})
+}

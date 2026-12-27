@@ -1,0 +1,484 @@
+namespace protocol
+
+/// Neutral projection and edit resolution for the host-declared
+/// `modelFamilies` relation. Descriptors are display metadata only: exact
+/// member UIDs remain the selection authority and an edit whose tuple has no
+/// member stays unavailable instead of being guessed.
+pub struct CrewPolicyFamilyOption {
+    pub id: str
+    pub label: str
+}
+
+pub struct CrewPolicyFamilySelector {
+    pub id: str
+    pub label_key: str
+    pub options: Vec<CrewPolicyFamilyOption> = []
+}
+
+pub struct CrewPolicyFamilySelectionValue {
+    pub id: str
+    pub value: str
+}
+
+pub struct CrewPolicyFamilyMember {
+    pub model: str
+    pub selections: Vec<CrewPolicyFamilySelectionValue> = []
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+}
+
+pub struct CrewPolicyFamily {
+    pub model: str
+    pub label: str
+    pub selectors: Vec<CrewPolicyFamilySelector> = []
+    pub effort_bound: bool = false
+    pub fast_bound: bool = false
+    pub members: Vec<CrewPolicyFamilyMember> = []
+}
+
+pub struct CrewPolicyFamilyConfig {
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub context_size: Option<str> = .None
+}
+
+pub struct CrewPolicyFamilyDisplay {
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+}
+
+pub struct CrewPolicyFamilyPatch {
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+}
+
+pub enum CrewPolicyFamilyEdit {
+    Model { model: str }
+    Family { model: str }
+    Selector { selector_id: str, value: str }
+    Effort { value: str }
+    Fast { value: bool }
+}
+
+fn cp_sel_value(member: CrewPolicyFamilyMember, selector_id: str) -> Option<str> {
+    for item in member.selections {
+        if item.id == selector_id { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+fn cp_holds_other(candidate: CrewPolicyFamilyMember, member: CrewPolicyFamilyMember, selectors: Vec<CrewPolicyFamilySelector>, skip_id: Option<str>) -> bool {
+    for selector in selectors {
+        if skip_id is .Some(skip) && skip == selector.id { continue }
+        let .Some(expected) = cp_sel_value(member, selector.id) else { return false }
+        let .Some(actual) = cp_sel_value(candidate, selector.id) else { return false }
+        if expected != actual { return false }
+    }
+    true
+}
+
+fn cp_member_equals(candidate: CrewPolicyFamilyMember, model: str) -> bool {
+    candidate.model == model
+}
+
+priv fn cp_tuple_key(member: CrewPolicyFamilyMember, selectors: Vec<CrewPolicyFamilySelector>, effort_bound: bool, fast_bound: bool) -> str {
+    let key = ""
+    for selector in selectors {
+        if cp_sel_value(member, selector.id) is .Some(value) {
+            key.push("${value.len()}:$value")
+        } else {
+            key.push("-:")
+        }
+    }
+    key.push("|")
+    if effort_bound {
+        if member.effort is .Some(value) { key.push("e${value.len()}:$value") }
+    } else { key.push("e-") }
+    key.push("|")
+    if fast_bound {
+        if member.fast is .Some(value) { key.push(if value { "t" } else { "f" }) }
+    } else { key.push("-") }
+    move key
+}
+
+fn cp_parse_family_strict(row: std.json.Cursor, accepted: Vec<str>, seen_representatives: Vec<str>, seen_members: Vec<str>) -> CrewPolicyFamily fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let model = required(row, "model")?
+    let label = required(row, "label")?
+    let .Some(bindings) = row.opt_field("bindings")? else { fail .Invalid }
+    let effort_mode = required(bindings, "effort")?
+    let fast_mode = required(bindings, "fast")?
+    if (effort_mode != "model" && effort_mode != "config") || (fast_mode != "model" && fast_mode != "config") { fail .Invalid }
+    let effort_bound = effort_mode == "model"
+    let fast_bound = fast_mode == "model"
+    let selectors: Vec<CrewPolicyFamilySelector> = []
+    let selector_ids = Set.new<str>()
+    if row.opt_field("selectors")? is .Some(list) {
+        if !(list.kind()? is .Array) { fail .Invalid }
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            if selectors.len() >= 64 { fail .Limit }
+            if !(item.kind()? is .Object) { fail .Invalid }
+            let id = required(item, "id")?
+            if selector_ids.contains(id) { fail .Invalid }
+            let label_key = required(item, "labelKey")?
+            let options: Vec<CrewPolicyFamilyOption> = []
+            let option_ids = Set.new<str>()
+            let .Some(option_list) = item.opt_field("options")? else { fail .Invalid }
+            if !(option_list.kind()? is .Array) { fail .Invalid }
+            let opts = option_list
+            while opts.next_elem()? is .Some(option) {
+                if options.len() >= 128 { fail .Limit }
+                if !(option.kind()? is .Object) { fail .Invalid }
+                let option_id = required(option, "id")?
+                let option_label = required(option, "label")?
+                if option_ids.contains(option_id) { fail .Invalid }
+                let _ = option_ids.insert(option_id.clone())
+                options.push(CrewPolicyFamilyOption { id: option_id, label: option_label })
+            }
+            if options.is_empty() { fail .Invalid }
+            let _ = selector_ids.insert(id.clone())
+            selectors.push(CrewPolicyFamilySelector { id, label_key, options })
+        }
+    }
+    let members: Vec<CrewPolicyFamilyMember> = []
+    let member_ids = Set.new<str>()
+    let tuples = Set.new<str>()
+    let .Some(member_list) = row.opt_field("members")? else { fail .Invalid }
+    if !(member_list.kind()? is .Array) { fail .Invalid }
+    let members_it = member_list
+    while members_it.next_elem()? is .Some(item) {
+        if members.len() >= 256 { fail .Limit }
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let member_model = required(item, "model")?
+        if member_ids.contains(member_model) { fail .Invalid }
+        let selections: Vec<CrewPolicyFamilySelectionValue> = []
+        if item.opt_field("selections")? is .Some(map) {
+            if !(map.kind()? is .Object) { fail .Invalid }
+            let it = map
+            while it.next_field()? is .Some(field) {
+                let key = field.key_str()?
+                if !selector_ids.contains(key) { fail .Invalid }
+                let value = field.value.as_str()?
+                let valid = false
+                for selector in selectors {
+                    if selector.id != key { continue }
+                    for option in selector.options {
+                        if option.id == value { valid = true; break }
+                    }
+                }
+                if !valid { fail .Invalid }
+                selections.push(CrewPolicyFamilySelectionValue { id: key, value })
+            }
+        }
+        if selections.len() != selectors.len() { fail .Invalid }
+        let effort: Option<str> = .None
+        if effort_bound {
+            let value = required(item, "effort")?
+            effort = .Some(move value)
+        }
+        let fast: Option<bool> = .None
+        if fast_bound {
+            let .Some(value) = item.opt_field("fast")? else { fail .Invalid }
+            fast = .Some(value.as_bool()?)
+        }
+        let member = CrewPolicyFamilyMember {
+            model: member_model.clone(), selections: move selections,
+            effort: move effort, fast: move fast
+        }
+        let key = cp_tuple_key(member, selectors, effort_bound, fast_bound)
+        if tuples.contains(key) { fail .Invalid }
+        let _ = tuples.insert(move key)
+        let _ = member_ids.insert(member_model)
+        members.push(move member)
+    }
+    if members.is_empty() { fail .Invalid }
+    let present: Vec<CrewPolicyFamilyMember> = []
+    for member in members.clone() {
+        if accepted.contains(member.model) { present.push(member.clone()) }
+    }
+    if present.is_empty() { fail .Invalid }
+    if !(members.any { item => item.model == model }) { fail .Invalid }
+    let .Some(fallback) = present.get_view(0) else { fail .Invalid }
+    let resolved_model = if accepted.contains(model) { model.clone() } else { fallback.model.clone() }
+    if seen_representatives.contains(resolved_model) { fail .Invalid }
+    for member in present.clone() {
+        if seen_members.contains(member.model) { fail .Invalid }
+    }
+    CrewPolicyFamily {
+        model: resolved_model, label, selectors, effort_bound, fast_bound, members: move present
+    }
+}
+
+/// Valid, inventory-intersected family descriptors for one capability surface.
+pub fn crew_policy_project_families(caps_json: str) -> Vec<CrewPolicyFamily> {
+    let result: Option<Vec<CrewPolicyFamily>> = try cp_project_families(caps_json)
+    if result is .Some(value) { return value }
+    []
+}
+
+priv fn cp_project_families(caps_json: str) -> Vec<CrewPolicyFamily> fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(caps_json)
+    let accepted: Vec<str> = []
+    for item in crew_policy_capability_models(caps_json)? { accepted.push(item.id.clone()) }
+    let families: Vec<CrewPolicyFamily> = []
+    let seen_representatives: Vec<str> = []
+    let seen_members: Vec<str> = []
+    let .Some(rows) = caps.opt_field("modelFamilies")? else { return move families }
+    if !(rows.kind()? is .Array) { return move families }
+    let it = rows
+    while it.next_elem()? is .Some(item) {
+        if families.len() >= 64 { break }
+        let parsed: Option<CrewPolicyFamily> = try cp_parse_family_strict(item, accepted, seen_representatives, seen_members)
+        let .Some(family) = parsed else { continue }
+        let overlaps=family.members.any {member=>seen_members.contains(member.model)}
+        if overlaps { continue }
+        seen_representatives.push(family.model.clone())
+        for member in family.members.clone() { seen_members.push(member.model.clone()) }
+        families.push(move family)
+    }
+    move families
+}
+
+pub fn crew_policy_family_for_model(caps_json: str, model: str) -> Option<CrewPolicyFamily> {
+    for family in crew_policy_project_families(caps_json) {
+        if (family.members.clone().any { item => item.model == model }) { return .Some(family.clone()) }
+    }
+    .None
+}
+
+fn cp_inert_effort(effort: Option<str>) -> bool {
+    if effort is .Some(value) { value.is_empty() || value == "default" } else { true }
+}
+
+fn cp_inert_fast(fast: Option<bool>) -> bool {
+    if fast is .Some(value) { !value } else { true }
+}
+
+fn cp_find_family_member(family: CrewPolicyFamily, model: str) -> Option<CrewPolicyFamilyMember> {
+    for member in family.members {
+        if member.model == model { return .Some(member.clone()) }
+    }
+    .None
+}
+
+pub fn crew_policy_family_config_of_selection(selection: CrewPolicySelection) -> CrewPolicyFamilyConfig {
+    CrewPolicyFamilyConfig {
+        model: .Some(selection.model.clone()), effort: selection.effort.clone(),
+        fast: selection.fast, context_size: selection.context_size.clone()
+    }
+}
+
+/// Displayed model/effort/fast view for a saved config inside a family.
+/// Meaningful overrides on a model-bound axis keep the raw saved view.
+pub fn crew_policy_family_display_config(caps_json: str, config: CrewPolicyFamilyConfig) -> Option<CrewPolicyFamilyDisplay> {
+    let .Some(model) = config.model.clone() else { return .None }
+    for family in crew_policy_project_families(caps_json) {
+        let .Some(member) = cp_find_family_member(family, model) else { continue }
+        if family.effort_bound && !cp_inert_effort(config.effort) { return .None }
+        if family.fast_bound && !cp_inert_fast(config.fast) { return .None }
+        let effort = if family.effort_bound { member.effort.clone() } else { config.effort.clone() }
+        let fast = if family.fast_bound { member.fast } else { config.fast }
+        return .Some(CrewPolicyFamilyDisplay { effort, fast })
+    }
+    .None
+}
+
+fn cp_effort_rank(value: str) -> u64 {
+    match crew_policy_effort_canonical(value) {
+        "off" => 0, "none" => 1, "minimal" => 2, "low" => 3, "medium" => 4, "high" => 5,
+        "xhigh" => 6, "max" => 7, _ => 8
+    }
+}
+
+pub fn crew_policy_effort_canonical(value: str) -> str {
+    let key = std.text.ascii_lower_str(trim_js(value))
+    if key == "extra-high" || key == "extra_high" || key == "very-high" { return "xhigh" }
+    move key
+}
+
+fn cp_sort_efforts(values: Vec<str>) -> Vec<str> {
+    let items = values.clone()
+    let n = items.len()
+    for i in 1..n {
+        let current = items[i].clone()
+        let rank = cp_effort_rank(current)
+        let j = i
+        while j > 0 && cp_effort_rank(items[j - 1]) > rank {
+            items[j] = items[j - 1].clone()
+            j -= 1
+        }
+        items[j] = current
+    }
+    move items
+}
+
+pub fn crew_policy_family_efforts(caps_json: str, config: CrewPolicyFamilyConfig) -> Vec<str> fails { std.json.Bad } {
+    let .Some(model) = config.model.clone() else { return crew_policy_capability_efforts(caps_json, "")? }
+    for family in crew_policy_project_families(caps_json) {
+        let .Some(member) = cp_find_family_member(family, model) else { continue }
+        if !family.effort_bound {
+            return crew_policy_capability_efforts(caps_json, model)?
+        }
+        let efforts: Vec<str> = []
+        for ci in 0..family.members.len() {
+            let candidate = family.members[ci]
+            if !cp_holds_other(candidate, member, family.selectors, .None) { continue }
+            if family.fast_bound && candidate.fast != member.fast { continue }
+            if candidate.effort is .Some(value) && !efforts.contains(value) {
+                efforts.push(value.clone())
+            }
+        }
+        return cp_sort_efforts(efforts)
+    }
+    crew_policy_capability_efforts(caps_json, model)?
+}
+
+pub fn crew_policy_family_fast_available(caps_json: str, config: CrewPolicyFamilyConfig) -> bool fails { std.json.Bad } {
+    let .Some(model) = config.model.clone() else { return false }
+    for family in crew_policy_project_families(caps_json) {
+        let .Some(member) = cp_find_family_member(family, model) else { continue }
+        if !family.fast_bound {
+            return crew_policy_capability_usable_fast(caps_json, model)?
+        }
+        for ci in 0..family.members.len() {
+            let candidate = family.members[ci]
+            if !cp_holds_other(candidate, member, family.selectors, .None) { continue }
+            if family.effort_bound && candidate.effort != member.effort { continue }
+            if (candidate.fast is .Some(true)) != (member.fast is .Some(true)) { return true }
+        }
+        return false
+    }
+    crew_policy_capability_usable_fast(caps_json, model)?
+}
+
+fn cp_current_family(families: Vec<CrewPolicyFamily>, model: Option<str>) -> Option<CrewPolicyFamily> {
+    let .Some(id) = model else { return .None }
+    for i in 0..families.len() {
+        let family = families[i]
+        if (family.members.clone().any { item => item.model == id }) { return .Some(family.clone()) }
+    }
+    .None
+}
+
+fn cp_atomic_patch(family: CrewPolicyFamily, member: CrewPolicyFamilyMember) -> CrewPolicyFamilyPatch {
+    CrewPolicyFamilyPatch {
+        model: .Some(member.model.clone()),
+        effort: if family.effort_bound { .Some("") } else { .None },
+        fast: if family.fast_bound { .Some(false) } else { .None }
+    }
+}
+
+fn cp_encoded_editable(family: CrewPolicyFamily, config: Option<CrewPolicyFamilyConfig>) -> bool {
+    if !family.effort_bound && !family.fast_bound { return true }
+    let .Some(cfg) = config else { return true }
+    if cfg.thinking is .Some(true) { return false }
+    if cfg.context_size is .Some(value) && !value.is_empty() && value != "default" { return false }
+    true
+}
+
+fn cp_apply_family_edit(caps_json: str, config: Option<CrewPolicyFamilyConfig>, edit: CrewPolicyFamilyEdit) -> Option<CrewPolicyFamilyPatch> {
+    let parsed: Option<CrewPolicyFamilyPatch> = try cp_apply_family_edit_strict(caps_json, config, edit)
+    parsed
+}
+
+priv fn cp_apply_family_edit_strict(caps_json: str, config: Option<CrewPolicyFamilyConfig>, edit: CrewPolicyFamilyEdit) -> CrewPolicyFamilyPatch fails { std.json.Bad, Rejection } {
+    let families = crew_policy_project_families(caps_json)
+    let current_model: Option<str> = if config is .Some(cfg) { cfg.model.clone() } else { .None }
+    let current = cp_current_family(families, current_model)
+    match edit {
+        .Model { model } => {
+            for fi in 0..families.len() {
+                let family = families[fi]
+                let .Some(member) = cp_find_family_member(family, model) else { continue }
+                if !cp_encoded_editable(family, config) { fail .Invalid }
+                return cp_atomic_patch(family, member)
+            }
+            if crew_policy_capability_accepts_model(caps_json, model)? {
+                return CrewPolicyFamilyPatch { model: .Some(model.clone()) }
+            }
+            fail .Invalid
+        }
+        .Family { model } => {
+            let found: Option<CrewPolicyFamily> = .None
+            for fi in 0..families.len() {
+                let family = families[fi]
+                if family.model == model { found = .Some(family.clone()); break }
+            }
+            let .Some(family) = found else { fail .Invalid }
+            if current is .Some(cur) && cur.model == family.model && cur.label == family.label {
+                return CrewPolicyFamilyPatch {}
+            }
+            if !cp_encoded_editable(family, config) { fail .Invalid }
+            let .Some(member) = cp_find_family_member(family, family.model) else { fail .Invalid }
+            return cp_atomic_patch(family, member)
+        }
+        .Selector { selector_id, value } => {
+            let .Some(cur) = current.clone() else { fail .Invalid }
+            let .Some(cfg) = config else { fail .Invalid }
+            let .Some(member) = cp_find_family_member(cur, cfg.model ?? "") else { fail .Invalid }
+            let selector_ok = false
+            for si in 0..cur.selectors.len() {
+                let selector = cur.selectors[si]
+                if selector.id != selector_id { continue }
+                for oi in 0..selector.options.len() {
+                    if selector.options[oi].id == value { selector_ok = true; break }
+                }
+            }
+            if !selector_ok { fail .Invalid }
+            if !cp_encoded_editable(cur, config) { fail .Invalid }
+            for ci in 0..cur.members.len() {
+                let candidate = cur.members[ci]
+                if !cp_holds_other(candidate, member, cur.selectors, .Some(selector_id.clone())) { continue }
+                if cp_sel_value(candidate, selector_id) is .Some(actual) && actual == value &&
+                    (!cur.effort_bound || candidate.effort == member.effort) &&
+                    (!cur.fast_bound || candidate.fast == member.fast) {
+                    return cp_atomic_patch(cur, candidate)
+                }
+            }
+            fail .Invalid
+        }
+        .Effort { value } => {
+            if current is .Some(cur) && cur.effort_bound {
+                let .Some(cfg) = config else { fail .Invalid }
+                let .Some(member) = cp_find_family_member(cur, cfg.model ?? "") else { fail .Invalid }
+                if !cp_encoded_editable(cur, config) { fail .Invalid }
+                for ci in 0..cur.members.len() {
+                    let candidate = cur.members[ci]
+                    if !cp_holds_other(candidate, member, cur.selectors, .None) { continue }
+                    if cur.fast_bound && candidate.fast != member.fast { continue }
+                    if candidate.effort is .Some(actual) && actual == value {
+                        return cp_atomic_patch(cur, candidate)
+                    }
+                }
+                fail .Invalid
+            }
+            CrewPolicyFamilyPatch { effort: .Some(value.clone()) }
+        }
+        .Fast { value } => {
+            if current is .Some(cur) && cur.fast_bound {
+                let .Some(cfg) = config else { fail .Invalid }
+                let .Some(member) = cp_find_family_member(cur, cfg.model ?? "") else { fail .Invalid }
+                if !cp_encoded_editable(cur, config) { fail .Invalid }
+                for ci in 0..cur.members.len() {
+                    let candidate = cur.members[ci]
+                    if !cp_holds_other(candidate, member, cur.selectors, .None) { continue }
+                    if cur.effort_bound && candidate.effort != member.effort { continue }
+                    if (candidate.fast is .Some(true)) == value {
+                        return cp_atomic_patch(cur, candidate)
+                    }
+                }
+                fail .Invalid
+            }
+            CrewPolicyFamilyPatch { fast: .Some(value) }
+        }
+    }
+}
+
+/// Apply one explicit edit; missing tuples return None rather than guessing.
+pub fn crew_policy_apply_family_edit(caps_json: str, config: Option<CrewPolicyFamilyConfig>, edit: CrewPolicyFamilyEdit) -> Option<CrewPolicyFamilyPatch> {
+    cp_apply_family_edit(caps_json, config, edit)
+}

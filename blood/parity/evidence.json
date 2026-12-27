@@ -4897,5 +4897,199 @@
         "cases": [1, 2, 3, 4, 5]
       }
     }
+  },
+  "crew-policy-applycrewcomposercontrols-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_policy_controls.blood",
+      "packages/protocol/crew_policy_family.blood",
+      "packages/protocol/crew_policy_capability.blood"
+    ],
+    "checks": [
+      "packages/state/crew_policy_controls_tests.blood#crew controls add the crew library section to the provider picker",
+      "packages/state/crew_policy_controls_tests.blood#crew controls keep Fast when no crew roster is active",
+      "packages/state/crew_policy_controls_tests.blood#crew controls remove Fast and replace the effort carrier with one crew control",
+      "packages/state/crew_policy_controls_tests.blood#crew controls place the crew control after the provider picker when there is no effort carrier",
+      "packages/state/crew_policy_controls_tests.blood#crew controls append the crew control when the provider picker is absent",
+      "packages/state/crew_policy_controls_tests.blood#crew controls retain the exact original Fast descriptor on the crew model",
+      "packages/state/crew_policy_controls_tests.blood#crew controls keep the GUI family Fast descriptor and its canonical edit after the crew transform",
+      "packages/state/crew_policy_controls_tests.blood#crew controls report encoded Fast from the descriptor even when the saved carrier is false",
+      "packages/state/crew_policy_controls_tests.blood#crew controls capture an unavailable Fast descriptor without adding a toolbar toggle"
+    ],
+    "suites": {
+      "src/renderer/components/crew/applyCrewComposerControls.test.ts": {
+        "digest": "15f552e84e537752e32f963fe47ce22249ac0e789b0a87fc1adc2a4553e43edb",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "crew-policy-crewcomposermodel-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_policy_composer.blood",
+      "packages/protocol/crew_policy_types.blood",
+      "packages/protocol/crew_policy_templates.blood",
+      "packages/protocol/crew_policy_capability.blood"
+    ],
+    "checks": [
+      "packages/state/crew_policy_composer_tests.blood#crew composition derives a lead selection and finds a saved crew by id",
+      "packages/state/crew_policy_composer_tests.blood#crew composition refreshes a saved draft, retains an unsaved binding and drops unsupported crews",
+      "packages/state/crew_policy_composer_tests.blood#crew composition marks saved members and policy edits without marking an unsaved crew",
+      "packages/state/crew_policy_composer_tests.blood#crew composition creates adds edits and removes role bindings within limits",
+      "packages/state/crew_policy_composer_tests.blood#crew composition starts a new crew with the given role template",
+      "packages/state/crew_policy_composer_tests.blood#crew composition builds a role from a template with its brief read-only flag and concurrency",
+      "packages/state/crew_policy_composer_tests.blood#crew composition treats implementing roles as one slot when suggesting the next role",
+      "packages/state/crew_policy_composer_tests.blood#crew composition keeps the implementing slot single so Designer never duplicates Builder",
+      "packages/state/crew_policy_composer_tests.blood#crew composition resets and saves existing or new crews with trimmed names",
+      "packages/state/crew_policy_composer_tests.blood#crew composition summarizes a single helper model or the role count",
+      "packages/state/crew_policy_composer_tests.blood#crew composition keeps the two-model summary for one role at every concurrency",
+      "packages/state/crew_policy_composer_tests.blood#crew composition keeps the lead icon separate lists helper providers once and details every member"
+    ],
+    "suites": {
+      "src/renderer/components/crew/crewComposerModel.test.ts": {
+        "digest": "b10514c9881f5c57d328f5e3a07fad2d160294fec94be648da2aa97d041da18f",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "crew-policy-crewhelperoptions-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_policy_helper_options.blood",
+      "packages/state/crew_policy_routing.blood",
+      "packages/protocol/crew_policy_tier.blood",
+      "packages/protocol/crew_policy_capability.blood",
+      "packages/protocol/crew_policy_family.blood",
+      "packages/state/crew_policy_selection.blood"
+    ],
+    "checks": [
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper options skip the lead's own model and use the next ranked model's default effort",
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper options exclude paused providers and models hidden from crossagents",
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper options use the structured GUI catalog when routing is unavailable",
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper options fold provider model variants into the composer Fast control",
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper options prefer the cheapest tier then the lead's provider within that tier",
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper options take a cheaper tier from another provider before a pricier one from the lead's",
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper options avoid the lead's exact model unless it is the only one",
+      "packages/state/crew_policy_routing_tests.blood#crew routing keeps a completed request stable across unrelated renders and equal status updates",
+      "packages/state/crew_policy_routing_tests.blood#crew routing rejects obsolete routing responses after visibility changes",
+      "packages/state/crew_policy_routing_tests.blood#crew routing keeps browser sessions independent of local routing",
+      "packages/state/crew_policy_helper_options_tests.blood#crew helper providers re-admit a hidden helper model for its selection row and fallback"
+    ],
+    "suites": {
+      "src/renderer/components/crew/crewHelperOptions.test.ts": {
+        "digest": "7be627162937b816c3b5be6280a9bcf78fff742c59bf5b046de0e8a441fa99a8",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "crew-policy-crewmembercontext-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_policy_member.blood",
+      "packages/protocol/crew_policy_capability.blood"
+    ],
+    "checks": [
+      "packages/state/crew_policy_member_tests.blood#crew member context offers a choice only when the model has two or more context lengths",
+      "packages/state/crew_policy_member_tests.blood#crew member context uses the member's length when offered else the model default"
+    ],
+    "suites": {
+      "src/renderer/components/crew/crewMemberContext.test.ts": {
+        "digest": "2e70c78e40c98ba55c2b2b791716d3485968f34b03d60e999a177e3a8f440592",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "crew-policy-crewmemberselection-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_policy_selection.blood",
+      "packages/protocol/crew_policy_family.blood",
+      "packages/protocol/crew_policy_capability.blood",
+      "packages/protocol/crew_policy_types.blood"
+    ],
+    "checks": [
+      "packages/state/crew_policy_selection_tests.blood#crew selection stores an exact family member without materializing its encoded effort or Fast carriers",
+      "packages/state/crew_policy_selection_tests.blood#crew selection resolves a model-bound effort edit into the exact sibling member",
+      "packages/state/crew_policy_selection_tests.blood#crew selection resolves a model-bound Fast edit into the exact Fast sibling",
+      "packages/state/crew_policy_selection_tests.blood#crew selection uses family-row intent when adopting a projected family row",
+      "packages/state/crew_policy_selection_tests.blood#crew selection keeps config-bound effort only while the target model accepts it",
+      "packages/state/crew_policy_selection_tests.blood#crew selection normalizes provider-encoded model picks through the declared normalization hook"
+    ],
+    "suites": {
+      "src/renderer/components/crew/crewMemberSelection.test.ts": {
+        "digest": "b5de69e1fc0ee6446b3db13656e9783f26cf9683db39ef031f484135c4de05d3",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "crew-policy-crewtemplates-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/crew_policy_templates.blood",
+      "packages/protocol/crew_policy_types.blood",
+      "packages/state/crew_policy_templates.blood",
+      "packages/state/locale.blood",
+      "scripts/catalogs.py"
+    ],
+    "checks": [
+      "packages/protocol/crew_policy_tests.blood#crew templates only reference ready roles that fit the saved crew schema",
+      "packages/protocol/crew_policy_tests.blood#crew templates keep every ready role within the role id label and brief limits",
+      "packages/protocol/crew_policy_tests.blood#crew templates offer Designer right after Builder as an implementing role",
+      "packages/protocol/crew_policy_tests.blood#crew templates offer Backend and UI after Designer as implementing roles",
+      "packages/protocol/crew_policy_tests.blood#crew templates give every ready role a brief and pair the read-only review board with a sidekick",
+      "packages/protocol/crew_policy_tests.blood#crew templates offer Swarm as a many-way parallel crew of low-cost workers",
+      "packages/protocol/crew_policy_tests.blood#crew templates start Lead + Sidekick with the role a New crew uses",
+      "packages/protocol/crew_policy_tests.blood#crew role tone colors implementer roles as builder",
+      "packages/protocol/crew_policy_tests.blood#crew role tone colors implementer roles as builder",
+      "packages/protocol/crew_policy_tests.blood#crew role tone colors implementer roles as builder",
+      "packages/protocol/crew_policy_tests.blood#crew role tone colors investigator as scout",
+      "packages/protocol/crew_policy_tests.blood#crew role tone colors tester as reviewer",
+      "packages/protocol/crew_policy_tests.blood#crew role tone keeps unknown roles custom",
+      "packages/protocol/crew_policy_tests.blood#crew role tone gives a builder lead the lead tone",
+      "packages/state/crew_policy_templates_tests.blood#all supported crew template names, role labels and translated briefs fit the saved limits"
+    ],
+    "suites": {
+      "src/renderer/components/crew/crewTemplates.test.ts": {
+        "digest": "04ab4723264fdb4ea7ea3d38c10ff6444bb687a823769f480576100fe568edb0",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      }
+    }
+  },
+  "crew-policy-leadhandoff-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/crew_policy_handoff.blood",
+      "packages/protocol/crew_policy_capability.blood",
+      "packages/protocol/crew_policy_types.blood",
+      "packages/state/crew_policy_composer.blood"
+    ],
+    "checks": [
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff lists the current provider first then every installed provider that can lead a crew",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff keeps hidden models out of the other providers",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff keeps the crew binding and applies the picked model effort Fast and context size",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff carries the picked runtime variant",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff applies the target provider's saved defaults such as its permission level",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff falls back to the provider default permission level without saved defaults",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff carries the source thread's MCP servers into the target config",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff hands the target the source thread to read when read_thread is available",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff writes the stored transcript to a context file when read_thread is unavailable",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff starts without context when there is neither history nor a session",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff returns undefined when a stored session has to be extracted by the provider",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff returns undefined for a terminal source which cannot continue in place",
+      "packages/state/crew_policy_handoff_tests.blood#crew lead handoff falls back to a context file when the target cannot guarantee read_thread"
+    ],
+    "suites": {
+      "src/renderer/components/crew/leadHandoff.test.ts": {
+        "digest": "afec1c100b064d18fb7a5397057f3ba54153d8b70b94d9b26d559c9c13df7d4f",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
   }
 }

@@ -1,0 +1,71 @@
+namespace protocol
+
+/// Provider-agnostic coarse cost hint used to choose a crew helper's default
+/// model. Keywords are matched as whole words, never as substrings of a larger
+/// word.
+pub const CREW_POLICY_TIER_FAST: str = "fast-cheap"
+pub const CREW_POLICY_TIER_BALANCED: str = "balanced"
+pub const CREW_POLICY_TIER_MAX: str = "max-capability"
+
+pub struct CrewPolicyHelperCandidate {
+    pub agent_kind: str
+    pub model: str
+    pub label: str = ""
+    pub runtime_variant: str = ""
+}
+
+fn cp_word_byte(byte: u8) -> bool {
+    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 95
+}
+
+fn cp_has_word(haystack: str, keyword: str) -> bool {
+    let lower = std.text.lower(haystack)
+    let at = 0u64
+    loop {
+        let found: Option<u64> = try lower.find_from(keyword, at)
+        let .Some(start) = found else { return false }
+        let end = start + keyword.len()
+        let before = start == 0 || !cp_word_byte(lower.byte(start - 1))
+        let after = end >= lower.len() || !cp_word_byte(lower.byte(end))
+        if before && after { return true }
+        at = start + 1
+    }
+    false
+}
+
+pub fn crew_policy_classify_tier(model_id: str, model_label: str) -> str {
+    let haystack = "$model_id $model_label"
+    for keyword in ["haiku", "mini", "nano", "lite", "flash", "small", "spark", "fast", "luna"] {
+        if cp_has_word(haystack, keyword) { return CREW_POLICY_TIER_FAST }
+    }
+    for keyword in ["opus", "fable", "pro", "max", "ultra", "big", "terra", "astra"] {
+        if cp_has_word(haystack, keyword) { return CREW_POLICY_TIER_MAX }
+    }
+    CREW_POLICY_TIER_BALANCED
+}
+
+/// Cheapest tier first, never the lead's exact model while another candidate
+/// exists, and the lead's own provider before another within a tier. Falls
+/// back to the first candidate when only the lead's model is available.
+pub fn crew_policy_pick_cheaper_helper(candidates: Vec<CrewPolicyHelperCandidate>, lead_kind: str, lead_model: Option<str>) -> Option<CrewPolicyHelperCandidate> {
+    for tier in [CREW_POLICY_TIER_FAST, CREW_POLICY_TIER_BALANCED, CREW_POLICY_TIER_MAX] {
+        let first: Option<u64> = .None
+        let own: Option<u64> = .None
+        for i in 0..candidates.len() {
+            let candidate = candidates[i]
+            if candidate.agent_kind == lead_kind && lead_model is .Some(model) && candidate.model == model {
+                continue
+            }
+            if crew_policy_classify_tier(candidate.model, candidate.label) != tier { continue }
+            if first is .None { first = .Some(i) }
+            if candidate.agent_kind == lead_kind {
+                own = .Some(i)
+                break
+            }
+        }
+        if own is .Some(i) { return .Some(candidates[i].clone()) }
+        if first is .Some(i) { return .Some(candidates[i].clone()) }
+    }
+    if !candidates.is_empty() { return .Some(candidates[0].clone()) }
+    .None
+}

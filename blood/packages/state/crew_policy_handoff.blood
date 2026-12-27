@@ -1,0 +1,607 @@
+namespace state
+
+/// Crew lead handoff: candidate providers, the target thread config with the
+/// target provider's saved defaults and carried MCP servers, and the context
+/// strategy/context-file decision shared with the continue dialog.
+pub struct CrewPolicyProviderTargetDeps {
+    pub last_draft_config: str = ""
+    pub provider_configs: str = "{}"
+    pub provider_model_preferences: str = "{}"
+    pub hidden_models_by_agent: str = "{}"
+}
+
+pub struct CrewPolicyHandoffConfigInput {
+    pub agent: Agent
+    pub selection: protocol.CrewPolicySelection
+    pub binding: protocol.CrewPolicyBinding
+    pub source_config: str
+    pub deps: CrewPolicyProviderTargetDeps
+    pub project_location: str = ""
+}
+
+pub struct CrewPolicyHandoffExtracted {
+    pub summary: str
+    pub source_provider: str
+    pub source_session_id: str
+    pub worktree_path: str = ""
+    pub extracted_at: str = ""
+    pub content_kind: str = "transcript"
+}
+
+pub enum CrewPolicyHandoffContext {
+    ThreadTranscript
+    ContextFile { extracted: Option<CrewPolicyHandoffExtracted> }
+}
+
+pub struct CrewPolicyHandoffContextInput {
+    pub thread_id: str
+    pub source_provider: str
+    pub session_id: str = ""
+    pub worktree_path: str = ""
+    pub source_label: str
+    pub source_presentation_mode: str
+    pub target_agent: Agent
+    pub target_config: str = "{}"
+    pub read_thread_tool_enabled: bool = false
+    pub thread_resolved_read_thread_tool: bool = false
+    pub transcript: str = ""
+    pub extracted_at: str = ""
+}
+
+fn cp_json_raw_field(raw: str, key: str) -> Option<str> {
+    if raw.is_empty() { return .None }
+    let cursor = std.json.Cursor.new(raw)
+    let found: Option<std.json.Cursor> = cursor.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(value) = found else { return .None }
+    let bytes: Option<[u8]> = try value.raw()
+    let .Some(raw_bytes) = bytes else { return .None }
+    let text: Option<str> = try std.text.from_utf8_slice(raw_bytes)
+    text
+}
+
+fn cp_json_object_text(raw: str, key: str) -> str {
+    let found = cp_json_raw_field(raw, key)
+    if found is .Some(value) && value.starts_with("{") { return value }
+    ""
+}
+
+fn cp_hidden_lookup(hidden_models_by_agent: str, key: str) -> Option<Vec<str>> {
+    let found = cp_json_raw_field(hidden_models_by_agent, key)
+    let .Some(raw) = found else { return .None }
+    if !raw.starts_with("[") { return .None }
+    let list = std.json.Cursor.new(raw)
+    let values: Vec<str> = []
+    let parsed: Option<u64> = try cp_collect_strings(list, mut values)
+    if parsed is .Some(_) { .Some(values) } else { .None }
+}
+
+priv fn cp_collect_strings(list: std.json.Cursor, mut values: Vec<str>) -> u64 fails { std.json.Bad, protocol.Rejection } {
+    let it = list
+    while it.next_elem()? is .Some(item) {
+        if values.len() >= 4096 { fail .Limit }
+        values.push(item.as_str()?)
+    }
+    values.len()
+}
+
+fn cp_model_visibility_key(kind: str, runtime_variant: str) -> str {
+    if runtime_variant.is_empty() { return kind.clone() }
+    "${kind}-${std.text.lower(runtime_variant)}"
+}
+
+fn cp_status_runtime_declared(agent: Agent, gui_caps: str) -> str {
+    let label_text: Option<str> = try cp_gui_runtime_label(gui_caps)
+    let .Some(text) = label_text else { return "" }
+    if text.is_empty() { return "" }
+    let candidate = std.text.lower(text)
+    let raw = std.json.Cursor.new(agent.raw)
+    let variants: Option<std.json.Cursor> = raw.opt_field("runtimeVariants") catch { std.json.Bad { .. } => .None }
+    let .Some(table) = variants else { return "" }
+    let entry: Option<std.json.Cursor> = table.opt_field(candidate.clone()) catch { std.json.Bad { .. } => .None }
+    let .Some(variant) = entry else { return "" }
+    let mode: Option<str> = try variant.str_or("presentationMode", "")
+    if mode is .Some(value) && value == "gui" { return candidate }
+    ""
+}
+
+priv fn cp_gui_runtime_label(gui_caps: str) -> str fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(gui_caps)
+    caps.str_or("runtimeLabel", "")?
+}
+
+fn cp_provider_label(label: str, capabilities: str, runtime_variant: str) -> str {
+    let show: Option<bool> = try cp_show_runtime_label(capabilities)
+    if show is .Some(false) { return label.clone() }
+    let runtime_label: Option<str> = try cp_gui_runtime_label(capabilities)
+    let .Some(raw) = runtime_label else { return label.clone() }
+    if raw.is_empty() { return label.clone() }
+    if label.ends_with(" $raw") { return label.clone() }
+    "${label} $raw"
+}
+
+priv fn cp_show_runtime_label(caps_json: str) -> bool fails { std.json.Bad } {
+    std.json.Cursor.new(caps_json).bool_or("showRuntimeLabelInPicker", true)?
+}
+
+/// Installed providers that can lead a crew, current provider first. Hidden
+/// models are filtered from every other provider's catalog.
+pub fn crew_policy_lead_handoff_providers(agents: Vec<Agent>, hidden_models_by_agent: str, current: CrewPolicyMenuProvider) -> Vec<CrewPolicyMenuProvider> {
+    let providers: Vec<CrewPolicyMenuProvider> = [current.clone()]
+    for agent in agents.clone() {
+        if agent.kind == current.kind { continue }
+        let presented: Option<str> = try protocol.crew_policy_capability_presented(agent.capabilities, "gui")
+        let .Some(gui_caps) = presented else { continue }
+        let can_lead: Option<bool> = try protocol.crew_policy_capability_can_lead(gui_caps, "gui")
+        let .Some(allowed) = can_lead else { continue }
+        if !allowed { continue }
+        let runtime_variant = cp_status_runtime_declared(agent, gui_caps)
+        let base_caps = if runtime_variant.is_empty() {
+            gui_caps
+        } else {
+            cp_runtime_variants_caps(agent, runtime_variant)
+        }
+        let hidden = cp_hidden_lookup(hidden_models_by_agent, cp_model_visibility_key(agent.kind, runtime_variant))
+        let capabilities = cp_filter_hidden_capabilities(base_caps, hidden, false)
+        providers.push(CrewPolicyMenuProvider {
+            kind: agent.kind.clone(), label: cp_provider_label(agent.name, capabilities, runtime_variant),
+            icon: cp_status_icon(agent), presentation_mode: "gui",
+            runtime_variant: move runtime_variant, capabilities
+        })
+    }
+    move providers
+}
+
+priv fn cp_runtime_variants_caps(agent: Agent, runtime_variant: str) -> str {
+    let raw = std.json.Cursor.new(agent.raw)
+    let result: Option<str> = try cp_variant_caps_strict(raw, runtime_variant)
+    if result is .Some(value) { return value }
+    agent.capabilities.clone()
+}
+
+priv fn cp_variant_caps_strict(raw: std.json.Cursor, runtime_variant: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    let .Some(variants) = raw.opt_field("runtimeVariants")? else { fail .Invalid }
+    let .Some(entry) = variants.opt_field(runtime_variant)? else { fail .Invalid }
+    let .Some(caps) = entry.opt_field("capabilities")? else { fail .Invalid }
+    std.text.from_utf8_slice(caps.raw()?) ?? ""
+}
+
+fn cp_without_launch_selection(raw: str) -> str {
+    if raw.is_empty() { return "{}" }
+    let row = std.json.Cursor.new(raw)
+    let row_kind: Option<std.json.Kind> = try cp_cursor_kind(row)
+    let .Some(kind) = row_kind else { return "{}" }
+    if !(kind is .Object) { return "{}" }
+    let dropped = ["model", "effort", "fast", "thinking", "contextSize", "selectionBinding"]
+    let out = "{"
+    let it = row
+    loop {
+        let next = it.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => continue }
+        let drop_it = false
+        for name in dropped { if name == key { drop_it = true } }
+        if drop_it { continue }
+        let raw_bytes = field.value.raw() catch { std.json.Bad { .. } => continue }
+        let raw_value = std.text.from_utf8_slice(raw_bytes) catch { std.Malformed { .. } => continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(raw_value)
+    }
+    out.push("}")
+    move out
+}
+
+fn cp_model_preference_effort(raw: str) -> Option<str> {
+    if raw.is_empty() { return .None }
+    let cursor = std.json.Cursor.new(raw)
+    cp_cursor_str_field(cursor, "effort")
+}
+
+fn cp_model_preference_fast(raw: str) -> Option<bool> {
+    if raw.is_empty() { return .None }
+    let cursor = std.json.Cursor.new(raw)
+    cp_cursor_bool_field(cursor, "fast")
+}
+
+fn cp_cursor_str_field(cursor: std.json.Cursor, key: str) -> Option<str> {
+    let field_opt: Option<std.json.Cursor> = cursor.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(value) = field_opt else { return .None }
+    let parsed: Option<str> = try value.as_str()
+    parsed
+}
+
+fn cp_cursor_bool_field(cursor: std.json.Cursor, key: str) -> Option<bool> {
+    let field_opt: Option<std.json.Cursor> = cursor.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(value) = field_opt else { return .None }
+    let parsed: Option<bool> = try value.as_bool()
+    parsed
+}
+
+fn cp_provider_config_for(deps: CrewPolicyProviderTargetDeps, kind: str, capabilities: str) -> str {
+    let raw_provider = cp_json_object_text(deps.provider_configs, kind)
+    let mut_provider = raw_provider.clone()
+    if !mut_provider.is_empty() {
+        let mode: Option<str> = try cp_mode_of(mut_provider)
+        if mode is .Some(value) && value == "plan" {
+            let patched: Option<str> = try merge(mut_provider, "{\"mode\":\"agent\"}")
+            if patched is .Some(value) { mut_provider = value }
+        }
+    }
+    let mut_last = deps.last_draft_config.clone()
+    if !mut_last.is_empty() {
+        let mode: Option<str> = try cp_mode_of(mut_last)
+        if mode is .Some(value) && value == "plan" {
+            let patched: Option<str> = try merge(mut_last, "{\"mode\":\"agent\"}")
+            if patched is .Some(value) { mut_last = value }
+        }
+    }
+    let last_belongs = cp_agent_kind_of(mut_last) == kind && !cp_model_of(mut_last).is_empty()
+    let provider_raw = mut_provider.clone()
+    let mut_saved = "{}"
+    let mut_model = ""
+    if last_belongs {
+        mut_model = cp_model_of(mut_last)
+    } else if !mut_provider.is_empty() {
+        mut_model = cp_model_of(mut_provider)
+        mut_saved = mut_provider.clone()
+    } else {
+        return ""
+    }
+    let family_model = protocol.crew_policy_family_for_model(capabilities, mut_model)
+    if family_model is .Some(_) {
+        if last_belongs {
+            let inherited = cp_json_raw_field(mut_provider, "contextSize")
+            if cp_json_raw_field(mut_last, "contextSize") is .None && inherited is .Some(_) {
+                if inherited is .Some(raw_context) {
+                    let merged: Option<str> = try merge(mut_last, "{\"contextSize\":$raw_context}")
+                    if merged is .Some(value) { return value }
+                }
+            }
+            return mut_last.clone()
+        }
+        return mut_saved.clone()
+    }
+    let legacy_source = if last_belongs { provider_raw } else { mut_saved.clone() }
+    let preference = cp_model_preference(kind,mut_model,deps,legacy_source)
+    if last_belongs {
+        let stripped = cp_remove_effort_fast(mut_last)
+        let base = if !stripped.is_empty() { stripped } else { "{}" }
+        let mut_result = base
+        if cp_json_raw_field(mut_result.clone(), "contextSize") is .None && cp_json_raw_field(mut_provider, "contextSize") is .Some(_) {
+            if cp_json_raw_field(mut_provider, "contextSize") is .Some(raw_context) {
+                let merged: Option<str> = try merge(mut_result.clone(), "{\"contextSize\":$raw_context}")
+                if merged is .Some(value) { mut_result = value }
+            }
+        }
+        if preference is .Some(pref_raw) {
+            if cp_model_preference_effort(pref_raw) is .Some(value) {
+                let merged: Option<str> = try merge(mut_result.clone(), "{\"effort\":${std.json.encode(value)}}")
+                if merged is .Some(next) { mut_result = next }
+            }
+            if cp_model_preference_fast(pref_raw) is .Some(value) {
+                let merged: Option<str> = try merge(mut_result.clone(), "{\"fast\":$value}")
+                if merged is .Some(next) { mut_result = next }
+            }
+        }
+        return mut_result
+    }
+    let mut_result = if mut_saved.is_empty() { "{}" } else { mut_saved.clone() }
+    if preference is .Some(pref_raw) {
+        if cp_model_preference_effort(pref_raw) is .Some(value) {
+            let merged: Option<str> = try merge(mut_result.clone(), "{\"effort\":${std.json.encode(value)}}")
+            if merged is .Some(next) { mut_result = next }
+        }
+        if cp_model_preference_fast(pref_raw) is .Some(value) {
+            let merged: Option<str> = try merge(mut_result.clone(), "{\"fast\":$value}")
+            if merged is .Some(next) { mut_result = next }
+        }
+    }
+    mut_result
+}
+
+priv fn cp_mode_of(raw: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(raw).str_or("mode", "")?
+}
+
+fn cp_agent_kind_of(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    let cursor = std.json.Cursor.new(raw)
+    let value: Option<str> = try cursor.str_or("agentKind", "")
+    if value is .Some(text) { text } else { "" }
+}
+
+fn cp_model_of(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    let cursor = std.json.Cursor.new(raw)
+    let value: Option<str> = try cursor.str_or("model", "")
+    if value is .Some(text) { text } else { "" }
+}
+
+fn cp_remove_effort_fast(raw: str) -> str {
+    if raw.is_empty() { return "{}" }
+    let row = std.json.Cursor.new(raw)
+    let row_kind: Option<std.json.Kind> = try cp_cursor_kind(row)
+    let .Some(kind) = row_kind else { return raw.clone() }
+    if !(kind is .Object) { return raw.clone() }
+    let out = "{"
+    let it = row
+    loop {
+        let next = it.next_field() catch { std.json.Bad { .. } => break }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => continue }
+        if key == "effort" || key == "fast" { continue }
+        let raw_bytes = field.value.raw() catch { std.json.Bad { .. } => continue }
+        let raw_value = std.text.from_utf8_slice(raw_bytes) catch { std.Malformed { .. } => continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(raw_value)
+    }
+    out.push("}")
+    move out
+}
+
+priv fn cp_model_preference(kind:str,model:str,deps:CrewPolicyProviderTargetDeps,saved:str) -> Option<str> {
+    let by_kind = cp_json_object_text(deps.provider_model_preferences,kind)
+    if !by_kind.is_empty() {
+        let entry = cp_json_object_text(by_kind, model)
+        if !entry.is_empty() { return .Some(entry) }
+    }
+    if cp_model_of(saved) != model { return .None }
+    let out = "{"
+    let legacy = std.json.Cursor.new(saved)
+    let effort = cp_cursor_str_field(legacy, "effort")
+    if effort is .Some(value) && !value.is_empty() {
+        out.push("\"effort\":${std.json.encode(value)}")
+    }
+    let fast = cp_cursor_bool_field(legacy, "fast")
+    if fast is .Some(value) {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"fast\":$value")
+    }
+    if out.len() == 1 { return .None }
+    out.push("}")
+    .Some(move out)
+}
+
+fn cp_labeled_ids(caps_json: str, key: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    let caps = std.json.Cursor.new(caps_json)
+    let field_opt: Option<std.json.Cursor> = caps.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(list) = field_opt else { return move ids }
+    let list_kind: Option<std.json.Kind> = try cp_cursor_kind(list)
+    let .Some(kind) = list_kind else { return move ids }
+    if !(kind is .Array) { return move ids }
+    let it = list
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        let item_kind: Option<std.json.Kind> = try cp_cursor_kind(item)
+        let .Some(kind) = item_kind else { continue }
+        if !(kind is .Object) { continue }
+        let id_opt: Option<str> = item.opt_str("id") catch { std.json.Bad { .. } => .None }
+        if id_opt is .Some(id) && !id.is_empty() { ids.push(id.clone()) }
+    }
+    move ids
+}
+
+fn cp_labeled_value(caps_json: str, key: str, preferred: Option<str>, bypass_key: str, declared: str) -> str {
+    let options = cp_labeled_ids(caps_json, key)
+    if preferred is .Some(value) && options.contains(value) { return value.clone() }
+    let bypass = cp_json_raw_field(caps_json, "bypassPermissions")
+    if bypass is .Some(table) {
+        let raw = cp_json_raw_field(table, bypass_key)
+        if raw is .Some(encoded) {
+            let text_opt: Option<str> = try std.json.Cursor.new(encoded).as_str()
+            if text_opt is .Some(text) && !text.is_empty() && options.contains(text) { return text.clone() }
+        }
+    }
+    if !declared.is_empty() && options.contains(declared) { return declared.clone() }
+    if !options.is_empty() { return options[0].clone() }
+    ""
+}
+
+fn cp_capability_string(caps_json: str, key: str) -> str {
+    let caps = std.json.Cursor.new(caps_json)
+    let value: Option<str> = caps.opt_str(key) catch { std.json.Bad { .. } => .None }
+    if value is .Some(text) { text } else { "" }
+}
+
+fn cp_json_field_str(raw: str, key: str) -> Option<str> {
+    let cursor = std.json.Cursor.new(raw)
+    let value: Option<str> = cursor.opt_str(key) catch { std.json.Bad { .. } => .None }
+    value
+}
+
+fn cp_json_field_bool(raw: str, key: str) -> Option<bool> {
+    let cursor = std.json.Cursor.new(raw)
+    let value: Option<bool> = cursor.opt_bool(key) catch { std.json.Bad { .. } => .None }
+    value
+}
+
+fn cp_add_field(mut out: str, key: str, value_json: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+}
+
+fn cp_resolve_default_config(caps_json: str, preferred_json: str, project_location: str) -> str {
+    let model_ok: Option<bool> = try cp_pref_model_accepted(caps_json, preferred_json)
+    let mut_model = cp_capability_first_model(caps_json)
+    if cp_json_field_str(preferred_json, "model") is .Some(value) && model_ok is .Some(true) {
+        mut_model = value
+    }
+    let preferred = std.json.Cursor.new(preferred_json)
+    let pref_effort: Option<str> = preferred.opt_str("effort") catch { std.json.Bad { .. } => .None }
+    let pref_fast: Option<bool> = preferred.opt_bool("fast") catch { std.json.Bad { .. } => .None }
+    let pref_context: Option<str> = preferred.opt_str("contextSize") catch { std.json.Bad { .. } => .None }
+    let pref_thinking: Option<bool> = preferred.opt_bool("thinking") catch { std.json.Bad { .. } => .None }
+    let pref_mode: Option<str> = preferred.opt_str("mode") catch { std.json.Bad { .. } => .None }
+    let pref_approval: Option<str> = preferred.opt_str("approvalPolicy") catch { std.json.Bad { .. } => .None }
+    let pref_reviewer: Option<str> = preferred.opt_str("approvalsReviewer") catch { std.json.Bad { .. } => .None }
+    let pref_sandbox: Option<str> = preferred.opt_str("sandboxMode") catch { std.json.Bad { .. } => .None }
+    let effort_resolved: Option<str> = try protocol.crew_policy_capability_resolve_effort(caps_json, mut_model, pref_effort)
+    let effort = effort_resolved ?? ""
+    let allowed: Option<Vec<str>> = try protocol.crew_policy_capability_allowed_contexts(caps_json, mut_model)
+    let mut_context = ""
+    if allowed is .Some(values) && !values.is_empty() {
+        if pref_context is .Some(value) && !value.is_empty() && values.contains(value) { mut_context = value }
+        else { mut_context = values[0].clone() }
+    } else {
+        mut_context = cp_capability_string(caps_json, "defaultContextSize")
+    }
+    let usable_fast: Option<bool> = try protocol.crew_policy_capability_usable_fast(caps_json, mut_model)
+    let fast = if usable_fast is .Some(true) { pref_fast is .Some(true) } else { false }
+    let thinking_models: Option<Vec<str>> = try protocol.crew_policy_capability_string_list(caps_json, "thinkingModels")
+    let thinking = if thinking_models is .Some(models) && models.contains(mut_model.clone()) { pref_thinking is .Some(true) } else { false }
+    let modes: Option<Vec<str>> = try protocol.crew_policy_capability_string_list(caps_json, "modes")
+    let mut_mode = ""
+    if modes is .Some(values) {
+        if pref_mode is .Some(value) && values.contains(value) { mut_mode = value }
+        else if !values.is_empty() { mut_mode = values[0].clone() }
+    }
+    let approval = cp_labeled_value(caps_json, "approvalPolicies", pref_approval, "approvalPolicy", cp_capability_string(caps_json, "defaultApprovalPolicy"))
+    let sandbox = cp_labeled_value(caps_json, "sandboxModes", pref_sandbox, "sandboxMode", cp_capability_string(caps_json, "defaultSandboxMode"))
+    let family = protocol.crew_policy_family_for_model(caps_json, mut_model)
+    let preferred_model = cp_json_field_str(preferred_json, "model")
+    let keep_family = family is .Some(_) && preferred_model is .Some(value) && value == mut_model
+    let out = "{"
+    if keep_family {
+        cp_add_field(mut out, "model", std.json.encode(mut_model.clone()))
+        if cp_json_field_str(preferred_json, "effort") is .Some(value) { cp_add_field(mut out, "effort", std.json.encode(value)) }
+        if cp_json_field_str(preferred_json, "contextSize") is .Some(value) { cp_add_field(mut out, "contextSize", std.json.encode(value)) }
+        if cp_json_field_bool(preferred_json, "fast") is .Some(value) { cp_add_field(mut out, "fast", if value { "true" } else { "false" }) }
+        if cp_json_field_bool(preferred_json, "thinking") is .Some(value) { cp_add_field(mut out, "thinking", if value { "true" } else { "false" }) }
+        if cp_json_raw_field(preferred_json, "selectionBinding") is .Some(value) { cp_add_field(mut out, "selectionBinding", value) }
+    } else {
+        cp_add_field(mut out, "model", std.json.encode(mut_model.clone()))
+        if !effort.is_empty() { cp_add_field(mut out, "effort", std.json.encode(effort)) }
+        if !mut_context.is_empty() { cp_add_field(mut out, "contextSize", std.json.encode(mut_context)) }
+        if fast { cp_add_field(mut out, "fast", "true") }
+        if thinking { cp_add_field(mut out, "thinking", "true") }
+    }
+    if !mut_mode.is_empty() { cp_add_field(mut out, "mode", std.json.encode(mut_mode)) }
+    if !approval.is_empty() { cp_add_field(mut out, "approvalPolicy", std.json.encode(approval)) }
+    if pref_reviewer is .Some(value) && !value.is_empty() { cp_add_field(mut out, "approvalsReviewer", std.json.encode(value)) }
+    if !sandbox.is_empty() { cp_add_field(mut out, "sandboxMode", std.json.encode(sandbox)) }
+    let wsl = cp_project_location_is_wsl(project_location)
+    let settings = cp_capability_string(caps_json, "mcpConfigSource") == "agentSettings"
+    if !settings {
+        for (key, extra_ok) in [
+            ("browserMcp", true), ("crossagentMcp", true), ("chromeMcp", !wsl), ("computerUse", !wsl)
+        ] {
+            if !extra_ok { continue }
+            if cp_json_field_bool(preferred_json, key) is .Some(true) {
+                if key == "computerUse" {
+                    let scope: Option<str> = try protocol.crew_policy_capability_mcp_scope(caps_json, "gui")
+                    if scope is .Some(value) && value == "none" { continue }
+                }
+                cp_add_field(mut out, key, "true")
+            }
+        }
+    }
+    out.push("}")
+    move out
+}
+
+priv fn cp_pref_model_accepted(caps_json: str, preferred_json: str) -> bool fails { std.json.Bad } {
+    let .Some(model) = cp_json_field_str(preferred_json, "model") else { return false }
+    protocol.crew_policy_capability_accepts_model(caps_json, model)?
+}
+
+fn cp_capability_first_model(caps_json: str) -> str {
+    let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(caps_json)
+    if models is .Some(list) && !list.is_empty() { return list[0].id.clone() }
+    ""
+}
+
+fn cp_project_location_is_wsl(project_location: str) -> bool {
+    if project_location.is_empty() { return false }
+    let cursor = std.json.Cursor.new(project_location)
+    let kind: Option<str> = cursor.opt_str("kind") catch { std.json.Bad { .. } => .None }
+    kind is .Some(value) && value == "wsl"
+}
+
+fn cp_composer_mcp_config(source_config: str) -> str {
+    let out = "{"
+    for key in ["browserMcp", "chromeMcp", "crossagentMcp", "computerUse"] {
+        let enabled = false
+        if !source_config.is_empty() {
+            let cursor = std.json.Cursor.new(source_config)
+            let read: Option<bool> = cursor.opt_bool(key) catch { std.json.Bad { .. } => .None }
+            enabled = read is .Some(true)
+        }
+        cp_add_field(mut out, key, if enabled { "true" } else { "false" })
+    }
+    out.push("}")
+    move out
+}
+
+/// Resolve the target thread config for a crew lead handoff: target saved
+/// defaults (permissions and other saved posture), source MCP servers, picked
+/// model tuple and runtime variant on top, with the crew binding unchanged.
+pub fn crew_policy_lead_handoff_config(input: CrewPolicyHandoffConfigInput) -> str {
+    let agent = input.agent.clone()
+    let presented: Option<str> = try protocol.crew_policy_capability_presented(agent.capabilities, "gui")
+    let .Some(gui_caps) = presented else { return "" }
+    let hidden = cp_hidden_lookup(input.deps.hidden_models_by_agent, agent.kind)
+    let visible = cp_filter_hidden_capabilities(gui_caps, hidden, true)
+    let saved = cp_provider_config_for(input.deps, agent.kind, visible)
+    let stripped = cp_without_launch_selection(saved)
+    let picked = "{"
+    cp_add_field(mut picked, "model", std.json.encode(input.selection.model.clone()))
+    if input.selection.effort is .Some(value) {
+        cp_add_field(mut picked, "effort", std.json.encode(value.clone()))
+    }
+    if input.selection.fast is .Some(value) {
+        cp_add_field(mut picked, "fast", if value { "true" } else { "false" })
+    }
+    if input.selection.context_size is .Some(value) && !value.is_empty() {
+        cp_add_field(mut picked, "contextSize", std.json.encode(value.clone()))
+    }
+    picked.push("}")
+    let mcp = cp_composer_mcp_config(input.source_config)
+    let preferred_0 = merge(stripped, picked) ?? picked.clone()
+    let preferred = merge(preferred_0, mcp) ?? preferred_0
+    let resolved_0 = cp_resolve_default_config(visible, preferred, input.project_location)
+    let current = merge(resolved_0, picked) ?? resolved_0.clone()
+    if input.selection.runtime_variant is .Some(value) && !value.is_empty() {
+        current = merge(current, "{\"runtimeVariant\":${std.json.encode(value)}}") ?? current.clone()
+    }
+    let binding_json = protocol.crew_policy_binding_json(input.binding)
+    current = merge(current, "{\"crew\":$binding_json}") ?? current.clone()
+    move current
+}
+
+/// Resolve the context a lead handoff carries to the incoming provider:
+/// the source thread itself when the target can read it, otherwise a stored
+/// transcript context file. None means the stored session must be extracted
+/// by the outgoing provider first.
+pub fn crew_policy_lead_handoff_context(input: CrewPolicyHandoffContextInput) -> Option<CrewPolicyHandoffContext> {
+    if input.source_presentation_mode != "gui" { return .None }
+    let presented: Option<str> = try protocol.crew_policy_capability_presented(input.target_agent.capabilities, "gui")
+    let .Some(gui_caps) = presented else { return .None }
+    let guaranteed: Option<bool> = try protocol.crew_policy_capability_guarantees_read_thread(gui_caps, "gui")
+    let guarantees = if guaranteed is .Some(value) { value } else { false }
+    if input.read_thread_tool_enabled && input.thread_resolved_read_thread_tool && guarantees {
+        return .Some(CrewPolicyHandoffContext.ThreadTranscript)
+    }
+    if !input.transcript.is_empty() {
+        let header = "Chat history of this conversation from the ${input.source_label} session, oldest turn first. Tool output is omitted; rerun commands if you need their results.\n\n"
+        let summary = "${header}${input.transcript}"
+        let source_session_id = if input.session_id.is_empty() { input.thread_id.clone() } else { input.session_id.clone() }
+        return .Some(CrewPolicyHandoffContext.ContextFile {
+            extracted: .Some(CrewPolicyHandoffExtracted {
+                summary, source_provider: input.source_provider.clone(),
+                source_session_id, worktree_path: input.worktree_path.clone(),
+                extracted_at: input.extracted_at.clone(), content_kind: "transcript"
+            })
+        })
+    }
+    if input.session_id.is_empty() {
+        return .Some(CrewPolicyHandoffContext.ContextFile { extracted: .None })
+    }
+    .None
+}

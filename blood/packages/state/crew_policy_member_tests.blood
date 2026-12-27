@@ -1,0 +1,17 @@
+namespace state
+
+test "crew member context offers a choice only when the model has two or more context lengths" {
+    let caps = r#"{"models":[{"id":"wide","label":"Wide"},{"id":"narrow","label":"Narrow"}],"contextSizes":[{"id":"200k","label":"200k"},{"id":"1m","label":"1M"}],"modelContextSizes":{"wide":["200k","1m"],"narrow":["200k"]},"defaultContextSize":"200k"}"#
+    let wide = crew_policy_member_context_sizes(caps, "wide")
+    assert wide.len() == 2 && wide[0].id == "200k" && wide[1].id == "1m"
+    assert crew_policy_member_context_sizes(caps, "narrow").is_empty()
+    assert crew_policy_member_context_sizes("", "wide").is_empty()
+}
+
+test "crew member context uses the member's length when offered else the model default" {
+    let caps = r#"{"models":[{"id":"wide","label":"Wide"},{"id":"narrow","label":"Narrow"}],"contextSizes":[{"id":"200k","label":"200k"},{"id":"1m","label":"1M"}],"modelContextSizes":{"wide":["200k","1m"],"narrow":["200k"]},"defaultContextSize":"200k"}"#
+    assert crew_policy_member_context_value(caps, "wide", .Some("1m")) == .Some("1m")
+    assert crew_policy_member_context_value(caps, "wide", .Some("2m")) == .Some("200k")
+    assert crew_policy_member_context_value(caps, "wide", .None) == .Some("200k")
+    assert crew_policy_member_context_value(caps, "unknown", .Some("1m")) is .None
+}

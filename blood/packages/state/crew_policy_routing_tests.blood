@@ -1,0 +1,95 @@
+namespace state
+
+priv fn cp_rt_agent() -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"kind\":\"alpha\",\"label\":\"Alpha\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"models\":[{\"id\":\"alpha-mini\",\"label\":\"Mini\"}],\"efforts\":[\"medium\"],\"modelEfforts\":{\"alpha-mini\":[\"medium\"]},\"modelDefaultEfforts\":{\"alpha-mini\":\"medium\"},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"mcpScope\":{\"gui\":\"launch\",\"terminal\":\"none\"},\"settingDefs\":[]}}"
+    let parsed = agent(std.json.Cursor.new(raw))?
+    move parsed
+}
+
+priv fn cp_rt_connection(agent: Agent) -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.host_id = "host-a"
+    c.epoch = 1
+    c.nonce = "seed"
+    c.providers = [agent.clone()]
+    c.settings = "{}"
+    move c
+}
+
+priv fn cp_rt_routing_body() -> str {
+    r#"{"providers":[{"kind":"alpha","label":"Alpha","execution":"structured"}],"ranked":[{"provider":"alpha","label":"Alpha","execution":"structured","rank":1,"source":"built-in","usageCount":0,"model":{"id":"alpha-mini","label":"Mini"},"fast":false,"learnedTags":[]}]}"#
+}
+
+test "crew routing keeps a completed request stable across unrelated renders and equal status updates" {
+    let status = cp_rt_agent()?
+    let c = cp_rt_connection(status)
+    let r = CrewPolicyRoutingState {}
+    let requested = crew_policy_routing_bind(mut r, c, [status.clone()], "{}", false)
+    let .Some(first) = requested else { assert false; return }
+    assert crew_policy_routing_complete(mut r, c, first, true, cp_rt_routing_body())
+    let options = crew_policy_routing_options(r)
+    assert options is .Some(_)
+    let labels = CrewPolicyVisibility {}
+    let built = crew_policy_build_helper_options([status.clone()], .None, labels, options, .None)
+    assert built.providers.len() == 1
+    let rerendered = crew_policy_build_helper_options([status.clone()], .None, labels, options, .None)
+    assert rerendered.providers.len() == 1
+    assert crew_policy_routing_bind(mut r, c, [status.clone()], "{}", false) is .None
+    let equal = cp_rt_agent()?
+    assert crew_policy_routing_bind(mut r, c, [equal], "{}", false) is .None
+    assert crew_policy_routing_bind(mut r, c, [status], r#"{"themeMode":"dark"}"#, false) is .None
+    assert r.requests == 1
+}
+
+test "crew routing rejects obsolete routing responses after visibility changes" {
+    let status = cp_rt_agent()?
+    let c = cp_rt_connection(status)
+    let r = CrewPolicyRoutingState {}
+    let first_req = crew_policy_routing_bind(mut r, c, [status.clone()], "{}", false)
+    let .Some(first) = first_req else { assert false; return }
+    let changed = r#"{"crossagentPausedProviders":["alpha"]}"#
+    let second_req = crew_policy_routing_bind(mut r, c, [status.clone()], changed, false)
+    let .Some(second) = second_req else { assert false; return }
+    assert second != first
+    assert crew_policy_routing_complete(mut r, c, second, true, r#"{"providers":[],"ranked":[]}"#)
+    assert !crew_policy_routing_complete(mut r, c, first, true, cp_rt_routing_body())
+    assert r.stale_replies == 1
+    let options = crew_policy_routing_options(r)
+    assert options is .Some(_)
+    let visibility = crew_policy_visibility_from_settings(changed)
+    let built = crew_policy_build_helper_options([status], .None, visibility, options, .None)
+    assert built.providers.is_empty() && built.ranked.is_empty()
+}
+
+test "crew routing keeps browser sessions independent of local routing" {
+    let status = cp_rt_agent()?
+    let c = cp_rt_connection(status)
+    let r = CrewPolicyRoutingState {}
+    assert crew_policy_routing_bind(mut r, c, [status.clone()], "{}", true) is .None
+    assert r.requests == 0
+    assert crew_policy_routing_options(r) is .None
+    let built = crew_policy_build_helper_options([status], .None, CrewPolicyVisibility {}, .None, .None)
+    assert built.providers.len() == 1
+}
+
+test "crew routing records failures for retry and fences replies from another epoch" {
+    let status = cp_rt_agent()?
+    let c = cp_rt_connection(status)
+    let r = CrewPolicyRoutingState {}
+    let requested = crew_policy_routing_bind(mut r, c, [status.clone()], "{}", false)
+    let .Some(first) = requested else { assert false; return }
+    assert crew_policy_routing_complete(mut r, c, first, false, "")
+    assert r.failures == 1
+    let empty = crew_policy_routing_options(r)
+    assert empty is .Some(_)
+    let retried = crew_policy_routing_retry(mut r, c)
+    let .Some(second) = retried else { assert false; return }
+    assert r.requests == 2 && second != first
+    let c2 = c.clone()
+    c2.epoch = 2
+    assert !crew_policy_routing_complete(mut r, c2, second, true, cp_rt_routing_body())
+    assert r.stale_replies == 1
+    let next = crew_policy_routing_bind(mut r, c2, [status], "{}", false)
+    assert next is .Some(_)
+}

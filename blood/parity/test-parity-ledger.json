@@ -6969,9 +6969,19 @@
         "reports encoded Fast from the descriptor even when the saved carrier is false",
         "captures an unavailable Fast descriptor without adding a toolbar toggle"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-policy-applycrewcomposercontrols-1"],
+        "2": ["crew-policy-applycrewcomposercontrols-1"],
+        "3": ["crew-policy-applycrewcomposercontrols-1"],
+        "4": ["crew-policy-applycrewcomposercontrols-1"],
+        "5": ["crew-policy-applycrewcomposercontrols-1"],
+        "6": ["crew-policy-applycrewcomposercontrols-1"],
+        "7": ["crew-policy-applycrewcomposercontrols-1"],
+        "8": ["crew-policy-applycrewcomposercontrols-1"],
+        "9": ["crew-policy-applycrewcomposercontrols-1"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/crewComposerModel.test.ts",
@@ -6991,9 +7001,22 @@
         "keeps the two-model summary for one role at concurrency %s",
         "keeps the lead icon separate, lists helper providers once, and details every member"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-policy-crewcomposermodel-1"],
+        "2": ["crew-policy-crewcomposermodel-1"],
+        "3": ["crew-policy-crewcomposermodel-1"],
+        "4": ["crew-policy-crewcomposermodel-1"],
+        "5": ["crew-policy-crewcomposermodel-1"],
+        "6": ["crew-policy-crewcomposermodel-1"],
+        "7": ["crew-policy-crewcomposermodel-1"],
+        "8": ["crew-policy-crewcomposermodel-1"],
+        "9": ["crew-policy-crewcomposermodel-1"],
+        "10": ["crew-policy-crewcomposermodel-1"],
+        "11": ["crew-policy-crewcomposermodel-1"],
+        "12": ["crew-policy-crewcomposermodel-1"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/crewHelperOptions.test.ts",
@@ -7012,9 +7035,21 @@
         "keeps browser sessions independent of local routing",
         "providersFor re-admits a hidden helper model for its selection row/fallback"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-policy-crewhelperoptions-1"],
+        "2": ["crew-policy-crewhelperoptions-1"],
+        "3": ["crew-policy-crewhelperoptions-1"],
+        "4": ["crew-policy-crewhelperoptions-1"],
+        "5": ["crew-policy-crewhelperoptions-1"],
+        "6": ["crew-policy-crewhelperoptions-1"],
+        "7": ["crew-policy-crewhelperoptions-1"],
+        "8": ["crew-policy-crewhelperoptions-1"],
+        "9": ["crew-policy-crewhelperoptions-1"],
+        "10": ["crew-policy-crewhelperoptions-1"],
+        "11": ["crew-policy-crewhelperoptions-1"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/crewMemberContext.test.ts",
@@ -7024,9 +7059,12 @@
         "offers a choice only when the model has two or more context lengths",
         "uses the member's length when offered, else the model default"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-policy-crewmembercontext-1"],
+        "2": ["crew-policy-crewmembercontext-1"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/crewMemberSelection.test.ts",
@@ -7040,9 +7078,16 @@
         "keeps config-bound effort only while the target model accepts it",
         "normalizes provider-encoded model picks through the composer normalization hook"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-policy-crewmemberselection-1"],
+        "2": ["crew-policy-crewmemberselection-1"],
+        "3": ["crew-policy-crewmemberselection-1"],
+        "4": ["crew-policy-crewmemberselection-1"],
+        "5": ["crew-policy-crewmemberselection-1"],
+        "6": ["crew-policy-crewmemberselection-1"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/crewTemplates.test.ts",
@@ -7065,9 +7110,25 @@
         "an unknown role",
         "a builder lead"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-policy-crewtemplates-1"],
+        "2": ["crew-policy-crewtemplates-1"],
+        "3": ["crew-policy-crewtemplates-1"],
+        "4": ["crew-policy-crewtemplates-1"],
+        "5": ["crew-policy-crewtemplates-1"],
+        "6": ["crew-policy-crewtemplates-1"],
+        "7": ["crew-policy-crewtemplates-1"],
+        "8": ["crew-policy-crewtemplates-1"],
+        "9": ["crew-policy-crewtemplates-1"],
+        "10": ["crew-policy-crewtemplates-1"],
+        "11": ["crew-policy-crewtemplates-1"],
+        "12": ["crew-policy-crewtemplates-1"],
+        "13": ["crew-policy-crewtemplates-1"],
+        "14": ["crew-policy-crewtemplates-1"],
+        "15": ["crew-policy-crewtemplates-1"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/leadHandoff.test.ts",
@@ -7088,9 +7149,23 @@
         "returns undefined for a terminal source, which cannot continue in place",
         "falls back to a context file when the target cannot guarantee read_thread"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-policy-leadhandoff-1"],
+        "2": ["crew-policy-leadhandoff-1"],
+        "3": ["crew-policy-leadhandoff-1"],
+        "4": ["crew-policy-leadhandoff-1"],
+        "5": ["crew-policy-leadhandoff-1"],
+        "6": ["crew-policy-leadhandoff-1"],
+        "7": ["crew-policy-leadhandoff-1"],
+        "8": ["crew-policy-leadhandoff-1"],
+        "9": ["crew-policy-leadhandoff-1"],
+        "10": ["crew-policy-leadhandoff-1"],
+        "11": ["crew-policy-leadhandoff-1"],
+        "12": ["crew-policy-leadhandoff-1"],
+        "13": ["crew-policy-leadhandoff-1"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/useCrewSessionRelaunch.test.tsx",
