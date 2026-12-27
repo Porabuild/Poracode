@@ -94,6 +94,36 @@ pub fn Usage.read(data:str) -> Usage fails { std.json.Bad,protocol.Rejection } {
     move out
 }
 
+// The rail and the settings page consume the same validated host
+// reading. A targeted refresh only updates the accounts returned.
+@derive(Copy,Eq)
+enum UsageReadKind { Background, RefreshAll, RefreshOne }
+
+fn Connection.accept_usage(mut s:Connection, move next:Usage, kind:UsageReadKind) {
+    if s.usage.epoch == s.epoch {
+        // Preserve newer readings on passive polls. The selected owner
+        // can explicitly correct an earlier reading on force-refresh.
+        if kind == .Background {
+            for record in mut next.accounts {
+                if s.usage.find(record.account) is .Some(prior) && prior.at > record.at { record = prior.to_owned() }
+            }
+        } else if s.usage.token!=0 {
+            let _=s.retract(s.usage.token)
+            s.usage.token=0
+        }
+        if kind == .RefreshOne {
+            for prior in s.usage.accounts {
+                if next.find(prior.account).is_none() { next.accounts.push(prior.clone()) }
+            }
+        }
+        next.token=s.usage.token
+        next.thread=s.usage.thread.clone()
+    }
+    next.epoch=s.epoch
+    next.revision=s.usage.revision+1
+    s.usage=move next
+}
+
 pub fn Connection.hydrate_usage(mut s:Connection, force:bool) {
     if s.phase != .Live || !s.permits("provider-usage") || s.contract.is_none() { return }
     if s.usage.epoch!=s.epoch && s.usage.epoch!=0 {
@@ -104,14 +134,7 @@ pub fn Connection.hydrate_usage(mut s:Connection, force:bool) {
         s.usage.token = 0
         let parsed:Option<Usage> = if reply.ok() { try Usage.read(reply.data) } else { .None }
         if parsed is .Some(next) {
-            let update = move next
-            for record in mut update.accounts {
-                if s.usage.find(record.account) is .Some(prior) && prior.at > record.at { record = prior.to_owned() }
-            }
-            update.epoch = s.usage.epoch
-            update.thread = s.usage.thread.clone()
-            update.revision = s.usage.revision + 1
-            s.usage = move update
+            s.accept_usage(move next,.Background)
         } else { s.usage.failed = true }
     }
     if !force && (s.timeline.thread.is_empty() || s.timeline.loading ||

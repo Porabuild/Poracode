@@ -280,6 +280,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_tree_prefs()
     s.update_helper_models()
     s.update_archive_prefs()
+    s.update_usage_prefs()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
     if s.connection.phase != .Live {

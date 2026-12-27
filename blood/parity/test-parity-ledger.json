@@ -31184,9 +31184,27 @@
         "renders canonical Grok Build profile cards flat without group headings or SDK/ACP labels",
         "shows one signed-in Grok Build card when an older host also reports a signed-out alias"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["usage-scope-1309"],
+        "2": ["usage-scope-1309"],
+        "3": ["usage-scope-1309"],
+        "4": ["usage-scope-1309"],
+        "5": ["usage-scope-1309"],
+        "6": ["usage-scope-1309"],
+        "7": ["usage-scope-1309"],
+        "8": ["usage-scope-1309"],
+        "9": ["usage-scope-1309"],
+        "10": ["usage-scope-1309"],
+        "11": ["usage-scope-1309"],
+        "12": ["usage-scope-1309"],
+        "13": ["usage-scope-1309"],
+        "14": ["usage-scope-1309"],
+        "15": ["usage-scope-1309"],
+        "16": ["usage-scope-1309"],
+        "17": ["usage-scope-1309"]
+      },
+      "verifiedCases": 17,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/ManagedHostEnvironmentsSection.test.tsx",
@@ -31879,9 +31897,12 @@
         "restores searchable toggles and provider sidebar visibility without credential/collection controls",
         "filters providers and supports Hide all / Show all inside Visible in sidebar"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["usage-search-anchors"],
+        "2": ["usage-scope-1340"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/UsageSettings.local.test.tsx",
@@ -31893,9 +31914,14 @@
         "opens More providers automatically when no providers are tracked",
         "shows only one toggle per Grok Build profile inside More providers"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["usage-scope-1341"],
+        "2": ["usage-scope-1341"],
+        "3": ["usage-scope-1341"],
+        "4": ["usage-scope-1341"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/UsageSettings.test.tsx",
@@ -31910,9 +31936,17 @@
         "gives a remote client the current-host page in the compact layout too",
         "renders exactly one flat row per Grok Build profile without SDK or Windows duplicates"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["usage-scope-1342"],
+        "2": ["usage-scope-1342"],
+        "3": ["usage-scope-1342"],
+        "4": ["usage-scope-1342"],
+        "5": ["usage-scope-1342"],
+        "6": ["usage-scope-1342"],
+        "7": ["usage-scope-1342"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/WorktreeBaseFolderField.test.tsx",

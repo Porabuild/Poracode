@@ -1,13 +1,14 @@
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import { reachSettingsDestination } from "./visual-controls.mjs";
 import { standalone } from "./host.mjs";
 export const key = "poracode-shared-settings";
 const notes = "https://poracode.com/changelog.json";
 const packaged = JSON.parse(
   await readFile(new URL("../../website/public/changelog.json", import.meta.url), "utf8"),
 );
-export async function session(run) {
+export async function session(run, { seedUsage = false } = {}) {
   await standalone(
     async ({ link, pair, dir }) => {
       const browser = await chromium.launch();
@@ -53,7 +54,7 @@ export async function session(run) {
         await browser.close();
       }
     },
-    { seedAgent: true, seedTools: true },
+    { seedAgent: true, seedTools: true, seedUsage },
   );
 }
 
@@ -83,10 +84,7 @@ export async function visit(client, width, section, hint) {
   await press("Settings");
   if (width < 768) await press("Desktop Settings Agents, skills, MCP, plugins, usage, and more");
   const name = width < 768 ? section + " " + hint : section;
-  if (!(await target(name).isVisible())) {
-    await page.mouse.move(width / 2, 640);
-    await page.mouse.wheel(0, 1000);
-  }
+  await reachSettingsDestination(page, target(name), page.viewportSize());
   await press(name);
   return (await bootstrap.json()).settings;
 }

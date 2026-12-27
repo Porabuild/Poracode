@@ -1,0 +1,347 @@
+namespace state
+
+// Provider usage display and policy rules. The host owns collection policy;
+// the device owns display preferences and provides only typed views here.
+
+pub const USAGE_REFRESH_MINUTES_MIN: u64 = 2
+pub const USAGE_REFRESH_MINUTES_MAX: u64 = 120
+pub const USAGE_READ_INTERVAL_MS: u64 = 30000
+pub const USAGE_VISIBILITY_SEARCH_THRESHOLD: u64 = 6
+pub const USAGE_HOST_SENTINEL: str = "current"
+
+pub struct UsageBreakdownItem {
+    pub label: str
+    pub used: Option<f64> = .None
+    pub limit: Option<f64> = .None
+    pub currency: str = ""
+    pub tokens: Option<f64> = .None
+}
+
+pub struct UsageWindowData {
+    pub id: str
+    pub label: str
+    pub used_percent: f64
+    pub resets_at: Option<u64> = .None
+    pub used: Option<f64> = .None
+    pub limit: Option<f64> = .None
+    pub unit: str = ""
+    pub currency: str = ""
+    pub breakdown: Vec<UsageBreakdownItem> = []
+}
+
+pub struct UsageCostData {
+    pub amount: f64
+    pub currency: str
+    pub period: str
+    pub estimated: bool
+}
+
+pub struct UsageCreditBalance {
+    pub balance: f64
+    pub currency: str = ""
+    pub label: str = ""
+    pub unlimited: bool = false
+}
+
+pub struct UsageCreditsData {
+    pub balance: UsageCreditBalance
+    pub additional: Vec<UsageCreditBalance> = []
+    pub has_additional: bool = false
+    pub captured_at: Option<u64> = .None
+}
+
+pub struct UsageLocalActivity {
+    pub kind: str
+    pub tokens: u64 = 0
+    pub credits_used: f64 = 0.0
+}
+
+pub struct UsageSnapshotData {
+    pub provider_id: str
+    pub status: str
+    pub plan: str = ""
+    pub authenticated_as: str = ""
+    pub windows: Vec<UsageWindowData> = []
+    pub cost: Option<UsageCostData> = .None
+    pub credits: Option<UsageCreditsData> = .None
+    pub local_activity: Option<UsageLocalActivity> = .None
+    pub tokens_total: Option<f64> = .None
+    pub has_tokens: bool = false
+    pub fetched_at: u64
+    pub rate_limited_until: Option<u64> = .None
+    pub error: str = ""
+}
+
+pub struct UsageResponseData {
+    pub snapshots: Vec<UsageSnapshotData> = []
+    pub from_cache: bool = false
+    pub rail: Usage = Usage {}
+}
+
+@derive(Eq)
+pub struct UsageDisplayPrefs {
+    pub show_in_sidebar: bool = true
+    pub show_estimated_cost: bool = false
+    pub sidebar_hidden_providers: Vec<str> = []
+    pub provider_order: Vec<str> = []
+    pub collapsed_providers: Vec<str> = []
+}
+
+pub struct UsageProviderInterval {
+    pub id: str
+    pub minutes: u64
+}
+
+pub struct UsagePolicy {
+    pub auto_refresh: bool = true
+    pub refresh_interval_minutes: u64 = 5
+    pub provider_intervals: Vec<UsageProviderInterval> = []
+    pub disabled_providers: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct UsageAccountAlias {
+    pub id: str
+    pub group_id: str
+    pub label: str = ""
+    pub secondary: bool = false
+    pub profile_scoped: bool = false
+    pub scoped: bool = false
+}
+
+pub struct UsageAccountInfo {
+    pub group_id: str
+    pub source_id: str
+    pub secondary: bool = false
+    pub scoped: bool = false
+    pub profile_scoped: bool = false
+}
+
+pub struct UsageProviderCardData {
+    pub id: str
+    pub label: str
+    pub source_id: str
+}
+
+pub enum UsageHostSelection { Current, Host { id: str } }
+
+pub fn usage_host_encode(scope: Option<str>) -> str {
+    let .Some(id) = scope else { return USAGE_HOST_SENTINEL.clone() }
+    "[\"connection\",${std.json.encode(id)}]"
+}
+
+pub fn usage_host_decode(value: str) -> Option<UsageHostSelection> {
+    if value == USAGE_HOST_SENTINEL { return .Some(.Current) }
+    let root = std.json.Cursor.new(value)
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Array { return .None }
+    let first = root.next_elem() ?? .None
+    let .Some(first_cursor) = first else { return .None }
+    let kind_check = first_cursor.as_str() ?? ""
+    if kind_check != "connection" { return .None }
+    let second = root.next_elem() ?? .None
+    let .Some(id_cursor) = second else { return .None }
+    let id = id_cursor.as_str() ?? ""
+    if id.is_empty() { return .None }
+    if (root.next_elem() ?? .None) is .Some(_) { return .None }
+    .Some(.Host { id: move id })
+}
+
+priv fn usage_valid_status(value: str) -> bool {
+    match value {
+        "ok" | "auth-missing" | "app-not-running" | "rate-limited" | "quota-hit" | "unsupported" | "error" => true
+        _ => false
+    }
+}
+
+priv fn usage_period_ok(value: str) -> bool {
+    value == "today" || value == "7d" || value == "30d" || value == "cycle"
+}
+
+priv fn usage_nonnegative(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+priv fn usage_bounded_text(value: str, limit: u64) -> bool {
+    value.len() <= limit
+}
+
+priv fn usage_breakdown(row: std.json.Cursor) -> UsageBreakdownItem fails { std.json.Bad, protocol.Rejection } {
+    let label = protocol.required(row, "label")?
+    if !usage_bounded_text(label, 512) { fail .Invalid }
+    let used = row.opt_f64("used")?
+    if used is .Some(value) && !usage_nonnegative(value) { fail .Invalid }
+    let limit = row.opt_f64("limit")?
+    if limit is .Some(value) && !usage_nonnegative(value) { fail .Invalid }
+    let tokens = row.opt_f64("tokens")?
+    if tokens is .Some(value) && !usage_nonnegative(value) { fail .Invalid }
+    let currency = row.opt_str("currency")? ?? ""
+    if !usage_bounded_text(currency, 16) { fail .Invalid }
+    UsageBreakdownItem { label, used, limit, currency, tokens }
+}
+
+priv fn usage_breakdown_list(row: std.json.Cursor) -> Vec<UsageBreakdownItem> fails { std.json.Bad, protocol.Rejection } {
+    let list_opt = row.opt_field("breakdown")?
+    let .Some(list) = list_opt else { return [] }
+    let breakdown: Vec<UsageBreakdownItem> = []
+    while list.next_elem()? is .Some(item) {
+        if breakdown.len() >= 128 { fail .Limit }
+        breakdown.push(usage_breakdown(item)?)
+    }
+    move breakdown
+}
+
+priv fn usage_window(row: std.json.Cursor) -> UsageWindowData fails { std.json.Bad, protocol.Rejection } {
+    let id = protocol.required(row, "id")?
+    let label = protocol.required(row, "label")?
+    if !usage_bounded_text(id, 256) || !usage_bounded_text(label, 512) { fail .Invalid }
+    let percent = row.field("usedPercent")?.as_f64()?
+    if !percent.is_finite() || percent < 0.0 || percent > 100.0 { fail .Invalid }
+    let used = row.opt_f64("used")?
+    if used is .Some(value) && !usage_nonnegative(value) { fail .Invalid }
+    let limit = row.opt_f64("limit")?
+    if limit is .Some(value) && !usage_nonnegative(value) { fail .Invalid }
+    let unit = row.opt_str("unit")? ?? ""
+    if !(unit.is_empty() || unit == "percent" || unit == "tokens" || unit == "requests" ||
+        unit == "credits" || unit == "usd") { fail .Invalid }
+    let currency = row.opt_str("currency")? ?? ""
+    if !usage_bounded_text(currency, 16) { fail .Invalid }
+    let resets = row.opt_u64("resetsAt")?
+    let breakdown = usage_breakdown_list(row)?
+    UsageWindowData {
+        id, label, used_percent: percent, resets_at: resets, used, limit, unit, currency
+        breakdown
+    }
+}
+
+priv fn usage_cost(row: std.json.Cursor) -> UsageCostData fails { std.json.Bad, protocol.Rejection } {
+    let amount = row.field("amount")?.as_f64()?
+    if !usage_nonnegative(amount) { fail .Invalid }
+    let currency = protocol.required(row, "currency")?
+    if !usage_bounded_text(currency, 16) { fail .Invalid }
+    let period = protocol.required(row, "period")?
+    if !usage_period_ok(period) { fail .Invalid }
+    let estimated = row.field("estimated")?.as_bool()?
+    UsageCostData { amount, currency, period, estimated }
+}
+
+priv fn usage_credit_balance(row: std.json.Cursor) -> UsageCreditBalance fails { std.json.Bad, protocol.Rejection } {
+    let balance = row.field("balance")?.as_f64()?
+    if !balance.is_finite() { fail .Invalid }
+    let currency = row.opt_str("currency")? ?? ""
+    let label = row.opt_str("label")? ?? ""
+    if !usage_bounded_text(currency, 16) || !usage_bounded_text(label, 256) { fail .Invalid }
+    let unlimited = row.opt_bool("unlimited")? ?? false
+    UsageCreditBalance { balance, currency, label, unlimited }
+}
+
+priv fn usage_credit_list(row: std.json.Cursor) -> Vec<UsageCreditBalance> fails { std.json.Bad, protocol.Rejection } {
+    let list_opt = row.opt_field("additional")?
+    let .Some(list) = list_opt else { return [] }
+    let additional: Vec<UsageCreditBalance> = []
+    while list.next_elem()? is .Some(item) {
+        if additional.len() >= 32 { fail .Limit }
+        additional.push(usage_credit_balance(item)?)
+    }
+    move additional
+}
+
+priv fn usage_credits(row: std.json.Cursor) -> UsageCreditsData fails { std.json.Bad, protocol.Rejection } {
+    let balance = usage_credit_balance(row)?
+    let has_additional = (row.get_field("additional") ?? .None) is .Some(_)
+    let additional = usage_credit_list(row)?
+    let captured_at = row.opt_u64("capturedAt")?
+    UsageCreditsData { balance, additional, has_additional, captured_at }
+}
+
+priv fn usage_activity(row: std.json.Cursor) -> UsageLocalActivity fails { std.json.Bad, protocol.Rejection } {
+    if row.opt_u64("tokens")? is .Some(tokens) {
+        return UsageLocalActivity { kind: "tokens", tokens }
+    }
+    if row.opt_f64("creditsUsed")? is .Some(credits) {
+        if !usage_nonnegative(credits) { fail .Invalid }
+        return UsageLocalActivity { kind: "credits", credits_used: credits }
+    }
+    fail .Invalid
+}
+
+priv fn usage_snapshot(row: std.json.Cursor) -> UsageSnapshotData fails { std.json.Bad, protocol.Rejection } {
+    let provider_id = protocol.required(row, "providerId")?
+    if !usage_bounded_text(provider_id, 512) { fail .Invalid }
+    let status = protocol.required(row, "status")?
+    if !usage_valid_status(status) { fail .Invalid }
+    let plan = row.opt_str("plan")? ?? ""
+    let authenticated_as = row.opt_str("authenticatedAs")? ?? ""
+    if !usage_bounded_text(plan, 256) || !usage_bounded_text(authenticated_as, 512) { fail .Invalid }
+    let fetched_at = row.field("fetchedAt")?.as_u64()?
+    let windows: Vec<UsageWindowData> = []
+    let list = row.field("windows")?
+    while list.next_elem()? is .Some(item) {
+        if windows.len() >= 256 { fail .Limit }
+        windows.push(usage_window(item)?)
+    }
+    let cost: Option<UsageCostData> = if row.opt_field("cost")? is .Some(item) {
+        .Some(usage_cost(item)?)
+    } else { .None }
+    let credits: Option<UsageCreditsData> = if row.opt_field("credits")? is .Some(item) {
+        .Some(usage_credits(item)?)
+    } else { .None }
+    let activity: Option<UsageLocalActivity> = if row.opt_field("localActivity")? is .Some(item) {
+        .Some(usage_activity(item)?)
+    } else { .None }
+    let rate_limited_until = row.opt_u64("rateLimitedUntil")?
+    let error = row.opt_str("error")? ?? ""
+    if !usage_bounded_text(error, 1024) { fail .Invalid }
+    let tokens_opt = row.opt_field("tokens")?
+    let has_tokens = tokens_opt is .Some(_)
+    let tokens_total: Option<f64> = if tokens_opt is .Some(_) {
+        let .Some(tokens_cursor) = tokens_opt else { fail .Invalid }
+        let total = tokens_cursor.opt_f64("total")?
+        if total is .Some(value) && !usage_nonnegative(value) { fail .Invalid }
+        total
+    } else { .None }
+    UsageSnapshotData {
+        provider_id, status, plan, authenticated_as, windows, cost, credits, local_activity: activity
+        tokens_total, has_tokens, fetched_at, rate_limited_until, error
+    }
+}
+
+pub fn usage_response(raw: str) -> UsageResponseData fails { std.json.Bad, protocol.Rejection } {
+    if raw.len() > 8388608 { fail .Limit }
+    let root = std.json.Cursor.new(raw)
+    let from_cache = root.field("fromCache")?.as_bool()?
+    let snapshots: Vec<UsageSnapshotData> = []
+    let list = root.field("snapshots")?
+    let indices: Map<str,u64> = Map.new()
+    let count = 0u64
+    while list.next_elem()? is .Some(item) {
+        if count >= 4096 { fail .Limit }
+        count += 1
+        let record = usage_snapshot(item)?
+        if indices.get_view(record.provider_id) is .Some(index) {
+            if record.fetched_at > snapshots[index].fetched_at { snapshots[index] = move record }
+        } else {
+            indices.insert(record.provider_id.clone(),snapshots.len())
+            snapshots.push(move record)
+        }
+    }
+    UsageResponseData { snapshots:move snapshots, from_cache, rail:Usage.read(raw)? }
+}
+
+pub fn usage_snapshot_find(snapshots: Vec<UsageSnapshotData>, provider_id: str) -> Option<UsageSnapshotData> {
+    let found: Option<UsageSnapshotData> = .None
+    for item in snapshots {
+        if item.provider_id == provider_id { found = .Some(item.clone()) }
+    }
+    move found
+}
+
+pub fn usage_snapshot_status_known(status: str) -> bool { usage_valid_status(status) }
+
+pub fn usage_snapshot_has_rail_usage(snapshot: UsageSnapshotData) -> bool {
+    if snapshot.status == "auth-missing" {
+        return !snapshot.windows.is_empty() || snapshot.cost.is_some() ||
+            snapshot.credits.is_some() || snapshot.has_tokens || snapshot.tokens_total.is_some()
+    }
+    snapshot.status != "unsupported"
+}

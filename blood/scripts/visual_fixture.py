@@ -100,6 +100,22 @@ def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=Fa
         db.close()
 
 
+def seed_usage_cache(data: Path):
+    """Provide one deterministic reading to a new mock owner's cache."""
+    source = (REPO / "native/hostd/src/native_supervisor/usage/mod.rs").read_text()
+    if not re.search(r"pub const USAGE_CACHE_VERSION: u32 = 24;", source):
+        raise ValueError("Check the fixture against the host usage cache version")
+    agent = json.loads((FIXTURES / "thread-history.json").read_text())["thread"]["agentKind"]
+    record = {
+        "providerId": agent, "status": "ok", "fetchedAt": 1792490520000,
+        "windows": [{"id": "daily", "label": "Daily", "usedPercent": 37.5}],
+    }
+    folder = data / "cache"
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "usage-cache.json").open("x", encoding="utf-8") as file:
+        json.dump({"version": 24, "snapshots": [record]}, file)
+
+
 def seed_archive(db: sqlite3.Connection):
     """Two independent, inert fixture rows on different local days."""
     # The real startup sweep purges threads after 30 days. Anchor both

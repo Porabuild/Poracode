@@ -1,0 +1,88 @@
+namespace state
+
+pub fn UsagePrefs.request_host_refresh(mut p: UsagePrefs, id: str, provider_ids: Vec<str>, force: bool, now: u64) -> bool {
+    let .Some(index) = p.hosts.find_index { host => host.id == id } else { return false }
+    let host = p.hosts[index].clone()
+    if !host.can_refresh || host.data.refreshing { return false }
+    let data = host.data.clone()
+    if data.pending && !data.refreshing {
+        // A manual refresh supersedes an older cache read.
+        data.request += 1
+    }
+    p.next_request += 1
+    data.request = p.next_request
+    data.pending = true
+    data.refreshing = true
+    data.failed = false
+    data.last_requested_at = now
+    data.request_partial = provider_ids.clone()
+    p.hosts[index].data = move data
+    p.hosts[index].read_wanted = false
+    p.host_request = .Some(UsageHostRequest {
+        host: id.clone(), request: p.next_request, refresh: true, provider_ids: provider_ids.clone(), force
+    })
+    p.generation += 1
+    true
+}
+
+pub fn UsagePrefs.complete_host(mut p: UsagePrefs, id: str, request: u64, raw: str) -> bool {
+    let .Some(index) = p.hosts.find_index { host => host.id == id } else { return false }
+    let data = p.hosts[index].data.clone()
+    if !data.pending || data.request != request { return false }
+    let parsed: Option<UsageResponseData> = try usage_response(raw)
+    let .Some(response) = parsed else {
+        return p.fail_host(id, request, false)
+    }
+    let was_refresh = data.refreshing
+    let partial = data.request_partial.clone()
+    data.pending = false
+    data.refreshing = false
+    data.initialized = true
+    data.failed = false
+    data.from_cache = response.from_cache
+    data.request_partial = []
+    if was_refresh { data.update_required = false }
+    else {
+        data.last_read_at = request
+        data.last_read_completed = true
+    }
+    if was_refresh && !partial.is_empty() {
+        let merged: Vec<UsageSnapshotData> = []
+        let replaced = Set.new<str>()
+        for item in data.snapshots {
+            let incoming = usage_snapshot_find(response.snapshots, item.provider_id)
+            if incoming is .Some(next) {
+                merged.push(next.clone())
+                let _ = replaced.insert(item.provider_id.clone())
+            } else { merged.push(item.clone()) }
+        }
+        for item in response.snapshots {
+            if !replaced.contains(item.provider_id) { merged.push(item.clone()) }
+        }
+        data.snapshots = move merged
+    } else {
+        data.snapshots = response.snapshots
+    }
+    p.hosts[index].data = move data
+    p.generation += 1
+    true
+}
+
+pub fn UsagePrefs.fail_host(mut p: UsagePrefs, id: str, request: u64, update_required: bool) -> bool {
+    let .Some(index) = p.hosts.find_index { host => host.id == id } else { return false }
+    let data = p.hosts[index].data.clone()
+    if !data.pending || data.request != request { return false }
+    let was_refresh = data.refreshing
+    data.pending = false
+    data.refreshing = false
+    data.initialized = true
+    data.failed = true
+    data.update_required = if was_refresh { update_required } else { false }
+    data.request_partial = []
+    if was_refresh && update_required && !data.last_read_completed {
+        p.hosts[index].read_wanted = true
+    }
+    p.hosts[index].data = move data
+    p.generation += 1
+    true
+}

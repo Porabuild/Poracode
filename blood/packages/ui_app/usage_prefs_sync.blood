@@ -1,0 +1,166 @@
+namespace ui_app
+
+pub fn Model.usage_prefs_sync_ui(mut s: Model) {
+    let ui = s.usage_prefs_ui
+    let p = s.usage_prefs
+    let view_changed = !ui.has_view || ui.last_view_generation != p.view_generation
+    if view_changed {
+        s.usage_prefs_ui.last_view_generation = p.view_generation
+        s.usage_prefs_ui.has_view = true
+        s.usage_prefs_ui.visibility_open = false
+        s.usage_prefs_ui.visibility_query = ""
+        s.usage_prefs_ui.about_open = false
+        s.usage_prefs_ui.more_search = ""
+        s.usage_prefs_ui.auto_draft = .None
+        s.usage_prefs_ui.cadence_id = ""
+        s.usage_prefs_ui.cadence_draft = ""
+        s.usage_prefs_ui.current_expanded = []
+        let providers = usage_ui_providers(s)
+        let display = usage_ui_display(s)
+        let tracked = state.usage_tracked_providers(providers, display.provider_order,
+            usage_ui_policy(s).disabled_providers, s.usage_prefs.aliases)
+        s.usage_prefs_ui.more_expanded = tracked.is_empty()
+    }
+    let mode = state.usage_display_mode(s.prefs.local)
+    let quota_key = "${s.catalog.locale}|$mode"
+    if s.usage_prefs_ui.quota_picker_key != quota_key {
+        let items: Vec<hero.Item> = []
+        items.push(hero.Item { key: "used", label: s.catalog.text("Used").to_owned() })
+        items.push(hero.Item { key: "remaining", label: s.catalog.text("Remaining").to_owned() })
+        s.usage_prefs_ui.quota_picker = make_picker(move items, mode)
+        s.usage_prefs_ui.quota_picker_key = quota_key
+    }
+    let scope = s.usage_prefs.scope.clone()
+    let selected_key = state.usage_host_encode(scope)
+    let host_key = "${s.catalog.locale}|$selected_key|${s.usage_prefs.hosts.len()}"
+    // Include host ids/labels so a renamed or replaced connection refreshes choices.
+    let host_material = host_key.clone()
+    let built = host_material
+    for host in s.usage_prefs.hosts {
+        built = "$built|${host.id}:${host.label}"
+    }
+    if s.usage_prefs_ui.host_picker_key != built {
+        let items: Vec<hero.Item> = []
+        items.push(hero.Item { key: state.USAGE_HOST_SENTINEL.clone(), label: s.catalog.text("This host").to_owned() })
+        for host in s.usage_prefs.hosts {
+            items.push(hero.Item { key: state.usage_host_encode(.Some(host.id.clone())), label: host.label.clone() })
+        }
+        let picker = make_picker(move items, selected_key)
+        s.usage_prefs_ui.host_picker = move picker
+        s.usage_prefs_ui.host_picker_key = move built
+    }
+}
+
+pub fn Model.usage_prefs_enter(mut s: Model) {
+    s.usage_prefs.activate()
+    s.usage_prefs_sync_ui()
+    s.update_usage_prefs()
+}
+
+pub fn Model.usage_prefs_leave(mut s: Model) {
+    s.usage_prefs.leave(mut s.connection)
+    s.usage_prefs_ui.visibility_open = false
+    s.usage_prefs_ui.visibility_query = ""
+    s.usage_prefs_ui.about_open = false
+    s.usage_prefs_ui.auto_draft = .None
+    s.usage_prefs_ui.cadence_id = ""
+    s.usage_prefs_ui.cadence_draft = ""
+    s.usage_prefs_ui.current_expanded = []
+    s.usage_prefs_ui.has_view = false
+}
+
+pub fn Model.update_usage_prefs(mut s: Model) {
+    let active = s.page == .Settings && s.directory.active == "usage" && !s.directory.suspended
+    if !active {
+        if s.usage_prefs.active || s.usage_prefs.token != 0 || s.usage_prefs.legacy_token != 0 {
+            s.usage_prefs_leave()
+        }
+        return
+    }
+    if !s.usage_prefs.active {
+        s.usage_prefs.activate()
+    }
+    let remote = usage_remote_client(s)
+    let status = s.usage_prefs.current_status(s.connection)
+    let now = usage_view_now(s)
+    s.usage_prefs.update(mut s.connection, remote, status, now)
+    s.usage_prefs_sync_ui()
+}
+
+pub fn usage_prefs_deadline(s: Model) -> u64 {
+    if s.page != .Settings || s.directory.active != "usage" || s.directory.suspended || !s.usage_prefs.active {
+        return 0
+    }
+    let remote = usage_remote_client(s)
+    s.usage_prefs.deadline(s.connection, remote)
+}
+
+pub fn Model.usage_prefs_request_refresh(mut s: Model) {
+    s.usage_prefs.request_refresh()
+}
+
+pub fn Model.usage_prefs_set_scope(mut s: Model, scope: Option<str>) {
+    s.usage_prefs.set_scope(scope)
+    s.usage_prefs_sync_ui()
+}
+
+pub fn Model.usage_prefs_set_hosts(mut s: Model, hosts: Vec<state.UsageHost>) {
+    s.usage_prefs.set_hosts(hosts)
+    s.usage_prefs_sync_ui()
+}
+
+pub fn Model.usage_prefs_set_profiles(mut s: Model, profiles: Vec<state.UsageIdentity>) {
+    s.usage_prefs.set_profiles(profiles)
+    s.usage_prefs_sync_ui()
+}
+
+pub fn Model.usage_prefs_set_aliases(mut s: Model, aliases: Vec<state.UsageAccountAlias>) {
+    s.usage_prefs.set_aliases(aliases)
+    s.usage_prefs_sync_ui()
+}
+
+pub fn Model.usage_prefs_set_status(mut s: Model, status: str) {
+    s.usage_prefs.set_current_status(status)
+}
+
+pub fn Model.take_usage_host_request(mut s: Model) -> Option<state.UsageHostRequest> {
+    s.usage_prefs.take_host_request()
+}
+
+pub fn Model.usage_prefs_host_complete(mut s: Model, id: str, request: u64, raw: str) -> bool {
+    let ok = s.usage_prefs.complete_host(id, request, raw)
+    s.usage_prefs_sync_ui()
+    ok
+}
+
+pub fn Model.usage_prefs_host_fail(mut s: Model, id: str, request: u64, update_required: bool) -> bool {
+    let ok = s.usage_prefs.fail_host(id, request, update_required)
+    s.usage_prefs_sync_ui()
+    ok
+}
+
+priv fn usage_prefs_current_refresh_allowed(s: Model) -> bool {
+    state.usage_connection_can_refresh(s.connection)
+}
+
+priv fn usage_prefs_header_refreshing(s: Model) -> bool {
+    if usage_ui_scope(s) is .Some(_) {
+        if usage_ui_selected_host(s) is .Some(host) { return host.data.refreshing }
+        return false
+    }
+    s.usage_prefs.current.refreshing
+}
+
+priv fn usage_prefs_header_refresh_allowed(s: Model) -> bool {
+    if usage_ui_scope(s) is .Some(_) {
+        if usage_ui_selected_host(s) is .Some(host) { return host.can_refresh }
+        return false
+    }
+    usage_prefs_current_refresh_allowed(s)
+}
+
+priv fn usage_prefs_refresh_selected(mut s: Model, provider_ids: Vec<str>) -> bool {
+    let .Some(id) = usage_ui_scope(s) else { return false }
+    let now = usage_view_now(s)
+    s.usage_prefs.request_host_refresh(id, provider_ids, true, now)
+}

@@ -44,7 +44,7 @@ pub fn device_field(key:str) -> bool {
         "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |
         "chatWidth" | "uiDensity" | "interfaceContrast" | "uiFontFamily" | "codeFontFamily" |
         "colorfulProjectBadges" | "sidebarTranslucency" | "sidebarGlassTint" |
-        "locale" | "usageDisplayMode" | "gitReviewMode" | "prCreateMode" |
+        "locale" | "usageDisplayMode" | "usageDisplay" | "gitReviewMode" | "prCreateMode" |
         "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
         "notificationsEnabled" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
         "terminalPosition" | "collapseTerminalComposer" | "cliPickerTarget" | "scrollSpeed" |

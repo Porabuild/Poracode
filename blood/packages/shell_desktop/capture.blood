@@ -25,6 +25,7 @@ fn capture_settings_section(scene:str) -> str {
         "settings-worktrees"=>"worktrees"
         "settings-archived"=>"archived"
         "settings-search"=>"search"
+        "settings-usage"=>"usage"
         "settings-terminal"=>"terminal"
         "settings-git"=>"git"
         "settings-threads"=>"threads"
@@ -79,6 +80,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 "settings-worktrees"=>if copy.directory.active!="worktrees" {fail .Bootstrap}
                 "settings-archived"=>if copy.directory.active!="archived" {fail .Bootstrap}
                 "settings-search"=>if copy.directory.active!="search" || !copy.exclude_prefs.available {fail .Bootstrap}
+                "settings-usage"=>if copy.directory.active!="usage" || !copy.usage_prefs.active {fail .Bootstrap}
                 "settings-terminal"=>if copy.directory.active!="terminal" {fail .Bootstrap}
                 "settings-git"=>if copy.directory.active!="git" {fail .Bootstrap}
                 "settings-threads"=>if copy.directory.active!="threads" || !copy.thread_prefs.active {fail .Bootstrap}

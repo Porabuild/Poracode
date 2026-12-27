@@ -56,6 +56,7 @@ pub struct UsageRail {
     priv host:str=""
     priv epoch:u64=0
     priv can_read:bool=false
+    priv display:str=""
 }
 
 pub fn UsageRail.new()->UsageRail {UsageRail {}}
@@ -78,10 +79,15 @@ priv fn usage_named(readings:Usage,inventory:Vec<UsageIdentity>,agents:Vec<Agent
     move named
 }
 
-priv fn usage_apply(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,settings:std.json.Cursor) {
+priv fn usage_apply(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,settings:std.json.Cursor,display:str) {
     let list=usage_named(c.usage,rail.inventory,c.providers,local)
-    let order=saved_links(settings,"providerOrder",[])
-    let hidden=saved_links(settings,"sidebarHiddenProviders",[])
+    let display_cursor=std.json.Cursor.new(if display.is_empty() {"{}"} else {display})
+    let order=if (display_cursor.get_field("providerOrder") ?? .None) is .Some(_) {
+        saved_links(display_cursor,"providerOrder",[])
+    } else {saved_links(settings,"providerOrder",[])}
+    let hidden=if (display_cursor.get_field("sidebarHiddenProviders") ?? .None) is .Some(_) {
+        saved_links(display_cursor,"sidebarHiddenProviders",[])
+    } else {saved_links(settings,"sidebarHiddenProviders",[])}
     let disabled=saved_links(settings,"disabledProviders",[])
     let available=std.OrderedMap.new<str,u64>()
     for i in 0..list.len() {available.insert(list[i].id.clone(),i)}
@@ -112,12 +118,26 @@ priv fn usage_apply(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,se
 /// A paired client reads only the selected host's accounts. The bundled
 /// collector descriptors supply pending rows solely for its managed owner.
 pub fn UsageRail.refresh(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool) {
+    usage_rail_refresh(mut rail,c,labels,local,"")
+}
+
+/// Device display preferences override the host's legacy display fields while
+/// collection policy (disabled providers) always comes from the selected host.
+pub fn UsageRail.refresh_display(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,display:str) {
+    usage_rail_refresh(mut rail,c,labels,local,display)
+}
+
+priv fn usage_rail_refresh(mut rail:UsageRail,c:Connection,labels:Catalog,local:bool,display:str) {
     let can_read=c.phase==.Live && c.permits("provider-usage")
     let matches=rail.ready && rail.client==c.nonce && rail.host==c.host_id && rail.epoch==c.epoch &&
-        rail.can_read==can_read && rail.remote!=local
+        rail.can_read==can_read && rail.remote!=local && rail.display==display
     if matches && rail.locale==labels.locale &&
         rail.account_revision==c.usage.revision && rail.model_revision==c.model_revision {return}
-    if !matches {rail.selected="";rail.open=false;rail.chooser=false}
+    if !rail.ready || rail.client!=c.nonce || rail.host!=c.host_id || rail.epoch!=c.epoch || rail.remote!=local || rail.can_read!=can_read {
+        rail.selected=""
+        rail.open=false
+        rail.chooser=false
+    }
     rail.all.clear()
     rail.indices.clear()
     rail.generation+=1
@@ -127,14 +147,16 @@ pub fn UsageRail.refresh(mut rail:UsageRail,c:Connection,labels:Catalog,local:bo
     rail.client=c.nonce.clone()
     rail.epoch=c.epoch
     rail.ready=true
+    rail.display=display.clone()
     rail.account_revision=c.usage.revision
     rail.model_revision=c.model_revision
     rail.locale=labels.locale.clone()
     rail.title=std.text.upper(labels.text("Usage").to_owned())
     let settings=std.json.Cursor.new(if c.settings.is_empty() {"{}"} else {c.settings}).opt_field("usage")??.None
     let opts=settings??std.json.Cursor.new("{}")
-    let enabled=opts.bool_or("showInSidebar",true)??false
-    if can_read && enabled {usage_apply(mut rail,c,labels,local,opts)}
+    let display_cursor=std.json.Cursor.new(if display.is_empty() {"{}"} else {display})
+    let enabled=(display_cursor.opt_bool("showInSidebar")??.None) ?? (opts.bool_or("showInSidebar",true)??false)
+    if can_read && enabled {usage_apply(mut rail,c,labels,local,opts,display)}
     rail.visible=c.phase==.Live && enabled && (rail.remote || !rail.indices.is_empty())
     if !rail.visible {rail.open=false;rail.chooser=false}
 }

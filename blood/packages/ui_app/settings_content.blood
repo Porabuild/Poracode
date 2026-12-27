@@ -94,21 +94,10 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="search" {exclude_prefs_content(s,mut v,width);return}
     if d.active=="terminal" {terminal_prefs_content(s,mut v,width);return}
     if d.active=="worktrees" {tree_prefs_content(s,mut v,width);return}
+    if d.active=="usage" {usage_prefs_content(s,mut v,width);return}
     for i in 0..s.form.rows.len() { setting(s,mut v,i,width) }
     if d.active=="general" {pin_trigger(s,mut v)}
     if d.active=="changelog" { release_history(s,mut v);return }
-    if d.active=="usage" {
-        for i in 0..s.connection.usage.accounts.len() {
-            let item=s.connection.usage.accounts[i]
-            v.col_ix(i,ui.Box {gap:8.0}) {mut v=>
-                hero.text(mut v,"label",item.account,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM})
-                windows(s,mut v,t,item.account,width)
-            }
-        }
-        hero.button(mut v,"refresh",s.catalog.text("Refresh"),t,hero.Button {
-            variant:.Tertiary,pending:s.connection.usage.token!=0
-        },.Meter(.Refresh))
-    }
     if d.active=="shortcuts" {
         for i in 0..s.keys.file.len() {
             let key=s.keys.file[i]

@@ -1,0 +1,120 @@
+namespace ui_app
+
+pub fn usage_prefs_header(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
+    let t = s.theme
+    let selected = usage_ui_scope(s) is .Some(_)
+    let title = s.catalog.text("Provider Usage")
+    let description = if selected {
+        s.catalog.text("Quotas collected on the selected host.")
+    } else {
+        s.catalog.text("Track provider quotas and estimated local cost.")
+    }
+    let refreshing = usage_prefs_header_refreshing(s)
+    let refresh_disabled = !usage_prefs_header_refresh_allowed(s) || refreshing
+    let refresh_side: f32 = if phone { 44.0 } else if width < 500.0 { 36.0 } else { 32.0 }
+    let info_side: f32 = if phone { 44.0 } else { 28.0 }
+    v.col("header", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+        if phone {
+            v.row("actions", ui.Box {
+                h: .Fixed(47.0), align: .Center, justify: .End, gap: 4.0
+                pad: ui.Insets { bottom: 6.0 }
+            }) { mut v =>
+                if selected {
+                    action(mut v, "info", s.catalog.text("About usage"), "", t, ActionStyle {
+                        icon: .Some(.Info), glyph: 14.0, muted: true, width: info_side, height: info_side
+                        inset: 0.0, label: false, center: true, expanded: s.usage_prefs_ui.about_open
+                    }, .UsagePrefs(.AboutToggle))
+                }
+                action(mut v, "refresh", s.catalog.text("Refresh"), "", t, ActionStyle {
+                    icon: .Some(.RefreshCw), glyph: 16.0, muted: true
+                    width: refresh_side, height: refresh_side, inset: 0.0, label: false, center: true
+                    disabled: refresh_disabled
+                }, .UsagePrefs(.RefreshAll))
+            }
+            hero.text(mut v, "description", description, t, hero.Text {
+                size: 11.0, line_height: 15.4, muted: true, width: .Fill
+            })
+            v.spacer("description-gap", .Hug, .Fixed(13.0))
+        } else {
+            v.row("title-row", ui.Box {
+                w: .Fill, align: .Center, gap: 16.0, pad: ui.Insets { bottom: 6.0 }
+            }) { mut v =>
+                hero.text(mut v, "title", title, t, hero.Text {
+                    size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                })
+                v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                    if selected {
+                        action(mut v, "info", s.catalog.text("About usage"), "", t, ActionStyle {
+                            icon: .Some(.Info), glyph: 14.0, muted: true, width: info_side, height: info_side
+                            inset: 0.0, label: false, center: true, expanded: s.usage_prefs_ui.about_open
+                        }, .UsagePrefs(.AboutToggle))
+                    }
+                    action(mut v, "refresh", s.catalog.text("Refresh"), "", t, ActionStyle {
+                        icon: .Some(.RefreshCw), glyph: 16.0, muted: true
+                        width: refresh_side, height: refresh_side, inset: 0.0, label: false, center: true
+                        disabled: refresh_disabled
+                    }, .UsagePrefs(.RefreshAll))
+                }
+            }
+            hero.text(mut v, "description", description, t, hero.Text {
+                size: 12.0, line_height: 16.0, muted: true, width: .Fill
+            })
+            v.spacer("description-gap", .Hug, .Fixed(21.0))
+        }
+    }
+}
+
+pub fn usage_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let phone = compact(s.surface, v.width())
+    v.col("usage", ui.Box { gap: 0.0 }) { mut v =>
+        usage_prefs_header(s, mut v, width, phone)
+        v.col("scopes", ui.Box { gap: 24.0 }) { mut v =>
+            v.col("device", ui.Box { gap: if phone { 10.0 } else { 12.0 } }) { mut v =>
+                scoped_section_head(s, mut v, "head", .Device)
+                usage_prefs_display_section(s, mut v, width, phone, false)
+            }
+            v.col("host", ui.Box { gap: if phone { 10.0 } else { 12.0 }, pad: ui.Insets { top: 22.0 } }) { mut v =>
+                let badge = usage_ui_host_badge(s, phone)
+                scoped_section_head(s, mut v, "head", .Host, badge)
+                v.col("body", ui.Box { gap: if phone { 12.0 } else { 16.0 } }) { mut v =>
+                    if usage_ui_scope(s) is .Some(_) {
+                        usage_prefs_host_body(s, mut v, width, phone)
+                    } else {
+                        usage_prefs_current_body(s, mut v, width, phone)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn usage_prefs_modals(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let phone = compact(s.surface, v.width())
+    if s.usage_prefs_ui.visibility_open {
+        usage_prefs_visibility_overlay(s, mut v)
+    }
+    if s.usage_prefs_ui.about_open {
+        let width = std.f32.min(256.0, std.f32.max(160.0, v.width() - 32.0))
+        hero.popover(mut v, "usage-about", t, hero.Popover {
+            anchor: s.usage_prefs_ui.about_anchor, width, height: 112.0, padding: 12.0
+            placement: .BottomEnd, offset: 6.0
+        }, .UsagePrefs(.AboutClose)) { mut v =>
+            hero.text(mut v, "text",
+                s.catalog.text("Sign in and configure usage tracking on this host. Credentials stay on the host that collects usage."),
+                t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+        }
+    }
+    if !phone { return }
+    if s.usage_prefs_ui.quota_picker.overlay.open {
+        settings_select_sheet(s, mut v, s.catalog.text("Quota display"), s.usage_prefs_ui.quota_picker) { move event =>
+            .UsagePrefs(.QuotaPicker { event: move event })
+        }
+        return
+    }
+    if s.usage_prefs_ui.host_picker.overlay.open {
+        settings_select_sheet(s, mut v, s.catalog.text("Usage host"), s.usage_prefs_ui.host_picker) { move event =>
+            .UsagePrefs(.HostPicker { event: move event })
+        }
+    }
+}

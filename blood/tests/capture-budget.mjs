@@ -8,7 +8,15 @@ import { join } from "node:path";
 const maxAttempts = 20;
 const windowMs = 300_000;
 
-export function exchangeBudget(root, clock = Date.now, pause = delay) {
+// Managed desktop sessions and captures share a loopback bucket. Leave
+// one exchange for the owner's own connection, including after a renewal.
+export function managedExchangeBudget(root, clock = Date.now, pause = delay) {
+  return exchangeBudget(root, clock, pause, 1);
+}
+
+export function exchangeBudget(root, clock = Date.now, pause = delay, reserved = 0) {
+  if (!Number.isInteger(reserved) || reserved < 0 || reserved >= maxAttempts)
+    throw Error("Invalid reserved exchange count");
   const path = join(root, "visual-exchanges.json");
   return async function pair(exchange) {
     let receipts = [];
@@ -27,7 +35,7 @@ export function exchangeBudget(root, clock = Date.now, pause = delay) {
     }
     // Reserve capacity before requesting a one-shot link. A sliding bound
     // also covers slow exchanges spanning the host's fixed window boundary.
-    while (receipts.length >= maxAttempts) {
+    while (receipts.length >= maxAttempts - reserved) {
       const remaining = receipts[0] + windowMs - clock();
       if (remaining > 0) await pause(remaining);
       receipts = receipts.filter((t) => t + windowMs > clock());

@@ -1,0 +1,176 @@
+namespace ui_app
+
+test "selected host shows owning account about copy and refreshes the requested provider" {
+    let snap = "[{\"providerId\":\"provider:profile\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, true, snap, [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    let cards = "$root/scopes/host/body/quotas/cards"
+    let initial = up_host_request(mut h)
+    assert initial.host == "connection" && !initial.refresh && initial.provider_ids.is_empty() && !initial.force
+    up_host_complete(mut h, "connection", initial.request, snap)
+    assert h.speak("$root/header/description").contains("Quotas collected on the selected host.")
+    assert h.speak("$root/scopes/host/head/title-row/badge/label").contains("Host")
+    assert h.speak("$cards/#0/head/main/content/text/title/label").contains("provider:profile")
+    assert h.speak("$cards/#0/head/main/content/text/account").contains("host-account")
+    assert h.speak("$cards/#0/body/status").contains("No windows reported")
+    assert h.find("$cards/#0/head/actions/warning").is_none()
+    assert h.find("surface/usage-about/place/panel").is_none()
+    assert h.speak("$root/header/title-row/actions/info/action").contains("About usage")
+    assert h.speak("$root/header/title-row/actions/refresh/action").contains("Refresh")
+    assert h.click("$root/header/title-row/actions/info/action")
+    h.redraw()
+    let _ = h.settle(80)
+    h.redraw()
+    assert h.find("surface/usage-about/place/panel").is_some()
+    assert h.speak("surface/usage-about/place/panel/text").contains("Credentials stay on the host that collects usage.")
+    h.key(.Escape)
+    h.redraw()
+    let _ = h.settle(60)
+    h.redraw()
+    assert h.find("surface/usage-about/place/panel").is_none()
+    let refresh = "$cards/#0/head/actions/refresh/action"
+    assert h.click(refresh)
+    h.redraw()
+    let requested = up_host_request(mut h)
+    assert requested.host == "connection" && requested.refresh && requested.force
+    assert requested.provider_ids == ["provider:profile"]
+    assert (h.flags(refresh) ?? 0u8) & ui.DISABLED != 0u8
+    up_host_complete(mut h, "connection", requested.request, snap)
+    assert (h.flags(refresh) ?? 0u8) & ui.DISABLED == 0u8
+    assert (h.flags("$root/header/title-row/actions/refresh/action") ?? 0u8) & ui.DISABLED == 0u8
+}
+
+test "selected host keeps last known usage offline and permits an explicit reconnect probe" {
+    let snap = "[{\"providerId\":\"provider:profile\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "offline", true, true, snap, [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    assert h.model.take_usage_host_request().is_none()
+    assert h.speak("$root/scopes/host/body/quotas/status/message").contains("Host offline. Showing last known usage.")
+    let cards = "$root/scopes/host/body/quotas/cards"
+    assert h.speak("$cards/#0/head/main/content/text/account").contains("host-account")
+    let header_refresh = "$root/header/title-row/actions/refresh/action"
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+    assert h.click(header_refresh)
+    h.redraw()
+    let requested = up_host_request(mut h)
+    assert requested.host == "connection" && requested.refresh && requested.force && requested.provider_ids.is_empty()
+    up_host_complete(mut h, "connection", requested.request, snap)
+    assert h.speak("$root/scopes/host/body/quotas/status/message").contains("Host offline. Showing last known usage.")
+}
+
+test "selected host disables collection for a viewer and explains the permission" {
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, false, "[]", [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    let initial = up_host_request(mut h)
+    assert initial.host == "connection" && !initial.refresh
+    up_host_complete(mut h, "connection", initial.request, "[]")
+    let refresh = "$root/header/title-row/actions/refresh/action"
+    assert (h.flags(refresh) ?? 0u8) & ui.DISABLED != 0u8
+    assert h.speak("$root/scopes/host/body/status/read-only").contains("This connection does not have permission to refresh usage.")
+    assert h.speak("$root/scopes/host/body/status/empty").contains("No usage data yet.")
+    assert h.speak("$root/header/description").contains("Quotas collected on the selected host.")
+}
+
+test "selected host renders reported quota windows without an empty window status" {
+    let snap = "[{\"providerId\":\"provider\",\"status\":\"ok\",\"windows\":[{\"id\":\"session-5h\",\"label\":\"Session\",\"usedPercent\":42}],\"fetchedAt\":1000}]"
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, true, snap, [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    let initial = up_host_request(mut h)
+    up_host_complete(mut h, "connection", initial.request, snap)
+    let card = "$root/scopes/host/body/quotas/cards/#0"
+    assert h.find("$card/body/status").is_none()
+    assert h.speak("$card/body/windows/window-0/label/name").contains("Session (5h)")
+    assert h.speak("$card/body/windows/window-0/label/percent").contains("42%")
+    let bar = "$card/body/windows/window-0/bar"
+    assert up_value(h, bar) == "42%"
+    let .Some(flags) = h.flags(bar) else { assert false; return }
+    assert (flags & ui.READ_ONLY) != 0u8
+    assert h.find("$root/scopes/host/body/quotas/status/message").is_none()
+}
+
+test "selected host observes header refresh requests and live refresh versions" {
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, true, "[]", [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    let initial = up_host_request(mut h)
+    assert initial.host == "connection" && !initial.refresh
+    up_host_complete(mut h, "connection", initial.request, "[]")
+    let header_refresh = "$root/header/title-row/actions/refresh/action"
+    assert h.click(header_refresh)
+    h.redraw()
+    let from_click = up_host_request(mut h)
+    assert from_click.host == "connection" && from_click.refresh && from_click.force && from_click.provider_ids.is_empty()
+    up_host_complete(mut h, "connection", from_click.request, "[]")
+    h.model.usage_prefs_request_refresh()
+    h.model.reconcile()
+    h.redraw()
+    let from_version = up_host_request(mut h)
+    assert from_version.host == "connection" && from_version.refresh && from_version.force && from_version.provider_ids.is_empty()
+    up_host_complete(mut h, "connection", from_version.request, "[]")
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+}
+
+test "selected host retries empty offline and error hosts only on explicit refresh" {
+    for status in ["offline", "error"] {
+        let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", status, true, true, "", [], 1280.0, 1600.0)? }
+        let root = "surface/settings/detail/page/usage"
+        assert h.model.take_usage_host_request().is_none()
+        if status == "offline" {
+            assert h.speak("$root/scopes/host/body/status/message").contains("Host offline. No cached usage is available.")
+        } else {
+            assert h.speak("$root/scopes/host/body/status/message").contains("Could not load usage. Check the host connection and permissions, then try again.")
+            assert !h.speak("$root/scopes/host/body/status/message").contains("Host offline")
+        }
+        h.model.usage_prefs_request_refresh()
+        h.model.reconcile()
+        h.redraw()
+        let requested = up_host_request(mut h)
+        assert requested.host == "connection" && requested.refresh && requested.force && requested.provider_ids.is_empty()
+        up_host_complete(mut h, "connection", requested.request, "[]")
+    }
+}
+
+priv fn up_selected_on(model: Model, host: state.UsageHost, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> {
+    let local = model.clone()
+    local.usage_prefs_set_scope(.Some(host.id.clone()))
+    let hosts: Vec<state.UsageHost> = [host.clone()]
+    local.usage_prefs_set_hosts(hosts)
+    up_open(local, width, height)
+}
+
+test "selected host does not expose previously loaded data when the grant cannot read usage" {
+    let snap = "[{\"providerId\":\"provider:profile\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", false, false, snap, [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    assert h.model.take_usage_host_request().is_none()
+    assert h.speak("$root/scopes/host/body/status/message").contains("This connection does not have permission to read usage.")
+    assert h.find("$root/scopes/host/body/quotas").is_none()
+    assert h.find("$root/scopes/host/body/quotas/cards/#0").is_none()
+    assert (h.flags("$root/header/title-row/actions/refresh/action") ?? 0u8) & ui.DISABLED != 0u8
+}
+
+test "selected host distinguishes a reachable error from an offline transport" {
+    let snap = "[{\"providerId\":\"provider\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "error", true, true, snap, [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    assert h.speak("$root/scopes/host/body/quotas/status/message").contains("Could not load usage. Check the host connection and permissions, then try again.")
+    assert !h.speak("$root/scopes/host/body/quotas/status/message").contains("Host offline")
+    assert h.speak("$root/scopes/host/body/quotas/cards/#0/head/main/content/text/account").contains("host-account")
+}
+
+test "selected host starts loading instead of flashing empty and labels empty offline hosts accurately" {
+    let online = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, true, "", [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    let initial = up_host_request(mut online)
+    assert initial.host == "connection" && !initial.refresh
+    assert online.speak("$root/scopes/host/body/status/message").contains("Loading usage")
+    assert online.find("$root/scopes/host/body/status/empty").is_none()
+    up_host_complete(mut online, "connection", initial.request, "[]")
+    assert online.speak("$root/scopes/host/body/status/empty").contains("No usage data yet.")
+    assert online.find("$root/scopes/host/body/status/message").is_none()
+
+    let offline = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "offline", true, true, "", [], 1280.0, 1600.0)? }
+    assert offline.model.take_usage_host_request().is_none()
+    assert offline.speak("$root/scopes/host/body/status/message").contains("Host offline. No cached usage is available.")
+    assert offline.find("$root/scopes/host/body/status/empty").is_none()
+    assert !offline.speak("$root/scopes/host/body/status/message").contains("Showing last known")
+}

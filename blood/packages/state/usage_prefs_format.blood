@@ -1,0 +1,118 @@
+namespace state
+
+pub fn usage_display_percent(used_percent: f64, mode: str) -> u64 {
+    if !used_percent.is_finite() { return 0u64 }
+    let used = std.f64.clamp(used_percent, 0.0, 100.0)
+    let shown = if mode == "remaining" { 100.0 - used } else { used }
+    std.f64.floor(shown + 0.5).to_u64()
+}
+
+pub fn usage_format_count(value: u64) -> str {
+    let digits = "$value"
+    let n = digits.len()
+    let out = ""
+    for i in 0..n {
+        if i > 0 && (n - i) % 3u64 == 0u64 { out.push(",") }
+        out.push(digits[i..i + 1].clone())
+    }
+    move out
+}
+
+pub fn usage_money(amount: f64, currency: str, locale: str) -> str {
+    if !amount.is_finite() { return "0" }
+    profile_cost(amount, currency, locale)
+}
+
+pub fn usage_format_tokens(count: f64) -> str {
+    if !count.is_finite() || count <= 0.0 { return "0" }
+    for (limit, suffix) in [(1000000000.0f64, "B"), (1000000.0f64, "M"), (1000.0f64, "K")] {
+        if count >= limit {
+            let scaled = count / limit
+            let tenths = std.f64.floor(scaled * 10.0 + 0.5).to_u64()
+            let whole = tenths / 10u64
+            let part = tenths % 10u64
+            return "${whole}.${part}$suffix"
+        }
+    }
+    "${std.f64.floor(count + 0.5).to_u64()}"
+}
+
+pub fn usage_credit_text(credits: UsageCreditsData, locale: str) -> str {
+    if credits.balance.unlimited { return "unlimited" }
+    if !credits.balance.currency.is_empty() {
+        return usage_money(credits.balance.balance, credits.balance.currency, locale)
+    }
+    if credits.balance.balance < 0.0 { return "0" }
+    "${credits.balance.balance.to_u64()}"
+}
+
+pub fn usage_reset_countdown(resets_at: Option<u64>, now_ms: u64) -> str {
+    let .Some(at) = resets_at else { return "" }
+    if at <= now_ms { return "now" }
+    let delta = at - now_ms
+    let total_minutes = delta / 60000u64
+    let days = total_minutes / 1440u64
+    let hours = (total_minutes % 1440u64) / 60u64
+    let minutes = total_minutes % 60u64
+    if days > 0u64 { return "${days}d ${hours}h" }
+    if hours > 0u64 { return "${hours}h ${minutes}m" }
+    "${minutes}m"
+}
+
+pub fn usage_window_label(window: UsageWindowData, catalog: Catalog) -> str {
+    if window.unit == "usd" && window.limit is .Some(_) { return window.label.clone() }
+    if window.id == "monthly" && window.label != "Monthly" { return window.label.clone() }
+    if window.id == "session-5h" { return "Session (5h)" }
+    if window.id == "daily" { return catalog.text("Daily").to_owned() }
+    if window.id == "weekly" { return catalog.text("Weekly").to_owned() }
+    if window.id == "monthly" { return "Monthly" }
+    if window.id == "extra-usage" { return "Extra usage" }
+    if window.label.is_empty() { return window.id.clone() }
+    window.label.clone()
+}
+
+pub fn usage_window_secondary(window: UsageWindowData, mode: str) -> str {
+    let .Some(used) = window.used else { return "" }
+    let limit = window.limit
+    let amount = if mode == "remaining" {
+        if limit is .Some(max) { std.f64.max(0.0, max - used) } else { used }
+    } else { used }
+    if window.unit == "usd" || !window.currency.is_empty() {
+        let code = if window.currency.is_empty() { "USD" } else { window.currency }
+        let formatted = profile_cost(amount, code, "en")
+        if limit is .Some(max) {
+            return "$formatted / ${profile_cost(max, code, "en")}"
+        }
+        return formatted
+    }
+    if window.unit == "credits" {
+        let whole = if amount < 0.0 { 0u64 } else { std.f64.floor(amount + 0.5).to_u64() }
+        if limit is .Some(max) {
+            return "${usage_format_count(whole)} / ${usage_format_count(std.f64.floor(max + 0.5).to_u64())}"
+        }
+        return usage_format_count(whole)
+    }
+    ""
+}
+
+pub fn usage_window_value(window: UsageWindowData, mode: str) -> str {
+    let pct = "${usage_display_percent(window.used_percent, mode)}%"
+    if window.unit == "requests" && window.used is .Some(used) {
+        let count = if mode == "remaining" && window.limit is .Some(limit) {
+            std.f64.max(0.0, limit - used)
+        } else { used }
+        let count_text = usage_format_count(std.f64.floor(count + 0.5).to_u64())
+        if window.limit is .Some(limit) {
+            return "$pct · $count_text / ${usage_format_count(std.f64.floor(limit + 0.5).to_u64())}"
+        }
+        return "$pct · $count_text"
+    }
+    pct
+}
+
+pub fn usage_credits_displayable(credits: UsageCreditsData, windows: Vec<UsageWindowData>) -> bool {
+    if credits.balance.unlimited || credits.balance.balance != 0.0 || credits.has_additional || !credits.additional.is_empty() ||
+        credits.captured_at is .Some(_) || windows.is_empty() { return true }
+    for window in windows { if window.used_percent >= 100.0 { return true } }
+    false
+}

@@ -115,7 +115,7 @@
     {
       "id": "catalog:settings:usage",
       "status": "partial",
-      "proofs": ["preference-pages"]
+      "proofs": ["preference-pages", "usage-preferences"]
     },
     {
       "id": "catalog:sidebar:githubActions",
@@ -297,7 +297,7 @@
       "id": "component:providers",
       "source": "src/renderer/components/providers",
       "status": "partial",
-      "proofs": ["registered-artwork", "ui-chat"]
+      "proofs": ["registered-artwork", "ui-chat", "usage-preferences"]
     },
     {
       "id": "component:repositories",
@@ -1731,6 +1731,7 @@
         "helper-settings",
         "preference-transport",
         "project-search-overrides",
+        "usage-preferences",
         "worktree-folders"
       ]
     },
@@ -2560,8 +2561,8 @@
     {
       "id": "procedure:getProviderUsage",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["usage-reads"]
     },
     {
       "id": "procedure:getThreadFollowUpQueue",
@@ -3166,8 +3167,8 @@
     {
       "id": "procedure:refreshProviderUsage",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["usage-reads"]
     },
     {
       "id": "procedure:reloadAgentMcpServers",
@@ -5521,6 +5522,7 @@
         "project-search-overrides",
         "scoped-settings",
         "terminal-window-effects",
+        "usage-preferences",
         "worktree-folders"
       ]
     },

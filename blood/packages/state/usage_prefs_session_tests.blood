@@ -1,0 +1,303 @@
+namespace state
+
+test "usage current host session reads refreshes partial merges fallbacks and timer intervals use receipts" {
+    let c = provide { std.sys.Host } { up_connection()? }
+    let p = UsagePrefs.new()
+    p.activate()
+    p.update(mut c, false, "online", 1000)
+    assert p.current.pending && p.token != 0 && !p.current.refreshing
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert up_call_named(read_req, "getProviderUsage")
+    let first_result = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"D\",\"usedPercent\":10}],\"fetchedAt\":1},{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}],\"fromCache\":true}"
+    assert c.accept(read_req, 200, "{\"result\":$first_result}", "")
+    p.update(mut c, false, "online", 1100)
+    assert !p.current.pending && p.current.initialized && p.current.snapshots.len() == 2 && p.current.from_cache
+    assert p.current.last_read_completed && p.deadline(c, false) == 1000u64 + USAGE_READ_INTERVAL_MS
+    p.update(mut c, false, "online", 1000u64 + USAGE_READ_INTERVAL_MS - 1u64)
+    assert c.take().is_none()
+    p.update(mut c, false, "online", 1000u64 + USAGE_READ_INTERVAL_MS)
+    let .Some(timer_req) = c.take() else { assert false; return }
+    assert up_call_named(timer_req, "getProviderUsage")
+    let timer_result = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"D\",\"usedPercent\":20}],\"fetchedAt\":2},{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":2}],\"fromCache\":false}"
+    assert c.accept(timer_req, 200, "{\"result\":$timer_result}", "")
+    p.update(mut c, false, "online", 1000u64 + USAGE_READ_INTERVAL_MS + 1u64)
+    assert p.current.snapshots.len() == 2
+
+    assert p.refresh_provider(mut c, "alpha", 50000)
+    let .Some(partial_req) = c.take() else { assert false; return }
+    assert up_call_named(partial_req, "refreshProviderUsage")
+    let payload = protocol.field_json(std.json.Cursor.new(partial_req.body), "payload")?
+    assert payload.contains("\"providerIds\":[\"alpha\"]") && payload.contains("\"force\":true")
+    let alpha_only = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"D\",\"usedPercent\":55}],\"fetchedAt\":3}],\"fromCache\":false}"
+    assert c.accept(partial_req, 200, "{\"result\":$alpha_only}", "")
+    p.update(mut c, false, "online", 50100)
+    assert p.current.snapshots.len() == 2
+    let .Some(alpha) = usage_snapshot_find(p.current.snapshots, "alpha") else { assert false; return }
+    assert alpha.windows[0].used_percent == 55.0
+    assert usage_snapshot_find(p.current.snapshots, "beta") is .Some(_)
+    assert p.current.last_read_completed
+
+    p.request_refresh()
+    p.update(mut c, false, "online", 60000)
+    let .Some(full_req) = c.take() else { assert false; return }
+    assert up_call_named(full_req, "refreshProviderUsage")
+    let full_payload = protocol.field_json(std.json.Cursor.new(full_req.body), "payload")?
+    assert full_payload == "{\"force\":true}"
+    assert c.accept(full_req, 200, "{\"result\":$alpha_only}", "")
+    p.update(mut c, false, "online", 60100)
+    assert p.current.snapshots.len() == 1 && !p.current.refreshing && p.current.initialized
+
+    let s = UsagePrefs.new()
+    s.activate()
+    s.update(mut c, false, "online", 70000)
+    let .Some(old_read) = c.take() else { assert false; return }
+    assert up_call_named(old_read, "getProviderUsage")
+    let old_token = s.token
+    assert s.start_current_refresh(mut c, [], 70100)
+    assert s.token != old_token && s.current.refreshing
+    let new_result = "{\"snapshots\":[{\"providerId\":\"gamma\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":9}],\"fromCache\":false}"
+    assert c.accept(old_read, 200, "{\"result\":$new_result}", "")
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    assert up_call_named(refresh_req, "refreshProviderUsage")
+    s.update(mut c, false, "online", 70200)
+    assert s.current.pending && s.current.refreshing && s.current.snapshots.is_empty()
+    assert c.accept(refresh_req, 200, "{\"result\":$new_result}", "")
+    s.update(mut c, false, "online", 70300)
+    assert s.current.snapshots.len() == 1 && s.current.snapshots[0].provider_id == "gamma" && !s.current.refreshing
+
+    let f = UsagePrefs.new()
+    f.activate()
+    f.update(mut c, false, "online", 80000)
+    let .Some(read_fail) = c.take() else { assert false; return }
+    assert c.accept(read_fail, 500, "{\"code\":\"internal\",\"message\":\"Boom\"}", "")
+    f.update(mut c, false, "online", 80100)
+    assert f.current.failed && f.current.initialized && !f.current.update_required && !f.current.pending
+    f.current_read_wanted = true
+    f.update(mut c, false, "online", 80200)
+    let .Some(legacy_start) = c.take() else { assert false; return }
+    assert up_call_named(legacy_start, "getProviderUsage")
+    assert c.accept(legacy_start, 403, "{\"code\":\"git_procedure_not_allowed\"}", "")
+    f.update(mut c, false, "online", 80300)
+    let .Some(legacy_req) = c.take() else { assert false; return }
+    assert legacy_req.operation == "provider-usage" && legacy_req.method == "GET" && legacy_req.path == "/api/provider-usage"
+    assert f.legacy_token != 0 && f.token == 0 && f.current.pending
+    let legacy_result = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":5}],\"fromCache\":true}"
+    assert c.accept(legacy_req, 200, legacy_result, "")
+    f.update(mut c, false, "online", 80400)
+    assert !f.current.failed && f.current.snapshots.len() == 1 && f.current.snapshots[0].provider_id == "alpha" &&
+        f.legacy_token == 0
+
+    let u = UsagePrefs.new()
+    u.activate()
+    u.update(mut c, false, "offline", 89900)
+    assert u.refresh_provider(mut c, "alpha", 90000)
+    let .Some(bad_refresh) = c.take() else { assert false; return }
+    assert c.accept(bad_refresh, 404, "{\"code\":\"not_found\",\"message\":\"Missing\"}", "")
+    u.update(mut c, false, "online", 90100)
+    assert u.current.failed && u.current.update_required && u.current.pending && u.token != 0
+    let .Some(fallback_read) = c.take() else { assert false; return }
+    assert up_call_named(fallback_read, "getProviderUsage")
+    assert c.accept(fallback_read, 200, "{\"result\":$alpha_only}", "")
+    u.update(mut c, false, "online", 90300)
+    assert u.current.snapshots.len() == 1 && !u.current.failed && u.current.update_required && !u.current.pending
+    assert u.start_current_refresh(mut c, [], 90400)
+    let .Some(good_refresh) = c.take() else { assert false; return }
+    assert c.accept(good_refresh, 200, "{\"result\":$alpha_only}", "")
+    u.update(mut c, false, "online", 90500)
+    assert !u.current.update_required && !u.current.failed
+
+    let e = UsagePrefs.new()
+    e.activate()
+    e.update(mut c, false, "online", 100000)
+    assert e.token != 0 && e.current.pending
+    let old_epoch = c.epoch
+    c.epoch += 1
+    e.update(mut c, false, "online", 100100)
+    assert e.token != 0 && e.current.pending
+    let .Some(fresh_read) = c.take() else { assert false; return }
+    assert fresh_read.epoch == c.epoch && up_call_named(fresh_read, "getProviderUsage")
+    assert c.accept(fresh_read, 200, "{\"result\":$alpha_only}", "")
+    e.update(mut c, false, "online", 100200)
+    assert e.current.snapshots.len() == 1
+    e.leave(mut c)
+    assert !e.active && e.token == 0 && !e.current.pending
+    e.update(mut c, false, "online", 100300)
+    assert c.take().is_none()
+    c.epoch = old_epoch
+}
+
+test "usage paired host lifecycle validates requests stale replies timers permissions and scope resets" {
+    let c = provide { std.sys.Host } { up_connection()? }
+    let p = UsagePrefs.new()
+    p.activate()
+    p.set_scope(.Some("h1"))
+    assert p.effective_scope(false) is .Some("h1") && p.effective_scope(true) is .None
+    p.set_hosts([up_host("h1", "Host One", "online", true, true), up_host("h2", "Host Two", "offline", true, false)])
+    assert p.selected_host_index() is .Some(0u64)
+    let .Some(host) = p.selected_host() else { assert false; return }
+    assert host.id == "h1" && host.read_wanted
+    p.update(mut c, false, "online", 1000)
+    let .Some(request) = p.take_host_request() else { assert false; return }
+    assert request.host == "h1" && request.request > 0 && !request.refresh && request.provider_ids.is_empty() && !request.force
+    assert p.take_host_request().is_none()
+    let .Some(host_state) = p.selected_host() else { assert false; return }
+    assert host_state.data.pending && !host_state.data.refreshing
+    let host_request = request.request
+    assert !p.complete_host("h1", host_request + 5u64, "{\"snapshots\":[],\"fromCache\":false}")
+    let read_result = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1},{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":2}],\"fromCache\":true}"
+    assert p.complete_host("h1", host_request, read_result)
+    let .Some(ready) = p.selected_host() else { assert false; return }
+    assert ready.data.initialized && ready.data.last_read_completed && !ready.data.pending
+    assert ready.data.snapshots.len() == 2 && p.deadline(c, false) == 1000u64 + USAGE_READ_INTERVAL_MS
+    p.update(mut c, false, "online", 1000u64 + USAGE_READ_INTERVAL_MS - 1u64)
+    assert p.take_host_request().is_none()
+    p.update(mut c, false, "online", 1000u64 + USAGE_READ_INTERVAL_MS)
+    let .Some(timer_request) = p.take_host_request() else { assert false; return }
+    assert timer_request.host == "h1" && !timer_request.refresh
+    let timer_result = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":3},{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":4}],\"fromCache\":false}"
+    assert p.complete_host("h1", timer_request.request, timer_result)
+    assert p.request_host_refresh("h1", ["alpha"], true, 40000)
+    let .Some(refresh) = p.take_host_request() else { assert false; return }
+    assert refresh.refresh && refresh.force && refresh.provider_ids == ["alpha"]
+    let .Some(refreshing) = p.selected_host() else { assert false; return }
+    assert refreshing.data.refreshing
+    assert !p.request_host_refresh("h1", [], true, 40010)
+    let partial = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"daily\",\"label\":\"D\",\"usedPercent\":30}],\"fetchedAt\":5}],\"fromCache\":false}"
+    assert p.complete_host("h1", refresh.request, partial)
+    let .Some(merged) = p.selected_host() else { assert false; return }
+    assert merged.data.snapshots.len() == 2 && !merged.data.refreshing
+    assert usage_snapshot_find(merged.data.snapshots, "beta") is .Some(_)
+
+    assert p.request_host_refresh("h1", [], true, 50000)
+    let .Some(refresh_fail_req) = p.take_host_request() else { assert false; return }
+    assert p.fail_host("h1", refresh_fail_req.request, true)
+    let .Some(failed) = p.selected_host() else { assert false; return }
+    assert failed.data.failed && failed.data.update_required && failed.data.last_read_completed
+    p.update(mut c, false, "online", 50100)
+    assert p.take_host_request().is_none()
+
+    assert p.request_host_refresh("h1", [], true, 60000)
+    let .Some(offline_req) = p.take_host_request() else { assert false; return }
+    p.set_hosts([up_host("h1", "Host One", "offline", true, true), up_host("h2", "Host Two", "offline", true, false)])
+    assert p.take_host_request().is_none()
+    let .Some(offline) = p.selected_host() else { assert false; return }
+    assert offline.data.pending == false && offline.data.snapshots.len() == 2 && !offline.read_wanted
+    assert !p.complete_host("h1", offline_req.request, read_result)
+    p.update(mut c, false, "online", 60100)
+    assert p.take_host_request().is_none()
+    p.set_hosts([up_host("h1", "Host One", "online", true, true), up_host("h2", "Host Two", "offline", true, false)])
+    p.update(mut c, false, "online", 60200)
+    let .Some(reconnect_req) = p.take_host_request() else { assert false; return }
+    assert !reconnect_req.refresh
+    assert p.fail_host("h1", reconnect_req.request, false)
+    p.set_hosts([up_host("h1", "Host One", "online", false, false)])
+    assert p.selected_host() is .Some(_)
+    p.update(mut c, false, "online", 60300)
+    assert p.take_host_request().is_none()
+
+    p.set_hosts([up_host("h1", "Host One", "online", true, false)])
+    assert p.request_host_refresh("h1", [], true, 61000) == false
+    p.set_hosts([up_host("h1", "Host One", "online", true, true)])
+    assert p.request_host_refresh("h1", [], true, 62000)
+    let .Some(remove_req) = p.take_host_request() else { assert false; return }
+    p.set_hosts([])
+    assert p.selected_host() is .None && p.take_host_request().is_none()
+    assert !p.complete_host("h1", remove_req.request, read_result)
+    p.set_hosts([up_host("h1", "Host One", "online", true, true)])
+    let .Some(added) = p.selected_host() else { assert false; return }
+    assert added.read_wanted
+    p.update(mut c, false, "online", 62000)
+    let .Some(readded) = p.take_host_request() else { assert false; return }
+    assert p.complete_host("h1", readded.request, read_result)
+    p.set_scope(.None)
+    let before = p.generation
+    p.update(mut c, false, "online", 62100)
+    assert p.generation > before && p.effective_scope(false) is .None
+    let .Some(current_read) = c.take() else { assert false; return }
+    assert up_call_named(current_read, "getProviderUsage")
+    p.set_scope(.Some("h1"))
+    p.update(mut c, false, "online", 62200)
+    let .Some(returned) = p.take_host_request() else { assert false; return }
+    assert returned.host == "h1" && !returned.refresh
+    let reread_result = "{\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":6}],\"fromCache\":false}"
+    assert p.complete_host("h1", returned.request, reread_result)
+    p.leave(mut c)
+    let .Some(left) = p.selected_host() else { assert false; return }
+    assert !p.active && p.host_request is .None && !left.read_wanted
+
+    let q = UsagePrefs.new()
+    q.activate()
+    q.set_scope(.Some("h1"))
+    q.set_hosts([up_host("h1", "Host One", "online", true, true)])
+    q.update(mut c, false, "online", 70000)
+    let .Some(first_read) = q.take_host_request() else { assert false; return }
+    q.request_refresh()
+    q.update(mut c, false, "online", 70100)
+    let .Some(version_refresh) = q.take_host_request() else { assert false; return }
+    assert version_refresh.refresh && version_refresh.force
+    assert q.complete_host("h1", first_read.request, read_result) == false
+    assert q.complete_host("h1", version_refresh.request, read_result)
+    let .Some(refreshed) = q.selected_host() else { assert false; return }
+    assert !refreshed.data.update_required
+    q.request_refresh()
+    q.update(mut c, false, "online", 71000)
+    let .Some(offline_versioned) = q.take_host_request() else { assert false; return }
+    assert offline_versioned.refresh && offline_versioned.force
+}
+
+test "usage rebind cannot discard a new owner's request with a reused serial or expose previous records" {
+    let c = provide {std.sys.Host} {up_connection()?}
+    let replacement = provide {std.sys.Host} {up_connection()?}
+    replacement.nonce = "new-client"
+    replacement.endpoint = "https://other.example.test"
+    let page = UsagePrefs.new()
+    page.activate()
+    page.update(mut c,true,"online",1000)
+    let old = page.token
+    let unrelated = replacement.request_json("settings-read",Command {})?
+    assert unrelated == old
+    page.profiles = [UsageIdentity {id:"old", label:"Previous"}]
+    page.update(mut replacement,true,"online",1010)
+    assert page.token != old && page.profiles.is_empty()
+    let .Some(read) = replacement.take() else {assert false;return}
+    assert read.serial == unrelated && read.operation == "settings-read"
+    let settings = provide {std.sys.Host} {up_settings_response(up_full_usage("[]"))?}
+    assert replacement.accept(read,200,settings,"")
+    assert replacement.receipt(unrelated) is .Some(reply) && reply.ok()
+    let .Some(usage) = replacement.take() else {assert false;return}
+    assert up_call_named(usage,"getProviderUsage")
+    assert replacement.accept(usage,200,r#"{"result":{"snapshots":[{"providerId":"sample","status":"ok","windows":[],"fetchedAt":1}],"fromCache":true}}"#,"")
+    page.update(mut replacement,true,"online",1020)
+    assert page.current.snapshots.len()==1
+    replacement.scopes=0
+    page.update(mut replacement,true,"online",1030)
+    assert page.current.snapshots.is_empty() && page.deadline(replacement,true)==0
+    assert replacement.receipts_idle()
+}
+
+test "usage window percentages agree between sidebar and settings for duplicates and partial refreshes" {
+    let c = provide {std.sys.Host} {up_connection()?}
+    let p=UsagePrefs.new()
+    p.activate()
+    p.update(mut c,true,"online",100)
+    let .Some(read)=c.take() else {assert false;return}
+    let raw=r#"{"snapshots":[{"providerId":"first","status":"ok","windows":[{"id":"daily","label":"Daily","usedPercent":37.5}],"fetchedAt":2},{"providerId":"second","status":"ok","windows":[],"fetchedAt":2},{"providerId":"first","status":"ok","windows":[],"fetchedAt":1}],"fromCache":true}"#
+    assert c.accept(read,200,"{\"result\":$raw}","")
+    p.update(mut c,true,"online",120)
+    assert c.usage.accounts.len()==2 && p.current.snapshots.len()==2
+    assert c.usage.accounts[0].windows[0].used_text=="38%"
+    assert c.usage.accounts[0].windows[0].left_text=="63%"
+    let window = p.current.snapshots[0].windows[0]
+    assert usage_window_value(window,"used")=="38%"
+    assert usage_window_value(window,"remaining")=="63%"
+    assert p.refresh_provider(mut c,"first",140)
+    let .Some(refresh)=c.take() else {assert false;return}
+    let next=r#"{"snapshots":[{"providerId":"first","status":"ok","windows":[{"id":"daily","label":"Daily","usedPercent":42}],"fetchedAt":3}],"fromCache":false}"#
+    assert c.accept(refresh,200,"{\"result\":$next}","")
+    p.update(mut c,true,"online",160)
+    assert c.usage.accounts.len()==2 && p.current.snapshots.len()==2
+    assert c.usage.accounts[0].windows[0].used_text=="42%"
+    assert usage_window_value(p.current.snapshots[0].windows[0],"used")=="42%"
+    assert c.usage.find("second").is_some() && usage_snapshot_find(p.current.snapshots, "second").is_some()
+    assert c.receipts_idle()
+}

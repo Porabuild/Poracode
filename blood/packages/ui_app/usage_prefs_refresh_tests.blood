@@ -1,0 +1,283 @@
+namespace ui_app
+
+test "selected host keeps refresh usable during cache reads and automatically reads on the read interval" {
+    let snap = "[{\"providerId\":\"provider\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, true, snap, [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    let header_refresh = "$root/header/title-row/actions/refresh/action"
+    let cache_req = up_host_request(mut h)
+    assert cache_req.host == "connection" && !cache_req.refresh
+    assert h.model.usage_prefs.current_status(h.model.connection) == "online"
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+    assert h.click(header_refresh)
+    h.redraw()
+    let explicit = up_host_request(mut h)
+    assert explicit.host == "connection" && explicit.refresh && explicit.force
+    assert !h.model.usage_prefs_host_complete("connection", cache_req.request, "{\"fromCache\":false,\"snapshots\":$snap}")
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED != 0u8
+    up_host_complete(mut h, "connection", explicit.request, snap)
+    assert h.model.usage_prefs.current_status(h.model.connection) == "online"
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+    let due = h.model.deadline()
+    assert due > 0u64
+    assert due == h.model.usage_prefs.hosts[0].data.last_requested_at + state.USAGE_READ_INTERVAL_MS
+    h.model.tick_reads(due - 1u64)
+    h.redraw()
+    assert h.model.take_usage_host_request().is_none()
+    h.model.tick_reads(due)
+    h.redraw()
+    let timer_read = up_host_request(mut h)
+    assert timer_read.host == "connection" && !timer_read.refresh && timer_read.provider_ids.is_empty()
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+    assert h.click(header_refresh)
+    h.redraw()
+    let explicit_two = up_host_request(mut h)
+    assert explicit_two.refresh && explicit_two.force
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED != 0u8
+    assert !h.model.usage_prefs_host_complete("connection", timer_read.request, "{\"fromCache\":false,\"snapshots\":$snap}")
+    up_host_complete(mut h, "connection", explicit_two.request, snap)
+    assert (h.flags(header_refresh) ?? 0u8) & ui.DISABLED == 0u8
+}
+
+test "selected host explains unsupported refresh as an update host requirement" {
+    let snap = "[{\"providerId\":\"provider\",\"authenticatedAs\":\"host-account\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000}]"
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, true, snap, [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    let initial = up_host_request(mut h)
+    up_host_complete(mut h, "connection", initial.request, snap)
+    assert h.click("$root/header/title-row/actions/refresh/action")
+    h.redraw()
+    let refresh = up_host_request(mut h)
+    up_host_fail(mut h, "connection", refresh.request, true)
+    assert h.speak("$root/scopes/host/body/quotas/status/message").contains("Update this host to refresh usage remotely. Cached usage can still be read.")
+    assert h.speak("$root/scopes/host/body/quotas/cards/#0/head/main/content/text/account").contains("host-account")
+    assert h.find("$root/scopes/host/body/quotas/status/empty").is_none()
+}
+
+test "selected host keeps visibility choices available before usage and read-less grants" {
+    let h = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", true, true, "", [], 1280.0, 1600.0)? }
+    let root = "surface/settings/detail/page/usage"
+    h.model.usage_rail.inventory = up_catalog()
+    h.model.reconcile()
+    h.redraw()
+    let visibility = "$root/scopes/device/display/group/visibility/control/action"
+    assert h.find(visibility).is_some()
+    assert h.speak(visibility).contains("Visible in sidebar")
+    assert up_value(h, visibility) == "17 / 17"
+    assert (h.flags(visibility) ?? 0u8) & ui.DISABLED == 0u8
+    assert h.speak("$root/scopes/host/body/status/message").contains("Loading usage")
+    let loading_read = up_host_request(mut h)
+    assert loading_read.host == "connection" && !loading_read.refresh
+
+    let readless = provide { std.sys.Host } { up_selected(.Desktop, "connection", "Host", "online", false, false, "", [], 1280.0, 1600.0)? }
+    let custom: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "sample", label: "Sample" },
+        state.UsageIdentity { id: "sample:work", label: "Sample Work" }
+    ]
+    readless.model.usage_rail.inventory = custom
+    readless.model.reconcile()
+    readless.redraw()
+    assert readless.speak("$root/scopes/host/body/status/message").contains("This connection does not have permission to read usage.")
+    assert readless.model.take_usage_host_request() is .None
+    let vis = "$root/scopes/device/display/group/visibility/control/action"
+    assert up_value(readless, vis) == "2 / 2"
+    assert readless.click(vis)
+    readless.redraw()
+    let _ = readless.settle(80)
+    readless.redraw()
+    let body = "surface/usage-visibility/place/panel/body"
+    assert readless.speak("$body/list/#1/option/action").contains("Sample Work")
+    assert readless.click("$body/list/#1/option/action")
+    readless.redraw()
+    assert readless.model.prefs.pending && readless.model.prefs.key == "usageDisplay" && readless.model.prefs.ticket == 0
+    let _ = up_commit_device(mut readless, "{}")?
+    assert state.usage_display_effective(readless.model.prefs.local, readless.model.connection.settings).sidebar_hidden_providers == ["sample:work"]
+    assert readless.model.connection.take().is_none()
+    readless.key(.Escape)
+    readless.redraw()
+    let _ = readless.settle(60)
+    readless.redraw()
+    assert up_value(readless, vis) == "1 / 2"
+}
+
+test "selected host orders cards by local provider order and toggles collapse all" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[]"))? }
+    let providers: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "alpha", label: "Alpha" },
+        state.UsageIdentity { id: "beta", label: "Beta" }
+    ]
+    model.usage_rail.inventory = providers
+    model.prefs.local = "{\"usageDisplay\":{\"showInSidebar\":true,\"showEstimatedCost\":false,\"sidebarHiddenProviders\":[],\"providerOrder\":[\"beta\",\"alpha\"],\"collapsedProviders\":[]}}"
+    let snaps = "[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[{\"id\":\"session-5h\",\"label\":\"Session\",\"usedPercent\":10}],\"fetchedAt\":1000},{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":25}],\"fetchedAt\":1000}]"
+    let data = up_data(snaps)?
+    let host = up_host("connection", "Host", "online", true, true, data, [])
+    let h = up_selected_on(model, host, 1280.0, 1600.0)
+    let root = "surface/settings/detail/page/usage"
+    let cards = "$root/scopes/host/body/quotas/cards"
+    let initial = up_host_request(mut h)
+    up_host_complete(mut h, "connection", initial.request, snaps)
+    assert h.speak("$cards/#0/head/main/content/text/title/label").contains("Beta")
+    assert h.speak("$cards/#1/head/main/content/text/title/label").contains("Alpha")
+    let raw = h.model.prefs.local.clone()
+    let collapse = "$root/scopes/host/body/quotas/header/collapse-all/action"
+    assert h.speak(collapse).contains("Collapse all")
+    assert h.click(collapse)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usageDisplay" && h.model.prefs.ticket == 0
+    let raw = up_commit_device(mut h, raw)?
+    let collapsed = state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).collapsed_providers
+    assert collapsed == ["beta", "alpha"]
+    assert h.speak(collapse).contains("Expand all")
+    assert h.find("$cards/#0/body").is_none() && h.find("$cards/#1/body").is_none()
+    assert h.find("$cards/#0/chips-wrap/chips/#0/value").is_some()
+    assert h.find("$cards/#1/chips-wrap/chips/#0/value").is_some()
+    assert h.click(collapse)
+    h.redraw()
+    let raw = up_commit_device(mut h, raw)?
+    assert state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).collapsed_providers.is_empty()
+    assert h.speak(collapse).contains("Collapse all")
+    assert h.find("$cards/#0/body").is_some() && h.find("$cards/#1/body").is_some()
+    let _ = raw
+}
+
+test "selected host shows billed cost-only cards and guards estimated cost by display preference" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[]"))? }
+    let snaps = "[{\"providerId\":\"billed\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000,\"cost\":{\"amount\":8.76,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false}},{\"providerId\":\"estimate\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000,\"cost\":{\"amount\":4.32,\"currency\":\"USD\",\"period\":\"30d\",\"estimated\":true}}]"
+    let data = up_data(snaps)?
+    let host = up_host("connection", "Host", "online", true, true, data, [])
+    let h = up_selected_on(model, host, 1280.0, 1600.0)
+    let root = "surface/settings/detail/page/usage"
+    let cards = "$root/scopes/host/body/quotas/cards"
+    let initial = up_host_request(mut h)
+    up_host_complete(mut h, "connection", initial.request, snaps)
+    assert h.speak("$cards/#0/body/cost").contains("8.76")
+    assert h.find("$cards/#1/body/cost").is_none()
+    assert h.speak("$cards/#1/body/status").contains("No windows reported")
+    let raw = h.model.prefs.local.clone()
+    assert h.click("$root/scopes/device/display/group/estimated-cost/toggle/action")
+    h.redraw()
+    let raw = up_commit_device(mut h, raw)?
+    assert state.usage_display_effective(h.model.prefs.local, h.model.connection.settings).show_estimated_cost
+    assert h.speak("$cards/#0/body/cost").contains("8.76")
+    assert h.speak("$cards/#1/body/cost").contains("4.32")
+    assert h.speak("$cards/#1/body/cost").contains("est.")
+    assert h.find("$cards/#1/body/status").is_none()
+    let _ = raw
+}
+
+test "selected host renders canonical profile cards flat without group headings or runtime labels" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[]"))? }
+    let base: Vec<state.UsageIdentity> = [state.UsageIdentity { id: "sample", label: "Sample" }]
+    let agents: Vec<state.Agent> = [up_provider_agent("sample:work", "Sample Work")?]
+    model.usage_rail.inventory = base
+    let snaps = "[{\"providerId\":\"sample\",\"status\":\"ok\",\"plan\":\"Sample Team\",\"windows\":[],\"fetchedAt\":1000},{\"providerId\":\"sample:work\",\"status\":\"ok\",\"plan\":\"Sample Team\",\"windows\":[],\"fetchedAt\":1000}]"
+    let data = up_data(snaps)?
+    let host = up_host("connection", "Host", "online", true, true, data, agents)
+    let h = up_selected_on(model, host, 1280.0, 1600.0)
+    let root = "surface/settings/detail/page/usage"
+    let cards = "$root/scopes/host/body/quotas/cards"
+    let initial = up_host_request(mut h)
+    up_host_complete(mut h, "connection", initial.request, snaps)
+    assert h.find(cards).is_some()
+    assert h.speak("$cards/#0/head/main/content/text/title/label").contains("Sample")
+    assert h.speak("$cards/#1/head/main/content/text/title/label").contains("Sample Work")
+    assert h.find("$cards/#2").is_none()
+    assert h.speak("$cards/#0/head/main/content/text/title/plan").contains("Sample Team")
+    assert h.speak("$cards/#1/head/main/content/text/title/plan").contains("Sample Team")
+    assert h.find("$cards/group").is_none()
+    assert !h.speak(cards).contains("SDK") && !h.speak(cards).contains("CLI") &&
+        !h.speak(cards).contains("ACP") && !h.speak(cards).contains("Windows")
+}
+
+test "selected host merges a signed-in profile card over a signed-out environment alias" {
+    let model = provide { std.sys.Host } { up_model_usage(.Desktop, up_usage_json("[]"))? }
+    let aliases: Vec<state.UsageAccountAlias> = [
+        state.UsageAccountAlias { id: "legacy:work", group_id: "sample:work", label: "Sample Work", secondary: true, profile_scoped: true },
+        state.UsageAccountAlias { id: "sample:work@native", group_id: "sample:work", label: "Sample Work", profile_scoped: true, scoped: true }
+    ]
+    let agents: Vec<state.Agent> = [up_provider_agent("sample:work", "Sample Work")?]
+    let snaps = "[{\"providerId\":\"legacy:work\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1000},{\"providerId\":\"sample:work@native\",\"status\":\"auth-missing\",\"windows\":[],\"fetchedAt\":1000}]"
+    let data = up_data(snaps)?
+    let host = up_host("connection", "Host", "online", true, true, data, agents)
+    model.usage_prefs_set_aliases(aliases)
+    let h = up_selected_on(model, host, 1280.0, 1600.0)
+    let root = "surface/settings/detail/page/usage"
+    let cards = "$root/scopes/host/body/quotas/cards"
+    let initial = up_host_request(mut h)
+    up_host_complete(mut h, "connection", initial.request, snaps)
+    assert h.speak("$cards/#0/head/main/content/text/title/label").contains("Sample Work")
+    assert h.find("$cards/#1").is_none()
+    let refresh = "$cards/#0/head/actions/refresh/action"
+    assert h.speak(refresh).contains("Refresh Sample Work")
+    assert h.click(refresh)
+    h.redraw()
+    let requested = up_host_request(mut h)
+    assert requested.host == "connection" && requested.refresh && requested.force
+    assert requested.provider_ids == ["legacy:work"]
+    up_host_complete(mut h, "connection", requested.request, snaps)
+    assert h.find("$cards/#1").is_none()
+    assert !h.speak(cards).contains("SDK") && !h.speak(cards).contains("CLI") && !h.speak(cards).contains("ACP")
+}
+
+test "usage rail consumes device display overrides and persists provider reorder through device preferences" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.managed = true
+    model.connection.scopes = protocol.ALL_SCOPES
+    let inventory: Vec<state.UsageIdentity> = [
+        state.UsageIdentity { id: "alpha", label: "Alpha" },
+        state.UsageIdentity { id: "beta", label: "Beta" },
+        state.UsageIdentity { id: "gamma", label: "Gamma" }
+    ]
+    model.usage_rail.inventory = inventory
+    model.connection.usage = state.Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"alpha","status":"ok","fetchedAt":5,"windows":[{"id":"daily","label":"Daily","usedPercent":73.5}]},{"providerId":"beta","status":"ok","fetchedAt":5,"windows":[{"id":"weekly","label":"Weekly","usedPercent":20}]},{"providerId":"gamma","status":"ok","fetchedAt":5,"windows":[{"id":"daily","label":"Daily","usedPercent":40}]}]}"#)?
+    model.connection.usage.epoch = model.connection.epoch
+    model.connection.usage.revision = 1
+    model.reconcile()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    let rail = "surface/workspace/sidebar/quota-rail"
+    assert h.speak("$rail/strip/account/#0/target").contains("Alpha usage")
+    assert h.speak("$rail/strip/account/#1/target").contains("Beta usage")
+    assert h.speak("$rail/strip/account/#2/target").contains("Gamma usage")
+
+    h.model.prefs.local = "{\"usageDisplay\":{\"showInSidebar\":true,\"showEstimatedCost\":false,\"sidebarHiddenProviders\":[\"beta\"],\"providerOrder\":[\"gamma\",\"alpha\",\"beta\"],\"collapsedProviders\":[]}}"
+    h.model.reconcile()
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.usage_rail.all.len() == 3u64
+    assert h.speak("$rail/strip/account/#0/target").contains("Gamma usage")
+    assert h.speak("$rail/strip/account/#1/target").contains("Alpha usage")
+    assert h.find("$rail/strip/account/#2/target").is_none()
+
+    h.model.prefs.local = "{\"usageDisplay\":{\"showInSidebar\":false,\"showEstimatedCost\":false,\"sidebarHiddenProviders\":[],\"providerOrder\":[\"gamma\",\"alpha\",\"beta\"],\"collapsedProviders\":[]}}"
+    h.model.reconcile()
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert !h.model.usage_rail.visible && h.find(rail).is_none()
+
+    h.model.prefs.local = "{\"usageDisplay\":{\"showInSidebar\":true,\"showEstimatedCost\":false,\"sidebarHiddenProviders\":[],\"providerOrder\":[],\"collapsedProviders\":[]}}"
+    h.model.reconcile()
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.model.usage_rail.visible
+    let generation = h.model.usage_rail.generation
+    h.model.usage_rail_action(.Move { generation, count: 3u64, source: 0u64, target: 2u64 })
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "usageDisplay" && h.model.prefs.ticket == 0
+    let raw = h.model.prefs.local.clone()
+    let raw = up_commit_device(mut h, raw)?
+    let display = state.usage_display_effective(h.model.prefs.local, h.model.connection.settings)
+    assert display.provider_order == ["beta", "gamma", "alpha"]
+    let _ = h.settle(90)
+    h.redraw()
+    assert h.speak("$rail/strip/account/#0/target").contains("Beta usage")
+    assert h.speak("$rail/strip/account/#1/target").contains("Gamma usage")
+    assert h.speak("$rail/strip/account/#2/target").contains("Alpha usage")
+    let _ = raw
+}

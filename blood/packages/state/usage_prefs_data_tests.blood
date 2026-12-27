@@ -1,0 +1,188 @@
+namespace state
+
+test "usage response parser validates snapshots and formatters match the shared presentation rules" {
+    let raw = "{\"fromCache\":true,\"snapshots\":[{\"providerId\":\"alpha:work\",\"status\":\"ok\",\"plan\":\"Pro\",\"authenticatedAs\":\"owner@alpha\",\"windows\":[{\"id\":\"session-5h\",\"label\":\"Session\",\"usedPercent\":42.5,\"resetsAt\":2000000060000,\"used\":12,\"limit\":20,\"unit\":\"usd\",\"currency\":\"USD\",\"breakdown\":[{\"label\":\"Model A\",\"used\":5,\"limit\":10,\"currency\":\"USD\",\"tokens\":1200}]}],\"cost\":{\"amount\":8.76,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false},\"tokens\":{\"total\":34900000},\"credits\":{\"balance\":12.5,\"currency\":\"USD\",\"label\":\"Monthly\",\"capturedAt\":123,\"additional\":[{\"balance\":3,\"label\":\"Extra\"}]},\"localActivity\":{\"creditsUsed\":1.5},\"fetchedAt\":2000000010000,\"rateLimitedUntil\":2000000020000,\"error\":\"\"}]}"
+    let parsed = usage_response(raw)?
+    assert parsed.from_cache && parsed.snapshots.len() == 1
+    let snap = parsed.snapshots[0]
+    assert snap.provider_id == "alpha:work" && snap.status == "ok" && snap.plan == "Pro" &&
+        snap.authenticated_as == "owner@alpha"
+    assert snap.windows.len() == 1 && snap.windows[0].used_percent == 42.5 &&
+        snap.windows[0].resets_at is .Some(2000000060000) && snap.windows[0].breakdown.len() == 1
+    assert snap.cost is .Some(_) && snap.has_tokens
+    let .Some(tokens_total) = snap.tokens_total else { assert false; return }
+    assert tokens_total == 34900000.0
+    let .Some(credits_parsed) = snap.credits else { assert false; return }
+    assert credits_parsed.has_additional && credits_parsed.additional.len() == 1
+    let .Some(activity) = snap.local_activity else { assert false; return }
+    assert activity.kind == "credits" && activity.credits_used == 1.5
+    let tokens_only = "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"tokens\":{\"input\":2},\"fetchedAt\":1}]}"
+    let parsed_tokens = usage_response(tokens_only)?
+    assert parsed_tokens.snapshots[0].has_tokens && parsed_tokens.snapshots[0].tokens_total is .None
+    let empty_response = usage_response("{\"fromCache\":false,\"snapshots\":[]}")?
+    assert empty_response.snapshots.is_empty()
+
+    for bad in [
+        "{}",
+        "{\"fromCache\":false}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\"}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"bogus\",\"windows\":[],\"fetchedAt\":1}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[{\"id\":\"w\",\"label\":\"W\",\"usedPercent\":101}],\"fetchedAt\":1}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[{\"id\":\"w\",\"label\":\"W\",\"usedPercent\":20,\"used\":-1}],\"fetchedAt\":1}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[{\"id\":\"w\",\"label\":\"W\",\"usedPercent\":20,\"unit\":\"bad\"}],\"fetchedAt\":1}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[\"bad\"],\"fetchedAt\":1}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"cost\":{\"amount\":1,\"currency\":\"USD\",\"period\":\"year\",\"estimated\":false}}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"cost\":{\"amount\":-1,\"currency\":\"USD\",\"period\":\"7d\",\"estimated\":false}}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"tokens\":{\"total\":-1}}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"localActivity\":{\"creditsUsed\":-1}}]}",
+        "{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"a\",\"status\":\"ok\",\"windows\":[{\"id\":\"w\",\"label\":\"W\",\"usedPercent\":10,\"breakdown\":[{\"used\":1}]}],\"fetchedAt\":1}]}",
+    ] {
+        assert !up_response_ok(bad)
+    }
+
+    let parsed_snap = snap
+    assert usage_snapshot_has_rail_usage(parsed_snap)
+    let auth_empty = up_snapshot("{\"providerId\":\"a\",\"status\":\"auth-missing\",\"windows\":[],\"fetchedAt\":1}")?
+    let auth_windows = up_snapshot("{\"providerId\":\"a\",\"status\":\"auth-missing\",\"windows\":[{\"id\":\"daily\",\"label\":\"D\",\"usedPercent\":1}],\"fetchedAt\":1}")?
+    let auth_tokens = up_snapshot("{\"providerId\":\"a\",\"status\":\"auth-missing\",\"windows\":[],\"tokens\":{\"input\":2},\"fetchedAt\":1}")?
+    let unsupported = up_snapshot("{\"providerId\":\"a\",\"status\":\"unsupported\",\"windows\":[],\"fetchedAt\":1}")?
+    assert !usage_snapshot_has_rail_usage(auth_empty) && usage_snapshot_has_rail_usage(auth_windows) &&
+        usage_snapshot_has_rail_usage(auth_tokens) && !usage_snapshot_has_rail_usage(unsupported)
+
+    let cat = Catalog.source()
+    let catalog = cat
+    let base_window = UsageWindowData { id: "session-5h", label: "Session", used_percent: 42.5 }
+    assert usage_window_label(base_window, catalog) == "Session (5h)"
+    let monthly_custom = UsageWindowData { id: "monthly", label: "Billing month", used_percent: 10.0 }
+    assert usage_window_label(monthly_custom, catalog) == "Billing month"
+    let monthly_default = UsageWindowData { id: "monthly", label: "Monthly", used_percent: 10.0 }
+    assert usage_window_label(monthly_default, catalog) == catalog.text("Monthly").to_owned()
+    let usd_window = UsageWindowData { id: "extra-usage", label: "Overage", used_percent: 10.0, unit: "usd", limit: .Some(20.0), used: .Some(5.0), currency: "USD" }
+    assert usage_window_label(usd_window, catalog) == "Overage"
+    assert usage_window_value(base_window, "used") == "43%" && usage_window_value(base_window, "remaining") == "58%"
+    let requests = UsageWindowData { id: "monthly", label: "Requests", used_percent: 50.0, unit: "requests", used: .Some(10.0), limit: .Some(20.0) }
+    assert usage_window_value(requests, "used") == "50% · 10 / 20"
+    assert usage_window_value(requests, "remaining") == "50% · 10 / 20"
+    let usd_secondary = usage_window_secondary(usd_window, "remaining")
+    assert usd_secondary.contains("15") && usd_secondary.contains("20")
+    let usd_limit = UsageWindowData { id: "extra-usage", label: "Overage", used_percent: 10.0, unit: "usd", limit: .Some(20.0), used: .Some(12.5), currency: "USD" }
+    let secondary = usage_window_secondary(usd_limit, "remaining")
+    assert secondary.contains("/") && secondary.contains("7.5") && secondary.contains("20")
+    let credits_window = UsageWindowData { id: "w", label: "W", used_percent: 20.0, unit: "credits", used: .Some(3.2), limit: .Some(10.0) }
+    assert usage_window_secondary(credits_window, "used") == "3 / 10"
+    assert usage_window_secondary(UsageWindowData { id: "w", label: "W", used_percent: 0.0 }, "used") == ""
+    assert usage_reset_countdown(.None, 1000) == ""
+    assert usage_reset_countdown(.Some(500), 1000) == "now"
+    assert usage_reset_countdown(.Some(1000 + 90000), 1000) == "1m"
+    assert usage_reset_countdown(.Some(1000 + 3660000), 1000) == "1h 1m"
+    assert usage_reset_countdown(.Some(1000 + 90000000), 1000) == "1d 1h"
+    assert usage_format_count(1234567) == "1,234,567" && usage_format_count(0) == "0"
+    assert usage_format_tokens(34900000.0) == "34.9M" && usage_format_tokens(1000000.0) == "1.0M" &&
+        usage_format_tokens(999.0) == "999" && usage_format_tokens(0.0) == "0"
+    assert usage_money(8.76, "USD", "en").contains("8.76")
+    assert usage_credit_text(UsageCreditsData { balance: UsageCreditBalance { balance: 12.5, currency: "USD" } }, "en").contains("12.5")
+    assert usage_credit_text(UsageCreditsData { balance: UsageCreditBalance { balance: 3.9 } }, "en") == "3"
+    assert usage_credit_text(UsageCreditsData { balance: UsageCreditBalance { balance: -1.0 } }, "en") == "0"
+    let zero_credits = UsageCreditsData { balance: UsageCreditBalance { balance: 0.0 } }
+    assert !usage_credits_displayable(zero_credits, [base_window.clone()])
+    assert usage_credits_displayable(zero_credits, [])
+    assert usage_credits_displayable(zero_credits, [UsageWindowData { id: "w", label: "W", used_percent: 100.0 }])
+    let unlimited = UsageCreditsData { balance: UsageCreditBalance { balance: 0.0, unlimited: true } }
+    assert usage_credits_displayable(unlimited, [base_window.clone()])
+    let captured = UsageCreditsData { balance: UsageCreditBalance { balance: 0.0 }, captured_at: .Some(1) }
+    assert usage_credits_displayable(captured, [base_window.clone()])
+    let extra_empty = UsageCreditsData { balance: UsageCreditBalance { balance: 0.0 }, has_additional: true }
+    assert usage_credits_displayable(extra_empty, [base_window.clone()])
+    assert usage_display_percent(42.5, "used") == 43u64 && usage_display_percent(42.5, "remaining") == 58u64
+}
+
+test "usage provider inventory aliases tracking and host cards prefer usable canonical readings" {
+    let aliases: Vec<UsageAccountAlias> = [
+        UsageAccountAlias { id: "legacy", group_id: "sample", label: "Sample", secondary: true },
+        UsageAccountAlias { id: "legacy:work", group_id: "sample:work", label: "Sample Work", secondary: true, profile_scoped: true },
+        UsageAccountAlias { id: "sample:work", group_id: "sample:work", label: "Sample Work", profile_scoped: true },
+        UsageAccountAlias { id: "sample:work@native", group_id: "sample:work", label: "Sample Work", profile_scoped: true, scoped: true }
+    ]
+    assert usage_host_encode(.None) == "current" && usage_host_decode("current") is .Some(.Current)
+    let encoded = usage_host_encode(.Some("current"))
+    assert encoded == "[\"connection\",\"current\"]"
+    assert usage_host_decode(encoded) is .Some(.Host { id: "current" })
+    assert usage_host_decode("[\"connection\",\"\"]").is_none()
+    assert usage_host_decode("[\"other\",\"x\"]").is_none()
+    assert usage_host_decode("[\"connection\",\"x\",\"extra\"]").is_none()
+    assert usage_host_decode("not json").is_none()
+    assert device_field("usageDisplay") && !host_field("usageDisplay")
+    let safe: Option<str> = try device_fields("{\"usageDisplay\":{\"providerOrder\":[\"alpha\"]},\"secret\":true}")
+    let .Some(filtered) = safe else { assert false; return }
+    assert filtered.contains("usageDisplay") && !filtered.contains("secret")
+
+    let agents: Vec<Agent> = [up_agent("sample:work", "Sample Work")?, up_agent("sample", "Sample")?]
+    let inventory: Vec<UsageIdentity> = [UsageIdentity { id: "alpha", label: "Alpha" }, UsageIdentity { id: "sample", label: "Sample" }]
+    let profiles: Vec<UsageIdentity> = [UsageIdentity { id: "alpha:work", label: "Alpha Work" }, UsageIdentity { id: "sample:work", label: "Sample Work" }, UsageIdentity { id: "sample:work", label: "Duplicate" }]
+    let listed = usage_provider_inventory(inventory, agents, profiles, aliases)
+    assert listed.len() == 4u64
+    assert listed[0].id == "alpha" && listed[1].id == "alpha:work" && listed[2].id == "sample" && listed[3].id == "sample:work"
+    let labels = usage_provider_label_map(inventory, agents, profiles)
+    assert labels.len() == 4u64
+    // Installed agent statuses never expand the packaged usage inventory.
+    let unlisted_agents: Vec<Agent> = [up_agent("unlisted", "Unlisted")?]
+    let catalog_only = usage_provider_inventory(
+        [UsageIdentity { id: "alpha", label: "Alpha" }], unlisted_agents, [], aliases)
+    assert catalog_only.len() == 1u64 && catalog_only[0].id == "alpha"
+    assert usage_provider_inventory([], unlisted_agents, [], aliases).is_empty()
+
+    let fallback = usage_provider_rows([], [], [], [
+        up_snapshot("{\"providerId\":\"sample\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"legacy:work\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?
+    ], aliases)
+    assert fallback.len() == 2u64 && fallback[0].id == "sample"
+    assert fallback[1].id == "sample:work" && fallback[1].label == "Sample Work"
+
+    assert usage_tracking_ids("sample", aliases) == ["sample"]
+    assert usage_tracking_ids("sample:work", aliases) == ["sample:work"]
+    assert usage_tracking_ids("sample:work@native", aliases) == ["sample:work@native", "sample:work"]
+    assert usage_tracking_ids("legacy:work", aliases) == ["legacy:work"]
+    assert usage_account_group_id("sample:work@native", aliases) == "sample:work"
+    assert usage_account_group_id("legacy:work", aliases) == "sample:work"
+    assert usage_provider_alias_label("sample:work", aliases) == "Sample Work"
+    assert !usage_provider_tracked("sample:work@native", ["sample:work"], aliases)
+    assert usage_provider_tracked("legacy:work", ["sample:work"], aliases)
+    assert usage_toggle_tracking([], "sample:work", false, aliases) == ["sample:work"]
+    assert usage_toggle_tracking(["sample:work@native", "sample:work", "keep"], "sample:work@native", true, aliases) == ["keep"]
+    assert usage_toggle_tracking(["keep"], "sample:work", false, aliases) == ["keep", "sample:work"]
+
+    let providers: Vec<UsageIdentity> = [UsageIdentity { id: "beta", label: "Beta" }, UsageIdentity { id: "alpha", label: "Alpha" }, UsageIdentity { id: "sample:work@native", label: "Sample Work" }]
+    let tracked = usage_tracked_providers(providers, ["beta"], ["sample:work"], aliases)
+    assert tracked.len() == 2u64 && tracked[0].id == "beta" && tracked[1].id == "alpha"
+    let untracked = usage_untracked_providers(providers, ["sample:work"], aliases)
+    assert untracked.len() == 1u64 && untracked[0].id == "sample:work@native"
+    assert usage_toggle_tracking(["sample:work"], "sample:work@native", false, aliases) == ["sample:work", "sample:work@native"]
+
+    let labels_map: Vec<UsageIdentity> = [UsageIdentity { id: "alpha", label: "Alpha" }, UsageIdentity { id: "beta", label: "Beta" }, UsageIdentity { id: "sample:work", label: "Sample Work" }]
+    let only_profile = usage_host_providers([
+        up_snapshot("{\"providerId\":\"sample:work@native\",\"status\":\"unsupported\",\"windows\":[],\"fetchedAt\":1}")?
+    ], [], labels_map, aliases)
+    assert only_profile.is_empty()
+
+    let cards = usage_host_providers([
+        up_snapshot("{\"providerId\":\"legacy:work\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"sample:work\",\"status\":\"auth-missing\",\"windows\":[],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"sample:work@native\",\"status\":\"auth-missing\",\"windows\":[{\"id\":\"daily\",\"label\":\"D\",\"usedPercent\":10}],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?
+    ], ["sample:work", "beta"], labels_map, aliases)
+    assert cards.len() == 3u64
+    assert cards[0].id == "sample:work" && cards[0].source_id == "legacy:work" && cards[0].label == "Sample Work"
+    assert cards[1].id == "beta" && cards[2].id == "alpha"
+    let canonical = usage_host_providers([
+        up_snapshot("{\"providerId\":\"legacy:work\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"sample:work\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?
+    ], [], labels_map, aliases)
+    assert canonical.len() == 1u64 && canonical[0].id == "sample:work" && canonical[0].source_id == "sample:work"
+    let order = usage_host_providers([
+        up_snapshot("{\"providerId\":\"beta\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"gamma\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?,
+        up_snapshot("{\"providerId\":\"alpha\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1}")?
+    ], ["gamma", "alpha"], labels_map, aliases)
+    assert order.len() == 3u64 && order[0].id == "gamma" && order[1].id == "alpha" && order[2].id == "beta"
+}

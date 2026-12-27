@@ -87,6 +87,7 @@ pub enum Msg {
     ProfileTab { group:ProfileGroup, nav:hero.Navigation }
     ProfileBreakdown {event:hero.PickerEvent}
     GitPrefs { event:GitPrefsAction }
+    UsagePrefs { action:UsagePrefsAction }
 }
 
 pub struct Model {
@@ -122,6 +123,8 @@ pub struct Model {
     pub appearance_ui:AppearanceUi
     pub terminal_prefs:state.TerminalPrefs=state.TerminalPrefs {}
     pub terminal_ui:TerminalUi=TerminalUi.new()
+    pub usage_prefs:state.UsagePrefs=state.UsagePrefs.new()
+    pub usage_prefs_ui:UsagePrefsUi=UsagePrefsUi.new()
     pub profile:Profile = Profile {}
     pub import_source_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
     pub import_destination_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
@@ -348,6 +351,7 @@ impl ui.App<Msg> for Model {
                 s.helper_models_action(event)
                 if !target.is_none() {cmds.focus(target)}
             }
+            .UsagePrefs {action}=>s.usage_prefs_action(action,mut cmds)
             .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)
             .Profile(event)=>if s.profile.open && s.page==.Settings && s.directory.active=="profile" {
                 s.profile_action(event)

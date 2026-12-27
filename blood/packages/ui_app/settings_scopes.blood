@@ -71,7 +71,7 @@ priv fn scoped_section_head(s: Model, mut v: ui.View<Msg>, key: str, scope: Sett
     v.col(key, ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
         v.row("title-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             hero.text(mut v, "title", std.text.upper(s.catalog.text(label).to_owned()), t, hero.Text {
-                size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Hug
+                size: 11.0, line_height: 16.5, face: ui.FACE_SEMIBOLD, muted: true, width: .Hug
             })
             if !badge.is_empty() { scoped_badge(s, mut v, badge) }
         }
@@ -149,4 +149,17 @@ fn settings_scope_bar(mut v:ui.View<Msg>, phone:bool, control:(mut ui.View<Msg>)
     }) {mut v=>
         v.row("row",ui.Box {w:.Fill,justify:.Center,align:.Center}) {mut v=> control(mut v)}
     }
+}
+
+/// Numeric fields on settings cards share the same inset fill as the
+/// font and option selectors, plus separate stepper action names.
+fn settings_number(s: Model, mut v: ui.View<Msg>, name:str, number:hero.NumberFieldState,
+    available:f32, disabled:bool, send:(move hero.NumberEvent)->Msg) {
+    let phone=compact(s.surface,v.width())
+    let t=settings_field(s.theme,phone)
+    let w=std.f32.min(140.0,std.f32.max(80.0,available-28.0))
+    let id=v.scope_id().child("number")
+    hero.number_field(mut v,"number",name,number,t,hero.Input {width:.Fixed(w),size:.Md,disabled},send)
+    label_control(mut v,id.child("decrement").child("action"),"${s.catalog.text("Decrease")} $name")
+    label_control(mut v,id.child("increment").child("action"),"${s.catalog.text("Increase")} $name")
 }

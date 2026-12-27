@@ -27,6 +27,7 @@ priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="git" {s.git_prefs_leave()}
     if s.directory.active=="ai" {s.helper_models_leave()}
     if s.directory.active=="archived" {s.archive_prefs_leave()}
+    if s.directory.active=="usage" {s.usage_prefs_leave()}
 }
 
 priv fn Model.enter_section(mut s:Model) {
@@ -44,6 +45,7 @@ priv fn Model.enter_section(mut s:Model) {
         "git"=>s.git_prefs_reconcile()
         "ai"=>s.helper_models_enter()
         "archived"=>s.archive_prefs_enter()
+        "usage"=>s.usage_prefs_enter()
         "changelog"=>s.releases.acknowledge(false)
         _=>()
     }
@@ -231,7 +233,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
         let terminal_picker_open=s.directory.active=="terminal" && s.terminal_prefs.picker.open
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
@@ -260,7 +262,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 let terminal_page=s.directory.active=="terminal"
                 let mcp=s.directory.active=="mcpServers"
                 let search_page=s.directory.active=="search"
-                let scoped_page=search_page || s.directory.active=="threads" || s.directory.active=="git" || s.directory.active=="worktrees" || s.directory.active=="archived"
+                let scoped_page=search_page || s.directory.active=="threads" || s.directory.active=="git" || s.directory.active=="worktrees" || s.directory.active=="archived" || s.directory.active=="usage"
                 let page_layout=appearance_page || s.directory.active=="profile" || mcp || scoped_page || terminal_page || s.directory.active=="ai"
                 let side_pad:f32=if small && page_layout {11.2} else if small {14.0} else {24.0}
                 let top_pad:f32=if small {if search_page || s.directory.active=="archived" {8.0} else if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
@@ -292,4 +294,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if s.directory.active=="threads" {thread_prefs_dialogs(s,mut v)}
     if s.directory.active=="worktrees" {tree_prefs_modals(s,mut v)}
     if s.directory.active=="archived" && !s.directory.suspended {archive_prefs_dialogs(s,mut v)}
+    if s.directory.active=="usage" && !s.directory.suspended {usage_prefs_modals(s,mut v)}
 }

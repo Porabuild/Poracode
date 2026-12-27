@@ -1,0 +1,181 @@
+namespace state
+
+pub fn usage_display_default() -> UsageDisplayPrefs { UsageDisplayPrefs {} }
+
+priv fn usage_saved_list(cursor: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let list_opt = cursor.opt_field(key) ?? .None
+    let .Some(list) = list_opt else { return move out }
+    let seen = Set.new<str>()
+    while (list.next_elem() ?? .None) is .Some(item) {
+        let value = item.as_str() ?? ""
+        if !value.is_empty() && seen.insert(value.clone()) { out.push(move value) }
+    }
+    move out
+}
+
+priv fn usage_display_apply(base: UsageDisplayPrefs, raw: str) -> UsageDisplayPrefs {
+    if raw.is_empty() { return base.clone() }
+    let cursor = std.json.Cursor.new(raw)
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return base.clone() }
+    if kind != .Object { return base.clone() }
+    let out = base.clone()
+    if (cursor.opt_bool("showInSidebar") ?? .None) is .Some(value) { out.show_in_sidebar = value }
+    if (cursor.opt_bool("showEstimatedCost") ?? .None) is .Some(value) { out.show_estimated_cost = value }
+    if (cursor.get_field("sidebarHiddenProviders") ?? .None) is .Some(_) {
+        out.sidebar_hidden_providers = usage_saved_list(cursor, "sidebarHiddenProviders")
+    }
+    if (cursor.get_field("providerOrder") ?? .None) is .Some(_) {
+        out.provider_order = usage_saved_list(cursor, "providerOrder")
+    }
+    if (cursor.get_field("collapsedProviders") ?? .None) is .Some(_) {
+        out.collapsed_providers = usage_saved_list(cursor, "collapsedProviders")
+    }
+    move out
+}
+
+pub fn usage_display_raw(local_raw: str) -> str {
+    let root = std.json.Cursor.new(local_raw)
+    if (root.opt_field("usageDisplay") ?? .None) is .Some(field) {
+        return std.text.from_utf8_slice(field.raw() ?? []) ?? ""
+    }
+    ""
+}
+
+pub fn usage_display_local(local_raw: str) -> UsageDisplayPrefs {
+    let raw = usage_display_raw(local_raw)
+    usage_display_apply(UsageDisplayPrefs {}, raw)
+}
+
+pub fn usage_display_effective(local_raw: str, settings_raw: str) -> UsageDisplayPrefs {
+    let base = UsageDisplayPrefs {}
+    if !settings_raw.is_empty() {
+        let settings = std.json.Cursor.new(settings_raw)
+        if (settings.opt_field("usage") ?? .None) is .Some(usage) {
+            let raw = std.text.from_utf8_slice(usage.raw() ?? []) ?? ""
+            base = usage_display_apply(base, raw)
+        }
+    }
+    let local = usage_display_raw(local_raw)
+    usage_display_apply(base, local)
+}
+
+pub fn UsageDisplayPrefs.serialize(d: UsageDisplayPrefs) -> str {
+    "{\"showInSidebar\":${if d.show_in_sidebar { "true" } else { "false" }},\"showEstimatedCost\":${if d.show_estimated_cost { "true" } else { "false" }},\"sidebarHiddenProviders\":${std.json.encode(d.sidebar_hidden_providers)},\"providerOrder\":${std.json.encode(d.provider_order)},\"collapsedProviders\":${std.json.encode(d.collapsed_providers)}}"
+}
+
+pub fn usage_display_save(mut p: Preferences, mut c: Connection, d: UsageDisplayPrefs) -> bool {
+    if p.pending { return false }
+    let raw = d.serialize()
+    if usage_display_raw(p.local) == raw { return true }
+    if !p.start(mut c, "usageDisplay", raw) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn usage_display_mode(local_raw: str) -> str {
+    let root = std.json.Cursor.new(local_raw)
+    let value = (root.opt_str("usageDisplayMode") ?? .None) ?? ""
+    if value == "remaining" { return value }
+    "used"
+}
+
+pub fn usage_display_mode_save(mut p: Preferences, mut c: Connection, mode: str) -> bool {
+    if mode != "used" && mode != "remaining" { return false }
+    if p.pending { return false }
+    if usage_display_mode(p.local) == mode { return true }
+    if !p.start(mut c, "usageDisplayMode", std.json.encode(mode)) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn usage_display_visibility_toggle(hidden: Vec<str>, id: str) -> Vec<str> {
+    if id.is_empty() { return hidden.clone() }
+    if hidden.contains(id) {
+        let out: Vec<str> = []
+        for item in hidden { if item != id { out.push(item.clone()) } }
+        return move out
+    }
+    let out = hidden.clone()
+    out.push(id.clone())
+    move out
+}
+
+pub fn usage_display_visible_count(providers: Vec<UsageIdentity>, hidden: Vec<str>) -> u64 {
+    let count = 0u64
+    for item in providers {
+        if !hidden.contains(item.id) { count += 1u64 }
+    }
+    count
+}
+
+pub fn usage_display_set_all_hidden(hidden: Vec<str>, providers: Vec<UsageIdentity>, hide_all: bool) -> Vec<str> {
+    let known = Set.new<str>()
+    for item in providers { let _ = known.insert(item.id.clone()) }
+    let preserved: Vec<str> = []
+    for id in hidden { if !known.contains(id) { preserved.push(id.clone()) } }
+    if !hide_all { return move preserved }
+    let out = preserved.clone()
+    let added = Set.new<str>()
+    for id in preserved { let _ = added.insert(id.clone()) }
+    for item in providers { if added.insert(item.id.clone()) { out.push(item.id.clone()) } }
+    move out
+}
+
+pub fn usage_display_toggle_collapsed(collapsed: Vec<str>, id: str) -> Vec<str> {
+    if collapsed.contains(id) {
+        let out: Vec<str> = []
+        for item in collapsed { if item != id { out.push(item.clone()) } }
+        return move out
+    }
+    let out = collapsed.clone()
+    out.push(id.clone())
+    move out
+}
+
+pub fn usage_display_collapse_all(collapsed: Vec<str>, providers: Vec<UsageIdentity>, all_collapsed: bool) -> Vec<str> {
+    let visible = Set.new<str>()
+    for item in providers { let _ = visible.insert(item.id.clone()) }
+    if all_collapsed {
+        let out = collapsed.clone()
+        let present = Set.new<str>()
+        for id in collapsed { let _ = present.insert(id.clone()) }
+        for item in providers {
+            if !present.contains(item.id) { out.push(item.id.clone()) }
+        }
+        return move out
+    }
+    let out: Vec<str> = []
+    for id in collapsed { if !visible.contains(id) { out.push(id.clone()) } }
+    move out
+}
+
+pub fn usage_display_reorder_providers(order: Vec<str>, from: u64, to: u64) -> Vec<str> {
+    if from >= order.len() || to >= order.len() || from == to { return order.clone() }
+    let out = order.clone()
+    let item = out[from].clone()
+    if from < to {
+        for i in from..to { out[i] = out[i + 1u64].clone() }
+    } else {
+        let i = from
+        while i > to { out[i] = out[i - 1u64].clone(); i -= 1u64 }
+    }
+    out[to] = move item
+    move out
+}
+
+pub fn usage_visibility_search(providers: Vec<UsageIdentity>, query: str) -> Vec<UsageIdentity> {
+    let needle = std.text.lower(protocol.trim_js(query))
+    if needle.is_empty() { return providers.clone() }
+    let out: Vec<UsageIdentity> = []
+    for item in providers {
+        let label = std.text.lower(item.label)
+        let id = std.text.lower(item.id)
+        if label.contains(needle) || id.contains(needle) { out.push(item.clone()) }
+    }
+    move out
+}

@@ -16,6 +16,7 @@ const localFields = [
   "sidebarGlassTint",
   "locale",
   "usageDisplayMode",
+  "usageDisplay",
   "gitReviewMode",
   "prCreateMode",
   "followUpBehavior",

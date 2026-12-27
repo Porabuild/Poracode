@@ -133,6 +133,21 @@ export async function standalone(exercise, options = {}) {
         { cwd: repo, env },
       );
     }
+    if (options.seedUsage) {
+      // Only a mock supervisor can read this disposable cache. It never
+      // starts automatic collectors or performs a live refresh.
+      assert.equal(env.PORACODE_MOCK_AGENTS, "1");
+      env.PORACODE_DISABLE_USAGE_COLLECTION = "0";
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          "from blood.scripts.visual_fixture import seed_usage_cache; from pathlib import Path; import sys; seed_usage_cache(Path(sys.argv[1]))",
+          root,
+        ],
+        { cwd: repo, env },
+      );
+    }
     if (options.seedReview) {
       const fixture = execFileSync(
         "python3",

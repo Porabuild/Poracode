@@ -19,7 +19,8 @@ pub enum UsageRailAction {
 
 pub fn Model.update_usage_rail(mut s:Model) {
     let owned=s.managed && !s.remote_session && s.surface==.Desktop
-    s.usage_rail.refresh(s.connection,s.catalog,owned)
+    let display=state.usage_display_raw(s.prefs.local)
+    s.usage_rail.refresh_display(s.connection,s.catalog,owned,display)
     if s.usage_hint.active && !s.usage_rail.matches(s.connection,s.usage_hint.generation) {s.clear_usage_hint()}
 }
 
@@ -76,11 +77,9 @@ pub fn Model.usage_rail_action(mut s:Model,event:UsageRailAction) {
         .Move {generation,count,source,target}=>{
             if !s.usage_rail.matches(s.connection,generation) || s.prefs.pending {return}
             let .Some(order)=s.usage_rail.reordered(count,source,target) else {return}
-            let previous=protocol.field_json(std.json.Cursor.new(s.connection.settings),"usage")??""
-            let patch="{\"providerOrder\":${std.json.encode(order)}}"
-            let next:Option<str>=try state.merge(previous,patch)
-            let .Some(value)=next else {return}
-            let _=s.prefs.start(mut s.connection,"usage",value)
+            let display=state.usage_display_effective(s.prefs.local,s.connection.settings)
+            display.provider_order=order
+            let _=state.usage_display_save(mut s.prefs,mut s.connection,display)
         }
     }
 }

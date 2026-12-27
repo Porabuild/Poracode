@@ -9,6 +9,7 @@ pub fn Model.device_values(mut s:Model) {
     s.usage_remaining=(source.str_or("usageDisplayMode","")??"")=="remaining"
     s.appearance_values()
     s.terminal_prefs_values()
+    s.usage_prefs_sync_ui()
     if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
 }
 

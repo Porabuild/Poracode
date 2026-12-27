@@ -13444,5 +13444,328 @@
       "packages/state/pr_ask_tests.blood#waits for the agent instead of sending while it is answering",
       "packages/state/pr_ask_tests.blood#ignores a second ask while the first is still launching"
     ]
+  },
+  "usage-scope-1309": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_prefs.blood",
+      "packages/state/usage_prefs_display.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/state/usage_prefs_policy.blood",
+      "packages/state/usage_prefs_providers.blood",
+      "packages/state/usage_prefs_reads.blood",
+      "packages/state/usage_prefs_remote.blood",
+      "packages/state/usage_prefs_session.blood",
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_prefs_display.blood",
+      "packages/ui_app/usage_prefs_host.blood",
+      "packages/ui_app/usage_prefs_page.blood",
+      "packages/ui_app/usage_prefs_sync.blood"
+    ],
+    "checks": [
+      "packages/state/usage_prefs_data_tests.blood#usage provider inventory aliases tracking and host cards prefer usable canonical readings",
+      "packages/state/usage_prefs_data_tests.blood#usage response parser validates snapshots and formatters match the shared presentation rules",
+      "packages/state/usage_prefs_session_tests.blood#usage current host session reads refreshes partial merges fallbacks and timer intervals use receipts",
+      "packages/state/usage_prefs_session_tests.blood#usage paired host lifecycle validates requests stale replies timers permissions and scope resets",
+      "packages/state/usage_prefs_tests.blood#usage display preferences toggles ordering search and device transactions stay local",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host disables collection for a viewer and explains the permission",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host distinguishes a reachable error from an offline transport",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host does not expose previously loaded data when the grant cannot read usage",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host keeps last known usage offline and permits an explicit reconnect probe",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host observes header refresh requests and live refresh versions",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host renders reported quota windows without an empty window status",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host retries empty offline and error hosts only on explicit refresh",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host shows owning account about copy and refreshes the requested provider",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host starts loading instead of flashing empty and labels empty offline hosts accurately",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host explains unsupported refresh as an update host requirement",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host keeps refresh usable during cache reads and automatically reads on the read interval",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host keeps visibility choices available before usage and read-less grants",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host merges a signed-in profile card over a signed-out environment alias",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host orders cards by local provider order and toggles collapse all",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host renders canonical profile cards flat without group headings or runtime labels",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host shows billed cost-only cards and guards estimated cost by display preference",
+      "packages/ui_app/usage_prefs_scope_tests.blood#host picker model carries the current sentinel and encoded connection identities"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/HostUsageSettings.test.tsx": {
+        "digest": "0e7171b4c0c834c1f0c0de2369485e35c87ba9ca26232b53befbbb1159e55efd",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "usage-search-anchors": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_prefs.blood",
+      "packages/state/usage_prefs_display.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/state/usage_prefs_policy.blood",
+      "packages/state/usage_prefs_providers.blood",
+      "packages/state/usage_prefs_reads.blood",
+      "packages/state/usage_prefs_remote.blood",
+      "packages/state/usage_prefs_session.blood",
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_prefs_display.blood",
+      "packages/ui_app/usage_prefs_host.blood",
+      "packages/ui_app/usage_prefs_page.blood",
+      "packages/ui_app/usage_prefs_sync.blood"
+    ],
+    "checks": [
+      "packages/state/usage_prefs_tests.blood#usage display preferences keep device values over legacy host defaults and validate fields",
+      "packages/state/usage_prefs_tests.blood#usage display preferences toggles ordering search and device transactions stay local",
+      "packages/ui_app/usage_prefs_tests.blood#usage display preferences persist device edits and manage visibility search and bulk actions",
+      "packages/ui_app/usage_prefs_tests.blood#usage settings page shows device and host sections with shared controls"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.test.tsx": {
+        "digest": "b9e46eb37c4e20ea4d9cd4c843340af64229ee752a1d405d131daa0f6e955c35",
+        "cases": [1]
+      }
+    }
+  },
+  "usage-scope-1340": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_prefs.blood",
+      "packages/state/usage_prefs_display.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/state/usage_prefs_policy.blood",
+      "packages/state/usage_prefs_providers.blood",
+      "packages/state/usage_prefs_reads.blood",
+      "packages/state/usage_prefs_remote.blood",
+      "packages/state/usage_prefs_session.blood",
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_prefs_display.blood",
+      "packages/ui_app/usage_prefs_host.blood",
+      "packages/ui_app/usage_prefs_page.blood",
+      "packages/ui_app/usage_prefs_sync.blood"
+    ],
+    "checks": [
+      "packages/state/usage_prefs_tests.blood#usage display preferences keep device values over legacy host defaults and validate fields",
+      "packages/state/usage_prefs_tests.blood#usage display preferences toggles ordering search and device transactions stay local",
+      "packages/ui_app/usage_prefs_tests.blood#usage display preferences persist device edits and manage visibility search and bulk actions",
+      "packages/ui_app/usage_prefs_tests.blood#usage settings page shows device and host sections with shared controls"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.test.tsx": {
+        "digest": "b9e46eb37c4e20ea4d9cd4c843340af64229ee752a1d405d131daa0f6e955c35",
+        "cases": [2]
+      }
+    }
+  },
+  "usage-scope-1341": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_prefs.blood",
+      "packages/state/usage_prefs_display.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/state/usage_prefs_policy.blood",
+      "packages/state/usage_prefs_providers.blood",
+      "packages/state/usage_prefs_reads.blood",
+      "packages/state/usage_prefs_remote.blood",
+      "packages/state/usage_prefs_session.blood",
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_prefs_display.blood",
+      "packages/ui_app/usage_prefs_host.blood",
+      "packages/ui_app/usage_prefs_page.blood",
+      "packages/ui_app/usage_prefs_sync.blood"
+    ],
+    "checks": [
+      "packages/state/usage_prefs_data_tests.blood#usage provider inventory aliases tracking and host cards prefer usable canonical readings",
+      "packages/state/usage_prefs_tests.blood#usage policy parsing merge preserves unrelated host fields and writes use receipts and scope",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host More providers auto-expands when nothing is tracked and profiles have one toggle",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host page separates tracked rows from collapsed more providers and expands quota bars",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host tracking toggles move providers between More providers and Tracked providers",
+      "packages/ui_app/usage_prefs_scope_tests.blood#current host lists one flat row per profile without duplicate aliases"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/UsageSettings.local.test.tsx": {
+        "digest": "495f076869ca7fdfa9c8a8e167c894fba24ee862c008d50610551d7d3f157986",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "usage-scope-1342": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/usage_prefs.blood",
+      "packages/state/usage_prefs_display.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/state/usage_prefs_policy.blood",
+      "packages/state/usage_prefs_providers.blood",
+      "packages/state/usage_prefs_reads.blood",
+      "packages/state/usage_prefs_remote.blood",
+      "packages/state/usage_prefs_session.blood",
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_prefs_display.blood",
+      "packages/ui_app/usage_prefs_host.blood",
+      "packages/ui_app/usage_prefs_page.blood",
+      "packages/ui_app/usage_prefs_sync.blood"
+    ],
+    "checks": [
+      "packages/state/usage_prefs_data_tests.blood#usage provider inventory aliases tracking and host cards prefer usable canonical readings",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host renders canonical profile cards flat without group headings or runtime labels",
+      "packages/ui_app/usage_prefs_scope_tests.blood#current host lists one flat row per profile without duplicate aliases",
+      "packages/ui_app/usage_prefs_scope_tests.blood#host picker model carries the current sentinel and encoded connection identities",
+      "packages/ui_app/usage_prefs_scope_tests.blood#usage host scopes follow connection identity while remote clients keep the current host page"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/UsageSettings.test.tsx": {
+        "digest": "6f4a83c4502d221dedb55916098883e67806eeb5f5e5be94ab8363ce5330967d",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "usage-preferences": {
+    "complete": false,
+    "features": [
+      "view:SettingsOverlay",
+      "catalog:settings:usage",
+      "component:providers",
+      "http:settings-write"
+    ],
+    "implementation": [
+      "packages/state/usage_prefs.blood",
+      "packages/state/usage_prefs_display.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/state/usage_prefs_policy.blood",
+      "packages/state/usage_prefs_providers.blood",
+      "packages/state/usage_prefs_reads.blood",
+      "packages/state/usage_prefs_remote.blood",
+      "packages/state/usage_prefs_session.blood",
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_prefs_display.blood",
+      "packages/ui_app/usage_prefs_host.blood",
+      "packages/ui_app/usage_prefs_page.blood",
+      "packages/ui_app/usage_prefs_sync.blood",
+      "packages/state/usage.blood",
+      "packages/state/usage_rail.blood",
+      "packages/ui_app/usage_rail.blood",
+      "packages/app_web/browser/device-settings.js"
+    ],
+    "checks": [
+      "packages/state/usage_prefs_data_tests.blood#usage response parser validates snapshots and formatters match the shared presentation rules",
+      "packages/state/usage_prefs_data_tests.blood#usage provider inventory aliases tracking and host cards prefer usable canonical readings",
+      "packages/state/usage_prefs_session_tests.blood#usage current host session reads refreshes partial merges fallbacks and timer intervals use receipts",
+      "packages/state/usage_prefs_session_tests.blood#usage paired host lifecycle validates requests stale replies timers permissions and scope resets",
+      "packages/state/usage_prefs_session_tests.blood#usage rebind cannot discard a new owner's request with a reused serial or expose previous records",
+      "packages/state/usage_prefs_session_tests.blood#usage window percentages agree between sidebar and settings for duplicates and partial refreshes",
+      "packages/state/usage_prefs_tests.blood#usage display preferences keep device values over legacy host defaults and validate fields",
+      "packages/state/usage_prefs_tests.blood#usage display preferences toggles ordering search and device transactions stay local",
+      "packages/state/usage_prefs_tests.blood#usage policy parsing merge preserves unrelated host fields and writes use receipts and scope",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host page separates tracked rows from collapsed more providers and expands quota bars",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host tracking toggles move providers between More providers and Tracked providers",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host More providers auto-expands when nothing is tracked and profiles have one toggle",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host refresh cadence saves global intervals and per-provider overrides with bounds",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host reads supersede cache reads, refresh on timer and surface host errors",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host shows owning account about copy and refreshes the requested provider",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host keeps last known usage offline and permits an explicit reconnect probe",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host disables collection for a viewer and explains the permission",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host renders reported quota windows without an empty window status",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host observes header refresh requests and live refresh versions",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host retries empty offline and error hosts only on explicit refresh",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host does not expose previously loaded data when the grant cannot read usage",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host distinguishes a reachable error from an offline transport",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host starts loading instead of flashing empty and labels empty offline hosts accurately",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host keeps refresh usable during cache reads and automatically reads on the read interval",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host explains unsupported refresh as an update host requirement",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host keeps visibility choices available before usage and read-less grants",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host orders cards by local provider order and toggles collapse all",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host shows billed cost-only cards and guards estimated cost by display preference",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host renders canonical profile cards flat without group headings or runtime labels",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host merges a signed-in profile card over a signed-out environment alias",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#usage rail consumes device display overrides and persists provider reorder through device preferences",
+      "packages/ui_app/usage_prefs_scope_tests.blood#usage host scopes follow connection identity while remote clients keep the current host page",
+      "packages/ui_app/usage_prefs_scope_tests.blood#host picker model carries the current sentinel and encoded connection identities",
+      "packages/ui_app/usage_prefs_scope_tests.blood#current host lists one flat row per profile without duplicate aliases",
+      "packages/ui_app/usage_prefs_tests.blood#usage settings page shows device and host sections with shared controls",
+      "packages/ui_app/usage_prefs_tests.blood#usage display preferences persist device edits and manage visibility search and bulk actions",
+      "tests/usage-settings.test.mjs#Provider Usage at ",
+      "tests/usage-settings.test.mjs#paired Usage renders one validated reading",
+      "tests/usage-browser.test.mjs#the compact thread obtains its named usage ring"
+    ]
+  },
+  "usage-reads": {
+    "complete": true,
+    "features": ["procedure:getProviderUsage", "procedure:refreshProviderUsage"],
+    "implementation": [
+      "packages/state/usage_prefs.blood",
+      "packages/state/usage_prefs_display.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/state/usage_prefs_policy.blood",
+      "packages/state/usage_prefs_providers.blood",
+      "packages/state/usage_prefs_reads.blood",
+      "packages/state/usage_prefs_remote.blood",
+      "packages/state/usage_prefs_session.blood",
+      "packages/ui_app/usage_prefs.blood",
+      "packages/ui_app/usage_prefs_actions.blood",
+      "packages/ui_app/usage_prefs_current.blood",
+      "packages/ui_app/usage_prefs_display.blood",
+      "packages/ui_app/usage_prefs_host.blood",
+      "packages/ui_app/usage_prefs_page.blood",
+      "packages/ui_app/usage_prefs_sync.blood",
+      "packages/state/usage.blood",
+      "packages/state/usage_rail.blood",
+      "packages/ui_app/usage_rail.blood",
+      "packages/app_web/browser/device-settings.js"
+    ],
+    "checks": [
+      "packages/state/usage_prefs_data_tests.blood#usage response parser validates snapshots and formatters match the shared presentation rules",
+      "packages/state/usage_prefs_data_tests.blood#usage provider inventory aliases tracking and host cards prefer usable canonical readings",
+      "packages/state/usage_prefs_session_tests.blood#usage current host session reads refreshes partial merges fallbacks and timer intervals use receipts",
+      "packages/state/usage_prefs_session_tests.blood#usage paired host lifecycle validates requests stale replies timers permissions and scope resets",
+      "packages/state/usage_prefs_session_tests.blood#usage rebind cannot discard a new owner's request with a reused serial or expose previous records",
+      "packages/state/usage_prefs_session_tests.blood#usage window percentages agree between sidebar and settings for duplicates and partial refreshes",
+      "packages/state/usage_prefs_tests.blood#usage display preferences keep device values over legacy host defaults and validate fields",
+      "packages/state/usage_prefs_tests.blood#usage display preferences toggles ordering search and device transactions stay local",
+      "packages/state/usage_prefs_tests.blood#usage policy parsing merge preserves unrelated host fields and writes use receipts and scope",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host page separates tracked rows from collapsed more providers and expands quota bars",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host tracking toggles move providers between More providers and Tracked providers",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host More providers auto-expands when nothing is tracked and profiles have one toggle",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host refresh cadence saves global intervals and per-provider overrides with bounds",
+      "packages/ui_app/usage_prefs_current_tests.blood#current host reads supersede cache reads, refresh on timer and surface host errors",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host shows owning account about copy and refreshes the requested provider",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host keeps last known usage offline and permits an explicit reconnect probe",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host disables collection for a viewer and explains the permission",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host renders reported quota windows without an empty window status",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host observes header refresh requests and live refresh versions",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host retries empty offline and error hosts only on explicit refresh",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host does not expose previously loaded data when the grant cannot read usage",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host distinguishes a reachable error from an offline transport",
+      "packages/ui_app/usage_prefs_host_tests.blood#selected host starts loading instead of flashing empty and labels empty offline hosts accurately",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host keeps refresh usable during cache reads and automatically reads on the read interval",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host explains unsupported refresh as an update host requirement",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host keeps visibility choices available before usage and read-less grants",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host orders cards by local provider order and toggles collapse all",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host shows billed cost-only cards and guards estimated cost by display preference",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host renders canonical profile cards flat without group headings or runtime labels",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#selected host merges a signed-in profile card over a signed-out environment alias",
+      "packages/ui_app/usage_prefs_refresh_tests.blood#usage rail consumes device display overrides and persists provider reorder through device preferences",
+      "packages/ui_app/usage_prefs_scope_tests.blood#usage host scopes follow connection identity while remote clients keep the current host page",
+      "packages/ui_app/usage_prefs_scope_tests.blood#host picker model carries the current sentinel and encoded connection identities",
+      "packages/ui_app/usage_prefs_scope_tests.blood#current host lists one flat row per profile without duplicate aliases",
+      "packages/ui_app/usage_prefs_tests.blood#usage settings page shows device and host sections with shared controls",
+      "packages/ui_app/usage_prefs_tests.blood#usage display preferences persist device edits and manage visibility search and bulk actions",
+      "tests/usage-settings.test.mjs#Provider Usage at ",
+      "tests/usage-settings.test.mjs#paired Usage renders one validated reading",
+      "tests/usage-browser.test.mjs#the compact thread obtains its named usage ring"
+    ]
   }
 }

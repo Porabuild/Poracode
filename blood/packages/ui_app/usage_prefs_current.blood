@@ -1,0 +1,519 @@
+namespace ui_app
+
+pub fn usage_prefs_host_selector_row(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
+    let _ = width
+    v.col("selector", ui.Box { gap: 4.0 }) { mut v =>
+        v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+            row_title(s, mut v, "title", s.catalog.text("Usage host"), phone)
+            row_desc(s, mut v, "description",
+                s.catalog.text("Choose the host or environment whose accounts you want to view."), phone)
+        }
+        settings_select(s, mut v, "select", s.catalog.text("Usage host"), s.usage_prefs_ui.host_picker,
+            hero.Picker { width: 220.0, rows: std.num.max(2u64, s.usage_prefs.hosts.len() + 1) }) { move event =>
+            .UsagePrefs(.HostPicker { event: move event })
+        }
+    }
+}
+
+priv fn up_window_tone(t: hero.theme.Theme, used: f64) -> hero.core.RgbaColor {
+    if used >= 90.0 { t.danger } else if used >= 70.0 { t.warning } else { t.foreground }
+}
+
+priv fn up_window_bar(s: Model, mut v: ui.View<Msg>, key: str, window: state.UsageWindowData, width: f32) {
+    let t = s.theme
+    let remaining = s.usage_remaining
+    let used = std.f64.clamp(window.used_percent, 0.0, 100.0)
+    let shown = if remaining { 100.0 - used } else { used }
+    let value_now = std.f64.floor(shown + 0.5).to_u64()
+    let exhausted = remaining && shown <= 0.0
+    let track_color = if exhausted {
+        hero.core.mix_oklab(t.danger, t.separator, 0.78)
+    } else { t.separator }
+    let fill_width = std.f32.max(0.0, width * (if exhausted { 0.0f32 } else { shown.to_f32() } / 100.0))
+    let fill_color = up_window_tone(t, used)
+    v.stack(key, ui.Box { h: .Fixed(6.0) }) { mut v =>
+        v.describe(ui.READ_ONLY, "$value_now%")
+        v.row("track", ui.Box {
+            h: .Fixed(6.0), w: .Fixed(width)
+            style: v.style(ui.Style { bg: .Some(hero.ink(track_color)), radius: 3.0, clip_children: true })
+        }) { mut v =>
+            if fill_width > 0.0 {
+                v.row("fill", ui.Box {
+                    w: .Fixed(fill_width), h: .Fill
+                    style: v.style(ui.Style { bg: .Some(hero.ink(fill_color)), radius: 3.0 })
+                }) { mut _v => () }
+            }
+        }
+    }
+}
+
+pub fn usage_ui_window_bars(s: Model, mut v: ui.View<Msg>, snapshots_key: str, window: state.UsageWindowData,
+    width: f32, now_wall: u64, path_key: str) {
+    let t = s.theme
+    let mode = if s.usage_remaining { "remaining" } else { "used" }
+    let label = state.usage_window_label(window, s.catalog)
+    let reset = state.usage_reset_countdown(window.resets_at, now_wall)
+    let secondary = state.usage_window_secondary(window, mode)
+    let value = state.usage_window_value(window, mode)
+    v.col(path_key, ui.Box { gap: 4.0 }) { mut v =>
+        v.row("label", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            hero.text(mut v, "name", label, t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            let prefix = ""
+            let _ = snapshots_key
+            if !reset.is_empty() && !secondary.is_empty() { prefix = "$reset · $secondary · " }
+            else if !reset.is_empty() { prefix = "$reset · " }
+            else if !secondary.is_empty() { prefix = "$secondary · " }
+            if !prefix.is_empty() {
+                hero.text(mut v, "prefix", prefix, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            }
+            hero.text(mut v, "percent", value, t, hero.Text { size: 12.0, line_height: 16.0, width: .Hug })
+        }
+        up_window_bar(s, mut v, "bar", window, width)
+    }
+}
+
+pub fn usage_prefs_window_chips(s: Model, mut v: ui.View<Msg>, key: str, windows: Vec<state.UsageWindowData>,
+    credits: Option<state.UsageCreditsData>) {
+    let t = s.theme
+    let mode = if s.usage_remaining { "remaining" } else { "used" }
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        for j in 0..windows.len() {
+            let window = windows[j]
+            let label = state.usage_window_label(window, s.catalog)
+            let value = state.usage_window_value(window, mode)
+            v.row_ix(j, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                v.row("dot", ui.Box {
+                    w: .Fixed(6.0), h: .Fixed(6.0)
+                    style: v.style(ui.Style { bg: .Some(hero.ink(up_window_tone(t, window.used_percent))), radius: 3.0 })
+                }) { mut _v => () }
+                hero.text(mut v, "name", label, t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+                hero.text(mut v, "value", value, t, hero.Text { size: 12.0, line_height: 16.0 })
+            }
+        }
+        if credits is .Some(bundle) {
+            let count = 1u64 + bundle.additional.len()
+            for j in 0..count {
+                let balance = if j == 0 { bundle.balance.clone() } else { bundle.additional[j - 1].clone() }
+                let name = if balance.label.is_empty() { s.catalog.text("Credits").to_owned() } else { balance.label.clone() }
+                let text = if balance.unlimited { s.catalog.text("Unlimited").to_owned() }
+                    else { state.usage_credit_text(state.UsageCreditsData { balance }, s.catalog.locale) }
+                v.row_at("credit", windows.len() + j, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    v.row("dot", ui.Box {
+                        w: .Fixed(6.0), h: .Fixed(6.0)
+                        style: v.style(ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.muted, 0.6))), radius: 3.0 })
+                    }) { mut _v => () }
+                    hero.text(mut v, "name", name, t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+                    hero.text(mut v, "value", text, t, hero.Text { size: 12.0, line_height: 16.0 })
+                }
+            }
+        }
+    }
+}
+
+pub fn usage_ui_cost_line(s: Model, snapshot: state.UsageSnapshotData, locale: str) -> str {
+    let .Some(cost) = snapshot.cost else { return "" }
+    let money = state.usage_money(cost.amount, cost.currency, locale)
+    let tokens = ""
+    if snapshot.tokens_total is .Some(total) && total > 0.0 {
+        tokens = " · ${state.usage_format_tokens(total)} ${s.catalog.text("tokens")}"
+    }
+    if cost.estimated {
+        return s.catalog.text("~{money}{tokens} · {0} · est.").to_owned()
+            .replace("{money}", money).replace("{tokens}", tokens).replace("{0}", cost.period)
+    }
+    "$money$tokens · ${cost.period}"
+}
+
+pub fn usage_ui_credits_rows(s: Model, mut v: ui.View<Msg>, snapshot: state.UsageSnapshotData) {
+    let t = s.theme
+    let .Some(credits) = snapshot.credits else { return }
+    let count = 1u64 + credits.additional.len()
+    v.col("credits", ui.Box { gap: 4.0 }) { mut v =>
+        for j in 0..count {
+            let balance = if j == 0 { credits.balance.clone() } else { credits.additional[j - 1].clone() }
+            let name = if balance.label.is_empty() { s.catalog.text("Credits").to_owned() } else { balance.label.clone() }
+            let text = if balance.unlimited { s.catalog.text("Unlimited").to_owned() }
+                else { state.usage_credit_text(state.UsageCreditsData { balance }, s.catalog.locale) }
+            v.row_ix(j, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                hero.text(mut v, "name", name, t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                hero.text(mut v, "value", text, t, hero.Text { size: 12.0, line_height: 16.0 })
+            }
+        }
+    }
+}
+
+pub fn usage_ui_summary(snapshot: Option<state.UsageSnapshotData>, show_estimated_cost: bool) -> bool {
+    let .Some(snap) = snapshot else { return false }
+    if !snap.windows.is_empty() { return true }
+    if snap.cost is .Some(cost) && (!cost.estimated || show_estimated_cost) { return true }
+    if snap.credits is .Some(credits) && state.usage_credits_displayable(credits, snap.windows) { return true }
+    false
+}
+
+priv fn up_refresh_warning(s: Model, mut v: ui.View<Msg>, key: str) {
+    let t = s.theme
+    hero.hero_icon(mut v, key, .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
+}
+
+priv fn up_usage_circle(s: Model, mut v: ui.View<Msg>, id: str, windows: Vec<state.UsageWindowData>, side: f32) {
+    let t = s.theme
+    let outer = if windows.is_empty() { -1.0f32 } else {
+        let best = 0u64
+        for i in 1..windows.len() { if windows[i].used_percent > windows[best].used_percent { best = i } }
+        windows[best].used_percent.to_f32()
+    }
+    v.stack("circle", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.decorative()
+        v.canvas_static("ring", ui.Size { w: side, h: side }) { mut ctx =>
+            let scale = side / 24.0
+            usage_arc(mut ctx, ui.canvas.Pt.new(side * 0.5, side * 0.5), 11.0 * scale, 1.75 * scale,
+                t, s.usage_remaining, outer)
+        }
+        v.row("mark", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            agent_mark(s, mut v, "provider", id, side * 10.0 / 26.0, t.foreground)
+        }
+    }
+}
+
+pub fn usage_ui_cadence(s: Model, mut v: ui.View<Msg>, id: str, label: str) {
+    let t = s.theme
+    let policy = usage_ui_policy(s)
+    let writable = usage_ui_host_writable(s)
+    let editing = s.usage_prefs_ui.cadence_id == id
+    let override_minutes = policy.provider_minutes(id)
+    let value = if editing { s.usage_prefs_ui.cadence_draft.clone() }
+        else if override_minutes is .Some(minutes) { "$minutes" } else { "" }
+    let placeholder = if policy.auto_refresh { "${policy.default_minutes()}" } else { "—" }
+    let aria = s.catalog.text("{label} auto-refresh interval in minutes").to_owned().replace("{label}", label)
+    let unit = s.catalog.text("min")
+    let phone = compact(s.surface, v.width())
+    let font_size: f32 = if phone { 11.0 } else { 12.0 }
+    let line_height: f32 = if phone { 14.85 } else { 16.0 }
+    v.row("cadence", ui.Box { w: .Hug, align: .Center, gap: 4.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+        v.stack("input", ui.Box { w: .Fixed(28.0), h: .Fixed(16.0) }) { mut v =>
+            let style = ui.Style {
+                color: .Some(if value.is_empty() { ui.Color.clear() } else { hero.ink(t.muted) })
+                caret_ink: .Some(hero.ink(t.accent)), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero()
+                font: ui.Font { size_pt: font_size, face: ui.FACE_REGULAR }
+                text_align: .Some(.Right)
+            }
+            v.field("edit", aria, value, ui.FieldSpec { w: .Fill, h: .Fill, style: v.style(style) }) { move raw =>
+                .UsagePrefs(.CadenceEdit { id: id.clone(), value: move raw })
+            }
+            if !writable { v.describe(ui.DISABLED, "") }
+            v.on_key(.Enter, ui.Mods {}, .UsagePrefs(.CadenceCommit { id: id.clone() }))
+            v.on_key(.Escape, ui.Mods {}, .UsagePrefs(.CadenceCancel))
+            v.on_input { move event =>
+                if event.kind is .Blur && editing {
+                    .Send(.UsagePrefs(.CadenceCommit { id: id.clone() }))
+                } else { .Pass }
+            }
+            if value.is_empty() {
+                v.row("placeholder", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                    v.decorative()
+                    hero.text(mut v, "text", placeholder, t, hero.Text {
+                        size: font_size, line_height, color: .Some(t.field_placeholder)
+                    })
+                }
+            }
+        }
+        hero.text(mut v, "unit", unit, t, hero.Text { size: font_size, line_height, muted: true })
+    }
+}
+
+priv fn up_current_provider_actions(s: Model, mut v: ui.View<Msg>, item: state.UsageIdentity, label: str,
+    snapshot: Option<state.UsageSnapshotData>, has_usage: bool, expanded: bool, expanded_supported: bool,
+    phone: bool, width: f32) {
+    let t = s.theme
+    let refreshing = s.usage_prefs.current.refreshing
+    let can_refresh = state.usage_connection_can_refresh(s.connection) && !refreshing
+    let side: f32 = if phone { 44.0 } else if width < 500.0 { 36.0 } else { 32.0 }
+    v.row("actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        if snapshot is .Some(snap) {
+            let has_usage_snap = usage_ui_summary(snapshot, usage_ui_display(s).show_estimated_cost)
+            if snap.status == "error" || snap.status == "rate-limited" ||
+                (snap.status == "auth-missing" && has_usage_snap) {
+                up_refresh_warning(s, mut v, "warning")
+            }
+        }
+        let refresh_label = s.catalog.text("Refresh {label}").to_owned().replace("{label}", label)
+        action(mut v, "refresh", refresh_label, "", t, ActionStyle {
+            width: side, height: side, icon: .Some(.RefreshCw), glyph: 14.0, label: false
+            center: true, radius: 6.0, inset: 0.0, disabled: !can_refresh, muted_icon: true
+        }, .UsagePrefs(.RefreshProvider { id: item.id.clone() }))
+        usage_ui_cadence(s, mut v, item.id.clone(), label)
+        if expanded_supported {
+            let toggle_label = if expanded {
+                s.catalog.text("Collapse {label}").to_owned().replace("{label}", label)
+            } else {
+                s.catalog.text("Expand {label}").to_owned().replace("{label}", label)
+            }
+            let icon: hero.theme.IconName = if expanded { .ChevronDown } else { .ChevronRight }
+            action(mut v, "expand", toggle_label, "", t, ActionStyle {
+                width: side, height: side, icon: .Some(icon), glyph: 16.0, label: false
+                center: true, radius: 6.0, inset: 0.0, muted_icon: true, expanded
+            }, .UsagePrefs(.ToggleCollapse { id: item.id.clone() }))
+        }
+        let switch_label = s.catalog.text("Track {label} usage").to_owned().replace("{label}", label)
+        v.row("track-switch", ui.Box { pad: ui.Insets { left: 4.0 } }) { mut v =>
+            app_switch(s, mut v, "switch", switch_label, true, t, hero.Choice {
+                compact: true, disabled: !usage_ui_host_writable(s)
+            }, .UsagePrefs(.Track { id: item.id.clone(), enabled: false }))
+        }
+    }
+}
+
+priv fn up_current_provider_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.UsageIdentity, width: f32, phone: bool) {
+    let t = s.theme
+    let display = usage_ui_display(s)
+    let snapshot = state.usage_snapshot_find(s.usage_prefs.current.snapshots, item.id)
+    let has_usage = usage_ui_summary(snapshot, display.show_estimated_cost)
+    let expanded_supported = has_usage && snapshot is .Some(_)
+    let expanded = expanded_supported && s.usage_prefs_ui.current_expanded.contains(item.id)
+    let stacked = width < 520.0
+    let inner_w = std.f32.max(1.0, width - 28.0)
+    let label = item.label.clone()
+    let plan = if snapshot is .Some(snap) { snap.plan.clone() } else { "" }
+    let account = if snapshot is .Some(snap) && !snap.authenticated_as.is_empty() && snap.authenticated_as != snap.plan {
+        snap.authenticated_as.clone()
+    } else { "" }
+    let windows: Vec<state.UsageWindowData> = if snapshot is .Some(snap) { snap.windows.clone() } else { [] }
+    let row_gap: f32 = if phone { 4.0 } else { 8.0 }
+    v.col_ix(index, ui.Box {
+        gap: row_gap, pad: ui.Insets.xy(14.0, 10.0), style: v.style(scoped_surface(s, t))
+    }) { mut v =>
+        v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            up_usage_circle(s, mut v, item.id.clone(), windows.clone(), 26.0)
+            v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+                v.row("title-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    hero.text(mut v, "name", label, t, hero.Text {
+                        size: if phone { 13.0 } else { 14.0 }
+                        line_height: if phone { 16.25 } else { 20.0 }
+                        face: ui.FACE_MEDIUM, width: .Fill
+                    })
+                    if !plan.is_empty() {
+                        hero.text(mut v, "plan", plan, t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+                    }
+                    if !stacked && !account.is_empty() {
+                        hero.text(mut v, "account", "· $account", t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
+                    }
+                }
+                if !expanded {
+                    if !windows.is_empty() && snapshot is .Some(snap) {
+                        let credits: Option<state.UsageCreditsData> = if snap.credits is .Some(value) && state.usage_credits_displayable(value, windows) {
+                            snap.credits
+                        } else { .None }
+                        usage_prefs_window_chips(s, mut v, "chips", windows, credits)
+                    } else if snapshot is .Some(snap) && snap.cost is .Some(cost) && (!cost.estimated || display.show_estimated_cost) {
+                        hero.text(mut v, "cost", usage_ui_cost_line(s, snap, s.catalog.locale), t, hero.Text {
+                            size: 11.0, line_height: 16.0, muted: true, width: .Fill
+                        })
+                    } else {
+                        let status = usage_ui_snapshot_status(s, snapshot, label, item.id)
+                        hero.text(mut v, "status", status, t, hero.Text {
+                            size: if phone { 11.0 } else { 12.0 }
+                            line_height: if phone { 14.85 } else { 16.0 }
+                            muted: true, width: .Fill
+                        })
+                    }
+                }
+            }
+            if !stacked {
+                up_current_provider_actions(s, mut v, item, label, snapshot, has_usage, expanded, expanded_supported, phone, width)
+            }
+        }
+        if stacked {
+            v.row("bottom-actions", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                up_current_provider_actions(s, mut v, item, label, snapshot, has_usage, expanded, expanded_supported, phone, width)
+            }
+        }
+        if expanded && snapshot is .Some(snap) {
+            v.col("body", ui.Box { gap: 8.0, pad: ui.Insets { top: 0.0, bottom: 0.0 } }) { mut v =>
+                if !snap.windows.is_empty() {
+                    let now_wall = usage_wall_now(s)
+                    v.col("windows", ui.Box { gap: 6.0 }) { mut v =>
+                        for j in 0..snap.windows.len() {
+                            usage_ui_window_bars(s, mut v, "window", snap.windows[j], inner_w, now_wall, "window-$j")
+                        }
+                    }
+                }
+                if snap.credits is .Some(credits) && state.usage_credits_displayable(credits, snap.windows) {
+                    usage_ui_credits_rows(s, mut v, snap)
+                }
+                if snap.cost is .Some(cost) && (!cost.estimated || display.show_estimated_cost) {
+                    hero.text(mut v, "cost", usage_ui_cost_line(s, snap, s.catalog.locale), t, hero.Text {
+                        size: 11.0, line_height: 16.0, muted: true, width: .Fill
+                    })
+                }
+                if snap.fetched_at > 0 {
+                    let footer = s.catalog.text("Last updated: {fetchedAt}").to_owned()
+                        .replace("{fetchedAt}", usage_ui_datetime(s, snap.fetched_at))
+                    hero.text(mut v, "footer", footer, t, hero.Text {
+                        size: 11.0, line_height: 16.0, muted: true, width: .Fill
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv fn up_more_providers(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool,
+    untracked: Vec<state.UsageIdentity>) {
+    let t = s.theme
+    let expanded = s.usage_prefs_ui.more_expanded
+    let count_text = "${untracked.len()}"
+    let label = s.catalog.text("More providers")
+    v.col("more", ui.Box { gap: 0.0, style: v.style(scoped_surface(s, t)) }) { mut v =>
+        v.stack("trigger", ui.Box { h: .Fixed(62.0) }) { mut v =>
+            let clear = ui.Color.clear()
+            let press_style = ui.Style {
+                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.surface_hover())), pad: ui.Insets.zero(), radius: 8.0
+            }
+            v.button_box("action", label, .Fill, .Fill, v.style(press_style), .UsagePrefs(.MoreToggle))
+            v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
+            v.row("content", ui.Box {
+                h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
+            }) { mut v =>
+                v.decorative()
+                v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+                    hero.text(mut v, "title", label, t, hero.Text {
+                        size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill
+                    })
+                    hero.text(mut v, "description", s.catalog.text("Turn on tracking to monitor quotas and cost."), t,
+                        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+                }
+                usage_ui_count_badge(s, mut v, "count", count_text)
+                hero.hero_icon(mut v, "chevron", if expanded { .ChevronUp } else { .ChevronDown }, 16.0, t.muted, "")
+            }
+        }
+        if expanded {
+            v.col("body", ui.Box { gap: 0.0 }) { mut v =>
+                let show_search = untracked.len() > state.USAGE_VISIBILITY_SEARCH_THRESHOLD
+                let query = s.usage_prefs_ui.more_search.clone()
+                if show_search {
+                    v.row("search", ui.Box {
+                        h: .Fixed(if phone { 48.0 } else { 40.0 }), align: .Center, gap: 8.0
+                        pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 4.0 }
+                    }) { mut v =>
+                        v.decorative()
+                        hero.hero_icon(mut v, "icon", .Search, 14.0, t.muted, "")
+                        let field_w = std.f32.max(40.0, width - 32.0 - 22.0 - (if query.is_empty() { 0.0 } else { 30.0 }))
+                        usage_ui_search_field(s, mut v, "search", s.catalog.text("Search more providers"),
+                            query, field_w) { move value =>
+                            .UsagePrefs(.MoreSearch { value: move value })
+                        }
+                        if !s.usage_prefs_ui.more_search.is_empty() {
+                            compact_action(mut v, "clear", s.catalog.text("Clear search"), .X, t, 24.0, .UsagePrefs(.MoreClearSearch))
+                        }
+                    }
+                }
+                let filtered: Vec<state.UsageIdentity> = if show_search && !s.usage_prefs_ui.more_search.is_empty() {
+                    state.usage_filter_providers(untracked, s.usage_prefs_ui.more_search)
+                } else { untracked.clone() }
+                if filtered.is_empty() {
+                    v.row("no-results", ui.Box {
+                        h: .Fixed(44.0), align: .Center, justify: .Center, pad: ui.Insets { left: 16.0, right: 16.0 }
+                    }) { mut v =>
+                        hero.text(mut v, "text", s.catalog.text("No providers found"), t,
+                            hero.Text { size: 12.0, muted: true })
+                    }
+                } else {
+                    v.col("list", ui.Box { gap: 1.0 }) { mut v =>
+                        for j in 0..filtered.len() {
+                            let item = filtered[j]
+                            let label = item.label.clone()
+                            let switch_label = s.catalog.text("Track {label} usage").to_owned().replace("{label}", label)
+                            v.row_at("provider", j, ui.Box {
+                                h: .Fixed(44.0), align: .Center, gap: 10.0
+                                pad: ui.Insets { left: 16.0, right: 16.0, top: 6.0, bottom: 6.0 }
+                            }) { mut v =>
+                                agent_mark(s, mut v, "provider", item.id.clone(), 16.0, hero.core.with_alpha(t.foreground, 0.8))
+                                hero.text(mut v, "name", label, t, hero.Text { size: 14.0, width: .Fill })
+                                app_switch(s, mut v, "track", switch_label, false, t, hero.Choice {
+                                    compact: true, disabled: !usage_ui_host_writable(s)
+                                }, .UsagePrefs(.Track { id: item.id.clone(), enabled: true }))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn up_current_issue(s: Model, mut v: ui.View<Msg>) {
+    let data = s.usage_prefs.current
+    let t = s.theme
+    if data.update_required {
+        hero.text(mut v, "issue",
+            s.catalog.text("Update this host to refresh usage remotely. Cached usage can still be read."),
+            t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+    } else if data.failed {
+        hero.field_error(mut v, "issue",
+            s.catalog.text("Could not load usage. Check the host connection and permissions, then try again."), t)
+    }
+}
+
+pub fn usage_prefs_current_body(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
+    let t = s.theme
+    let display = usage_ui_display(s)
+    let policy = usage_ui_policy(s)
+    let writable = usage_ui_host_writable(s)
+    let providers = usage_ui_providers(s)
+    let tracked = state.usage_tracked_providers(providers, display.provider_order,
+        policy.disabled_providers, s.usage_prefs.aliases)
+    let untracked = state.usage_untracked_providers(providers, policy.disabled_providers,
+        s.usage_prefs.aliases)
+    if phone && !usage_remote_client(s) && (!s.usage_prefs.hosts.is_empty() || s.usage_prefs.scope is .Some(_)) {
+        usage_prefs_host_selector_row(s, mut v, width, phone)
+    }
+    up_current_issue(s, mut v)
+    // Refresh cadence
+    v.col("refresh", ui.Box { gap: 8.0 }) { mut v =>
+        v.row("header", ui.Box { pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+            usage_ui_section_heading(s, mut v, "title", "Refresh")
+        }
+        v.col("group", ui.Box { gap: 1.0, style: v.style(scoped_surface(s, t)) }) { mut v =>
+            scoped_setting_row(s, mut v, "interval",
+                s.catalog.text("Default auto-refresh (minutes)"),
+                s.catalog.text("Background refresh interval in minutes (0 = manual, min 2)."),
+                phone, settings_stack(s, width, 140.0, phone)) { mut v =>
+                let value: f32 = if policy.auto_refresh { policy.refresh_interval_minutes.to_f32() } else { 0.0 }
+                let state_number = hero.NumberFieldState {
+                    value, draft: s.usage_prefs_ui.auto_draft.clone(), min: 0.0, max: 120.0, step: 1.0
+                }
+                let aria = s.catalog.text("Auto-refresh interval in minutes, 0 to turn off")
+                settings_number(s,mut v,aria,state_number,width,!writable) {move event =>
+                    .UsagePrefs(.AutoRefresh { event: move event })
+                }
+            }
+        }
+    }
+    // Tracked providers + collapsed More providers
+    v.col("tracked", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("header", ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+            v.row("title-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                usage_ui_section_heading(s, mut v, "title", "Tracked providers", false)
+                usage_ui_count_badge(s, mut v, "badge", "${tracked.len()}")
+            }
+            row_desc(s, mut v, "description", s.catalog.text("Active providers included in auto-refresh."), phone)
+        }
+        if tracked.is_empty() {
+            v.col("empty", ui.Box { pad: ui.Insets.all(16.0), style: v.style(scoped_surface(s, t)) }) { mut v =>
+                hero.text(mut v, "text",
+                    s.catalog.text("No providers are being tracked. Enable providers below to monitor quotas and cost."),
+                    t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            }
+        } else {
+            v.col("rows", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..tracked.len() {
+                    up_current_provider_row(s, mut v, i, tracked[i], width, phone)
+                }
+            }
+        }
+        if !untracked.is_empty() {
+            up_more_providers(s, mut v, width, phone, untracked)
+        }
+    }
+}

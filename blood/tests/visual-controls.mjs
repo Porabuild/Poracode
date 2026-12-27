@@ -244,3 +244,18 @@ export async function settleReference(page) {
   });
   await ambient.first().waitFor({ state: "hidden", timeout: 7000 });
 }
+
+export async function reachSettingsDestination(page, destination, viewport) {
+  const compact = viewport.width < 768;
+  if (!compact) {
+    // Only visible Blood controls enter the semantic tree. Reach
+    // lower sections through the real scrolling sidebar.
+    await page
+      .getByRole("textbox", { name: "Search settings", exact: true })
+      .waitFor({ timeout: 7000 });
+  }
+  if (!(await destination.isVisible())) {
+    await page.mouse.move(compact ? viewport.width * 0.6 : 120, viewport.height * 0.7);
+    await page.mouse.wheel(0, 1000);
+  }
+}

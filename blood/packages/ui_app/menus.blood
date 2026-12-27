@@ -32,6 +32,18 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
                 if scene.rect_of(toolbar.child(row).child("account")) is .Some(rect) {s.profile.account_anchor=rect}
             }
         }
+        if s.directory.active=="usage" && !s.directory.suspended {
+            let page=ui.Id.root().child("surface").child("settings").child("detail")
+                .child("page").child("usage")
+            if scene.rect_of(page.child("device").child("display").child("group")
+                .child("visibility").child("control").child("action")) is .Some(rect) {
+                s.usage_prefs_ui.visibility_anchor=rect
+            }
+            for header in [page.child("header").child("actions").child("info").child("action"),
+                page.child("header").child("title-row").child("actions").child("info").child("action")] {
+                if scene.rect_of(header) is .Some(rect) {s.usage_prefs_ui.about_anchor=rect}
+            }
+        }
     }
     s.keys.focus = scene.focused()
     s.keys.input = scene.field_route(s.keys.focus).is_some()

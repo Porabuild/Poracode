@@ -7,9 +7,14 @@ import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
 import { sheet, webScale } from "./compare.mjs";
 import { verifyFork } from "./fork.mjs";
-import { exchangeBudget } from "./capture-budget.mjs";
+import { managedExchangeBudget } from "./capture-budget.mjs";
 import { encodeMetalCapture } from "./metal-capture.mjs";
-import { captureControls, settingsDestination, settleReference } from "./visual-controls.mjs";
+import {
+  captureControls,
+  settingsDestination,
+  settleReference,
+  reachSettingsDestination,
+} from "./visual-controls.mjs";
 
 const [manifest, scenes, dimensions, themes] = process.argv.slice(2);
 const session = JSON.parse(await readFile(manifest, "utf8"));
@@ -17,7 +22,7 @@ assert.equal(session.mode, "mock");
 assert.equal(session.state, "ready");
 assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
-const pair = exchangeBudget(session.root);
+const pair = managedExchangeBudget(session.root);
 const root = join(repo, "tmp/pr-shots/blood");
 const profileScene = (scene) =>
   scene === "settings-profile" ||
@@ -25,6 +30,12 @@ const profileScene = (scene) =>
   scene === "settings-profile-share";
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-usage": {
+    id: "usage",
+    label: "Provider Usage",
+    hint: "Tracking and display",
+    control: "Visible in sidebar",
+  },
   "settings-archived": {
     id: "archived",
     label: "Archived Threads",
@@ -681,17 +692,7 @@ async function browserCapture(client, dir, scene, resized = false) {
     const destination = reference
       ? settingsDestination(page, label, compact)
       : button(page, compact ? [label, hint].join(" ") : label);
-    if (!reference && !compact) {
-      // Only visible Blood controls enter the semantic tree. Reach
-      // lower sections through the real scrolling sidebar.
-      await page
-        .getByRole("textbox", { name: "Search settings", exact: true })
-        .waitFor({ timeout: 7000 });
-    }
-    if (!reference && !(await destination.isVisible())) {
-      await page.mouse.move(compact ? viewport.width * 0.6 : 120, viewport.height * 0.7);
-      await page.mouse.wheel(0, 1000);
-    }
+    if (!reference) await reachSettingsDestination(page, destination, viewport);
     await destination.waitFor({ timeout: 7000 });
     if (!compact || scene !== "settings") {
       if (reference) await destination.click({ timeout: 7000 });

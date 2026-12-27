@@ -1,0 +1,212 @@
+namespace ui_app
+
+priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool, show_host_note: bool) {
+    let t = s.theme
+    let display = usage_ui_display(s)
+    let device_disabled = !usage_ui_device_writable(s)
+    let providers = usage_ui_providers(s)
+    let total = providers.len()
+    let hidden = display.sidebar_hidden_providers
+    let visible_count = state.usage_display_visible_count(providers, hidden)
+    let visibility_label = s.catalog.text("Visible in sidebar")
+    v.col("display", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("header", ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+            usage_ui_section_heading(s, mut v, "title", "Display")
+            if show_host_note {
+                row_desc(s, mut v, "description", s.catalog.text("Display preferences apply only to this device."), phone)
+            }
+        }
+        v.col("group", ui.Box { gap: 1.0, style: v.style(scoped_surface(s, t)) }) { mut v =>
+            scoped_setting_row(s, mut v, "display-mode",
+                s.catalog.text("Quota display"),
+                s.catalog.text("Display quotas as amount used or remaining."),
+                phone, settings_stack(s, width, 180.0, phone)) { mut v =>
+                settings_select(s, mut v, "select", s.catalog.text("Quota display"),
+                    s.usage_prefs_ui.quota_picker, hero.Picker { width: 180.0, rows: 2, disabled: device_disabled }) { move event =>
+                    .UsagePrefs(.QuotaPicker { event: move event })
+                }
+            }
+            scoped_setting_row(s, mut v, "show-sidebar",
+                s.catalog.text("Show circles in sidebar"),
+                s.catalog.text("Show compact per-provider usage rings in the sidebar."),
+                phone, phone && settings_stack(s, width, 40.0, phone)) { mut v =>
+                app_switch(s, mut v, "toggle", s.catalog.text("Show circles in sidebar"),
+                    display.show_in_sidebar, t, hero.Choice { compact: true, disabled: device_disabled },
+                    .UsagePrefs(.ToggleShowSidebar { value: !display.show_in_sidebar }))
+            }
+            scoped_setting_row(s, mut v, "visibility",
+                visibility_label,
+                s.catalog.text("Choose which providers show usage rings in the sidebar."),
+                phone, phone && settings_stack(s, width, 76.0, phone)) { mut v =>
+                let count_text = "$visible_count / $total"
+                let height = small_action_size(s.surface,v.width())
+                action(mut v, "control", visibility_label, count_text, settings_controls(s), ActionStyle {
+                    width: 72.0, height, inset: 10.0, radius: 6.0, active: true
+                    disabled: total == 0, center: true, size: if phone { 13.0 } else { 14.0 }
+                }, .UsagePrefs(.VisibilityOpen))
+            }
+            scoped_setting_row(s, mut v, "estimated-cost",
+                s.catalog.text("Show estimated cost"),
+                s.catalog.text("Estimate cost from local logs at public API rates."),
+                phone, phone && settings_stack(s, width, 40.0, phone)) { mut v =>
+                app_switch(s, mut v, "toggle", s.catalog.text("Show estimated cost"),
+                    display.show_estimated_cost, t, hero.Choice { compact: true, disabled: device_disabled },
+                    .UsagePrefs(.ToggleEstimatedCost { value: !display.show_estimated_cost }))
+            }
+        }
+    }
+}
+
+priv fn up_popover_text_button(s: Model, mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
+    let t = s.theme
+    let font = ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let width = std.f32.max(28.0, v.measure_text(label, font) + 10.0)
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(22.0) }) { mut v =>
+        let clear = ui.Color.clear()
+        let style = ui.Style {
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 4.0
+        }
+        v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)
+        if disabled { v.describe(ui.DISABLED, "") }
+        v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            hero.text(mut v, "label", label, t, hero.Text {
+                size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM
+                color: .Some(if disabled { t.muted } else { hero.core.with_alpha(t.foreground, 0.72) })
+            })
+        }
+    }
+}
+
+priv fn up_check_box(s: Model, mut v: ui.View<Msg>, selected: bool) {
+    let t = s.theme
+    let border = if selected { t.foreground } else { hero.core.mix_oklab(t.surface, t.foreground, 0.32) }
+    v.row("check", ui.Box {
+        w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center
+        style: v.style(ui.Style {
+            bg: if selected { .Some(hero.ink(t.foreground)) } else { .Some(ui.Color.clear()) }
+            border: .Some(hero.ink(border)), border_w: 1.0, radius: 6.0
+        })
+    }) { mut v =>
+        v.decorative()
+        if selected { hero.hero_icon(mut v, "mark", .Check, 10.0, t.background, "") }
+    }
+}
+
+priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool,
+    edge_pad: f32, max_list: f32) {
+    let providers = usage_ui_providers(s)
+    let hidden = usage_ui_display(s).sidebar_hidden_providers
+    let filtered = state.usage_visibility_search(providers, s.usage_prefs_ui.visibility_query)
+    let total = providers.len()
+    let visible_count = state.usage_display_visible_count(providers, hidden)
+    let show_in_sidebar = usage_ui_display(s).show_in_sidebar
+    // The body uses the committed display state, so toggles revert on receipt failure.
+    let t = s.theme
+    let show_search = total > state.USAGE_VISIBILITY_SEARCH_THRESHOLD
+    let query = s.usage_prefs_ui.visibility_query.clone()
+    v.col("body", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
+        if show_search {
+            v.row("search", ui.Box {
+                h: .Fixed(if phone { 48.0 } else { 38.0 }), align: .Center, gap: 8.0
+                pad: ui.Insets { left: edge_pad, right: edge_pad, top: 4.0, bottom: 4.0 }
+            }) { mut v =>
+                v.decorative()
+                hero.hero_icon(mut v, "icon", .Search, 14.0, t.muted, "")
+                let field_w = std.f32.max(40.0, width - edge_pad * 2.0 - 22.0 - (if query.is_empty() { 0.0 } else { 30.0 }))
+                usage_ui_search_field(s, mut v, "query", s.catalog.text("Search providers"),
+                    query, field_w) { move value =>
+                    .UsagePrefs(.VisibilitySearch { value: move value })
+                }
+                if !s.usage_prefs_ui.visibility_query.is_empty() {
+                    compact_action(mut v, "clear", s.catalog.text("Clear search"), .X, t, 24.0, .UsagePrefs(.VisibilityClear))
+                }
+            }
+        }
+        v.row("summary", ui.Box {
+            h: .Fixed(30.0), align: .Center, gap: 8.0
+            pad: ui.Insets { left: edge_pad, right: edge_pad }
+        }) { mut v =>
+            let summary = s.catalog.text("{visibleCount} of {totalCount} visible").to_owned()
+                .replace("{visibleCount}", "$visible_count").replace("{totalCount}", "$total")
+            hero.text(mut v, "count", summary, t, hero.Text {
+                size: 10.0, line_height: 14.0, face: ui.FACE_MEDIUM, muted: true, width: .Fill
+            })
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                up_popover_text_button(s, mut v, "show-all", s.catalog.text("Show all"), s.prefs.pending,
+                    .UsagePrefs(.VisibilityAll { hidden: false }))
+                up_popover_text_button(s, mut v, "hide-all", s.catalog.text("Hide all"), s.prefs.pending,
+                    .UsagePrefs(.VisibilityAll { hidden: true }))
+            }
+        }
+        if !show_in_sidebar {
+            v.row("off-note", ui.Box {
+                align: .Center, pad: ui.Insets { left: edge_pad, right: edge_pad, top: 4.0, bottom: 4.0 }
+            }) { mut v =>
+                hero.text(mut v, "text", s.catalog.text("Sidebar circles are currently turned off."), t,
+                    hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+            }
+        }
+        let list_height = std.f32.max(56.0, max_list)
+        v.scroll("list", ui.Box {
+            max_h: list_height, gap: 2.0
+            pad: ui.Insets { left: std.f32.max(0.0, edge_pad - 4.0), right: std.f32.max(0.0, edge_pad - 4.0), top: 4.0, bottom: 6.0 }
+        }) { mut v =>
+            if filtered.is_empty() {
+                v.row("empty", ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                    hero.text(mut v, "text", s.catalog.text("No providers found"), t,
+                        hero.Text { size: 12.0, muted: true })
+                }
+            } else {
+                for i in 0..filtered.len() {
+                    let item = filtered[i]
+                    let selected = !hidden.contains(item.id)
+                    v.col_ix(i, ui.Box {}) { mut v =>
+                        action_with_leading(mut v, "option", item.label.clone(), item.label.clone(), t, ActionStyle {
+                            height: if phone { 44.0 } else { 32.0 }, size: 14.0, inset: 8.0, gap: 8.0, radius: 6.0
+                            toggle: .Some(selected), disabled: s.prefs.pending
+                            face: if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, muted: !selected
+                        }, .UsagePrefs(.VisibilityToggle { id: item.id.clone() })) { mut v =>
+                            v.row("marks", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                up_check_box(s, mut v, selected)
+                                let mark_color = if selected { hero.core.with_alpha(t.foreground, 0.8) } else { t.muted }
+                                agent_mark(s, mut v, "provider", item.id.clone(), 14.0, mark_color)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn usage_prefs_visibility_overlay(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let phone = compact(s.surface, v.width())
+    if phone {
+        let sheet_h = std.f32.min(v.height() - 12.0, std.f32.min(v.height() * 0.82, 620.0))
+        let providers = usage_ui_providers(s)
+        let show_search = providers.len() > state.USAGE_VISIBILITY_SEARCH_THRESHOLD
+        let show_note = !usage_ui_display(s).show_in_sidebar
+        // compact_layer gives the panel 12pt side padding and a 52pt title row.
+        let available = sheet_h - 52.0 - (if show_search { 48.0 } else { 0.0 }) - 30.0 - (if show_note { 26.0 } else { 0.0 }) - 10.0
+        compact_layer(s, mut v, "usage-visibility", s.catalog.text("Visible in sidebar"), t,
+            hero.Panel { height: sheet_h, padding: 0.0, gap: 0.0, close_button: false }, true,
+            .UsagePrefs(.VisibilityClose)) { mut v =>
+            let width = v.width()
+            up_visibility_body_model(s, mut v, width, true, 0.0, std.f32.max(80.0, available))
+        }
+        return
+    }
+    let height = std.f32.min(448.0, std.f32.max(220.0, v.height() * 0.65))
+    let providers = usage_ui_providers(s)
+    let show_search = providers.len() > state.USAGE_VISIBILITY_SEARCH_THRESHOLD
+    let show_note = !usage_ui_display(s).show_in_sidebar
+    let available = height - (if show_search { 38.0 } else { 0.0 }) - 30.0 - (if show_note { 24.0 } else { 0.0 }) - 10.0
+    hero.popover(mut v, "usage-visibility", t, hero.Popover {
+        anchor: s.usage_prefs_ui.visibility_anchor, width: 288.0, height
+        placement: .BottomEnd, offset: 6.0, padding: 0.0, dismiss_outside: true
+    }, .UsagePrefs(.VisibilityClose)) { mut v =>
+        up_visibility_body_model(s, mut v, 288.0, false, 12.0, std.f32.max(80.0, available))
+    }
+}
