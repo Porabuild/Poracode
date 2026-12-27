@@ -43,6 +43,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             match shot.scene {
                 "gh-actions"=>if !copy.gh_actions.open {fail .Bootstrap}
                 "project-settings"=>if !copy.project_options.open {fail .Bootstrap}
+                "pull-requests"=>if !copy.pullreq.open {fail .Bootstrap}
                 "automations"=>if !copy.automations.open {fail .Bootstrap}
                 "thread" | "thread-open" | "tools" | "tools-add" | "tools-servers" | "workflow"=>()
                 _=>{

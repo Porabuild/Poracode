@@ -39,6 +39,7 @@ pub enum Msg {
     Workflow { event:WorkflowAction }
     GitHubActions { event:GitHubActionsAction }
     ProjectOptions { event: ProjectOptionsAction }
+    PullRequests { event: PullRequestsAction }
     Automations { event:AutomationsAction }
     Meter { action:MeterAction }
     ExpandError
@@ -107,6 +108,7 @@ pub struct Model {
     pub pictures:Map<u32,Texture> = Map.new()
     pub voice_job:state.VoiceJob=state.VoiceJob.new()
     pub workflow:state.Workflow = state.Workflow.new()
+    pub pullreq:state.PullRequests=state.PullRequests.new()
     pub automations:Automations = Automations {}
     pub device_zone:str="UTC"
     pub gh_title:str=""
@@ -278,6 +280,7 @@ impl ui.App<Msg> for Model {
             .Workflow(event) => s.workflow_action(event)
             .GitHubActions(event) => s.update_gh_actions(event)
             .ProjectOptions(event) => s.update_project_options(event)
+            .PullRequests(event) => s.pullreq_action(event)
             .Automations(event) => s.automations_action(event)
             .Meter(action) => s.meter_action(action)
             .ExpandError => {

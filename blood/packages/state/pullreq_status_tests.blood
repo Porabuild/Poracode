@@ -1,0 +1,11 @@
+namespace state
+
+test "queue ETA rounds at display boundaries and uses localized time units" {
+    let samples:Vec<(f64,str)> = [(0.4,"1s"),(42.0,"42s"),(59.5,"1m"),(180.0,"3m"),(3600.0,"1h"),(5400.0,"1h 30m")]
+    for (seconds,label) in samples {
+        assert queue_eta(seconds,"en")==label
+    }
+    assert queue_eta(5400.0,"ja")=="1h 30m"
+    assert queue_eta(5400.0,"ko")=="1시간 30분"
+    assert queue_eta(5400.0,"de")=="1h 30 Min."
+}

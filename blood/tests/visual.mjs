@@ -24,7 +24,7 @@ const threadName = (scene) =>
   scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
 const onThread = (scene) =>
   rich(scene) || ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
-const utilityScenes = ["gh-actions", "project-settings", "automations"];
+const utilityScenes = ["gh-actions", "project-settings", "automations", "pull-requests"];
 const gitPane = (scene) => scene === "git" || scene === "diff";
 let profile;
 const buttons = {
@@ -272,7 +272,12 @@ async function browserCapture(client, dir, scene) {
     await select(back);
     if (!compact) await button(page, back).waitFor({ state: "hidden", timeout: 7000 });
   }
-  if (scene === "automations") {
+  if (scene === "pull-requests") {
+    if (compact) await select("More");
+    if (reference) await referenceThread(page, "Pull requests").click({ timeout: 7000 });
+    else await select("Pull requests");
+    await readyPullRequests(page, compact, viewport.width);
+  } else if (scene === "automations") {
     if (compact) await select("More");
     if (reference) await referenceThread(page, "Automations").click({ timeout: 7000 });
     else await select("Automations");
@@ -524,6 +529,12 @@ async function openWorkflow(page, reference) {
   else await button(page, "Builder").waitFor({ timeout: 7500 });
 }
 
+async function readyPullRequests(page, compact, width) {
+  const marker = compact ? "Filter and sort" : width < 890 ? "Return to app" : "Sort pull requests";
+  await button(page, marker).waitFor({ timeout: 7000 });
+  await referenceThread(page, "Loading pull requests").waitFor({ state: "hidden", timeout: 7000 });
+}
+
 async function readyAutomations(page, reference) {
   const marker = reference
     ? referenceThread(page, "Put an agent on a schedule")
@@ -575,7 +586,12 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await hidePanel.click({ timeout: 7000 });
       await hidePanel.waitFor({ state: "hidden", timeout: 7000 });
     }
-    if (scene === "automations") {
+    if (scene === "pull-requests") {
+      await electron.evaluate(() =>
+        window.__poracodeDev.stores.panel.getState().openPullRequestsOverlay(),
+      );
+      await readyPullRequests(electron, false, viewport.width);
+    } else if (scene === "automations") {
       await electron.evaluate(() => window.__poracodeDev.stores.app.getState().openSchedules());
       await readyAutomations(electron, true);
     } else if (scene === "project-settings") {
@@ -660,6 +676,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await captureControls(electron, file, true);
     return { file, label: "Electron" };
   } finally {
+    if (scene === "pull-requests")
+      await electron.evaluate(() =>
+        window.__poracodeDev.stores.panel.getState().closePullRequestsOverlay(),
+      );
     if (scene === "automations")
       await electron.evaluate(() =>
         window.__poracodeDev.stores.panel.getState().closeAutomationsOverlay(),

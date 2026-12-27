@@ -1,0 +1,159 @@
+namespace protocol
+
+priv fn merge_queue(row: std.json.Cursor) -> MergeQueue fails { std.json.Bad, Rejection } {
+    let state = text_field(row, "state")?
+    if state.is_empty() || state.len() > 64 { fail .Invalid }
+    MergeQueue {state,eta:opt_num(row,"estimatedTimeToMerge")?, position: opt_num(row, "position")? }
+}
+
+priv fn stack_membership(row: std.json.Cursor) -> StackMembership fails { std.json.Bad, Rejection } {
+    let kind = text_field(row, "kind")?
+    if kind.is_empty() || kind.len() > 32 { fail .Invalid }
+    let position = check_positive(row.field("position")?.as_u64()?)?
+    let size = check_positive(row.field("size")?.as_u64()?)?
+    let base = text_field(row, "base")?
+    if base.is_empty() || position > size { fail .Invalid }
+    StackMembership { kind, position, size, base, number: row.u64_or("number", 0)? }
+}
+
+priv fn pr_data(row: std.json.Cursor) -> PrData fails { std.json.Bad, Rejection } {
+    let number = check_positive(row.field("number")?.as_u64()?)?
+    let state = text_field(row, "state")?
+    if state != "open" && state != "draft" && state != "merged" && state != "closed" { fail .Invalid }
+    let title = text_field(row, "title")?
+    let url = text_field(row, "url")?
+    let base = text_field(row, "baseBranch")?
+    if url.len() > 8192 || base.is_empty() { fail .Invalid }
+    let queue: Option<MergeQueue> = if opt_obj(row, "mergeQueue")? is .Some(item) { .Some(merge_queue(item)?) } else { .None }
+    let stack: Option<StackMembership> = if opt_obj(row, "stack")? is .Some(item) { .Some(stack_membership(item)?) } else { .None }
+    let src: Option<Source> = if opt_obj(row, "source")? is .Some(item) { .Some(source(item)?) } else { .None }
+    let mergeable = row.str_or("mergeable", "")?
+    if !mergeable.is_empty() && mergeable != "MERGEABLE" && mergeable != "CONFLICTING" &&
+        mergeable != "UNKNOWN" { fail .Invalid }
+    let merge_state = row.str_or("mergeStateStatus", "")?
+    if !merge_state.is_empty() {
+        let known = match merge_state {
+            "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE" => true
+            _ => false
+        }
+        if !known { fail .Invalid }
+    }
+    PrData {
+        number, state, title, url, base_branch: base
+        is_draft: row.field("isDraft")?.as_bool()?
+        head_sha: row.str_or("headSha", "")?
+        is_cross_repository: row.bool_or("isCrossRepository", false)?
+        review_decision: row.str_or("reviewDecision", "")?
+        checks_status: row.str_or("checksStatus", "")?
+        mergeable, merge_state_status: merge_state
+        viewer_did_author: row.bool_or("viewerDidAuthor", false)?
+        is_merge_queue_enabled: pr_optional_bool(row, "isMergeQueueEnabled")? ?? false
+        is_in_merge_queue: pr_optional_bool(row, "isInMergeQueue")? ?? false
+        merge_queue: move queue, stack: move stack, updated_at: text_field(row, "updatedAt")?
+        source: move src
+    }
+}
+
+priv fn pr_summary(row: std.json.Cursor) -> PrSummary fails { std.json.Bad, Rejection } {
+    let author_value: Option<Author> = if opt_obj(row, "author")? is .Some(item) { .Some(author(item)?) } else { .None }
+    let labels_value: Vec<Label> = if opt_obj(row, "labels")? is .Some(items) { labels(items)? } else { [] }
+    let head_branch = text_field(row, "headBranch")?
+    let repository = text_field(row, "repository")?
+    PrSummary {
+        pr: pr_data(row.field("pr")?)?, head_branch, author: move author_value
+        additions: row.field("additions")?.as_i64()?
+        deletions: row.field("deletions")?.as_i64()?
+        repository, review_requested: row.field("reviewRequested")?.as_bool()?
+        labels: move labels_value
+    }
+}
+
+pub fn decode_list(data: str) -> ListResult fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let entries: Vec<PrSummary> = []
+    let items = row.field("pullRequests")?
+    while items.next_elem()? is .Some(item) {
+        if entries.len() >= 20000 { fail .Limit }
+        entries.push(pr_summary(item)?)
+    }
+    ListResult { entries: move entries, viewer_login: row.str_or("viewerLogin", "")? }
+}
+
+priv fn check(row: std.json.Cursor) -> Check fails { std.json.Bad } {
+    Check {
+        name: text_field(row, "name")?
+        state: text_field(row, "state")?
+        conclusion: text_field(row, "conclusion")?, started_at:row.str_or("startedAt","")?
+        completed_at:row.str_or("completedAt","")?,workflow_name:row.str_or("workflowName","")?
+        url: row.str_or("url", "")?
+    }
+}
+
+priv fn comment(row: std.json.Cursor) -> Comment fails { std.json.Bad, Rejection } {
+    let id = text_field(row, "id")?
+    if id.is_empty() { fail .Invalid }
+    Comment {
+        id, author: author(row.field("author")?)?, body: text_field(row, "body")?
+        created_at: text_field(row, "createdAt")?, url: row.str_or("url", "")?
+    }
+}
+
+priv fn review(row: std.json.Cursor) -> Review fails { std.json.Bad, Rejection } {
+    let state = text_field(row, "state")?
+    if state != "APPROVED" && state != "CHANGES_REQUESTED" && state != "COMMENTED" &&
+        state != "DISMISSED" && state != "PENDING" { fail .Invalid }
+    Review {
+        id: text_field(row, "id")?, author: author(row.field("author")?)?, state
+        body: text_field(row, "body")?, submitted_at: row.str_or("submittedAt", "")?
+        url: row.str_or("url", "")?
+    }
+}
+
+priv fn commit(row: std.json.Cursor) -> Commit fails { std.json.Bad, Rejection } {
+    let author_value: Option<Author> = if opt_obj(row, "author")? is .Some(item) { .Some(author(item)?) } else { .None }
+    Commit {
+        oid: text_field(row, "oid")?, abbreviated_oid: text_field(row, "abbreviatedOid")?
+        headline: text_field(row, "messageHeadline")?, message_body: row.str_or("messageBody", "")?
+        authored_date: text_field(row, "authoredDate")?, author: move author_value
+    }
+}
+
+priv fn reviewer(row: std.json.Cursor) -> Reviewer fails { std.json.Bad, Rejection } {
+    let id = text_field(row, "id")?
+    let login = text_field(row, "login")?
+    if id.is_empty() || login.is_empty() { fail .Invalid }
+    Reviewer { id, login, name: row.str_or("name", "")?, team: row.bool_or("team", false)? }
+}
+
+priv fn review_thread(row: std.json.Cursor) -> ReviewThread fails { std.json.Bad, Rejection } {
+    let comments: Vec<Comment> = []
+    let items = row.field("comments")?
+    while items.next_elem()? is .Some(item) {
+        if comments.len() >= 5000 { fail .Limit }
+        comments.push(comment(item)?)
+    }
+    ReviewThread {
+        id: text_field(row, "id")?
+        resolved: row.field("isResolved")?.as_bool()?
+        outdated: row.field("isOutdated")?.as_bool()?
+        path: row.str_or("path", "")?
+        line: opt_num(row, "line")?
+        side: row.str_or("side", "")?
+        comments: move comments
+    }
+}
+
+priv fn timeline_event(row: std.json.Cursor) -> TimelineEvent fails { std.json.Bad, Rejection } {
+    let id = text_field(row, "id")?
+    let kind = text_field(row, "kind")?
+    let created = text_field(row, "createdAt")?
+    if id.is_empty() || kind.is_empty() || kind.len() > 64 { fail .Invalid }
+    let actor_value: Option<Author> = if opt_obj(row, "actor")? is .Some(item) { .Some(author(item)?) } else { .None }
+    let label_value: Option<Label> = if opt_obj(row, "label")? is .Some(item) { .Some(label(item)?) } else { .None }
+    TimelineEvent {
+        id, kind, created_at: created, actor: move actor_value, label: move label_value
+        text: row.str_or("text", "")?, from_ref: row.str_or("fromRef", "")?
+        to_ref: row.str_or("toRef", "")?
+    }
+}

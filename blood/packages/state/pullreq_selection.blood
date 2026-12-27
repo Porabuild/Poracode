@@ -1,0 +1,180 @@
+namespace state
+
+/// Select one listed review and start its host reads. The row seeds the detail
+/// immediately; details/files/diff run in parallel and threads/stack follow the
+/// authoritative details answer.
+pub fn PullRequests.select_key(mut p: PullRequests, mut c: Connection, key: str, worktree_path: str) -> bool {
+    if !p.open || p.host != c.host_id || p.epoch != c.epoch || c.phase != .Live { return false }
+    let found = -1i64
+    for i in 0..p.entries.len() {
+        if protocol.entry_key(p.entries[i].clone()) == key { found = i.to_i64(); break }
+    }
+    if found < 0 { return false }
+    let entry = p.entries[found.to_u64()].clone()
+    reload_detail_pending(mut p, mut c)
+    p.detail_generation += 1
+    p.checkout.release(mut c)
+    p.selection+=1
+    p.link=""
+    p.checks_expanded=false
+    p.check_due=0
+    p.selected = true
+    p.selected_key = key.clone()
+    p.detail_project = entry.project.id.clone()
+    p.detail_location = entry.project.location.clone()
+    p.detail_number = entry.summary.pr.number
+    p.detail_pr_key = protocol.branch_pr_key(entry.project.id, entry.summary.head_branch)
+    p.detail_cache_key = "${entry.project.id}#${entry.summary.pr.number}"
+    p.detail_worktree = worktree_path.clone()
+    p.detail_skip_sync = true
+    p.detail_source = entry.summary.pr.source.clone()
+    p.detail_head = entry.summary.pr.head_sha.clone()
+    p.pr = .Some(entry.summary.pr.clone())
+    p.details = .None
+    p.detail_files.clear()
+    p.patch=Patch {}
+    p.limits=ReviewLimits {}
+    p.detail_threads.clear()
+    p.detail_stack = .None
+    p.load_error = ""
+    p.loading_detail = true
+    p.detail_loaded = false
+    p.content_ready = false
+    p.tab = .Summary
+    p.action_error = ""
+    p.action_notice = ""
+    p.retry_admin = false
+    p.retry_method = ""
+    p.editing_title = false
+    p.editing_body = false
+    p.review_open = false
+    p.comment_draft = ""
+    p.merge_method = ""
+    p.merge_bypass = false
+    p.merge_enqueue = false
+    p.merge_head = ""
+    p.merge_menu = false
+    p.state_menu = false
+    p.checkout_menu = false
+    p.more_menu = false
+    p.row_overrides.insert(p.detail_pr_key.clone(), entry.summary.pr.clone())
+    p.revision += 1
+    issue_detail_reads(mut p, mut c)
+    true
+}
+
+priv fn request_detail(mut p: PullRequests, mut c: Connection, kind: str) -> bool {
+    let operation = protocol.read_operation(p.detail_source, kind)
+    let payload: Option<str> = try protocol.read_payload(p.detail_source, p.detail_location, p.detail_number)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else { return false }
+    p.detail_pending.push(PrDetailPending {
+        token, generation: p.detail_generation, kind: kind.clone(), identity: detail_identity(p)
+    })
+    true
+}
+
+priv fn request_stack(mut p: PullRequests, mut c: Connection) -> bool {
+    let payload: Option<str> = try protocol.stack_payload(p.detail_source, p.detail_location, p.detail_number)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call("forgeGetPrStack", body)
+    let .Some(token) = ticket else { return false }
+    p.detail_pending.push(PrDetailPending {
+        token, generation: p.detail_generation, kind: "stack", identity: detail_identity(p)
+    })
+    true
+}
+
+priv fn issue_detail_reads(mut p: PullRequests, mut c: Connection) {
+    let details_ok = request_detail(mut p, mut c, "details")
+    let files_ok = request_detail(mut p, mut c, "files")
+    let diff_ok = request_detail(mut p, mut c, "diff")
+    if !(details_ok && files_ok && diff_ok) {
+        set_detail_error(mut p, mut c, "unavailable")
+    }
+}
+
+pub fn PullRequests.reload_detail(mut p: PullRequests, mut c: Connection) -> bool {
+    if !p.open || !p.selected || p.host != c.host_id || p.epoch != c.epoch || c.phase != .Live { return false }
+    reload_detail_pending(mut p, mut c)
+    p.detail_generation += 1
+    p.load_error = ""
+    p.loading_detail = true
+    p.content_ready = false
+    p.revision += 1
+    issue_detail_reads(mut p, mut c)
+    true
+}
+
+pub fn PullRequests.deselect(mut p: PullRequests, mut c: Connection) {
+    reload_detail_pending(mut p, mut c)
+    p.checkout.release(mut c)
+    p.selection+=1
+    p.link=""
+    p.checks_expanded=false
+    p.check_due=0
+    p.selected = false
+    p.selected_key = ""
+    p.detail_project = ""
+    p.detail_location = ""
+    p.detail_number = 0
+    p.detail_pr_key = ""
+    p.detail_cache_key = ""
+    p.detail_worktree = ""
+    p.detail_source = .None
+    p.detail_head = ""
+    p.pr = .None
+    p.details = .None
+    p.detail_files.clear()
+    p.patch=Patch {}
+    p.limits=ReviewLimits {}
+    p.detail_threads.clear()
+    p.detail_stack = .None
+    p.loading_detail = false
+    p.detail_loaded = false
+    p.content_ready = false
+    p.load_error = ""
+    p.merge_method = ""
+    p.merge_bypass = false
+    p.merge_enqueue = false
+    p.merge_head = ""
+    p.merge_menu = false
+    p.editing_title = false
+    p.editing_body = false
+    p.review_open = false
+    p.revision += 1
+}
+
+priv fn set_detail_error(mut p: PullRequests, mut c: Connection, message: str) {
+    for item in p.detail_pending { let _ = c.retract(item.token) }
+    p.detail_pending.clear()
+    p.load_error = message.clone()
+    p.loading_detail = false
+    p.detail_loaded = false
+    p.content_ready = false
+    p.revision += 1
+}
+
+priv fn check_merge_head(mut p: PullRequests) {
+    if p.retry_admin && p.current_head()!=p.retry_head {
+        p.retry_admin=false
+        p.retry_method=""
+        p.retry_head=""
+    }
+    if p.merge_method.is_empty() { return }
+    let head = if p.pr is .Some(value) { value.head_sha.clone() } else { "" }
+    if head != p.merge_head {
+        p.merge_method = ""
+        p.merge_bypass = false
+        p.merge_enqueue = false
+        p.merge_head = ""
+    }
+}
+
+priv fn selected_matches(p: PullRequests, project: str, number: u64, source_id: str) -> bool {
+    if !p.selected || p.detail_project != project || p.detail_number != number { return false }
+    let .Some(pr) = p.pr else { return false }
+    if pr.number != number { return false }
+    protocol.source_identity(p.detail_source) == source_id
+}

@@ -1,0 +1,199 @@
+namespace ui_app
+
+priv fn menu_surface(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
+    small: bool, width: f32, height: f32, right: bool, body: (mut ui.View<Msg>) -> ()) {
+    if small {
+        compact_layer(s, mut v, key, title, t, hero.Panel { height: height, padding: 12.0, gap: 4.0 }, true, Msg.PullRequests(.CloseMenu)) { mut v =>
+            v.scroll("menu-scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v => body(mut v) }
+        }
+    } else {
+        hero.popover(mut v, key, t, hero.Popover {
+            anchor: menu_anchor(width, right), width: 296.0, height: height, padding: 10.0, placement: .BottomStart
+        }, Msg.PullRequests(.CloseMenu)) { mut v => body(mut v) }
+    }
+}
+
+priv fn menu_title(s: Model, mut v: ui.View<Msg>, text: str, t: hero.theme.Theme) {
+    hero.text(mut v, "section", s.catalog.text(text), t, hero.Text { size: 10.5, muted: true, face: ui.FACE_SEMIBOLD })
+}
+
+priv fn menu_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme,
+    small: bool, active: bool, disabled: bool, move msg: Msg) {
+    action(mut v, key, label, label, t, ActionStyle {
+        height: if small { 44.0 } else { 32.0 }, active, disabled, size: 12.5
+        trailing: if active { .Some(.Check) } else { .None }
+    }, move msg)
+}
+
+priv fn filter_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+    let p = s.pullreq
+    menu_surface(s, mut v, "pullreq-filter-menu", s.catalog.text("Filter pull requests"), t, small, width, 680.0, false) { mut v =>
+        menu_title(s, mut v, "State", t)
+        menu_choice(s, mut v, "state-open", s.catalog.text("Open"), t, small, p.list_state == .Open, false, .PullRequests(.SetListState { state: .Open }))
+        menu_choice(s, mut v, "state-closed", s.catalog.text("Closed"), t, small, p.list_state == .Closed, false, .PullRequests(.SetListState { state: .Closed }))
+        menu_choice(s, mut v, "state-merged", s.catalog.text("Merged"), t, small, p.list_state == .Merged, false, .PullRequests(.SetListState { state: .Merged }))
+        menu_choice(s, mut v, "state-all", s.catalog.text("All"), t, small, p.list_state == .All, false, .PullRequests(.SetListState { state: .All }))
+        menu_title(s, mut v, "Drafts", t)
+        menu_choice(s, mut v, "draft-all", s.catalog.text("All"), t, small, p.filters.draft == .All, false, .PullRequests(.SetDraftFilter { value: .All }))
+        menu_choice(s, mut v, "draft-only", s.catalog.text("Drafts only"), t, small, p.filters.draft == .Only, false, .PullRequests(.SetDraftFilter { value: .Only }))
+        menu_choice(s, mut v, "draft-hide", s.catalog.text("Hide drafts"), t, small, p.filters.draft == .Hide, false, .PullRequests(.SetDraftFilter { value: .Hide }))
+        menu_title(s, mut v, "Review", t)
+        menu_choice(s, mut v, "review-all", s.catalog.text("All"), t, small, p.filters.review == .All, false, .PullRequests(.SetReviewFilter { value: .All }))
+        menu_choice(s, mut v, "review-approved", s.catalog.text("Approved"), t, small, p.filters.review == .Approved, false, .PullRequests(.SetReviewFilter { value: .Approved }))
+        menu_choice(s, mut v, "review-changes", s.catalog.text("Changes requested"), t, small, p.filters.review == .Changes, false, .PullRequests(.SetReviewFilter { value: .Changes }))
+        menu_choice(s, mut v, "review-required", s.catalog.text("Review required"), t, small, p.filters.review == .Required, false, .PullRequests(.SetReviewFilter { value: .Required }))
+        menu_choice(s, mut v, "review-none", s.catalog.text("No reviews"), t, small, p.filters.review == .NoReviews, false, .PullRequests(.SetReviewFilter { value: .NoReviews }))
+        menu_title(s, mut v, "Checks", t)
+        menu_choice(s, mut v, "checks-all", s.catalog.text("All"), t, small, p.filters.checks == .All, false, .PullRequests(.SetChecksFilter { value: .All }))
+        menu_choice(s, mut v, "checks-passing", s.catalog.text("Passing"), t, small, p.filters.checks == .Passing, false, .PullRequests(.SetChecksFilter { value: .Passing }))
+        menu_choice(s, mut v, "checks-failing", s.catalog.text("Failing"), t, small, p.filters.checks == .Failing, false, .PullRequests(.SetChecksFilter { value: .Failing }))
+        menu_choice(s, mut v, "checks-pending", s.catalog.text("Running"), t, small, p.filters.checks == .Pending, false, .PullRequests(.SetChecksFilter { value: .Pending }))
+        let usage = protocol.label_usage(p.entries.clone())
+        if !usage.is_empty() {
+            menu_title(s, mut v, "Labels", t)
+            for i in 0..usage.len() {
+                let item = usage[i]
+                v.col_at("label", i, ui.Box {}) { mut v =>
+                    menu_choice(s, mut v, "toggle", item.name, t, small, p.filters.labels.contains(item.name), false,
+                        .PullRequests(.ToggleLabel { name: item.name.clone() }))
+                }
+            }
+        }
+        if p.projects.len() > 1 {
+            menu_title(s, mut v, "Projects", t)
+            for i in 0..p.projects.len() {
+                let project = p.projects[i]
+                v.col_at("project", i, ui.Box {}) { mut v =>
+                    menu_choice(s, mut v, "toggle", project.name, t, small, !p.filters.hidden_projects.contains(project.id), false,
+                        .PullRequests(.ToggleProject { id: project.id.clone() }))
+                }
+            }
+        }
+        let accounts = p.account_options()
+        if accounts.len() > 1 {
+            menu_title(s, mut v, "Accounts", t)
+            for i in 0..accounts.len() {
+                let item = accounts[i].clone()
+                v.col_at("account", i, ui.Box {}) { mut v =>
+                    menu_choice(s, mut v, "toggle", item.label.clone(), t, small, !p.filters.hidden_accounts.contains(item.key.clone()), false,
+                        .PullRequests(.ToggleAccount { key: item.key.clone() }))
+                }
+            }
+        }
+        let count = protocol.filter_badge_count(p.list_state, p.filters.clone())
+        action(mut v, "clear", s.catalog.text("Clear filters"), s.catalog.text("Clear filters"), t, ActionStyle {
+            height: if small { 44.0 } else { 32.0 }, disabled: count == 0, size: 12.5
+        }, .PullRequests(.ClearFilters))
+    }
+}
+
+priv fn sort_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+    let p = s.pullreq
+    menu_surface(s, mut v, "pullreq-sort-menu", s.catalog.text("Sort pull requests"), t, small, width, 230.0, true) { mut v =>
+        menu_title(s, mut v, "Sort by", t)
+        menu_choice(s, mut v, "updated", s.catalog.text("Recently updated"), t, small, p.sort == .Updated, false, .PullRequests(.SetSort { sort: .Updated }))
+        menu_choice(s, mut v, "readiness", s.catalog.text("Merge readiness"), t, small, p.sort == .Readiness, false, .PullRequests(.SetSort { sort: .Readiness }))
+        menu_choice(s, mut v, "largest", s.catalog.text("Largest"), t, small, p.sort == .Largest, false, .PullRequests(.SetSort { sort: .Largest }))
+        menu_choice(s, mut v, "smallest", s.catalog.text("Smallest"), t, small, p.sort == .Smallest, false, .PullRequests(.SetSort { sort: .Smallest }))
+    }
+}
+
+priv fn state_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+    let items = state_items(s)
+    menu_surface(s, mut v, "pullreq-state-menu", s.catalog.text("Change state"), t, small, width, 230.0, false) { mut v =>
+        let p = s.pullreq
+        let busy = p.busy() || p.read_only()
+        for item in items {
+            let label = match item {
+                "dequeue" => s.catalog.text("Remove from merge queue")
+                "draft" => s.catalog.text("Convert to draft")
+                "close" => s.catalog.text("Close pull request")
+                "ready" => s.catalog.text("Ready for review")
+                _ => s.catalog.text("Reopen pull request")
+            }
+            let msg = match item {
+                "dequeue" => Msg.PullRequests(.Dequeue)
+                "draft" => Msg.PullRequests(.ConvertToDraft)
+                "close" => Msg.PullRequests(.ClosePr)
+                "ready" => Msg.PullRequests(.MarkReady)
+                _ => Msg.PullRequests(.ReopenPr)
+            }
+            menu_choice(s, mut v, item.clone(), label.to_owned(), t, small, false, busy, msg)
+        }
+        if items.is_empty() {
+            hero.text(mut v, "empty", s.catalog.text("No state changes"), t, hero.Text { size: 12.0, muted: true })
+        }
+    }
+}
+
+priv fn checkout_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+    let p = s.pullreq
+    let availability = p.checkout_availability(s.connection)
+    let busy = p.busy() || p.read_only()
+    menu_surface(s, mut v, "pullreq-checkout-menu", s.catalog.text("Check out"), t, small, width, 320.0, true) { mut v =>
+        let worktrees=p.checkout.repo.worktrees
+        if availability.existing is .Some(index) && index < worktrees.len() {
+            let tree = worktrees[index]
+            let label = s.catalog.text("Open existing worktree")
+            let reason = if availability.open_existing.enabled { "" } else { protocol.checkout_reason_label(availability.open_existing.reason) }
+            menu_choice(s, mut v, "open-existing", "${label.to_owned()} · ${tree.path}", t, small, false, busy || !availability.open_existing.enabled,
+                .PullRequests(.CheckoutExisting))
+            if !reason.is_empty() { hero.text(mut v, "existing-reason", reason, t, hero.Text { size: 11.0, muted: true }) }
+        }
+        menu_choice(s,mut v,"new",s.catalog.text("Check out in a new worktree"),t,small,false,
+            busy || !availability.new_worktree.enabled || !p.checkout.repo.status.repo,.PullRequests(.CheckoutNew))
+        let repo_label = s.catalog.text("Check out in this repository")
+        menu_choice(s, mut v, "repository", repo_label, t, small, false, busy || !availability.in_repository.enabled,
+            .PullRequests(.CheckoutRepository))
+        if !availability.in_repository.enabled {
+            hero.text(mut v, "repo-reason", protocol.checkout_reason_label(availability.in_repository.reason), t, hero.Text { size: 11.0, muted: true, width: .Fill })
+        }
+    }
+}
+
+priv fn more_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+    let p = s.pullreq
+    let busy = p.busy()
+    menu_surface(s, mut v, "pullreq-more-menu", s.catalog.text("More actions"), t, small, width, 300.0, true) { mut v =>
+        if p.can_edit_pr() {
+            menu_choice(s, mut v, "edit-title", s.catalog.text("Edit title"), t, small, false, busy, .PullRequests(.BeginEditTitle))
+            menu_choice(s, mut v, "edit-body", s.catalog.text("Edit description"), t, small, false, busy, .PullRequests(.BeginEditBody))
+        }
+                let copy_disabled = if p.pr is .Some(pr) { pr.url.is_empty() } else { true }
+        menu_choice(s, mut v, "copy-link", s.catalog.text("Copy link"), t, small, false, copy_disabled, .PullRequests(.CopyLink))
+        menu_choice(s, mut v, "copy-number", s.catalog.text("Copy number"), t, small, false, false, .PullRequests(.CopyNumber))
+        menu_choice(s, mut v, "refresh", s.catalog.text("Refresh"), t, small, false, false, .PullRequests(.RefreshDetail))
+        if can_review(s) {
+            menu_choice(s, mut v, "review", s.catalog.text("Review changes"), t, small, false, busy || p.read_only(), .PullRequests(.ToggleReview))
+        }
+    }
+}
+
+priv fn merge_menu(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, width: f32) {
+    let p = s.pullreq
+    let ready = p.readiness()
+    let busy = p.busy() || p.read_only()
+    menu_surface(s, mut v, "pullreq-merge-menu", s.catalog.text("Merge method"), t, small, width, 290.0, true) { mut v =>
+        if ready.supports_merge_queue {
+            let enq_label = s.catalog.text("Add to merge queue")
+            menu_choice(s, mut v, "enqueue", enq_label, t, small, false, p.enqueue_disabled(), .PullRequests(.AskEnqueue))
+        }
+        let order: Vec<str> = []
+        order.push(ready.preferred.clone())
+        for candidate in protocol.merge_methods() {
+            if candidate != ready.preferred { order.push(candidate.clone()) }
+        }
+        for method in order {
+            let method_name = method.clone()
+            let label = s.catalog.text(match method_name.clone() {
+                "merge" => "Merge commit"
+                "rebase" => "Rebase and merge"
+                _ => "Squash and merge"
+            })
+            let offered = ready.merge_methods.contains(method_name.clone())
+            let disabled = busy || !offered || (ready.is_blocked && !ready.can_bypass && !ready.uses_queue)
+            menu_choice(s, mut v, "method-${method_name}", label.to_owned(), t, small, false, disabled,
+                .PullRequests(.Merge { method: method_name }))
+        }
+    }
+}

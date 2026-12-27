@@ -1,0 +1,169 @@
+namespace ui_app
+
+priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq
+    let .Some(details) = p.details else { return }
+    let ready = p.readiness()
+    // Description.
+    v.col("description", ui.Box { gap: 3.0, pad: ui.Insets.xy(2.0, 4.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            hero.text(mut v, "label", s.catalog.text("Description"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
+            if p.can_edit_pr() {
+                let label = s.catalog.text("Edit description")
+                action(mut v, "edit-body", label, s.catalog.text("Edit"), t, ActionStyle {
+                    icon: .Some(.Pencil), height: 24.0, size: 11.0, muted: true
+                }, .PullRequests(.BeginEditBody))
+            }
+        }
+        if details.body.trim().is_empty() {
+            hero.text(mut v, "empty", s.catalog.text("No description provided."), t, hero.Text { size: 12.0, muted: true, width: .Fill })
+        } else {
+            hero.text(mut v, "body", details.body, t, hero.Text { size: 12.5, width: .Fill, line_height: 19.0 })
+        }
+    }
+    // Merge status / checks / labels / reviewers.
+    v.col("status", ui.Box { gap: 3.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style {
+        bg: .Some(hero.ink(t.surface)), radius: 8.0
+    }) }) { mut v =>
+        v.row("state", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            hero.hero_icon(mut v, "icon", state_glyph(if p.pr is .Some(pr) { pr.state.clone() } else { "open" },
+                if p.pr is .Some(pr) { pr.is_draft } else { false }, ready.is_in_merge_queue), 14.0, tone_ink(t, ready.tone), "")
+            let label = if ready.is_in_merge_queue && p.pr is .Some(pr) && pr.merge_queue is .Some(queue) &&
+                queue.position is .Some(position) && position > 0 { "${ready.status_label} #$position" } else { ready.status_label.clone() }
+            hero.text(mut v, "label", label, t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
+            hero.text(mut v, "mergeable", details.head_branch, t, hero.Text { size: 11.0, muted: true })
+        }
+        if ready.is_blocked && !ready.block_reason.is_empty() {
+            hero.text(mut v, "reason", ready.block_reason, t, hero.Text { size: 11.5, color: .Some(if ready.is_soft_block { t.warning } else { t.danger }), width: .Fill })
+        }
+        if details.merge_queue_removed {
+            let reason=protocol.queue_removed_message(details.merge_queue_removal_reason,false)
+            hero.text(mut v,"removed",s.catalog.text(reason),t,hero.Text {size:11.5,color:.Some(t.warning),width:.Fill})
+        } else if ready.is_in_merge_queue && details.merge_queue is .Some(queue) {
+            let message=s.catalog.text(protocol.queue_state_message(queue.state)).to_owned()
+            if queue.eta is .Some(seconds) {message.push(" · ${state.queue_eta(seconds.to_f64(),s.catalog.locale)}")}
+            hero.text(mut v,"queue",message,t,hero.Text {size:11.5,width:.Fill,muted:true})
+        }
+        if !details.labels.is_empty() {
+            v.row("labels", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                hero.text(mut v, "label", s.catalog.text("Labels"), t, hero.Text { size: 11.0, muted: true })
+                for i in 0..details.labels.len() {
+                    v.col_ix(i,ui.Box {w:.Hug}) {mut v=>
+                        hero.text(mut v,"chip",details.labels[i].name,t,hero.Text {size:11.0,color:.Some(t.accent)})
+                    }
+                }
+            }
+        }
+        if !details.requested_reviewers.is_empty() {
+            let logins = std.text.join(details.requested_reviewers.map { item => item.login.clone() }, ", ")
+            hero.text(mut v, "reviewers", "${s.catalog.text("Reviewers")}: $logins", t, hero.Text { size: 11.0, muted: true, width: .Fill })
+        }
+        pullreq_checks(s,mut v,t,details.checks)
+    }
+    // Conversation: comments, reviews and threads.
+    let activity_count = pullreq_tab_count(s)
+    v.col("conversation", ui.Box { gap: 4.0 }) { mut v =>
+        hero.text(mut v, "title", s.catalog.text("Conversation"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+        if activity_count == 0 {
+            hero.text(mut v, "empty", s.catalog.text("No activity yet."), t, hero.Text { size: 12.0, muted: true })
+        }
+        for i in 0..details.comments.len() {
+            let comment = details.comments[i]
+            v.col_at("comment", i, ui.Box { gap: 1.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 6.0 }) }) { mut v =>
+                hero.text(mut v, "author", comment.author.login, t, hero.Text { size: 11.5, face: ui.FACE_MEDIUM })
+                hero.text(mut v, "body", comment.body, t, hero.Text { size: 12.0, width: .Fill, line_height: 18.0 })
+            }
+        }
+        let review_slot = 0u64
+        for review in details.reviews {
+            if review.body.is_empty() && review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" { continue }
+            v.col_at("review", review_slot, ui.Box { gap: 1.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 6.0 }) }) { mut v =>
+                hero.text(mut v, "author", "${review.author.login} · ${review.state}", t, hero.Text { size: 11.5, face: ui.FACE_MEDIUM })
+                if !review.body.is_empty() {
+                    hero.text(mut v, "body", review.body, t, hero.Text { size: 12.0, width: .Fill, line_height: 18.0 })
+                }
+            }
+            review_slot += 1
+        }
+        for i in 0..details.threads.len() {
+            let thread = details.threads[i]
+            v.col_at("thread", i, ui.Box { gap: 1.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 6.0 }) }) { mut v =>
+                let where_text = if thread.path.is_empty() { s.catalog.text("Review thread").to_owned() }
+                    else if thread.line is .Some(line) { "${thread.path}:$line" } else { thread.path.clone() }
+                hero.text(mut v, "path", where_text, t, hero.Text { size: 11.0, muted: true })
+                for j in 0..thread.comments.len() {
+                    let comment=thread.comments[j]
+                    v.col_ix(j,ui.Box {gap:2.0}) {mut v=>
+                        hero.text(mut v,"author",comment.author.login,t,hero.Text {size:11.5,face:ui.FACE_MEDIUM})
+                        hero.text(mut v,"body",comment.body,t,hero.Text {size:12.0,width:.Fill,line_height:18.0})
+                    }
+                }
+            }
+        }
+        // Comment composer.
+        v.row("comment-form", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            let hint = s.catalog.text("Leave a comment")
+            hero.input(mut v, "comment", hint, p.comment_draft.clone(), t, hero.Input { size: .Sm, disabled: p.busy() || p.read_only() }) { move value => .PullRequests(.CommentDraft { value }) }
+            let label = s.catalog.text("Comment")
+            hero.button(mut v, "comment-submit", label, t, hero.Button {
+                size: .Sm, variant: .Tertiary, disabled: p.comment_draft.trim_view().is_empty() || p.busy() || p.read_only()
+                pending: p.action_kind == "comment"
+            }, .PullRequests(.SubmitComment))
+        }
+    }
+    let _ = small
+}
+
+priv fn timeline_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let _ = small
+    let p = s.pullreq
+    let .Some(details) = p.details else { return }
+    if details.commits.is_empty() && details.reviews.is_empty() && details.events.is_empty() && details.comments.is_empty() {
+        hero.text(mut v, "empty", s.catalog.text("No activity yet."), t, hero.Text { size: 12.0, muted: true })
+        return
+    }
+    if !details.commits.is_empty() {
+        v.col("commits", ui.Box { gap: 3.0 }) { mut v =>
+            hero.text(mut v, "title", s.catalog.text("Commits"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+            for i in 0..std.num.min(details.commits.len(),p.limits.commits) {
+                let commit = details.commits[i]
+                v.col_ix(i, ui.Box { gap: 1.0, pad: ui.Insets.xy(2.0, 3.0) }) { mut v =>
+                    hero.text(mut v, "headline", commit.headline, t, hero.Text { size: 12.5, face: ui.FACE_MEDIUM, width: .Fill })
+                    let who = if commit.author is .Some(author) { author.login.clone() } else { "" }
+                    hero.text(mut v, "meta", "${commit.abbreviated_oid} · $who · ${short_date(commit.authored_date)}", t, hero.Text { size: 11.0, muted: true })
+                }
+            }
+            if details.commits.len()>p.limits.commits {more_review(s,mut v,t,.Commits)}
+        }
+    }
+    if !details.events.is_empty() {
+        v.col("events", ui.Box { gap: 3.0 }) { mut v =>
+            hero.text(mut v, "title", s.catalog.text("Events"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+            for i in 0..std.num.min(details.events.len(),p.limits.events) {
+                let event = details.events[i]
+                let actor = if event.actor is .Some(value) { value.login.clone() } else { "" }
+                let text = if !event.text.is_empty() { event.text.clone() } else if event.label is .Some(label) { label.name.clone() } else { event.kind.clone() }
+                v.row_ix(i, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    hero.text(mut v, "text", "${actor} ${text}", t, hero.Text { size: 12.0, width: .Fill })
+                    hero.text(mut v, "date", short_date(event.created_at), t, hero.Text { size: 10.5, muted: true })
+                }
+            }
+            if details.events.len()>p.limits.events {more_review(s,mut v,t,.Events)}
+        }
+    }
+    if !details.reviews.is_empty() {
+        v.col("reviews", ui.Box { gap: 3.0 }) { mut v =>
+            hero.text(mut v, "title", s.catalog.text("Reviews"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+            for i in 0..std.num.min(details.reviews.len(),p.limits.reviews) {
+                let review = details.reviews[i]
+                v.col_ix(i, ui.Box { gap: 1.0 }) { mut v =>
+                    hero.text(mut v, "author", "${review.author.login} · ${review.state}", t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM })
+                    if !review.body.is_empty() {
+                        hero.text(mut v, "body", review.body, t, hero.Text { size: 12.0, width: .Fill })
+                    }
+                }
+            }
+            if details.reviews.len()>p.limits.reviews {more_review(s,mut v,t,.Reviews)}
+        }
+    }
+}

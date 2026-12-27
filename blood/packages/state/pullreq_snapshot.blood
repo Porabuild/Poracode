@@ -1,0 +1,73 @@
+namespace state
+
+priv fn row_matches(p: PullRequests, pr_key: str, number: u64, source_id: str) -> bool {
+    let .Some(current) = p.row_overrides.get_view(pr_key) else { return false }
+    if current.number != number { return false }
+    protocol.source_identity(current.source) == source_id
+}
+
+priv fn set_row(mut p: PullRequests, pr_key: str, number: u64, source_id: str, next: protocol.PrData) {
+    if row_matches(p, pr_key, number, source_id) {
+        p.row_overrides.insert(pr_key.clone(), next.clone())
+    }
+}
+
+priv fn patch_pr(mut p: PullRequests, action: PrActionPending, state_value: str, draft_flag: i8,
+    queue_flag: i8, clear_queue: bool, enable_queue: bool, title_override: str, body_override: str) {
+    let .Some(previous) = p.row_overrides.get_view(action.pr_key) else { return }
+    let current = previous.to_owned()
+    if current.number != action.number { return }
+    if protocol.source_identity(current.source) != action.source_id { return }
+    let next = current.clone()
+    if !state_value.is_empty() { next.state = state_value.clone() }
+    if draft_flag > 0 { next.is_draft = true } else if draft_flag < 0 { next.is_draft = false }
+    if queue_flag > 0 { next.is_in_merge_queue = true } else if queue_flag < 0 { next.is_in_merge_queue = false }
+    if clear_queue { next.merge_queue = .None }
+    if enable_queue { next.is_merge_queue_enabled = true }
+    if !title_override.is_empty() { next.title = title_override.clone() }
+    p.row_overrides.insert(action.pr_key.clone(), next.clone())
+    if selected_matches(p, action.project, action.number, action.source_id) {
+        p.pr = .Some(next.clone())
+        if p.details is .Some(details) {
+            let copy = details.clone()
+            if !state_value.is_empty() {
+                if state_value == "open" && copy.is_in_merge_queue is .Some(true) { copy.is_in_merge_queue = .Some(true) }
+            }
+            if queue_flag > 0 { copy.is_in_merge_queue = .Some(true) }
+            else if queue_flag < 0 { copy.is_in_merge_queue = .Some(false); copy.merge_queue = .None }
+            if clear_queue { copy.merge_queue = .None }
+            if !title_override.is_empty() { copy.title = title_override.clone() }
+            if !body_override.is_empty() { copy.body = body_override.clone() }
+            p.details = .Some(copy)
+        }
+        check_merge_head(mut p)
+    }
+}
+
+priv fn restore_pr(mut p: PullRequests, action: PrActionPending) {
+    let .Some(previous) = action.previous else { return }
+    set_row(mut p, action.pr_key, action.number, action.source_id, previous)
+    if selected_matches(p, action.project, action.number, action.source_id) {
+        p.pr = .Some(previous.clone())
+        check_merge_head(mut p)
+    }
+}
+
+// ---- Merge flow ----
+
+pub fn PullRequests.readiness(p: PullRequests) -> protocol.PrReadiness {
+    let .Some(pr) = p.pr else {
+        return protocol.PrReadiness { admin_merge: false, status_label: "Open" }
+    }
+    let checks: Vec<protocol.Check> = if p.details is .Some(d) { d.checks.clone() } else { [] }
+    let queue_enabled: Option<bool> = if p.details is .Some(d) { d.is_merge_queue_enabled } else { .None }
+    let in_queue: Option<bool> = if p.details is .Some(d) { d.is_in_merge_queue } else { .None }
+    let source: Option<protocol.Source> = if p.details is .Some(d) {
+        if d.source is .Some(value) { .Some(value.clone()) } else { p.detail_source.clone() }
+    } else { p.detail_source.clone() }
+    protocol.readiness(pr, checks, queue_enabled, in_queue, source, p.preferred_merge)
+}
+
+pub fn PullRequests.busy(p: PullRequests) -> bool {
+    p.action.is_some() || p.checkout.active()
+}

@@ -1,0 +1,135 @@
+namespace state
+
+priv fn cache_key(host: str, state_value: protocol.PrListState, project: str, location: str) -> str {
+    "$host\x00${protocol.PrListState.wire(state_value)}\x00$project\x00$location"
+}
+
+priv fn cache_find(p: PullRequests, host: str, state_value: protocol.PrListState,
+    project: str, location: str, now: i64) -> Option<protocol.ListResult> {
+    for item in p.cache {
+        if item.host == host && item.state == state_value && item.project == project &&
+            item.location == location {
+            if now > 0 && item.at > 0 && now > item.at && now - item.at > 600000 { return .None }
+            return .Some(item.result.clone())
+        }
+    }
+    .None
+}
+
+priv fn cache_store(mut p: PullRequests, host: str, state_value: protocol.PrListState,
+    project: str, location: str, now: i64, result: protocol.ListResult) {
+    let found = -1i64
+    for i in 0..p.cache.len() {
+        let item = p.cache[i]
+        if item.host == host && item.state == state_value && item.project == project &&
+            item.location == location { found = i.to_i64(); break }
+    }
+    if found >= 0 {
+        p.cache[found.to_u64()] = PrListCache {
+            at: now, host: host.clone(), project: project.clone(), location: location.clone()
+            state: state_value, result: result.clone()
+        }
+        return
+    }
+    if p.cache.len() >= 64 { let _ = p.cache.try_remove(0) }
+    p.cache.push(PrListCache {
+        at: now, host: host.clone(), project: project.clone(), location: location.clone()
+        state: state_value, result: result.clone()
+    })
+}
+
+priv fn rebuild_entries(mut p: PullRequests, c: Connection) {
+    let entries: Vec<protocol.PrEntry> = []
+    for project in p.projects {
+        let .Some(result) = p.results.get_view(project.id) else { continue }
+        let viewer = if p.viewers.get_view(project.id) is .Some(value) { value.to_owned() } else { "" }
+        for original in result.entries {
+            let summary = original.clone()
+            let pr_key = protocol.branch_pr_key(project.id, summary.head_branch)
+            let row_pr = summary.pr.clone()
+            let chosen = if p.row_overrides.get_view(pr_key) is .Some(current) && current.number == row_pr.number &&
+                protocol.source_identity(current.source)==protocol.source_identity(row_pr.source) {
+                current.to_owned()
+            } else { row_pr.clone() }
+            if p.list_state != .All {
+                let effective = if chosen.state == "draft" { "open" } else { chosen.state.clone() }
+                if effective != protocol.PrListState.wire(p.list_state) { continue }
+            }
+            let next_summary = summary.clone()
+            next_summary.pr = chosen
+            let account = protocol.account_key(next_summary, viewer)
+            entries.push(protocol.PrEntry { project: project.clone(), summary: next_summary, account })
+        }
+    }
+    p.entries = protocol.dedupe_entries(entries, p.projects)
+    let _ = c
+}
+
+/// Re-read the list for the current state. Existing rows stay visible while the
+/// per-project requests run; stale replies from the previous generation are
+/// released before the new calls are queued.
+pub fn PullRequests.refresh_list(mut p: PullRequests, mut c: Connection) -> bool {
+    if !p.open || p.host != c.host_id || p.epoch != c.epoch || c.phase != .Live { return false }
+    for item in p.list_pending { let _ = c.retract(item.token) }
+    p.list_pending.clear()
+    p.list_generation += 1
+    p.failures.clear()
+    p.projects = eligible_projects(p, c)
+    let projects = p.projects.clone()
+    // Drop results for projects no longer in the eligible set.
+    p.results.clear()
+    p.viewers.clear()
+    for project in projects {
+        if cache_find(p, p.host, p.list_state, project.id, project.location, c.wall_ms) is .Some(cached) {
+            let viewer = cached.viewer_login.clone()
+            p.results.insert(project.id.clone(), cached)
+            p.viewers.insert(project.id.clone(), viewer)
+        }
+    }
+    p.next_project=0
+    fill_pull_request_reads(mut p,mut c)
+    let missing_row=p.projects.any {project=> !p.results.contains(project.id)}
+    p.loading_rows=p.loading && missing_row
+    rebuild_entries(mut p,c)
+    p.revision+=1
+    true
+}
+
+// Leave capacity for user interactions and detail reads. Retry admission on
+// the next receipt instead of misreporting a full connection as a scope denial.
+fn fill_pull_request_reads(mut p:PullRequests,mut c:Connection) {
+    let operation=protocol.list_operation(p.list_state)
+    let generation=p.list_generation
+    while p.next_project<p.projects.len() && p.list_pending.len()<6 && c.jobs.len()<32 {
+        let project=p.projects[p.next_project]
+        p.next_project+=1
+        let payload = protocol.list_payload(p.list_state, project.location)
+        let ticket: Option<u64> = try c.call(operation, payload)
+        if ticket is .Some(token) {
+            p.list_pending.push(PrListPending {
+                token, generation, project: project.id.clone(), operation: operation.clone(), state: p.list_state
+            })
+        } else {
+            p.failures.push(protocol.PrFailure {
+                project_id: project.id.clone(), project_name: project.name.clone(), message: "Permission denied"
+            })
+        }
+    }
+    p.loading= !p.list_pending.is_empty() || p.next_project<p.projects.len()
+}
+
+pub fn PullRequests.set_list_state(mut p: PullRequests, mut c: Connection, value: protocol.PrListState) -> bool {
+    if p.list_state == value { return false }
+    for item in p.list_pending { let _ = c.retract(item.token) }
+    p.list_pending.clear()
+    p.list_state = value
+    p.results.clear()
+    p.viewers.clear()
+    p.failures.clear()
+    p.entries.clear()
+    p.loading = false
+    p.loading_rows = false
+    p.revision += 1
+    p.refresh_list(mut c)
+    true
+}

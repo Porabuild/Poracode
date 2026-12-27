@@ -195,7 +195,9 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         if model.releases.reload {
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
+        let pre_tick=model.pullreq.revision
         model.tick_reads(std.sys.Clock.now()/1000000)
+        if pre_tick!=model.pullreq.revision {scene.invalidate()}
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
         model.track_controls(scene)

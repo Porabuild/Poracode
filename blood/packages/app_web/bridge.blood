@@ -84,7 +84,9 @@ pub fn deadline(handle:u64) -> u64 {
 pub fn tick_reads(handle:u64,now_ms:u64) {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
     defer { std.hot.box_put<State>(handle,move s) }
+    let revision=s.model.pullreq.revision
     s.model.tick_reads(now_ms)
+    if revision!=s.model.pullreq.revision {s.surface.win.invalidate()}
 }
 
 @export("poracode_next")

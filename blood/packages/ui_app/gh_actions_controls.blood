@@ -90,15 +90,7 @@ priv fn gh_ui_host(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,phone:bool) {
         gap:if phone {8.0} else {6.0},align:.Center,pad:ui.Insets.xy(if phone {16.0} else {8.0},0.0)
         style:v.style(ui.Style {bg:.Some(background),radius:22.0,border:.Some(hero.ink(t.border)),border_w:border})
     }) {mut v=>
-        v.stack("machine-icon",ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
-            hero.hero_icon(mut v,"host",.Server,side,t.muted,"")
-            v.col("status",ui.Box {h:.Fill,justify:.End,align:.End}) {mut v=>
-                let ink=if s.connection.phase==.Live {t.success} else {t.muted}
-                v.col("dot",ui.Box {w:.Fixed(5.0),h:.Fixed(5.0),style:v.style(ui.Style {
-                    radius:2.5,bg:.Some(hero.ink(ink))
-                })}) {mut _v=>}
-            }
-        }
+        utility_machine_icon(s,mut v,t,side,t.muted)
         let color=if phone {t.foreground} else {t.muted}
         v.text_box("host-name",s.connection.label,.Fill,.Fixed(20.0),v.style(ui.Style {
             font:ui.Font {size_pt:if phone {14.0} else {12.0},face:ui.FACE_MEDIUM,explicit_face:true},

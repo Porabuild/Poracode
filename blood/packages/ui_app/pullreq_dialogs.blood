@@ -1,0 +1,110 @@
+namespace ui_app
+
+priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq
+    let method = p.active_merge_method()
+    if method.is_empty() { return }
+    let ready = p.readiness()
+    let enqueue = p.will_enqueue()
+    let title = if enqueue { s.catalog.text("Add to merge queue").to_owned() }
+        else { s.catalog.text(match method { "merge" => "Merge commit", "rebase" => "Rebase and merge", _ => "Squash and merge" }).to_owned() }
+    let panel = hero.Panel { header_icon: .Some(.GitMerge), padding: 16.0, gap: 10.0, close_button: false }
+    modal(s, mut v, "pullreq-merge", title, t, panel, Msg.PullRequests(.DismissMerge)) { mut v =>
+        let body_text = if enqueue {
+            s.catalog.text("Adds this pull request to the merge queue so checks run against the latest base branch before merging.")
+        } else {
+            s.catalog.text("The review's changes are merged into its base branch. This cannot be undone here.")
+        }
+        hero.text(mut v, "detail", body_text, t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
+        if ready.is_blocked && (!enqueue || ready.can_bypass) {
+            if !ready.block_reason.is_empty() {
+                hero.text(mut v, "reason", ready.block_reason, t, hero.Text {
+                    size: 12.0, width: .Fill
+                    color: .Some(if ready.is_soft_block { t.warning } else { t.danger })
+                })
+            }
+            if ready.can_bypass {
+                hero.switch(mut v, "bypass", s.catalog.text("Bypass branch protection (admin merge)"), p.merge_bypass, t,
+                    hero.Choice { size: .Sm }, .PullRequests(.ToggleBypass))
+            }
+        }
+        if !p.action_error.is_empty() {
+            hero.field_error(mut v, "error", p.action_error, t)
+            if p.retry_admin {
+                hero.button(mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
+                    hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
+            }
+        }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
+            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .PullRequests(.DismissMerge))
+            let confirm_label = if enqueue { s.catalog.text("Add to merge queue") } else { s.catalog.text("Confirm merge") }
+            hero.button(mut v, "confirm", confirm_label, t, hero.Button {
+                variant: .Primary, size: .Sm, disabled: p.confirm_disabled(), pending: p.busy()
+            }, .PullRequests(.ConfirmMerge))
+        }
+    }
+    let _ = small
+}
+
+priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq
+    let editing_title = p.editing_title
+    let title = if editing_title { s.catalog.text("Edit title") } else { s.catalog.text("Edit description") }
+    let panel = hero.Panel { header_icon: .Some(.Pencil), padding: 16.0, gap: 10.0 }
+    modal(s, mut v, "pullreq-edit", title, t, panel, Msg.PullRequests(.CancelEdit)) { mut v =>
+        if editing_title {
+            hero.input(mut v, "title", s.catalog.text("Title"), p.edit_title.clone(), t, hero.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.EditTitle { value }) }
+        } else {
+            hero.input(mut v, "description", s.catalog.text("Description"), p.edit_body.clone(), t, hero.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.EditBody { value }) }
+        }
+        if !p.action_error.is_empty() { hero.field_error(mut v, "error", p.action_error, t) }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.CancelEdit))
+            hero.button(mut v, "save", s.catalog.text("Save"), t, hero.Button {
+                variant: .Primary, size: .Sm, pending: p.busy()
+                disabled: p.busy() || (editing_title && p.edit_title.trim_view().is_empty())
+            }, .PullRequests(.SaveEdit))
+        }
+    }
+    let _ = small
+}
+
+priv fn review_choice(s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: hero.theme.Theme) {
+    let p = s.pullreq
+    let ready = p.readiness()
+    let allowed = if value == "approve" { ready.can_approve }
+        else if value == "request-changes" { ready.can_request_changes }
+        else { ready.can_comment_review }
+    let active = p.review_decision == value
+    action(mut v, key, s.catalog.text(label), s.catalog.text(label), t, ActionStyle {
+        height: 34.0, active, muted: !active, disabled: !allowed, center: true
+        face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    }, .PullRequests(.SetReviewDecision { value: value.clone() }))
+}
+
+priv fn review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq
+    let panel = hero.Panel { header_icon: .Some(.MessageSquare), padding: 16.0, gap: 10.0 }
+    let title = s.catalog.text("Review changes")
+    modal(s, mut v, "pullreq-review", title, t, panel, Msg.PullRequests(.ToggleReview)) { mut v =>
+        v.row("decisions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            review_choice(s, mut v, "comment", "Comment", "comment", t)
+            review_choice(s, mut v, "approve", "Approve", "approve", t)
+            review_choice(s, mut v, "changes", "Request changes", "request-changes", t)
+        }
+        hero.input(mut v, "body", s.catalog.text("Review summary"), p.review_body.clone(), t, hero.Input { size: .Lg, disabled: p.busy() }) { move value => .PullRequests(.SetReviewBody { value }) }
+        let requires_body = p.review_decision == "request-changes" || p.review_decision == "comment"
+        if requires_body && p.review_body.trim_view().is_empty() {
+            hero.text(mut v, "hint", s.catalog.text("A review or comment body is required."), t, hero.Text { size: 11.5, muted: true })
+        }
+        if !p.action_error.is_empty() { hero.field_error(mut v, "error", p.action_error, t) }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.ToggleReview))
+            let disabled = p.busy() || p.read_only() || (requires_body && p.review_body.trim_view().is_empty())
+            hero.button(mut v, "submit", s.catalog.text("Submit review"), t, hero.Button {
+                variant: .Primary, size: .Sm, disabled, pending: p.action_kind == "review"
+            }, .PullRequests(.SubmitReview))
+        }
+    }
+    let _ = small
+}

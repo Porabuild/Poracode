@@ -130,23 +130,29 @@ pub fn git_status(row: std.json.Cursor) -> GitStatus fails { std.json.Bad, Rejec
     move status
 }
 
+pub fn read_branches(mut result:RepoSnapshot,branch_list:std.json.Cursor) fails {std.json.Bad,Rejection} {
+    result.main = branch_list.str_or("defaultBranch", "")?
+    result.current = branch_list.field("current")?.as_str()?
+    let rows:Vec<Branch> = []
+    let branches = branch_list.field("branches")?
+    while branches.next_elem()? is .Some(branch) {
+        if rows.len() >= 250000 { fail .Limit }
+        rows.push(Branch {
+            name: branch.field("name")?.as_str()?, selected: branch.field("current")?.as_bool()?
+            remote: branch.field("isRemote")?.as_bool()?, origin: branch.str_or("remote", "")?
+            commit: branch.field("commit")?.as_str()?
+        })
+    }
+    result.branches=move rows
+}
+
 pub fn project_snapshot(row: std.json.Cursor) -> RepoSnapshot fails { std.json.Bad, Rejection } {
     let result = RepoSnapshot {}
     let state = row.field("status")?
     if !(state.kind()? is .Null) { result.status = git_status(state)? }
     let branch_list = row.field("branches")?
     if !(branch_list.kind()? is .Null) {
-        result.main = branch_list.str_or("defaultBranch", "")?
-        result.current = branch_list.field("current")?.as_str()?
-        let branches = branch_list.field("branches")?
-        while branches.next_elem()? is .Some(branch) {
-            if result.branches.len() >= 250000 { fail .Limit }
-            result.branches.push(Branch {
-                name: branch.field("name")?.as_str()?, selected: branch.field("current")?.as_bool()?
-                remote: branch.field("isRemote")?.as_bool()?, origin: branch.str_or("remote", "")?
-                commit: branch.field("commit")?.as_str()?
-            })
-        }
+        read_branches(mut result,branch_list)?
     }
     let worktrees = row.field("worktrees")?
     if !(worktrees.kind()? is .Null) {

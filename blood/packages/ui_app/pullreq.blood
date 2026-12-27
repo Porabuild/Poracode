@@ -1,0 +1,297 @@
+namespace ui_app
+
+pub enum PullRequestsAction {
+    Close
+    Sidebar {visible:bool}
+    Back
+    RefreshList
+    RefreshDetail
+    SetListState { state: protocol.PrListState }
+    SetSort { sort: protocol.PrSort }
+    SetDraftFilter { value: protocol.PrDraftFilter }
+    SetReviewFilter { value: protocol.PrReviewFilter }
+    SetChecksFilter { value: protocol.PrChecksFilter }
+    ToggleLabel { name: str }
+    ToggleProject { id: str }
+    ToggleAccount { key: str }
+    ClearFilters
+    ToggleGroup { group: str }
+    Query { value: str }
+    SubmitSearch
+    ToggleSearch
+    ExpandChecks
+    Reveal {section:state.ReviewSection,generation:u64}
+    OpenCheck {index:u64,generation:u64,target:str,in_app:bool}
+    CloseSearch
+    Select { key: str }
+    Tab { tab: protocol.PrTab }
+    OpenMenu { menu: str }
+    CloseMenu
+    Merge { method: str }
+    AskEnqueue
+    ToggleBypass
+    ConfirmMerge
+    DismissMerge
+    Dequeue
+    ClosePr
+    ReopenPr
+    MarkReady
+    ConvertToDraft
+    UpdateBranch
+    CheckoutExisting
+    CheckoutNew
+    CheckoutRepository
+    BeginEditTitle
+    BeginEditBody
+    EditTitle { value: str }
+    EditBody { value: str }
+    CancelEdit
+    SaveEdit
+    ToggleReview
+    SetReviewDecision { value: str }
+    SetReviewBody { value: str }
+    SubmitReview
+    CommentDraft { value: str }
+    SubmitComment
+    RetryWithAdmin
+    CopyLink
+    CopyNumber
+    DismissNotice
+}
+
+pub fn Model.open_pullreq(mut s: Model) {
+    if s.connection.phase!=.Live {return}
+    s.close_navigation()
+    s.git.dialog=.Closed
+    if s.workflow.open {s.workflow_action(.Close)}
+    s.composer.menu=.Closed
+    let project = s.selected_project.clone()
+    let _ = s.pullreq.open_on(mut s.connection, project)
+}
+
+pub fn Model.close_pullreq(mut s: Model) {
+    s.pullreq.close(mut s.connection)
+}
+
+pub fn Model.update_pullreq(mut s: Model) {
+    s.pullreq.update(mut s.connection)
+
+}
+
+pub fn Model.select_pullreq(mut s: Model, key: str) -> bool {
+    if !s.pullreq.open { return false }
+    let worktree = matching_worktree(s, key)
+    s.pullreq.select_key(mut s.connection, key, worktree)
+}
+
+priv fn matching_worktree(s: Model, key: str) -> str {
+    for entry in s.pullreq.entries {
+        if protocol.entry_key(entry) != key { continue }
+        if s.git.repo.project != entry.project.id || s.git.repo.host != s.connection.host_id { return "" }
+        let branch = entry.summary.head_branch
+        for tree in s.git.repo.snapshot.worktrees {
+            if !tree.main && tree.name == branch { return tree.path.clone() }
+        }
+        return ""
+    }
+    ""
+}
+
+pub fn Model.pullreq_action(mut s: Model, event: PullRequestsAction) {
+    let t = s.theme
+    match event {
+        .Close => s.close_pullreq()
+        .Sidebar {visible} => {
+            s.pullreq.sidebar_hidden = !visible
+            s.pullreq.sidebar_open = visible
+        }
+        .Back => {
+            if s.pullreq.selected { s.pullreq.deselect(mut s.connection) }
+            else { s.close_pullreq() }
+        }
+        .RefreshList => { let _ = s.pullreq.refresh_list(mut s.connection) }
+        .RefreshDetail => {
+            s.pullreq.close_menus()
+            let _ = s.pullreq.reload_detail(mut s.connection)
+        }
+        .SetListState { state } => {
+            s.pullreq.filter_menu = false
+            let _ = s.pullreq.set_list_state(mut s.connection, state)
+        }
+        .SetSort { sort } => {
+            s.pullreq.sort_menu = false
+            s.pullreq.set_sort(sort)
+        }
+        .SetDraftFilter { value } => s.pullreq.filters.draft = value
+        .SetReviewFilter { value } => s.pullreq.filters.review = value
+        .SetChecksFilter { value } => s.pullreq.filters.checks = value
+        .ToggleLabel { name } => s.pullreq.toggle_filter_label(name)
+        .ToggleProject { id } => s.pullreq.toggle_filter_project(id)
+        .ToggleAccount { key } => s.pullreq.toggle_filter_account(key)
+        .ClearFilters => {
+            s.pullreq.filter_menu = false
+            s.pullreq.clear_filters(mut s.connection)
+        }
+        .ToggleGroup { group } => s.pullreq.toggle_group(group)
+        .Query { value } => s.pullreq.set_query(value)
+        .SubmitSearch => {
+            let key = s.pullreq.search_reference()
+            if !key.is_empty() { let _ = s.select_pullreq(key) }
+        }
+        .ToggleSearch => {
+            s.pullreq.set_search_open(!s.pullreq.search_open)
+            if !s.pullreq.search_open {
+                s.pullreq.set_query("")
+                s.pullreq.reference_miss = false
+            }
+        }
+        .CloseSearch => {
+            s.pullreq.set_search_open(false)
+            s.pullreq.set_query("")
+            s.pullreq.reference_miss = false
+        }
+        .Select { key } => {
+            s.pullreq.close_menus()
+            if s.select_pullreq(key) {s.pullreq.sidebar_open=false}
+        }
+        .Tab {tab} => {
+            s.pullreq.tab=tab
+            s.pullreq.checks_expanded=false
+            s.pullreq.update_checks(s.connection)
+            s.pullreq.revision+=1
+        }
+        .Reveal {section,generation}=>{
+            if s.pullreq.open && s.pullreq.selected && s.pullreq.detail_generation==generation {
+                s.pullreq.limits.reveal(section)
+                s.pullreq.revision+=1
+            }
+        }
+        .ExpandChecks=>{
+            s.pullreq.checks_expanded=!s.pullreq.checks_expanded
+            s.pullreq.update_checks(s.connection)
+            s.pullreq.revision+=1
+        }
+        .OpenCheck {index,generation,target,in_app}=>{
+            if !s.pullreq.check_link(s.connection,index,generation,target) {return}
+            if in_app {
+                let .Some(id)=protocol.actions_run_id(target) else {return}
+                let project=s.pullreq.detail_project.clone()
+                s.close_pullreq()
+                s.gh_actions.open(mut s.connection,project,id)
+                s.gh_title=std.text.upper(s.catalog.text("GitHub Actions").to_owned())
+            } else {
+                s.pullreq.link=target.clone()
+                s.pullreq.link_generation=generation
+                s.pullreq.link_index=index
+            }
+        }
+        .OpenMenu { menu } => {
+            s.pullreq.close_menus()
+            match menu {
+                "host" => s.pullreq.host_menu=true
+                "filter" => s.pullreq.filter_menu = true
+                "sort" => s.pullreq.sort_menu = true
+                "checkout" => {
+                    s.pullreq.checkout_menu=true
+                    let _=s.pullreq.inspect_checkout(mut s.connection)
+                }
+                "state" => s.pullreq.state_menu = true
+                "more" => s.pullreq.more_menu = true
+                "merge" => s.pullreq.merge_menu = true
+                _ => ()
+            }
+            s.pullreq.revision += 1
+        }
+        .CloseMenu => s.pullreq.close_menus()
+        .Merge { method } => { let _ = s.pullreq.ask_merge(method) }
+        .AskEnqueue => { let _ = s.pullreq.ask_enqueue() }
+        .ToggleBypass => s.pullreq.toggle_merge_bypass()
+        .ConfirmMerge => { let _ = s.pullreq.confirm_merge(mut s.connection) }
+        .DismissMerge => s.pullreq.dismiss_merge()
+        .Dequeue => { let _ = s.pullreq.dequeue(mut s.connection) }
+        .ClosePr => {
+            s.pullreq.state_menu = false
+            s.pullreq.more_menu = false
+            let _ = s.pullreq.request_close(mut s.connection)
+        }
+        .ReopenPr => {
+            s.pullreq.state_menu = false
+            s.pullreq.more_menu = false
+            let _ = s.pullreq.request_reopen(mut s.connection)
+        }
+        .MarkReady => {
+            s.pullreq.state_menu = false
+            s.pullreq.more_menu = false
+            let _ = s.pullreq.request_ready(mut s.connection)
+        }
+        .ConvertToDraft => {
+            s.pullreq.state_menu = false
+            s.pullreq.more_menu = false
+            let _ = s.pullreq.request_draft(mut s.connection)
+        }
+        .UpdateBranch => { let _ = s.pullreq.request_update_branch(mut s.connection) }
+        .CheckoutExisting=>{
+            s.pullreq.checkout_menu=false
+            let _=s.pullreq.checkout_existing(s.connection)
+        }
+        .CheckoutRepository | .CheckoutNew=>{
+            s.pullreq.checkout_menu=false
+            let _=s.pullreq.begin_checkout(mut s.connection,event is .CheckoutNew)
+        }
+        .BeginEditTitle => {
+            s.pullreq.close_menus()
+            s.pullreq.begin_edit_title()
+        }
+        .BeginEditBody => {
+            s.pullreq.close_menus()
+            s.pullreq.begin_edit_body()
+        }
+        .EditTitle { value } => { s.pullreq.edit_title = value.clone(); s.pullreq.revision += 1 }
+        .EditBody { value } => { s.pullreq.edit_body = value.clone(); s.pullreq.revision += 1 }
+        .CancelEdit => s.pullreq.cancel_edit()
+        .SaveEdit => { let _ = s.pullreq.save_edit(mut s.connection) }
+        .ToggleReview => {
+            s.pullreq.close_menus()
+            if s.pullreq.review_open { s.pullreq.close_review() } else { s.pullreq.open_review() }
+        }
+        .SetReviewDecision { value } => s.pullreq.set_review_decision(value)
+        .SetReviewBody { value } => s.pullreq.set_review_body(value)
+        .SubmitReview => { let _ = s.pullreq.request_review(mut s.connection) }
+        .CommentDraft { value } => s.pullreq.set_comment_draft(value)
+        .SubmitComment => { let _ = s.pullreq.request_comment(mut s.connection) }
+        .RetryWithAdmin => { let _ = s.pullreq.retry_with_admin(mut s.connection) }
+        .CopyLink => {
+            s.pullreq.close_menus()
+            if s.pullreq.pr is .Some(pr) && !pr.url.is_empty() {
+                s.selection.offer("pullreq:link", .None, pr.url.clone())
+                s.pullreq.action_notice = s.catalog.text("Copied link").to_owned()
+                s.pullreq.revision += 1
+            }
+        }
+        .CopyNumber => {
+            s.pullreq.close_menus()
+            if s.pullreq.selected {
+                s.selection.offer("pullreq:number", .None, "#${s.pullreq.detail_number}")
+                s.pullreq.action_notice = s.catalog.text("Copied number").to_owned()
+                s.pullreq.revision += 1
+            }
+        }
+        .DismissNotice => {
+            s.pullreq.action_notice = ""
+            s.pullreq.action_error = ""
+            s.pullreq.revision += 1
+        }
+    }
+    let _ = t
+}
+
+priv fn detail_title(s: Model) -> str {
+    if s.pullreq.details is .Some(details) && !details.title.is_empty() { return details.title.clone() }
+    if s.pullreq.pr is .Some(pr) && !pr.title.is_empty() { return pr.title.clone() }
+    "#${s.pullreq.detail_number}"
+}
+
+priv fn detail_head_branch(s: Model) -> str {
+    if s.pullreq.details is .Some(details) { return details.head_branch.clone() }
+    ""
+}

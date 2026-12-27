@@ -154,29 +154,10 @@ fn automation_body_pane(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, smal
 
 
 fn automation_compact_toolbar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let label = if s.connection.label.is_empty() { s.catalog.text("Connections").to_owned() } else { s.connection.label.clone() }
-    let glass = ui.Style {
-        color:.Some(ui.Color.clear()),pad:ui.Insets.zero(),bg:.Some(hero.ink(t.surface))
-        border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 22.0
-        hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.surface_secondary))
-    }
+    let glass=utility_glass(t)
     v.row("toolbar", ui.Box { h: .Fixed(56.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 11.2, right: 11.2, bottom: 12.0 } }) { mut v =>
         v.spacer("lead", .Fixed(44.0), .Hug)
-        v.row("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.stack("selector",ui.Box {w:.Fixed(std.f32.min(v.width()-140.0,175.0)),h:.Fixed(44.0)}) { mut v =>
-                v.stack("connection", ui.Box { h: .Fill }) { mut v =>
-                    v.button_box("action", s.catalog.text("Connections"), .Fill, .Fill, v.style(glass), .Automations(.PickOpen { field: "machine" }))
-                    v.row("content", ui.Box { h: .Fill, align: .Center, gap:6.0,pad:ui.Insets.xy(11.0,0.0) }) { mut v =>
-                        v.decorative()
-                        hero.hero_icon(mut v,"icon",.Server,14.0,t.muted,"")
-                        v.text_box("label",label,.Fill,.Fixed(20.0),v.style(ui.Style {
-                            font:ui.Font {size_pt:14.0,face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(hero.ink(t.foreground))
-                        }))
-                        hero.hero_icon(mut v, "end", .ChevronUp, 12.0, t.muted, "")
-                    }
-                }
-            }
-        }
+        utility_host(s,mut v,t,.Automations(.PickOpen {field:"machine"}))
         v.stack("new", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
             v.button_box("action", s.catalog.text("New automation"), .Fill, .Fill, v.style(glass), .Automations(.ToolbarNew))
             v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>

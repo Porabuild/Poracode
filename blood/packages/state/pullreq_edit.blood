@@ -1,0 +1,96 @@
+namespace state
+
+pub fn PullRequests.begin_edit_title(mut p: PullRequests) {
+    if !p.can_edit_pr() { return }
+    let title = if p.details is .Some(value) { value.title.clone() }
+        else if p.pr is .Some(value) { value.title.clone() } else { "" }
+    p.editing_title = true
+    p.editing_body = false
+    p.edit_title = title
+    p.action_error = ""
+    p.revision += 1
+}
+
+pub fn PullRequests.begin_edit_body(mut p: PullRequests) {
+    if !p.can_edit_pr() { return }
+    let body = if p.details is .Some(value) { value.body.clone() } else { "" }
+    p.editing_body = true
+    p.editing_title = false
+    p.edit_body = body
+    p.action_error = ""
+    p.revision += 1
+}
+
+pub fn PullRequests.cancel_edit(mut p: PullRequests) {
+    p.editing_title = false
+    p.editing_body = false
+    p.edit_title = ""
+    p.edit_body = ""
+    p.action_error = ""
+    p.revision += 1
+}
+
+pub fn PullRequests.can_edit_pr(p: PullRequests) -> bool {
+    if p.read_only() || p.busy() || !p.selected { return false }
+    let ready = p.readiness()
+    ready.can_edit && p.details is .Some(value) && value.number == p.detail_number
+}
+
+pub fn PullRequests.save_edit(mut p: PullRequests, mut c: Connection) -> bool {
+    if !p.can_edit_pr() || !review_current(p,c) { return false }
+    let .Some(details) = p.details else { return false }
+    if p.editing_title {
+        let next_title = p.edit_title.trim()
+        if next_title.is_empty() { p.action_error = "Title is required"; p.revision += 1; return false }
+        if next_title == details.title { p.cancel_edit(); return true }
+    }
+    if p.editing_body && p.edit_body == details.body { p.cancel_edit(); return true }
+    let source = p.detail_source.clone()
+    let operation = protocol.read_operation(source, "details")
+    let payload: Option<str> = try protocol.read_payload(source, p.detail_location, p.detail_number)
+    let .Some(body) = payload else { return false }
+    let ticket: Option<u64> = try c.call(operation, body)
+    let .Some(token) = ticket else {
+        p.action_error = "Permission denied"
+        p.revision += 1
+        return false
+    }
+    let pending = action_base(p, "edit_read", source, p.current_head())
+    pending.token = token
+    pending.title = p.edit_title.trim().clone()
+    pending.body = p.edit_body.clone()
+    pending.title_changed = p.editing_title
+    pending.body_changed = p.editing_body
+    pending.expected_body = details.body.clone()
+    if !begin_action(mut p, pending) { let _ = c.retract(token); return false }
+    p.action_kind = "edit"
+    true
+}
+
+pub fn PullRequests.retry_with_admin(mut p: PullRequests, mut c: Connection) -> bool {
+    if !p.retry_admin || p.retry_method.is_empty() || !action_ready(p) { return false }
+    if p.retry_head!=p.current_head() || !p.can_pin() {
+        p.retry_method=""
+        p.retry_admin=false
+        p.retry_head=""
+        return false
+    }
+    let method = p.retry_method.clone()
+    p.retry_admin = false
+    p.retry_method = ""
+    p.request_merge(mut c, method, true)
+}
+
+// ---- Receipt publishing ----
+
+priv fn update_failure(mut p: PullRequests, project_id: str, project_name: str, message: str) {
+    let replaced = for i in 0..p.failures.len() {
+        if p.failures[i].project_id == project_id {
+            p.failures[i] = protocol.PrFailure { project_id: project_id.clone(), project_name: project_name.clone(), message: message.clone() }
+            break true
+        }
+    } else { false }
+    if !replaced {
+        p.failures.push(protocol.PrFailure { project_id: project_id.clone(), project_name: project_name.clone(), message: message.clone() })
+    }
+}

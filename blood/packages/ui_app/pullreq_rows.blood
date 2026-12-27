@@ -1,0 +1,73 @@
+namespace ui_app
+
+priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u64, selected: bool,
+    show_repo: bool, stack: Option<protocol.StackPosition>, small: bool, t: hero.theme.Theme) {
+    let pr = entry.summary.pr
+    let key = protocol.entry_key(entry)
+    let facts = protocol.merge_facts(pr)
+    let queued = pr.is_in_merge_queue && pr.state == "open"
+    let tone = protocol.pr_status_tone(facts, queued)
+    let status = protocol.pr_status_label(protocol.pr_status_phrase(facts, queued))
+    let height: f32 = if small { 66.0 } else { 56.0 }
+    let bg: ui.Color = if selected { hero.ink(t.default) } else { ui.Color.clear() }
+    let style = ui.Style {
+        bg: .Some(bg), color: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default))
+        pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 6.0
+    }
+    v.stack_at("row", index, ui.Box { h: .Fixed(height) }) { mut v =>
+        v.button_box("open", "#${pr.number} ${pr.title}", .Fill, .Fill, v.style(style), Msg.PullRequests(.Select { key: key.clone() }))
+        if selected { v.describe(ui.SELECTED, "#${pr.number} ${pr.title}") }
+        else { v.describe(0u8, "#${pr.number} ${pr.title}") }
+        v.row("line", ui.Box {
+            h: .Fill, align: .Start, gap: 7.0, pad: ui.Insets { left: 8.0, right: 8.0, top: if small { 8.0 } else { 6.0 }, bottom: 4.0 }
+        }) { mut v =>
+            v.decorative()
+            hero.hero_icon(mut v, "state", state_glyph(pr.state, pr.is_draft, pr.is_in_merge_queue), 14.0, tone_ink(t, tone), "")
+            v.col("main", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.row("first", ui.Box { h: .Fixed(18.0), align: .Center, gap: 6.0 }) { mut v =>
+                    let face = ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM, explicit_face: true }
+                    v.text_box("title", pr.title, .Fill, .Fixed(18.0), v.style(ui.Style {
+                        font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                    }))
+                    hero.text(mut v, "age", short_date(pr.updated_at), t, hero.Text { size: 10.0, muted: true })
+                }
+                v.row("second", ui.Box { h: .Fixed(18.0), align: .Center, gap: 5.0 }) { mut v =>
+                    if entry.summary.author is .Some(author) {
+                        hero.text(mut v, "author", author.login, t, hero.Text { size: 10.5, muted: true })
+                    }
+                    hero.text(mut v, "number", "#${pr.number}", t, hero.Text { size: 10.5, muted: true })
+                    if show_repo { hero.text(mut v, "repo", entry.summary.repository, t, hero.Text { size: 10.5, muted: true }) }
+                    v.spacer("grow", .Fill, .Hug)
+                    hero.text(mut v, "adds", "+${entry.summary.additions}", t, hero.Text { size: 10.5, color: .Some(t.success), face: ui.FACE_MEDIUM })
+                    hero.text(mut v, "dels", "−${entry.summary.deletions}", t, hero.Text { size: 10.5, color: .Some(t.danger), face: ui.FACE_MEDIUM })
+                    if checks_glyph(pr.checks_status) is .Some(icon) {
+                        hero.hero_icon(mut v, "checks", icon, 13.0, checks_tint(t, pr.checks_status), status)
+                    }
+                    if pr.review_decision == "APPROVED" {
+                        hero.hero_icon(mut v, "approved", .CircleCheck, 13.0, t.success, s.catalog.text("Approved"))
+                    } else if pr.review_decision == "CHANGES_REQUESTED" {
+                        hero.hero_icon(mut v, "changes", .CircleX, 13.0, t.warning, s.catalog.text("Changes requested"))
+                    } else if entry.summary.review_requested {
+                        hero.hero_icon(mut v, "requested", .Eye, 13.0, t.accent, s.catalog.text("Your review is requested"))
+                    }
+                }
+                if (pr.is_in_merge_queue && pr.state == "open") || (stack is .Some(value) && value.size > 1) || !entry.summary.labels.is_empty() {
+                    v.row("pills", ui.Box { h: .Fixed(17.0), align: .Center, gap: 4.0 }) { mut v =>
+                        if pr.is_in_merge_queue && pr.state == "open" {
+                            let queued = if pr.merge_queue is .Some(queue) && queue.position is .Some(position) && position > 0 {
+                                "Queued #$position"
+                            } else { s.catalog.text("Queued").to_owned() }
+                            hero.text(mut v, "queued", queued, t, hero.Text { size: 10.0, color: .Some(t.warning), face: ui.FACE_MEDIUM })
+                        }
+                        if stack is .Some(value) && value.size > 1 {
+                            hero.text(mut v, "stack", "Stack ${value.position}/${value.size}", t, hero.Text { size: 10.0, muted: true, face: ui.FACE_MONO })
+                        }
+                        for label in entry.summary.labels {
+                            hero.text(mut v, "label", label.name, t, hero.Text { size: 10.0, muted: true })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

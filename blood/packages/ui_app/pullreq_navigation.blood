@@ -1,0 +1,99 @@
+namespace ui_app
+
+priv fn compact_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32, height: f32) {
+    let p = s.pullreq
+    let _ = height
+    v.col("compact", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        if p.selected {
+            compact_detail(s, mut v, t, width)
+        } else {
+            compact_header(s, mut v, t, false)
+            list_panel(s, mut v, t, true, true)
+            compact_list_bar(s, mut v, t)
+        }
+    }
+}
+
+priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, detail: bool) {
+    if !detail {
+        let title=s.catalog.text("Pull requests")
+        let width=std.f32.min(v.width()-70.0,50.0+advance(s,mut v,title,ui.Font {size_pt:14.0,face:ui.FACE_SEMIBOLD}))
+        v.row("compact-header",ui.Box {h:.Fixed(48.0),align:.Center,pad:ui.Insets {left:3.2,right:11.2}}) {mut v=>
+            v.stack("back",ui.Box {w:.Fixed(width),h:.Fixed(44.0)}) {mut v=>
+                let style=ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero()}
+                v.button_box("action",s.catalog.text("Return to app"),.Fill,.Fill,v.style(style),.PullRequests(.Close))
+                v.describe(0,title)
+                v.row("content",ui.Box {h:.Fill,gap:8.0,align:.Center,pad:ui.Insets {left:12.0,top:2.0}}) {mut v=>
+                    hero.hero_icon(mut v,"chevron",.ChevronLeft,20.0,t.foreground,"")
+                    hero.text(mut v,"title",title,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
+                }
+            }
+            v.spacer("grow",.Fill,.Hug)
+            action(mut v,"refresh",s.catalog.text("Refresh"),"",t,ActionStyle {
+                icon:.Some(.RefreshCw),width:44.0,height:44.0,label:false,center:true,glyph:18.0,disabled:s.pullreq.loading
+            },.PullRequests(.RefreshList))
+        }
+        return
+    }
+    let p = s.pullreq
+    let title = detail_title(s)
+    let repo = if p.detail_source is .Some(source) { source.repository.clone() } else { "" }
+    v.row("compact-header", ui.Box { h: .Fixed(54.0), align: .Center, pad: ui.Insets { left: 6.0, right: 8.0 }, gap: 4.0 }) { mut v =>
+        let back_label = s.catalog.text("Back")
+        action(mut v, "back", back_label, "", t, ActionStyle {
+            icon: .Some(.ChevronLeft), width: 40.0, height: 40.0, label: false, center: true
+        }, .PullRequests(.Back))
+        v.col("heading", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            hero.text(mut v, "title", title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            let subtitle = if repo.is_empty() { "#${p.detail_number}" } else { "$repo #${p.detail_number}" }
+            hero.text(mut v, "subtitle", subtitle, t, hero.Text { size: 11.0, muted: true, width: .Fill })
+        }
+        let more = s.catalog.text("More actions")
+        action(mut v, "more", more, "", t, ActionStyle {
+            icon: .Some(.Ellipsis), width: 40.0, height: 40.0, label: false, center: true
+        }, .PullRequests(.OpenMenu { menu: "more" }))
+    }
+}
+
+priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+    let p = s.pullreq
+    let ready = p.readiness()
+    let pr_state = if p.pr is .Some(pr) { pr.state.clone() } else { "" }
+    let repo = if p.details is .Some(details) && details.source is .Some(src) { src.repository.clone() }
+        else if p.detail_source is .Some(src) { src.repository.clone() } else { "" }
+    let queued_label = if ready.is_in_merge_queue && pr_state == "open" {
+        if p.pr is .Some(pr) && pr.merge_queue is .Some(queue) && queue.position is .Some(position) && position > 0 {
+            "${ready.status_label} #$position"
+        } else { ready.status_label.clone() }
+    } else { ready.status_label.clone() }
+    v.row("header", ui.Box {
+        h: .Fixed(44.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0 }
+    }) { mut v =>
+        let state_name = s.catalog.text("Change state")
+        action(mut v, "state", state_name, queued_label, t, ActionStyle {
+            icon: .Some(state_glyph(pr_state, if p.pr is .Some(pr) { pr.is_draft } else { false }, ready.is_in_merge_queue)),
+            height: 28.0, size: 11.5, muted: false, trailing: if state_items(s).is_empty() { .None } else { .Some(.ChevronDown) }
+            width: 108.0, face: ui.FACE_MEDIUM
+        }, .PullRequests(.OpenMenu { menu: "state" }))
+        let where_text = if repo.is_empty() { "#${p.detail_number}" } else { "$repo #${p.detail_number}" }
+        hero.text(mut v, "where", where_text, t, hero.Text { size: 11.5, muted: true, width: .Fill })
+        if p.loading_detail && p.action_kind.is_empty() {
+            hero.text(mut v, "loading-label", s.catalog.text("Loading…"), t, hero.Text { size: 11.0, muted: true })
+        }
+        if p.pr is .Some(pr) && !pr.url.is_empty() {
+            let copy = s.catalog.text("Copy link")
+            action(mut v, "copy-link", copy, "", t, ActionStyle {
+                icon: .Some(.Copy), width: 30.0, height: 28.0, label: false, center: true, muted: true
+            }, .PullRequests(.CopyLink))
+        }
+        let copy_num = s.catalog.text("Copy number")
+        action(mut v, "copy-number", copy_num, "", t, ActionStyle {
+            icon: .Some(.Copy), width: 30.0, height: 28.0, label: false, center: true, muted: true
+        }, .PullRequests(.CopyNumber))
+        action(mut v, "refresh", s.catalog.text("Refresh"), "", t, ActionStyle {
+            icon: .Some(.RefreshCw), width: 30.0, height: 28.0, label: false, center: true, muted: true
+        }, .PullRequests(.RefreshDetail))
+        checkout_button(s, mut v, t, width)
+        merge_control(s, mut v, t, false)
+    }
+}

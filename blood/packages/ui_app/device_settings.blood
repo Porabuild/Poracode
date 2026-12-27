@@ -35,6 +35,6 @@ pub fn Model.take_external_url(mut s:Model) -> str {
     match std.mem.replace(mut s.directory.link,0) {
         1=>"https://poracode.com/privacy"
         2=>"https://poracode.com/support"
-        _=>s.take_gh_external_url()
+        _=>if s.pullreq.open {s.pullreq.take_link(s.connection)} else {s.take_gh_external_url()}
     }
 }

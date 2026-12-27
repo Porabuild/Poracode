@@ -1,0 +1,127 @@
+namespace protocol
+
+@derive(Copy,Eq)
+pub enum CheckDisplay { Passed, Failed, Running, Pending, Cancelled, Skipped, Neutral, Completed, Unknown }
+
+pub fn Check.display(c:Check) -> CheckDisplay {
+    let candidate=if c.conclusion.is_empty() {std.text.upper(c.state)} else {std.text.upper(c.conclusion)}
+    match candidate {
+        "SUCCESS"=>.Passed
+        "IN_PROGRESS"=>.Running
+        "PENDING" | "QUEUED" | "EXPECTED" | "WAITING" | "REQUESTED"=>.Pending
+        "CANCELLED" | "CANCELED" | "STALE"=>.Cancelled
+        "SKIPPED"=>.Skipped
+        "NEUTRAL"=>.Neutral
+        "COMPLETED"=>.Completed
+        _=>if candidate=="ERROR" || is_failure_conclusion(candidate) {.Failed} else {.Unknown}
+    }
+}
+
+pub fn CheckDisplay.label(value:CheckDisplay) -> str {
+    match value {
+        .Passed=>"Passed", .Failed=>"Failed", .Running=>"Running", .Pending=>"Pending"
+        .Cancelled=>"Cancelled", .Skipped=>"Skipped", .Neutral=>"Neutral"
+        .Completed=>"Completed", .Unknown=>"Unknown"
+    }
+}
+
+pub fn CheckDisplay.tone(value:CheckDisplay) -> str {
+    match value {
+        .Passed=>"success"
+        .Failed | .Cancelled=>"danger"
+        .Running | .Pending=>"warning"
+        _=>"neutral"
+    }
+}
+
+pub fn CheckDisplay.active(value:CheckDisplay) -> bool {value==.Running || value==.Pending}
+
+priv fn check_rank(value:CheckDisplay) -> u64 {
+    match value {
+        .Failed | .Cancelled=>0
+        .Running=>1
+        .Pending=>2
+        .Skipped=>4
+        _=>3
+    }
+}
+
+pub fn Check.live_timer(c:Check) -> bool {
+    timestamp_ms(c.started_at)>0 && parse_ms(c.completed_at).is_none() && c.display().active()
+}
+
+pub fn Check.duration(c:Check,now:i64) -> str {
+    let start=timestamp_ms(c.started_at)
+    if start==0 {return ""}
+    let end=if parse_ms(c.completed_at) is .Some(done) {done}
+        else if c.display().active() {now} else {return ""}
+    if end<start {return ""}
+    let seconds=rounded_seconds(start,end)
+    if seconds==0 {"<1s"} else {format_elapsed(seconds)}
+}
+
+/// Stable ordering preserves the owner's order among checks in one state.
+pub fn sorted_checks(checks:[Check]) -> Vec<Check> {
+    let ranks:Vec<u64> = []
+    for item in checks {ranks.push(check_rank(item.display()))}
+    let out:Vec<Check> = []
+    for rank in 0..5u64 {
+        for i in 0..checks.len() {
+            if ranks[i]==rank {out.push(checks[i].clone())}
+        }
+    }
+    move out
+}
+
+@derive(Eq)
+pub struct ChecksSummary {
+    pub total:u64=0
+    pub relevant:u64=0
+    pub passed:u64=0
+    pub failed:u64=0
+    pub active:u64=0
+    pub skipped:u64=0
+    pub completed:u64=0
+    pub progress:Option<f64> = .None
+    pub tone:str="neutral"
+}
+
+pub fn summarize_checks(checks:[Check]) -> ChecksSummary {
+    let summary=ChecksSummary {total:checks.len()}
+    for item in checks {
+        let kind=item.display()
+        if kind==.Skipped {summary.skipped+=1;continue}
+        if kind.active() {summary.active+=1;continue}
+        summary.completed+=1
+        if kind==.Passed {summary.passed+=1}
+        else if kind==.Failed || kind==.Cancelled {summary.failed+=1}
+    }
+    summary.relevant=summary.total-summary.skipped
+    if summary.total>0 {
+        summary.progress=.Some(if summary.relevant==0 {1.0} else {summary.completed.to_f64()/summary.relevant.to_f64()})
+        summary.tone=if summary.failed>0 {"danger"} else if summary.active>0 {"warning"} else {"success"}
+    }
+    summary
+}
+
+pub fn pr_visible(status:str,worktree:bool) -> bool {
+    status=="open" || status=="draft" || (worktree && status=="merged")
+}
+
+pub fn queue_state_message(status:str) -> str {
+    match status {
+        "awaiting-checks" | "awaiting_checks"=>"Waiting for merge queue checks."
+        "mergeable"=>"Ready to merge from queue."
+        "locked"=>"Queue entry locked while merging."
+        "unmergeable"=>"Queue entry cannot be merged."
+        _=>"Queued for merge."
+    }
+}
+
+pub fn queue_removed_message(reason:str,sentence:bool) -> str {
+    match std.text.lower(reason.trim()).replace("_","-") {
+        "checks-failed"=>if sentence {"Removed from merge queue: checks failed."} else {"Removed from merge queue: checks failed"}
+        "merge-conflict"=>if sentence {"Removed from merge queue: merge conflict."} else {"Removed from merge queue: merge conflict"}
+        _=>if sentence {"Removed from merge queue."} else {"Removed from merge queue"}
+    }
+}

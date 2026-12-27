@@ -10,6 +10,7 @@ pub struct TimeFormat {
     weekdays: Vec<str>
     morning: str
     afternoon: str
+    units:Vec<str>
 }
 
 pub fn time_format(locale: str) -> TimeFormat {
@@ -19,6 +20,7 @@ pub fn time_format(locale: str) -> TimeFormat {
     TimeFormat {
         today:"{twelve}:{minute} {period}", week:"{weekday} {twelve}:{minute} {period}"
         older:"{month}/{day}/{yy}, {twelve}:{minute} {period}", morning:"AM", afternoon:"PM"
+        units:["{n}s","{n}m","{n}h"]
         weekdays:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
     }
 }

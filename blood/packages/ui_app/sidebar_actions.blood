@@ -5,6 +5,7 @@ pub fn Model.visit_link(mut s:Model,index:u64,generation:u64) {
     let entry=s.links.all[index]
     if !entry.shown || s.links.directory!=s.directory.generation {return}
     if entry.id=="githubActions" {s.open_gh_actions();return}
+    if entry.id=="pullRequests" {s.open_pullreq();return}
     if entry.id=="schedules" {s.open_automations();return}
     if entry.key<3 || entry.key-3>=s.directory.pages.len() {return}
     let page=s.directory.pages[entry.key-3]
@@ -14,7 +15,7 @@ pub fn Model.visit_link(mut s:Model,index:u64,generation:u64) {
 }
 
 priv fn available_link(link:state.SidebarLink) -> bool {
-    link.id=="githubActions" || link.id=="schedules" || link.key>=3
+    link.id=="pullRequests" || link.id=="githubActions" || link.id=="schedules" || link.key>=3
 }
 
 pub fn link_count(s:Model) -> u64 {
@@ -26,6 +27,7 @@ pub fn link_count(s:Model) -> u64 {
 }
 
 priv fn link_style(s:Model,entry:state.SidebarLink,options:ActionStyle) -> ActionStyle {
+    if entry.id=="pullRequests" {return ActionStyle {icon:.Some(.GitPullRequest),..options}}
     if entry.id=="schedules" {return ActionStyle {extra:.Some(.CalendarClock),..options}}
     if entry.id=="githubActions" {return ActionStyle {extra:.Some(.Workflow),..options}}
     if entry.key>=3 && entry.key-3<s.directory.pages.len() {

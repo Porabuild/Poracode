@@ -1,0 +1,66 @@
+namespace ui_app
+
+priv fn checks_more(s:Model,count:u64) -> str {
+    if s.pullreq.checks_expanded {return s.catalog.text("Show fewer").to_owned()}
+    // All localized versions of this message use one ICU other branch.
+    s.catalog.text("{hidden, plural, other {Show # more}}").to_owned()
+        .replace("{hidden, plural, other {","").replace("}}","").replace("#","$count")
+}
+
+priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.Check,index:u64) {
+    let presentation=item.display()
+    let tint=match presentation.tone() {
+        "success"=>t.success
+        "warning"=>t.warning
+        "danger"=>t.danger
+        _=>t.muted
+    }
+    let glyph=match presentation.tone() {
+        "success"=>hero.theme.IconName.CircleCheck
+        "danger"=>hero.theme.IconName.CircleX
+        _=>hero.theme.IconName.Clock
+    }
+    let state_text=s.catalog.text(presentation.label())
+    let duration=item.duration(s.pullreq.check_time)
+    let status=if duration.is_empty(){state_text.to_owned()}else{"$duration · $state_text"}
+    let can_open=protocol.external_link(item.url) && !s.pullreq.read_only()
+    let generation=s.pullreq.detail_generation
+    v.row_ix(index,ui.Box {align:.Start,gap:8.0}) {mut v=>
+        hero.hero_icon(mut v,"icon",glyph,14.0,tint,"")
+        v.col("check",ui.Box {w:.Fill}) {mut v=>
+            if can_open {
+                let name=s.catalog.text("Open check {0}").to_owned().replace("{0}",item.name)
+                action(mut v,"name",name,item.name,t,ActionStyle {height:20.0,size:12.0,inset:0.0},
+                    .PullRequests(.OpenCheck {index,generation,target:item.url.clone(),in_app:false}))
+            } else {
+                hero.text(mut v,"label",item.name,t,hero.Text {size:12.0,face:ui.FACE_MEDIUM,width:.Fill})
+            }
+            hero.text(mut v,"status",status,t,hero.Text {size:11.0,width:.Fill,color:.Some(tint)})
+        }
+        if can_open && protocol.actions_run_id(item.url).is_some() {
+            action(mut v,"run",s.catalog.text("Open run in GitHub Actions"),"",t,ActionStyle {
+                width:24.0,height:24.0,inset:0.0,muted:true,glyph:14.0,extra:.Some(.Workflow),label:false,center:true
+            },.PullRequests(.OpenCheck {index,generation,target:item.url.clone(),in_app:true}))
+        }
+    }
+}
+
+fn pullreq_checks(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,checks:Vec<protocol.Check>) {
+    if checks.is_empty() {return}
+    let stats=protocol.summarize_checks(checks.view_of())
+    let summary=s.catalog.text("{passed} of {0} passed").to_owned()
+        .replace("{passed}","${stats.passed}").replace("{0}","${stats.total}")
+    v.col("checks",ui.Box {gap:8.0}) {mut v=>
+        v.row("heading",ui.Box {align:.Center}) {mut v=>
+            hero.text(mut v,"label",s.catalog.text("Checks"),t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
+            hero.text(mut v,"summary",summary,t,hero.Text {size:11.0,muted:true})
+        }
+        for i in 0..s.pullreq.visible_check_count() {check_item(s,mut v,t,checks[i],i)}
+        if checks.len()>5 {
+            let more=checks_more(s,checks.len()-5)
+            action(mut v,"expand",more,more,t,ActionStyle {
+                height:24.0,size:11.0,muted:true,inset:0.0,toggle:.Some(s.pullreq.checks_expanded)
+            },.PullRequests(.ExpandChecks))
+        }
+    }
+}

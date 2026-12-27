@@ -1,0 +1,225 @@
+namespace protocol
+
+/// Collapse rows that are the same review across checkouts. A local project
+/// wins over a mirrored one, then the earlier project in the workspace.
+pub fn dedupe_entries(entries: Vec<PrEntry>, projects: Vec<Project>) -> Vec<PrEntry> {
+    let rank = std.OrderedMap.new<str, u64>()
+    for i in 0..projects.len() { rank.insert(projects[i].id.clone(), i) }
+    let winners = std.OrderedMap.new<str, u64>()
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let key = entry_key(entry)
+        if winners.get_view(key) is .Some(existing_index) {
+            let incumbent = entries[existing_index.to_owned()]
+            let local = entry.project.remote_server.is_empty()
+            let incumbent_local = incumbent.project.remote_server.is_empty()
+            let replace = if local != incumbent_local { local } else {
+                let entry_rank = if rank.get_view(entry.project.id) is .Some(value) { value.to_owned() } else { projects.len() }
+                let incumbent_rank = if rank.get_view(incumbent.project.id) is .Some(value) { value.to_owned() } else { projects.len() }
+                entry_rank < incumbent_rank
+            }
+            if replace { winners.insert(key, i) }
+        } else {
+            winners.insert(key, i)
+        }
+    }
+    let result: Vec<PrEntry> = []
+    for i in 0..entries.len() {
+        let key = entry_key(entries[i])
+        if winners.get_view(key) is .Some(winner) && winner.to_owned() == i { result.push(entries[i].clone()) }
+    }
+    move result
+}
+
+pub fn parse_query(query: str) -> ParsedPrQuery {
+    let parsed = ParsedPrQuery {}
+    let i = 0u64
+    let n = query.len()
+    while i < n {
+        while i < n && query.byte(i) <= 32 { i += 1 }
+        if i >= n { break }
+        let start = i
+        let qualifier = ""
+        let colon = query.find_from(":", i) ?? n
+        if colon < n {
+            let valid = colon > i
+            let k = i
+            while valid && k < colon {
+                let c = query.byte(k)
+                if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+                    (c >= 48 && c <= 57) || c == 95) { break }
+                k += 1
+            }
+            if k == colon {
+                qualifier = query[i..colon].clone()
+                i = colon + 1
+            }
+        }
+        if i >= n { break }
+        let value = ""
+        if query.byte(i) == 34 {
+            let close = query.find_from("\"", i + 1) ?? n
+            value = query[i + 1..close].clone()
+            i = if close < n { close + 1 } else { close }
+        } else {
+            let begin = i
+            while i < n && query.byte(i) > 32 { i += 1 }
+            value = query[begin..i].clone()
+        }
+        if start == i || value.is_empty() { continue }
+        let trimmed = value.trim()
+        if trimmed.is_empty() { continue }
+        let lower = std.text.lower(trimmed)
+        let q = std.text.ascii_lower_str(qualifier)
+        if q == "label" { parsed.labels.push(move lower) }
+        else if q == "author" {
+            if lower.starts_with("@") { parsed.authors.push(lower[1..lower.len()].clone()) }
+            else { parsed.authors.push(move lower) }
+        } else if q == "is" && lower == "draft" { parsed.draft = true }
+        else if q == "is" && lower == "queued" { parsed.queued = true }
+        else if !qualifier.is_empty() {
+            let combined = qualifier.clone()
+            combined.push(":")
+            combined.push(lower)
+            parsed.text.push(move combined)
+        }
+        else { parsed.text.push(move lower) }
+    }
+    move parsed
+}
+
+priv fn matches_query(entry: PrEntry, query: ParsedPrQuery) -> bool {
+    let summary = entry.summary
+    if query.draft && !summary.pr.is_draft { return false }
+    if query.queued && !(summary.pr.is_in_merge_queue && summary.pr.state == "open") { return false }
+    let labels: Vec<str> = []
+    for item in summary.labels { labels.push(std.text.lower(item.name)) }
+    for wanted in query.labels { if !labels.contains(wanted) { return false } }
+    let author = if summary.author is .Some(value) { std.text.lower(value.login) } else { "" }
+    if !query.authors.is_empty() && !query.authors.contains(author) { return false }
+    if query.text.is_empty() { return true }
+    let haystack = "${summary.pr.title}\n${summary.repository}\n${summary.head_branch}\n${summary.pr.base_branch}\n$author\n${entry.project.name}\n#${summary.pr.number}\n${std.text.join(labels, "\n")}"
+    let lower = std.text.lower(haystack)
+    for word in query.text { if !lower.contains(word) { return false } }
+    true
+}
+
+priv fn review_matches(decision: str, filter: PrReviewFilter) -> bool {
+    let value = std.text.upper(decision)
+    match filter {
+        .All => true
+        .Approved => value == "APPROVED"
+        .Changes => value == "CHANGES_REQUESTED"
+        .Required => value == "REVIEW_REQUIRED"
+        .NoReviews => value.is_empty()
+    }
+}
+
+priv fn checks_matches(status: str, filter: PrChecksFilter) -> bool {
+    let value = std.text.upper(status)
+    match filter {
+        .All => true
+        .Passing => value == "SUCCESS"
+        .Failing => value == "FAILURE"
+        .Pending => value == "PENDING"
+    }
+}
+
+pub fn merge_readiness_rank(pr: PrData) -> u64 {
+    if pr.state == "merged" || pr.state == "closed" { return 6 }
+    if pr.is_draft { return 5 }
+    if pr.mergeable == "CONFLICTING" || pr.merge_state_status == "DIRTY" { return 4 }
+    if std.text.upper(pr.checks_status) == "FAILURE" ||
+        std.text.upper(pr.review_decision) == "CHANGES_REQUESTED" { return 3 }
+    if pr.merge_state_status == "CLEAN" ||
+        (std.text.upper(pr.review_decision) == "APPROVED" && std.text.upper(pr.checks_status) == "SUCCESS") {
+        return 0
+    }
+    if std.text.upper(pr.checks_status) == "PENDING" { return 1 }
+    2
+}
+
+priv fn size_of(summary: PrSummary) -> i64 { summary.additions + summary.deletions }
+
+priv fn order_less(primary: i64, left: PrEntry, right: PrEntry) -> bool {
+    let a = left.summary
+    let b = right.summary
+    let updated = std.text.cmp(b.pr.updated_at, a.pr.updated_at)
+    if updated != .Equal { return updated == .Less }
+    let repository = std.text.cmp(a.repository, b.repository)
+    if repository != .Equal { return repository == .Less }
+    return b.pr.number > a.pr.number
+}
+
+priv fn compare_entries_for(sort: PrSort, left: PrEntry, right: PrEntry) -> std.Ordering {
+    let a = left.summary
+    let b = right.summary
+    let primary: i64 = match sort {
+        .Readiness => merge_readiness_rank(a.pr).to_i64() - merge_readiness_rank(b.pr).to_i64()
+        .Largest => size_of(b) - size_of(a)
+        .Smallest => size_of(a) - size_of(b)
+        .Updated => 0
+    }
+    if primary != 0 {
+        if primary < 0 { return .Less } else { return .Greater }
+    }
+    if order_less(0, left, right) { return .Less }
+    if order_less(0, right, left) { return .Greater }
+    .Equal
+}
+
+pub fn filter_sort_entries(entries: Vec<PrEntry>, query: str, filters: PrListFilters, sort: PrSort) -> Vec<PrEntry> {
+    let parsed = parse_query(query)
+    let result: Vec<PrEntry> = []
+    for entry in entries {
+        let summary = entry.summary
+        if filters.hidden_projects.contains(entry.project.id) { continue }
+        if filters.hidden_accounts.contains(entry.account) { continue }
+        if filters.draft == .Only && !summary.pr.is_draft { continue }
+        if filters.draft == .Hide && summary.pr.is_draft { continue }
+        if !review_matches(summary.pr.review_decision, filters.review) { continue }
+        if !checks_matches(summary.pr.checks_status, filters.checks) { continue }
+        if !filters.labels.is_empty() {
+            let has = summary.labels.any { label => filters.labels.contains(label.name) }
+            if !has { continue }
+        }
+        if !matches_query(entry, parsed) { continue }
+        result.push(entry.clone())
+    }
+    result.sort_by { left, right => compare_entries_for(sort, left, right) }
+    move result
+}
+
+pub fn group_entries(entries: Vec<PrEntry>) -> PrGroups {
+    let groups = PrGroups {}
+    for entry in entries {
+        if entry.summary.pr.viewer_did_author { groups.authored.push(entry.clone()) }
+        else if entry.summary.review_requested { groups.reviewing.push(entry.clone()) }
+        else { groups.others.push(entry.clone()) }
+    }
+    move groups
+}
+
+pub fn label_usage(entries: Vec<PrEntry>) -> Vec<LabelUsage> {
+    let usage: Vec<LabelUsage> = []
+    for entry in entries {
+        for item in entry.summary.labels {
+            let found = -1i64
+            for i in 0..usage.len() {
+                if usage[i].name == item.name { found = i.to_i64(); break }
+            }
+            if found >= 0 {
+                usage[found.to_u64()].count += 1
+            } else {
+                usage.push(LabelUsage { name: item.name.clone(), color: item.color.clone(), count: 1 })
+            }
+        }
+    }
+    usage.sort_by { left, right =>
+        if left.count != right.count {
+            if left.count > right.count { return .Less } else { return .Greater }
+        }
+        std.text.cmp(left.name, right.name)
+    }
+    move usage
+}

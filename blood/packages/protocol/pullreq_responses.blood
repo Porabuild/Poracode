@@ -1,0 +1,75 @@
+namespace protocol
+
+pub fn decode_details(data: str) -> DetailsResult fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let det = details(row.field("details")?)?
+    let pr_value: Option<PrData> = if opt_obj(row, "pr")? is .Some(item) { .Some(pr_data(item)?) } else { .None }
+    let top_stack = stack_opt(row, "stack")?
+    let stack_value = if top_stack is .Some(item) { top_stack } else { det.stack.clone() }
+    let queue: Option<MergeQueue> = if opt_obj(row, "mergeQueue")? is .Some(item) { .Some(merge_queue(item)?) } else { det.merge_queue.clone() }
+    DetailsResult {
+        details: move det, pr: move pr_value
+        is_merge_queue_enabled: pr_optional_bool(row, "isMergeQueueEnabled")?
+        is_in_merge_queue: pr_optional_bool(row, "isInMergeQueue")?
+        merge_queue: move queue, stack: stack_value
+    }
+}
+
+pub fn decode_files(data: str) -> FilesResult fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let files: Vec<PrFile> = []
+    let items = row.field("files")?
+    while items.next_elem()? is .Some(item) {
+        if files.len() >= 20000 { fail .Limit }
+        files.push(PrFile {
+            path: text_field(item, "path")?
+            additions: item.field("additions")?.as_i64()?
+            deletions: item.field("deletions")?.as_i64()?
+        })
+    }
+    FilesResult { files: move files }
+}
+
+pub fn decode_diff(data: str) -> DiffResult fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let diff = row.field("diff")?.as_str()?
+    DiffResult { diff }
+}
+
+pub fn decode_threads(data: str) -> ThreadsResult fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let comments: Vec<Comment> = []
+    let items = row.field("comments")?
+    while items.next_elem()? is .Some(item) {
+        if comments.len() >= 2000 { fail .Limit }
+        comments.push(comment(item)?)
+    }
+    let threads: Vec<ReviewThread> = []
+    let rows = row.field("threads")?
+    while rows.next_elem()? is .Some(item) {
+        if threads.len() >= 500 { fail .Limit }
+        threads.push(review_thread(item)?)
+    }
+    ThreadsResult { comments: move comments, threads: move threads }
+}
+
+pub fn decode_stack(data: str) -> StackResult fails { std.json.Bad, Rejection } {
+    if data.len() > DECODE_LIMIT { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let stack = stack_opt(row, "stack")?
+    StackResult { stack }
+}
+
+priv fn decode_comment_text(data: str) -> Comment fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    comment(row)?
+}
+
+pub fn decode_comment(data: str) -> Option<Comment> {
+    let parsed: Option<Comment> = try decode_comment_text(data)
+    parsed
+}

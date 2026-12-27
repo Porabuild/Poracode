@@ -1,0 +1,76 @@
+namespace ui_app
+
+fn more_review(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,section:state.ReviewSection) {
+    hero.button(mut v,"continue",s.catalog.text("Show more"),t,
+        hero.Button {variant:.Ghost,full_width:true},
+        .PullRequests(.Reveal {section,generation:s.pullreq.detail_generation}))
+}
+
+priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq
+    let .Some(details) = p.details else { return }
+    v.col("changes", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("files-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            hero.text(mut v, "label", s.catalog.text("Files"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
+            if can_review(s) {
+                let label = s.catalog.text("Review changes")
+                hero.button(mut v, "review", label, t, hero.Button {
+                    size: .Sm, variant: .Tertiary, disabled: p.read_only() || p.busy()
+                }, .PullRequests(.ToggleReview))
+            }
+        }
+        if p.detail_files.is_empty() {
+            hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { size: 12.0, muted: true })
+        }
+        v.col("files", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..std.num.min(p.detail_files.len(),p.limits.files) {
+                let file = p.detail_files[i]
+                v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
+                    bg: .Some(hero.ink(t.surface)), radius: 6.0
+                }) }) { mut v =>
+                    hero.hero_icon(mut v, "icon", .FileText, 13.0, t.muted, "")
+                    hero.text(mut v, "path", file.path, t, hero.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO })
+                    hero.text(mut v, "adds", "+${file.additions}", t, hero.Text { size: 11.0, color: .Some(t.success) })
+                    hero.text(mut v, "dels", "−${file.deletions}", t, hero.Text { size: 11.0, color: .Some(t.danger) })
+                }
+            }
+            if p.detail_files.len()>p.limits.files {more_review(s,mut v,t,.Files)}
+        }
+        if !p.patch.lines.is_empty() {
+            hero.text(mut v,"diff-label",s.catalog.text("Diff"),t,hero.Text {size:11.0,muted:true,face:ui.FACE_SEMIBOLD})
+            let shown=std.num.min(p.patch.lines.len(),p.limits.diff)
+            v.col("diff-lines",ui.Box {}) {mut v=>
+                for i in 0..shown {
+                    v.row_ix(i,ui.Box {}) {mut v=>paint_line(mut v,p.patch.lines[i],t)}
+                }
+                if shown<p.patch.lines.len() {more_review(s,mut v,t,.Diff)}
+            }
+        }
+        let _=small
+        let _ = details
+    }
+}
+
+priv fn state_items(s: Model) -> Vec<str> {
+    let p = s.pullreq
+    let .Some(pr) = p.pr else { return [] }
+    let ready = p.readiness()
+    let items: Vec<str> = []
+    if pr.state == "open" {
+        if ready.is_in_merge_queue && ready.supports_merge_queue { items.push("dequeue") }
+        if ready.can_convert_to_draft { items.push("draft") }
+        items.push("close")
+    } else if pr.state == "draft" {
+        items.push("ready")
+        items.push("close")
+    } else if pr.state == "closed" {
+        items.push("reopen")
+    }
+    if p.read_only() { items.clear() }
+    move items
+}
+
+priv fn menu_anchor(width: f32, right: bool) -> ui.Rect {
+    if right { ui.Rect.new(std.f32.max(0.0, width - 140.0), 44.0, 1.0, 1.0) }
+    else { ui.Rect.new(12.0, 108.0, 1.0, 1.0) }
+}

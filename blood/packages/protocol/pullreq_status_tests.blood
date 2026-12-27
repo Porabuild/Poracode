@@ -1,0 +1,85 @@
+namespace protocol
+
+test "required reviews are pending until an actual merge blocker takes precedence" {
+    let review=MergeFacts {review_decision:"REVIEW_REQUIRED",mergeable:"MERGEABLE",merge_state:"BLOCKED",checks_status:"SUCCESS"}
+    assert is_blocked_only_by_pending_review(review)
+    assert !is_blocked_only_by_pending_checks(review)
+    assert is_merge_blocked(review)
+    assert pr_status_tone(review,false)=="warning"
+    let omitted=MergeFacts {review_decision:"REVIEW_REQUIRED",checks_status:"SUCCESS"}
+    assert pr_status_tone(omitted,false)=="warning"
+    for phase in ["BEHIND","UNSTABLE"] {
+        let blocker=MergeFacts {merge_state:phase.clone(),..review.clone()}
+        assert !is_blocked_only_by_pending_review(blocker) && is_merge_blocked(blocker)
+    }
+    let pending=MergeFacts {checks_status:"PENDING",..review.clone()}
+    assert is_blocked_only_by_pending_checks(pending) && pr_status_tone(pending,false)=="warning"
+    let changes=MergeFacts {review_decision:"CHANGES_REQUESTED",..review.clone()}
+    let conflict=MergeFacts {mergeable:"CONFLICTING",merge_state:"DIRTY",checks_status:"SUCCESS"}
+    let failed=MergeFacts {checks_status:"FAILURE",..review.clone()}
+    assert pr_status_tone(changes,false)=="danger" && pr_status_tone(conflict,false)=="danger"
+    assert pr_status_tone(failed,false)=="danger"
+    assert pr_status_phrase(MergeFacts {merge_state:"BEHIND",checks_status:"SUCCESS"},false)=="behind"
+    assert pr_status_phrase(review,false)=="awaiting-review"
+    assert pr_status_phrase(MergeFacts {merge_state:"UNSTABLE",checks_status:"FAILURE"},false)=="checks-failed"
+    let passed=MergeFacts {checks_status:"SUCCESS"}
+    assert pr_status_phrase(passed,false)=="checks-passed"
+    for facts in [passed,failed] {
+        assert pr_status_phrase(facts,true)=="queued" && pr_status_tone(facts,true)=="warning"
+    }
+    let merged=MergeFacts {state:"merged",checks_status:"SUCCESS"}
+    assert pr_status_phrase(merged,true)=="merged" && pr_status_tone(merged,true)=="merged"
+    assert pr_status_phrase(MergeFacts {state:"draft",checks_status:"SUCCESS"},true)=="draft"
+    assert pr_status_phrase(MergeFacts {state:"closed",checks_status:"SUCCESS"},true)=="closed"
+}
+
+priv fn check_case(name:str,conclusion:str) -> Check {
+    if conclusion=="QUEUED" || conclusion=="IN_PROGRESS" {return Check {name:name.clone(),state:conclusion.clone(),conclusion:""}}
+    Check {name:name.clone(),state:"COMPLETED",conclusion:conclusion.clone()}
+}
+
+test "pull request checks exclude skipped rows from progress and sort stably without mutating input" {
+    let passed=check_case("Lint","SUCCESS")
+    let skipped=check_case("Docs","SKIPPED")
+    let mixed=[passed.clone(),check_case("Typecheck","SUCCESS"),check_case("iOS","SKIPPED"),check_case("Android","SKIPPED")]
+    assert summarize_checks(mixed)==ChecksSummary {total:4,relevant:2,passed:2,failed:0,active:0,skipped:2,completed:2,progress:.Some(1.0),tone:"success"}
+    let in_flight=[passed,check_case("E2E","FAILURE"),check_case("Build","IN_PROGRESS"),check_case("Deploy","QUEUED"),skipped.clone()]
+    assert summarize_checks(in_flight)==ChecksSummary {total:5,relevant:4,passed:1,failed:1,active:2,skipped:1,completed:2,progress:.Some(0.5),tone:"danger"}
+    let empty:Vec<Check> = []
+    assert summarize_checks(empty.view_of())==ChecksSummary {total:0,relevant:0,passed:0,failed:0,active:0,skipped:0,completed:0,progress:.None,tone:"neutral"}
+    assert summarize_checks([skipped])==ChecksSummary {total:1,relevant:0,passed:0,failed:0,active:0,skipped:1,completed:0,progress:.Some(1.0),tone:"success"}
+    let checks:Vec<Check> = [check_case("Passed 1","SUCCESS"),check_case("Skipped 1","SKIPPED"),
+        check_case("Pending 1","QUEUED"),check_case("Running 1","IN_PROGRESS"),
+        check_case("Failed 1","FAILURE"),check_case("Passed 2","SUCCESS")]
+    let before=checks.clone()
+    let sorted=sorted_checks(checks.view_of())
+    assert sorted==[before[4].clone(),before[3].clone(),before[2].clone(),before[0].clone(),before[5].clone(),before[1].clone()]
+    assert before==checks
+}
+
+test "review visibility and queue messages cover active, closed, queued and removed entries" {
+    assert pr_visible("open",false) && pr_visible("draft",false)
+    assert !pr_visible("merged",false) && pr_visible("merged",true)
+    assert !pr_visible("closed",true) && !pr_visible("",true)
+    assert queue_state_message("awaiting-checks")=="Waiting for merge queue checks."
+    assert queue_state_message("awaiting_checks")=="Waiting for merge queue checks."
+    assert queue_state_message("mergeable")=="Ready to merge from queue."
+    assert queue_state_message("locked")=="Queue entry locked while merging."
+    assert queue_state_message("unmergeable")=="Queue entry cannot be merged."
+    assert queue_state_message("queued")=="Queued for merge."
+    assert queue_removed_message("checks_failed",false)=="Removed from merge queue: checks failed"
+    assert queue_removed_message("merge-conflict",true)=="Removed from merge queue: merge conflict."
+    assert queue_removed_message("manual",true)=="Removed from merge queue."
+}
+
+test "checks report actual durations and suppress invalid or reversed intervals" {
+    let parsed=check(std.json.Cursor.new(r#"{"name":"Typecheck","state":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-07-13T11:25:03Z","completedAt":"2026-07-13T11:25:49Z","workflowName":"CI"}"#))?
+    assert parsed.duration(0)=="46s" && !parsed.live_timer() && parsed.workflow_name=="CI"
+    let active=Check {name:"Check",state:"in_progress",conclusion:"",started_at:"2026-07-13T11:57:55Z"}
+    let now=timestamp_ms("2026-07-13T12:00:00Z")
+    assert active.live_timer() && active.duration(now)=="2m 05s" && active.duration(now+1000)=="2m 06s"
+    assert active.duration(now-126000).is_empty()
+    assert active.duration(now-124501)=="<1s" && active.duration(now-124500)=="1s"
+    let done=Check {conclusion:"STALE",..active}
+    assert done.display()==.Cancelled && done.duration(now).is_empty() && !done.live_timer()
+}

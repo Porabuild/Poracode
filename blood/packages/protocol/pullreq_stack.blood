@@ -1,0 +1,216 @@
+namespace protocol
+
+priv fn stack_layer_matches(entry: PrEntry) -> StackLayer {
+    let pr = entry.summary.pr
+    StackLayer {
+        number: pr.number, head_branch: entry.summary.head_branch.clone()
+        base_branch: pr.base_branch.clone(), head_sha: pr.head_sha.clone()
+        title: pr.title.clone(), state: pr.state.clone(), is_draft: pr.is_draft
+        is_in_merge_queue: pr.is_in_merge_queue, url: pr.url.clone()
+    }
+}
+
+priv fn isolated_layers(layers: Vec<StackLayer>, kind: str, number: u64) -> Vec<StackLayer> {
+    if layers.len() < 2 { return [] }
+    if kind == "native" || !(layers.any { layer => !layer.base_branch.is_empty() }) {
+        return layers.clone()
+    }
+    let linked: Vec<u64> = []
+    let seed: Vec<u64> = []
+    for layer in layers {
+        if layer.number == number { seed.push(number) }
+    }
+    if seed.is_empty() { return [] }
+    linked.push(number)
+    let changed = true
+    while changed {
+        changed = false
+        for candidate in layers {
+            if linked.contains(candidate.number) { continue }
+            let related: Vec<u64> = []
+            for other in layers {
+                if !linked.contains(other.number) { continue }
+                if !candidate.base_branch.is_empty() && candidate.base_branch == other.head_branch &&
+                    !shared_branch(other.head_branch) { related.push(other.number) }
+                if !other.base_branch.is_empty() && other.base_branch == candidate.head_branch &&
+                    !shared_branch(candidate.head_branch) { related.push(other.number) }
+            }
+            if !related.is_empty() {
+                linked.push(candidate.number)
+                changed = true
+            }
+        }
+    }
+    if linked.len() < 2 { return [] }
+    let result: Vec<StackLayer> = []
+    for layer in layers {
+        if linked.contains(layer.number) { result.push(layer.clone()) }
+    }
+    move result
+}
+
+/// List-row stack positions derived from native memberships or branch chains.
+pub fn stack_positions(entries: Vec<PrEntry>) -> Vec<StackPosition> {
+    let result: Vec<StackPosition> = []
+    let group_keys: Vec<str> = []
+    let group_rows: Vec<Vec<u64>> = []
+    for i in 0..entries.len() {
+        let group_key = "${entries[i].project.id}\x00${entries[i].summary.repository}"
+        let found = -1i64
+        for g in 0..group_keys.len() {
+            if group_keys[g] == group_key { found = g.to_i64(); break }
+        }
+        if found >= 0 {
+            group_rows[found.to_u64()].push(i)
+        } else {
+            let list: Vec<u64> = [i]
+            group_keys.push(move group_key)
+            group_rows.push(move list)
+        }
+    }
+    for g in 0..group_keys.len() {
+        let rows = group_rows[g].clone()
+        let scoped: Vec<PrEntry> = []
+        for row in rows { scoped.push(entries[row].clone()) }
+        let placed: Vec<str> = []
+        // Native stacks by explicit stack number.
+        let native_ids: Vec<u64> = []
+        let native_rows: Vec<Vec<u64>> = []
+        for i in 0..scoped.len() {
+            let pr = scoped[i].summary.pr
+            if pr.stack is .Some(membership) && membership.kind == "native" && membership.number > 0 {
+                let found = -1i64
+                for n in 0..native_ids.len() {
+                    if native_ids[n] == membership.number { found = n.to_i64(); break }
+                }
+                if found >= 0 {
+                    native_rows[found.to_u64()].push(i)
+                } else {
+                    let list: Vec<u64> = [i]
+                    native_ids.push(membership.number)
+                    native_rows.push(move list)
+                }
+            }
+        }
+        for n in 0..native_ids.len() {
+            let list = native_rows[n].clone()
+            if list.len() < 2 { continue }
+            let layers: Vec<StackLayer> = []
+            for index in list {
+                layers.push(stack_layer_matches(scoped[index]))
+                let key = entry_key(scoped[index])
+                if !placed.contains(key) { placed.push(key) }
+            }
+            for index in list {
+                let number = scoped[index].summary.pr.number
+                let isolated = isolated_layers(layers, "native", number)
+                for position in 0..isolated.len() {
+                    if isolated[position].number == number {
+                        result.push(StackPosition { key: entry_key(scoped[index]), position: position + 1, size: isolated.len() })
+                        break
+                    }
+                }
+            }
+        }
+        // Derived branch chains, skipping entries already in a native stack.
+        let remaining: Vec<u64> = []
+        for i in 0..scoped.len() {
+            if !placed.contains(entry_key(scoped[i])) { remaining.push(i) }
+        }
+        let parent_of: Vec<i64> = []
+        for _ in 0..scoped.len() { parent_of.push(-1) }
+        for i in remaining {
+            let base = scoped[i].summary.pr.base_branch.clone()
+            let head = scoped[i].summary.head_branch.clone()
+            if base.is_empty() || base == head { continue }
+            let owners: Vec<u64> = []
+            for j in 0..scoped.len() {
+                if scoped[j].summary.head_branch == base { owners.push(j) }
+            }
+            if owners.len() == 1 {
+                if owners[0] != i { parent_of[i] = owners[0].to_i64() }
+            } else if owners.len() > 1 {
+                let open: Vec<u64> = []
+                for owner in owners {
+                    let state = scoped[owner].summary.pr.state
+                    if state == "open" || state == "draft" { open.push(owner) }
+                }
+                if open.len() == 1 && open[0] != i { parent_of[i] = open[0].to_i64() }
+            }
+        }
+        let child_keys: Vec<u64> = []
+        let child_rows: Vec<Vec<u64>> = []
+        for i in remaining {
+            let parent = parent_of[i]
+            if parent < 0 { continue }
+            let p = parent.to_u64()
+            let found = -1i64
+            for c in 0..child_keys.len() {
+                if child_keys[c] == p { found = c.to_i64(); break }
+            }
+            if found >= 0 {
+                child_rows[found.to_u64()].push(i)
+            } else {
+                let list: Vec<u64> = [i]
+                child_keys.push(p)
+                child_rows.push(move list)
+            }
+        }
+        for c in 0..child_keys.len() {
+            let list = child_rows[c].clone()
+            list.sort_by { left, right =>
+                let a = scoped[left].summary.pr.number
+                let b = scoped[right].summary.pr.number
+                if a < b { .Less } else if a > b { .Greater } else { .Equal }
+            }
+            child_rows[c] = move list
+        }
+        for root in remaining {
+            if parent_of[root] >= 0 { continue }
+            if placed.contains(entry_key(scoped[root])) { continue }
+            let chain: Vec<u64> = []
+            let queue: Vec<u64> = [root]
+            let head = 0u64
+            while head < queue.len() && chain.len() < 30 {
+                let current = queue[head]
+                head += 1
+                if chain.contains(current) || placed.contains(entry_key(scoped[current])) { continue }
+                chain.push(current)
+                for c in 0..child_keys.len() {
+                    if child_keys[c] == current {
+                        for child in child_rows[c].clone() { queue.push(child) }
+                    }
+                }
+            }
+            if chain.len() < 2 { continue }
+            let layers: Vec<StackLayer> = []
+            for index in chain {
+                layers.push(stack_layer_matches(scoped[index]))
+                let key = entry_key(scoped[index])
+                if !placed.contains(key) { placed.push(key) }
+            }
+            for index in chain {
+                let number = scoped[index].summary.pr.number
+                let isolated = isolated_layers(layers, "derived", number)
+                for position in 0..isolated.len() {
+                    if isolated[position].number == number {
+                        result.push(StackPosition { key: entry_key(scoped[index]), position: position + 1, size: isolated.len() })
+                        break
+                    }
+                }
+            }
+        }
+    }
+    move result
+}
+
+pub fn stack_position(list: Vec<StackPosition>, key: str) -> Option<StackPosition> {
+    for item in list { if item.key == key { return .Some(item.clone()) } }
+    .None
+}
+
+pub fn merge_stack_positions(positions: Vec<StackPosition>) -> std.OrderedMap<str, StackPosition> {
+    let map = std.OrderedMap.new<str, StackPosition>()
+    for item in positions { map.insert(item.key.clone(), item.clone()) }
+    move map
+}

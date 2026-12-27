@@ -1,0 +1,106 @@
+namespace protocol
+
+pub fn has_uncommitted_work(status: GitStatus) -> bool {
+    !status.staged.is_empty() || !status.unstaged.is_empty() || !status.conflicts.is_empty() || status.merging
+}
+
+pub fn normalize_worktree_path(path: str) -> str {
+    let value = std.text.lower(path.replace("\\", "/"))
+    trim_slash(value)
+}
+
+pub fn worktree_missing(worktree_path: str, worktrees: Vec<Worktree>) -> bool {
+    if worktree_path.is_empty() || worktrees.is_empty() { return false }
+    let wanted = normalize_worktree_path(worktree_path)
+    for tree in worktrees {
+        if normalize_worktree_path(tree.path) == wanted { return false }
+    }
+    true
+}
+
+priv fn checkout_blocked(reason: str) -> CheckoutAvailability {
+    CheckoutAvailability { enabled: false, reason: reason.clone() }
+}
+
+@derive(Copy)
+pub struct CheckoutFlags {
+    pub cross_repository: bool = false
+    pub read_only: bool = false
+    pub unreachable: bool = false
+}
+
+pub fn checkout_availability(head_branch: str, flags: CheckoutFlags,
+    worktrees: Vec<Worktree>, status: Option<GitStatus>) -> CheckoutMenuAvailability {
+    let existing: Option<u64> = if head_branch.is_empty() { .None } else {
+        let found: Option<u64> = .None
+        for i in 0..worktrees.len() {
+            let tree = worktrees[i]
+            if !tree.main && tree.name == head_branch { found = .Some(i); break }
+        }
+        found
+    }
+    let global = if flags.cross_repository { "cross-repository" }
+        else if flags.read_only { "read-only" }
+        else if flags.unreachable { "unreachable" }
+        else if head_branch.is_empty() || head_branch.starts_with("-") { "no-head-branch" }
+        else { "" }
+    if !global.is_empty() {
+        let denied = checkout_blocked(global)
+        return CheckoutMenuAvailability {
+            existing, open_existing: denied.clone(), new_worktree: denied.clone(), in_repository: denied
+        }
+    }
+    let enabled = CheckoutAvailability { enabled: true, reason: "" }
+    let in_repo = if existing is .Some(_) { checkout_blocked("checked-out-in-worktree") }
+        else if status is .None { checkout_blocked("status-unknown") }
+        else if status is .Some(value) && value.branch == head_branch { checkout_blocked("already-current") }
+        else if status is .Some(value) && has_uncommitted_work(value) { checkout_blocked("dirty") }
+        else { enabled.clone() }
+    let new_worktree = if existing is .Some(_) { checkout_blocked("worktree-exists") } else { enabled.clone() }
+    CheckoutMenuAvailability { existing, open_existing: enabled, new_worktree, in_repository: in_repo }
+}
+
+pub fn checkout_reason_label(reason: str) -> str {
+    match reason {
+        "cross-repository" => "Cross-repository pull requests cannot be checked out here"
+        "read-only" => "Checkout is unavailable while this review is read-only"
+        "unreachable" => "The server hosting this project is unreachable"
+        "no-head-branch" => "This pull request has no head branch to check out"
+        "worktree-exists" => "A worktree for this branch already exists"
+        "checked-out-in-worktree" => "This branch is already checked out in a worktree"
+        "already-current" => "This branch is already checked out in the repository"
+        "status-unknown" => "The repository status is not available yet"
+        "dirty" => "Commit or stash your uncommitted changes first"
+        _ => ""
+    }
+}
+
+// Request payload builders. Project locations are already-validated host JSON
+// objects from the workspace snapshot; scope fields stay absent when the review
+// has no forge identity so legacy gh* procedures keep their exact shape.
+
+pub struct ReviewTip {
+    pub local:bool=false
+    pub commit:str=""
+}
+
+/// A branch already present locally takes precedence over any fetched tip.
+pub fn review_tip(branches:Vec<Branch>,name:str,remote:str) -> ReviewTip {
+    let full="$remote/$name"
+    let fallback=ReviewTip {}
+    for branch in branches {
+        if !branch.remote && branch.name==name {return ReviewTip {local:true,commit:branch.commit.clone()}}
+        if branch.remote && (branch.name==full || branch.name==name && (branch.origin.is_empty() || branch.origin==remote)) &&
+            fallback.commit.is_empty() {fallback.commit=branch.commit.clone()}
+    }
+    move fallback
+}
+
+pub fn tip_matches(commit:str,head:str) -> bool {
+    let count=std.num.min(commit.len(),head.len())
+    if count<7 {return false}
+    for i in 0..count {
+        if std.text.ascii_lower(commit.byte(i))!=std.text.ascii_lower(head.byte(i)) {return false}
+    }
+    true
+}

@@ -388,8 +388,8 @@
     },
     {
       "id": "discovery:pull-requests",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "discovery:remote-access",
@@ -2220,14 +2220,14 @@
     {
       "id": "procedure:forgeClosePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeConvertPrToDraft",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeCreatePr",
@@ -2238,14 +2238,14 @@
     {
       "id": "procedure:forgeDequeuePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-merge"]
     },
     {
       "id": "procedure:forgeEditPr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeEditPrComment",
@@ -2256,8 +2256,8 @@
     {
       "id": "procedure:forgeEnqueuePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-merge"]
     },
     {
       "id": "procedure:forgeGetPrChecks",
@@ -2274,20 +2274,20 @@
     {
       "id": "procedure:forgeGetPrDetails",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrDiff",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrFiles",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrForBranch",
@@ -2298,8 +2298,8 @@
     {
       "id": "procedure:forgeGetPrReviewComments",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrReviewGuide",
@@ -2310,8 +2310,8 @@
     {
       "id": "procedure:forgeGetPrStack",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:forgeGetPrViewedFiles",
@@ -2358,14 +2358,14 @@
     {
       "id": "procedure:forgeListPullRequestsInState",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-list-owner"]
     },
     {
       "id": "procedure:forgeMarkPrReady",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeMergePr",
@@ -2376,8 +2376,8 @@
     {
       "id": "procedure:forgeMergePrAtHead",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-merge"]
     },
     {
       "id": "procedure:forgeMergePrStack",
@@ -2388,14 +2388,14 @@
     {
       "id": "procedure:forgePostPrComment",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeReopenPr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeRequestPrReviewers",
@@ -2430,8 +2430,8 @@
     {
       "id": "procedure:forgeSubmitPrReview",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeSubmitPrReviewDraft",
@@ -2442,8 +2442,8 @@
     {
       "id": "procedure:forgeUpdatePrBranch",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-edit"]
     },
     {
       "id": "procedure:forgeWritePrReviewGuide",
@@ -2509,7 +2509,7 @@
       "id": "procedure:getGitStatus",
       "scope": "session:read",
       "status": "partial",
-      "proofs": ["git-review"]
+      "proofs": ["git-review", "review-checkout"]
     },
     {
       "id": "procedure:getLatestAgentVersion",
@@ -2556,8 +2556,8 @@
     {
       "id": "procedure:ghClosePr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghCreatePr",
@@ -2586,20 +2586,20 @@
     {
       "id": "procedure:ghGetPrDetails",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghGetPrDiff",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghGetPrFiles",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghGetPrForBranch",
@@ -2610,8 +2610,8 @@
     {
       "id": "procedure:ghGetPrReviewComments",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghGetWorkflowDefinition",
@@ -2640,8 +2640,8 @@
     {
       "id": "procedure:ghListPullRequests",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["review-list-owner"]
     },
     {
       "id": "procedure:ghListRepos",
@@ -2664,8 +2664,8 @@
     {
       "id": "procedure:ghMarkPrReady",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghMergePr",
@@ -2682,14 +2682,14 @@
     {
       "id": "procedure:ghPostPrComment",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghReopenPr",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghRerunWorkflowRun",
@@ -2700,14 +2700,14 @@
     {
       "id": "procedure:ghSubmitPrReview",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:ghUpdatePrBranch",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "procedure:gitAbortMerge",
@@ -2725,7 +2725,7 @@
       "id": "procedure:gitAddWorktree",
       "scope": "session:operate",
       "status": "partial",
-      "proofs": ["git-review"]
+      "proofs": ["git-review", "review-checkout"]
     },
     {
       "id": "procedure:gitCommit",
@@ -2742,8 +2742,8 @@
     {
       "id": "procedure:gitFetch",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-checkout"]
     },
     {
       "id": "procedure:gitFinishMerge",
@@ -2773,7 +2773,7 @@
       "id": "procedure:gitListBranches",
       "scope": "session:read",
       "status": "partial",
-      "proofs": ["project-options"]
+      "proofs": ["project-options", "review-checkout"]
     },
     {
       "id": "procedure:gitListWorktrees",
@@ -2791,7 +2791,7 @@
       "id": "procedure:gitProjectSnapshot",
       "scope": "session:read",
       "status": "partial",
-      "proofs": ["git-review"]
+      "proofs": ["git-review", "review-checkout"]
     },
     {
       "id": "procedure:gitPruneWorktrees",
@@ -2857,7 +2857,7 @@
       "id": "procedure:gitSwitchBranch",
       "scope": "session:operate",
       "status": "partial",
-      "proofs": ["git-review"]
+      "proofs": ["git-review", "review-checkout"]
     },
     {
       "id": "procedure:gitSync",
@@ -5461,8 +5461,8 @@
     {
       "id": "view:PullRequestsOverlay",
       "source": "src/renderer/views/PullRequestsOverlay",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-workspace"]
     },
     {
       "id": "view:PullRequestsView",

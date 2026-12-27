@@ -1,0 +1,117 @@
+namespace protocol
+
+pub fn list_operation(state: PrListState) -> str {
+    if state == .Open { "ghListPullRequests" } else { "forgeListPullRequestsInState" }
+}
+
+pub fn list_payload(state: PrListState, location: str) -> str {
+    let payload = "{\"projectLocation\":$location"
+    if state != .Open { payload.push(",\"state\":\"${PrListState.wire(state)}\"") }
+    payload.push("}")
+    move payload
+}
+
+pub fn scope_fields(value: Option<Source>) -> str fails { Rejection } {
+    let .Some(src) = value else { return "" }
+    if src.repository.is_empty() { fail .Invalid }
+    let fields = ",\"forgeRepository\":${std.json.encode(src.repository)}"
+    if src.account is .Some(acc) {
+        fields.push(",\"forgeAccount\":{\"forge\":${std.json.encode(acc.forge)},\"host\":${std.json.encode(acc.host)},\"login\":${std.json.encode(acc.login)}}")
+    }
+    move fields
+}
+
+pub fn read_operation(value: Option<Source>, kind: str) -> str {
+    let prefix = if value is .Some(_) { "forge" } else { "gh" }
+    match kind {
+        "details" => "${prefix}GetPrDetails"
+        "files" => "${prefix}GetPrFiles"
+        "diff" => "${prefix}GetPrDiff"
+        "threads" => "${prefix}GetPrReviewComments"
+        _ => "forgeGetPrStack"
+    }
+}
+
+pub fn read_payload(value: Option<Source>, location: str, number: u64) -> str fails { Rejection } {
+    let scope = scope_fields(value)?
+    "{\"projectLocation\":$location,\"prNumber\":$number$scope}"
+}
+
+pub fn stack_payload(value: Option<Source>, location: str, number: u64) -> str fails { Rejection } {
+    let scope = scope_fields(value)?
+    "{\"projectLocation\":$location,\"prNumber\":$number$scope}"
+}
+
+// The v3 account fields are optional. Even a legacy summary must use
+// the guarded procedure so an older owner cannot discard the precondition.
+pub fn merge_payload(value: Option<Source>, location: str, number: u64, method: str,
+    admin: bool, expected_head: str) -> str fails { Rejection } {
+    if !object_id(expected_head) {fail .Invalid}
+    if method != "merge" && method != "squash" && method != "rebase" { fail .Invalid }
+    let payload = "{\"projectLocation\":$location,\"prNumber\":$number,\"method\":\"$method\",\"admin\":$admin"
+    payload.push(",\"expectedHeadSha\":${std.json.encode(expected_head)}")
+    payload.push(scope_fields(value)?)
+    payload.push("}")
+    move payload
+}
+
+pub fn state_operation(value: Option<Source>, action: str) -> str {
+    if action == "convert-to-draft" { return "forgeConvertPrToDraft" }
+    let prefix = if value is .Some(_) { "forge" } else { "gh" }
+    match action {
+        "close" => "${prefix}ClosePr"
+        "reopen" => "${prefix}ReopenPr"
+        "ready" => "${prefix}MarkPrReady"
+        "draft" => "forgeConvertPrToDraft"
+        _ => ""
+    }
+}
+
+pub fn state_payload(value: Option<Source>, location: str, number: u64) -> str fails { Rejection } {
+    let scope = scope_fields(value)?
+    "{\"projectLocation\":$location,\"prNumber\":$number$scope}"
+}
+
+pub fn enqueue_payload(value: Option<Source>, location: str, number: u64, expected_head: str) -> str fails { Rejection } {
+    let payload = "{\"projectLocation\":$location,\"prNumber\":$number"
+    if !object_id(expected_head) {fail .Invalid}
+    payload.push(",\"expectedHeadSha\":${std.json.encode(expected_head)}")
+    payload.push(scope_fields(value)?)
+    payload.push("}")
+    move payload
+}
+
+pub fn update_branch_operation(value: Option<Source>) -> str {
+    if value is .Some(_) { "forgeUpdatePrBranch" } else { "ghUpdatePrBranch" }
+}
+
+pub fn update_branch_payload(value: Option<Source>, location: str, number: u64, rebase: bool) -> str fails { Rejection } {
+    let scope = scope_fields(value)?
+    "{\"projectLocation\":$location,\"prNumber\":$number,\"rebase\":$rebase$scope}"
+}
+
+pub fn comment_operation(value: Option<Source>) -> str {
+    if value is .Some(_) { "forgePostPrComment" } else { "ghPostPrComment" }
+}
+
+pub fn comment_payload(value: Option<Source>, location: str, number: u64, body: str) -> str fails { Rejection } {
+    let scope = scope_fields(value)?
+    "{\"projectLocation\":$location,\"prNumber\":$number,\"body\":${std.json.encode(body)}$scope}"
+}
+
+pub fn review_operation(value: Option<Source>) -> str {
+    if value is .Some(_) { "forgeSubmitPrReview" } else { "ghSubmitPrReview" }
+}
+
+pub fn review_payload(value: Option<Source>, location: str, number: u64, decision: str, body: str) -> str fails { Rejection } {
+    if decision != "approve" && decision != "request-changes" && decision != "comment" { fail .Invalid }
+    let scope = scope_fields(value)?
+    "{\"projectLocation\":$location,\"prNumber\":$number,\"decision\":\"$decision\",\"body\":${std.json.encode(body)}$scope}"
+}
+
+pub fn edit_payload(value: Option<Source>, location: str, number: u64, title: str,
+    body: str) -> str fails { Rejection } {
+    if title.is_empty() { fail .Invalid }
+    let scope = scope_fields(value)?
+    "{\"projectLocation\":$location,\"prNumber\":$number,\"title\":${std.json.encode(title)},\"body\":${std.json.encode(body)}$scope}"
+}

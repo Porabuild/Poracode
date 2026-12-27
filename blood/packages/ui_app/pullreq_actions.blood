@@ -1,0 +1,115 @@
+namespace ui_app
+
+priv fn checkout_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+    let _ = width
+    let availability = s.pullreq.checkout_availability(s.connection)
+    let label = s.catalog.text("Check out")
+    let blocked = !availability.open_existing.enabled && !availability.new_worktree.enabled && !availability.in_repository.enabled
+    action(mut v, "checkout", label, label, t, ActionStyle {
+        icon: .Some(.GitBranch), trailing: .Some(.ChevronDown), height: 28.0, size: 11.5, muted: true
+        disabled: s.pullreq.busy() || s.pullreq.read_only() || blocked
+    }, .PullRequests(.OpenMenu { menu: "checkout" }))
+}
+
+priv fn merge_control(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
+    let p = s.pullreq
+    let ready = p.readiness()
+    if p.pr is .None { return }
+    let pr = if p.pr is .Some(value) { value } else { return }
+    if pr.state != "open" { return }
+    let queue_only = ready.uses_queue && !ready.can_bypass
+    let in_queue = ready.is_in_merge_queue && ready.supports_merge_queue
+    if in_queue {
+        let label = s.catalog.text("Remove from merge queue")
+        hero.button(mut v, "dequeue", label, t, hero.Button {
+            size: .Sm, variant: .Tertiary, disabled: p.busy() || p.read_only(), pending: p.action_kind == "dequeue", full_width: compact_mode
+        }, .PullRequests(.Dequeue))
+        return
+    }
+    let uses_queue = ready.uses_queue
+    let main_label = if uses_queue { s.catalog.text("Add to merge queue") } else { s.catalog.text("Merge") }.to_owned()
+    let disabled = if uses_queue {
+        p.enqueue_disabled() && (queue_only || p.merge_trigger_disabled())
+    } else { p.merge_trigger_disabled() }
+    let pending = p.action_kind == "merge" || p.action_kind == "enqueue"
+    v.row("merge-split", ui.Box { gap: 1.0, align: .Center, w: if compact_mode { .Fill } else { .Hug } }) { mut v =>
+        let main_msg = if uses_queue { Msg.PullRequests(.AskEnqueue) } else { Msg.PullRequests(.Merge { method: ready.preferred.clone() }) }
+        hero.button(mut v, "merge", main_label.clone(), t, hero.Button {
+            size: .Sm, variant: .Tertiary, disabled, pending, icon: if uses_queue { .Some(.CircleDot) } else { .Some(.GitMerge) }
+            full_width: compact_mode
+        }, main_msg)
+        if !queue_only {
+            let menu_label = s.catalog.text("More merge options")
+            hero.button(mut v, "merge-menu", menu_label, t, hero.Button {
+                size: .Sm, variant: .Tertiary, icon: .Some(.ChevronDown), icon_only: true
+                disabled: p.merge_trigger_disabled() && p.enqueue_disabled()
+            }, .PullRequests(.OpenMenu { menu: "merge" }))
+        }
+    }
+}
+
+pub fn pullreq_tab_count(s: Model) -> u64 {
+    if s.pullreq.details is .Some(details) {
+        let count = details.comments.len()
+        for review in details.reviews {
+            if !review.body.is_empty() || review.state == "APPROVED" || review.state == "CHANGES_REQUESTED" { count += 1 }
+        }
+        return count + details.threads.len()
+    }
+    0
+}
+
+priv fn detail_tabs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
+    let p = s.pullreq
+    v.row("tabs", ui.Box { h: .Fixed(if small { 42.0 } else { 38.0 }), align: .Center, gap: 4.0 }) { mut v =>
+        let tabs = [("summary", "Summary", protocol.PrTab.Summary), ("timeline", "Timeline", protocol.PrTab.Timeline), ("changes", "Changes", protocol.PrTab.Changes)]
+        for (tab_key, tab_label, tab) in tabs {
+            let active = p.tab == tab
+            let label = s.catalog.text(tab_label)
+            action(mut v, tab_key, label, label, t, ActionStyle {
+                height: if small { 36.0 } else { 30.0 }, center: true, width: if small { 96.0 } else { 104.0 }
+                muted: !active, active, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, size: 12.5
+            }, .PullRequests(.Tab { tab }))
+        }
+    }
+}
+
+priv fn review_message(s:Model,key:str) -> str {
+    let checkout=s.pullreq.checkout
+    s.catalog.text(key).to_owned().replace("{branch}",checkout.branch).replace("{headBranch}",checkout.branch).replace("{remote}",checkout.remote)
+}
+
+priv fn notice_area(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let p = s.pullreq
+    if !p.action_error.is_empty() {
+        v.row("error", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+            hero.hero_icon(mut v, "icon", .CircleAlert, 14.0, t.danger, "")
+            hero.text(mut v, "text", review_message(s,p.action_error), t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
+            if p.retry_admin {
+                hero.button(mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
+                    hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
+            }
+        }
+    }
+    if !p.action_notice.is_empty() {
+        v.row("notice", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+            hero.text(mut v, "text", review_message(s,p.action_notice), t, hero.Text { size: 12.0, color: .Some(t.muted), width: .Fill })
+            action(mut v, "dismiss", s.catalog.text("Dismiss"), "", t, ActionStyle {
+                icon: .Some(.X), width: 24.0, height: 24.0, label: false, center: true, muted: true
+            }, .PullRequests(.DismissNotice))
+        }
+    }
+}
+
+priv fn detail_desktop(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+    v.col("detail-pane", ui.Box { h: .Fill }) { mut v =>
+        detail_header(s, mut v, t, width)
+        notice_area(s, mut v, t)
+        v.scroll("content", ui.Box {
+            h: .Fill, gap: 8.0
+            pad: ui.Insets { left: 20.0, right: 20.0, top: 6.0, bottom: 20.0 }
+        }) { mut v =>
+            detail_content(s, mut v, t, false)
+        }
+    }
+}

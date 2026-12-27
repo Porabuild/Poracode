@@ -1,0 +1,117 @@
+namespace protocol
+
+priv fn stack_layer(row: std.json.Cursor) -> StackLayer fails { std.json.Bad, Rejection } {
+    let number = check_positive(row.field("number")?.as_u64()?)?
+    let state = text_field(row, "state")?
+    if state != "open" && state != "draft" && state != "merged" && state != "closed" { fail .Invalid }
+    let head = text_field(row, "headBranch")?
+    if head.is_empty() { fail .Invalid }
+    StackLayer {
+        number, head_branch: head, base_branch: row.str_or("baseBranch", "")?
+        head_sha: row.str_or("headSha", "")?, title: row.str_or("title", "")?
+        state, is_draft: row.bool_or("isDraft", false)?, is_in_merge_queue: row.bool_or("isInMergeQueue", false)?
+        url: row.str_or("url", "")?
+    }
+}
+
+priv fn stack_info(row: std.json.Cursor) -> StackInfo fails { std.json.Bad, Rejection } {
+    let kind = text_field(row, "kind")?
+    let base = text_field(row, "base")?
+    if kind.is_empty() || base.is_empty() { fail .Invalid }
+    let layers: Vec<StackLayer> = []
+    let items = row.field("layers")?
+    while items.next_elem()? is .Some(item) {
+        if layers.len() >= 30 { fail .Limit }
+        layers.push(stack_layer(item)?)
+    }
+    StackInfo {
+        kind, base, layers: move layers, number: row.u64_or("number", 0)?
+        id: row.str_or("id", "")?, url: row.str_or("url", "")?
+    }
+}
+
+priv fn stack_opt(row: std.json.Cursor, key: str) -> Option<StackInfo> fails { std.json.Bad, Rejection } {
+    if opt_obj(row, key)? is .Some(item) { return .Some(stack_info(item)?) }
+    .None
+}
+
+priv fn details(row: std.json.Cursor) -> Details fails { std.json.Bad, Rejection } {
+    let number = check_positive(row.field("number")?.as_u64()?)?
+    let title = text_field(row, "title")?
+    let body = text_field(row, "body")?
+    let base = text_field(row, "baseBranch")?
+    let head = text_field(row, "headBranch")?
+    if base.is_empty() || head.is_empty() { fail .Invalid }
+    let author_value: Option<Author> = if opt_obj(row, "author")? is .Some(item) { .Some(author(item)?) } else { .None }
+    let commits: Vec<Commit> = []
+    let commit_items = row.field("commits")?
+    while commit_items.next_elem()? is .Some(item) {
+        if commits.len() >= 500 { fail .Limit }
+        commits.push(commit(item)?)
+    }
+    let comments: Vec<Comment> = []
+    let comment_items = row.field("comments")?
+    while comment_items.next_elem()? is .Some(item) {
+        if comments.len() >= 2000 { fail .Limit }
+        comments.push(comment(item)?)
+    }
+    let reviews: Vec<Review> = []
+    let review_items = row.field("reviews")?
+    while review_items.next_elem()? is .Some(item) {
+        if reviews.len() >= 1000 { fail .Limit }
+        reviews.push(review(item)?)
+    }
+    let checks: Vec<Check> = []
+    let check_items = row.field("checks")?
+    while check_items.next_elem()? is .Some(item) {
+        if checks.len() >= 1000 { fail .Limit }
+        checks.push(check(item)?)
+    }
+    let labels_value: Vec<Label> = if opt_obj(row, "labels")? is .Some(items) { labels(items)? } else { [] }
+    let reviewers: Vec<Reviewer> = []
+    if opt_obj(row, "requestedReviewers")? is .Some(found) {
+        let items = found
+        while items.next_elem()? is .Some(item) {
+            if reviewers.len() >= 100 { fail .Limit }
+            reviewers.push(reviewer(item)?)
+        }
+    }
+    let threads: Vec<ReviewThread> = []
+    if opt_obj(row, "reviewThreads")? is .Some(found) {
+        let items = found
+        while items.next_elem()? is .Some(item) {
+            if threads.len() >= 500 { fail .Limit }
+            threads.push(review_thread(item)?)
+        }
+    }
+    let events: Vec<TimelineEvent> = []
+    if opt_obj(row, "timeline")? is .Some(found) {
+        let items = found
+        while items.next_elem()? is .Some(item) {
+            if events.len() >= 500 { fail .Limit }
+            events.push(timeline_event(item)?)
+        }
+    }
+    let src: Option<Source> = if opt_obj(row, "source")? is .Some(item) { .Some(source(item)?) } else { .None }
+    let queue: Option<MergeQueue> = if opt_obj(row, "mergeQueue")? is .Some(item) { .Some(merge_queue(item)?) } else { .None }
+    let removal = opt_obj(row, "mergeQueueRemoval")?
+    let removed = removal.is_some()
+    let removal_reason = if removal is .Some(item) {
+        if pr_optional_text(item, "reason")? is .Some(reason) { reason } else { "" }
+    } else { "" }
+    Details {
+        number, title, body, author: move author_value, base_branch: base, head_branch: head
+        additions: row.field("additions")?.as_i64()?
+        deletions: row.field("deletions")?.as_i64()?
+        changed_files: row.field("changedFiles")?.as_i64()?
+        created_at: row.str_or("createdAt", "")?
+        merged_at: pr_optional_text(row, "mergedAt")? ?? ""
+        commits: move commits, comments: move comments, reviews: move reviews, checks: move checks
+        labels: move labels_value, requested_reviewers: move reviewers, threads: move threads
+        events: move events, source: move src
+        is_merge_queue_enabled: pr_optional_bool(row, "isMergeQueueEnabled")?
+        is_in_merge_queue: pr_optional_bool(row, "isInMergeQueue")?
+        merge_queue: move queue, merge_queue_removed: removed, merge_queue_removal_reason: removal_reason
+        stack: stack_opt(row, "stack")?
+    }
+}

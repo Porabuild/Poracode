@@ -1,0 +1,59 @@
+namespace state
+
+/// Only active checks visible on the summary need a second tick. A tick
+/// advances presentation time and never issues a background host request.
+pub fn PullRequests.visible_check_count(p:PullRequests) -> u64 {
+    if !p.open || !p.selected || p.tab!=.Summary {return 0}
+    let .Some(detail)=p.details else {return 0}
+    if p.checks_expanded {detail.checks.len()} else {std.num.min(5u64,detail.checks.len())}
+}
+
+pub fn PullRequests.update_checks(mut p:PullRequests,c:Connection) {
+    let count=p.visible_check_count()
+    if count==0 || c.phase!=.Live || p.host!=c.host_id || p.epoch!=c.epoch {
+        p.check_due=0
+        return
+    }
+    let .Some(detail)=p.details else {return}
+    let active=for i in 0..count {
+        if detail.checks[i].live_timer() {break true}
+    } else {false}
+    if !active {p.check_due=0;return}
+    let now=c.clock()
+    if p.check_due==0 {
+        p.check_time=c.wall_ms
+        p.check_due=now.saturating_add(1000)
+    } else if now>=p.check_due {
+        let late=now-p.check_due
+        p.check_time=std.num.max(p.check_time.saturating_add(late.to_i64()).saturating_add(1000),c.wall_ms)
+        p.check_due=now.saturating_add(1000)
+        p.revision+=1
+    }
+}
+
+pub fn PullRequests.check_link(p:PullRequests,c:Connection,index:u64,generation:u64,target:str) -> bool {
+    if p.detail_generation!=generation || p.epoch!=c.epoch || p.host!=c.host_id || c.phase!=.Live ||
+        p.read_only() || index>=p.visible_check_count() || !protocol.external_link(target) {return false}
+    let .Some(detail)=p.details else {return false}
+    detail.checks[index].url==target
+}
+
+pub fn PullRequests.take_link(mut p:PullRequests,c:Connection) -> str {
+    if p.link.is_empty() {return ""}
+    let url=std.mem.replace(mut p.link,"")
+    if !p.check_link(c,p.link_index,p.link_generation,url) {return ""}
+    move url
+}
+
+pub fn queue_eta(seconds:f64,locale:str) -> str {
+    let units=time_format(locale).units
+    let time=std.f64.floor(std.f64.max(1.0,seconds+0.5)).to_u64()
+    if time<60 {return units[0].replace("{n}","$time")}
+    let minutes=(time+30)/60
+    if minutes<60 {return units[1].replace("{n}","$minutes")}
+    let hours=units[2].replace("{n}","${minutes/60}")
+    let rest=minutes%60
+    if rest==0 {return hours}
+    let digits=units[1].replace("{n}","$rest")
+    "$hours $digits"
+}

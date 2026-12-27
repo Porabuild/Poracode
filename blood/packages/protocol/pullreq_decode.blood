@@ -1,0 +1,162 @@
+namespace protocol
+
+priv fn pr_optional_text(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Str { return .Some(value.as_str()?) }
+    }
+    .None
+}
+
+priv fn pr_optional_bool(row: std.json.Cursor, key: str) -> Option<bool> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Bool { return .Some(value.as_bool()?) }
+    }
+    .None
+}
+
+priv fn opt_num(row: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Number { return .Some(value.as_u64()?) }
+    }
+    .None
+}
+
+priv fn opt_obj(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if !(value.kind()? is .Null) { return .Some(value) }
+    }
+    .None
+}
+
+priv fn check_positive(value: u64) -> u64 fails { Rejection } {
+    if value == 0 || value > 9007199254740991 { fail .Invalid }
+    value
+}
+
+priv fn author(row: std.json.Cursor) -> Author fails { std.json.Bad, Rejection } {
+    let login = text_field(row, "login")?
+    if login.is_empty() { fail .Invalid }
+    Author { login, avatar_url: row.str_or("avatarUrl", "")? }
+}
+
+priv fn label(row: std.json.Cursor) -> Label fails { std.json.Bad, Rejection } {
+    let name = text_field(row, "name")?
+    if name.is_empty() || name.len() > 255 { fail .Invalid }
+    Label { name, color: row.str_or("color", "")?, description: row.str_or("description", "")? }
+}
+
+priv fn labels(row: std.json.Cursor) -> Vec<Label> fails { std.json.Bad, Rejection } {
+    let result: Vec<Label> = []
+    let items = row
+    while items.next_elem()? is .Some(item) {
+        if result.len() >= 1000 { fail .Limit }
+        result.push(label(item)?)
+    }
+    move result
+}
+
+priv fn account(row: std.json.Cursor) -> PrAccount fails { std.json.Bad, Rejection } {
+    let forge = text_field(row, "forge")?
+    let host = text_field(row, "host")?
+    let login = text_field(row, "login")?
+    if forge.is_empty() || host.is_empty() || login.is_empty() { fail .Invalid }
+    PrAccount { forge, host, login }
+}
+
+priv fn capabilities(row: std.json.Cursor) -> Capabilities fails { std.json.Bad, Rejection } {
+    let methods: Vec<str> = []
+    let list = row.field("mergeMethods")?
+    while list.next_elem()? is .Some(item) {
+        let value = item.as_str()?
+        if (value == "merge" || value == "squash" || value == "rebase") && !methods.contains(value) {
+            methods.push(move value)
+        }
+    }
+    let decisions: Vec<str> = []
+    let review_list = row.field("reviewDecisions")?
+    while review_list.next_elem()? is .Some(item) {
+        let value = item.as_str()?
+        if (value == "approve" || value == "request-changes" || value == "comment") &&
+            !decisions.contains(value) { decisions.push(move value) }
+    }
+    let reactions: Vec<str> = []
+    if opt_obj(row, "reactions")? is .Some(found) {
+        let items = found
+        while items.next_elem()? is .Some(item) {
+            if reactions.len() >= 32 { fail .Limit }
+            reactions.push(item.as_str()?)
+        }
+    }
+    Capabilities {
+        merge_methods: move methods, review_decisions: move decisions
+        admin_merge: row.field("adminMerge")?.as_bool()?
+        draft: row.field("draft")?.as_bool()?
+        reopen: row.field("reopen")?.as_bool()?
+        update_branch: row.field("updateBranch")?.as_bool()?
+        rebase_branch: row.field("rebaseBranch")?.as_bool()?
+        edit: row.field("edit")?.as_bool()?
+        checks: row.field("checks")?.as_bool()?
+        review_threads: row.field("reviewThreads")?.as_bool()?
+        convert_to_draft: row.bool_or("convertToDraft", false)?
+        merge_queue: row.bool_or("mergeQueue", false)?
+        expected_head_merge: row.field("expectedHeadMerge")?.as_bool()?
+        stacks: row.bool_or("stacks", false)?
+        stack_actions: row.bool_or("stackActions", false)?
+        review_guides: row.bool_or("reviewGuides", false)?
+        labels: row.bool_or("labels", false)?
+        review_requests: row.bool_or("reviewRequests", false)?
+        commit_diffs: row.bool_or("commitDiffs", false)?
+        viewed_files: row.str_or("viewedFiles", "")?
+        reactions: move reactions
+    }
+}
+
+priv fn source(row: std.json.Cursor) -> Source fails { std.json.Bad, Rejection } {
+    let forge = text_field(row, "forge")?
+    let host = text_field(row, "host")?
+    let repository = text_field(row, "repository")?
+    let remote = text_field(row, "remote")?
+    if forge.is_empty() || host.is_empty() || repository.is_empty() { fail .Invalid }
+    let acc: Option<PrAccount> = if opt_obj(row, "account")? is .Some(item) { .Some(account(item)?) } else { .None }
+    Source { forge, host, repository, remote, account: move acc, capabilities: capabilities(row.field("capabilities")?)? }
+}
+
+pub fn source_identity(value: Option<Source>) -> str {
+    let .Some(src) = value else { return "" }
+    let account_part = if src.account is .Some(acc) {
+        "${std.json.encode(acc.forge)},${std.json.encode(acc.host)},${std.json.encode(acc.login)}"
+    } else { "null,null,null" }
+    "[${std.json.encode(src.forge)},${std.json.encode(src.host)},${std.json.encode(src.repository)},$account_part]"
+}
+
+pub fn source_identity_of(value: Source) -> str {
+    source_identity(.Some(value.clone()))
+}
+
+pub fn branch_pr_key(project_id: str, branch: str) -> str {
+    "__branchname:$project_id:$branch"
+}
+
+pub fn resolve_pr_key(project_id: str, worktree_path: str) -> str {
+    if worktree_path.is_empty() { return "__branch:$project_id" }
+    worktree_path.clone()
+}
+
+pub fn pull_request_key(value: Option<Source>, project_id: str, number: u64) -> str {
+    let identity = source_identity(value)
+    if identity.is_empty() { return "project:$project_id#$number" }
+    "$identity#$number"
+}
+
+pub fn entry_key(entry: PrEntry) -> str {
+    pull_request_key(entry.summary.pr.source, entry.project.id, entry.summary.pr.number)
+}
+
+pub fn account_key(summary: PrSummary, viewer_login: str) -> str {
+    if summary.pr.source is .Some(src) {
+        if src.account is .Some(acc) {
+            return "[\"${acc.forge}\",\"${acc.host}\",\"${acc.login}\"]"
+        }
+    }
+    viewer_login.clone()
+}

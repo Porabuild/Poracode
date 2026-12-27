@@ -20,6 +20,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_git = panel == "git" || panel == "diff"
             let open_diff = panel == "diff"
             let open_workflow = panel == "workflow"
+            let open_pullreq=panel=="pull-requests"
             let open_automations=panel=="automations"
             let open_actions = panel == "gh-actions"
             let open_project_options=panel=="project-settings"
@@ -38,6 +39,12 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         open_project_options=false
                         model.open_project_options()
                         if !model.project_options.open {fail .Bootstrap}
+                        continue
+                    }
+                    if selected && open_pullreq {
+                        open_pullreq=false
+                        model.open_pullreq()
+                        if !model.pullreq.open {fail .Bootstrap}
                         continue
                     }
                     if selected && open_automations {

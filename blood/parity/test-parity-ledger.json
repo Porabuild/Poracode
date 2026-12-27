@@ -24157,9 +24157,25 @@
         "formats merge queue ETA in seconds, minutes, and hours with consistent boundary rounding",
         "maps merge queue state and removal reasons to message descriptors"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-status"],
+        "2": ["review-status"],
+        "3": ["review-status"],
+        "4": ["review-status"],
+        "5": ["review-status"],
+        "6": ["review-status"],
+        "7": ["review-status"],
+        "8": ["review-status"],
+        "9": ["review-status"],
+        "10": ["review-status"],
+        "11": ["review-status"],
+        "12": ["review-status"],
+        "13": ["review-status"],
+        "14": ["review-status"],
+        "15": ["review-status"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/utils/preloadable.test.tsx",
@@ -28111,9 +28127,29 @@
         "does not guess when the head or the branch is unknown",
         "refuses a head branch git would read as an option"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["review-checkout"],
+        "2": ["review-checkout"],
+        "3": ["review-checkout"],
+        "4": ["review-checkout"],
+        "8": ["review-checkout"],
+        "9": ["review-checkout"],
+        "10": ["review-checkout"],
+        "11": ["review-checkout"],
+        "12": ["review-checkout"],
+        "13": ["review-checkout"],
+        "14": ["review-checkout"],
+        "15": ["review-checkout"],
+        "16": ["review-checkout"],
+        "17": ["review-checkout"],
+        "21": ["review-checkout"],
+        "22": ["review-checkout"],
+        "23": ["review-checkout"],
+        "26": ["review-checkout"],
+        "27": ["review-checkout"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/detail/prDetailNav.test.tsx",
@@ -28157,9 +28193,15 @@
         "keeps the path while the worktree list is empty",
         "reports missing when a populated list declares only other worktrees"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-worktree-presence"],
+        "2": ["review-worktree-presence"],
+        "3": ["review-worktree-presence"],
+        "4": ["review-worktree-presence"],
+        "5": ["review-worktree-presence"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.test.tsx",
@@ -28185,9 +28227,11 @@
       "domain": "src/renderer/views/PullRequestsOverlay",
       "digest": "1b45780c9cdca8514a9a7d0e00d3614d2213805b12e777cd95432abc77d73057",
       "cases": ["routes sort and refresh actions through the shared controller"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-header"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/list/PrListPanel.compact.test.tsx",
@@ -28201,9 +28245,12 @@
         "refreshes from the header action",
         "leaves header actions to PageLayout on wide layouts"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-list-owner"],
+        "2": ["review-list-owner"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/list/PrListPanel.test.tsx",
@@ -28257,9 +28304,22 @@
         "reports an ambiguous number and ignores unknown or non-web references",
         "is stable per host repository and number, and falls back to the project"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-list-model"],
+        "2": ["review-list-model"],
+        "3": ["review-list-model"],
+        "4": ["review-list-model"],
+        "5": ["review-list-model"],
+        "6": ["review-list-model"],
+        "7": ["review-list-model"],
+        "8": ["review-list-model"],
+        "9": ["review-list-model"],
+        "10": ["review-list-model"],
+        "11": ["review-list-model"],
+        "12": ["review-list-model"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/list/prProjectDedupe.test.ts",
@@ -28274,9 +28334,17 @@
         "keeps the first project when neither or both are mirrored",
         "keeps projects with different or unknown repo identities"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-list-model"],
+        "2": ["review-list-model"],
+        "3": ["review-list-model"],
+        "4": ["review-list-model"],
+        "5": ["review-list-model"],
+        "6": ["review-list-model"],
+        "7": ["review-list-model"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/list/usePullRequestListData.test.tsx",
@@ -28297,9 +28365,11 @@
         "asks one environment per repository and opens the review on the local one",
         "lists reviews from the paired machine when the local copy is disabled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["review-list-owner"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.test.tsx",
@@ -28424,9 +28494,16 @@
         "opens GitHub Actions checks inside Poracode and leaves the overlay",
         "renders nothing when no checks were reported"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-check-links"],
+        "2": ["review-check-links"],
+        "3": ["review-check-links"],
+        "4": ["review-check-links"],
+        "5": ["review-check-links"],
+        "6": ["review-check-links"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/summary/RailLabels.test.tsx",

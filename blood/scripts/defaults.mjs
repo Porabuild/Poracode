@@ -52,6 +52,16 @@ function patterns(locale) {
     weekdays: Array.from({ length: 7 }, (_, i) => dayPart(sample(i + 1), "weekday")),
     morning: dayPart(sample(1), "dayPeriod"),
     afternoon: dayPart(sample(1, 20), "dayPeriod"),
+    units: ["second", "minute", "hour"].map((unit) =>
+      new Intl.NumberFormat(locale, {
+        style: "unit",
+        unit,
+        unitDisplay: "narrow",
+      })
+        .formatToParts(1)
+        .map((part) => (part.type === "integer" ? "{n}" : part.value))
+        .join(""),
+    ),
   };
 }
 const locales = Object.keys(

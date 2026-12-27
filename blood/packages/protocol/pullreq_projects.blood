@@ -1,0 +1,116 @@
+namespace protocol
+
+priv fn remote_info_row(raw: str) -> RemoteInfo fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    let remote = row.field("remoteInfo")?
+    RemoteInfo {
+        url: text_field(remote, "url")?
+        platform: remote.str_or("platform", "")?
+        owner: remote.str_or("owner", "")?
+        repo: remote.str_or("repo", "")?
+    }
+}
+
+pub fn parse_remote_info(raw: str) -> Option<RemoteInfo> {
+    let parsed: Option<RemoteInfo> = try remote_info_row(raw)
+    parsed
+}
+
+priv fn location_remote_row(location: str) -> str fails { std.json.Bad } {
+    let row = std.json.Cursor.new(location)
+    row.str_or("remoteServerId", "")?
+}
+
+pub fn parse_location_remote(location: str) -> str {
+    let parsed: Option<str> = try location_remote_row(location)
+    parsed ?? ""
+}
+
+priv fn project_disabled_row(raw: str) -> bool fails { std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    row.bool_or("disabled", false)?
+}
+
+pub fn parse_project_disabled(raw: str) -> bool {
+    let parsed: Option<bool> = try project_disabled_row(raw)
+    parsed ?? false
+}
+
+priv fn trim_slash(value: str) -> str {
+    let end = value.len()
+    while end > 0 && value.byte(end - 1) == 47 { end -= 1 }
+    if end == 0 { return "" }
+    value[0..end].clone()
+}
+
+priv fn repo_identity(remote: Option<RemoteInfo>) -> Option<str> {
+    let .Some(info) = remote else { return .None }
+    if info.owner.trim().is_empty() || info.repo.trim().is_empty() { return .None }
+    // Strip URL credentials, default ports, query and fragment before
+    // deriving local identities. SSH aliases require owner confirmation.
+    let .Ok(parsed)=try url(info.url) else {return .None}
+    let host="https://${parsed.hostname}${parsed.port}"
+    let raw=trim_slash(parsed.path)
+    let parts=raw.split("/")
+    let clean:Vec<str> = []
+    for part in parts {
+        if clean.is_empty() && part.is_empty() {continue}
+        let .Ok(decoded)=try decode_param(part.replace("+","%2B")) else {return .None}
+        if decoded.is_empty() || decoded=="." || decoded==".." {return .None}
+        for ch in decoded.chars() {
+            if ch==0 || ch==10 || ch==13 || ch==47 || ch==92 {return .None}
+        }
+        clean.push(std.text.lower(decoded))
+    }
+    if clean.len()<2 {return .None}
+    let last_index=clean.len()-1
+    let last=clean[last_index].clone()
+    if last.ends_with(".git") {
+        if last.len()==4 {return .None}
+        clean[last_index]=last[0..last.len()-4].clone()
+    }
+    if parsed.hostname=="dev.azure.com" && clean.len()==4 && clean[2]=="_git" {
+        return .Some("https://dev.azure.com/${encode_param(clean[0])}/${clean[1]}/${clean[3]}")
+    }
+    if parsed.hostname.ends_with(".visualstudio.com") {
+        if (clean.find_index {part=>part=="_git"}) is .Some(i) {
+            if i==0 || i>=last_index {return .None}
+            return .Some("$host/${clean[i-1]}/${clean[i+1]}")
+        }
+    }
+    let path=std.text.join(clean,"/")
+    .Some("$host/$path")
+}
+
+pub fn project_repo_key(project_id: str, location: str, remote_info: Option<RemoteInfo>) -> str {
+    let _ = project_id
+    let _ = location
+    repo_identity(remote_info) ?? ""
+}
+
+/// Collapse projects that point at the same confirmed repository, preferring a
+/// local checkout over one mirrored from a remote desktop.
+pub fn dedupe_projects(projects: Vec<Project>) -> Vec<Project> {
+    let primary: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for i in 0..projects.len() {
+        let item = projects[i]
+        if item.repo_key.is_empty() { continue }
+        if primary.get_view(item.repo_key) is .Some(existing) {
+            let incumbent = projects[existing.to_owned()]
+            let incumbent_local = incumbent.remote_server.is_empty()
+            if !incumbent_local && item.remote_server.is_empty() {
+                primary.insert(item.repo_key.clone(), i)
+            }
+        } else {
+            primary.insert(item.repo_key.clone(), i)
+        }
+    }
+    let result: Vec<Project> = []
+    for i in 0..projects.len() {
+        let item = projects[i]
+        if item.repo_key.is_empty() { result.push(item.clone()); continue }
+        let keep = if primary.get_view(item.repo_key) is .Some(winner) { winner.to_owned() == i } else { true }
+        if keep { result.push(item.clone()) }
+    }
+    move result
+}
