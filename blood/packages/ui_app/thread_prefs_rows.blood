@@ -1,0 +1,39 @@
+namespace ui_app
+
+priv struct ThreadNumber {
+    key:str
+    title:str
+    description:str
+    aria:str
+    field:str
+}
+
+priv fn tp_number_control(s:Model,mut v:ui.View<Msg>,spec:ThreadNumber,phone:bool,disabled:bool,width:f32) {
+    let key=spec.key
+    let title=s.catalog.text(spec.title)
+    let description=s.catalog.text(spec.description)
+    let aria=s.catalog.text(spec.aria)
+    let field=spec.field
+    let t = s.theme
+    let view = state.ThreadPrefs.projection(s.thread_prefs)
+    let current = state.thread_prefs_view_number(view, field) ?? 0u64
+    let draft: Option<str> = if s.thread_prefs.number_editing(field) {
+        .Some(s.thread_prefs.number_text(field))
+    } else { .None }
+    let maximum = state.thread_prefs_number_max(field).to_f32()
+    let step = state.thread_prefs_number_step(field).to_f32()
+    let number = hero.NumberFieldState { value: current.to_f32(), draft, min: 0.0, max: maximum, step }
+    let field_name = field.clone()
+    let control_w = std.f32.min(140.0, std.f32.max(80.0, width - 28.0))
+    let dec_name = "${s.catalog.text("Decrease")} $aria"
+    let inc_name = "${s.catalog.text("Increase")} $aria"
+    scoped_setting_row(s, mut v, key, title, description, phone, phone) { mut v =>
+        let number_id = v.scope_id().child("number")
+        hero.number_field(mut v, "number", aria, number, t,
+            hero.Input { width: .Fixed(control_w), size: .Md, disabled }) { move event =>
+            .ThreadPrefs(thread_prefs_number_action(field_name.clone(), move event))
+        }
+        label_control(mut v,number_id.child("decrement").child("action"),dec_name)
+        label_control(mut v,number_id.child("increment").child("action"),inc_name)
+    }
+}

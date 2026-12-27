@@ -12,7 +12,7 @@ pub fn Connection.request_json(mut s: Connection, operation: str, cmd: Command) 
         (route.body!="json" && route.body!="empty" && route.body!="raw-upload") {fail .Invalid}
     s.enqueue(operation,cmd)?
     let token = s.next_id
-    s.jobs.push(Receipt { token, serial: token, name: operation.clone(), http: true })
+    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, name: operation.clone(), http: true })
     token
 }
 

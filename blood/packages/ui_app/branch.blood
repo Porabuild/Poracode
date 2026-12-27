@@ -15,7 +15,7 @@ pub fn branch_strip(s: Model, mut v: ui.View<Msg>, width: f32) {
         }, .Git(.Show(.Branch)))
         v.spacer("gap", .Fill, .Hug)
         if width >= 216.0 {
-            compact_action(mut v, "diff", s.catalog.text("Review changes"), .GitCommitHorizontal, t, 24.0, .Git(.Toggle))
+            compact_action(mut v, "diff", s.catalog.text("Review changes"), .GitCommitHorizontal, t, 24.0, .Git(.OpenReview))
         }
     }
 }

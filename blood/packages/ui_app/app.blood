@@ -71,12 +71,14 @@ pub enum Msg {
     Thread { index: u64 }
     Settings
     Appearance {action:AppearanceAction}
+    ThreadPrefs { action:ThreadPrefsAction }
     Profile { event:ProfileAction }
     SkillPage {event:SkillPageAction}
     MemoryPage {event:MemoryPageAction}
     ServerPage {event:ServerPageAction}
     ProfileTab { group:ProfileGroup, nav:hero.Navigation }
     ProfileBreakdown {event:hero.PickerEvent}
+    GitPrefs { event:GitPrefsAction }
 }
 
 pub struct Model {
@@ -102,6 +104,7 @@ pub struct Model {
     pub title: str = "Home"
     pub prefs:state.Preferences = state.Preferences {}
     pub appearance:state.Appearance=state.Appearance {}
+    pub thread_prefs:state.ThreadPrefs=state.ThreadPrefs {}
     pub appearance_ui:AppearanceUi
     pub profile:Profile = Profile {}
     pub import_source_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
@@ -119,6 +122,7 @@ pub struct Model {
     pub links:state.SidebarLinks=state.SidebarLinks {}
     pub pin_selector:PinSelector=PinSelector {}
     pub directory:state.Directory = state.Directory {}
+    pub git_prefs_ui:GitPrefsUi = GitPrefsUi {}
     pub return_page:Page = .Start
     pub releases:state.Releases = state.Releases {}
     pub meter: Meter = Meter {}
@@ -305,6 +309,7 @@ impl ui.App<Msg> for Model {
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
             .Options(action) => s.options_action(action)
             .Appearance(action)=>s.appearance_action(action,mut cmds)
+            .ThreadPrefs(action)=>s.thread_prefs_action(action)
             .ProfileBreakdown(event)=>if s.profile.open && s.profile.tab==1 {
                 if picker_key(mut s.profile.dimension,event,mut cmds) is .Some(key) {
                     s.profile_action(.Breakdown {key:move key})
@@ -313,6 +318,7 @@ impl ui.App<Msg> for Model {
             .SkillPage(event)=>s.skill_page_action(event)
             .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
             .ServerPage(event)=>s.server_page_action(event)
+            .GitPrefs(event)=>s.git_prefs_action(event)
             .ProfileTab {group,nav}=>s.pick_profile_tab(group,nav,mut cmds)
             .Profile(event)=>if s.profile.open && s.page==.Settings && s.directory.active=="profile" {
                 s.profile_action(event)

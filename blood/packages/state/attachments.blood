@@ -189,7 +189,7 @@ priv fn start_file(mut t:Transfer,mut c:Connection) -> bool {
         t.attempted=true
         if (try c.enqueue("environment",Command {})).is_err() {return false}
         t.pending=c.next_id
-        c.jobs.push(Receipt {token:t.pending,serial:t.pending,name:"environment",http:true})
+        c.jobs.push(Receipt {token:t.pending,serial:t.pending,epoch:c.epoch,name:"environment",http:true})
         t.phase=.Discover
         return true
     }

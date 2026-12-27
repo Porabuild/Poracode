@@ -1,0 +1,189 @@
+namespace state
+
+/// Git settings are split across two owners. Presentation and Create PR
+/// behavior are device preferences; automation defaults and merge method are
+/// host preferences shared by every session on the selected host. Values are
+/// strict enums so invalid or stale payloads never reach either authority.
+pub const GIT_DEFAULT_REVIEW_MODE: str = "panel"
+pub const GIT_DEFAULT_CREATE_MODE: str = "auto"
+pub const GIT_DEFAULT_AUTOMATION: str = "off"
+pub const GIT_DEFAULT_MERGE_METHOD: str = "squash"
+
+pub struct GitOption {
+    pub id: str
+    pub label: str
+}
+
+priv fn git_option(id: str, label: str) -> GitOption {
+    GitOption { id: id.clone(), label: label.clone() }
+}
+
+pub fn git_review_mode_options() -> Vec<GitOption> {
+    let options: Vec<GitOption> = []
+    options.push(git_option("panel", "Panel"))
+    options.push(git_option("page", "Page"))
+    move options
+}
+
+pub fn pr_create_mode_options() -> Vec<GitOption> {
+    let options: Vec<GitOption> = []
+    options.push(git_option("dialog", "Open dialog"))
+    options.push(git_option("auto", "Auto-generate"))
+    move options
+}
+
+pub fn pr_automation_options() -> Vec<GitOption> {
+    let options: Vec<GitOption> = []
+    options.push(git_option("off", "Off"))
+    options.push(git_option("fix", "Auto Fix"))
+    options.push(git_option("merge", "Auto Merge"))
+    move options
+}
+
+pub fn pr_merge_method_options() -> Vec<GitOption> {
+    let options: Vec<GitOption> = []
+    options.push(git_option("merge", "Merge PR: Commit"))
+    options.push(git_option("squash", "Merge PR: Squash"))
+    options.push(git_option("rebase", "Merge PR: Rebase"))
+    move options
+}
+
+pub fn git_review_mode_ok(value: str) -> bool {
+    value == "panel" || value == "page"
+}
+
+pub fn pr_create_mode_ok(value: str) -> bool {
+    value == "dialog" || value == "auto"
+}
+
+pub fn pr_automation_ok(value: str) -> bool {
+    value == "off" || value == "fix" || value == "merge"
+}
+
+pub fn pr_merge_method_ok(value: str) -> bool {
+    value == "merge" || value == "squash" || value == "rebase"
+}
+
+pub fn git_device_field(key: str) -> bool {
+    key == "gitReviewMode" || key == "prCreateMode"
+}
+
+pub fn git_host_field(key: str) -> bool {
+    key == "prAutomationDefault" || key == "prMergeMethod"
+}
+
+pub fn git_preference_field(key: str) -> bool {
+    git_device_field(key) || git_host_field(key)
+}
+
+pub fn git_preference_value_ok(key: str, value: str) -> bool {
+    if key == "gitReviewMode" { return git_review_mode_ok(value) }
+    if key == "prCreateMode" { return pr_create_mode_ok(value) }
+    if key == "prAutomationDefault" { return pr_automation_ok(value) }
+    if key == "prMergeMethod" { return pr_merge_method_ok(value) }
+    false
+}
+
+/// Canonical JSON string values accepted by Preferences.start for these keys.
+pub fn git_preference_json_ok(key: str, encoded: str) -> bool {
+    if key == "gitReviewMode" {
+        return encoded == "\"panel\"" || encoded == "\"page\""
+    }
+    if key == "prCreateMode" {
+        return encoded == "\"dialog\"" || encoded == "\"auto\""
+    }
+    if key == "prAutomationDefault" {
+        return encoded == "\"off\"" || encoded == "\"fix\"" || encoded == "\"merge\""
+    }
+    if key == "prMergeMethod" {
+        return encoded == "\"merge\"" || encoded == "\"squash\"" || encoded == "\"rebase\""
+    }
+    true
+}
+
+/// PrAutomationSlider's controlled numeric mapping: Off=0, Auto Fix=1,
+/// Auto Merge=2. Capability removal hides the merge stop and clamps to Fix.
+pub fn git_automation_number(value: str) -> u64 {
+    if value == "merge" { return 2 }
+    if value == "fix" { return 1 }
+    0
+}
+
+pub fn git_automation_from_number(value: f32, auto_merge_available: bool) -> str {
+    if !value.is_finite() { return GIT_DEFAULT_AUTOMATION.clone() }
+    if auto_merge_available && value >= 2.0 { return "merge" }
+    if value >= 1.0 { return "fix" }
+    "off"
+}
+
+pub fn git_slider_max(auto_merge_available: bool) -> f32 {
+    if auto_merge_available { 2.0 } else { 1.0 }
+}
+
+pub fn git_slider_value(value: str, auto_merge_available: bool) -> f32 {
+    let number = git_automation_number(value)
+    if !auto_merge_available && number > 1 { return 1.0 }
+    number.to_f32()
+}
+
+/// One rendered settings page projection. Local sessions fall back to device
+/// defaults for missing host fields. A remote host that has not delivered a
+/// settings document is unavailable; a delivered document only shows fields
+/// it actually carries, matching the scoped host reader.
+pub struct GitPrefs {
+    pub git_review_mode: str = "panel"
+    pub pr_create_mode: str = "auto"
+    pub pr_automation_default: str = "off"
+    pub pr_merge_method: str = "squash"
+    pub show_automation: bool = true
+    pub show_merge: bool = true
+    pub host_unavailable: bool = false
+    pub host: str = ""
+    pub epoch: u64 = 0
+}
+
+pub fn git_prefs_project(local_raw: str, host_raw: str, remote: bool) -> GitPrefs {
+    let local = std.json.Cursor.new(if local_raw.is_empty() { "{}" } else { local_raw })
+    let review = local.str_or("gitReviewMode", "")??""
+    let create = local.str_or("prCreateMode", "")??""
+    let result = GitPrefs {
+        git_review_mode: if git_review_mode_ok(review) { review.clone() } else { GIT_DEFAULT_REVIEW_MODE.clone() }
+        pr_create_mode: if pr_create_mode_ok(create) { create.clone() } else { GIT_DEFAULT_CREATE_MODE.clone() }
+    }
+    if remote && host_raw.is_empty() {
+        result.host_unavailable = true
+        result.show_automation = false
+        result.show_merge = false
+        return move result
+    }
+    let host = std.json.Cursor.new(if host_raw.is_empty() { "{}" } else { host_raw })
+    let automation = host.str_or("prAutomationDefault", "")??""
+    let merge = host.str_or("prMergeMethod", "")??""
+    let auto_ok = pr_automation_ok(automation)
+    let merge_ok = pr_merge_method_ok(merge)
+    if auto_ok { result.pr_automation_default = automation.clone() }
+    if merge_ok { result.pr_merge_method = merge.clone() }
+    if remote {
+        result.show_automation = auto_ok
+        result.show_merge = merge_ok
+    } else {
+        result.show_automation = true
+        result.show_merge = true
+    }
+    move result
+}
+
+pub fn git_host_unavailable(remote: bool, host_raw: str) -> bool {
+    remote && host_raw.is_empty()
+}
+
+/// Queue one typed Git preference change through the existing Preferences
+/// authority. Device fields queue a local device transaction; host fields use
+/// the scoped settings-write route and wait for its projected receipt.
+pub fn git_save_preference(mut p: Preferences, mut c: Connection, key: str, value: str) -> bool {
+    if !git_preference_value_ok(key, value) { return false }
+    let encoded = std.json.encode(value)
+    if p.start(mut c, key, encoded) { return true }
+    p.failed = true
+    false
+}

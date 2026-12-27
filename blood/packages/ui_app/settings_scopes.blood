@@ -1,0 +1,113 @@
+namespace ui_app
+
+// SettingsForm and the compact settings stylesheet share one set of
+// type metrics and density insets. Compact text uses 1.25 and 1.35 em.
+priv fn row_padding(s:Model,phone:bool) -> ui.Insets {
+    if phone {return ui.Insets.xy(14.0,11.0)}
+    let x:f32=if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {18.0} else {16.0}
+    let y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
+    ui.Insets.xy(x,y)
+}
+
+priv fn row_title(s:Model,mut v:ui.View<Msg>,key:str,value:str,phone:bool) {
+    let size:f32=if phone {13.0} else {14.0}
+    let line:f32=if phone {16.25} else {20.0}
+    hero.text(mut v,key,value,s.theme,hero.Text {size,face:ui.FACE_MEDIUM,width:.Fill,line_height:line})
+}
+
+priv fn row_desc(s:Model,mut v:ui.View<Msg>,key:str,value:str,phone:bool) {
+    let size:f32=if phone {11.0} else {12.0}
+    let line:f32=if phone {14.85} else {16.0}
+    hero.text(mut v,key,value,s.theme,hero.Text {size,muted:true,width:.Fill,line_height:line})
+}
+
+priv fn setting_surface(t:hero.theme.Theme) -> ui.Style {
+    ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0}
+}
+
+priv fn scoped_surface(t: hero.theme.Theme) -> ui.Style {
+    ui.Style {
+        border: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.03))), border_w: 1.0
+        ..setting_surface(t)
+    }
+}
+
+priv fn scoped_hairline(t: hero.theme.Theme, strong: bool) -> ui.Style {
+    ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, if strong { 0.09 } else { 0.03 }))) }
+}
+
+priv fn scoped_badge(s: Model, mut v: ui.View<Msg>, text: str) {
+    let t = s.theme
+    let font = ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let w = std.f32.max(20.0, v.measure_text(text, font) + 16.0)
+    v.row("badge", ui.Box {
+        w: .Fixed(w), h: .Fixed(20.0), align: .Center, justify: .Center
+        pad: ui.Insets { left: 8.0, right: 8.0 }
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.default)), radius: 10.0 })
+    }) { mut v =>
+        hero.text(mut v, "label", text, t, hero.Text {
+            size: 11.0, line_height: 15.0, face: ui.FACE_MEDIUM, width: .Hug
+            color: .Some(hero.core.with_alpha(t.foreground, 0.8))
+        })
+    }
+}
+
+@derive(Copy)
+priv enum SettingsScope { Device, Host }
+
+priv fn scoped_section_head(s: Model, mut v: ui.View<Msg>, key: str, scope: SettingsScope, badge: str = "") {
+    let phone = compact(s.surface, v.width())
+    let device = scope is .Device
+    let label = if device { "This device" } else { "Host" }
+    let description = if device { "Applies only to this device." } else { "Shared across sessions on this host." }
+    let t = s.theme
+    v.col(key, ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+        v.row("title-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            hero.text(mut v, "title", std.text.upper(s.catalog.text(label).to_owned()), t, hero.Text {
+                size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Hug
+            })
+            if !badge.is_empty() { scoped_badge(s, mut v, badge) }
+        }
+        row_desc(s, mut v, "description", s.catalog.text(description), phone)
+    }
+}
+
+priv fn scoped_setting_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str, phone:bool, stacked:bool,
+    control: (mut ui.View<Msg>) -> ()) {
+    let pad = row_padding(s, phone)
+    let body = if stacked { v.open_col(key, ui.Box { gap: 4.0, align: .Start, pad }) }
+        else { v.open_row(key, ui.Box { gap:if phone {12.0} else {16.0}, align: .Center, pad }) }
+    v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+        row_title(s, mut v, "title", title, phone)
+        row_desc(s, mut v, "description", description, phone)
+    }
+    control(mut v)
+    v.end(body)
+}
+
+/// Keep the same choice surface for both device and host preferences.
+/// A short value never replaces the accessible name of the setting.
+priv fn scoped_choice(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,disabled:bool,phone:bool,
+    width:f32,move pick:Msg) {
+    let t=s.theme
+    let fill=control_tint(t.surface,t.foreground,if t.is_dark() {0.065} else {0.075})
+    let choice=hero.theme.Theme {default:fill,..t}
+    action(mut v,key,label,value,choice,ActionStyle {
+        height:if phone {44.0} else {36.0},width,size:if phone {16.0} else {14.0}
+        inset:12.0,radius:4.0,active:true,disabled,face:ui.FACE_REGULAR
+        trailing:.Some(.ChevronDown),trailing_size:16.0
+    },move pick)
+}
+
+/// Identify the shared settings slider for native accessibility and browser input.
+pub fn settings_slider(id:u64) -> u16 {
+    let page=ui.Id.root().child("surface").child("settings").child("detail").child("page")
+    let rows=page.child("appearance").child("sections").child("interface").child("rows")
+    for (n,key) in [(1u16,"contrast"),(2u16,"frosting")] {
+        if id==rows.child(key).child("control").child("slider").child("slider").child("action").bits {return n}
+    }
+    let git=page.child("git").child("sections").child("host").child("body").child("group")
+        .child("automation").child("control").child("slider").child("slider").child("action")
+    if id==git.bits {return 3}
+    0
+}

@@ -13,6 +13,24 @@ priv struct Shot {
     height: u64
 }
 
+/// A connected page enters its section once, before host reads settle.
+/// Scene copies must never navigate to a different default while capturing.
+fn capture_settings_section(scene:str) -> str {
+    match scene {
+        "settings-profile" | "settings-profile-costs" | "settings-profile-share"=>"profile"
+        "settings-mcp" | "settings-mcp-import"=>"mcpServers"
+        "settings-memory"=>"memory"
+        "settings-skills"=>"skills"
+        "settings-git"=>"git"
+        "settings-threads"=>"threads"
+        _=>""
+    }
+}
+
+fn capture_section_active(model:ui_app.Model,section:str) -> bool {
+    !section.is_empty() && model.page==.Settings && model.directory.active==section
+}
+
 pub fn prime_layout(mut model: ui_app.Model, size: hero.capture.Size) fails { Startup } {
     if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 { fail .Install }
     let scene = ui.Scene.open<ui_app.Msg>(1024, size.width.to_f32(), size.height.to_f32())
@@ -46,6 +64,8 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
         } else {
             copy.git.visible = false
             match shot.scene {
+                "settings-git"=>if copy.directory.active!="git" {fail .Bootstrap}
+                "settings-threads"=>if copy.directory.active!="threads" || !copy.thread_prefs.active {fail .Bootstrap}
                 "settings-profile" | "settings-profile-costs" | "settings-profile-share"=>if !copy.profile.open {fail .Bootstrap}
                 "settings-skills" | "project-skills"=>if !copy.skill_page.active || copy.skill_page.scan.is_none() ||
                     (shot.scene=="project-skills" && copy.skill_page.target.scope!="project") {fail .Bootstrap}
@@ -65,8 +85,11 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 }
             }
         }
-        let profile=shot.scene=="settings-profile" || shot.scene=="settings-profile-costs" || shot.scene=="settings-profile-share"
-        if shot.scene=="settings" || shot.scene=="settings-appearance" || shot.scene=="whats-new" || profile || shot.scene=="settings-mcp" || shot.scene=="settings-mcp-import" || shot.scene=="settings-memory" || shot.scene=="settings-skills" {
+        let section=capture_settings_section(shot.scene)
+        if shot.scene.starts_with("settings-") && shot.scene!="settings-appearance" &&
+            section.is_empty() {fail .Install}
+        if shot.scene=="settings" || shot.scene=="settings-appearance" ||
+            shot.scene=="whats-new" || !section.is_empty() {
             // The paired capture is a second client of the Electron-owned
             // desktop. Include the same machine-specific destinations.
             copy.managed=true
@@ -77,7 +100,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 if !copy.prefs.accept_local("{\"themeMode\":${std.json.encode(shot.theme)}}") {fail .Bootstrap}
                 copy.device_values()
             }
-            if profile {
+            if section=="profile" {
                 if shot.scene=="settings-profile-costs" {copy.profile_action(.Tab {index:1})}
                 if shot.scene=="settings-profile-share" {
                     copy.profile_action(.OpenShare)
@@ -89,9 +112,11 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                     let .Some(png)=image_bytes else {fail .Install}
                     std.sys.Fs.write_atomic("${shot.file}.card.png",png.view_of()) catch {std.sys.IoError {..}=>fail .Install}
                 }
-            } else if shot.scene=="settings-mcp" || shot.scene=="settings-mcp-import" || shot.scene=="settings-memory" || shot.scene=="settings-skills" {copy.page=.Settings}
-            else if shot.scene=="whats-new" {copy.release_action(.Open)}
-            else {copy.open_options(if shot.scene=="settings" {"general"} else {"appearance"},false)}
+            } else if shot.scene=="whats-new" {copy.release_action(.Open)}
+            else if shot.scene=="settings" {copy.open_options("general",false)}
+            else if shot.scene=="settings-appearance" {copy.open_options("appearance",false)}
+            if !section.is_empty() && !capture_section_active(copy,section) {fail .Bootstrap}
+            if copy.theme.is_dark()!=dark {fail .Bootstrap}
         }
         let options = hero.capture.Options {
             scene: "remote", size: .Some(size), snap: shot.file.clone(), script: shot.script.clone()

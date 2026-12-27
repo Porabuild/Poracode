@@ -30670,9 +30670,13 @@
         "keeps Git review mode available on wide remote sessions and hides it on compact layouts",
         "keeps This device controls editable when the selected remote host is unavailable"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["device-and-host-git_prefs"],
+        "2": ["device-and-host-git_prefs"],
+        "3": ["device-and-host-git_prefs"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.test.tsx",
@@ -31349,9 +31353,22 @@
         "restores a stored open-chat-pull-requests preference",
         "keeps the confirmation switch on when the opt-out cannot be stored"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["device-and-host-thread_prefs"],
+        "2": ["device-and-host-thread_prefs"],
+        "3": ["device-and-host-thread_prefs"],
+        "4": ["device-and-host-thread_prefs"],
+        "5": ["device-and-host-thread_prefs"],
+        "6": ["device-and-host-thread_prefs"],
+        "7": ["device-and-host-thread_prefs"],
+        "8": ["device-and-host-thread_prefs"],
+        "9": ["device-and-host-thread_prefs"],
+        "10": ["device-and-host-thread_prefs"],
+        "11": ["device-and-host-thread_prefs"],
+        "12": ["device-and-host-thread_prefs"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.test.tsx",

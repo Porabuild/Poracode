@@ -35,7 +35,7 @@ test "appearance controls retain single-choice keyboard focus after an asynchron
     let wide="$path/chat-width/options/#1/choice"
     assert appearance_group(hero.scene.id(wide).bits)==1
     assert appearance_group(hero.scene.id("$path/density/options/#2/choice").bits)==2
-    assert appearance_slider(hero.scene.id("$path/contrast/control/slider/slider/action").bits)==1
+    assert settings_slider(hero.scene.id("$path/contrast/control/slider/slider/action").bits)==1
     assert h.click(wide)
     h.redraw()
     let raw=commit_pending(mut h,"{}")?

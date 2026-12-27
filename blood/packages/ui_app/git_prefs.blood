@@ -1,0 +1,199 @@
+namespace ui_app
+
+/// Settings actions for the Git page. Device and host preference edits reuse
+/// SettingsForm's choice dialog and Preferences authority; the slider drafts
+/// its value until the host settings receipt settles.
+@derive(Copy)
+pub enum GitPrefsAction {
+    PickReviewMode
+    PickCreatePrAction
+    PickMergeMethod
+    Automation { value:f32 }
+    Noop
+}
+
+pub struct GitPrefsUi {
+    pub automation_draft: Option<f32> = .None
+    pub host: str = ""
+    pub epoch: u64 = 0
+}
+
+/// A browser client is a remote view of its paired host, just like an
+/// attached Electron client. Desktop sessions follow the explicit remote flag.
+pub fn git_prefs_remote(s: Model) -> bool {
+    s.remote_session || s.surface == .Browser
+}
+
+priv fn git_prefs_host_label(s: Model, remote: bool) -> str {
+    if remote || !s.managed { return s.connection.label.clone() }
+    ""
+}
+
+pub fn Model.git_prefs_reconcile(mut s: Model) {
+    if s.page!=.Settings || s.directory.active!="git" {return}
+    if s.git_prefs_ui.host != s.connection.host_id || s.git_prefs_ui.epoch != s.connection.epoch {
+        s.git_prefs_ui.automation_draft = .None
+        s.git_prefs_ui.host = s.connection.host_id.clone()
+        s.git_prefs_ui.epoch = s.connection.epoch
+    }
+    if !s.prefs.pending || s.prefs.key != "prAutomationDefault" {
+        s.git_prefs_ui.automation_draft = .None
+    }
+    let project = state.git_prefs_project(s.prefs.local, s.connection.settings, git_prefs_remote(s))
+    if project.host_unavailable || !project.show_automation {
+        s.git_prefs_ui.automation_draft = .None
+    }
+}
+
+pub fn Model.git_prefs_leave(mut s: Model) {
+    s.git_prefs_ui.automation_draft = .None
+}
+
+priv fn Model.git_prefs_open_picker(mut s: Model, field: str) {
+    if s.prefs.pending { return }
+    s.form.section = ""
+    s.form.populate(s.connection, s.prefs, "git")
+    for i in 0..s.form.rows.len() {
+        if s.form.rows[i].field == field && !s.form.rows[i].read_only {
+            s.form.pick = .Some(i)
+            return
+        }
+    }
+}
+
+pub fn Model.git_prefs_action(mut s: Model, action: GitPrefsAction) {
+    if s.page!=.Settings || s.directory.active!="git" || s.directory.suspended {return}
+    match action {
+        .PickReviewMode => s.git_prefs_open_picker("gitReviewMode")
+        .PickCreatePrAction => s.git_prefs_open_picker("prCreateMode")
+        .PickMergeMethod => s.git_prefs_open_picker("prMergeMethod")
+        .Automation { value } => {
+            if s.prefs.pending { return }
+            let remote = git_prefs_remote(s)
+            let project = state.git_prefs_project(s.prefs.local, s.connection.settings, remote)
+            if project.host_unavailable || !project.show_automation { return }
+            let next = state.git_automation_from_number(value, true)
+            if next == project.pr_automation_default {
+                s.git_prefs_ui.automation_draft = .None
+                return
+            }
+            if state.git_save_preference(mut s.prefs, mut s.connection, "prAutomationDefault", next) {
+                s.git_prefs_ui.automation_draft = .Some(state.git_slider_value(next, true))
+                s.git_prefs_ui.host = s.connection.host_id.clone()
+                s.git_prefs_ui.epoch = s.connection.epoch
+            } else {
+                s.git_prefs_ui.automation_draft = .None
+            }
+        }
+        .Noop => ()
+    }
+}
+
+priv fn git_option_label(s: Model, options: Vec<state.GitOption>, id: str) -> str {
+    for option in options {
+        if option.id == id { return s.catalog.text(option.label).to_owned() }
+    }
+    ""
+}
+
+priv fn git_label_style(active: bool, t: hero.theme.Theme) -> ui.Style {
+    ui.Style {
+        font: ui.Font { size_pt: 10.0, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, explicit_face: true, line_height: 10.0 }
+        color: .Some(hero.ink(if active { t.accent } else { t.muted }))
+    }
+}
+
+priv fn git_automation_control(s: Model, mut v: ui.View<Msg>, value: str, draft: Option<f32>, disabled: bool) {
+    let t = s.theme
+    let slider_value = draft ?? state.git_slider_value(value, true)
+    let active = state.git_automation_from_number(slider_value, true)
+    v.col("control", ui.Box {
+        w: .Fixed(200.0), gap: 0.0, pad: ui.Insets { left: 8.0, right: 8.0 }
+    }) { mut v =>
+        hero.slider(mut v, "slider", s.catalog.text("Default PR automation"), slider_value, t, hero.Slider {
+            min: 0.0, max: 2.0, step: 1.0, width: 184.0, show_label: false, disabled
+        }) { next => .GitPrefs(.Automation { value: next }) }
+        v.row("labels", ui.Box { gap: 0.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+            v.text_box("off", s.catalog.text("Off"), .Fill, .Fixed(10.0), v.style(git_label_style(active == "off", t)))
+            v.text_box("fix", s.catalog.text("Auto Fix"), .Fill, .Fixed(10.0), v.style(git_label_style(active == "fix", t)))
+            v.text_box("merge", s.catalog.text("Auto Merge"), .Fill, .Fixed(10.0), v.style(git_label_style(active == "merge", t)))
+        }
+    }
+}
+
+pub fn git_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    let compact_layout = compact(s.surface,v.width())
+    let remote = git_prefs_remote(s)
+    let project = state.git_prefs_project(s.prefs.local, s.connection.settings, remote)
+    let badge = git_prefs_host_label(s, remote)
+    let review_options = state.git_review_mode_options()
+    let create_options = state.pr_create_mode_options()
+    let merge_options = state.pr_merge_method_options()
+    let review_value = git_option_label(s, review_options, project.git_review_mode)
+    let create_value = git_option_label(s, create_options, project.pr_create_mode)
+    let merge_value = git_option_label(s, merge_options, project.pr_merge_method)
+    let pad_x = row_padding(s, compact_layout).left
+    let stacked = compact_layout || width - 2.0 * pad_x < 400.0
+    let device_disabled = s.prefs.pending || s.connection.phase != .Live
+    let host_disabled = s.prefs.pending || s.connection.phase != .Live || !s.connection.permits("settings-write")
+    v.col("git", ui.Box { gap: 0.0 }) { mut v =>
+        if !compact_layout {
+            v.row("header", ui.Box { pad: ui.Insets { bottom: 24.0 } }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Git"), t, hero.Text {
+                    size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                })
+            }
+        }
+        v.col("sections", ui.Box { gap: 24.0 }) { mut v =>
+            v.col("device", ui.Box { gap: if compact_layout { 10.0 } else { 12.0 } }) { mut v =>
+                scoped_section_head(s, mut v, "head", .Device)
+                v.col("group", ui.Box { gap: 0.0, style: v.style(scoped_surface(t)) }) { mut v =>
+                    if !compact_layout {
+                        scoped_setting_row(s, mut v, "review-mode", s.catalog.text("Git review mode"),
+                            s.catalog.text("Open git review as a right-side panel or a full page."), compact_layout, stacked) { mut v =>
+                            scoped_choice(s, mut v, "control", s.catalog.text("Git review mode"), review_value, device_disabled,compact_layout,180.0,.GitPrefs(.PickReviewMode))
+                        }
+                        v.rect("review-divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(t, false)) })
+                    }
+                    scoped_setting_row(s, mut v, "create-pr", s.catalog.text("Default Create PR action"),
+                        s.catalog.text("Open the PR dialog or auto-generate and create in one click."), compact_layout, stacked) { mut v =>
+                        scoped_choice(s, mut v, "control", s.catalog.text("Create PR action"), create_value, device_disabled,compact_layout,180.0,.GitPrefs(.PickCreatePrAction))
+                    }
+                }
+            }
+            v.col("host", ui.Box { gap: 0.0 }) { mut v =>
+                v.rect("divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(t, true)) })
+                v.spacer("divider-gap", .Hug, .Fixed(20.0))
+                v.col("body", ui.Box { gap: if compact_layout { 10.0 } else { 12.0 } }) { mut v =>
+                    scoped_section_head(s, mut v, "head", .Host, badge)
+                    if project.host_unavailable {
+                        hero.text(mut v, "unavailable", s.catalog.text("Settings unavailable"), t, hero.Text {
+                            size: if compact_layout { 11.0 } else { 12.0 }
+                            line_height: if compact_layout { 15.0 } else { 16.0 }
+                            muted: true, width: .Fill
+                        })
+                    } else if project.show_automation || project.show_merge {
+                        v.col("group", ui.Box { gap: 0.0, style: v.style(scoped_surface(t)) }) { mut v =>
+                            if project.show_automation {
+                                scoped_setting_row(s, mut v, "automation", s.catalog.text("Default PR automation"),
+                                    s.catalog.text("Default automation for new pull requests."), compact_layout, stacked) { mut v =>
+                                    git_automation_control(s, mut v, project.pr_automation_default, s.git_prefs_ui.automation_draft, host_disabled)
+                                }
+                            }
+                            if project.show_automation && project.show_merge {
+                                v.rect("automation-divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(t, false)) })
+                            }
+                            if project.show_merge {
+                                scoped_setting_row(s, mut v, "merge-method", s.catalog.text("Merge method"),
+                                    s.catalog.text("Method used for manual and automatic PR merges."), compact_layout, stacked) { mut v =>
+                                    scoped_choice(s, mut v, "control", s.catalog.text("Merge method"), merge_value, host_disabled,compact_layout,180.0,.GitPrefs(.PickMergeMethod))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

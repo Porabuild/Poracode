@@ -68,9 +68,10 @@ def host(source, replace):
         if(c.rangeKind){
           b.role='slider'
           b.ariaValueMin=c.rangeKind===1?'80':'0'
-          b.ariaValueMax=c.rangeKind===1?'140':'100'
+          b.ariaValueMax=c.rangeKind===1?'140':c.rangeKind===3?'2':'100'
           b.ariaValueNow=c.value
-          b.ariaValueText=c.value+'%'
+          if(c.rangeKind===3)b.removeAttribute('aria-valuetext')
+          else b.ariaValueText=c.value+'%'
         }
         if(c.radioGroup){
           b.id = 'appearance-choice-'+c.id.toString(16)

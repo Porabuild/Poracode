@@ -15,6 +15,9 @@ pub struct Preferences {
     pub hidden_base:str=""
     pub pending:bool = false
     pub host:str = ""
+    pub epoch:u64 = 0
+    pub endpoint:str = ""
+    pub client:str = ""
 }
 
 pub fn host_field(key:str) -> bool {
@@ -32,10 +35,12 @@ pub fn device_field(key:str) -> bool {
         "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |
         "chatWidth" | "uiDensity" | "interfaceContrast" | "uiFontFamily" | "codeFontFamily" |
         "colorfulProjectBadges" | "sidebarTranslucency" | "sidebarGlassTint" |
-        "locale" | "usageDisplayMode" |
+        "locale" | "usageDisplayMode" | "gitReviewMode" | "prCreateMode" |
         "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
         "notificationsEnabled" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
-        "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" => true
+        "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" |
+        "followUpBehavior" | "threadRemoveAction" | "openChatPullRequests" |
+        "confirmThreadDelete" => true
         _ => false
     }
 }
@@ -86,14 +91,19 @@ pub fn Preferences.accept_local(mut p:Preferences, raw:str) -> bool {
 
 pub fn Preferences.start(mut p:Preferences, mut s:Connection, key:str, value:str) -> bool {
     if p.pending || s.phase!=.Live || value.is_empty() || value.len()>1048576 ||
-        !(host_field(key) || device_field(key)) || (try std.json.Value.parse(value)).is_err() {return false}
+        !(host_field(key) || device_field(key)) || !git_preference_json_ok(key,value) ||
+        (try std.json.Value.parse(value)).is_err() {return false}
     let body="{${std.json.encode(key)}:$value}"
     if host_field(key) {
         let .Ok(token)=try s.request_json("settings-write",Command {body:move body}) else {return false}
         p.ticket=token
+        p.epoch=s.epoch
+        p.endpoint=s.endpoint.clone()
+        p.client=s.nonce.clone()
     } else {
         p.outgoing=move body
         p.base=protocol.field_json(std.json.Cursor.new(p.local),key)??""
+        p.epoch=0
     }
     p.failed=false
     p.pins=""
@@ -106,11 +116,32 @@ pub fn Preferences.start(mut p:Preferences, mut s:Connection, key:str, value:str
     true
 }
 
+/// A replacement connection can recycle its predecessor's request IDs.
+/// Do not release or consume that connection's unrelated ticket on handoff.
+pub fn Preferences.drop_stale(mut p:Preferences,mut s:Connection) -> bool {
+    if p.ticket==0 || (p.host==s.host_id && p.epoch==s.epoch && p.client==s.nonce && p.endpoint==s.endpoint) {
+        return false
+    }
+    if p.host==s.host_id && p.client==s.nonce && p.endpoint==s.endpoint {s.retire_epoch(p.ticket,p.epoch)}
+    p.ticket=0
+    p.pending=false
+    p.failed=true
+    p.epoch=0
+    p.endpoint=""
+    p.client=""
+    p.revision+=1
+    true
+}
+
 pub fn Preferences.complete(mut p:Preferences, mut s:Connection) {
     p.bind(s)
+    if p.drop_stale(mut s) {return}
     if p.ticket==0 {return}
     let .Some(reply)=s.receipt(p.ticket) else {return}
     p.ticket=0
+    p.epoch=0
+    p.endpoint=""
+    p.client=""
     p.pending=false
     let ok:Option<()> = if reply.ok() {try s.publish_settings("settings-write",reply.data)} else {.None}
     p.failed=ok.is_none()

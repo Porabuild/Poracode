@@ -4,11 +4,7 @@ namespace ui_app
 // localized accessible name on desktop and in the browser's semantic tree.
 priv fn name_font_button(mut v:ui.View<Msg>,field:ui.Id,name:str) {
     let toggle=field.child("field").child("control").child("icon").child("mark").child("toggle")
-    let .Some(node)=v.decl.find(toggle) else {return}
-    let i=node.to_u64()
-    v.decl.text_at[i]=v.decl.bytes.len().to_u32()
-    v.decl.text_len[i]=name.len().to_u32()
-    std.buf.push_str(mut v.decl.bytes.items,name)
+    label_control(mut v,toggle,name)
 }
 
 priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.PickerState,width:f32,busy:bool,kind:str) {

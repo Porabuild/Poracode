@@ -14,15 +14,6 @@ pub fn appearance_group(id:u64) -> u16 {
     0
 }
 
-pub fn appearance_slider(id:u64) -> u16 {
-    let rows=ui.Id.root().child("surface").child("settings").child("detail").child("page")
-        .child("appearance").child("sections").child("interface").child("rows")
-    for (n,key) in [(1u16,"contrast"),(2u16,"frosting")] {
-        if id==rows.child(key).child("control").child("slider").child("slider").child("action").bits {return n}
-    }
-    0
-}
-
 pub fn appearance_font(id:u64) -> bool {
     let rows=ui.Id.root().child("surface").child("settings").child("detail").child("page")
         .child("appearance").child("sections").child("typography").child("rows")

@@ -26,7 +26,8 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_actions = panel == "gh-actions"
             let open_project_options=panel=="project-settings" || panel=="project-mcp" || panel=="project-memory" || panel=="project-skills"
             let open_discovery=panel=="settings-mcp-import"
-            let open_settings=panel=="settings-profile" || panel=="settings-mcp" || open_discovery || panel=="settings-memory" || panel=="settings-skills"
+            let section=capture_settings_section(panel)
+            let open_settings=!section.is_empty()
             for _step in 0..1024 {
                 if model.connection.phase != .Live {
                     let event = socket.receive(15000)?
@@ -42,8 +43,8 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         open_settings=false
                         model.managed=true
                         model.remote_session=false
-                        model.open_options(if panel=="settings-mcp" || open_discovery {"mcpServers"} else if panel=="settings-memory" {"memory"} else if panel=="settings-skills" {"skills"} else {"profile"},true)
-                        if model.page!=.Settings {fail .Bootstrap}
+                        model.open_options(section,true)
+                        if !capture_section_active(model,section) {fail .Bootstrap}
                         continue
                     }
                     if selected && open_discovery {

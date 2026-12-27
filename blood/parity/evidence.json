@@ -10266,5 +10266,144 @@
         "cases": [3, 6]
       }
     }
+  },
+  "device-and-host-git_prefs": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/git_prefs.blood",
+      "packages/ui_app/git_prefs.blood",
+      "packages/ui_app/settings_scopes.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/state/setting_rows.blood",
+      "packages/state/preferences.blood",
+      "packages/app_web/browser/device-settings.js"
+    ],
+    "checks": [
+      "packages/state/git_prefs_tests.blood#Git options expose catalog msgids and validate every preference union strictly",
+      "packages/state/git_prefs_tests.blood#Git preference projection keeps device defaults and distinguishes local, paired and unavailable host documents",
+      "packages/state/git_prefs_tests.blood#Git slider mapping matches automation modes and capability clamping",
+      "packages/state/git_prefs_tests.blood#Git device edits stay local while host edits wait on settings-write receipts and authority",
+      "packages/state/git_prefs_tests.blood#a replacement client retains exclusive ownership of an identical preferences ticket",
+      "packages/state/git_prefs_tests.blood#a settings reply left unread by recovery frees its slot without publishing or leaking the old response",
+      "packages/ui_app/git_prefs_tests.blood#Git settings show device and host scopes with every localized control in local sessions",
+      "packages/ui_app/git_prefs_tests.blood#Git review mode stays on wide remote sessions and desktop widths while compact browser layouts hide it",
+      "packages/ui_app/git_prefs_tests.blood#Git device controls remain editable when the selected remote host is unavailable",
+      "packages/ui_app/git_prefs_tests.blood#Git preference callbacks wait for device and host receipts, revert failures and allow retry",
+      "packages/ui_app/git_prefs_tests.blood#Git host writes disable without permission while device edits stay editable and stale host drafts clear",
+      "packages/ui_app/git_prefs_tests.blood#Git settings preserve group geometry and responsive stacking without clipping at phone and desktop widths",
+      "packages/ui_app/git_prefs_tests.blood#the saved review command chooses the full page or toggles the existing review panel",
+      "packages/ui_app/git_prefs_tests.blood#Git review follows the registered Mac and PC chords, active project and saved device mode",
+      "tests/scoped-settings-browser.test.mjs#Git device defaults and the three-step host automation slider at "
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/GitSettings.test.tsx": {
+        "digest": "fa03bd2e168848c1b059211f0dbeacc5a1c406801b7fb1cb025a793340f2db82",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "device-and-host-thread_prefs": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/thread_prefs.blood",
+      "packages/state/thread_prefs_actions.blood",
+      "packages/state/thread_prefs_session.blood",
+      "packages/state/thread_prefs_values.blood",
+      "packages/ui_app/thread_prefs.blood",
+      "packages/ui_app/thread_prefs_content.blood",
+      "packages/ui_app/thread_prefs_rows.blood",
+      "packages/ui_app/settings_scopes.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/state/setting_rows.blood",
+      "packages/state/preferences.blood",
+      "packages/app_web/browser/device-settings.js"
+    ],
+    "checks": [
+      "packages/state/thread_prefs_tests.blood#thread preferences read defaults, normalize stored values and isolate device keys",
+      "packages/state/thread_prefs_tests.blood#thread device preference writes wait for storage and keep previous values on failure",
+      "packages/state/thread_prefs_tests.blood#thread host settings parse additive fields and hide omitted values only on remote hosts",
+      "packages/state/thread_prefs_tests.blood#thread host writes use receipts, publish only confirmed values and retry failures",
+      "packages/state/thread_prefs_tests.blood#thread host permissions, legacy omissions, reconnects and disposal keep old replies out",
+      "packages/state/thread_prefs_tests.blood#thread legacy hosts hide omitted fields and reject their writes",
+      "packages/state/thread_prefs_tests.blood#thread read failures, number drafts and deterministic field subsets stay consistent",
+      "packages/state/thread_prefs_tests.blood#thread preferences cannot retract a new owner's coincident ticket when the endpoint or epoch changes",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings desktop shows device and host controls with localized copy and Mac shortcut",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings remote host keeps omitted additive host fields hidden and writes switches",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings legacy remote host hides omitted rows while keeping client controls",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings shows unavailable when remote host omits all host thread settings",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings keeps This device interactive when the remote host is unavailable",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings chooses queued follow-up and removal options from dialogs",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings persists delete confirmation and open chat pull request preferences",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings keeps confirmation switch on when the opt-out cannot be stored",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings host numbers step, merge concurrency limits and wait for replies",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings host failures show shared copy and retry, and scope loss disables host only",
+      "packages/ui_app/thread_prefs_tests.blood#thread settings stays inside the viewport across phone PWA, desktop web and narrow Electron rail",
+      "tests/scoped-settings-browser.test.mjs#Threads keeps follow-up and confirmation choices local"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/ThreadSettings.test.tsx": {
+        "digest": "898ea94702e931e459a67de47838ba4231a8e633917c0034b4c07230e504ca00",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "scoped-settings": {
+    "complete": false,
+    "features": ["view:SettingsOverlay"],
+    "implementation": [
+      "packages/ui_app/settings_scopes.blood",
+      "packages/ui_app/settings_view.blood",
+      "packages/state/setting_rows.blood",
+      "packages/state/preferences.blood",
+      "packages/app_web/browser/device-settings.js",
+      "packages/state/git_prefs.blood",
+      "packages/ui_app/git_prefs.blood",
+      "packages/state/thread_prefs.blood",
+      "packages/state/thread_prefs_actions.blood",
+      "packages/state/thread_prefs_session.blood",
+      "packages/state/thread_prefs_values.blood",
+      "packages/ui_app/thread_prefs.blood",
+      "packages/ui_app/thread_prefs_content.blood",
+      "packages/ui_app/thread_prefs_rows.blood"
+    ],
+    "checks": [
+      "tests/scoped-settings-browser.test.mjs#Git device defaults",
+      "tests/scoped-settings-browser.test.mjs#Threads keeps"
+    ]
+  },
+  "review-mode": {
+    "complete": false,
+    "features": ["shortcut:git.open"],
+    "implementation": [
+      "packages/state/git_prefs.blood",
+      "packages/ui_app/git_prefs.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/changes.blood"
+    ],
+    "checks": [
+      "packages/ui_app/git_prefs_tests.blood#the saved review command chooses the full page or toggles the existing review panel",
+      "packages/ui_app/git_prefs_tests.blood#Git review follows the registered Mac and PC chords, active project and saved device mode",
+      "tests/scoped-settings-browser.test.mjs#Git device defaults"
+    ]
+  },
+  "commit-message-control": {
+    "complete": false,
+    "features": ["shortcut:git.submit-form", "procedure:generateCommitMessage"],
+    "implementation": [
+      "packages/ui_app/commit_panel.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/mobile_changes.blood",
+      "packages/app_web/browser/field-hit.js"
+    ],
+    "checks": [
+      "packages/ui_app/commit_panel_tests.blood#the dock, drawer and compact Git page share the commit field, centered lock action and generator",
+      "packages/ui_app/commit_panel_tests.blood#message generation is host-declared, scope checked and revalidated before dispatch",
+      "packages/ui_app/commit_panel_tests.blood#desktop commit accepts multiline text and one keyboard submission while preserving the original draft on failure",
+      "tests/repository-browser.test.mjs#the commit field stays editable"
+    ]
   }
 }

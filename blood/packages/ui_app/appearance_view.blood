@@ -13,29 +13,6 @@ priv fn section_heading(s:Model,mut v:ui.View<Msg>,key:str,label:str) {
     hero.text(mut v,key,text,s.theme,hero.Text {size:11.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill,line_height:16.0})
 }
 
-priv fn row_padding(s:Model,phone:bool) -> ui.Insets {
-    if phone {return ui.Insets.xy(14.0,11.0)}
-    let x:f32=if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {18.0} else {16.0}
-    let y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
-    ui.Insets.xy(x,y)
-}
-
-priv fn row_title(s:Model,mut v:ui.View<Msg>,key:str,value:str,phone:bool) {
-    let size:f32=if phone {13.0} else {14.0}
-    let line:f32=if phone {16.0} else {20.0}
-    hero.text(mut v,key,value,s.theme,hero.Text {size,face:ui.FACE_MEDIUM,width:.Fill,line_height:line})
-}
-
-priv fn row_desc(s:Model,mut v:ui.View<Msg>,key:str,value:str,phone:bool) {
-    let size:f32=if phone {11.0} else {12.0}
-    let line:f32=if phone {15.0} else {16.0}
-    hero.text(mut v,key,value,s.theme,hero.Text {size,muted:true,width:.Fill,line_height:line})
-}
-
-priv fn setting_surface(t:hero.theme.Theme) -> ui.Style {
-    ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0}
-}
-
 priv fn rgb_ink(c:protocol.Rgb) -> hero.core.RgbaColor {
     rgb_color(c)
 }

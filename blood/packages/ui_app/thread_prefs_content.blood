@@ -1,0 +1,203 @@
+namespace ui_app
+
+priv fn tp_device_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
+    let t = s.theme
+    let header_gap: f32 = if phone { 10.0 } else { 12.0 }
+    let body_gap: f32 = if phone { 12.0 } else { 16.0 }
+    let busy = s.prefs.pending
+    let follow_up = state.thread_prefs_follow_up(s.prefs.local)
+    let follow_label = if follow_up == "queue" { s.catalog.text("Queue") } else { s.catalog.text("Steer") }
+    let removal = state.thread_prefs_remove_action(s.prefs.local)
+    let removal_label = if removal == "delete" { s.catalog.text("Delete") } else { s.catalog.text("Archive") }
+    let shortcut = thread_prefs_shortcut(s)
+    let follow_description = s.catalog.text("How messages sent mid-turn behave. {followUpShortcut} uses the opposite action.")
+        .to_owned().replace("{followUpShortcut}", shortcut)
+    let select_w = std.f32.min(180.0, std.f32.max(80.0, width - 28.0))
+    let follow_select_name=s.catalog.text("Follow-up behavior")
+    let remove_select_name=s.catalog.text("Default thread removal")
+    v.col("device-section", ui.Box { gap: header_gap }) { mut v =>
+        scoped_section_head(s, mut v, "device-header", .Device)
+        v.col("body", ui.Box { gap: body_gap }) { mut v =>
+            v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(t))}) { mut v =>
+                scoped_setting_row(s, mut v, "follow-up", s.catalog.text("Follow-up behavior"),
+                    follow_description, phone,phone || width<430.0) { mut v =>
+                    scoped_choice(s,mut v,"select",follow_select_name,follow_label,busy,phone,select_w,.ThreadPrefs(.OpenChoice {field:"follow-up"}))
+                }
+                let open_prs = state.thread_prefs_open_chat_prs(s.prefs.local)
+                scoped_setting_row(s, mut v, "open-chat-prs", s.catalog.text("Open GitHub pull requests in Poracode"),
+                    s.catalog.text("Open PR links in Poracode when the repo is in your workspace."), phone, false) { mut v =>
+                    hero.switch(mut v, "toggle", s.catalog.text("Open GitHub pull requests in Poracode"),
+                        open_prs, t, hero.Choice { compact: true, disabled: busy },
+                        .ThreadPrefs(.SetOpenChatPrs { value: !open_prs }))
+                }
+                scoped_setting_row(s, mut v, "remove-action", s.catalog.text("Default thread removal"),
+                    s.catalog.text("Action for the quick-remove button on sidebar threads."), phone,phone || width<430.0) { mut v =>
+                    scoped_choice(s,mut v,"select",remove_select_name,removal_label,busy,phone,select_w,.ThreadPrefs(.OpenChoice {field:"remove-action"}))
+                }
+                let confirm = state.thread_prefs_confirm_delete(s.prefs.local)
+                scoped_setting_row(s, mut v, "confirm-delete", s.catalog.text("Confirm before deleting threads"),
+                    s.catalog.text("Show a confirmation before permanently deleting a thread."), phone, false) { mut v =>
+                    hero.switch(mut v, "toggle", s.catalog.text("Confirm before deleting threads"),
+                        confirm, t, hero.Choice { compact: true, disabled: busy },
+                        .ThreadPrefs(.SetConfirmDelete { value: !confirm }))
+                }
+            }
+        }
+    }
+}
+
+priv fn tp_host_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
+    let t = s.theme
+    let view = state.ThreadPrefs.projection(s.thread_prefs)
+    let header_gap: f32 = if phone { 10.0 } else { 12.0 }
+    let body_gap: f32 = if phone { 12.0 } else { 16.0 }
+    let badge = s.thread_prefs.host_label.clone()
+    v.col("host-section", ui.Box { gap: header_gap }) { mut v =>
+        scoped_section_head(s, mut v, "host-header", .Host, badge)
+        v.col("body", ui.Box { gap: body_gap }) { mut v =>
+            if view.host_unavailable {
+                hero.text(mut v, "unavailable", s.catalog.text("Settings unavailable"), t, hero.Text {
+                    size: if phone { 11.0 } else { 12.0 }, muted: true, width: .Fill,
+                    line_height: if phone { 15.0 } else { 16.0 }
+                })
+            } else {
+                let disabled = s.thread_prefs.host_read_only(s.connection)
+                let has_rows = view.show_all_permission_modes.is_some() ||
+                    view.mark_done_on_pr_merge.is_some() ||
+                    view.stale_minutes.is_some() ||
+                    view.archive_days.is_some()
+                if has_rows {
+                    v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(t))}) { mut v =>
+                        if view.show_all_permission_modes is .Some(on) {
+                            scoped_setting_row(s, mut v, "show-all-permission-modes", s.catalog.text("Show all permission modes"),
+                                s.catalog.text("Show every provider permission mode, not just Auto and Trusted."), phone, false) { mut v =>
+                                hero.switch(mut v, "toggle", s.catalog.text("Show all permission modes"),
+                                    on, t, hero.Choice { compact: true, disabled },
+                                    .ThreadPrefs(.HostBool { field: "showAllPermissionModes", value: !on }))
+                            }
+                        }
+                        if view.mark_done_on_pr_merge is .Some(on) {
+                            scoped_setting_row(s, mut v, "mark-done-on-merge", s.catalog.text("Mark done when the pull request merges"),
+                                s.catalog.text("Automatically mark worktree threads done when their PR merges."), phone, false) { mut v =>
+                                hero.switch(mut v, "toggle", s.catalog.text("Mark done when the pull request merges"),
+                                    on, t, hero.Choice { compact: true, disabled },
+                                    .ThreadPrefs(.HostBool { field: "autoMarkDoneOnPrMerge", value: !on }))
+                            }
+                        }
+                        if view.stale_minutes is .Some(_) {
+                            tp_number_control(s,mut v,ThreadNumber {
+                                key:"unload-idle-threads",title:"Unload idle threads after"
+                                description:"Minutes before unloading hidden idle threads (0 disables)."
+                                aria:"Unload idle threads after (minutes)",field:"staleThreadUnloadMinutes"
+                            },phone,disabled,width)
+                        }
+                        if view.archive_days is .Some(_) {
+                            tp_number_control(s,mut v,ThreadNumber {
+                                key:"auto-archive-done",title:"Auto-archive done threads after"
+                                description:"Days before archiving untouched done threads on launch (0 disables)."
+                                aria:"Auto-archive done threads after (days)",field:"autoArchiveDoneAfterDays"
+                            },phone,disabled,width)
+                        }
+                    }
+                }
+                if view.limits is .Some(_) {
+                    v.col("concurrency", ui.Box { gap: 8.0 }) { mut v =>
+                        v.col("header", ui.Box { pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+                            hero.text(mut v, "heading", std.text.upper(s.catalog.text("Concurrency limits").to_owned()), t,
+                                hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, line_height: 16.5 })
+                        }
+                        v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(t))}) { mut v =>
+                            tp_number_control(s,mut v,ThreadNumber {
+                                key:"max-active-agent-sessions",title:"Max active agent sessions"
+                                description:"Concurrent agent sessions on this host (0 = unlimited)."
+                                aria:"Max active agent sessions, 0 for unlimited",field:"maxActiveAgentSessions"
+                            },phone,disabled,width)
+                            tp_number_control(s,mut v,ThreadNumber {
+                                key:"max-active-terminal-shells",title:"Max active terminal shells"
+                                description:"Concurrent terminal shells on this host (0 = unlimited)."
+                                aria:"Max active terminal shells, 0 for unlimited",field:"maxActiveTerminalShells"
+                            },phone,disabled,width)
+                            tp_number_control(s,mut v,ThreadNumber {
+                                key:"max-active-generation-helpers",title:"Max active generation helpers"
+                                description:"Concurrent title, commit, and conflict helpers (0 = unlimited)."
+                                aria:"Max active generation helpers, 0 for unlimited",field:"maxActiveGenerationHelpers"
+                            },phone,disabled,width)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn thread_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    let phone = compact(s.surface, v.width())
+    v.col("threads", ui.Box { gap: 0.0 }) { mut v =>
+        if !phone {
+            v.col("header", ui.Box {}) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Threads"), t, hero.Text {
+                    size: 18.0, face: ui.FACE_SEMIBOLD, width: .Fill, line_height: 28.0
+                })
+            }
+            v.spacer("title-gap", .Hug, .Fixed(24.0))
+        }
+        if s.thread_prefs.failed {
+            v.col("save-error", ui.Box { gap: 6.0 }) { mut v =>
+                hero.field_error(mut v, "message",
+                    s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
+                if s.thread_prefs.retry && !s.thread_prefs.write_active {
+                    v.row("actions", ui.Box {}) { mut v =>
+                        hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                            hero.Button { variant: .Tertiary, size: .Sm }, .ThreadPrefs(.RetryHost))
+                    }
+                }
+            }
+            v.spacer("error-gap", .Hug, .Fixed(if phone { 12.0 } else { 16.0 }))
+        }
+        tp_device_section(s, mut v, width, phone)
+        v.spacer("scope-gap",.Hug,.Fixed(24.0))
+        v.rect("divider",ui.Box {h:.Fixed(1.0),w:.Fill,style:v.style(scoped_hairline(t,true))})
+        v.spacer("scope-inset",.Hug,.Fixed(20.0))
+        tp_host_section(s, mut v, width, phone)
+    }
+}
+
+priv fn tp_choice_option(s: Model, mut v: ui.View<Msg>, field: str, index: u64,
+    id: str, label: str, selected: bool, revision: u64) {
+    let t = s.theme
+    let phone = compact(s.surface, v.width())
+    v.col_at("option", index, ui.Box {}) { mut v =>
+        action(mut v, "pick", label, label, t, ActionStyle {
+            active: selected, height: if phone { 48.0 } else { 34.0 }, size: 14.0,
+            trailing: if selected { .Some(.Check) } else { .None }
+        }, .ThreadPrefs(.PickChoice { field: field.clone(), value: id.clone(), revision }))
+    }
+}
+
+pub fn thread_prefs_dialogs(s: Model, mut v: ui.View<Msg>) {
+    let choice = s.thread_prefs.choice.clone()
+    if choice.is_empty() { return }
+    let t = s.theme
+    let follow_up = state.thread_prefs_follow_up(s.prefs.local)
+    let removal = state.thread_prefs_remove_action(s.prefs.local)
+    let title = if choice == "follow-up" { s.catalog.text("Follow-up behavior").to_owned() }
+        else { s.catalog.text("Default thread removal").to_owned() }
+    let current = if choice == "follow-up" { follow_up.clone() } else { removal.clone() }
+    let revision = s.thread_prefs.choice_revision
+    let field = choice.clone()
+    modal(s, mut v, "thread-prefs-choice", title, t, hero.Panel { width: 380.0 },
+        .ThreadPrefs(.CloseChoice)) { mut v =>
+        v.col("body", ui.Box { gap: 8.0 }) { mut v =>
+            v.col("options", ui.Box { gap: 4.0 }) { mut v =>
+                if choice == "follow-up" {
+                    tp_choice_option(s, mut v, field, 0, "queue", s.catalog.text("Queue"), current == "queue", revision)
+                    tp_choice_option(s, mut v, field, 1, "steer", s.catalog.text("Steer"), current == "steer", revision)
+                } else {
+                    tp_choice_option(s, mut v, field, 0, "archive", s.catalog.text("Archive"), current == "archive", revision)
+                    tp_choice_option(s, mut v, field, 1, "delete", s.catalog.text("Delete"), current == "delete", revision)
+                }
+            }
+        }
+    }
+}

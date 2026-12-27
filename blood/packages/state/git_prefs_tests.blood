@@ -1,0 +1,245 @@
+namespace state
+
+priv fn git_read_fixture(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn git_settings_wire(automation: str, merge: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = git_read_fixture("native-settings")?
+    let changed = raw.replace("\"prAutomationDefault\": \"off\"", "\"prAutomationDefault\": \"$automation\"")
+    let merged = changed.replace("\"prMergeMethod\": \"squash\"", "\"prMergeMethod\": \"$merge\"")
+    protocol.field_json(std.json.Cursor.new(merged), "settingsResponse")?
+}
+
+test "Git options expose catalog msgids and validate every preference union strictly" {
+    let reviews = git_review_mode_options()
+    assert reviews.len() == 2 && reviews[0].id == "panel" && reviews[0].label == "Panel"
+    assert reviews[1].id == "page" && reviews[1].label == "Page"
+    let creates = pr_create_mode_options()
+    assert creates.len() == 2 && creates[0].id == "dialog" && creates[0].label == "Open dialog"
+    assert creates[1].id == "auto" && creates[1].label == "Auto-generate"
+    let automation = pr_automation_options()
+    assert automation.len() == 3 && automation[0].label == "Off"
+    assert automation[1].label == "Auto Fix" && automation[2].label == "Auto Merge"
+    let merges = pr_merge_method_options()
+    assert merges.len() == 3 && merges[0].label == "Merge PR: Commit"
+    assert merges[1].label == "Merge PR: Squash" && merges[2].label == "Merge PR: Rebase"
+    assert GIT_DEFAULT_REVIEW_MODE == "panel" && GIT_DEFAULT_CREATE_MODE == "auto"
+    assert GIT_DEFAULT_AUTOMATION == "off" && GIT_DEFAULT_MERGE_METHOD == "squash"
+    for value in ["panel", "page"] {
+        assert git_review_mode_ok(value) && git_preference_value_ok("gitReviewMode", value)
+        assert git_device_field("gitReviewMode") && git_preference_field("gitReviewMode") && !git_host_field("gitReviewMode")
+        assert git_preference_json_ok("gitReviewMode", std.json.encode(value))
+    }
+    for value in ["dialog", "auto"] {
+        assert pr_create_mode_ok(value) && git_preference_value_ok("prCreateMode", value)
+        assert git_device_field("prCreateMode") && git_preference_field("prCreateMode") && !git_host_field("prCreateMode")
+        assert git_preference_json_ok("prCreateMode", std.json.encode(value))
+    }
+    for value in ["off", "fix", "merge"] {
+        assert pr_automation_ok(value) && git_preference_value_ok("prAutomationDefault", value)
+        assert git_host_field("prAutomationDefault") && git_preference_field("prAutomationDefault") && !git_device_field("prAutomationDefault")
+        assert git_preference_json_ok("prAutomationDefault", std.json.encode(value))
+    }
+    for value in ["merge", "squash", "rebase"] {
+        assert pr_merge_method_ok(value) && git_preference_value_ok("prMergeMethod", value)
+        assert git_host_field("prMergeMethod") && git_preference_field("prMergeMethod") && !git_device_field("prMergeMethod")
+        assert git_preference_json_ok("prMergeMethod", std.json.encode(value))
+    }
+    for bad in ["", "overlay", "PANEL", "true", "null", "page "] {
+        assert !git_review_mode_ok(bad) && !git_preference_value_ok("gitReviewMode", bad)
+        assert !git_preference_json_ok("gitReviewMode", std.json.encode(bad))
+    }
+    assert !pr_create_mode_ok("page") && !pr_automation_ok("auto") && !pr_merge_method_ok("commit")
+    assert !git_preference_value_ok("themeMode", "dark")
+    assert git_preference_json_ok("themeMode", "\"dark\"")
+}
+
+test "Git preference projection keeps device defaults and distinguishes local, paired and unavailable host documents" {
+    let empty = git_prefs_project("", "", false)
+    assert empty.git_review_mode == "panel" && empty.pr_create_mode == "auto"
+    assert empty.pr_automation_default == "off" && empty.pr_merge_method == "squash"
+    assert empty.show_automation && empty.show_merge && !empty.host_unavailable
+    let invalid_local = git_prefs_project(
+        "{\"gitReviewMode\":\"overlay\",\"prCreateMode\":7,\"privacy\":true}",
+        "{\"prAutomationDefault\":\"merge\",\"prMergeMethod\":\"rebase\"}", false)
+    assert invalid_local.git_review_mode == "panel" && invalid_local.pr_create_mode == "auto"
+    assert invalid_local.pr_automation_default == "merge" && invalid_local.pr_merge_method == "rebase"
+    assert invalid_local.show_automation && invalid_local.show_merge
+    let local_missing = git_prefs_project("{}", "{}", false)
+    assert local_missing.pr_automation_default == "off" && local_missing.pr_merge_method == "squash"
+    assert local_missing.show_automation && local_missing.show_merge && !local_missing.host_unavailable
+    let local_invalid = git_prefs_project("{}", "{\"prAutomationDefault\":\"auto\",\"prMergeMethod\":\"commit\"}", false)
+    assert local_invalid.pr_automation_default == "off" && local_invalid.pr_merge_method == "squash"
+    assert local_invalid.show_automation && local_invalid.show_merge
+    let remote_unavailable = git_prefs_project(
+        "{\"gitReviewMode\":\"page\",\"prCreateMode\":\"dialog\"}", "", true)
+    assert remote_unavailable.host_unavailable && !remote_unavailable.show_automation && !remote_unavailable.show_merge
+    assert remote_unavailable.git_review_mode == "page" && remote_unavailable.pr_create_mode == "dialog"
+    let remote_empty = git_prefs_project("{}", "{}", true)
+    assert !remote_empty.host_unavailable && !remote_empty.show_automation && !remote_empty.show_merge
+    let remote_full = git_prefs_project("{}",
+        "{\"prAutomationDefault\":\"merge\",\"prMergeMethod\":\"merge\"}", true)
+    assert !remote_full.host_unavailable && remote_full.show_automation && remote_full.show_merge
+    assert remote_full.pr_automation_default == "merge" && remote_full.pr_merge_method == "merge"
+    let remote_partial = git_prefs_project("{}", "{\"prMergeMethod\":\"rebase\"}", true)
+    assert !remote_partial.host_unavailable && !remote_partial.show_automation && remote_partial.show_merge
+    assert remote_partial.pr_merge_method == "rebase" && remote_partial.pr_automation_default == "off"
+    assert git_host_unavailable(true, "") && !git_host_unavailable(false, "") && !git_host_unavailable(true, "{}")
+}
+
+test "Git slider mapping matches automation modes and capability clamping" (seed: u64) {
+    assert git_automation_number("off") == 0 && git_automation_number("fix") == 1 && git_automation_number("merge") == 2
+    assert git_automation_number("bogus") == 0
+    assert git_slider_max(true) == 2.0 && git_slider_max(false) == 1.0
+    assert git_slider_value("off", true) == 0.0 && git_slider_value("fix", true) == 1.0 && git_slider_value("merge", true) == 2.0
+    assert git_slider_value("merge", false) == 1.0 && git_slider_value("bogus", true) == 0.0
+    assert git_automation_from_number(-5.0, true) == "off" && git_automation_from_number(0.9, true) == "off"
+    assert git_automation_from_number(1.0, true) == "fix" && git_automation_from_number(1.9, true) == "fix"
+    assert git_automation_from_number(2.0, true) == "merge" && git_automation_from_number(9.0, true) == "merge"
+    assert git_automation_from_number(1.0, false) == "fix" && git_automation_from_number(2.0, false) == "fix"
+    let value = seed
+    for i in 0..32u64 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let available = (value & 1) == 0
+        let choice = (value >> 1) % 3
+        let mode = if choice == 0 { "off" } else if choice == 1 { "fix" } else { "merge" }
+        let number = git_automation_number(mode)
+        let slider = git_slider_value(mode, available)
+        let max = git_slider_max(available)
+        assert slider >= 0.0 && slider <= max
+        if !available && mode == "merge" { assert slider == 1.0 }
+        let round = git_automation_from_number(slider, available)
+        if !available && mode == "merge" {
+            assert round == "fix"
+        } else {
+            assert git_automation_number(round) == number && round == mode
+        }
+        let picked = (value >> 3) % 4
+        let numeric = picked.to_f32()
+        let chosen = git_automation_from_number(numeric, available)
+        assert git_automation_number(chosen) <= git_automation_number(git_automation_from_number(max, available))
+        assert git_automation_number(chosen) <= if available { 2 } else { 1 }
+        let _ = i
+    }
+}
+
+test "Git device edits stay local while host edits wait on settings-write receipts and authority" {
+    let c = provide { std.sys.Host } { selection_connection()? }
+    let prefs = Preferences {}
+    assert prefs.accept_local("{\"gitReviewMode\":\"page\",\"prCreateMode\":\"dialog\",\"privacy\":true}")
+    assert prefs.local.contains("\"gitReviewMode\":\"page\"") && prefs.local.contains("\"prCreateMode\":\"dialog\"")
+    assert !prefs.local.contains("privacy")
+    let projected = git_prefs_project(prefs.local, c.settings, false)
+    assert projected.git_review_mode == "page" && projected.pr_create_mode == "dialog"
+    assert git_save_preference(mut prefs, mut c, "gitReviewMode", "panel")
+    assert prefs.pending && prefs.key == "gitReviewMode" && prefs.ticket == 0 && !prefs.failed
+    let revision = prefs.revision
+    let change = prefs.take()
+    assert change.contains("\"key\":\"gitReviewMode\"") && change.contains("\"patch\":{\"gitReviewMode\":\"panel\"}")
+    assert prefs.take().is_empty()
+    assert !git_save_preference(mut prefs, mut c, "gitReviewMode", "overlay") && prefs.pending
+    assert !prefs.start(mut c, "gitReviewMode", "\"bogus\"") && prefs.pending
+    assert !prefs.commit_local(revision - 1, true, "{\"gitReviewMode\":\"panel\"}") && prefs.pending
+    assert prefs.commit_local(revision, true, "{\"gitReviewMode\":\"panel\",\"prCreateMode\":\"dialog\"}")
+    assert !prefs.pending && !prefs.failed
+    assert git_prefs_project(prefs.local, c.settings, false).git_review_mode == "panel"
+    assert git_save_preference(mut prefs, mut c, "prCreateMode", "auto")
+    let create_revision = prefs.revision
+    let create_change = prefs.take()
+    assert create_change.contains("\"key\":\"prCreateMode\"")
+    assert prefs.commit_local(create_revision, true, "{\"gitReviewMode\":\"panel\",\"prCreateMode\":\"auto\"}")
+    assert git_prefs_project(prefs.local, c.settings, false).pr_create_mode == "auto"
+
+    assert git_save_preference(mut prefs, mut c, "prAutomationDefault", "fix")
+    assert prefs.pending && prefs.key == "prAutomationDefault" && prefs.ticket != 0 && !prefs.failed
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST" && write.path == "/api/settings"
+    let body = std.json.Cursor.new(write.body)
+    assert (body.str_or("prAutomationDefault", "")??"") == "fix"
+    assert c.accept(write, 200, provide { std.sys.Host } { git_settings_wire("fix", "squash")? }, "")
+    prefs.complete(mut c)
+    assert !prefs.pending && !prefs.failed && prefs.key == "prAutomationDefault"
+    let after = git_prefs_project(prefs.local, c.settings, true)
+    assert after.pr_automation_default == "fix" && after.show_automation
+    assert after.pr_merge_method == "squash" && after.show_merge
+
+    assert git_save_preference(mut prefs, mut c, "prMergeMethod", "rebase")
+    let .Some(failed_write) = c.take() else { assert false; return }
+    assert c.accept(failed_write, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Permission denied\"}}", "")
+    prefs.complete(mut c)
+    assert !prefs.pending && prefs.failed
+    assert git_prefs_project(prefs.local, c.settings, true).pr_merge_method == "squash"
+    assert git_save_preference(mut prefs, mut c, "prMergeMethod", "rebase")
+    assert prefs.pending && !prefs.failed
+    let .Some(retry) = c.take() else { assert false; return }
+    assert c.accept(retry, 200, provide { std.sys.Host } { git_settings_wire("fix", "rebase")? }, "")
+    prefs.complete(mut c)
+    assert !prefs.pending && !prefs.failed
+    assert git_prefs_project(prefs.local, c.settings, true).pr_merge_method == "rebase"
+
+    assert git_save_preference(mut prefs, mut c, "prAutomationDefault", "merge")
+    assert prefs.pending && prefs.ticket != 0
+    let .Some(stale_epoch) = c.take() else { assert false; return }
+    let epoch = c.epoch
+    c.epoch = epoch + 1
+    prefs.complete(mut c)
+    assert !prefs.pending && prefs.failed && prefs.take().is_empty()
+    assert git_prefs_project(prefs.local, c.settings, true).pr_automation_default == "fix"
+    c.disconnect()
+    prefs.bind(c)
+    assert !prefs.pending && prefs.take().is_empty()
+    assert !c.accept(stale_epoch, 200, "{\"settings\":{}}", "")
+    let after_disconnect = git_prefs_project(prefs.local, c.settings, false)
+    assert after_disconnect.pr_automation_default == "off" && after_disconnect.pr_merge_method == "squash"
+    c.phase = .Live
+    c.scopes = protocol.scope_bit("session:read")
+    assert !git_save_preference(mut prefs, mut c, "prAutomationDefault", "fix")
+    assert prefs.failed && !prefs.pending && c.take().is_none()
+    assert git_save_preference(mut prefs, mut c, "gitReviewMode", "page")
+    assert prefs.pending && prefs.ticket == 0
+    let local_revision = prefs.revision
+    let _ = prefs.take()
+    assert prefs.commit_local(local_revision, true, "{\"prCreateMode\":\"auto\",\"gitReviewMode\":\"page\"}")
+    assert !prefs.pending && !prefs.failed
+    c.phase = .Disconnected
+    assert !git_save_preference(mut prefs, mut c, "prCreateMode", "dialog") && prefs.failed && !prefs.pending
+}
+
+test "a replacement client retains exclusive ownership of an identical preferences ticket" {
+    for different in ["epoch","endpoint","client"] {
+        let c=provide {std.sys.Host} {selection_connection()?}
+        let replaced=provide {std.sys.Host} {selection_connection()?}
+        if different=="epoch" {replaced.epoch+=1}
+        if different=="endpoint" {replaced.endpoint="https://another.example.test"}
+        if different=="client" {replaced.nonce="replacement-client"}
+        let a=Preferences {}
+        let b=Preferences {}
+        assert a.start(mut c,"prMergeMethod","\"squash\"")
+        assert b.start(mut replaced,"prMergeMethod","\"merge\"")
+        assert a.ticket==b.ticket && a.ticket!=0
+        let .Some(reply)=replaced.take() else {assert false;return}
+        assert replaced.accept(reply,200,provide {std.sys.Host} {git_settings_wire("off","merge")?},"")
+        let baseline=replaced.settings.clone()
+        a.complete(mut replaced)
+        assert !a.pending && a.failed && replaced.settings==baseline
+        b.complete(mut replaced)
+        assert !b.failed && !b.pending
+        assert git_prefs_project(b.local,replaced.settings,true).pr_merge_method=="merge"
+    }
+}
+
+test "a settings reply left unread by recovery frees its slot without publishing or leaking the old response" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    assert prefs.start(mut c,"prMergeMethod","\"rebase\"")
+    let .Some(reply)=c.take() else {assert false;return}
+    assert c.accept(reply,200,provide {std.sys.Host} {git_settings_wire("merge","rebase")?},"")
+    let prior=c.settings.clone()
+    assert !c.receipts_idle()
+    c.reconnect(false)?
+    assert prefs.drop_stale(mut c)
+    assert c.receipts_idle() && c.settings==prior && prefs.failed && !prefs.pending
+}

@@ -49,7 +49,7 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32,profile:bool) -> Ve
             if to<=bytes.len() {std.text.from_utf8_slice(bytes[from..to]) ?? ""} else {""}
         } else {""}
         let role = if option {"option"} else if tab || form_tab { "tab" }
-            else if node.role is .Button && node.value_len>0 && ui_app.appearance_slider(hit.id.bits)>0 {"slider"}
+            else if node.role is .Button && node.value_len>0 && ui_app.settings_slider(hit.id.bits)>0 {"slider"}
             else if (node.flags & ui.SELECTABLE)!=0 && ui_app.appearance_group(hit.id.bits)>0 {"radio"}
             else {choice_role(node.role,node.flags,marker)}
         let first = if tab || option { node.value_at.to_u64() } else { node.label_at.to_u64() }

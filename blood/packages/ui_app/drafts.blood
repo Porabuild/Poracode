@@ -256,12 +256,15 @@ pub fn Model.reconcile(mut s: Model) {
         s.flow_tabs()
     }
     s.reconcile_gh_actions()
+    let _=s.prefs.drop_stale(mut s.connection)
+    s.git_prefs_reconcile()
     s.project_options.reconcile(mut s.connection)
     s.update_automations()
     s.update_pullreq()
     s.update_server_page()
     s.update_memory_page()
     s.update_skill_page()
+    s.update_thread_prefs()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
     if s.connection.phase != .Live {

@@ -152,7 +152,7 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
         "thread.previous" | "thread.recent.previous" => next_thread(s, false)
         "terminal.toggle" => if repo || s.terminal_open { .Some(.ToggleTerminal) } else { .None }
         "files.open" | "files.toggle" => if repo { .Some(.ToggleFiles) } else { .None }
-        "git.open" => if repo { .Some(.Git(.Toggle)) } else { .None }
+        "git.open" => if repo { .Some(.Git(.OpenReview)) } else { .None }
         "pane.close" => if s.page == .Conversation { .Some(.Home) } else { .None }
         "composer.open-model-picker" => if s.can_edit() { .Some(.Show(.Models)) } else { .None }
         "composer.cycle-effort" => .Some(.CycleOption(.Effort))

@@ -25,6 +25,19 @@ const profileScene = (scene) =>
   scene === "settings-profile-share";
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-git": {
+    id: "git",
+    label: "Git",
+    hint: "Pull request defaults",
+    control: "Create PR action",
+  },
+  "settings-threads": {
+    id: "threads",
+    label: "Threads",
+    hint: "Follow-up and archive behavior",
+    control: "Open GitHub pull requests in Poracode",
+    role: "switch",
+  },
   "settings-mcp-import": {
     id: "mcpServers",
     label: "MCP Servers",
@@ -580,6 +593,10 @@ async function browserCapture(client, dir, scene, resized = false) {
     const destination = reference
       ? referenceThread(page, label)
       : button(page, compact ? [label, hint].join(" ") : label);
+    if (!reference && compact && !(await destination.isVisible())) {
+      await page.mouse.move(viewport.width * 0.6, viewport.height * 0.7);
+      await page.mouse.wheel(0, 1000);
+    }
     await destination.waitFor({ timeout: 7000 });
     if (!compact || scene !== "settings") {
       if (reference) await destination.click({ timeout: 7000 });
@@ -598,7 +615,9 @@ async function browserCapture(client, dir, scene, resized = false) {
       else {
         const body = reference
           ? page.locator('[data-settings-scroll-area="true"]').first()
-          : button(page, control);
+          : page
+              .getByRole(settingsTarget(scene).role || "button", { name: control, exact: true })
+              .first();
         await body.waitFor({ timeout: 7000 });
       }
     }

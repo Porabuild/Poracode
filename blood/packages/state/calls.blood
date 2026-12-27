@@ -8,6 +8,7 @@ pub struct Receipt {
     pub no_retry: bool = false
     pub token: u64
     pub serial: u64
+    pub epoch:u64=0
     pub name: str
     pub code: u64 = 0
     pub completed: bool = false
@@ -63,7 +64,7 @@ pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64
     let special = (name == "startThread" || name == "ensureThreadRunning") && explicit_runtime(payload)
     s.enqueue(if special { "thread-runtime-procedure" } else { "procedure-call" }, Command { body: move body, id: move command })?
     let token = s.next_id
-    s.jobs.push(Receipt { token, serial: token, name: name.clone() })
+    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, name: name.clone() })
     token
 }
 
@@ -117,6 +118,13 @@ pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data:
         return
     }
     fail .Stale
+}
+
+/// Only retire a superseded request on this same client. Re-pairing resets
+/// the serial counter, whereas recovery may retain old completed replies.
+pub fn Connection.retire_epoch(mut s:Connection,token:u64,epoch:u64) {
+    if token==0 || epoch==s.epoch {return}
+    if (s.jobs.any {r=>r.token==token && r.epoch==epoch}) {let _=s.retract(token)}
 }
 
 /// A discarded upload must not dispatch bytes that are still queued.

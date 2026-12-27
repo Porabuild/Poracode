@@ -47,6 +47,7 @@ priv fn SettingsForm.options(mut form:SettingsForm,field:str,label:str,source:st
         row.items.push(Preset {id:id.clone(),name:name.clone()})
     }
     if field=="prMergeMethod" && current.is_empty() {row.selected=1}
+    if field=="prCreateMode" && current.is_empty() {row.selected=1}
     row.value=row.items[row.selected].name.clone()
     form.rows.push(move row)
 }
@@ -80,6 +81,8 @@ pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Prefere
         }
         "threads"=>form.flag("autoMarkDoneOnPrMerge","Mark done when the pull request merges",local,true)
         "git"=>{
+            form.options("gitReviewMode","Git review mode",local,[("panel","Panel"),("page","Page")])
+            form.options("prCreateMode","Create PR action",local,[("dialog","Open dialog"),("auto","Auto-generate")])
             form.options("prAutomationDefault","Default PR automation",remote,[("off","Off"),("fix","Auto Fix"),("merge","Auto Merge")])
             form.options("prMergeMethod","Merge method",remote,[("merge","Merge PR: Commit"),("squash","Merge PR: Squash"),("rebase","Merge PR: Rebase")])
         }

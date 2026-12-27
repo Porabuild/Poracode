@@ -2454,8 +2454,8 @@
     {
       "id": "procedure:generateCommitMessage",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["commit-message-control"]
     },
     {
       "id": "procedure:generatePrSummary",
@@ -5249,13 +5249,13 @@
     },
     {
       "id": "shortcut:git.open",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["review-mode"]
     },
     {
       "id": "shortcut:git.submit-form",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["commit-message-control"]
     },
     {
       "id": "shortcut:overlay.close",
@@ -5480,7 +5480,7 @@
       "id": "view:SettingsOverlay",
       "source": "src/renderer/views/SettingsOverlay",
       "status": "partial",
-      "proofs": ["device-themes", "preference-pages"]
+      "proofs": ["device-themes", "preference-pages", "scoped-settings"]
     },
     {
       "id": "view:WelcomeOverlay",

@@ -1,0 +1,508 @@
+namespace ui_app
+
+priv fn tpu_patch(fields: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    if fields.is_empty() { return move response }
+    response.replace("\"settings\": {", "\"settings\": {$fields,")
+}
+
+priv fn tpu_fields(show: bool, mark: bool, stale: u64, archive: u64,
+    agents: u64, shells: u64, helpers: u64) -> str {
+    let land = "{\"maxActiveAgentSessions\":$agents,\"maxActiveTerminalShells\":$shells,\"maxActiveGenerationHelpers\":$helpers}"
+    "\"showAllPermissionModes\":${if show { "true" } else { "false" }},\"autoMarkDoneOnPrMerge\":${if mark { "true" } else { "false" }},\"staleThreadUnloadMinutes\":$stale,\"autoArchiveDoneAfterDays\":$archive,\"hostResourceAdmission\":$land"
+}
+
+priv fn tpu_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = new(surface, true)
+    assert m.connection.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?)
+    m.connection.nonce = "thread-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-model-visibility.json")?
+    let rows = protocol.field_json(std.json.Cursor.new(data), "agents")?
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let fixture = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let response = protocol.field_json(std.json.Cursor.new(fixture), "settingsResponse")?
+    m.connection.answer(settings.epoch, settings.serial, 200, response, "")?
+    m.connection.scopes = protocol.ALL_SCOPES
+    move m
+}
+
+priv fn tpu_open(surface: Surface, width: f32, height: f32, remote_session: bool,
+    label: str, fields: str) -> hero.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = tpu_model(surface)?
+    model.connection.label = label.clone()
+    model.remote_session = remote_session
+    model.open_options("threads", true)
+    let .Some(read) = model.connection.take() else { fail .Invalid }
+    assert read.operation == "settings-read"
+    let response = tpu_patch(fields)?
+    assert model.connection.accept(read, 200, response, "")
+    model.update_thread_prefs()
+    assert !model.thread_prefs.read_active && !model.thread_prefs.read_failed
+    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    move h
+}
+
+priv fn tpu_open_unavailable(width: f32, height: f32, label: str) -> hero.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = tpu_model(.Desktop)?
+    model.connection.label = label.clone()
+    model.remote_session = true
+    model.open_options("threads", true)
+    let .Some(read) = model.connection.take() else { fail .Invalid }
+    assert read.operation == "settings-read"
+    assert model.connection.accept(read, 500, "{\"code\":\"host_failure\"}", "")
+    model.update_thread_prefs()
+    assert model.thread_prefs.read_failed
+    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    move h
+}
+
+priv fn tpu_merge(raw: str, change: str) -> str fails { std.json.Bad } {
+    let edit = std.json.Cursor.new(change)
+    let key = edit.field("key")?.as_str()?
+    let patch = edit.field("patch")?
+    let value = protocol.field_json(patch, key)?
+    let source = std.json.Cursor.new(raw)
+    if source.get_field(key)? is .Some(child) {
+        let old = std.text.from_utf8_slice(child.raw()?) ?? "null"
+        return raw.replace("\"$key\":$old", "\"$key\":$value")
+    }
+    let body = raw.trim()
+    if body == "{}" { return "{\"$key\":$value}" }
+    let end = body.len() - 1
+    "${body[0..end]},\"$key\":$value}"
+}
+
+priv fn tpu_commit(mut h: hero.scene.Harness<Model, Msg>, raw: str) -> str fails { std.json.Bad } {
+    assert h.model.prefs.pending
+    let revision = h.model.prefs.revision
+    let change = h.model.prefs.take()
+    let next = tpu_merge(raw, change)?
+    h.model.device_result(revision, true, next)
+    h.redraw()
+    move next
+}
+
+priv fn tpu_settle(mut h: hero.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(60)
+}
+
+test "thread settings desktop shows device and host controls with localized copy and Mac shortcut" {
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 800.0, false, "Fixture Mac", "")? }
+    h.model.thread_prefs.host_label = "Local"
+    h.redraw()
+    let root = "surface/settings/detail/page/threads"
+    assert h.speak("$root/header/title").contains("Threads")
+    assert h.speak("$root/device-section/device-header/title-row/title").contains("THIS DEVICE")
+    assert h.speak("$root/device-section/device-header/description").contains("Applies only to this device.")
+    assert h.speak("$root/device-section/body/group/follow-up/text/title").contains("Follow-up behavior")
+    assert h.speak("$root/device-section/body/group/follow-up/text/description").contains("Ctrl+Enter uses the opposite action")
+    assert h.speak("$root/device-section/body/group/follow-up/select/action").contains("Steer")
+    assert h.speak("$root/device-section/body/group/open-chat-prs/text/title").contains("Open GitHub pull requests in Poracode")
+    assert h.speak("$root/device-section/body/group/open-chat-prs/text/description").contains("Open PR links in Poracode when the repo is in your workspace.")
+    assert h.speak("$root/device-section/body/group/remove-action/text/title").contains("Default thread removal")
+    assert h.speak("$root/device-section/body/group/remove-action/select/action").contains("Archive")
+    assert h.speak("$root/device-section/body/group/confirm-delete/text/title").contains("Confirm before deleting threads")
+    assert h.speak("$root/device-section/body/group/confirm-delete/text/description").contains("Show a confirmation before permanently deleting a thread.")
+    assert h.speak("$root/host-section/host-header/title-row/title").contains("HOST")
+    assert h.speak("$root/host-section/host-header/title-row/badge/label").contains("Local")
+    assert h.speak("$root/host-section/host-header/description").contains("Shared across sessions on this host.")
+    assert h.speak("$root/host-section/body/group/show-all-permission-modes/text/title").contains("Show all permission modes")
+    assert h.speak("$root/host-section/body/group/show-all-permission-modes/text/description").contains("Show every provider permission mode, not just Auto and Trusted.")
+    assert h.speak("$root/host-section/body/group/mark-done-on-merge/text/title").contains("Mark done when the pull request merges")
+    assert h.speak("$root/host-section/body/group/mark-done-on-merge/text/description").contains("Automatically mark worktree threads done when their PR merges.")
+    assert h.speak("$root/host-section/body/group/unload-idle-threads/text/title").contains("Unload idle threads after")
+    assert h.speak("$root/host-section/body/group/unload-idle-threads/text/description").contains("Minutes before unloading hidden idle threads (0 disables).")
+    assert h.speak("$root/host-section/body/group/unload-idle-threads/number/edit").contains("Unload idle threads after (minutes)")
+    assert h.speak("$root/host-section/body/group/auto-archive-done/text/title").contains("Auto-archive done threads after")
+    assert h.speak("$root/host-section/body/group/auto-archive-done/text/description").contains("Days before archiving untouched done threads on launch (0 disables).")
+    assert h.speak("$root/host-section/body/group/auto-archive-done/number/edit").contains("Auto-archive done threads after (days)")
+    assert h.speak("$root/host-section/body/concurrency/header/heading").contains("CONCURRENCY LIMITS")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-agent-sessions/text/title").contains("Max active agent sessions")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-agent-sessions/text/description").contains("Concurrent agent sessions on this host (0 = unlimited).")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-terminal-shells/text/title").contains("Max active terminal shells")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-terminal-shells/text/description").contains("Concurrent terminal shells on this host (0 = unlimited).")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-generation-helpers/text/title").contains("Max active generation helpers")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-generation-helpers/text/description").contains("Concurrent title, commit, and conflict helpers (0 = unlimited).")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-agent-sessions/number/edit").contains("Max active agent sessions, 0 for unlimited")
+    h.model.platform = "darwin"
+    h.redraw()
+    assert h.speak("$root/device-section/body/group/follow-up/text/description").contains("Cmd+Enter uses the opposite action")
+    assert !h.speak("$root/device-section/body/group/follow-up/text/description").contains("Ctrl+Enter")
+}
+
+test "thread settings remote host keeps omitted additive host fields hidden and writes switches" {
+    let fields = "\"autoMarkDoneOnPrMerge\":true,\"staleThreadUnloadMinutes\":45,\"autoArchiveDoneAfterDays\":7,\"hostResourceAdmission\":{\"maxActiveAgentSessions\":4,\"maxActiveTerminalShells\":2,\"maxActiveGenerationHelpers\":1}"
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 800.0, true, "Mac Studio", fields)? }
+    let root = "surface/settings/detail/page/threads"
+    assert h.speak("$root/device-section/body/group/follow-up/text/title").contains("Follow-up behavior")
+    assert h.speak("$root/device-section/body/group/remove-action/text/title").contains("Default thread removal")
+    assert h.speak("$root/device-section/body/group/confirm-delete/text/title").contains("Confirm before deleting threads")
+    assert h.speak("$root/host-section/host-header/title-row/badge/label").contains("Mac Studio")
+    assert h.speak("$root/host-section/body/group/mark-done-on-merge/text/title").contains("Mark done when the pull request merges")
+    assert h.speak("$root/host-section/body/group/unload-idle-threads/text/title").contains("Unload idle threads after")
+    assert h.speak("$root/host-section/body/group/auto-archive-done/text/title").contains("Auto-archive done threads after")
+    assert h.speak("$root/host-section/body/concurrency/group/max-active-agent-sessions/text/title").contains("Max active agent sessions")
+    assert h.find("$root/host-section/body/group/show-all-permission-modes").is_none()
+    let toggle = "$root/host-section/body/group/mark-done-on-merge/toggle/action"
+    let .Some(flags) = h.flags(toggle) else { assert false; return }
+    assert (flags & ui.CHECKED) != 0u8 && (flags & ui.DISABLED) == 0u8
+    assert h.click(toggle)
+    h.redraw()
+    assert h.model.thread_prefs.write_active
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.path == "/api/settings" && write.method == "POST"
+    let body = std.json.Cursor.new(write.body)
+    assert body.field("autoMarkDoneOnPrMerge")?.as_bool()? == false
+    assert body.get_field("staleThreadUnloadMinutes")?.is_none()
+    let updated = "\"autoMarkDoneOnPrMerge\":false,\"staleThreadUnloadMinutes\":45,\"autoArchiveDoneAfterDays\":7,\"hostResourceAdmission\":{\"maxActiveAgentSessions\":4,\"maxActiveTerminalShells\":2,\"maxActiveGenerationHelpers\":1}"
+    let reply = provide { std.sys.Host } { tpu_patch(updated)? }
+    assert h.model.connection.accept(write, 200, reply, "")
+    h.model.update_thread_prefs()
+    h.redraw()
+    let .Some(after) = h.flags(toggle) else { assert false; return }
+    assert (after & ui.CHECKED) == 0u8 && !h.model.thread_prefs.failed
+}
+
+test "thread settings legacy remote host hides omitted rows while keeping client controls" {
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 800.0, true, "Legacy", "\"autoArchiveDoneAfterDays\":5")? }
+    let root = "surface/settings/detail/page/threads"
+    assert h.speak("$root/device-section/body/group/follow-up/text/title").contains("Follow-up behavior")
+    assert h.speak("$root/device-section/body/group/remove-action/text/title").contains("Default thread removal")
+    assert h.speak("$root/device-section/body/group/confirm-delete/text/title").contains("Confirm before deleting threads")
+    assert h.speak("$root/host-section/body/group/auto-archive-done/text/title").contains("Auto-archive done threads after")
+    assert h.find("$root/host-section/body/group/unload-idle-threads").is_none()
+    assert h.find("$root/host-section/body/group/mark-done-on-merge").is_none()
+    assert h.find("$root/host-section/body/concurrency").is_none()
+    assert h.find("$root/host-section/body/unavailable").is_none()
+}
+
+test "thread settings shows unavailable when remote host omits all host thread settings" {
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 800.0, true, "Legacy", "")? }
+    let root = "surface/settings/detail/page/threads"
+    assert h.speak("$root/device-section/body/group/follow-up/text/title").contains("Follow-up behavior")
+    assert h.speak("$root/host-section/host-header/title-row/badge/label").contains("Legacy")
+    assert h.speak("$root/host-section/body/unavailable").contains("Settings unavailable")
+    assert h.find("$root/host-section/body/group").is_none()
+    assert h.find("$root/host-section/body/concurrency").is_none()
+}
+
+test "thread settings keeps This device interactive when the remote host is unavailable" {
+    let h = provide { std.sys.Host } { tpu_open_unavailable(1280.0, 800.0, "Offline Host")? }
+    let root = "surface/settings/detail/page/threads"
+    assert h.speak("$root/device-section/body/group/follow-up/text/title").contains("Follow-up behavior")
+    assert h.speak("$root/device-section/body/group/remove-action/text/title").contains("Default thread removal")
+    assert h.speak("$root/device-section/body/group/confirm-delete/text/title").contains("Confirm before deleting threads")
+    assert h.speak("$root/host-section/host-header/title-row/badge/label").contains("Offline Host")
+    assert h.speak("$root/host-section/body/unavailable").contains("Settings unavailable")
+    assert h.find("$root/host-section/body/group/unload-idle-threads").is_none()
+    let toggle = "$root/device-section/body/group/open-chat-prs/toggle/action"
+    let .Some(flags) = h.flags(toggle) else { assert false; return }
+    assert (flags & ui.CHECKED) != 0u8 && (flags & ui.DISABLED) == 0u8
+    assert h.click(toggle)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "openChatPullRequests"
+    assert h.model.prefs.value == "false"
+    let next = tpu_commit(mut h, "{}")?
+    assert next.contains("\"openChatPullRequests\":false")
+    assert !state.thread_prefs_open_chat_prs(h.model.prefs.local)
+    let .Some(after) = h.flags(toggle) else { assert false; return }
+    assert (after & ui.CHECKED) == 0u8
+}
+
+test "thread settings chooses queued follow-up and removal options from dialogs" {
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 800.0, false, "Fixture Mac", "")? }
+    let root = "surface/settings/detail/page/threads"
+    let select = "$root/device-section/body/group/follow-up/select/action"
+    assert h.speak(select).contains("Steer")
+    assert h.speak("$root/device-section/body/group/follow-up/text/title").contains("Follow-up behavior")
+    assert h.click(select)
+    tpu_settle(mut h)
+    let dialog = "surface/thread-prefs-choice/place/panel"
+    assert h.find(dialog).is_some()
+    assert h.speak("$dialog/body/options/option/#0/pick/action").contains("Queue")
+    assert h.speak("$dialog/body/options/option/#1/pick/action").contains("Steer")
+    assert h.click("$dialog/body/options/option/#0/pick/action")
+    tpu_settle(mut h)
+    assert h.find(dialog).is_none()
+    assert h.model.prefs.pending && h.model.prefs.key == "followUpBehavior"
+    assert h.model.prefs.value == "\"queue\""
+    let raw = tpu_commit(mut h, "{}")?
+    assert state.thread_prefs_follow_up(h.model.prefs.local) == "queue"
+    assert h.speak(select).contains("Queue")
+    let remove_select = "$root/device-section/body/group/remove-action/select/action"
+    assert h.click(remove_select)
+    tpu_settle(mut h)
+    assert h.find(dialog).is_some()
+    assert h.speak("$dialog/body/options/option/#0/pick/action").contains("Archive")
+    assert h.speak("$dialog/body/options/option/#1/pick/action").contains("Delete")
+    assert h.click("$dialog/body/options/option/#1/pick/action")
+    tpu_settle(mut h)
+    assert h.model.prefs.pending && h.model.prefs.key == "threadRemoveAction"
+    assert h.model.prefs.value == "\"delete\""
+    let _ = tpu_commit(mut h, raw)?
+    assert state.thread_prefs_remove_action(h.model.prefs.local) == "delete"
+    assert h.speak(remove_select).contains("Delete")
+    // Escape cancels a dialog without writing.
+    assert h.click(select)
+    tpu_settle(mut h)
+    assert h.find(dialog).is_some()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    tpu_settle(mut h)
+    assert h.find(dialog).is_none() && !h.model.prefs.pending
+    assert state.thread_prefs_follow_up(h.model.prefs.local) == "queue"
+}
+
+test "thread settings persists delete confirmation and open chat pull request preferences" {
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 800.0, false, "Fixture Mac", "")? }
+    let root = "surface/settings/detail/page/threads"
+    let open_prs = "$root/device-section/body/group/open-chat-prs/toggle/action"
+    let confirm = "$root/device-section/body/group/confirm-delete/toggle/action"
+    assert h.model.prefs.local == "{}" && state.thread_prefs_open_chat_prs(h.model.prefs.local)
+    let .Some(flags) = h.flags(open_prs) else { assert false; return }
+    assert (flags & ui.CHECKED) != 0u8
+    assert h.click(open_prs)
+    tpu_settle(mut h)
+    assert h.model.prefs.pending && h.model.prefs.key == "openChatPullRequests"
+    assert h.model.prefs.value == "false"
+    let raw = tpu_commit(mut h, "{}")?
+    assert !state.thread_prefs_open_chat_prs(h.model.prefs.local)
+    let .Some(off) = h.flags(open_prs) else { assert false; return }
+    assert (off & ui.CHECKED) == 0u8
+    assert h.click(open_prs)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.value == "true"
+    let raw = tpu_commit(mut h, raw)?
+    assert state.thread_prefs_open_chat_prs(h.model.prefs.local)
+    let .Some(on) = h.flags(open_prs) else { assert false; return }
+    assert (on & ui.CHECKED) != 0u8
+    // Restore a stored opt-out and restore the delete confirmation from false.
+    assert h.model.prefs.accept_local("{\"openChatPullRequests\":false}")
+    h.redraw()
+    let .Some(stored_off) = h.flags(open_prs) else { assert false; return }
+    assert (stored_off & ui.CHECKED) == 0u8
+    assert h.model.prefs.accept_local("{\"confirmThreadDelete\":false}")
+    h.redraw()
+    let .Some(confirm_off) = h.flags(confirm) else { assert false; return }
+    assert (confirm_off & ui.CHECKED) == 0u8
+    assert !state.thread_prefs_confirm_delete(h.model.prefs.local)
+    assert h.click(confirm)
+    tpu_settle(mut h)
+    assert h.model.prefs.pending && h.model.prefs.key == "confirmThreadDelete"
+    assert h.model.prefs.value == "true"
+    let _ = tpu_commit(mut h, raw)?
+    assert state.thread_prefs_confirm_delete(h.model.prefs.local)
+    let .Some(confirm_on) = h.flags(confirm) else { assert false; return }
+    assert (confirm_on & ui.CHECKED) != 0u8
+}
+
+test "thread settings keeps confirmation switch on when the opt-out cannot be stored" {
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 800.0, false, "Fixture Mac", "")? }
+    assert h.model.prefs.accept_local("{\"confirmThreadDelete\":true}")
+    h.redraw()
+    let root = "surface/settings/detail/page/threads"
+    let confirm = "$root/device-section/body/group/confirm-delete/toggle/action"
+    let .Some(flags) = h.flags(confirm) else { assert false; return }
+    assert (flags & ui.CHECKED) != 0u8
+    assert h.click(confirm)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.key == "confirmThreadDelete" && h.model.prefs.value == "false"
+    let revision = h.model.prefs.revision
+    let change = h.model.prefs.take()
+    assert !change.is_empty()
+    h.model.device_result(revision, false, "")
+    h.redraw()
+    assert !h.model.prefs.pending && h.model.prefs.failed
+    assert state.thread_prefs_confirm_delete(h.model.prefs.local)
+    let .Some(after) = h.flags(confirm) else { assert false; return }
+    assert (after & ui.CHECKED) != 0u8
+    assert h.find("surface/settings/detail/page/problem").is_some()
+    // A later successful write recovers and persists the opt-out.
+    assert h.click(confirm)
+    h.redraw()
+    assert h.model.prefs.pending && h.model.prefs.value == "false"
+    let _ = tpu_commit(mut h, "{\"confirmThreadDelete\":true}")?
+    assert !h.model.prefs.failed && !state.thread_prefs_confirm_delete(h.model.prefs.local)
+    let .Some(cleared) = h.flags(confirm) else { assert false; return }
+    assert (cleared & ui.CHECKED) == 0u8
+}
+
+test "thread settings host numbers step, merge concurrency limits and wait for replies" {
+    let fields = tpu_fields(false, true, 60, 3, 4, 2, 1)
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 1600.0, true, "Studio", fields)? }
+    let root = "surface/settings/detail/page/threads"
+    let stale = "$root/host-section/body/group/unload-idle-threads/number"
+    let archive = "$root/host-section/body/group/auto-archive-done/number"
+    let shells = "$root/host-section/body/concurrency/group/max-active-terminal-shells/number"
+    assert h.speak("$stale/edit").contains("60")
+    assert h.speak("$stale/increment/action").contains("Increase Unload idle threads after (minutes)")
+    assert h.speak("$stale/decrement/action").contains("Decrease Unload idle threads after (minutes)")
+    assert h.speak("$archive/edit").contains("3")
+    assert h.speak("$shells/edit").contains("2")
+    assert h.click("$stale/increment/action")
+    h.redraw()
+    assert h.model.thread_prefs.write_active
+    let .Some(inc) = h.model.connection.take() else { assert false; return }
+    assert inc.operation == "settings-write"
+    assert std.json.Cursor.new(inc.body).field("staleThreadUnloadMinutes")?.as_u64()? == 70
+    assert h.speak("$stale/edit").contains("60")
+    let .Some(busy) = h.flags("$stale/increment/action") else { assert false; return }
+    assert (busy & ui.DISABLED) != 0u8
+    let reply = provide { std.sys.Host } { tpu_patch(tpu_fields(false, true, 70, 3, 4, 2, 1))? }
+    assert h.model.connection.accept(inc, 200, reply, "")
+    h.model.update_thread_prefs()
+    h.redraw()
+    assert h.speak("$stale/edit").contains("70")
+    let .Some(free) = h.flags("$stale/increment/action") else { assert false; return }
+    assert (free & ui.DISABLED) == 0u8
+    assert h.click("$stale/decrement/action")
+    h.redraw()
+    let .Some(dec) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(dec.body).field("staleThreadUnloadMinutes")?.as_u64()? == 60
+    let reply = provide { std.sys.Host } { tpu_patch(tpu_fields(false, true, 60, 3, 4, 2, 1))? }
+    assert h.model.connection.accept(dec, 200, reply, "")
+    h.model.update_thread_prefs()
+    h.redraw()
+    assert h.speak("$stale/edit").contains("60")
+    assert h.click("$archive/increment/action")
+    h.redraw()
+    let .Some(arch) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(arch.body).field("autoArchiveDoneAfterDays")?.as_u64()? == 4
+    let reply = provide { std.sys.Host } { tpu_patch(tpu_fields(false, true, 60, 4, 4, 2, 1))? }
+    assert h.model.connection.accept(arch, 200, reply, "")
+    h.model.update_thread_prefs()
+    h.redraw()
+    assert h.speak("$archive/edit").contains("4")
+    assert h.click("$shells/increment/action")
+    h.redraw()
+    let .Some(limit) = h.model.connection.take() else { assert false; return }
+    let admission = std.json.Cursor.new(limit.body).field("hostResourceAdmission")?
+    assert admission.field("maxActiveAgentSessions")?.as_u64()? == 4
+    assert admission.field("maxActiveTerminalShells")?.as_u64()? == 3
+    assert admission.field("maxActiveGenerationHelpers")?.as_u64()? == 1
+    let reply = provide { std.sys.Host } { tpu_patch(tpu_fields(false, true, 60, 4, 4, 3, 1))? }
+    assert h.model.connection.accept(limit, 200, reply, "")
+    h.model.update_thread_prefs()
+    h.redraw()
+    assert h.speak("$shells/edit").contains("3")
+}
+
+test "thread settings host failures show shared copy and retry, and scope loss disables host only" {
+    let fields = tpu_fields(false, true, 60, 3, 4, 2, 1)
+    let h = provide { std.sys.Host } { tpu_open(.Desktop, 1280.0, 1600.0, true, "Studio", fields)? }
+    let root = "surface/settings/detail/page/threads"
+    let host_toggle = "$root/host-section/body/group/show-all-permission-modes/toggle/action"
+    let device_toggle = "$root/device-section/body/group/open-chat-prs/toggle/action"
+    let .Some(enabled) = h.flags(host_toggle) else { assert false; return }
+    assert (enabled & ui.DISABLED) == 0u8
+    h.model.connection.scopes = 1
+    h.model.update_thread_prefs()
+    h.redraw()
+    let .Some(locked) = h.flags(host_toggle) else { assert false; return }
+    let .Some(device_flags) = h.flags(device_toggle) else { assert false; return }
+    assert (locked & ui.DISABLED) != 0u8 && (device_flags & ui.DISABLED) == 0u8
+    assert h.click(host_toggle)
+    h.redraw()
+    assert !h.model.thread_prefs.write_active && h.model.connection.take().is_none()
+    h.model.connection.scopes = protocol.ALL_SCOPES
+    h.model.update_thread_prefs()
+    h.redraw()
+    let .Some(unlocked) = h.flags(host_toggle) else { assert false; return }
+    assert (unlocked & ui.DISABLED) == 0u8
+    assert h.click(host_toggle)
+    h.redraw()
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(write.body).field("showAllPermissionModes")?.as_bool()? == true
+    assert h.model.connection.accept(write, 500, "{\"code\":\"settings_conflict\"}", "")
+    h.model.update_thread_prefs()
+    h.redraw()
+    assert h.model.thread_prefs.failed && h.model.thread_prefs.retry
+    assert h.speak("$root/save-error/message").contains("Couldn't save this change on the host.")
+    assert h.find("$root/save-error/actions/retry/action").is_some()
+    let .Some(still_off) = h.flags(host_toggle) else { assert false; return }
+    assert (still_off & ui.CHECKED) == 0u8
+    assert h.click("$root/save-error/actions/retry/action")
+    h.redraw()
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(retry.body).field("showAllPermissionModes")?.as_bool()? == true
+    let reply = provide { std.sys.Host } { tpu_patch(tpu_fields(true, true, 60, 3, 4, 2, 1))? }
+    assert h.model.connection.accept(retry, 200, reply, "")
+    h.model.update_thread_prefs()
+    h.redraw()
+    assert !h.model.thread_prefs.failed && h.find("$root/save-error").is_none()
+    let .Some(on) = h.flags(host_toggle) else { assert false; return }
+    assert (on & ui.CHECKED) != 0u8
+}
+
+test "thread settings stays inside the viewport across phone PWA, desktop web and narrow Electron rail" {
+    let fields = tpu_fields(false, true, 60, 3, 4, 2, 1)
+    for surface in [Surface.Desktop, Surface.Browser] {
+        for width in [390.0f32, 767.0f32, 768.0f32, 1280.0f32] {
+            let height: f32 = if width < 768.0 { 844.0 } else { 800.0 }
+            let h = provide { std.sys.Host } { tpu_open(surface, width, height, false, "Fixture Mac", fields)? }
+            tpu_settle(mut h)
+            let root = "surface/settings/detail/page/threads"
+            let phone = surface == .Browser && width < 768.0
+            let .Some(content) = h.find(root) else { assert false; continue }
+            assert content.x >= 0.0 && content.x + content.w <= width + 0.5
+            for path in ["$root/device-section/body/group/follow-up/select/action",
+                "$root/device-section/body/group/open-chat-prs/toggle/action",
+                "$root/host-section/body/group/show-all-permission-modes/toggle/action",
+                "$root/host-section/body/group/unload-idle-threads/number/edit",
+                "$root/host-section/body/group/unload-idle-threads/number/increment/action",
+                "$root/host-section/body/concurrency/group/max-active-generation-helpers/number/edit"] {
+                let .Some(box) = h.find(path) else { assert false; continue }
+                assert box.x >= 0.0 && box.x + box.w <= width + 0.5
+            }
+            if phone {
+                assert h.find("$root/header/title").is_none()
+                assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+            } else {
+                assert h.speak("$root/header/title").contains("Threads")
+                let .Some(sidebar) = h.find("surface/settings/sidebar") else { assert false; continue }
+                if surface == .Desktop && width < 890.0 { assert sidebar.w == 48.0 }
+            }
+            assert h.speak("$root/device-section/body/group/follow-up/select/action").contains("Follow-up behavior")
+            assert h.speak("$root/device-section/body/group/remove-action/select/action").contains("Default thread removal")
+            if surface == .Browser && width == 390.0 {
+                assert h.speak("$root/device-section/body/group/follow-up/select/action").contains("Follow-up behavior")
+                assert h.click("$root/device-section/body/group/follow-up/select/action")
+                tpu_settle(mut h)
+                let dialog = "surface/thread-prefs-choice/place/panel"
+                assert h.find(dialog).is_some()
+                let .Some(panel) = h.find(dialog) else { assert false; continue }
+                assert panel.x >= 0.0 && panel.x + panel.w <= width + 0.5
+                assert h.find("$dialog/body/options/option/#0/pick/action").is_some()
+                assert h.click("$dialog/body/options/option/#0/pick/action")
+                tpu_settle(mut h)
+                assert h.model.prefs.pending && h.model.prefs.key == "followUpBehavior"
+                let _ = tpu_commit(mut h, "{}")?
+                h.input(.Resize { width: 1280.0, height: 844.0 })
+                tpu_settle(mut h)
+                assert h.find("surface/settings/sidebar").is_some()
+                assert h.speak("$root/header/title").contains("Threads")
+            }
+        }
+    }
+}

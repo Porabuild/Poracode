@@ -20,6 +20,8 @@ priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="skills" {s.leave_skill_page()}
     if s.directory.active=="memory" {s.memory_page_leave()}
     if s.directory.active=="mcpServers" {s.server_page_leave()}
+    if s.directory.active=="threads" {s.thread_prefs_leave()}
+    if s.directory.active=="git" {s.git_prefs_leave()}
 }
 
 priv fn Model.enter_section(mut s:Model) {
@@ -30,6 +32,8 @@ priv fn Model.enter_section(mut s:Model) {
         "skills"=>s.skill_page_sync()
         "memory"=>s.memory_page_enter()
         "mcpServers"=>{s.server_page_open();s.update_server_page()}
+        "threads"=>s.thread_prefs_enter()
+        "git"=>s.git_prefs_reconcile()
         "changelog"=>s.releases.acknowledge(false)
         _=>()
     }
@@ -216,7 +220,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let glass=glass_enabled(s)
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
@@ -242,10 +246,11 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 if small {options_header(s,mut v,true,false)}
                 let appearance_page=s.directory.active=="appearance"
                 let mcp=s.directory.active=="mcpServers"
-                let page_layout=appearance_page || s.directory.active=="profile" || mcp
+                let scoped_page=s.directory.active=="threads" || s.directory.active=="git"
+                let page_layout=appearance_page || s.directory.active=="profile" || mcp || scoped_page
                 let side_pad:f32=if small && page_layout {11.2} else if small {14.0} else {24.0}
-                let top_pad:f32=if small {if mcp {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
-                let bottom_pad:f32=if page_layout {if small {72.0} else {32.0}} else {side_pad}
+                let top_pad:f32=if small {if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
+                let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
                 let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
                 let gap:f32=if mcp {6.0} else if appearance_page {
                     if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
@@ -264,4 +269,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if s.directory.active=="appearance" {appearance_modals(s,mut v)}
     if s.profile.open {profile_modals(s,mut v)}
     if s.directory.active=="mcpServers" {server_page_modals(s,mut v)}
+    if s.directory.active=="threads" {thread_prefs_dialogs(s,mut v)}
 }

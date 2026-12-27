@@ -1,0 +1,462 @@
+namespace state
+
+priv fn tpt_fixture(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn tpt_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, tpt_fixture(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "thread-test"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 2000000000000i64
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn tpt_response(fields: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/native-settings.json")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    if fields.is_empty() { return move response }
+    response.replace("\"settings\": {", "\"settings\": {$fields,")
+}
+
+priv fn tpt_fields(show: bool, mark: bool, stale: u64, archive: u64,
+    agents: u64, shells: u64, helpers: u64) -> str {
+    let land = "{\"maxActiveAgentSessions\":$agents,\"maxActiveTerminalShells\":$shells,\"maxActiveGenerationHelpers\":$helpers}"
+    "\"showAllPermissionModes\":${if show { "true" } else { "false" }},\"autoMarkDoneOnPrMerge\":${if mark { "true" } else { "false" }},\"staleThreadUnloadMinutes\":$stale,\"autoArchiveDoneAfterDays\":$archive,\"hostResourceAdmission\":$land"
+}
+
+priv fn tpt_activate(mut s: ThreadPrefs, mut c: Connection, remote: bool, label: str, response: str) {
+    s.update(mut c,ThreadPageContext {remote:remote,unavailable:false,host_label:label.clone(),active:true})
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "settings-read" && req.method == "GET"
+    assert c.accept(req, 200, response, "")
+    s.update(mut c,ThreadPageContext {remote:remote,unavailable:false,host_label:label.clone(),active:true})
+    assert s.owns(c) && !s.read_active && !s.read_wanted
+}
+
+test "thread preferences read defaults, normalize stored values and isolate device keys" {
+    assert thread_prefs_follow_up("{}") == "steer"
+    assert thread_prefs_remove_action("{}") == "archive"
+    assert thread_prefs_open_chat_prs("{}")
+    assert thread_prefs_confirm_delete("{}")
+    let stored = "{\"followUpBehavior\":\"queue\",\"threadRemoveAction\":\"delete\",\"openChatPullRequests\":false,\"confirmThreadDelete\":false}"
+    assert thread_prefs_follow_up(stored) == "queue"
+    assert thread_prefs_remove_action(stored) == "delete"
+    assert !thread_prefs_open_chat_prs(stored)
+    assert !thread_prefs_confirm_delete(stored)
+    assert thread_prefs_follow_up("{\"followUpBehavior\":\"later\"}") == "steer"
+    assert thread_prefs_remove_action("{\"threadRemoveAction\":true}") == "archive"
+    assert thread_prefs_open_chat_prs("{\"openChatPullRequests\":\"no\"}")
+    assert thread_prefs_confirm_delete("{\"confirmThreadDelete\":null}")
+    assert device_field("followUpBehavior") && device_field("threadRemoveAction")
+    assert device_field("openChatPullRequests") && device_field("confirmThreadDelete")
+    assert !host_field("followUpBehavior") && !host_field("threadRemoveAction")
+    let raw = "{\"followUpBehavior\":\"queue\",\"threadRemoveAction\":\"delete\",\"openChatPullRequests\":false,\"confirmThreadDelete\":false,\"privacy\":true,\"token\":\"secret\",\"themeMode\":\"dark\"}"
+    let safe = device_fields(raw)?
+    let cursor = std.json.Cursor.new(safe)
+    assert (cursor.str_or("followUpBehavior", "") ?? "") == "queue"
+    assert (cursor.str_or("threadRemoveAction", "") ?? "") == "delete"
+    assert !(cursor.bool_or("openChatPullRequests", true) ?? true)
+    assert !(cursor.bool_or("confirmThreadDelete", true) ?? true)
+    assert cursor.get_field("privacy")?.is_none() && cursor.get_field("token")?.is_none()
+    assert cursor.get_field("themeMode")?.is_some()
+}
+
+test "thread device preference writes wait for storage and keep previous values on failure" {
+    let c = provide { std.sys.Host } { tpt_connection()? }
+    let prefs = Preferences {}
+    assert prefs.accept_local("{\"confirmThreadDelete\":true,\"openChatPullRequests\":true}")
+    let s = ThreadPrefs {}
+    assert s.set_follow_up(mut prefs, mut c, "queue")
+    assert prefs.pending && prefs.key == "followUpBehavior" && prefs.value == "\"queue\""
+    assert !s.set_remove_action(mut prefs, mut c, "delete") && !prefs.failed
+    let change = prefs.take()
+    assert std.json.Cursor.new(change).field("key")?.as_str()? == "followUpBehavior"
+    let stale_revision = prefs.revision - 1
+    assert !prefs.commit_local(stale_revision, true, "{\"followUpBehavior\":\"queue\"}") && prefs.pending
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, "{\"followUpBehavior\":\"queue\"}")
+    assert !prefs.failed && !prefs.pending && thread_prefs_follow_up(prefs.local) == "queue"
+    assert !s.set_follow_up(mut prefs, mut c, "later") && !prefs.pending && !prefs.failed
+    assert s.set_remove_action(mut prefs, mut c, "delete")
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, "{\"followUpBehavior\":\"queue\",\"threadRemoveAction\":\"delete\"}")
+    assert thread_prefs_remove_action(prefs.local) == "delete"
+    assert s.set_confirm_delete(mut prefs, mut c, false)
+    assert prefs.pending && prefs.key == "confirmThreadDelete" && prefs.value == "false"
+    let revision = prefs.revision
+    assert !prefs.commit_local(revision, false, "")
+    assert !prefs.pending && prefs.failed && thread_prefs_confirm_delete(prefs.local)
+    prefs.failed = false
+    assert s.set_confirm_delete(mut prefs, mut c, false)
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, "{\"followUpBehavior\":\"queue\"}")
+    assert prefs.failed && thread_prefs_confirm_delete(prefs.local)
+    prefs.failed = false
+    assert s.set_open_chat_prs(mut prefs, mut c, false)
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, "{\"openChatPullRequests\":false,\"confirmThreadDelete\":true}")
+    assert !prefs.failed && !thread_prefs_open_chat_prs(prefs.local)
+    assert s.set_open_chat_prs(mut prefs, mut c, true)
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, "{\"openChatPullRequests\":true,\"confirmThreadDelete\":true}")
+    assert thread_prefs_open_chat_prs(prefs.local) && thread_prefs_confirm_delete(prefs.local)
+}
+
+test "thread host settings parse additive fields and hide omitted values only on remote hosts" {
+    let empty = thread_prefs_host_settings("")
+    assert !empty.loaded
+    let blank = thread_prefs_host_settings("{}")
+    assert blank.loaded && blank.stale_thread_unload_minutes.is_none()
+    let local = thread_prefs_projection(blank, false, true)
+    assert local.host_available && !local.host_unavailable && !local.remote
+    assert local.stale_minutes is .Some(60)
+    assert local.archive_days is .Some(3)
+    assert local.show_all_permission_modes is .Some(false)
+    assert local.mark_done_on_pr_merge is .Some(true)
+    let .Some(zero) = local.limits else { assert false; return }
+    assert zero.max_active_agent_sessions == 0 && zero.max_active_terminal_shells == 0 &&
+        zero.max_active_generation_helpers == 0
+    let legacy = thread_prefs_host_settings("{\"autoArchiveDoneAfterDays\":5}")
+    let view = thread_prefs_projection(legacy, true, false)
+    assert view.host_available && !view.host_unavailable && view.remote
+    assert view.archive_days is .Some(5)
+    assert view.stale_minutes.is_none() && view.mark_done_on_pr_merge.is_none() &&
+        view.show_all_permission_modes.is_none() && view.limits.is_none()
+    let omitted = thread_prefs_projection(thread_prefs_host_settings("{}"), true, false)
+    assert omitted.host_unavailable && !omitted.host_available
+    let full = thread_prefs_host_settings("{\"showAllPermissionModes\":true,\"autoMarkDoneOnPrMerge\":false,\"staleThreadUnloadMinutes\":45,\"autoArchiveDoneAfterDays\":7,\"hostResourceAdmission\":{\"maxActiveAgentSessions\":4,\"maxActiveTerminalShells\":2}}")
+    let .Some(limits) = full.host_resource_admission else { assert false; return }
+    assert limits.max_active_agent_sessions == 4 && limits.max_active_terminal_shells == 2 &&
+        limits.max_active_generation_helpers == 0
+    let full_view = thread_prefs_projection(full, true, false)
+    assert full_view.show_all_permission_modes is .Some(true)
+    assert full_view.mark_done_on_pr_merge is .Some(false)
+    assert full_view.stale_minutes is .Some(45) && full_view.archive_days is .Some(7)
+    let hidden = thread_prefs_projection(full, true, true)
+    assert hidden.host_unavailable && hidden.stale_minutes.is_none()
+    let bad = thread_prefs_host_settings("{\"staleThreadUnloadMinutes\":-1,\"autoArchiveDoneAfterDays\":3.5,\"showAllPermissionModes\":\"yes\",\"hostResourceAdmission\":{\"maxActiveTerminalShells\":-2}}")
+    assert bad.stale_thread_unload_minutes.is_none() && bad.auto_archive_done_after_days.is_none()
+    assert bad.show_all_permission_modes.is_none() && bad.host_resource_admission.is_none()
+    let bad_remote = thread_prefs_projection(bad, true, false)
+    assert bad_remote.host_unavailable
+    let bad_local = thread_prefs_projection(bad, false, false)
+    assert bad_local.stale_minutes is .Some(60) && bad_local.archive_days is .Some(3)
+    let malformed = thread_prefs_host_settings("{oops")
+    assert malformed.stale_thread_unload_minutes.is_none() &&
+        malformed.auto_archive_done_after_days.is_none() &&
+        malformed.show_all_permission_modes.is_none() &&
+        malformed.auto_mark_done_on_pr_merge.is_none() &&
+        malformed.host_resource_admission.is_none()
+    let malformed_view = thread_prefs_projection(malformed, true, false)
+    assert malformed_view.host_unavailable
+    assert thread_prefs_number_max("autoArchiveDoneAfterDays") == 3650
+    assert thread_prefs_number_max("staleThreadUnloadMinutes") == 9007199254740991
+    assert thread_prefs_number_step("staleThreadUnloadMinutes") == 10
+    assert thread_prefs_number_step("maxActiveAgentSessions") == 1
+}
+
+test "thread host writes use receipts, publish only confirmed values and retry failures" {
+    let c = provide { std.sys.Host } { tpt_connection()? }
+    let fields = tpt_fields(false, true, 60, 3, 4, 2, 1)
+    let response = provide { std.sys.Host } { tpt_response(fields)? }
+    let s = ThreadPrefs {}
+    tpt_activate(mut s, mut c, true, "Mac Studio", response)
+    let view = s.projection()
+    assert view.stale_minutes is .Some(60) && view.archive_days is .Some(3)
+    assert s.host_label == "Mac Studio"
+    assert !s.host_read_only(c)
+    assert s.change_host_bool(mut c, "autoMarkDoneOnPrMerge", false)
+    assert s.write_active
+    assert s.projection().mark_done_on_pr_merge is .Some(true)
+    assert !s.change_host_bool(mut c, "showAllPermissionModes", true)
+    assert !s.change_host_number(mut c, "staleThreadUnloadMinutes", 90)
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.path == "/api/settings" && write.method == "POST"
+    assert std.json.Cursor.new(write.body).field("autoMarkDoneOnPrMerge")?.as_bool()? == false
+    assert std.json.Cursor.new(write.body).get_field("staleThreadUnloadMinutes")?.is_none()
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(false, false, 60, 3, 4, 2, 1))? }
+    assert c.accept(write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Mac Studio",active:true})
+    assert !s.write_active && !s.failed && !s.retry && c.receipts_idle()
+    assert s.projection().mark_done_on_pr_merge is .Some(false)
+    assert s.change_host_bool(mut c, "showAllPermissionModes", true)
+    let .Some(show_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(show_write.body).field("showAllPermissionModes")?.as_bool()? == true
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(true, false, 60, 3, 4, 2, 1))? }
+    assert c.accept(show_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Mac Studio",active:true})
+    assert s.projection().show_all_permission_modes is .Some(true)
+    assert s.change_host_number(mut c, "staleThreadUnloadMinutes", 90)
+    let .Some(number_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(number_write.body).field("staleThreadUnloadMinutes")?.as_u64()? == 90
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(true, false, 90, 3, 4, 2, 1))? }
+    assert c.accept(number_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Mac Studio",active:true})
+    assert s.projection().stale_minutes is .Some(90)
+    assert !s.change_host_number(mut c, "autoArchiveDoneAfterDays", 3651) && c.take().is_none()
+    assert s.change_resource_limit(mut c, "maxActiveTerminalShells", 6)
+    let .Some(limit_write) = c.take() else { assert false; return }
+    let admission = std.json.Cursor.new(limit_write.body).field("hostResourceAdmission")?
+    assert admission.field("maxActiveAgentSessions")?.as_u64()? == 4
+    assert admission.field("maxActiveTerminalShells")?.as_u64()? == 6
+    assert admission.field("maxActiveGenerationHelpers")?.as_u64()? == 1
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(true, false, 90, 3, 4, 6, 1))? }
+    assert c.accept(limit_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Mac Studio",active:true})
+    let .Some(limits) = s.projection().limits else { assert false; return }
+    assert limits.max_active_terminal_shells == 6
+    // A definite failure keeps the confirmed value, reports failure and retries the same patch.
+    assert s.change_host_number(mut c, "autoArchiveDoneAfterDays", 7)
+    let .Some(failed_write) = c.take() else { assert false; return }
+    assert c.accept(failed_write, 500, "{\"code\":\"settings_conflict\"}", "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Mac Studio",active:true})
+    assert !s.write_active && s.failed && s.retry && s.error == "settings_conflict"
+    assert s.projection().archive_days is .Some(3)
+    assert c.receipts_idle()
+    assert s.retry_host(mut c)
+    let .Some(retry_write) = c.take() else { assert false; return }
+    assert retry_write.operation == "settings-write" &&
+        std.json.Cursor.new(retry_write.body).field("autoArchiveDoneAfterDays")?.as_u64()? == 7
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(true, false, 90, 7, 4, 6, 1))? }
+    assert c.accept(retry_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Mac Studio",active:true})
+    assert !s.failed && !s.retry && s.projection().archive_days is .Some(7)
+    assert c.receipts_idle()
+}
+
+test "thread host permissions, legacy omissions, reconnects and disposal keep old replies out" {
+    let c = provide { std.sys.Host } { tpt_connection()? }
+    let fields = tpt_fields(false, true, 60, 3, 4, 2, 1)
+    let response = provide { std.sys.Host } { tpt_response(fields)? }
+    let s = ThreadPrefs {}
+    tpt_activate(mut s, mut c, true, "Legacy", response)
+    c.scopes = 1
+    assert s.host_read_only(c)
+    assert !s.change_host_bool(mut c, "autoMarkDoneOnPrMerge", false) && c.take().is_none()
+    assert !s.change_host_number(mut c, "staleThreadUnloadMinutes", 30) && c.take().is_none()
+    assert !s.change_resource_limit(mut c, "maxActiveAgentSessions", 1) && c.take().is_none()
+    let prefs = Preferences {}
+    assert s.set_follow_up(mut prefs, mut c, "queue") && prefs.pending
+    c.scopes = protocol.ALL_SCOPES
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:true})
+    assert !s.host_read_only(c)
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, "{\"followUpBehavior\":\"queue\"}")
+    assert thread_prefs_follow_up(prefs.local) == "queue"
+    // An epoch change disposes the queued write, refreshes the read and lets a new retry send.
+    assert s.change_host_bool(mut c, "autoMarkDoneOnPrMerge", false)
+    let old_token = s.write_token
+    c.epoch += 1
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:true})
+    assert !s.write_active && s.failed && s.retry && s.error == "connection-changed"
+    assert c.receipt(old_token).is_none()
+    let .Some(epoch_read) = c.take() else { assert false; return }
+    assert epoch_read.operation == "settings-read" && epoch_read.epoch == c.epoch
+    let refresh = provide { std.sys.Host } { tpt_response(tpt_fields(false, true, 60, 3, 4, 2, 1))? }
+    assert c.accept(epoch_read, 200, refresh, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:true})
+    assert s.retry_host(mut c)
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.epoch == c.epoch && retry.operation == "settings-write"
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(false, false, 60, 3, 4, 2, 1))? }
+    assert c.accept(retry, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:true})
+    assert s.projection().mark_done_on_pr_merge is .Some(false) && !s.failed
+    // Leaving releases a queued read; re-entry refreshes and a changed host drops cached host values.
+    s.leave(mut c)
+    assert !s.active && s.choice.is_empty()
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:false})
+    assert c.take().is_none() && c.receipts_idle()
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:true})
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "settings-read"
+    s.leave(mut c)
+    assert c.take().is_none()
+    assert c.accept(read, 200, "{}", "")
+    assert c.receipts_idle()
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:true})
+    let .Some(read2) = c.take() else { assert false; return }
+    assert read2.operation == "settings-read"
+    let old_epoch = c.epoch
+    c.host_id = "another-host"
+    c.nonce = "another-client"
+    c.epoch += 1
+    let generation = s.generation
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Other",active:true})
+    assert s.generation > generation && s.host == "another-host"
+    assert s.settings_raw.is_empty() && s.projection().host_unavailable
+    assert thread_prefs_follow_up(prefs.local) == "queue"
+    assert !c.accept(read2, 200, "{}", "")
+    assert c.epoch > old_epoch
+}
+
+test "thread legacy hosts hide omitted fields and reject their writes" {
+    let c = provide { std.sys.Host } { tpt_connection()? }
+    let response = provide { std.sys.Host } { tpt_response("\"autoArchiveDoneAfterDays\":5")? }
+    let s = ThreadPrefs {}
+    tpt_activate(mut s, mut c, true, "Legacy", response)
+    let view = s.projection()
+    assert view.host_available && !view.host_unavailable
+    assert view.archive_days is .Some(5)
+    assert view.stale_minutes.is_none() && view.mark_done_on_pr_merge.is_none()
+    assert view.show_all_permission_modes.is_none() && view.limits.is_none()
+    assert !s.change_host_bool(mut c, "autoMarkDoneOnPrMerge", false) && c.take().is_none()
+    assert !s.change_host_number(mut c, "staleThreadUnloadMinutes", 30) && c.take().is_none()
+    assert !s.change_resource_limit(mut c, "maxActiveAgentSessions", 1) && c.take().is_none()
+    assert s.change_host_number(mut c, "autoArchiveDoneAfterDays", 9)
+    let .Some(req) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(req.body).field("autoArchiveDoneAfterDays")?.as_u64()? == 9
+    let updated = provide { std.sys.Host } { tpt_response("\"autoArchiveDoneAfterDays\":9")? }
+    assert c.accept(req, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Legacy",active:true})
+    assert s.projection().archive_days is .Some(9) && !s.failed
+}
+
+test "thread read failures, number drafts and deterministic field subsets stay consistent" {
+    let c = provide { std.sys.Host } { tpt_connection()? }
+    let response = provide { std.sys.Host } { tpt_response(tpt_fields(false, true, 60, 3, 0, 0, 0))? }
+    let s = ThreadPrefs {}
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "settings-read"
+    assert c.accept(read, 500, "{\"code\":\"host_failure\"}", "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    assert s.read_failed && s.projection().host_unavailable
+    let view = s.projection()
+    assert view.host_unavailable && !view.host_available
+    // Re-entering clears the failed refresh and retries the read.
+    s.leave(mut c)
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    let .Some(read2) = c.take() else { assert false; return }
+    assert read2.operation == "settings-read"
+    assert c.accept(read2, 200, response, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    assert !s.read_failed && s.projection().host_available && !s.failed
+    // Number drafts commit normalized values and clear on invalid or empty input.
+    assert s.begin_number_edit("staleThreadUnloadMinutes", "45")
+    assert s.number_editing("staleThreadUnloadMinutes") && s.number_text("staleThreadUnloadMinutes") == "45"
+    assert s.commit_number(mut c, "staleThreadUnloadMinutes")
+    let .Some(number_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(number_write.body).field("staleThreadUnloadMinutes")?.as_u64()? == 45
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(false, true, 45, 3, 0, 0, 0))? }
+    assert c.accept(number_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    assert s.projection().stale_minutes is .Some(45)
+    assert s.step_number(mut c, "staleThreadUnloadMinutes", 1)
+    let .Some(step_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(step_write.body).field("staleThreadUnloadMinutes")?.as_u64()? == 55
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(false, true, 55, 3, 0, 0, 0))? }
+    assert c.accept(step_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    assert s.projection().stale_minutes is .Some(55)
+    assert s.step_number(mut c, "staleThreadUnloadMinutes", -1)
+    let .Some(down_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(down_write.body).field("staleThreadUnloadMinutes")?.as_u64()? == 45
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(false, true, 45, 3, 0, 0, 0))? }
+    assert c.accept(down_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    assert s.projection().stale_minutes is .Some(45)
+    assert s.begin_number_edit("autoArchiveDoneAfterDays", "not a number")
+    assert s.commit_number(mut c, "autoArchiveDoneAfterDays") && c.take().is_none()
+    assert !s.number_editing("autoArchiveDoneAfterDays") && s.projection().archive_days is .Some(3)
+    assert s.begin_number_edit("autoArchiveDoneAfterDays", "")
+    assert s.commit_number(mut c, "autoArchiveDoneAfterDays") && c.take().is_none()
+    assert s.begin_number_edit("maxActiveGenerationHelpers", "2")
+    assert s.commit_number(mut c, "maxActiveGenerationHelpers")
+    let .Some(limit_write) = c.take() else { assert false; return }
+    let admission = std.json.Cursor.new(limit_write.body).field("hostResourceAdmission")?
+    assert admission.field("maxActiveGenerationHelpers")?.as_u64()? == 2
+    let updated = provide { std.sys.Host } { tpt_response(tpt_fields(false, true, 45, 3, 0, 0, 2))? }
+    assert c.accept(limit_write, 200, updated, "")
+    s.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"Remote",active:true})
+    let .Some(limits) = s.projection().limits else { assert false; return }
+    assert limits.max_active_generation_helpers == 2
+    assert s.begin_number_edit("staleThreadUnloadMinutes", "80")
+    s.cancel_number("staleThreadUnloadMinutes")
+    assert !s.number_editing("staleThreadUnloadMinutes") && s.projection().stale_minutes is .Some(45)
+    assert !s.begin_number_edit("unknownField", "1")
+    // Property sweep: every subset of host fields projects the same presence on remote
+    // and always exposes local controls with defaults; malformed values never surface.
+    let seed = 1729u64
+    for _i in 0..64u64 {
+        seed = (seed * 1103515245u64 + 12345u64) & 0x7fffffffu64
+        let mask = seed % 32u64
+        let field_list = ["\"showAllPermissionModes\":false", "\"autoMarkDoneOnPrMerge\":true",
+            "\"staleThreadUnloadMinutes\":15", "\"autoArchiveDoneAfterDays\":2",
+            "\"hostResourceAdmission\":{\"maxActiveAgentSessions\":1,\"maxActiveTerminalShells\":1,\"maxActiveGenerationHelpers\":1}"]
+        let json = "{"
+        let count = 0u64
+        for bit in 0..5u64 {
+            if (mask & (1u64 << bit)) == 0 { continue }
+            if count > 0 { json.push(",") }
+            json.push(field_list[bit].clone())
+            count += 1
+        }
+        json.push("}")
+        let parsed = thread_prefs_host_settings(json)
+        assert parsed.loaded
+        let remote_view = thread_prefs_projection(parsed, true, false)
+        if mask == 0 {
+            assert remote_view.host_unavailable && !remote_view.host_available
+        } else {
+            assert remote_view.host_available && !remote_view.host_unavailable
+            assert remote_view.show_all_permission_modes.is_some() == ((mask & 1) != 0)
+            assert remote_view.mark_done_on_pr_merge.is_some() == ((mask & 2) != 0)
+            assert remote_view.stale_minutes.is_some() == ((mask & 4) != 0)
+            assert remote_view.archive_days.is_some() == ((mask & 8) != 0)
+            assert remote_view.limits.is_some() == ((mask & 16) != 0)
+            if remote_view.stale_minutes is .Some(stale) { assert stale == 15 }
+            if remote_view.archive_days is .Some(days) { assert days == 2 }
+            if remote_view.limits is .Some(limits) {
+                assert limits.max_active_agent_sessions == 1 && limits.max_active_terminal_shells == 1 &&
+                    limits.max_active_generation_helpers == 1
+            }
+        }
+        let local_view = thread_prefs_projection(parsed, false, true)
+        assert local_view.host_available && !local_view.host_unavailable
+        assert local_view.stale_minutes.is_some() && local_view.archive_days.is_some()
+        assert local_view.show_all_permission_modes.is_some() && local_view.mark_done_on_pr_merge.is_some()
+        assert local_view.limits.is_some()
+        if mask & 4 == 0u64 { assert local_view.stale_minutes is .Some(60) }
+        if mask & 8 == 0u64 { assert local_view.archive_days is .Some(3) }
+    }
+}
+
+
+test "thread preferences cannot retract a new owner's coincident ticket when the endpoint or epoch changes" {
+    for different in ["epoch","endpoint","client"] {
+        let c=provide {std.sys.Host} {tpt_connection()?}
+        let replacement=provide {std.sys.Host} {tpt_connection()?}
+        if different=="epoch" {replacement.epoch+=1}
+        if different=="endpoint" {replacement.endpoint="https://another.example.test"}
+        if different=="client" {replacement.nonce="new-reader"}
+        let previous=ThreadPrefs {}
+        let current=ThreadPrefs {}
+        previous.update(mut c,ThreadPageContext {remote:true,unavailable:false,host_label:"First",active:true})
+        current.update(mut replacement,ThreadPageContext {remote:true,unavailable:false,host_label:"Second",active:true})
+        assert current.read_active && previous.read_token==current.read_token
+        previous.update(mut replacement,ThreadPageContext {remote:true,unavailable:false,host_label:"Second",active:false})
+        let .Some(read)=replacement.take() else {assert false;return}
+        let data=provide {std.sys.Host} {tpt_response(tpt_fields(false,true,16,5,4,1,1))?}
+        assert replacement.accept(read,200,data,"")
+        current.update(mut replacement,ThreadPageContext {remote:true,unavailable:false,host_label:"Second",active:true})
+        assert !current.read_active && current.projection().stale_minutes==.Some(16)
+        assert replacement.receipts_idle()
+    }
+}

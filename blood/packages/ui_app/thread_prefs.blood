@@ -1,0 +1,103 @@
+namespace ui_app
+
+// Threads settings page. Device preferences travel through the shared
+// Preferences transaction; host policies use the connected host's settings
+// document and receipt-bound settings-write calls.
+
+pub enum ThreadPrefsAction {
+    OpenChoice { field: str }
+    CloseChoice
+    PickChoice { field: str, value: str, revision: u64 }
+    SetOpenChatPrs { value: bool }
+    SetConfirmDelete { value: bool }
+    HostBool { field: str, value: bool }
+    RetryHost
+    NumberEdit { field: str, text: str }
+    NumberCommit { field: str }
+    NumberStep { field: str, amount: i64 }
+    NumberCancel { field: str }
+}
+
+priv fn thread_prefs_shortcut(s: Model) -> str {
+    if s.platform == "darwin" { s.catalog.text("Cmd+Enter").to_owned() }
+    else { s.catalog.text("Ctrl+Enter").to_owned() }
+}
+
+pub fn Model.thread_prefs_remote(s: Model) -> bool {
+    s.surface != .Desktop || s.remote_session
+}
+
+pub fn Model.thread_prefs_host_label(s: Model) -> str {
+    if s.connection.label.is_empty() { return "" }
+    if s.surface != .Desktop || s.remote_session { return s.connection.label.clone() }
+    ""
+}
+
+pub fn Model.update_thread_prefs(mut s: Model) {
+    let active = s.page == .Settings && s.directory.active == "threads" && !s.directory.suspended
+    if !active && !s.thread_prefs.active && !s.thread_prefs.read_active && !s.thread_prefs.write_active {return}
+    let remote = s.thread_prefs_remote()
+    let unavailable = s.connection.phase != .Live || (remote && s.connection.settings.is_empty())
+    let label = s.thread_prefs_host_label()
+    s.thread_prefs.update(mut s.connection,state.ThreadPageContext {remote,unavailable,host_label:move label,active})
+}
+
+pub fn Model.thread_prefs_enter(mut s: Model) {
+    s.update_thread_prefs()
+}
+
+pub fn Model.thread_prefs_leave(mut s: Model) {
+    s.thread_prefs.leave(mut s.connection)
+}
+
+pub fn thread_prefs_dialog_open(s: Model) -> bool { !s.thread_prefs.choice.is_empty() }
+
+pub fn Model.thread_prefs_action(mut s: Model, action: ThreadPrefsAction) {
+    if s.page!=.Settings || s.directory.active!="threads" || !s.thread_prefs.owns(s.connection) || s.directory.suspended {return}
+    match action {
+        .OpenChoice { field } => {
+            let _ = s.thread_prefs.open_choice(field, s.prefs.pending)
+        }
+        .CloseChoice => s.thread_prefs.close_choice()
+        .PickChoice { field, value, revision } => {
+            if s.thread_prefs.choice != field || s.thread_prefs.choice_revision != revision { return }
+            s.thread_prefs.close_choice()
+            if field == "follow-up" {
+                let _ = s.thread_prefs.set_follow_up(mut s.prefs, mut s.connection, value)
+            } else if field == "remove-action" {
+                let _ = s.thread_prefs.set_remove_action(mut s.prefs, mut s.connection, value)
+            }
+        }
+        .SetOpenChatPrs { value } => {
+            let _ = s.thread_prefs.set_open_chat_prs(mut s.prefs, mut s.connection, value)
+        }
+        .SetConfirmDelete { value } => {
+            let _ = s.thread_prefs.set_confirm_delete(mut s.prefs, mut s.connection, value)
+        }
+        .HostBool { field, value } => {
+            let _ = s.thread_prefs.change_host_bool(mut s.connection, field, value)
+        }
+        .RetryHost => {
+            let _ = s.thread_prefs.retry_host(mut s.connection)
+        }
+        .NumberEdit { field, text } => {
+            let _ = s.thread_prefs.begin_number_edit(field, text)
+        }
+        .NumberCommit { field } => {
+            let _ = s.thread_prefs.commit_number(mut s.connection, field)
+        }
+        .NumberStep { field, amount } => {
+            let _ = s.thread_prefs.step_number(mut s.connection, field, amount)
+        }
+        .NumberCancel { field } => s.thread_prefs.cancel_number(field)
+    }
+}
+
+priv fn thread_prefs_number_action(field: str, move event: hero.NumberEvent) -> ThreadPrefsAction {
+    match event {
+        .Edit { text } => .NumberEdit { field: field.clone(), text: text.clone() }
+        .Commit => .NumberCommit { field: field.clone() }
+        .Step { amount } => .NumberStep { field: field.clone(), amount }
+        .Cancel => .NumberCancel { field: field.clone() }
+    }
+}

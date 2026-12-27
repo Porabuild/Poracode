@@ -94,3 +94,14 @@ pub fn compact_action(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme
         icon: .Some(icon), muted: true, width: side, height: side, inset: 0.0, label: false, center: true
     }, move msg)
 }
+
+
+/// Project localized labels onto icon-only children of composite HeroUI
+/// controls so native and browser accessibility use the same text.
+fn label_control(mut v:ui.View<Msg>,toggle:ui.Id,name:str) {
+    let .Some(node)=v.decl.find(toggle) else {return}
+    let i=node.to_u64()
+    v.decl.text_at[i]=v.decl.bytes.len().to_u32()
+    v.decl.text_len[i]=name.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items,name)
+}

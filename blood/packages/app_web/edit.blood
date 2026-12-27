@@ -164,7 +164,7 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
             }
         }
     }
-    if s.model.page==.Settings && s.model.directory.active=="appearance" {
+    if s.model.page==.Settings && (s.model.directory.active=="appearance" || s.model.directory.active=="git") {
         for node in mut s.surface.controls {
             if node.role==8u8 && ui_app.appearance_font(node.id) {
                 node.reserved=node.reserved | 4096u16
@@ -179,7 +179,7 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
                     node.value_len=0
                 } else {node.reserved=node.reserved | (ui_app.appearance_group(node.id)<<7u16)}
             } else if node.role==7u8 && node.value_len>0 {
-                node.reserved=node.reserved | (ui_app.appearance_slider(node.id)<<9u16)
+                node.reserved=node.reserved | (ui_app.settings_slider(node.id)<<9u16)
             }
         }
     }

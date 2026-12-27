@@ -1,0 +1,81 @@
+namespace state
+
+/// Device-local and host-owned Threads preferences. Device values stay in the
+/// shared Preferences document; host values come from the active host's
+/// settings document and every write is receipt, epoch and host bound.
+@derive(Copy, Eq)
+pub struct ThreadLimits {
+    pub max_active_agent_sessions: u64 = 0
+    pub max_active_terminal_shells: u64 = 0
+    pub max_active_generation_helpers: u64 = 0
+}
+
+@derive(Eq)
+pub struct ThreadHostSettings {
+    pub loaded: bool = false
+    pub show_all_permission_modes: Option<bool> = .None
+    pub auto_mark_done_on_pr_merge: Option<bool> = .None
+    pub stale_thread_unload_minutes: Option<u64> = .None
+    pub auto_archive_done_after_days: Option<u64> = .None
+    pub host_resource_admission: Option<ThreadLimits> = .None
+}
+
+@derive(Eq)
+pub struct ThreadPrefsView {
+    pub remote: bool = false
+    pub host_available: bool = false
+    pub host_unavailable: bool = false
+    pub show_all_permission_modes: Option<bool> = .None
+    pub mark_done_on_pr_merge: Option<bool> = .None
+    pub stale_minutes: Option<u64> = .None
+    pub archive_days: Option<u64> = .None
+    pub limits: Option<ThreadLimits> = .None
+}
+
+pub struct ThreadPrefs {
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint:str=""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+    pub active: bool = false
+    pub remote: bool = false
+    pub unavailable: bool = false
+    pub host_label: str = ""
+    pub settings_raw: str = ""
+    pub host_settings: ThreadHostSettings = ThreadHostSettings {}
+    pub read_wanted: bool = false
+    pub read_active: bool = false
+    pub read_token: u64 = 0
+    pub read_host: str = ""
+    pub read_client: str = ""
+    pub read_epoch: u64 = 0
+    pub read_failed: bool = false
+    pub write_active: bool = false
+    pub write_token: u64 = 0
+    pub write_host: str = ""
+    pub write_client: str = ""
+    pub write_epoch: u64 = 0
+    pub write_field: str = ""
+    pub write_value: str = ""
+    pub write_body: str = ""
+    pub failed: bool = false
+    pub error: str = ""
+    pub retry: bool = false
+    pub retry_field: str = ""
+    pub retry_value: str = ""
+    pub retry_body: str = ""
+    pub choice: str = ""
+    pub choice_revision: u64 = 0
+    pub stale_editing: bool = false
+    pub stale_draft: str = ""
+    pub archive_editing: bool = false
+    pub archive_draft: str = ""
+    pub agents_editing: bool = false
+    pub agents_draft: str = ""
+    pub shells_editing: bool = false
+    pub shells_draft: str = ""
+    pub helpers_editing: bool = false
+    pub helpers_draft: str = ""
+}

@@ -13,6 +13,7 @@ pub struct FileSlot {
 pub enum GitMessage {
     Toggle
     Hide
+    OpenReview
     Maximize
     Refresh
     Show { dialog: GitDialog }
@@ -199,6 +200,17 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             s.git.dialog=.Closed
             s.explorer.ui.tree_toggled=false
             if !s.explorer.session.active() {s.connection.watch_editor("","")}
+        }
+        .OpenReview=>{
+            let mode=std.json.Cursor.new(s.prefs.local).str_or("gitReviewMode","panel")??"panel"
+            let same=s.git.visible && !s.git.files && !s.git.maximized
+            s.close_navigation()
+            s.terminal_open=false
+            s.git.visible=mode=="page" || !same
+            s.git.files=false
+            s.git.maximized=mode=="page"
+            s.git.dialog=.Closed
+            if s.git.visible {s.refresh_repository()}
         }
         .Toggle => {
             s.close_navigation()
