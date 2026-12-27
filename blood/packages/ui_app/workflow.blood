@@ -58,7 +58,11 @@ pub fn Model.workflow_action(mut s:Model, event:WorkflowAction) {
 
 pub fn Model.deadline(s:Model) -> u64 {
     if s.connection.phase != .Live { return 0 }
-    s.workflow.deadline()
+    let run=s.workflow.deadline()
+    let speech=s.voice_job.deadline()
+    if run==0 {return speech}
+    if speech==0 {return run}
+    std.num.min(run,speech)
 }
 
 pub fn Model.tick_reads(mut s:Model, now:u64) {
@@ -66,6 +70,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     if due==0 || due>now { return }
     s.connection.advance(now)
     s.workflow.tick(mut s.connection)
+    s.voice_tick()
 }
 
 priv fn agent_icon(status:str) -> hero.theme.IconName {

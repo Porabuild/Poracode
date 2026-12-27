@@ -127,7 +127,7 @@ pub fn Model.can_edit(s: Model) -> bool {
 
 pub fn Model.can_submit(s: Model) -> bool {
     if !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
-        s.composer.current.doc.value().trim_view().is_empty() { return false }
+        (s.composer.current.doc.value().trim_view().is_empty() && !s.voice_owner()) { return false }
     if s.page == .Conversation { return s.connection.permits("thread-send") && !s.connection.timeline.loading }
     s.connection.permits("thread-command") && s.project_index().is_some() &&
         s.connection.resolve(s.composer.current.selection).is_some()
@@ -135,6 +135,7 @@ pub fn Model.can_submit(s: Model) -> bool {
 
 pub fn Model.send(mut s: Model) {
     if !s.can_submit() { return }
+    if s.voice_owner() {s.voice.finish_on_send(); return}
     let start = s.page != .Conversation
     let text = s.composer.current.doc.value().to_owned()
     let sent = if start {
@@ -181,6 +182,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
 }
 
 pub fn Model.reconcile(mut s: Model) {
+    s.voice_tick()
     if s.composer.host != s.connection.host_id {
         s.navigation = Navigation {}
         s.selection = TranscriptSelection { serial: s.selection.serial + 1 }

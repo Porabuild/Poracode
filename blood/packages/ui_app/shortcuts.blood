@@ -126,6 +126,9 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
     match name {
         "palette.open" => .Some(.Navigate(.Search))
         "settings.open" => .Some(.Settings)
+        "composer.start-dictation"=>if s.voice.enabled && s.can_edit() && (!s.voice.active() || s.voice.stage==.Recording) {
+            .Some(.Voice(.Toggle))
+        } else {.None}
         "changelog.open"=>.Some(.Releases(.History))
         "sidebar.toggle" => .Some(.Sidebar)
         "project.add" => .Some(.AddProject)

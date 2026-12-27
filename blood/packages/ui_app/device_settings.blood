@@ -2,6 +2,9 @@ namespace ui_app
 
 pub fn Model.device_values(mut s:Model) {
     let source=std.json.Cursor.new(s.prefs.local)
+    s.audio=state.AudioSettings.read(s.prefs.local)
+    s.voice.enabled=s.surface!=.Desktop && s.audio.showVoiceInputButton
+    if !s.voice.enabled && s.voice.active() {s.voice_action(.Discard)}
     let wrap=source.bool_or("codeWordWrap",false)??false
     let size=source.u64_or("guiChatFontSize",13)??13u64
     s.chat_size=std.f32.clamp(size.to_f32(),8.0,20.0)

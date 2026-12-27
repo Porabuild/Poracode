@@ -6,6 +6,7 @@ import { chromium } from "playwright";
 
 const types = {
   ".js": "text/javascript",
+  ".mjs": "text/javascript",
   ".css": "text/css",
   ".html": "text/html",
   ".wasm": "application/wasm",
@@ -14,7 +15,7 @@ const types = {
   ".png": "image/png",
 };
 
-export async function openWeb(fn) {
+export async function openWeb(fn, browserOptions = {}) {
   const root = new URL("../../dist/web-blood/", import.meta.url);
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, "http://localhost");
@@ -33,7 +34,7 @@ export async function openWeb(fn) {
   const endpoint = `http://127.0.0.1:${server.address().port}/`;
   let browser;
   try {
-    browser = await chromium.launch();
+    browser = await chromium.launch(browserOptions);
     const errors = [];
     browser.on("context", (context) => {
       context.on("weberror", (error) => errors.push(error.error().message));

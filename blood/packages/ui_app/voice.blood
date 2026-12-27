@@ -1,0 +1,98 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum VoiceAction { Toggle, Discard }
+
+pub fn Model.voice_owner(s:Model) -> bool {
+    s.voice.owner_matches(s.connection,s.composer.current.key,s.composer.generation) &&
+        !s.terminal_open && (s.page==.Draft || s.page==.Conversation || s.page==.Start)
+}
+
+pub fn Model.voice_action(mut s:Model, action:VoiceAction) {
+    if action is .Discard {s.voice_job.close(mut s.connection);s.voice.reset(true);return}
+    if s.voice.active() {
+        if s.voice_owner() {s.voice.stop()}
+        return
+    }
+    if !s.can_edit() {return}
+    let _=s.voice.begin(s.connection,s.composer.current.key,s.composer.generation,s.audio)
+}
+
+pub fn Model.take_voice(mut s:Model) -> u64 {
+    if s.voice.active() && !s.voice_owner() {s.voice_action(.Discard)}
+    s.voice.take()
+}
+
+pub fn Model.voice_result(mut s:Model,serial:u32,kind:u32,text:str) -> bool {
+    if !s.voice_owner() || s.voice.serial!=serial {return false}
+    if kind==10 {
+        if s.voice.stage!=.Starting || s.voice_job.phase!=.Idle {return false}
+        if s.voice_job.begin(mut s.connection,text,serial,s.voice.active_options) {return true}
+        s.voice_job.close(mut s.connection)
+        return s.voice.progress(8,"")
+    }
+    if kind>=4 {s.voice_job.close(mut s.connection)}
+    if kind!=4 && kind!=5 {return s.voice.progress(kind,text)}
+    let .Some(finalized)=s.voice.finish(kind,text) else {return false}
+    if !finalized.text.is_empty() {
+        let current=s.composer.current.doc.range()
+        let boundary=std.num.min(current.anchor,current.caret)
+        let value=s.composer.current.doc.value()
+        let prefix=if boundary>0 && value.byte(boundary-1)>32 {" "} else {""}
+        let change=ui.FieldChange {operation:.Commit,selection:current,text:"$prefix${finalized.text}"}
+        if !s.composer.current.doc.apply(change) {
+            s.voice.failure="Voice input needs attention"
+            return true
+        }
+        s.composer.current.invalid=false
+    }
+    if finalized.send {s.send()}
+    true
+}
+
+pub fn Model.voice_audio(mut s:Model,serial:u32,id:str,samples:[u8]) -> bool {
+    if !s.voice_owner() || serial!=s.voice.serial || s.voice.stage!=.Transcribing {return false}
+    if s.voice_job.transcribe(mut s.connection,id,serial,s.voice.active_options,samples) {return true}
+    s.voice_result(serial,9,"")
+}
+
+pub fn Model.voice_tick(mut s:Model) {
+    if s.voice.active() && !s.voice_owner() {s.voice_action(.Discard);return}
+    if s.voice_job.phase==.Idle {return}
+    if !s.voice_owner() || s.voice_job.serial!=s.voice.serial {s.voice_job.close(mut s.connection);return}
+    let id=s.voice.serial
+    match s.voice_job.update(mut s.connection) {
+        .Ready => s.voice.device=5
+        .Pending=>()
+        .Failed=>{let _=s.voice_result(id,9,"")}
+        .Done(text)=>{let _=s.voice_result(id,if text.is_empty() {5u32} else {4u32},text)}
+    }
+}
+
+pub fn mic_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let active = s.voice.active()
+    let busy = s.voice.stage == .Starting || s.voice.stage == .Transcribing
+    let label = if s.voice.stage == .Transcribing { "Transcribing voice" } else if active { "Stop voice input" } else { "Start voice input" }
+    action(mut v,"voice",s.catalog.text(label),"",t,ActionStyle {
+        icon:.Some(if active { .Square } else { .Mic }),glyph:16.0,inset:0.0,center:true,label:false
+        disabled:busy || s.connection.sending,width:32.0,height:32.0,active
+    },.Voice(.Toggle))
+}
+
+pub fn voice_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
+    if s.voice.failure.is_empty() && !s.voice.active() { return }
+    let bg = ui.Style { bg:.Some(hero.ink(t.default)),radius:12.0 }
+    v.row("voice-status",ui.Box { style:v.style(bg),w:.Fixed(width),align:.Center,gap:6.0,pad:ui.Insets.xy(6.0,3.0) }) { mut v =>
+        let prompt = if s.voice.stage == .Transcribing { "Transcribing voice" } else if s.voice.stage == .Starting { "Starting voice input" } else { "Recording" }
+        if !s.voice.failure.is_empty() {
+            hero.text(mut v,"failure",s.catalog.text(s.voice.failure),t,hero.Text { width:.Fill,size:12.0,color:.Some(t.danger) })
+        } else if !s.voice.preview.is_empty() {
+            hero.text(mut v,"partial",s.voice.preview,t,hero.Text { width:.Fill,size:12.0,muted:true })
+        } else {
+            hero.hero_icon(mut v,"recording",.Mic,14.0,t.danger,"")
+            hero.text(mut v,"record",s.catalog.text(prompt),t,hero.Text { width:.Fill,size:12.0 })
+        }
+        let cancel = if s.voice.active() { "Discard recording" } else { "Dismiss" }
+        compact_action(mut v,"cancel",s.catalog.text(cancel),.X,t,28.0,.Voice(.Discard))
+    }
+}

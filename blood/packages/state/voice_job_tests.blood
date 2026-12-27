@@ -1,0 +1,139 @@
+namespace state
+
+priv const SPEECH_A:str="661068a4-4e15-449e-87c4-602f91f6b9f1"
+priv const SPEECH_B:str="56bdc4b8-ba47-4183-ac9f-ace5439cb2eb"
+
+priv fn speech(action:str,id:str,mut c:Connection,phase:str,supports:bool) -> str fails {protocol.Rejection,std.json.Bad} {
+    let .Some(req)=c.take() else {fail .Invalid}
+    assert req.path=="/api/git/call" && protocol.call_name(req.body)?=="hexVoice"
+    let command=std.json.Cursor.new(req.body).field("payload")?
+    assert command.field("action")?.as_str()?==action && command.field("id")?.as_str()?==id
+    let wait=if supports {",\"supportsWait\":true"} else {""}
+    let result=if action=="cancel" {r#"{"result":{"kind":"cancelled"}}"#}
+        else {"{\"result\":{\"kind\":\"job\",\"job\":{\"id\":\"$id\",\"phase\":\"$phase\",\"transcript\":\"recognized words\"$wait}}}"}
+    assert c.accept(req,200,result,"")
+    protocol.field_json(std.json.Cursor.new(req.body),"payload")?
+}
+
+priv fn speech_options() -> AudioSettings {
+    AudioSettings {transcriptionBackend:"hex",transcriptionLanguage:"ru",hexModel:"parakeet_v3"}
+}
+
+test "host voice uses one capture, three bounded append offsets, wait without polling and final cleanup" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.advance(200)
+    let job=VoiceJob.new()
+    let audio=speech_options()
+    assert job.begin(mut c,SPEECH_A,1,audio)
+    let first=speech("begin",SPEECH_A,mut c,"uploading",true)?
+    assert std.json.Cursor.new(first).field("model")?.as_str()?=="parakeet_v3"
+    assert std.json.Cursor.new(first).field("language")?.as_str()?=="ru"
+    assert job.update(mut c) is .Ready && c.take().is_none() && job.deadline()==0
+    let samples=std.bytes.Bytes.with_capacity(4*protocol.VOICE_CHUNK)
+    for _i in 0..protocol.VOICE_CHUNK {samples.push_u32_le(0.25f32.to_bits())}
+    assert job.transcribe(mut c,SPEECH_B,1,audio,samples.view_of())
+    let joined=std.bytes.Bytes.new()
+    for offset in [0u64,protocol.VOICE_CHUNK,protocol.VOICE_CHUNK*2] {
+        let data=speech("append",SPEECH_A,mut c,"uploading",true)?
+        let row=std.json.Cursor.new(data)
+        assert row.field("offset")?.as_u64()?==offset
+        let bytes=std.enc.base64_decode_vec(row.field("audioBase64")?.as_str()?,.Standard)?
+        assert bytes.len()<=protocol.VOICE_CHUNK && bytes.len()>0
+        for ch in bytes {joined.push_byte(ch)}
+        assert job.update(mut c) is .Pending
+    }
+    assert std.bytes.Bytes.into_vec(move joined)==protocol.voice_wav(samples.view_of())?
+    let _=speech("finish",SPEECH_A,mut c,"transcribing",true)?
+    assert job.update(mut c) is .Pending && job.phase==.Waiting && job.deadline()==240200
+    let _=speech("wait",SPEECH_A,mut c,"done",true)?
+    let .Done(text)=job.update(mut c) else {assert false;return}
+    assert text=="recognized words"
+    job.close(mut c)
+    let _=speech("cancel",SPEECH_A,mut c,"",false)?
+    assert c.jobs.is_empty() && c.take().is_none() && c.retained==0
+}
+
+test "legacy host drops short capture lease, reopens on send and checks status at exactly 400 milliseconds" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let job=VoiceJob.new()
+    let audio=speech_options()
+    assert job.begin(mut c,SPEECH_A,1,audio)
+    let _=speech("begin",SPEECH_A,mut c,"uploading",false)?
+    assert job.update(mut c) is .Ready && job.phase==.Legacy
+    let _=speech("cancel",SPEECH_A,mut c,"",false)?
+    c.advance(70000)
+    assert c.take().is_none() && job.deadline()==0
+    assert job.transcribe(mut c,SPEECH_B,1,audio,[0,0,0,63])
+    let _=speech("begin",SPEECH_B,mut c,"uploading",false)?
+    assert job.update(mut c) is .Pending
+    let _=speech("append",SPEECH_B,mut c,"uploading",false)?
+    assert job.update(mut c) is .Pending
+    let _=speech("finish",SPEECH_B,mut c,"transcribing",false)?
+    assert job.update(mut c) is .Pending && job.deadline()==70400
+    c.advance(70399)
+    assert job.update(mut c) is .Pending && c.take().is_none()
+    c.advance(70400)
+    assert job.update(mut c) is .Pending
+    let _=speech("status",SPEECH_B,mut c,"done",false)?
+    let .Done(text)=job.update(mut c) else {assert false;return}
+    assert text=="recognized words"
+    job.close(mut c)
+    let _=speech("cancel",SPEECH_B,mut c,"",false)?
+    assert c.jobs.is_empty() && c.take().is_none()
+}
+
+test "dictation never sends local audio to a host, transfers a lease to another host or accepts another job id" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let job=VoiceJob.new()
+    assert !job.begin(mut c,SPEECH_A,1,AudioSettings {}) && c.take().is_none()
+    assert job.begin(mut c,SPEECH_A,1,speech_options())
+    let .Some(req)=c.take() else {assert false;return}
+    assert c.accept(req,200,"{\"result\":{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_B\",\"phase\":\"uploading\"}}}","")
+    assert job.update(mut c) is .Failed
+    job.close(mut c)
+    let _=speech("cancel",SPEECH_A,mut c,"",false)?
+    assert job.begin(mut c,SPEECH_B,2,speech_options())
+    let _=speech("begin",SPEECH_B,mut c,"uploading",true)?
+    assert job.update(mut c) is .Ready
+    c.host_id="different-host"
+    assert !job.transcribe(mut c,SPEECH_A,2,speech_options(),[0,0,0,63])
+    assert job.update(mut c) is .Failed
+    job.close(mut c)
+    assert c.take().is_none()
+    c.disconnect()
+    assert !job.begin(mut c,SPEECH_A,3,speech_options())
+}
+
+test "abandoning a microphone during begin cleans the late lease and permits a fresh capture" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let job=VoiceJob.new()
+    assert job.begin(mut c,SPEECH_A,1,speech_options())
+    let .Some(first)=c.take() else {assert false;return}
+    job.close(mut c)
+    assert c.accept(first,200,"{\"result\":{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_A\",\"phase\":\"uploading\"}}}","")
+    let _=speech("cancel",SPEECH_A,mut c,"",false)?
+    assert c.jobs.is_empty() && job.deadline()==0
+    assert job.begin(mut c,SPEECH_B,2,speech_options())
+    let .Some(later)=c.take() else {assert false;return}
+    c.advance(20000)
+    assert job.update(mut c) is .Failed
+    job.close(mut c)
+    assert c.accept(later,200,"{\"result\":{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_B\",\"phase\":\"uploading\"}}}","")
+    let _=speech("cancel",SPEECH_B,mut c,"",false)?
+    assert c.jobs.is_empty() && c.retained==0
+}
+
+test "discard removes an unsent audio chunk before releasing its lease" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let job=VoiceJob.new()
+    assert job.begin(mut c,SPEECH_A,1,speech_options())
+    job.close(mut c)
+    assert c.jobs.is_empty() && c.take().is_none()
+    assert job.begin(mut c,SPEECH_B,2,speech_options())
+    let _=speech("begin",SPEECH_B,mut c,"uploading",true)?
+    assert job.update(mut c) is .Ready
+    assert job.transcribe(mut c,SPEECH_A,2,speech_options(),[0,0,0,63])
+    job.close(mut c)
+    let _=speech("cancel",SPEECH_B,mut c,"",false)?
+    assert c.take().is_none() && c.jobs.is_empty()
+}

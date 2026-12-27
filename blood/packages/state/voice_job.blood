@@ -1,0 +1,130 @@
+namespace state
+
+/// A host capture lease must never outlive the selected authority. The job
+/// identifier is random and ephemeral, never a message id or a setting.
+@derive(Copy,Eq)
+pub enum VoicePhase {Idle,Begin,Armed,Legacy,Upload,Append,Finish,Waiting,Poll,Error}
+
+pub struct VoiceJob {
+    pub phase:VoicePhase = .Idle
+    pub serial:u32=0
+    priv epoch:u64=0
+    priv host:str=""
+    priv id:str=""
+    priv pending:u64=0
+    priv timeout:u64=0
+    priv poll:u64=0
+    priv wav:Vec<u8> = []
+    priv offset:u64=0
+}
+
+pub fn VoiceJob.new() -> VoiceJob { VoiceJob {} }
+
+priv fn current_capture(job:VoiceJob,c:Connection) -> bool {
+    job.epoch==c.epoch && job.host==c.host_id && c.phase==.Live
+}
+
+priv fn free_lease(mut job:VoiceJob,mut c:Connection) {
+    if job.epoch!=c.epoch || job.host!=c.host_id {return}
+    let dropped=c.retract(job.pending)
+    job.pending=0
+    if (dropped && (job.phase==.Begin || job.phase==.Upload)) || job.id.is_empty() || c.phase!=.Live {return}
+    let id=std.mem.replace(mut job.id,"")
+    let token:Option<u64> = try c.call("hexVoice","{\"action\":\"cancel\",\"id\":${std.json.encode(id)}}")
+    if token is .Some(n) {c.release_read(n)}
+}
+
+pub fn VoiceJob.close(mut job:VoiceJob,mut c:Connection) {
+    if job.phase!=.Idle {free_lease(mut job,mut c)}
+    job=VoiceJob {}
+}
+
+priv fn issue_voice(mut job:VoiceJob,mut c:Connection,phase:VoicePhase,data:str) -> bool {
+    if !current_capture(job,c) || job.pending!=0 || c.contract.is_none() {job.phase=.Error;return false}
+    let token:Option<u64> = try c.call("hexVoice",data)
+    let .Some(n)=token else {job.phase=.Error;return false}
+    job.pending=n
+    job.phase=phase
+    true
+}
+
+pub fn VoiceJob.begin(mut job:VoiceJob,mut c:Connection,id:str,serial:u32,settings:AudioSettings) -> bool {
+    if settings.transcriptionBackend!="hex" || !settings.showVoiceInputButton || !c.can_call("hexVoice") ||
+        job.phase!=.Idle || id.len()!=36 || c.contract.is_none() {return false}
+    job=VoiceJob {serial,epoch:c.epoch,host:c.host_id.clone(),id:id.clone(),timeout:c.clock()+20000}
+    issue_voice(mut job,mut c,.Begin,protocol.voice_selection(id,settings.hexModel,settings.transcriptionLanguage))
+}
+
+priv fn upload_next(mut job:VoiceJob,mut c:Connection) -> bool {
+    if job.offset>=job.wav.len() {
+        job.wav=[]
+        return issue_voice(mut job,mut c,.Finish,"{\"action\":\"finish\",\"id\":${std.json.encode(job.id)}}")
+    }
+    let end=std.num.min(job.offset+protocol.VOICE_CHUNK,job.wav.len())
+    let payload=protocol.voice_part(job.id,job.offset,job.wav[job.offset..end])
+    let queued=issue_voice(mut job,mut c,.Append,payload)
+    if queued {job.offset=end}
+    queued
+}
+
+pub fn VoiceJob.transcribe(mut job:VoiceJob,mut c:Connection,new_id:str,serial:u32,options:AudioSettings,samples:[u8]) -> bool {
+    if job.serial!=serial || !current_capture(job,c) || options.transcriptionBackend!="hex" ||
+        (job.phase!=.Armed && job.phase!=.Legacy) {return false}
+    let .Ok(wav)=try protocol.voice_wav(samples) else {return false}
+    job.wav=move wav
+    job.timeout=c.clock()+240000
+    if job.phase==.Legacy {
+        if new_id.len()!=36 {return false}
+        job.id=new_id.clone()
+        return issue_voice(mut job,mut c,.Upload,protocol.voice_selection(new_id,options.hexModel,options.transcriptionLanguage))
+    }
+    upload_next(mut job,mut c)
+}
+
+pub fn VoiceJob.deadline(job:VoiceJob) -> u64 {
+    if job.poll==0 {return job.timeout}
+    std.num.min(job.poll,job.timeout)
+}
+
+pub enum VoiceProgress { Pending, Ready, Failed, Done { transcript:str } }
+
+priv fn consume_voice(mut job:VoiceJob,mut c:Connection,raw:str) -> VoiceProgress fails {std.json.Bad} {
+    let root=std.json.Cursor.new(raw)
+    if root.field("kind")?.as_str()? != "job" {return .Failed}
+    let reply=root.field("job")?
+    if reply.field("id")?.as_str()?!=job.id {return .Failed}
+    let wait=reply.bool_or("supportsWait",false)?
+    if job.phase==.Begin {
+        if wait {job.phase=.Armed}
+        else {free_lease(mut job,mut c); job.phase=.Legacy}
+        job.timeout=0
+        return .Ready
+    }
+    if job.phase==.Upload || job.phase==.Append {
+        if !upload_next(mut job,mut c) {return .Failed}
+    } else if reply.field("phase")?.as_str()?=="done" {
+        return .Done(reply.str_or("transcript","")?)
+    } else if wait {
+        let payload="{\"action\":\"wait\",\"id\":${std.json.encode(job.id)}}"
+        if !issue_voice(mut job,mut c,.Waiting,payload) {return .Failed}
+    } else {
+        job.phase=.Poll
+        job.poll=c.clock()+400
+    }
+    .Pending
+}
+
+pub fn VoiceJob.update(mut job:VoiceJob,mut c:Connection) -> VoiceProgress {
+    if job.phase==.Idle {return .Pending}
+    if job.phase==.Error || !current_capture(job,c) || (job.timeout!=0 && c.clock()>=job.timeout) {return .Failed}
+    if job.poll>0 && c.clock()>=job.poll {
+        job.poll=0
+        let payload="{\"action\":\"status\",\"id\":${std.json.encode(job.id)}}"
+        if !issue_voice(mut job,mut c,.Waiting,payload) {return .Failed}
+    }
+    if job.pending==0 {return .Pending}
+    let .Some(receipt)=c.receipt(job.pending) else {return .Pending}
+    job.pending=0
+    if !receipt.ok() {return .Failed}
+    consume_voice(mut job,mut c,receipt.data)??.Failed
+}

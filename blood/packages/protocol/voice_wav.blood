@@ -1,0 +1,42 @@
+namespace protocol
+
+pub const VOICE_CHUNK:u64=196608
+pub const VOICE_LIMIT:u64=9600044
+
+/// The host accepts mono 16 kHz, 16-bit PCM in a RIFF file. The recorder
+/// hands us finite normalized float samples in little-endian byte order.
+pub fn voice_wav(samples:[u8]) -> Vec<u8> fails {Rejection} {
+    if samples.len()==0 || samples.len()%4!=0 || samples.len()/2>VOICE_LIMIT-44 {fail .Limit}
+    let bytes=std.bytes.Bytes.with_capacity(samples.len()/2+44)
+    bytes.push_str("RIFF")
+    bytes.push_u32_le((samples.len()/2+36).to_u32())
+    bytes.push_str("WAVEfmt ")
+    bytes.push_u32_le(16)
+    bytes.push_u16_le(1)
+    bytes.push_u16_le(1)
+    bytes.push_u32_le(16000)
+    bytes.push_u32_le(32000)
+    bytes.push_u16_le(2)
+    bytes.push_u16_le(16)
+    bytes.push_str("data")
+    bytes.push_u32_le((samples.len()/2).to_u32())
+    for i in 0..samples.len()/4 {
+        let n=std.f32.from_bits(std.bytes.load_u32_le(samples,i*4))
+        if !n.is_finite() {fail .Invalid}
+        let clipped=std.f64.clamp(n.to_f64(),-1.0,1.0)
+        let scale=if clipped<0.0 {32768.0f64} else {32767.0f64}
+        let encoded=std.f64.floor(clipped*scale+0.5).to_i64()
+        let positive=if encoded<0 {65536+encoded} else {encoded}
+        bytes.push_u16_le(positive.to_u16())
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+pub fn voice_selection(id:str,model:str,language:str) -> str {
+    "{\"action\":\"begin\",\"id\":${std.json.encode(id)},\"model\":${std.json.encode(model)},\"language\":${std.json.encode(language)}}"
+}
+
+pub fn voice_part(id:str,offset:u64,bytes:[u8]) -> str {
+    let encoded=std.enc.base64_str(bytes,.Standard)
+    "{\"action\":\"append\",\"id\":${std.json.encode(id)},\"offset\":$offset,\"audioBase64\":\"$encoded\"}"
+}

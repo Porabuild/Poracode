@@ -1,0 +1,108 @@
+namespace ui_app
+
+priv fn recording_model() -> Model needs { std.sys.Fs } fails {
+    protocol.InvalidLink, protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad
+} {
+    let model = ready_model(.Browser)?
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-fixture-001","seed")
+    model.composer.switch("thread:thread-fixture-001")
+    model.voice.enabled = true
+    model.reconcile()
+    move model
+}
+
+test "one send during dictation stops capture once, waits through previews and sends the final text" {
+    let model = provide { std.sys.Host } { recording_model()? }
+    model.voice_action(.Toggle)
+    let id = model.voice.serial
+    assert model.take_voice() == 9 && model.take_voice() == 0
+    assert model.voice_result(id,1,"") && model.can_submit()
+    model.send()
+    model.send()
+    assert model.take_voice() == 10 && model.take_voice() == 0
+    assert model.voice.submit && model.voice.stage == .Transcribing
+    assert model.voice_result(id,3,"almost")
+    assert model.voice.preview == "almost" && model.composer.current.doc.value().is_empty()
+    assert model.connection.take().is_none()
+    assert model.voice_result(id,4,"   Hello from voice  ")
+    assert model.connection.sending && !model.voice.active()
+    assert !model.voice_result(id,4,"again")
+    let .Some(req) = model.connection.take() else { assert false; return }
+    assert req.operation == "thread-send" && req.path == "/api/threads/thread-fixture-001/send"
+    assert std.json.Cursor.new(req.body).field("prompt")?.as_str()? == "Hello from voice"
+    assert model.connection.accept(req,409,"{}","")
+    model.reconcile()
+    assert model.composer.current.doc.value() == "Hello from voice"
+    assert model.connection.take().is_none()
+}
+
+test "dictating over a selection commits one undoable edit and ignores stale microphone results" {
+    let s = provide { std.sys.Host } { recording_model()? }
+    s.composer.current.doc = hero.TextAreaState.new("Hello old friend")
+    assert s.composer.current.doc.apply(ui.FieldChange { operation:.Select,selection:ui.FieldSelection { anchor:9,caret:6 } })
+    s.voice_action(.Toggle)
+    let serial = s.voice.serial
+    assert s.take_voice() == 9
+    assert s.voice_result(serial,1,"")
+    s.voice_action(.Toggle)
+    assert s.take_voice() == 10
+    assert s.voice_result(serial,2,"")
+    assert s.voice_result(serial,3,"my")
+    assert s.voice_result(serial,4,"new")
+    assert s.composer.current.doc.value() == "Hello new friend"
+    let range = s.composer.current.doc.range()
+    assert s.composer.current.doc.apply(ui.FieldChange { operation:.Undo,selection:range })
+    assert s.composer.current.doc.value() == "Hello old friend"
+    s.voice_action(.Toggle)
+    let next = s.voice.serial
+    assert s.take_voice() == 17 && !s.voice_result(serial,4,"old")
+    s.composer.switch("thread:elsewhere")
+    assert s.take_voice() == 19 && !s.voice_result(next,4,"do not deliver")
+    assert !s.voice.active() && !s.connection.sending && s.composer.current.doc.value().is_empty()
+}
+
+test "permission errors, cancelled requests, and a host change discard pending sends while silence retains typed text" {
+    for cancel in [6u32,7,8,9] {
+        let s = provide { std.sys.Host } { recording_model()? }
+        s.composer.current.doc = hero.TextAreaState.new("stay")
+        s.voice_action(.Toggle)
+        let active = s.voice.serial
+        assert s.take_voice() == 9
+        s.send()
+        assert s.voice_result(active,cancel,"")
+        assert !s.voice.active() && !s.voice.submit && !s.voice.failure.is_empty()
+        assert s.composer.current.doc.value() == "stay" && !s.connection.sending
+        s.voice_action(.Toggle)
+        assert s.take_voice() == 17
+        s.voice_action(.Discard)
+        assert s.take_voice() == 19 && !s.voice_result(2,4,"late")
+        s.voice_action(.Toggle)
+        assert s.take_voice() == 25
+        s.connection.host_id = "another-host"
+        assert !s.voice_result(3,4,"silent transfer") && s.take_voice() == 27
+        assert s.connection.take().is_none()
+    }
+    let s = provide { std.sys.Host } { recording_model()? }
+    s.composer.current.doc = hero.TextAreaState.new("typed")
+    s.voice_action(.Toggle)
+    let _ = s.take_voice()
+    assert s.voice_result(1,1,"")
+    s.send()
+    assert s.take_voice() == 10
+    assert s.voice_result(1,5,"") && s.connection.pending_prompt == "typed" && s.connection.sending
+}
+
+test "dictation shortcuts require the focused composer and respect the device visibility setting" {
+    let model=provide {std.sys.Host} {recording_model()?}
+    model.composer.expanded=true
+    for (platform,chord) in [("linux","ctrl+shift+d"),("win32","ctrl+shift+d"),("darwin","meta+shift+d")] {
+        model.keys=ShortcutMap.defaults(platform)
+        assert model.key_action(chord,ui.Id.none(),false).is_none()
+        let input=model.prompt_id()
+        assert model.key_action(chord,input,true) is .Some(.Voice(.Toggle))
+        model.voice.enabled=false
+        assert model.key_action(chord,input,true).is_none()
+        model.voice.enabled=true
+    }
+}

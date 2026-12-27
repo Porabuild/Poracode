@@ -2092,5 +2092,69 @@
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
       }
     }
+  },
+  "dictation": {
+    "complete": false,
+    "features": ["component:composer", "shortcut:composer.start-dictation"],
+    "implementation": [
+      "packages/state/voice.blood",
+      "packages/ui_app/voice.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/composer.blood",
+      "packages/app_web/voice.blood",
+      "packages/app_web/browser/dictation.js",
+      "scripts/speech.mjs"
+    ],
+    "checks": [
+      "packages/ui_app/voice_tests.blood#one send during dictation",
+      "packages/ui_app/voice_tests.blood#dictating over a selection",
+      "packages/ui_app/voice_tests.blood#permission errors, cancelled requests",
+      "packages/ui_app/voice_tests.blood#dictation shortcuts require",
+      "tests/voice-browser.test.mjs#one tap sends only finalized",
+      "tests/voice-browser.test.mjs#discard stops the stream",
+      "tests/voice-browser.test.mjs#assistive focus on the compact textbox",
+      "tests/voice-browser.test.mjs#packaged speech engine loads lazily"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadComposerSection.test.tsx": {
+        "digest": "8da3215df9d520ddfc3dfe1d5884debfb934b5cc95a6398caf0869fa04a0f475",
+        "cases": [41]
+      },
+      "src/renderer/components/composer/VoiceInputButton.test.tsx": {
+        "digest": "f5c96d28656cdb8184caf2270ee503774e685ed9e29804b11ec3459cebff70d2",
+        "cases": [1, 10, 14, 15]
+      },
+      "src/renderer/speech/dictation.test.ts": {
+        "digest": "4918684728638bbf3164ff45bbc5d632932ebd3633f22fbe402e617aa6abfbc9",
+        "cases": [1, 5]
+      }
+    }
+  },
+  "host-speech": {
+    "complete": false,
+    "features": ["procedure:hexVoice"],
+    "implementation": [
+      "packages/state/voice_job.blood",
+      "packages/protocol/voice_wav.blood",
+      "packages/ui_app/voice.blood",
+      "packages/app_web/voice.blood",
+      "packages/state/calls.blood"
+    ],
+    "checks": [
+      "packages/state/voice_job_tests.blood#host voice uses one capture",
+      "packages/state/voice_job_tests.blood#legacy host drops short capture",
+      "packages/state/voice_job_tests.blood#dictation never sends local audio",
+      "packages/state/voice_job_tests.blood#abandoning a microphone",
+      "packages/state/voice_job_tests.blood#discard removes an unsent",
+      "packages/protocol/voice_wav_tests.blood#voice PCM encoding clips",
+      "tests/voice-browser.test.mjs#explicit host transcription starts one",
+      "tests/voice-browser.test.mjs#a host refusal never falls back"
+    ],
+    "suites": {
+      "src/renderer/speech/hexVoice.test.ts": {
+        "digest": "97bf387feb5876eed875b12104de576c76f6ba3608b0db323b583eee6ead7a2d",
+        "cases": [2, 3, 4, 5, 7, 8, 11, 12, 14]
+      }
+    }
   }
 }

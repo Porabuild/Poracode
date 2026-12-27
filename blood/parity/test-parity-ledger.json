@@ -6400,9 +6400,14 @@
         "reports a failed finish so a pending send is dropped",
         "settles a waiting finish as failed when the button unmounts mid-transcription"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["dictation"],
+        "10": ["dictation"],
+        "14": ["dictation"],
+        "15": ["dictation"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/composer/carryOverMcpConfig.test.ts",
@@ -14678,9 +14683,11 @@
         "submits Codex multi-question user input in Codex-native response shape",
         "submits ACP elicitation forms in ACP response shape"
       ],
-      "mapped": {},
+      "mapped": {
+        "41": ["dictation"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadContent.test.tsx",
@@ -18244,9 +18251,12 @@
         "transcribes on the host even when the built-in backend is selected",
         "keeps the selected backend in other builds"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["dictation"],
+        "5": ["dictation"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/speech/hexVoice.test.ts",
@@ -18272,9 +18282,19 @@
         "offers the built-in backend only in builds that include it",
         "sends extension users to the host's Audio settings, since the sidebar has none"
       ],
-      "mapped": {},
+      "mapped": {
+        "2": ["host-speech"],
+        "3": ["host-speech"],
+        "4": ["host-speech"],
+        "5": ["host-speech"],
+        "7": ["host-speech"],
+        "8": ["host-speech"],
+        "11": ["host-speech"],
+        "12": ["host-speech"],
+        "14": ["host-speech"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/speech/liveVoice.test.ts",

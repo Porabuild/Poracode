@@ -27,7 +27,7 @@ pub fn host_field(key:str) -> bool {
 
 pub fn device_field(key:str) -> bool {
     match key {
-        "themeMode" | "codeWordWrap" | "guiChatFontSize" | "locale" | "chatWidth" | "usageDisplayMode" |
+        "audio" | "themeMode" | "codeWordWrap" | "guiChatFontSize" | "locale" | "chatWidth" | "usageDisplayMode" |
         "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
         "notificationsEnabled" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
         "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" => true
@@ -47,7 +47,10 @@ pub fn device_fields(raw:str) -> str fails { std.json.Bad,protocol.Rejection } {
         if accepted.len()>1 { accepted.push(",") }
         accepted.push(std.json.encode(key))
         accepted.push(":")
-        accepted.push(std.text.from_utf8_slice(field.value.raw()?)??"null")
+        if key=="audio" {
+            let audio=field.value.decode<AudioSettings>()??AudioSettings {}
+            accepted.push(std.json.encode(audio))
+        } else {accepted.push(std.text.from_utf8_slice(field.value.raw()?)??"null")}
     }
     accepted.push("}")
     move accepted

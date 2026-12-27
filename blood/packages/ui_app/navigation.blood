@@ -108,6 +108,7 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
             v.row("compose", ui.Box { h: .Fixed(44.0), align: .Center, style: v.style(style), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                 action(mut v, "new", s.catalog.text("New thread"), s.catalog.text("Plan, ask, build…"), t,
                     ActionStyle { height: 40.0, size: 14.0, icon: .Some(.Plus), inset: 9.0 }, .NewThread)
+                if s.voice.enabled {mic_control(s,mut v,t)}
             }
             circle(mut v, "more", s.catalog.text("More"), .Ellipsis, t, .Navigate(.More))
         }

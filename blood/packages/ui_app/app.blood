@@ -22,6 +22,7 @@ pub enum Msg {
     Submit
     Interrupt
     OpenComposer
+    Voice { action: VoiceAction }
     CloseComposer
     Transcript { action: TranscriptAction }
     ExpandGroup { index: u64, revision: u64 }
@@ -88,6 +89,9 @@ pub struct Model {
     pub return_page:Page = .Start
     pub releases:state.Releases = state.Releases {}
     pub meter: Meter = Meter {}
+    pub audio:state.AudioSettings=state.AudioSettings {}
+    pub voice:state.Voice=state.Voice {}
+    pub voice_job:state.VoiceJob=state.VoiceJob.new()
     pub workflow:state.Workflow = state.Workflow.new()
     pub phases:WorkflowTabs = WorkflowTabs {}
     pub error_expanded: bool = false
@@ -201,6 +205,14 @@ impl ui.App<Msg> for Model {
                     s.composer.current.invalid = false
                 }
             }
+            .Voice(event)=>{
+                if event is .Toggle && (s.page==.Home || s.page==.Start) {
+                    let id=s.selected_project.clone()
+                    s.close_navigation()
+                    s.draft(id)
+                }
+                s.voice_action(event)
+            }
             .Submit => s.send()
             .OpenComposer => {
                 if s.page == .Conversation && !s.terminal_open {
@@ -209,6 +221,7 @@ impl ui.App<Msg> for Model {
                 }
             }
             .CloseComposer => {
+                if s.voice.active() {s.voice_action(.Discard)}
                 if s.page == .Draft { s.page = .Home }
                 s.composer.expanded = false
                 cmds.focus(ui.Id.none())

@@ -127,3 +127,14 @@ html.light {
     sans-serif;
   padding: 10px 12px;
 }
+
+/* The compact summary owns the visible first line. Touch expands through
+   the pill button, keyboard or assistive focus expands the actual editor. */
+#surface textarea[data-collapsed] {
+  pointer-events: none;
+  color: transparent;
+  caret-color: transparent;
+}
+#surface textarea[data-collapsed]::placeholder {
+  color: transparent;
+}

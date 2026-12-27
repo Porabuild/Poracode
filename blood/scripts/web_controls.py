@@ -8,6 +8,7 @@ def window(source, replace):
         workspaceTab: !!(d.getUint16(A11Y.reserved, true) & 8),
         commit: !!(d.getUint16(A11Y.reserved, true) & 16),
         editor: !!(d.getUint16(A11Y.reserved, true) & 32),
+        collapsed: !!(d.getUint16(A11Y.reserved, true) & 64),
         passive: (d.getUint16(A11Y.reserved, true) & 2) !== 0,
         overlay: !!(flags & CTRL_OVERLAY),""")
     source = replace(source, "const controls = readControls(buffer, nctrl, nnames)", """
@@ -32,6 +33,7 @@ def host(source, replace):
         if(input){
           b.toggleAttribute('data-commit', c.commit)
           b.toggleAttribute('data-editor', c.editor)
+          b.toggleAttribute('data-collapsed', c.collapsed)
           if(c.editor){b.spellcheck=false;b.autocapitalize='off';b.autocomplete='off';b.wrap='off'}
           if(c.editor||c.commit)b.enterKeyHint='enter'
         }
@@ -60,7 +62,16 @@ def host(source, replace):
         const a = encoder.encode(b.value.slice(0, b.selectionStart)).length
         const z = encoder.encode(b.value.slice(0, b.selectionEnd)).length
         const back = b.selectionDirection === 'backward'
+        const compact=b.hasAttribute('data-collapsed')
         action(focus, id)
+        // The mobile pill and the expanded editor have different routes.
+        // Transfer focus on this gesture, before another key can be lost.
+        if (compact && !b.isConnected && !destroyed &&
+            (document.activeElement===document.body || document.activeElement===surfaceEl)) {
+          const field=access.querySelector('textarea:not([data-collapsed]):not([data-editor]):not([data-commit])')
+          if (field && !field.disabled && !access.inert) field.focus({preventScroll:true})
+          return
+        }
         if (nodes.get(id) === b && document.activeElement === b)
           commit(id, EDIT_OP.select, back ? z : a, back ? a : z, '', b.syncEditor.rev())
       })""")

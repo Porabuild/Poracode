@@ -1,5 +1,6 @@
 const key = "poracode-shared-settings";
 const localFields = [
+  "audio",
   "themeMode",
   "codeWordWrap",
   "guiChatFontSize",

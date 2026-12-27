@@ -91,6 +91,7 @@ def web():
         stage = Path(tmp) / "web"
         stage.mkdir()
         artwork(stage)
+        subprocess.run(["node", str(ROOT / "scripts/speech.mjs"), str(stage)], cwd=REPO, check=True)
         public_content(stage)
         blood("build", "app_web", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
               "-o", str(stage / "surface.wasm"))
@@ -131,7 +132,8 @@ def web():
                 file.rename(bundle / file.name)
         index = stage / "index.html"
         index.write_text(index.read_text().replace("__HASH__", key))
-        assets = ["./" + p.relative_to(stage).as_posix() for p in sorted(stage.rglob("*")) if p.is_file() and p != worker]
+        assets = ["./" + p.relative_to(stage).as_posix() for p in sorted(stage.rglob("*")) if p.is_file() and p != worker
+                  and p.name != "voice-worker.js" and not p.name.startswith("ort-wasm")]
         worker.write_text(worker.read_text().replace("__BUILD__", digest.hexdigest())
                           .replace("__PRECACHE__", repr(assets)))
         previous = Path(tmp) / "previous"

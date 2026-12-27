@@ -19,7 +19,8 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
         for target in s.surface.mirror.hits {
             if target.id != entry.id || !(target.kind is .Button) { continue }
             let control = semantic.to_abi(semantic.label_at, semantic.value_at)
-            control.reserved = if ui_app.is_commit_field(entry.id.bits) { 17u16 }
+            control.reserved = if entry.id == ui_app.compact_editor() {65u16}
+                else if ui_app.is_commit_field(entry.id.bits) { 17u16 }
                 else if entry.id == ui_app.editor_id(s.model.explorer.generation) { 33u16 }
                 else { 1u16 }
             control.x = target.at.x

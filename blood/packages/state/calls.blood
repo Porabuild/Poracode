@@ -84,3 +84,19 @@ pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data:
     }
     fail .Stale
 }
+
+/// A discarded upload must not dispatch bytes that are still queued.
+/// In-flight requests keep their serial until the transport consumes them.
+pub fn Connection.retract(mut s:Connection,token:u64) -> bool {
+    if token==0 {return false}
+    let .Some(index)=s.jobs.find_index {job=>job.token==token} else {return false}
+    let serial=s.jobs[index].serial
+    let before=s.queue.len()
+    s.queue.retain {request=>request.serial!=serial}
+    let queued=before!=s.queue.len()
+    if s.retry is .Some(retry) && retry.serial==serial {s.retry=.None;queued=true}
+    if queued {
+        let _=s.jobs.try_remove(index)
+    } else { s.release_read(token) }
+    queued
+}

@@ -195,7 +195,7 @@
       "id": "component:composer",
       "source": "src/renderer/components/composer",
       "status": "partial",
-      "proofs": ["ui-chat"]
+      "proofs": ["dictation", "ui-chat"]
     },
     {
       "id": "component:crew",
@@ -2916,8 +2916,8 @@
     {
       "id": "procedure:hexVoice",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["host-speech"]
     },
     {
       "id": "procedure:importSkills",
@@ -5194,8 +5194,8 @@
     },
     {
       "id": "shortcut:composer.start-dictation",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["dictation"]
     },
     {
       "id": "shortcut:composer.toggle-fast",

@@ -1,3 +1,4 @@
+import { dictation } from "./dictation.js";
 import { deviceSettings } from "./device-settings.js";
 import { releases } from "./releases.js";
 const limit = 64 * 1024 * 1024;
@@ -69,6 +70,60 @@ export function bridge(exports, handle, guard, reserve) {
           input.fill(0);
         }
       });
+    },
+    voiceCommand() {
+      return guard(() => Number(exports.poracode_voice(handle)));
+    },
+    voiceAudio(serial, samples) {
+      const size = samples.byteLength;
+      if (size < 4 || size > 19200000) return false;
+      const data = new Uint8Array(36 + size);
+      data.set(encoder.encode(crypto.randomUUID()));
+      data.set(new Uint8Array(samples.buffer, samples.byteOffset, size), 36);
+      try {
+        return transfer(data, (ptr, n) =>
+          exports.poracode_voice_audio(
+            handle,
+            serial,
+            BigInt(Math.floor(performance.now())),
+            ptr,
+            n,
+          ),
+        );
+      } finally {
+        data.fill(0);
+        samples.fill(0);
+      }
+    },
+    voiceSettings() {
+      return guard(() => {
+        const n = exports.poracode_voice_settings(handle, 0, 0) >>> 0;
+        if (!n || n > 65536) return null;
+        const ptr = reserve(n);
+        if (exports.poracode_voice_settings(handle, ptr, n) !== n) return null;
+        const data = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(data));
+        } finally {
+          data.fill(0);
+        }
+      });
+    },
+    voiceResult(serial, kind, text = "") {
+      if (text.length > 1048576) {
+        kind = 9;
+        text = "";
+      }
+      return transfer(encoder.encode(text), (ptr, n) =>
+        exports.poracode_voice_result(
+          handle,
+          serial,
+          kind,
+          BigInt(Math.floor(performance.now())),
+          ptr,
+          n,
+        ),
+      );
     },
     copy() {
       return guard(() => {
@@ -489,6 +544,30 @@ export async function transport(port, redraw, options) {
   if (!changes.ok || !port.releaseDocument(1, await bounded(changes, 8388608)))
     throw Error("Invalid packaged changelog");
   const updates = releases(port, redraw, bounded);
+  const voice = dictation(
+    (serial, kind, text) => {
+      if (closed) return;
+      const code =
+        {
+          recording: 1,
+          transcribing: 2,
+          preview: 3,
+          result: 4,
+          empty: 5,
+          denied: 6,
+          insecure: 7,
+          unavailable: 8,
+          failure: 9,
+        }[kind] ?? 9;
+      if (port.voiceResult(serial, code, text)) redraw();
+    },
+    (serial, samples) => {
+      if (closed) return false;
+      const accepted = port.voiceAudio(serial, samples);
+      if (accepted) redraw();
+      return accepted;
+    },
+  );
   document.documentElement.lang = language;
   if (options.link) {
     port.pair(options.link);
@@ -548,6 +627,20 @@ export async function transport(port, redraw, options) {
         );
       const patch = port.devicePatch();
       if (patch) settings.commit(patch);
+      const cmd = port.voiceCommand();
+      if (cmd) {
+        const id = Math.floor(cmd / 8);
+        const op = ["", "start", "stop", "cancel", "begin", "remote"][cmd % 8];
+        if (op === "start" || op === "remote") {
+          const prefs = port.voiceSettings();
+          if (prefs && prefs.transcriptionBackend === (op === "remote" ? "hex" : "transformers"))
+            voice.command(id, "start", prefs);
+          else if (port.voiceResult(id, 8)) redraw();
+        } else if (op === "begin") {
+          if (port.voiceResult(id, 10, crypto.randomUUID())) redraw();
+        } else if (op) voice.command(id, op);
+        else if (port.voiceResult(id, 8)) redraw();
+      }
       const offer = port.copy();
       if (offer) void copy(offer);
       if (scheduled) return;
@@ -562,6 +655,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      voice.close();
       updates.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);
