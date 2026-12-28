@@ -156,6 +156,10 @@ pub struct ThemeType {
 }
 
 pub struct ThemeMetrics {
+    pub disabled_opacity:f32
+    pub switch_hit_height:f32
+    pub switch_thumb_width:f32
+    pub switch_thumb_height:f32
     pub switch_width:f32
     pub switch_height:f32
     pub settings_section_gap:f32
@@ -171,13 +175,31 @@ pub struct ThemeMetrics {
     pub field_radius:f32
     pub button_sm_height:f32
     pub button_sm_inset:f32
+    pub icon_sm_width:f32
+    pub input_sm_height:f32
+    pub input_sm_inset:f32
     pub button_sm_gap:f32
     pub button_md_height:f32
     pub button_md_inset:f32
+    pub icon_md_width:f32
+    pub input_md_height:f32
+    pub input_md_inset:f32
     pub button_md_gap:f32
     pub button_lg_height:f32
     pub button_lg_inset:f32
+    pub icon_lg_width:f32
+    pub input_lg_height:f32
+    pub input_lg_inset:f32
     pub button_lg_gap:f32
+    pub narrow_button_sm_height:f32
+    pub narrow_icon_sm_width:f32
+    pub narrow_input_sm_height:f32
+    pub narrow_button_md_height:f32
+    pub narrow_icon_md_width:f32
+    pub narrow_input_md_height:f32
+    pub narrow_button_lg_height:f32
+    pub narrow_icon_lg_width:f32
+    pub narrow_input_lg_height:f32
     pub label:ThemeType
     pub description:ThemeType
     pub section:ThemeType
@@ -189,6 +211,9 @@ pub struct ThemeMetrics {
     pub text_lg:ThemeType
     pub text_xl:ThemeType
     pub text_2xl:ThemeType
+    pub button_sm:ThemeType
+    pub button_md:ThemeType
+    pub button_lg:ThemeType
 }
 
 pub struct ThemeDefaults {
@@ -771,6 +796,10 @@ priv fn css_paint_3() -> ThemePaint {
 
 priv fn css_metrics_0() -> ThemeMetrics {
     ThemeMetrics {
+        disabled_opacity:0.5
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
         settings_section_gap:14.0
@@ -786,13 +815,31 @@ priv fn css_metrics_0() -> ThemeMetrics {
         field_radius:4.0
         button_sm_height:32.0
         button_sm_inset:12.0
+        icon_sm_width:32.0
+        input_sm_height:32.0
+        input_sm_inset:12.0
         button_sm_gap:8.0
         button_md_height:36.0
         button_md_inset:16.0
+        icon_md_width:36.0
+        input_md_height:36.0
+        input_md_inset:12.0
         button_md_gap:8.0
         button_lg_height:40.0
         button_lg_inset:16.0
+        icon_lg_width:40.0
+        input_lg_height:40.0
+        input_lg_inset:12.0
         button_lg_gap:8.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -804,11 +851,18 @@ priv fn css_metrics_0() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
     }
 }
 
 priv fn css_metrics_1() -> ThemeMetrics {
     ThemeMetrics {
+        disabled_opacity:0.5
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
         settings_section_gap:20.0
@@ -824,13 +878,31 @@ priv fn css_metrics_1() -> ThemeMetrics {
         field_radius:4.0
         button_sm_height:32.0
         button_sm_inset:12.0
+        icon_sm_width:32.0
+        input_sm_height:32.0
+        input_sm_inset:12.0
         button_sm_gap:8.0
         button_md_height:36.0
         button_md_inset:16.0
+        icon_md_width:36.0
+        input_md_height:36.0
+        input_md_inset:12.0
         button_md_gap:8.0
         button_lg_height:40.0
         button_lg_inset:16.0
+        icon_lg_width:40.0
+        input_lg_height:40.0
+        input_lg_inset:12.0
         button_lg_gap:8.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -842,11 +914,18 @@ priv fn css_metrics_1() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
     }
 }
 
 priv fn css_metrics_2() -> ThemeMetrics {
     ThemeMetrics {
+        disabled_opacity:0.5
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
         settings_section_gap:28.0
@@ -862,13 +941,31 @@ priv fn css_metrics_2() -> ThemeMetrics {
         field_radius:4.0
         button_sm_height:32.0
         button_sm_inset:12.0
+        icon_sm_width:32.0
+        input_sm_height:32.0
+        input_sm_inset:12.0
         button_sm_gap:8.0
         button_md_height:36.0
         button_md_inset:16.0
+        icon_md_width:36.0
+        input_md_height:36.0
+        input_md_inset:12.0
         button_md_gap:8.0
         button_lg_height:40.0
         button_lg_inset:16.0
+        icon_lg_width:40.0
+        input_lg_height:40.0
+        input_lg_inset:12.0
         button_lg_gap:8.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -880,11 +977,18 @@ priv fn css_metrics_2() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
     }
 }
 
 priv fn css_metrics_3() -> ThemeMetrics {
     ThemeMetrics {
+        disabled_opacity:0.5
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
         settings_section_gap:14.0
@@ -898,15 +1002,33 @@ priv fn css_metrics_3() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
-        button_sm_height:36.0
+        button_sm_height:44.0
         button_sm_inset:12.0
+        icon_sm_width:44.0
+        input_sm_height:44.0
+        input_sm_inset:12.0
         button_sm_gap:8.0
-        button_md_height:40.0
+        button_md_height:44.0
         button_md_inset:16.0
+        icon_md_width:44.0
+        input_md_height:44.0
+        input_md_inset:12.0
         button_md_gap:8.0
         button_lg_height:44.0
         button_lg_inset:16.0
+        icon_lg_width:44.0
+        input_lg_height:44.0
+        input_lg_inset:12.0
         button_lg_gap:8.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -918,11 +1040,18 @@ priv fn css_metrics_3() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
     }
 }
 
 priv fn css_metrics_4() -> ThemeMetrics {
     ThemeMetrics {
+        disabled_opacity:0.5
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
         settings_section_gap:20.0
@@ -936,15 +1065,33 @@ priv fn css_metrics_4() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
-        button_sm_height:36.0
+        button_sm_height:44.0
         button_sm_inset:12.0
+        icon_sm_width:44.0
+        input_sm_height:44.0
+        input_sm_inset:12.0
         button_sm_gap:8.0
-        button_md_height:40.0
+        button_md_height:44.0
         button_md_inset:16.0
+        icon_md_width:44.0
+        input_md_height:44.0
+        input_md_inset:12.0
         button_md_gap:8.0
         button_lg_height:44.0
         button_lg_inset:16.0
+        icon_lg_width:44.0
+        input_lg_height:44.0
+        input_lg_inset:12.0
         button_lg_gap:8.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -956,11 +1103,18 @@ priv fn css_metrics_4() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
     }
 }
 
 priv fn css_metrics_5() -> ThemeMetrics {
     ThemeMetrics {
+        disabled_opacity:0.5
+        switch_hit_height:20.0
+        switch_thumb_width:22.0
+        switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
         settings_section_gap:28.0
@@ -974,15 +1128,33 @@ priv fn css_metrics_5() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
-        button_sm_height:36.0
+        button_sm_height:44.0
         button_sm_inset:12.0
+        icon_sm_width:44.0
+        input_sm_height:44.0
+        input_sm_inset:12.0
         button_sm_gap:8.0
-        button_md_height:40.0
+        button_md_height:44.0
         button_md_inset:16.0
+        icon_md_width:44.0
+        input_md_height:44.0
+        input_md_inset:12.0
         button_md_gap:8.0
         button_lg_height:44.0
         button_lg_inset:16.0
+        icon_lg_width:44.0
+        input_lg_height:44.0
+        input_lg_inset:12.0
         button_lg_gap:8.0
+        narrow_button_sm_height:36.0
+        narrow_icon_sm_width:36.0
+        narrow_input_sm_height:36.0
+        narrow_button_md_height:40.0
+        narrow_icon_md_width:40.0
+        narrow_input_md_height:40.0
+        narrow_button_lg_height:44.0
+        narrow_icon_lg_width:44.0
+        narrow_input_lg_height:44.0
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -994,6 +1166,9 @@ priv fn css_metrics_5() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
+        button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
+        button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
     }
 }
 

@@ -41,7 +41,9 @@ export async function rendererStyles() {
 // in the renderer. The settings import in that module is type-only.
 function preferencesScript() {
   return buildSync({
-    entryPoints: [join(renderer, "theme", "applyAppearancePrefs.ts")],
+    entryPoints: [join(bloodRoot, "scripts", "theme-controls.jsx")],
+    jsx: "automatic",
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
     bundle: true,
     platform: "browser",
     format: "iife",
@@ -260,8 +262,8 @@ function extract({ display, theme, densities: steps, assets }) {
     "h2",
     "mb-3 text-xs font-semibold uppercase tracking-[0.12em] text-muted",
   );
-  const button = (size) => element("button", "button button--primary button--" + size);
-  const controls = [button("sm"), button("md"), button("lg")];
+  const live = window.rendererAppearance.mountControls(element("div"));
+  const { buttons: controls, switchNode, track, thumb, ghost, danger, picker } = live;
   const type = (node) => {
     node.textContent = "Ab";
     const computed = getComputedStyle(node);
@@ -279,16 +281,10 @@ function extract({ display, theme, densities: steps, assets }) {
   const textSamples = { label, description: desc, section, heading, dialog_title: dialogTitle };
   for (const size of ["xs", "sm", "base", "lg", "xl", "2xl"])
     textSamples["text_" + size] = element("p", "text-" + size);
-  const switchNode = element("label", "switch switch--md");
-  const track = element("span", "switch__control", switchNode);
-  const thumb = element("span", "switch__thumb", track);
   const settingsSection = element("div", "flex flex-col gap-[var(--settings-section-gap,1.25rem)]");
-  const ghost = element("button", "button button--ghost");
   color["switch-track"] = token("switch-control-bg", switchNode);
   color["switch-track-hover"] = token("switch-control-bg-hover", switchNode);
   color["switch-thumb"] = paint(getComputedStyle(thumb).backgroundColor);
-  const picker = element("button", "button button--tertiary form-field");
-  const danger = element("button", "button button--danger");
   for (const key of ["button-bg", "button-bg-hover", "button-bg-pressed", "button-fg"]) {
     color["picker-" + key] = token(key, picker);
     color["danger-" + key] = token(key, danger);
@@ -311,6 +307,10 @@ function extract({ display, theme, densities: steps, assets }) {
     applied(density, 100);
     const item = getComputedStyle(row);
     const metrics = {
+      disabled_opacity: Number(getComputedStyle(live.disabled).opacity),
+      switch_hit_height: switchNode.getBoundingClientRect().height,
+      switch_thumb_width: thumb.getBoundingClientRect().width,
+      switch_thumb_height: thumb.getBoundingClientRect().height,
       switch_width: track.getBoundingClientRect().width,
       switch_height: track.getBoundingClientRect().height,
       settings_section_gap: px(getComputedStyle(settingsSection).rowGap),
@@ -327,10 +327,13 @@ function extract({ display, theme, densities: steps, assets }) {
     };
     for (const [index, name] of ["sm", "md", "lg"].entries()) {
       const control = controls[index];
-      control.textContent = "Action";
       const values = getComputedStyle(control);
       metrics["button_" + name + "_height"] = control.getBoundingClientRect().height;
       metrics["button_" + name + "_inset"] = px(values.paddingLeft);
+      metrics["icon_" + name + "_width"] = live.icons[index].getBoundingClientRect().width;
+      metrics["input_" + name + "_height"] = live.inputs[index].getBoundingClientRect().height;
+      metrics["input_" + name + "_inset"] = px(getComputedStyle(live.inputs[index]).paddingLeft);
+      textSamples["button_" + name] = control;
       metrics["button_" + name + "_gap"] = values.columnGap === "normal" ? 0 : px(values.columnGap);
     }
     const types = Object.fromEntries(
@@ -347,6 +350,7 @@ function extract({ display, theme, densities: steps, assets }) {
       ),
     );
   }
+  live.unmount();
   return { color, containers, contrast, avatars, series };
 }
 
@@ -371,11 +375,44 @@ export async function collectRendererTokens() {
         assert.equal(metrics.modal_radius, display === "MobilePwa" ? 0 : metrics.modal_radius_base);
         assert.equal(metrics.switch_width, 40);
         assert.equal(metrics.switch_height, 20);
+        for (const size of ["sm", "md", "lg"]) {
+          assert.equal(metrics["button_" + size + "_height"], metrics["input_" + size + "_height"]);
+          if (display === "MobilePwa") {
+            assert.ok(metrics["button_" + size + "_height"] >= 44);
+            assert.ok(metrics["icon_" + size + "_width"] >= 44);
+          }
+        }
         for (const role of ["background", "surface", "overlay", "content-surface-fill"])
           assert.ok(data.color[role].endsWith("ff"), display + " unexpected alpha on " + role);
         assert.ok(!data.color["drawer-scrim"].endsWith("00"));
         if (display === "MobilePwa") assert.equal(data.color["modal-backdrop"], data.color.overlay);
         rows.push({ display, theme, ...data });
+      }
+    }
+    // A native window responds to md: sizing at phone width without
+    // activating the compact web rules. Measure that cascade independently.
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const theme of modes) {
+      await page.emulateMedia({ colorScheme: theme });
+      const { containers } = await page.evaluate(extract, {
+        display: "Electron",
+        theme,
+        densities,
+        assets,
+      });
+      for (const row of rows.filter((entry) => entry.theme === theme)) {
+        for (const density of densities) {
+          const nativeMetrics = containers[density].metrics;
+          for (const size of ["sm", "md", "lg"]) {
+            for (const key of [
+              "button_" + size + "_height",
+              "icon_" + size + "_width",
+              "input_" + size + "_height",
+            ]) {
+              row.containers[density].metrics["narrow_" + key] = nativeMetrics[key];
+            }
+          }
+        }
       }
     }
     return rows;

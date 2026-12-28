@@ -57,6 +57,17 @@ test "CSS foundation resolves every semantic paint for each renderer and scheme 
             let metrics=model.appearance_ui.css.metrics
             assert metrics.card_radius==8.0 && metrics.switch_width==40.0 && metrics.switch_height==20.0
             assert (metrics.modal_radius==0.0)==compact_view
+            assert metrics.disabled_opacity==t.disabled_opacity && t.disabled_opacity==0.5
+            assert metrics.button_sm_height==metrics.input_sm_height
+            assert metrics.button_md_height==metrics.input_md_height
+            assert metrics.button_lg_height==metrics.input_lg_height
+            if compact_view {
+                assert metrics.button_sm_height==44.0 && metrics.button_md_height==44.0 && metrics.button_lg_height==44.0
+                assert metrics.icon_sm_width==44.0 && metrics.icon_md_width==44.0 && metrics.icon_lg_width==44.0
+            } else {
+                assert metrics.button_sm_height==32.0 && metrics.button_md_height==36.0 && metrics.button_lg_height==40.0
+                assert metrics.narrow_button_sm_height==36.0 && metrics.narrow_button_md_height==40.0 && metrics.narrow_button_lg_height==44.0
+            }
             assert t.font_xs==metrics.text_xs.size && t.font_sm==metrics.text_sm.size
             assert t.font_md==metrics.text_base.size && t.font_lg==metrics.text_lg.size
             assert t.field_radius==metrics.field_radius && t.radius==metrics.radius

@@ -73,11 +73,23 @@ fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
     }
 }
 
-/// The shared size scale increases by four points below 768, including
-/// native desktop. Compact web keeps its larger minimum tap target.
+/// Native window width and compact web follow distinct renderer rules.
+fn control_metrics(s:Model,width:f32) -> protocol.ThemeMetrics {
+    protocol.theme_metrics(theme_surface(s.surface,compact(s.surface,width)),s.appearance.density)
+}
+
+fn shared_button_height(s:Model,width:f32,size:hero.core.Size) -> f32 {
+    let m=control_metrics(s,width)
+    let narrow=width<768.0 && !compact(s.surface,width)
+    match size {
+        .Sm=>if narrow {m.narrow_button_sm_height} else {m.button_sm_height}
+        .Md=>if narrow {m.narrow_button_md_height} else {m.button_md_height}
+        .Lg=>if narrow {m.narrow_button_lg_height} else {m.button_lg_height}
+    }
+}
+
 fn dialog_control_height(s:Model,mut v:ui.View<Msg>,size:hero.core.Size) -> f32 {
-    if compact(s.surface,v.width()) {return 44.0}
-    hero.control_height(size)+(if v.width()<768.0 {4.0} else {0.0})
+    shared_button_height(s,v.width(),size)
 }
 
 fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:hero.core.Size) {

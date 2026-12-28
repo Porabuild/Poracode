@@ -20,6 +20,8 @@ The six contexts use the built renderer cascade in headless Chromium. Regenerate
 
 `python3 blood/scripts/check_parity.py` validates CSS regeneration and upstream markers before checking completeness. It exited 1 solely for incomplete features and suites, with counts below. No evidence was promoted on the strength of generated colors alone. The isolated kit is the next visual gate. Native pixel and frame measurements from earlier checkpoints cannot qualify this change.
 
+The kit audit identified an omitted HeroUI `data-slot` on the original button probe. The extractor now mounts the actual Button, Input and ToggleSwitch wrappers. Both schemes measure the mobile button, field and icon minimum at 44px. Narrow Electron uses 36/40/44px and wide clients use 32/36/40px. The six-context check and 41 focused guards passed again in `tmp/blood/stage0-slot-guard1.log`. No color value changed.
+
 ### Stage 1 upstream proposals
 
 Stage 0 landed in `fc598b5934c`. The repository gate `bun run check:changed --format` passed formatting, lint, cached typechecking, provider isolation, protocol regeneration checks and 12/12 focused reference tests. The final cross-backend selection in `tmp/blood/stage0-final.log` passed 6/6.

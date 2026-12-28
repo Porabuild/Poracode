@@ -104,6 +104,7 @@ priv fn resolved_palette(source:protocol.ThemeDefaults,dark:bool,contrast:u64) -
     t.border_width=m.card_border
     t.field_border_width=m.card_border
     t.spacing=m.unit
+    t.disabled_opacity=m.disabled_opacity
     if contrast!=protocol.INTERFACE_CONTRAST_DEFAULT {
         let (_,alpha,_)=source.lines
         t.border=control_tint(hero.core.rgba32(p.content_background),t.foreground,alpha/100.0)

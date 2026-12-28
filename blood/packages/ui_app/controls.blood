@@ -59,7 +59,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
             v.on_key(.Right,ui.Mods {},.PresentationTab)
         }
         if spec.tab {v.describe(flags,name)} else if name==value { v.describe(flags,"") } else { v.describe(flags,value) }
-        let inner = ui.Style { clip_children: true, opacity: if spec.disabled { 0.58 } else { 1.0 } }
+        let inner = ui.Style { clip_children: true, opacity: if spec.disabled { t.disabled_opacity } else { 1.0 } }
         v.row("content", ui.Box {
             h: .Fill, gap: spec.gap, pad: ui.Insets.xy(spec.inset, 0.0), align: .Center
             justify: if spec.center { .Center } else { .Start }, style: v.style(inner)
