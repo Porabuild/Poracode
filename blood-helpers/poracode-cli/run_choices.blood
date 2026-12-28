@@ -1,0 +1,153 @@
+namespace poracode_cli
+
+// What a run needs to know from the host before it starts: the choices of the
+// provider and the repositories of the project.
+priv fn choices_shape() -> Shape {
+    let choice = Shape.Fields([part("id", some_text()), part("label", some_text())])
+    .Fields([part("formatVersion", .Number(1)), part("scope", exactly("controlled-run-options")), part("projectId", some_text()), part("agentKind", some_text()), optional("runtimeVariant", .Text(1, 64)),
+        part("models", list_of(.Fields([part("id", some_text()), part("label", some_text()), part("efforts", list_of(any_text()))]))), part("approvalPolicies", list_of(choice.clone())), part("sandboxModes", list_of(choice))])
+}
+
+pub fn directory_parts() -> Vec<Part> { [part("formatVersion", .Number(1)), part("scope", exactly("controlled-directory-run")), part("project", project_shape()), part("created", .Flag)] }
+
+priv fn plain_place(path: str) -> str {
+    let out = path.replace("\\", "/")
+    if !windows() { out = path.clone() }
+    while out.contains("//") { out = out.replace("//", "/") }
+    while out.len() > 1 && out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    if windows() || macos() { wire.lowercase(out) } else { out }
+}
+
+// The project that the host found must be the folder that the user named.
+pub fn same_directory(directory: str, project: Json) fails { Failure } {
+    let place = project.at("location")
+    let right = !project.is_true("disabled") && place.is("kind", if windows() { "windows" } else { "posix" }) && !place.has("remoteServerId") && plain_place(place.text("path") ?? "") == plain_place(directory)
+    if !right { fail Failure { text: "The owner returned a different or disabled directory project. No run was started." } }
+}
+
+pub fn run_choices(command: Json, reply: Json) -> Json fails { Failure } {
+    let found = reply.clone()
+    let other = "The owner returned options for a different execution target."
+    let project = command.text("projectId") ?? ""
+    if command.text("directory") is .Some(directory) {
+        let parts = directory_parts()
+        parts.push(part("options", choices_shape()))
+        let whole = expect(.Fields(parts), reply)?
+        same_directory(directory, whole.at("project"))?
+        project = whole.at("project").text("id") ?? ""
+        found = whole.at("options")
+    } else { found = expect(choices_shape(), reply)? }
+    if !found.is("projectId", project) { fail Failure { text: other } }
+    if !found.at("agentKind").same(command.at("agentKind")) { fail Failure { text: "The owner returned options for a different provider." } }
+    found
+}
+
+priv fn choice_lines(items: Vec<Json>) -> str {
+    let out = ""
+    for item in items {
+        let efforts = names_in(item, "efforts")
+        out.push("  ${terminal_text(item.text("id") ?? "")}  ${terminal_text(item.text("label") ?? "")}${if efforts.is_empty() { "" } else { " (effort: ${comma_list(efforts, "")})" }}\n")
+    }
+    out
+}
+
+pub fn choices_text(found: Json) -> str {
+    "Models:\n${choice_lines(found.at("models").items())}Approval policies:\n${choice_lines(found.at("approvalPolicies").items())}Sandbox modes:\n${choice_lines(found.at("sandboxModes").items())}"
+}
+
+priv fn offers(choices: Vec<Json>, value: Option<str>) -> bool {
+    if value is .Some(name) { for item in choices { if item.is("id", name) { return true } } }
+    false
+}
+
+priv fn advertised(choices: Vec<Json>) -> str {
+    if choices.is_empty() { return "(none advertised)" }
+    std.text.join(choices.map(|item| "${terminal_text(item.text("id") ?? "")} (${terminal_text(item.text("label") ?? "")})"), ", ")
+}
+
+priv fn given_or_saved(d: RunDefaults, saved: Json, flag: str, key: str) -> Option<str> {
+    let given = d.given.text(flag)
+    if given.is_some() { given } else { saved.text(key) }
+}
+
+// Fills what the user left open. A refusal has one line for each kind of choice.
+pub fn filled_task(d: RunDefaults, question: Json, found: Json) -> Json fails { Failure } {
+    if d.runtime is .Some(name) && !found.is("runtimeVariant", name) { fail Failure { text: "The owner did not confirm the requested runtime. Update the owner and try again." } }
+    let mine = d.last.is("provider", d.provider)
+    let models = found.at("models").items()
+    let first: Option<str> = if models.is_empty() { .None } else { models[0].text("id") }
+    let saved_model: Option<str> = if mine { d.last.text("model") } else { .None }
+    let picked = d.given.text("model") ?? saved_model ?? first ?? ""
+    if picked.is_empty() { fail Failure { text: "No models are available for provider ${d.provider}. Run poracode providers list." } }
+    // Saved values belong to exactly the saved model.
+    let saved = if mine && d.last.is("model", picked) { d.last.clone() } else { Json.Null }
+    let approval = given_or_saved(d, saved, "approval-policy", "approvalPolicy")
+    let sandbox = given_or_saved(d, saved, "sandbox", "sandboxMode")
+    let approvals = found.at("approvalPolicies").items()
+    let sandboxes = found.at("sandboxModes").items()
+    let issues: Vec<str> = []
+    if !approvals.is_empty() && !offers(approvals, approval) { issues.push(if approval is .Some(name) { "--approval-policy ${terminal_text(name)} is not advertised." } else { "No saved --approval-policy is available." }) }
+    if !sandboxes.is_empty() && !offers(sandboxes, sandbox) { issues.push(if sandbox is .Some(name) { "--sandbox ${terminal_text(name)} is not advertised." } else { "No saved --sandbox value is available." }) }
+    if !issues.is_empty() {
+        fail Failure { text: "${std.text.join(issues, " ")} Specify an advertised value before running.${LINE}Advertised --approval-policy choices: ${advertised(approvals)}${LINE}Advertised --sandbox choices: ${advertised(sandboxes)}" }
+    }
+    chosen_task(d, question, with_values(d.given, picked, given_or_saved(d, saved, "effort", "effort"), approval, sandbox))?
+}
+
+priv const ROOT_ID: str = ""
+// Errors with more than one line. Only these breaks reach the terminal.
+pub const LINE: str = "\u{1e}"
+
+// `--repo NAME_OR_ID[@BASE_BRANCH]`. Names, ids and branches can all contain
+// `@`, so the longest name that the host knows wins. `./FOLDER` means the id
+// only, and `.` is the repository at the folder of the project.
+priv fn clean(text: str) -> str { let out = ""; for c in text.chars() { if c < 32 || (c >= 127 && c < 160) { out.push("?") } else { out.push(std.text.from_scalar(c)) } }; out }
+
+priv fn shown_id(item: Json) -> str { let id = item.text("id") ?? ""; if id == ROOT_ID { "." } else if item.is("source", "added") { id } else { "./$id" } }
+
+priv fn named_by(items: Vec<Json>, key: str) -> Vec<Json> {
+    let exact = items.filter(|item| shown_id(item) == key)
+    if !exact.is_empty() { return exact }
+    items.filter(|item| item.is("name", key) || (key != ROOT_ID && item.is("id", key)))
+}
+
+priv fn repository(items: Vec<Json>, value: str) -> (Json, Option<str>) fails { Failure } {
+    let end = value.len()
+    loop {
+        let found = named_by(items, value[0..end].clone())
+        if found.len() > 1 { fail Failure { text: "--repo ${clean(value)} matches ${found.len()} repositories. Use an id: ${std.text.join(found.map(|item| clean(shown_id(item))), ", ")}" } }
+        if found.len() == 1 {
+            if end == value.len() { return (found[0].clone(), .None) }
+            if end + 1 == value.len() { fail Failure { text: "--repo ${clean(value)} has no branch after \"@\"." } }
+            return (found[0].clone(), .Some(value[end + 1..value.len()].clone()))
+        }
+        let shorter: Option<u64> = try value[0..end].rfind("@")
+        let at = shorter ?? 0
+        if at == 0 { break }
+        end = at
+    }
+    let known = items.map(|item| if shown_id(item) == "./${item.text("name") ?? ""}" { clean(item.text("name") ?? "") } else { "${clean(item.text("name") ?? "")} (${clean(shown_id(item))})" })
+    fail Failure { text: "This project has no repository ${clean(value)}. Known repositories: ${std.text.join(known, ", ")}" }
+}
+
+pub fn chosen_repositories(names: Vec<str>, reply: Json) -> Json fails { Failure } {
+    let item = Shape.Open([part("id", any_text()), part("name", any_text()), part("source", some_text()), part("state", some_text()), optional("hidden", .Flag)])
+    let found = expect(.Fields([part("formatVersion", .Number(1)), part("scope", exactly("controlled-run-repositories")), part("repositories", .Open([part("layout", some_text()), part("repositories", list_of(item))]))]), reply)?.at("repositories")
+    if found.is("layout", "single") { fail Failure { text: "This project has one repository. Remove --repo." } }
+    let visible = found.at("repositories").items().filter(|entry| !entry.is_true("hidden"))
+    let picked: Vec<(Json, Option<str>)> = []
+    for name in names { picked.push(repository(visible, name)?) }
+    let seen: Vec<str> = []
+    let out: Vec<Json> = []
+    for (entry, branch) in picked {
+        let id = entry.text("id") ?? ""
+        let name = clean(entry.text("name") ?? "")
+        if seen.contains(id) { fail Failure { text: "--repo names $name more than once." } }
+        if !entry.is("state", "ready") { fail Failure { text: if entry.is("state", "missing") { "The folder of repository $name is missing." } else { "Repository $name is not downloaded." } } }
+        let members: Vec<(str, Json)> = [("repositoryId", quoted(id))]
+        if branch is .Some(text) { members.push(("baseBranch", quoted(text))) }
+        out.push(object(members))
+        seen.push(id)
+    }
+    .List(out)
+}

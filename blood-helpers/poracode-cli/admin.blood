@@ -5,7 +5,7 @@ namespace poracode_cli
 priv const STABLE_FOLDER: str = ".poracode"
 priv const NIGHTLY_FOLDER: str = ".poracode-nightly"
 
-pub fn administers(command: str) -> bool { match command { "providers" | "projects" | "auth" | "clients" | "pairings" | "plugins" | "mcp" | "sessions" => true, _ => false } }
+pub fn administers(command: str) -> bool { match command { "run" | "-p" | "--print" | "providers" | "projects" | "auth" | "clients" | "pairings" | "plugins" | "mcp" | "sessions" => true, _ => false } }
 
 pub fn report(reason: str, json: bool) -> i64 needs { Os } {
     let text = redacted(reason)
@@ -17,7 +17,8 @@ pub fn report(reason: str, json: bool) -> i64 needs { Os } {
         if at < line.len() { let rest = line[at + 7..line.len()].clone(); lost = lost || rest.contains("unavailable") || rest.contains("reached") }
     }
     let hint = if lost { " Start poracode serve with the same --base-dir, or run poracode doctor." } else { "" }
-    if json { say_line(object([("ok", .Bool(false)), ("error", .Str("$text$hint"))]).compact()) } else { warn_text("[poracode] ${terminal_text(text)}$hint\n") }
+    if json { say_line(object([("ok", .Bool(false)), ("error", .Str("${text.replace(LINE, "\n")}$hint"))]).compact()) }
+    else { warn_text("[poracode] ${std.text.join(text.split(LINE).map(|line| terminal_text(line)), "\n")}$hint\n") }
     1
 }
 
@@ -210,7 +211,9 @@ priv fn administer(move call: AdminCall, profile: str) needs { Sys } fails { Fai
 
 priv fn run_admin(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
     let action = if args.len() > 1 { args[1].clone() } else { "" }
-    if args[0] == "providers" && action == "custom" { run_custom_agents(args, profile)? }
+    if args[0] == "run" { run_command_for(args, profile, false)? }
+    else if args[0] == "-p" || args[0] == "--print" { let line = args.clone(); line[0] = "run"; run_command_for(line, profile, true)? }
+    else if args[0] == "providers" && action == "custom" { run_custom_agents(args, profile)? }
     else if args[0] == "sessions" && action == "export" { run_export(args, profile)? }
     else if args[0] == "projects" { run_projects(args, profile)? }
     else if is_catalog_command(args) { run_catalog(args, profile)? }

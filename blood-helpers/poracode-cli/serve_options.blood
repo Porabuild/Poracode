@@ -43,7 +43,8 @@ pub fn resolve_serve_options(options: ServeOptions, root: str, config: Json) -> 
     }
     let given = options.passthrough.clone()
     let explicit = has_flag(given, "--relay-url") || has_flag(given, "--relay-addr") || setting("PORACODE_REMOTE_RELAY_URL").is_some() || setting("PORACODE_HOSTD_RELAY_ADDR").is_some()
-    if !explicit && remote.has("relayUrl") {
+    // The private host of one task is not for other devices.
+    if !explicit && setting("PORACODE_PRIVATE_HOST").is_none() && remote.has("relayUrl") {
         let url = need(remote.text("relayUrl"), "saved relay URL is invalid")?
         if !valid_relay_url(url) { fail Failure { text: "saved relay URL must be a secure URL without credentials, query, or fragment" } }
         o.passthrough.push("--relay-url")

@@ -1,0 +1,18 @@
+namespace poracode_cli
+
+// Saved choices can name a provider that became a runtime of another one. The
+// rules of each provider stand here, and the commands know none of them.
+priv struct Moved { old: str, new: str, runtime: str }
+priv fn moved_providers() -> Vec<Moved> { [Moved { old: "cursor", new: "grok", runtime: "sdk" }] }
+
+pub fn current_runtime(choice: Json) -> Json {
+    let kind = choice.text("provider") ?? ""
+    let out = choice.clone()
+    for rule in moved_providers() {
+        if kind != rule.old && !kind.starts_with("${rule.old}:") { continue }
+        out.put("provider", .Str("${rule.new}${kind[rule.old.len()..kind.len()]}"))
+        out.put("runtimeVariant", quoted(rule.runtime))
+        out.put("version", number(2))
+    }
+    out
+}

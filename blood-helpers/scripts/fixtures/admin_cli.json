@@ -40,6 +40,67 @@
       "text.json": "{"
     }
   },
+  "0000 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": {
+            "optionId": "allow"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0000 catalogs/catalogs: plugins catalogs list": {
     "code": 0,
     "out": "Global plugin catalogs:\n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  https://git.example/a\n  alpha 1  First\n  beta  [unavailable: os, arch] \n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  /srv/c\nCatalog-managed user packages:\nalpha  enabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  activation not configured  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  disabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\n",
@@ -97,6 +158,57 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0000 defaults/defaults: -p hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        20,
+        {
+          "action": "run-directory-prepare",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi",
+          "directory": "@/work"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
   },
   "0000 exports/export: sessions export t": {
     "code": 0,
@@ -219,6 +331,108 @@
     "sent": [],
     "files": {}
   },
+  "0000 repositories/repo: run --project p --provider codex --model m1 hi --repo web": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": "web"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0000 run_lines/line: run": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Supply one quoted prompt or --prompt-stdin. Run poracode run --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0000 runs/run: run --project p --provider codex --model m1 hi": {
+    "code": 0,
+    "out": "Hello!\ntwo\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0000 stopping/login: auth login claude --method oauth": {
     "code": 1,
     "out": "",
@@ -306,6 +520,67 @@
       "text.json": "{"
     }
   },
+  "0001 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": {
+            "optionId": "deny"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0001 catalogs/catalogs: plugins catalogs list --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"global\",\"command\":{\"action\":\"catalogs-list\"},\"catalogs\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"Main\",\"source\":{\"type\":\"git\",\"url\":\"https://git.example/a\",\"re... 1330 characters, 9b4986aac49952ae574e338afaf112200c1b49142f67b6f4899d12feca9b776e",
@@ -364,6 +639,13 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0001 defaults/defaults: -p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
   },
   "0001 exports/export: sessions export t --output -": {
     "code": 0,
@@ -486,6 +768,114 @@
     "sent": [],
     "files": {}
   },
+  "0001 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo web": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": "web"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0001 run_lines/line: -p": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Supply one quoted prompt or --prompt-stdin. Run poracode run --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0001 runs/run: run --project p --provider codex --model m1 hi --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"Hel\",\"replace\":false}\n{\"formatVersion\":1,\"scop... 1321 characters, 1732a093044b66de7110c4738985a89206a014b3be718a3d47093a277debde40",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0001 stopping/login: auth login claude --method oauth": {
     "code": 1,
     "out": "",
@@ -576,6 +966,67 @@
       "text.json": "{"
     }
   },
+  "0002 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": {
+            "optionId": "deny"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0002 catalogs/catalogs: plugins catalogs add --path x/../c --yes": {
     "code": 0,
     "out": "Global plugin catalogs:\n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  https://git.example/a\n  alpha 1  First\n  beta  [unavailable: os, arch] \n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  /srv/c\nCatalog-managed user packages:\nalpha  enabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  activation not configured  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  disabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\n",
@@ -649,6 +1100,60 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0002 defaults/defaults: --print hi --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"done\",\"replace\":false}\n{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-directory-prepare",
+            "agentKind": "codex",
+            "model": "m2",
+            "effort": "high",
+            "approvalPolicy": "ask",
+            "sandboxMode": "ro",
+            "prompt": "hi",
+            "directory": "@/work"
+          }
+        }
+      ]
+    ],
+    "files": {}
   },
   "0002 exports/export: sessions export t --output out.json": {
     "code": 0,
@@ -769,6 +1274,68 @@
     "sent": [],
     "files": {}
   },
+  "0002 repositories/repo: run --project p --provider codex --model m1 hi --repo web@main --repo .": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0002 run_lines/line: run a b": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Supply one quoted prompt or --prompt-stdin. Run poracode run --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0002 runs/run: run --directory sub --provider codex --model m1 hi": {
+    "code": 0,
+    "out": "Hello!\ntwo\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "action": "run-directory-prepare",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi",
+          "directory": "@/work/sub"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0002 stopping/login: auth login claude --method oauth": {
     "code": 0,
     "out": "{\n  \"loginCompleted\": true,\n  \"provider\": {\n    \"kind\": \"claude\",\n    \"n\": 1.5\n  }\n}\n",
@@ -867,6 +1434,79 @@
       "text.json": "{"
     }
   },
+  "0003 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": {
+            "optionId": "allow"
+          }
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "22222222-2222-4222-8222-222222222222",
+          "response": {
+            "optionId": "c",
+            "optionIds": ["c", "a"]
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0003 catalogs/catalogs: plugins catalogs add --path x/../c --yes --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"global\",\"command\":{\"action\":\"catalogs-add\",\"source\":{\"type\":\"local\",\"path\":\"@/work/c\"}},\"catalogs\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"Main\",\"source\":{\"ty... 1373 characters, 4b3ea325092c917d5fcd0c3140ce7c69041b20ce8135e99065d1fd86beedbb70",
@@ -933,6 +1573,13 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0003 defaults/defaults: --print hi --format json": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
   },
   "0003 exports/export: sessions export t --output @/work/out.json": {
     "code": 0,
@@ -1051,6 +1698,66 @@
     "out": "",
     "err": "[poracode] This running owner does not support CLI administration. Upgrade it explicitly, then retry; it has been left running.\n",
     "sent": [],
+    "files": {}
+  },
+  "0003 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo web@main --repo .": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0003 run_lines/line: -p a b": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Supply one quoted prompt or --prompt-stdin. Run poracode run --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0003 runs/run: run --session thread-7 go": {
+    "code": 0,
+    "out": "x\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        19,
+        {
+          "action": "run-resume-prepare",
+          "threadId": "thread-7",
+          "prompt": "go"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
     "files": {}
   },
   "0003 stopping/sign in: mcp auth login docs": {
@@ -1179,6 +1886,70 @@
       "text.json": "{"
     }
   },
+  "0004 asking/ask: run --project p --provider codex --model m1 --interactive hi --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": {
+            "optionId": "allow"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-interactive-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          }
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0004 catalogs/catalogs: plugins catalogs add --url https://Git.Example:443/a/./b/../c%20d/~x --yes": {
     "code": 0,
     "out": "Global plugin catalogs:\n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  https://git.example/a\n  alpha 1  First\n  beta  [unavailable: os, arch] \n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  /srv/c\nCatalog-managed user packages:\nalpha  enabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  activation not configured  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  disabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\n",
@@ -1243,6 +2014,57 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0004 defaults/defaults: run hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        20,
+        {
+          "action": "run-directory-prepare",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi",
+          "directory": "@/work"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
   },
   "0004 exports/export: sessions export t": {
     "code": 0,
@@ -1375,6 +2197,70 @@
     "sent": [],
     "files": {}
   },
+  "0004 repositories/repo: run --project p --provider codex --model m1 hi --repo a@b@feat/x@1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0004 run_lines/line: run --options x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Supply one quoted prompt or --prompt-stdin. Run poracode run --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0004 runs/run: run --session thread-7 go --file a.txt --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-7\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"x\",\"replace\":false}\n{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-7\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-resume-files-prepare",
+            "threadId": "thread-7",
+            "prompt": "go",
+            "files": ["@/work/a.txt"]
+          }
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0004 stopping/export: sessions export t": {
     "code": 1,
     "out": "",
@@ -1492,6 +2378,67 @@
       "text.json": "{"
     }
   },
+  "0005 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": {
+            "optionId": "allow"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0005 catalogs/catalogs: plugins catalogs add --url https://Git.Example:443/a/./b/../c%20d/~x --yes --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"global\",\"command\":{\"action\":\"catalogs-add\",\"source\":{\"type\":\"git\",\"url\":\"https://git.example/a/c%20d/~x\"}},\"catalogs\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"... 1392 characters, 4b7156bddb7d39cf3755dcad80a7dc2dfdbbfc0a5ce4cac9e767e65344a2bda7",
@@ -1565,6 +2512,13 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0005 defaults/defaults: run hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
   },
   "0005 exports/export: sessions export t --output -": {
     "code": 0,
@@ -1696,6 +2650,72 @@
     "sent": [],
     "files": {}
   },
+  "0005 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo a@b@feat/x@1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository [redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0005 run_lines/line: -p --options x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Supply one quoted prompt or --prompt-stdin. Run poracode run --help.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0005 runs/run: run --project p --provider codex --model m1 --effort high --approval-policy ask --sandbox ro --wsl U hi": {
+    "code": 0,
+    "out": "Hello!\ntwo\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "wslDistro": "U",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0005 stopping/export: sessions export t --output o": {
     "code": 1,
     "out": "",
@@ -1816,6 +2836,67 @@
       "text.json": "{"
     }
   },
+  "0006 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "22222222-2222-4222-8222-222222222222",
+          "response": {
+            "optionId": "b"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0006 catalogs/catalogs: plugins catalogs add --url https://g.example --ref v1 --yes": {
     "code": 0,
     "out": "Global plugin catalogs:\n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  https://git.example/a\n  alpha 1  First\n  beta  [unavailable: os, arch] \n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  /srv/c\nCatalog-managed user packages:\nalpha  enabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  activation not configured  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  disabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\n",
@@ -1881,6 +2962,57 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0006 defaults/defaults: run --project p hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
   },
   "0006 exports/export: sessions export t --output out.json": {
     "code": 0,
@@ -2006,6 +3138,69 @@
     "sent": [],
     "files": {}
   },
+  "0006 repositories/repo: run --project p --provider codex --model m1 hi --repo added:1@dev": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository added:1@dev. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0006 run_lines/line: run --interactive hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0006 runs/run: run --project p --provider codex --model m1 --file a.txt --file b.txt hi": {
+    "code": 0,
+    "out": "Hello!\ntwo\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        21,
+        {
+          "action": "run-files-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi",
+          "files": ["@/work/a.txt", "@/work/b.txt"]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0006 wrong_replies/other target: sessions stop a --yes": {
     "code": 1,
     "out": "",
@@ -2094,6 +3289,68 @@
       "text.json": "{"
     }
   },
+  "0007 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": {
+            "optionId": "allow",
+            "s3cret": 1
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0007 catalogs/catalogs: plugins catalogs add --url https://g.example --ref v1 --yes --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"global\",\"command\":{\"action\":\"catalogs-add\",\"source\":{\"type\":\"git\",\"url\":\"https://g.example/\",\"ref\":\"v1\"}},\"catalogs\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"M... 1391 characters, 484ba6c7dca1ff304848530d1cc67e2518d153570332740395b11f50362fd3c0",
@@ -2160,6 +3417,13 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0007 defaults/defaults: run --project p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
   },
   "0007 exports/export: sessions export t --output @/work/out.json": {
     "code": 0,
@@ -2278,6 +3542,72 @@
     "sent": [],
     "files": {}
   },
+  "0007 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo added:1@dev": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository added:1@dev. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0007 run_lines/line: -p --interactive hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0007 runs/run: run --directory . --provider codex --model m1 --file a.txt hi --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"Hel\",\"replace\":false}\n{\"formatVersion\":1,\"scop... 1321 characters, 1732a093044b66de7110c4738985a89206a014b3be718a3d47093a277debde40",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-directory-files-prepare",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi",
+            "directory": "@/work",
+            "files": ["@/work/a.txt"]
+          }
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0007 wrong_replies/other target: sessions stop a --yes --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"The owner returned a different session; retirement was not confirmed for the requested thread.\"}\n",
@@ -2347,6 +3677,65 @@
       "sealed.json": "{\"A\": \"lc-safe:v1:x\"}",
       "text.json": "{"
     }
+  },
+  "0008 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-respond",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "requestToken": "33333333-3333-4333-8333-333333333333",
+          "response": "text"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
   },
   "0008 catalogs/catalogs: plugins catalogs add --url https://g.example/é/{x} --yes": {
     "code": 0,
@@ -2420,6 +3809,57 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0008 defaults/defaults: run --provider codex hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        20,
+        {
+          "action": "run-directory-prepare",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi",
+          "directory": "@/work"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
   },
   "0008 exports/export: sessions export t": {
     "code": 0,
@@ -2587,6 +4027,124 @@
     "sent": [],
     "files": {}
   },
+  "0008 repositories/repo: run --project p --provider codex --model m1 hi --repo ./web": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": "web"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0008 run_lines/line: run --interactive --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --interactive requires a quoted prompt and terminal input; remove --options and --prompt-stdin.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0008 runs/run: run --project p --provider codex --model m1 hi": {
+    "code": 0,
+    "out": "ab\nc\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 1
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 3
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0008 wrong_replies/other target: sessions rename a --title New": {
     "code": 1,
     "out": "",
@@ -2661,6 +4219,56 @@
       "text.json": "{"
     }
   },
+  "0009 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 1,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0009 catalogs/catalogs: plugins catalogs add --url https://g.example/é/{x} --yes --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"global\",\"command\":{\"action\":\"catalogs-add\",\"source\":{\"type\":\"git\",\"url\":\"https://g.example/%C3%A9/%7Bx%7D\"}},\"catalogs\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\"... 1394 characters, 676548c62316b825fe747bedbb52cc6fa638454a2ec19eca73e9b6b44f4c28da",
@@ -2734,6 +4342,22 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0009 defaults/defaults: run --provider codex hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No saved --approval-policy is available. No saved --sandbox value is available. Specify an advertised value before running.\nAdvertised --approval-policy choices: ask (Ask), never (Never)\nAdvertised --sandbox choices: ro (Read only)\n",
+    "sent": [
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ]
+    ],
+    "files": {}
   },
   "0009 exports/export: sessions export t --output -": {
     "code": 0,
@@ -2901,6 +4525,111 @@
     "sent": [],
     "files": {}
   },
+  "0009 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo ./web": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": "web"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0009 run_lines/line: -p --interactive --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --interactive requires a quoted prompt and terminal input; remove --options and --prompt-stdin.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0009 runs/run: run --project p --provider codex --model m1 hi": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0009 wrong_replies/other target: sessions rename a --title New --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"The owner returned a different session change. Inspect sessions inspect before retrying; no success was printed.\"}\n",
@@ -2990,6 +4719,56 @@
       "text.json": "{"
     }
   },
+  "0010 asking/ask: run --project p --provider codex --model m1 --interactive hi": {
+    "code": 1,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-interactive-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        23,
+        {
+          "action": "run-request-read",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0010 catalogs/catalogs: plugins catalogs inspect 11111111-1111-4111-8111-111111111111": {
     "code": 0,
     "out": "Global plugin catalogs:\n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  https://git.example/a\n  alpha 1  First\n  beta  [unavailable: os, arch] \n11111111-1111-4111-8111-111111111111  Main  2 entries  revision abc\n  /srv/c\nCatalog-managed user packages:\nalpha  enabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  activation not configured  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\nalpha  disabled  abababababababababababababababababababababababababababababababab  catalog 11111111-1111-4111-8111-111111111111\n",
@@ -3051,6 +4830,56 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0010 defaults/defaults: -p hi --model m1 --approval-policy never --sandbox ro": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        20,
+        {
+          "action": "run-directory-prepare",
+          "agentKind": "codex",
+          "model": "m1",
+          "approvalPolicy": "never",
+          "sandboxMode": "ro",
+          "prompt": "hi",
+          "directory": "@/work"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
   },
   "0010 exports/export: sessions export t --output out.json": {
     "code": 0,
@@ -3219,6 +5048,68 @@
     "sent": [],
     "files": {}
   },
+  "0010 repositories/repo: run --project p --provider codex --model m1 hi --repo ./libs/a@z": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository .[redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0010 run_lines/line: run --interactive --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --interactive requires a quoted prompt and terminal input; remove --options and --prompt-stdin.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0010 runs/run: run --project p --provider codex --model m1 --prompt-stdin": {
+    "code": 0,
+    "out": "x\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "a prompt é\n"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0010 wrong_replies/other target: sessions archive a --yes": {
     "code": 1,
     "out": "",
@@ -3307,6 +5198,46 @@
       "text.json": "{"
     }
   },
+  "0011 asking/stop: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0011 catalogs/catalogs: plugins catalogs inspect 11111111-1111-4111-8111-111111111111 --json": {
     "code": 0,
     "out": "{\"formatVersion\":1,\"scope\":\"global\",\"command\":{\"action\":\"catalogs-inspect\",\"catalogId\":\"11111111-1111-4111-8111-111111111111\"},\"catalogs\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"Main\",\"s... 1384 characters, fa698c7135c6209f75f1f727cf4d196fe626d4b9bff072ef7ff01c063887459d",
@@ -3369,6 +5300,13 @@
     "files": {
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
+  },
+  "0011 defaults/defaults: -p hi --model m1 --approval-policy never --sandbox ro": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
   },
   "0011 exports/export: sessions export t --output @/work/out.json": {
     "code": 0,
@@ -3537,6 +5475,35 @@
     "sent": [],
     "files": {}
   },
+  "0011 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo ./libs/a@z": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository .[redacted]. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0011 run_lines/line: -p --interactive --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --interactive requires a quoted prompt and terminal input; remove --options and --prompt-stdin.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0011 runs/run: run --project p --provider codex --model m1 --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  },\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
   "0011 wrong_replies/other target: sessions archive a --yes --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"The owner returned a different session change. Inspect sessions inspect before retrying; no success was printed.\"}\n",
@@ -3671,6 +5638,22 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0012 defaults/defaults: -p hi --model m1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No saved --approval-policy is available. No saved --sandbox value is available. Specify an advertised value before running.\nAdvertised --approval-policy choices: ask (Ask), never (Never)\nAdvertised --sandbox choices: ro (Read only)\n",
+    "sent": [
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0012 exports/export: sessions export t --output there.json": {
     "code": 1,
     "out": "",
@@ -3737,6 +5720,35 @@
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Invalid or unavailable host control response.\"}\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0012 repositories/repo: run --project p --provider codex --model m1 hi --repo same": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo same matches 2 repositories. Use an id: ./x, ./y\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0012 run_lines/line: run --repo   hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH].\n",
+    "sent": [],
+    "files": {}
+  },
+  "0012 runs/run: run --project p --provider codex --model m1 --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },
@@ -3864,6 +5876,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0013 defaults/defaults: -p hi --model m1": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0013 exports/export: sessions export t --output none/out.json": {
     "code": 1,
     "out": "",
@@ -3928,6 +5947,35 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Invalid or unavailable host control response.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0013 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo same": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo same matches 2 repositories. Use an id: ./x, ./y\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0013 run_lines/line: -p --repo   hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH].\n",
+    "sent": [],
+    "files": {}
+  },
+  "0013 runs/run: run --project p --provider codex --model m1 --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },
@@ -4039,6 +6087,22 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0014 defaults/defaults: -p hi --approval-policy bad --sandbox worse": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --approval-policy bad is not advertised. --sandbox worse is not advertised. Specify an advertised value before running.\nAdvertised --approval-policy choices: ask (Ask), never (Never)\nAdvertised --sandbox choices: ro (Read only)\n",
+    "sent": [
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0014 exports/export: sessions export t --output o": {
     "code": 1,
     "out": "",
@@ -4120,6 +6184,75 @@
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Invalid or unavailable host control response.\"}\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0014 repositories/repo: run --project p --provider codex --model m1 hi --repo ./x": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": "x"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0014 run_lines/line: run --repo @x hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0014 runs/run: run --project p --provider codex --model m1 --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The encoded data was not valid for encoding utf-8\n",
     "sent": [],
     "files": {}
   },
@@ -4241,6 +6374,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0015 defaults/defaults: -p hi --approval-policy bad --sandbox worse": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0015 exports/export: sessions export t --output o": {
     "code": 1,
     "out": "",
@@ -4331,6 +6471,78 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0015 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo ./x": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": "x"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0015 run_lines/line: -p --repo @x hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0015 runs/run: run --project p --provider codex --model m1 --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 16384,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=16384 characters\"\n  }\n]\n",
+    "sent": [],
     "files": {}
   },
   "0015 wrong_replies/other target: mcp enable a --json": {
@@ -4443,6 +6655,22 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0016 defaults/defaults: -p hi --provider pi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No saved --approval-policy is available. No saved --sandbox value is available. Specify an advertised value before running.\nAdvertised --approval-policy choices: ask (Ask), never (Never)\nAdvertised --sandbox choices: ro (Read only)\n",
+    "sent": [
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "pi",
+          "action": "run-directory-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0016 exports/export: sessions export u --output o": {
     "code": 1,
     "out": "",
@@ -4513,6 +6741,35 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0016 repositories/repo: run --project p --provider codex --model m1 hi --repo web@": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository web@. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0016 run_lines/line: run --repo a --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo is for a task, not --options.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0016 runs/run: run --project p --provider codex --model m1 --prompt-stdin": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Run prompt stdin exceeds 64 KiB.\n",
+    "sent": [],
     "files": {}
   },
   "0016 wrong_replies/other target: mcp enable a": {
@@ -4626,6 +6883,22 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0017 defaults/defaults: -p hi --provider pi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No saved --approval-policy is available. No saved --sandbox value is available. Specify an advertised value before running.\nAdvertised --approval-policy choices: ask (Ask), never (Never)\nAdvertised --sandbox choices: ro (Read only)\n",
+    "sent": [
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "pi",
+          "action": "run-directory-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0017 exports/export: sessions export t --output o": {
     "code": 1,
     "out": "",
@@ -4707,6 +6980,68 @@
     "out": "",
     "err": "[poracode] Invalid or unavailable host control response.\n",
     "sent": [],
+    "files": {}
+  },
+  "0017 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo web@": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository web@. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0017 run_lines/line: -p --repo a --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo is for a task, not --options.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0017 runs/run ended: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "part\n",
+    "err": "[poracode] The model\\u000afailed. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
     "files": {}
   },
   "0017 wrong_replies/other target: mcp enable a --json": {
@@ -4847,6 +7182,58 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0018 defaults/defaults: -p hi --effort low --file a.txt": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        21,
+        {
+          "action": "run-directory-files-prepare",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "low",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi",
+          "directory": "@/work",
+          "files": ["@/work/a.txt"]
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0018 exports/export: sessions export t --output o": {
     "code": 1,
     "out": "",
@@ -4928,6 +7315,71 @@
     "out": "{\"ok\":false,\"error\":\"Invalid or unavailable host control response.\"}\n",
     "err": "",
     "sent": [],
+    "files": {}
+  },
+  "0018 repositories/repo: run --project p --provider codex --model m1 hi --repo none@x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository none@x. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0018 run_lines/line: run --file  hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --file requires a native regular file path.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0018 runs/run ended: run --project p --provider codex --model m1 hi --format json": {
+    "code": 1,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"part\",\"replace\":false}\n{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"failed\",\"historyCommitted\":true,\"retirementConfirmed\":true,\"error\":\"The model\\nfailed.\"}\n",
+    "err": "[poracode] The model\\u000afailed. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
+        }
+      ]
+    ],
     "files": {}
   },
   "0018 wrong_replies/other target: mcp remove a --yes": {
@@ -5068,6 +7520,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0019 defaults/defaults: -p hi --effort low --file a.txt": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0019 exports/export: sessions export t --output o": {
     "code": 1,
     "out": "",
@@ -5154,6 +7613,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0019 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo none@x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository none@x. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0019 run_lines/line: -p --file  hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --file requires a native regular file path.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0019 runs/run ended: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "part\n",
+    "err": "[poracode] CLI run ended as blocked. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -5266,6 +7787,59 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0020 defaults/defaults: run --project p --wsl U hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "wslDistro": "U",
+          "action": "run-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "wslDistro": "U",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0020 exports/export: sessions export t --output o": {
     "code": 1,
     "out": "",
@@ -5352,6 +7926,71 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0020 repositories/repo: run --project p --provider codex --model m1 hi --repo gone": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The folder of repository gone is missing.\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0020 run_lines/line: run --file a --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --file is for a task, not --options. Inspect options without file arguments first.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0020 runs/run ended: run --project p --provider codex --model m1 hi --format json": {
+    "code": 1,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"part\",\"replace\":false}\n{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"blocked\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "[poracode] CLI run ended as blocked. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
         }
       ]
     ],
@@ -5465,6 +8104,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0021 defaults/defaults: run --project p --wsl U hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0021 exports/export: sessions export t": {
     "code": 1,
     "out": "",
@@ -5525,6 +8171,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0021 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo gone": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The folder of repository gone is missing.\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0021 run_lines/line: -p --file a --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --file is for a task, not --options. Inspect options without file arguments first.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0021 runs/run ended: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "part\n",
+    "err": "[poracode] CLI run ended as completed. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -5639,6 +8347,57 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0022 defaults/defaults: -p hi --directory sub": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work/sub",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        20,
+        {
+          "action": "run-directory-prepare",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi",
+          "directory": "@/work/sub"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0022 exports/export: sessions export": {
     "code": 1,
     "out": "",
@@ -5691,6 +8450,71 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0022 repositories/repo: run --project p --provider codex --model m1 hi --repo sub": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Repository sub is not downloaded.\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0022 run_lines/line: run --format xml hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Run format must be text or json (NDJSON).\n",
+    "sent": [],
+    "files": {}
+  },
+  "0022 runs/run ended: run --project p --provider codex --model m1 hi --format json": {
+    "code": 1,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"part\",\"replace\":false}\n{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":false,\"retirementConfirmed\":true}\n",
+    "err": "[poracode] CLI run ended as completed. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
         }
       ]
     ],
@@ -5795,6 +8619,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0023 defaults/defaults: -p hi --directory sub": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0023 exports/export: sessions export a b": {
     "code": 1,
     "out": "",
@@ -5847,6 +8678,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0023 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo sub": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Repository sub is not downloaded.\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0023 run_lines/line: -p --format xml hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Run format must be text or json (NDJSON).\n",
+    "sent": [],
+    "files": {}
+  },
+  "0023 runs/run ended: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "part\n",
+    "err": "[poracode] CLI run ended as completed. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -5947,6 +8840,59 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0024 defaults/defaults: run --project p hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "runtimeVariant": "sdk",
+          "action": "run-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "runtimeVariant": "sdk",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0024 exports/export: sessions export a --output  ": {
     "code": 1,
     "out": "",
@@ -6000,6 +8946,71 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0024 repositories/repo: run --project p --provider codex --model m1 hi --repo no": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository no. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0024 run_lines/line: run --session s --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] run --session uses the saved session's exact project, provider, environment and configuration. Remove target/configuration overrides and --options.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0024 runs/run ended: run --project p --provider codex --model m1 hi --format json": {
+    "code": 1,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"text.delta\",\"itemId\":\"a\",\"text\":\"part\",\"replace\":false}\n{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":false}\n",
+    "err": "[poracode] CLI run ended as completed. Run sessions inspect thread-1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        24,
+        {
+          "action": "run-tool-events-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          }
         }
       ]
     ],
@@ -6113,6 +9124,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0025 defaults/defaults: run --project p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0025 exports/export: sessions export a --output": {
     "code": 1,
     "out": "",
@@ -6174,6 +9192,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0025 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo no": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository no. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0025 run_lines/line: -p --session s --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --print cannot be combined with --session. Use poracode run --session instead.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0025 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The owner sent output after CLI run completion.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -6280,6 +9360,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0026 defaults/defaults: run --project p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0026 exports/export: sessions export a --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Unknown option '--json'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--json\\\"\"}\n",
@@ -6333,6 +9420,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0026 repositories/repo: run --project p --provider codex --model m1 hi --repo web --repo ./web": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo names web more than once.\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0026 run_lines/line: run --session s --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] run --session uses the saved session's exact project, provider, environment and configuration. Remove target/configuration overrides and --options.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0026 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] CLI output cursor mismatch. Output was not accepted.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -6439,6 +9588,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0027 defaults/defaults: run --project p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0027 helping/help: auth list -h": {
     "code": 0,
     "out": "Usage: poracode auth list [--wsl DISTRO] [--json]\n  Show the selected environment's installed-provider/auth summaries and saved profiles; use auth accounts for adapter-owned account inventory.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -6485,6 +9641,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0027 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo web --repo ./web": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --repo names web more than once.\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0027 run_lines/line: -p --session s --options": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --print cannot be combined with --options.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0027 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The owner returned a different CLI run. No output was accepted.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -6597,6 +9815,59 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0028 defaults/defaults: run --project p hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "grok",
+          "runtimeVariant": "sdk",
+          "action": "run-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "grok",
+          "runtimeVariant": "sdk",
+          "model": "m1",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0028 helping/help: auth accounts --help": {
     "code": 0,
     "out": "Usage: poracode auth accounts [PROVIDER] [--wsl DISTRO] [--json]\n  List public adapter-owned credential IDs for the exact provider/native-or-WSL identity. A terminal can choose the provider; scripts require its ID.\n  Runtime-specific inventories refuse. No credential values, universal account switch or rename are available.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -6645,6 +9916,108 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0028 repositories/repo: run --project p --provider codex --model m1 hi --repo root": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-prepare",
+            "projectId": "p",
+            "agentKind": "codex",
+            "model": "m1",
+            "prompt": "hi"
+          },
+          "repositories": [
+            {
+              "repositoryId": ""
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0028 run_lines/line: run --session s --repo r hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] run --session uses the saved session's exact project, provider, environment and configuration. Remove target/configuration overrides and --options.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0028 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The CLI run did not confirm matching output, history and retirement.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -6758,6 +10131,59 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0029 defaults/defaults: run --project p hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "grok:work",
+          "runtimeVariant": "sdk",
+          "action": "run-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "grok:work",
+          "runtimeVariant": "sdk",
+          "model": "gone",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0029 helping/help: auth accounts -h": {
     "code": 0,
     "out": "Usage: poracode auth accounts [PROVIDER] [--wsl DISTRO] [--json]\n  List public adapter-owned credential IDs for the exact provider/native-or-WSL identity. A terminal can choose the provider; scripts require its ID.\n  Runtime-specific inventories refuse. No credential values, universal account switch or rename are available.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -6806,6 +10232,111 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0029 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo root": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run\",\"runId\":\"11111111-1111-4111-8111-111111111111\",\"threadId\":\"thread-1\",\"type\":\"run.finished\",\"state\":\"completed\",\"historyCommitted\":true,\"retirementConfirmed\":true}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-tool-events-prepare",
+            "command": {
+              "action": "run-prepare",
+              "projectId": "p",
+              "agentKind": "codex",
+              "model": "m1",
+              "prompt": "hi"
+            }
+          },
+          "repositories": [
+            {
+              "repositoryId": ""
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0029 run_lines/line: -p --session s --repo r hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --print cannot be combined with --session. Use poracode run --session instead.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0029 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] CLI run cleanup was not confirmed. Inspect the retained session and doctor output.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -6908,6 +10439,22 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0030 defaults/defaults: run --project p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --approval-policy old is not advertised. Specify an advertised value before running.\nAdvertised --approval-policy choices: ask (Ask), never (Never)\nAdvertised --sandbox choices: ro (Read only)\n",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0030 helping/help: auth methods --help": {
     "code": 0,
     "out": "Usage: poracode auth methods [PROVIDER] [--runtime ID] [--wsl DISTRO] [--json]\n  Inspect advertised authentication methods, environment variable names, terminal-login and logout support without starting login.\n  A terminal can choose the provider; scripts and --json require its exact ID.\n  --wsl selects that exact distribution; omitting it selects native. --runtime selects an advertised runtime, without account fallback.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -6954,6 +10501,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0030 repositories/repo: run --project p --provider codex --model m1 hi --repo bad\u0007name": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository bad?name. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0030 run_lines/line: run --options --model m --project p --provider c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] run --options accepts the project/directory, provider, selected environment and output format only.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0030 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] CLI run cleanup was not confirmed. Inspect the retained session and doctor output.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -7057,6 +10666,13 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0031 defaults/defaults: run --project p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly.\n",
+    "sent": [],
+    "files": {}
+  },
   "0031 helping/help: auth methods -h": {
     "code": 0,
     "out": "Usage: poracode auth methods [PROVIDER] [--runtime ID] [--wsl DISTRO] [--json]\n  Inspect advertised authentication methods, environment variable names, terminal-login and logout support without starting login.\n  A terminal can choose the provider; scripts and --json require its exact ID.\n  --wsl selects that exact distribution; omitting it selects native. --runtime selects an advertised runtime, without account fallback.\n  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n  --base-dir PATH selects the same profile for every command.\n",
@@ -7103,6 +10719,46 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0031 repositories/repo: run --project p --provider codex --model m1 hi --format json --repo bad\u0007name": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has no repository bad?name. Known repositories: root (.), web, a@b (./libs/a), extra (added:1), same (./x), same (./y), gone, sub\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0031 run_lines/line: -p --options --model m --project p --provider c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] --print cannot be combined with --options.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0031 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown model m1.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
         }
       ]
     ],
@@ -7223,6 +10879,57 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0032 defaults/defaults: run --project p hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m2",
+          "effort": "high",
+          "approvalPolicy": "ask",
+          "sandboxMode": "ro",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0032 helping/help: auth login --help": {
     "code": 0,
     "out": "Usage: poracode auth login [PROVIDER] [--method ID] [--runtime ID] [--wsl DISTRO] [--json]\n  A terminal can choose an installed provider and its advertised method, respecting the preferred terminal fl... 768 characters, 3e9eb607a3c6a6e973e6556c92edfc8505394e82db0fbc741180ccd36351d7ba",
@@ -7278,6 +10985,68 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0032 repositories/repo: run --project p --provider codex --model m1 hi --repo web": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] This project has one repository. Remove --repo.\n",
+    "sent": [
+      [
+        25,
+        {
+          "projectId": "p",
+          "action": "run-repositories"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0032 run_lines/line: run --project p --directory . --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --directory or --project, not both.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0032 runs/run odd: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] It cannot start.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -7391,6 +11160,54 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0033 defaults/defaults: run --project p --provider codex hi": {
+    "code": 0,
+    "out": "done\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0033 helping/help: auth login -h": {
     "code": 0,
     "out": "Usage: poracode auth login [PROVIDER] [--method ID] [--runtime ID] [--wsl DISTRO] [--json]\n  A terminal can choose an installed provider and its advertised method, respecting the preferred terminal fl... 768 characters, 3e9eb607a3c6a6e973e6556c92edfc8505394e82db0fbc741180ccd36351d7ba",
@@ -7446,6 +11263,94 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0033 repositories/repo: -p hi --provider codex --model m1 --approval-policy ask --sandbox ro --repo web": {
+    "code": 0,
+    "out": "",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        20,
+        {
+          "directory": "@/work",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        25,
+        {
+          "directory": "@/work",
+          "action": "run-repositories"
+        }
+      ],
+      [
+        25,
+        {
+          "action": "run-repositories-prepare",
+          "command": {
+            "action": "run-directory-prepare",
+            "agentKind": "codex",
+            "model": "m1",
+            "approvalPolicy": "ask",
+            "sandboxMode": "ro",
+            "prompt": "hi",
+            "directory": "@/work"
+          },
+          "repositories": [
+            {
+              "repositoryId": "web"
+            }
+          ]
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0033 run_lines/line: -p --project p --directory . --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --directory or --project, not both.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0033 runs/run odd: run --session thread-7 go": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The owner returned a different saved session. No start or cancellation was submitted.\n",
+    "sent": [
+      [
+        19,
+        {
+          "action": "run-resume-prepare",
+          "threadId": "thread-7",
+          "prompt": "go"
         }
       ]
     ],
@@ -7558,6 +11463,22 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0034 defaults/defaults: run --project p --provider codex hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] No models are available for provider codex. Run poracode providers list.\n",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0034 helping/help: auth logout --help": {
     "code": 0,
     "out": "Usage: poracode auth logout [PROVIDER] [--credential ID] [--runtime ID] [--wsl DISTRO] [--json]\n  Use the provider's supported logout, or remove an exact credential ID returned by auth accounts for th... 746 characters, 0567e1d01c66f3f2cf84ef8f7d5e28a2e1024c5da19acdaa1e7eff41265fe8f7",
@@ -7611,6 +11532,31 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0034 run_lines/line: run --directory  --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Specify a directory path; use . for the current directory.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0034 runs/run odd: run --directory sub --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The owner returned a different or disabled directory project. No run was started.\n",
+    "sent": [
+      [
+        20,
+        {
+          "action": "run-directory-prepare",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi",
+          "directory": "@/work/sub"
         }
       ]
     ],
@@ -7716,6 +11662,23 @@
       "s.json": "{\"id\": \"thread-1\", \"name\": \"D\", \"transport\": {\"type\": \"stdio\", \"command\": \"run\"}}"
     }
   },
+  "0035 defaults/defaults: run --project p hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The owner did not confirm the requested runtime. Update the owner and try again.\n",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "runtimeVariant": "sdk",
+          "action": "run-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0035 helping/help: auth logout -h": {
     "code": 0,
     "out": "Usage: poracode auth logout [PROVIDER] [--credential ID] [--runtime ID] [--wsl DISTRO] [--json]\n  Use the provider's supported logout, or remove an exact credential ID returned by auth accounts for th... 746 characters, 0567e1d01c66f3f2cf84ef8f7d5e28a2e1024c5da19acdaa1e7eff41265fe8f7",
@@ -7769,6 +11732,85 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0035 run_lines/line: -p --directory  --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Specify a directory path; use . for the current directory.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0035 runs/run big: run --project p --provider codex --model m1 hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Text output exceeds 1 MiB. Use --format json to stream larger output.\n",
+    "sent": [
+      [
+        15,
+        {
+          "action": "run-cancel",
+          "runId": "11111111-1111-4111-8111-111111111111"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-prepare",
+          "projectId": "p",
+          "agentKind": "codex",
+          "model": "m1",
+          "prompt": "hi"
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 0
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 1
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 2
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 3
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-read",
+          "runId": "11111111-1111-4111-8111-111111111111",
+          "cursor": 131
+        }
+      ],
+      [
+        15,
+        {
+          "action": "run-start",
+          "runId": "11111111-1111-4111-8111-111111111111"
         }
       ]
     ],
@@ -7919,6 +11961,29 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0036 run_lines/line: run --directory . --wsl U --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Controlled directory runs require a native directory. Use the selected WSL distro's supported terminal workflow; no project was registered or native fallback attempted.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0036 runs/choices: run --options --project p --provider codex": {
+    "code": 0,
+    "out": "Models:\n  m1  Model\\u00091 (effort: low, high)\n  m2  Two\nApproval policies:\n  ask  Ask\n  never  Never\nSandbox modes:\n  ro  Read only\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
         }
       ]
     ],
@@ -8086,6 +12151,29 @@
     ],
     "files": {}
   },
+  "0037 run_lines/line: -p --directory . --wsl U --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Controlled directory runs require a native directory. Use the selected WSL distro's supported terminal workflow; no project was registered or native fallback attempted.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0037 runs/choices: run --options --project p --provider codex --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run-options\",\"projectId\":\"p\",\"agentKind\":\"codex\",\"models\":[{\"id\":\"m1\",\"label\":\"Model\\t1\",\"efforts\":[\"low\",\"high\"]},{\"id\":\"m2\",\"label\":\"Two\",\"efforts\":[]}],\"approvalPolicies\":[{\"id\":\"ask\",\"label\":\"Ask\"},{\"id\":\"never\",\"label\":\"Never\"}],\"sandboxModes\":[{\"id\":\"ro\",\"label\":\"Read only\"}]}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0037 wrong_replies/odd reply: auth methods a": {
     "code": 1,
     "out": "",
@@ -8233,6 +12321,29 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0038 run_lines/line: run --project p --directory . hi --provider c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --directory or --project, not both.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0038 runs/choices: run --options --directory sub --provider codex": {
+    "code": 0,
+    "out": "Models:\n  m1  Model\\u00091 (effort: low, high)\n  m2  Two\nApproval policies:\n  ask  Ask\n  never  Never\nSandbox modes:\n  ro  Read only\n",
+    "err": "",
+    "sent": [
+      [
+        20,
+        {
+          "directory": "@/work/sub",
+          "agentKind": "codex",
+          "action": "run-directory-options"
         }
       ]
     ],
@@ -8433,6 +12544,29 @@
     ],
     "files": {}
   },
+  "0039 run_lines/line: -p --project p --directory . hi --provider c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Choose --directory or --project, not both.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0039 runs/choices: run --options --directory sub --provider codex --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run-options\",\"projectId\":\"p\",\"agentKind\":\"codex\",\"models\":[{\"id\":\"m1\",\"label\":\"Model\\t1\",\"efforts\":[\"low\",\"high\"]},{\"id\":\"m2\",\"label\":\"Two\",\"efforts\":[]}],\"approvalPolicies\":[{\"id\":\"ask\",\"label\":\"Ask\"},{\"id\":\"never\",\"label\":\"Never\"}],\"sandboxModes\":[{\"id\":\"ro\",\"label\":\"Read only\"}]}\n",
+    "err": "",
+    "sent": [
+      [
+        20,
+        {
+          "directory": "@/work/sub",
+          "agentKind": "codex",
+          "action": "run-directory-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0039 wrong_replies/odd reply: providers list": {
     "code": 1,
     "out": "",
@@ -8561,6 +12695,30 @@
     ],
     "files": {}
   },
+  "0040 run_lines/line: run --wsl U hi --provider c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Controlled directory runs require a native directory. Use the selected WSL distro's supported terminal workflow; no project was registered or native fallback attempted.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0040 runs/choices: run --options --project p --provider codex --wsl U": {
+    "code": 0,
+    "out": "Models:\n  m1  Model\\u00091 (effort: low, high)\n  m2  Two\nApproval policies:\n  ask  Ask\n  never  Never\nSandbox modes:\n  ro  Read only\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "wslDistro": "U",
+          "action": "run-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0041 accounts/accounts: mcp auth status  --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Usage: poracode mcp auth status|logout SERVER_ID [--yes (logout)] [--json].\"}\n",
@@ -8669,6 +12827,30 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0041 run_lines/line: -p --wsl U hi --provider c": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Controlled directory runs require a native directory. Use the selected WSL distro's supported terminal workflow; no project was registered or native fallback attempted.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0041 runs/choices: run --options --project p --provider codex --wsl U --format json": {
+    "code": 0,
+    "out": "{\"formatVersion\":1,\"scope\":\"controlled-run-options\",\"projectId\":\"p\",\"agentKind\":\"codex\",\"models\":[{\"id\":\"m1\",\"label\":\"Model\\t1\",\"efforts\":[\"low\",\"high\"]},{\"id\":\"m2\",\"label\":\"Two\",\"efforts\":[]}],\"approvalPolicies\":[{\"id\":\"ask\",\"label\":\"Ask\"},{\"id\":\"never\",\"label\":\"Never\"}],\"sandboxModes\":[{\"id\":\"ro\",\"label\":\"Read only\"}]}\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "wslDistro": "U",
+          "action": "run-options"
         }
       ]
     ],
@@ -8809,6 +12991,29 @@
     ],
     "files": {}
   },
+  "0042 run_lines/line: run --bogus hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '--bogus'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--bogus\"\n",
+    "sent": [],
+    "files": {}
+  },
+  "0042 runs/choices: run --options --project p --provider codex": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The owner returned options for a different provider.\n",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0043 accounts/accounts: mcp auth status docs --yes --json": {
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Unknown option '--yes'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--yes\\\"\"}\n",
@@ -8918,6 +13123,29 @@
         {
           "action": "sessions-list",
           "limit": 50
+        }
+      ]
+    ],
+    "files": {}
+  },
+  "0043 run_lines/line: -p --bogus hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Unknown option '--bogus'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--bogus\"\n",
+    "sent": [],
+    "files": {}
+  },
+  "0043 runs/choices: run --options --project p --provider codex": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] The owner returned options for a different execution target.\n",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
         }
       ]
     ],
@@ -9053,6 +13281,29 @@
     ],
     "files": {}
   },
+  "0044 run_lines/line: run --model": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Option '--model <value>' argument missing\n",
+    "sent": [],
+    "files": {}
+  },
+  "0044 runs/choices: run --options --project p --provider codex": {
+    "code": 0,
+    "out": "Models:\nApproval policies:\nSandbox modes:\n",
+    "err": "",
+    "sent": [
+      [
+        15,
+        {
+          "projectId": "p",
+          "agentKind": "codex",
+          "action": "run-options"
+        }
+      ]
+    ],
+    "files": {}
+  },
   "0045 accounts/accounts: mcp auth status docs": {
     "code": 1,
     "out": "",
@@ -9183,6 +13434,13 @@
     ],
     "files": {}
   },
+  "0045 run_lines/line: -p --model": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] Option '--model <value>' argument missing\n",
+    "sent": [],
+    "files": {}
+  },
   "0046 accounts/accounts: mcp auth logout docs": {
     "code": 0,
     "out": "Cleared saved user MCP OAuth credentials for docs.\nShared slot: docs. Configuration, plugin/provider accounts and running sessions were retained.\nThe configured Authorization header remains active; change it with mcp configure if needed.\n",
@@ -9293,6 +13551,13 @@
     ],
     "files": {}
   },
+  "0046 run_lines/line: run --json hi": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unknown option '--json'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--json\\\"\"}\n",
+    "err": "",
+    "sent": [],
+    "files": {}
+  },
   "0047 accounts/accounts: mcp auth logout docs": {
     "code": 1,
     "out": "",
@@ -9383,6 +13648,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Current Poracode host control is unavailable for this profile. Start poracode serve with the same --base-dir, or run poracode doctor.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0047 run_lines/line: -p --json hi": {
+    "code": 1,
+    "out": "{\"ok\":false,\"error\":\"Unknown option '--json'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \\\"--json\\\"\"}\n",
+    "err": "",
     "sent": [],
     "files": {}
   },
@@ -9482,6 +13754,13 @@
     "sent": [],
     "files": {}
   },
+  "0048 run_lines/line: run --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"projectId\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
   "0049 accounts/accounts: plugins accounts logout alpha --server one --account 11111111-1111-4111-8111-111111111111": {
     "code": 1,
     "out": "",
@@ -9565,6 +13844,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] PORACODE_BASE_DIR selects the original profile namespace, not an owned .host-v1 root. Use the namespace recorded in host-root.json to avoid nesting data roots.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0049 run_lines/line: run --project  --provider c --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"projectId\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },
@@ -9660,6 +13946,13 @@
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"PORACODE_BASE_DIR selects the original profile namespace, not an owned .host-v1 root. Use the namespace recorded in host-root.json to avoid nesting data roots.\"}\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0050 run_lines/line: run --project p --provider  --model m hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"agentKind\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },
@@ -9764,6 +14057,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] A filesystem root cannot be a Poracode profile namespace.\n",
+    "sent": [],
+    "files": {}
+  },
+  "0051 run_lines/line: run --project p --provider c --model  hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"model\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },
@@ -9897,6 +14197,13 @@
     "sent": [],
     "files": {}
   },
+  "0052 run_lines/line: run --project p --provider c --model mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 256,\n    \"inclusive\": true,\n    \"path\": [\n      \"model\"\n    ],\n    \"message\": \"Too big: expected string to have <=256 characters\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
   "0053 accounts/sign in: mcp auth login docs": {
     "code": 1,
     "out": "",
@@ -10025,6 +14332,13 @@
     ],
     "files": {}
   },
+  "0053 run_lines/line: run --session  hi": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"threadId\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
   "0054 accounts/sign in: mcp auth login docs": {
     "code": 1,
     "out": "",
@@ -10151,6 +14465,13 @@
         }
       ]
     ],
+    "files": {}
+  },
+  "0054 run_lines/line: run --options --project p": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"agentKind\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]\n",
+    "sent": [],
     "files": {}
   },
   "0055 accounts/sign in: mcp auth login docs": {
@@ -10285,6 +14606,13 @@
     "sent": [],
     "files": {}
   },
+  "0055 run_lines/line: run --project p --provider codex --model m1 --file f --file f --file f --file f --file f --file f -": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"array\",\n    \"code\": \"too_big\",\n    \"maximum\": 16,\n    \"inclusive\": true,\n    \"path\": [\n      \"files\"\n    ],\n    \"message\": \"Too big: expected array to have <=16 items\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
   "0056 accounts/sign in: mcp auth login docs": {
     "code": 1,
     "out": "",
@@ -10397,6 +14725,13 @@
     "sent": [],
     "files": {}
   },
+  "0056 run_lines/line: run --project p --provider codex --model m1  ": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
+    "sent": [],
+    "files": {}
+  },
   "0057 accounts/sign in: mcp auth login docs": {
     "code": 1,
     "out": "",
@@ -10490,6 +14825,13 @@
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Usage: --base-dir <profile namespace path> (once).\"}\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0057 run_lines/line: run --project p --provider codex --model m1 /help": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },
@@ -10615,6 +14957,13 @@
     "code": 1,
     "out": "{\"ok\":false,\"error\":\"Usage: --base-dir <profile namespace path> (once).\"}\n",
     "err": "",
+    "sent": [],
+    "files": {}
+  },
+  "0058 run_lines/line: run --project p --provider codex --model m1   /x": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"code\": \"custom\",\n    \"path\": [],\n    \"message\": \"Run requires a plain prompt. Use an interactive client for slash commands.\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },
@@ -10749,6 +15098,13 @@
     "code": 1,
     "out": "",
     "err": "[poracode] Usage: --base-dir <profile namespace path> (once).\n",
+    "sent": [],
+    "files": {}
+  },
+  "0059 run_lines/line: run --project p --provider codex --model m1 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz": {
+    "code": 1,
+    "out": "",
+    "err": "[poracode] [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 16384,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=16384 characters\"\n  }\n]\n",
     "sent": [],
     "files": {}
   },

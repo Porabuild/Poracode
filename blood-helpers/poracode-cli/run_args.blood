@@ -1,0 +1,145 @@
+namespace poracode_cli
+
+// The command line of `run` and of `-p`, its short form.
+pub struct RunCall {
+    pub command: Json,
+    pub options: bool,
+    pub prompt: Option<str>,
+    pub json: bool,
+    pub standalone: bool,
+    pub interactive: bool,
+    pub repositories: Vec<str>,
+    pub defaults: Option<RunDefaults>
+}
+
+// What the user left open, and the last choice in the terminal UI that can fill it.
+pub struct RunDefaults { pub provider: str, pub runtime: Option<str>, pub given: Given, pub files: Vec<str>, pub last: Json }
+
+priv fn run_flags() -> Vec<Flag> {
+    let flags: Vec<Flag> = []
+    for name in ["project", "directory", "session", "provider", "model", "effort", "approval-policy", "sandbox", "wsl", "format"] { flags.push(takes_text(name)) }
+    for name in ["prompt-stdin", "options", "standalone", "interactive"] { flags.push(switch(name)) }
+    flags.push(takes_texts("file"))
+    flags.push(takes_texts("repo"))
+    flags
+}
+
+// A folder inside a WSL distribution, by its name on Windows.
+pub fn in_wsl(path: str) -> bool {
+    let text = std.text.ascii_lower_str(path).replace("/", "\\")
+    windows() && (text.starts_with("\\\\wsl$\\") || text.starts_with("\\\\wsl.localhost\\"))
+}
+
+priv const NATIVE_ONLY: str = "Controlled directory runs require a native directory. Use the selected WSL distro's supported terminal workflow; no project was registered or native fallback attempted."
+priv const RUN_VALUES: str = "Invalid run arguments. Specify --project or --directory, --provider and a --model of up to 256 characters. Run poracode run --help."
+
+priv fn run_target(g: Given, here: bool) -> (str, bool) needs { Os } fails { Failure } {
+    let directory = g.text("directory")
+    if directory.is_some() && g.has("project") { fail Failure { text: "Choose --directory or --project, not both." } }
+    if directory == Option.Some("") { fail Failure { text: "Specify a directory path; use . for the current directory." } }
+    if directory.is_none() && (g.has("project") || !here) { return (g.text("project") ?? "", false) }
+    let path = resolved_path(directory ?? "")?
+    if g.has("wsl") || in_wsl(path) { fail Failure { text: NATIVE_ONLY } }
+    (path, true)
+}
+
+// The task without its prompt, or the question for the choices of a provider.
+priv fn task(g: Given, place: (str, bool), provider: str, runtime: Option<str>, model: Option<str>, files: Vec<str>) -> Json {
+    let (at, directory) = place
+    let kind = if model.is_none() { "options" } else if files.is_empty() { "prepare" } else { "files-prepare" }
+    let out: Vec<(str, Json)> = [("action", .Str(if directory { "run-directory-$kind" } else { "run-$kind" })), (if directory { "directory" } else { "projectId" }, quoted(at)), ("agentKind", quoted(provider))]
+    if runtime is .Some(name) { out.push(("runtimeVariant", quoted(name))) }
+    if model is .Some(name) {
+        out.push(("model", quoted(name)))
+        for (flag, key) in [("effort", "effort"), ("approval-policy", "approvalPolicy"), ("sandbox", "sandboxMode")] { if g.text(flag) is .Some(value) { out.push((key.clone(), .Str(value))) } }
+        if !files.is_empty() { out.push(("files", .List(files.map(|path| quoted(path))))) }
+    }
+    if !directory && g.text("wsl") is .Some(distro) { out.push(("wslDistro", .Str(distro))) }
+    object(out)
+}
+
+priv fn task_shape() -> Shape {
+    .Fields([part("action", any_text()), optional("projectId", .Text(1, 200)), optional("directory", .Text(1, 32768)), optional("threadId", .Text(1, 200)), optional("agentKind", .Text(1, 128)), optional("runtimeVariant", .Text(1, 64)), optional("model", .Text(1, 256)), optional("effort", .Text(0, 128)),
+        optional("approvalPolicy", .Text(1, 128)), optional("sandboxMode", .Text(1, 128)), optional("files", few_of(.Text(1, 32768), 16)), optional("wslDistro", .Text(1, 200))])
+}
+
+pub fn checked_task(command: Json) -> Json fails { Failure } { need(fit(task_shape(), command), RUN_VALUES)? }
+
+pub fn with_values(g: Given, model: str, effort: Option<str>, approval: Option<str>, sandbox: Option<str>) -> Given {
+    let out = Given { flags: [], texts: [], plain: [] }
+    if g.text("wsl") is .Some(distro) { out.texts.push(("wsl", distro)) }
+    out.texts.push(("model", model.clone()))
+    for (flag, value) in [("effort", effort.clone()), ("approval-policy", approval.clone()), ("sandbox", sandbox.clone())] { if value is .Some(text) { out.texts.push((flag.clone(), text.clone())) } }
+    out
+}
+
+pub fn chosen_task(d: RunDefaults, question: Json, values: Given) -> Json fails { Failure } {
+    let place = if question.has("directory") { (question.text("directory") ?? "", true) } else { (question.text("projectId") ?? "", false) }
+    checked_task(task(values, place, d.provider, d.runtime, values.text("model"), d.files))?
+}
+
+pub fn needs_defaults(args: Vec<str>, one_shot: bool) -> bool fails { Failure } {
+    let g = node_args(args.slice(1, args.len()), run_flags())?
+    !g.on("options") && !g.has("session") && (!g.has("provider") || !g.has("model") || (one_shot && !g.has("effort")))
+}
+
+pub fn run_call(args: Vec<str>, one_shot: bool, last: Json) -> RunCall needs { Os } fails { Failure } {
+    let g = node_args(args.slice(1, args.len()), run_flags())?
+    let options = g.on("options")
+    if g.plain.len() != (if g.on("prompt-stdin") || options { 0 } else { 1 }) { fail Failure { text: "Supply one quoted prompt or --prompt-stdin. Run poracode run --help." } }
+    let interactive_run = g.on("interactive")
+    if interactive_run && (options || g.on("prompt-stdin")) { fail Failure { text: "--interactive requires a quoted prompt and terminal input; remove --options and --prompt-stdin." } }
+    let repositories = g.all("repo")
+    for name in repositories { if script_trim(name).is_empty() || name.starts_with("@") { fail Failure { text: "--repo requires a repository name or id: --repo NAME_OR_ID[@BASE_BRANCH]." } } }
+    if !repositories.is_empty() && options { fail Failure { text: "--repo is for a task, not --options." } }
+    let files: Vec<str> = []
+    for path in g.all("file") {
+        if path.is_empty() { fail Failure { text: "--file requires a native regular file path." } }
+        files.push(resolved_path(path)?)
+        if in_wsl(files[files.len() - 1]) { fail Failure { text: "--file requires native files on this host; WSL file fallback is not supported." } }
+    }
+    if !files.is_empty() && options { fail Failure { text: "--file is for a task, not --options. Inspect options without file arguments first." } }
+    let format = g.text("format") ?? "text"
+    if format != "text" && format != "json" { fail Failure { text: "Run format must be text or json (NDJSON)." } }
+    if one_shot && options { fail Failure { text: "--print cannot be combined with --options." } }
+    if one_shot && g.has("session") { fail Failure { text: "--print cannot be combined with --session. Use poracode run --session instead." } }
+    let prompt: Option<str> = if g.plain.is_empty() { .None } else { .Some(g.plain[0].clone()) }
+    let call = RunCall { command: .Null, options, prompt, json: format == "json", standalone: g.on("standalone"), interactive: interactive_run, repositories, defaults: .None }
+    if g.text("session") is .Some(thread) {
+        for name in ["project", "directory", "provider", "model", "effort", "approval-policy", "sandbox", "wsl", "options", "repo"] {
+            if g.has(name) { fail Failure { text: "run --session uses the saved session's exact project, provider, environment and configuration. Remove target/configuration overrides and --options." } }
+        }
+        let out: Vec<(str, Json)> = [("action", quoted(if files.is_empty() { "run-resume-prepare" } else { "run-resume-files-prepare" })), ("threadId", quoted(thread))]
+        if !files.is_empty() { out.push(("files", .List(files.map(|path| quoted(path))))) }
+        call.command = checked_task(object(out))?
+        return call
+    }
+    if options { for name in ["model", "effort", "approval-policy", "sandbox", "prompt-stdin"] { if g.has(name) { fail Failure { text: "run --options accepts the project/directory, provider, selected environment and output format only." } } } }
+    if options || !(one_shot || !g.has("provider") || !g.has("model")) {
+        let place = run_target(g, false)?
+        let model: Option<str> = if options { .None } else { g.text("model") }
+        call.command = checked_task(task(g, place, need(g.text("provider"), RUN_VALUES)?, .None, model, files))?
+        return call
+    }
+    if one_shot && g.on("prompt-stdin") { fail Failure { text: "--print requires a quoted PROMPT." } }
+    let provider = g.text("provider") ?? last.text("provider") ?? ""
+    if provider.is_empty() { fail Failure { text: "No provider is selected. Open poracode tui or start poracode serve, then run \"poracode providers list\"; or specify --provider and --model explicitly." } }
+    // The same name can mean another runtime for another provider.
+    let runtime: Option<str> = if last.is("provider", provider) { last.text("runtimeVariant") } else { .None }
+    let place = run_target(g, true)?
+    call.command = checked_task(task(g, place, provider, runtime, .None, []))?
+    call.defaults = .Some(RunDefaults { provider, runtime, given: g, files, last: last.clone() })
+    call
+}
+
+// The last choice in the terminal UI. A damaged file counts as no choice.
+pub fn last_choice(profile: str) -> Json needs { Os } fails { Failure } {
+    let path = join_all(profile, ["tui", "last-model.json"])
+    let bytes = read_file(path) catch { e => { if e.missing() { return .Null }; fail Failure { text: "Could not read the TUI model selection at $path." } } }
+    let value: Option<Json> = try parse(bytes)
+    let found = value ?? .Null
+    let parts: Vec<Part> = [part("version", .Count(1, 2)), part("provider", some_text()), part("model", some_text()), part("updatedAt", some_text()), optional("fast", .Flag), optional("thinking", .Flag)]
+    for name in ["effort", "contextSize", "approvalPolicy", "sandboxMode"] { parts.push(optional(name, some_text())) }
+    if found.counts("version", 2) { parts.push(part("runtimeVariant", some_text())) }
+    current_runtime(fit(.Open(parts), found) ?? .Null)
+}

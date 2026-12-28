@@ -157,7 +157,7 @@ pub fn start(p: Program) -> Child needs { Os, std.sys.Env } fails { Fault } {
 
 pub fn wait(child: Child) -> Exit needs { Os } fails { Fault } { ended(child.handle, -1)? ?? Exit { code: 1 } }
 
-priv fn ended(handle: i64, wait_ms: i64) -> Option<Exit> needs { Os } fails { Fault } {
+pub fn ended(handle: i64, wait_ms: i64) -> Option<Exit> needs { Os } fails { Fault } {
     let status = [0i64; 3]
     if checked(Os.wait(handle, wait_ms, mut status))? == 0 { return .None }
     .Some(Exit { code: status[0], signal: status[1], core: status[2] != 0 })

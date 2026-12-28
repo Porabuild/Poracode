@@ -1,7 +1,7 @@
 namespace poracode_cli
 
 // `projects`: the directories that the running host works in.
-priv fn project_shape() -> Shape {
+pub fn project_shape() -> Shape {
     let place = Shape.Either("kind", [("windows", .Open([part("kind", any_text()), part("path", some_text()), optional("remoteServerId", some_text())])), ("posix", .Open([part("kind", any_text()), part("path", some_text()), optional("remoteServerId", some_text())])),
         ("wsl", .Open([part("kind", any_text()), part("distro", some_text()), part("linuxPath", some_text()), part("uncPath", some_text()), optional("remoteServerId", some_text())]))])
     .Fields([part("id", some_text()), part("name", some_text()), part("location", place), part("disabled", .Flag), part("createdAt", some_text())])

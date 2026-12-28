@@ -143,8 +143,13 @@ priv fn answer_of(raw: [u8]) -> Option<Answer> {
     .Some(answer)
 }
 
-// One request to one owner. It is never sent again and never to another owner.
-priv fn call(paths: ProfilePaths, operation: str, payload: Json, expected: Option<str>) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+// One signed request to one owner. It is never sent again and never to another owner.
+priv struct Sent { id: str, pass: str, admin: bool, generation: str, port: u16, token: str, text: str }
+
+priv fn Sent.limit(sent: Sent) -> u64 { if sent.admin { REPLY_LIMIT } else { CONTROL_LIMIT } }
+priv fn Sent.wait_ms(sent: Sent) -> u32 { if sent.admin { 600000 } else { 5000 } }
+
+priv fn signed(paths: ProfilePaths, operation: str, payload: Json, expected: Option<str>) -> Sent needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
     let control = need(control_of(paths), NO_CONTROL)?
     if expected is .Some(generation) && generation != control.generation { fail Failure { text: "Host owner changed; retry the command explicitly." } }
     let id = uuid()
@@ -156,27 +161,36 @@ priv fn call(paths: ProfilePaths, operation: str, payload: Json, expected: Optio
     let nonce = std.enc.base64_str(random, .UrlNoPad)
     let proof = signature(control.token, "request", .List([quoted("POST"), quoted("/control"), quoted(place), .Num("$issued"), quoted(nonce)]), body)?
     let pass = "Poracode-Control $issued.$nonce.$proof"
-    let request = "POST /control HTTP/1.1\r\nhost: $place\r\nauthorization: $pass\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body"
-    let admin = operation == "admin"
-    let limit = if admin { REPLY_LIMIT } else { CONTROL_LIMIT }
-    let out = Vec.filled<u8>(limit + 4097, 0)
-    let count = Os.exchange(control.port, request, mut out.slice_mut(0, out.len()), if admin { 600000 } else { 5000 })
+    let text = "POST /control HTTP/1.1\r\nhost: $place\r\nauthorization: $pass\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body"
+    Sent { id, pass, admin: operation == "admin", generation: control.generation, port: control.port, token: control.token, text }
+}
+
+// The result of the answer, after its signature and its owner are checked.
+priv fn Sent.accept(sent: Sent, out: Vec<u8>, count: i64) -> Json needs { oscrypto.Native } fails { Failure } {
     if count < 0 {
         fail Failure { text: match count { -2 => "Timed out waiting for the current host control response.", -3 => "Host control request was cancelled.", _ => "Current host control could not be reached." } }
     }
     let answer = need(answer_of(out[0..count.to_u64()]), BAD_REPLY)?
-    if answer.body.len() > limit { fail Failure { text: BAD_REPLY } }
-    let signed = signature(control.token, "response", .List([quoted(pass), number(answer.status)]), answer.body)?
-    if !oscrypto.same(std.bytes.of_str(signed), std.bytes.of_str(answer.proof)) {
+    if answer.body.len() > sent.limit() { fail Failure { text: BAD_REPLY } }
+    let right = signature(sent.token, "response", .List([quoted(sent.pass), number(answer.status)]), answer.body)?
+    if !oscrypto.same(std.bytes.of_str(right), std.bytes.of_str(answer.proof)) {
         // An older owner accepts the signature and then refuses an unknown operation before it can sign.
-        if answer.body.is_empty() && (answer.status == 400 || answer.status == 404 || answer.status == 405) { fail Failure { text: if admin { TOO_OLD } else { "Host control operation is not supported by this owner (HTTP ${answer.status})." } } }
+        if answer.body.is_empty() && (answer.status == 400 || answer.status == 404 || answer.status == 405) { fail Failure { text: if sent.admin { TOO_OLD } else { "Host control operation is not supported by this owner (HTTP ${answer.status})." } } }
         fail Failure { text: BAD_REPLY }
     }
     let reply = need(parse_record(answer.body), BAD_REPLY)?
-    if !reply.counts("version", 2) || !reply.is("requestId", id) || !reply.is("ownerGeneration", control.generation) { fail Failure { text: BAD_REPLY } }
+    if !reply.counts("version", 2) || !reply.is("requestId", sent.id) || !reply.is("ownerGeneration", sent.generation) { fail Failure { text: BAD_REPLY } }
     if reply.at("ok").as_bool() == Option.Some(false) { fail Failure { text: "Host control request refused: ${need(reply.at("error").text("code"), BAD_REPLY)?}." } }
     if !reply.is_true("ok") || answer.status != 200 { fail Failure { text: BAD_REPLY } }
     reply.at("result")
+}
+
+priv fn call(paths: ProfilePaths, operation: str, payload: Json, expected: Option<str>) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let sent = signed(paths, operation, payload, expected)?
+    let out = Vec.filled<u8>(sent.limit() + 4097, 0)
+    let size = out.len()
+    let count = Os.exchange(sent.port, sent.text, mut out.slice_mut(0, size), sent.wait_ms())
+    sent.accept(out, count)?
 }
 
 // The version of the envelope for each command. An owner that lacks it refuses
@@ -222,12 +236,43 @@ pub fn connect(profile: str) -> Link needs { Os, oscrypto.Native, std.sys.Clock 
     Link { paths, generation }
 }
 
-pub fn Link.ask(link: Link, command: Json) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
-    let version = admin_version(command.text("action") ?? "")
-    let result = call(link.paths, "admin", object([("adminVersion", number(version)), ("command", command.clone())]), .Some(link.generation.clone()))?
+priv fn envelope(command: Json) -> Json { object([("adminVersion", number(admin_version(command.text("action") ?? ""))), ("command", command.clone())]) }
+
+priv fn data_of(command: Json, result: Json) -> Json fails { Failure } {
     let outcome = result.at("outcome")
-    if !result.counts("adminVersion", version) || !outcome.is_object() { fail Failure { text: BAD_REPLY } }
+    if !result.counts("adminVersion", admin_version(command.text("action") ?? "")) || !outcome.is_object() { fail Failure { text: BAD_REPLY } }
     if outcome.is_true("ok") && outcome.has("data") { return outcome.at("data") }
     let reason = outcome.text("error") ?? ""
     fail Failure { text: if outcome.is_true("ok") || reason.is_empty() { BAD_REPLY } else { reason } }
 }
+
+pub fn Link.ask(link: Link, command: Json) -> Json needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    data_of(command, call(link.paths, "admin", envelope(command), .Some(link.generation.clone()))?)?
+}
+
+// A request whose answer comes later, while others are asked. It must be collected or dropped.
+pub struct Later { sent: Sent, command: Json, job: i64 }
+
+pub fn Link.begin(link: Link, command: Json) -> Later needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let sent = signed(link.paths, "admin", envelope(command), .Some(link.generation.clone()))?
+    let job = Os.job_start(sent.port, sent.text, REPLY_LIMIT + 4097, sent.wait_ms())
+    if job == 0 { fail Failure { text: "Current host control could not be reached." } }
+    Later { sent, command: command.clone(), job }
+}
+
+pub fn Later.ready(later: Later) -> bool needs { Os } { Os.job_finished(later.job) == 1 }
+
+pub fn Later.collect(later: Later) -> Json needs { Os, oscrypto.Native } fails { Failure } {
+    let out = Vec.filled<u8>(REPLY_LIMIT + 4097, 0)
+    let size = out.len()
+    let count = Os.job_collect(later.job, mut out.slice_mut(0, size), 0)
+    data_of(later.command, later.sent.accept(out, count)?)?
+}
+
+pub fn Later.drop_answer(later: Later) needs { Os } { let none = Vec.filled<u8>(1, 0); let _ = Os.job_collect(later.job, mut none.slice_mut(0, 1), 1) }
+
+// Whether the refusal means that the owner is too old for a command.
+pub fn too_old(reason: str) -> bool { reason == TOO_OLD }
+
+// Asks the owner to end, as `stop` does.
+pub fn Link.shut_down(link: Link) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } { let _ = call(link.paths, "shutdown", object([]), .Some(link.generation.clone()))? }

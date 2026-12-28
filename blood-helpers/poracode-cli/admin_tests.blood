@@ -69,3 +69,22 @@ test "only a private and current record leads to a host" {
         for bad in [good.replace("\"port\":1", "\"port\":0"), good.replace("AAA\"", "AAB\""), good.replace("http-loopback", "unix"), good.replace("PATHS", "\"profileNamespace\":\"/x\",\"dataRoot\":\"/x.host-v1\""), "{", good.replace("\"token\"", "\"more\":1,\"token\"")] { assert unreached(folder, bad, 0o600)? == closed }
     }
 }
+
+test "a run asks for exactly what the line says" {
+    provide { Os, std.sys.SystemEnv } {
+        let call = run_call(words("run --project p --provider c --model m --effort high --format json hi"), false, .Null)?
+        assert call.command.compact() == "{\"action\":\"run-prepare\",\"projectId\":\"p\",\"agentKind\":\"c\",\"model\":\"m\",\"effort\":\"high\"}" && call.json && call.prompt == .Some("hi") && call.defaults.is_none()
+        let saved = parse("{\"version\":2,\"provider\":\"c\",\"model\":\"old\",\"runtimeVariant\":\"r\"}")?
+        let open = run_call(words("run --project p hi"), false, saved)?
+        assert open.command.compact() == "{\"action\":\"run-options\",\"projectId\":\"p\",\"agentKind\":\"c\",\"runtimeVariant\":\"r\"}" && open.defaults.is_some()
+        assert run_call(words("run --project p --provider d hi"), false, saved)?.command.compact() == "{\"action\":\"run-options\",\"projectId\":\"p\",\"agentKind\":\"d\"}"
+        assert needs_defaults(words("run --provider c --model m hi"), true)? && !needs_defaults(words("run --provider c --model m hi"), false)? && !needs_defaults(words("run --session s hi"), true)?
+    }
+}
+
+test "a saved provider that moved keeps its profile" {
+    let moved = current_runtime(parse("{\"version\":1,\"provider\":\"cursor:work\",\"model\":\"m\"}")?)
+    assert moved.is("provider", "grok:work") && moved.is("runtimeVariant", "sdk") && moved.counts("version", 2)
+    let same = parse("{\"version\":1,\"provider\":\"cursorish\",\"model\":\"m\"}")?
+    assert current_runtime(same).same(same) && current_runtime(.Null).is_null()
+}

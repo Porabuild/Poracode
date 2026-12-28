@@ -3,25 +3,47 @@ namespace poracode_cli
 // Questions on the error stream, so that the output stays clean for a pipe.
 pub fn interactive(json: bool) -> bool needs { Os } { terminal(0) && !json }
 
-priv fn answer(question: str, hidden: bool) -> str needs { Os } fails { Failure } {
+// A question that waits for its answer. It can end early, when the answer is
+// not needed any more.
+pub struct Prompt { bytes: Vec<u8>, hidden: bool, watched: bool }
+
+pub fn Prompt.open(question: str, hidden: bool) -> Prompt needs { Os } fails { Failure } {
     if !terminal(0) { fail Failure { text: "This prompt requires an interactive terminal. Use explicit flags for scripts." } }
-    let watching = Os.watch_stop(1) == 0
-    defer unwatch(watching)
+    let watched = Os.watch_stop(1) == 0
+    if Os.answer_open(if hidden { 1 } else { 0 }) != 0 {
+        if watched { let _ = Os.watch_stop(0) }
+        fail Failure { text: if hidden { "Hidden input could not disable terminal echo; nothing was saved." } else { "The terminal could not be read; nothing was saved." } }
+    }
     warn_text(question)
-    let out = Vec.filled<u8>(REQUEST_LIMIT, 0)
-    let count = Os.answer(mut out.slice_mut(0, out.len()), if hidden { 1 } else { 0 })
+    Prompt { bytes: Vec.filled<u8>(REQUEST_LIMIT, 0), hidden, watched }
+}
+
+pub fn Prompt.close(q: Prompt) needs { Os } {
+    let _ = Os.answer_close()
+    if q.watched { let _ = Os.watch_stop(0) }
+}
+
+// The answer, once it is complete.
+pub fn Prompt.wait(mut q: Prompt, wait_ms: u32) -> Option<str> needs { Os } fails { Failure } {
+    let size = q.bytes.len()
+    let count = Os.answer_wait(mut q.bytes.slice_mut(0, size), wait_ms)
+    if count == -6 { return .None }
     if count < 0 {
         fail Failure { text: match count {
             -1 => "Input closed before the prompt completed; nothing was saved.",
             -3 => "Input cancelled; nothing was saved.",
             -5 => "Input exceeds the local request limit; nothing was saved.",
-            _ => if hidden { "Hidden input could not disable terminal echo; nothing was saved." } else { "The terminal could not be read; nothing was saved." }
+            _ => "The terminal could not be read; nothing was saved."
         } }
     }
-    std.text.from_utf8_slice(out[0..count.to_u64()]) catch { std.Malformed { .. } => fail Failure { text: "Input is not valid UTF-8; nothing was saved." } }
+    .Some(std.text.from_utf8_slice(q.bytes[0..count.to_u64()]) catch { std.Malformed { .. } => fail Failure { text: "Input is not valid UTF-8; nothing was saved." } })
 }
 
-priv fn unwatch(watching: bool) needs { Os } { if watching { let _ = Os.watch_stop(0) } }
+priv fn answer(question: str, hidden: bool) -> str needs { Os } fails { Failure } {
+    let q = Prompt.open(question, hidden)?
+    defer q.close()
+    loop { if q.wait(1000)? is .Some(text) { return text } }
+}
 
 pub fn ask(question: str) -> str needs { Os } fails { Failure } { answer(question, false)? }
 pub fn ask_hidden(question: str) -> str needs { Os } fails { Failure } { answer(question, true)? }

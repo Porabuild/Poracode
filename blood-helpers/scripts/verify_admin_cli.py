@@ -21,6 +21,7 @@ import random
 import shutil
 import subprocess as sp
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -72,7 +73,7 @@ class Lab:
             line = self.commands()[arm] + [a.replace("@", str(folder)) for a in args]
             with Host(profile, dict((replies() if callable(replies) else replies) or {}), fault) as host:
                 if keys is None:
-                    done = sp.run(line, input=data, capture_output=True, cwd=work, env=merged, timeout=60)
+                    done = sp.run(line, input=data, capture_output=True, cwd=work, env=merged, timeout=20)
                     code, out, err = done.returncode, done.stdout, done.stderr
                 else:
                     code, out, err = terminal(line, keys, work, merged, host)
@@ -82,8 +83,9 @@ class Lab:
             made = {str(p.relative_to(work)): p.read_text() for p in sorted(work.rglob("*")) if p.is_file()}
             return {"code": code, "out": tidy(out), "err": tidy(err) if keys is None else "", "sent": json.loads(json.dumps(sent).replace(str(folder), "@")), "files": made}
 
-    def case(self, name, args, replies=None, *, number=0, fault=None, data=b"", keys=None, files=None, env=None, says=None, instead=None):
+    def case(self, name, args, replies=None, *, number=0, fault=None, data=b"", keys=None, files=None, env=None, says=None, instead=None, differs=None):
         """`says` is the sentence of the Blood CLI where Node prints a validator report.
+        `differs` is a sentence of the Blood CLI for the raw error of a Node library.
         `instead` is what the Blood CLI prints where Node fails for no good reason."""
         try:
             key = f"{number:04} {name}: {' '.join(args)}"[:120]
@@ -100,6 +102,9 @@ class Lab:
             if instead is not None:
                 require(node["code"] == 1 and blood["code"] == 0 and instead in blood["out"], f"expected {instead!r}, got {node} and {blood}")
                 return
+            if differs is not None:
+                require(node["code"] == blood["code"] == 1 and differs in blood["out"] + blood["err"], f"expected {differs!r}, got {blood}")
+                node["out"] = node["err"] = blood["out"] = blood["err"] = ""
             if says is not None:
                 report = node["out"] + node["err"]
                 require('"code":' in report.replace('\\"', '"') or '"code": ' in report, f"Node has a plain sentence now: {report[:300]}")
@@ -119,11 +124,12 @@ def settled(sent):
         last = out[-1][1] if out else {}
         if command["action"] == "auth-write" and last.get("action") == "auth-write":
             last["data"] += command["data"]
-        elif command["action"] != "auth-read" or last != command:
+        elif command["action"] not in ("auth-read", "run-read", "run-request-read") or not any(c == command for _, c in out):
             out.append([version, dict(command)])
     if any(command["action"] == "auth-write" for _, command in out):
         out = [item for item in out if item[1]["action"] != "auth-read"]
-    return out
+    # The start and the first look at a run go out side by side.
+    return sorted(out, key=lambda item: item[1]["action"]) if any(command["action"] == "run-start" for _, command in out) else out
 
 
 def brief(value):
@@ -593,7 +599,174 @@ def catalogs(lab, run):
     run("catalogs", ["plugins", "catalogs", "add", "--url", "https://g.example"], replies, keys=[("source: ", "https://g.example/")])
 
 
-SUITES = [stopping, projects, exports, agents, accounts, catalogs, codes, reading, wrong_replies, changing, confirming, logging_in, refusals, lines, helping]
+RUN = {"formatVersion": 1, "scope": "controlled-run", "runId": UUID, "threadId": "thread-1"}
+DONE = {"type": "run.finished", "state": "completed", "historyCommitted": True, "retirementConfirmed": True}
+CHOICES = {"formatVersion": 1, "scope": "controlled-run-options", "projectId": "p", "agentKind": "codex", "models": [{"id": "m1", "label": "Model\t1", "efforts": ["low", "high"]}, {"id": "m2", "label": "Two", "efforts": []}], "approvalPolicies": [{"id": "ask", "label": "Ask"}, {"id": "never", "label": "Never"}], "sandboxModes": [{"id": "ro", "label": "Read only"}]}
+
+
+def running(events=(), finished=DONE, *, pages=None, pause=0.0, **more):
+    """A host with one run, whose events come in pages. `start` waits until the last page was read."""
+    def build():
+        items = [*events, *([finished] if finished else [])]
+        groups = pages if pages is not None else [items]
+        ended = threading.Event()
+
+        def read(c):
+            at = c["cursor"]
+            passed = 0
+            for i, group in enumerate(groups):
+                if passed == at:
+                    last = i == len(groups) - 1
+                    if last:
+                        ended.set()
+                    time.sleep(pause)
+                    return {**RUN, "cursor": at, "nextCursor": at + len(group), "events": group, "finished": last}
+                passed += len(group)
+            return {**RUN, "cursor": at, "nextCursor": at, "events": [], "finished": True}
+
+        def start(c):
+            ended.wait(5)
+            return {**RUN, "result": finished}
+        prepared = lambda c: {**RUN, "threadId": inner(c).get("threadId", "thread-1")} if "directory" not in inner(c) else {"formatVersion": 1, "scope": "controlled-directory-run", "project": project("p", {"kind": "posix", "path": inner(c)["directory"]}), "created": True, "run": RUN}
+
+        def inner(c):
+            while "command" in c:
+                c = c["command"]
+            return c
+        options = lambda c: {**CHOICES, "agentKind": c["agentKind"], "projectId": c.get("projectId", "p"), **({"runtimeVariant": c["runtimeVariant"]} if "runtimeVariant" in c else {})}
+        folder = lambda c: {"formatVersion": 1, "scope": "controlled-directory-run", "project": project("p", {"kind": "posix", "path": c["directory"] + "/"}), "created": False, "options": options(c)}
+        names = ["run-prepare", "run-files-prepare", "run-resume-prepare", "run-resume-files-prepare", "run-directory-prepare", "run-directory-files-prepare", "run-tool-events-prepare", "run-interactive-prepare", "run-repositories-prepare"]
+        return {**{name: prepared for name in names}, "run-options": options, "run-directory-options": folder, "run-read": read, "run-start": start, "run-cancel": {**RUN, "retired": True}, "run-request-read": {**RUN, "request": None}, **more}
+    return build
+
+
+def delta(text, item="a", replace=False):
+    return {"type": "text.delta", "itemId": item, "text": text, "replace": replace}
+
+
+TASK = ["run", "--project", "p", "--provider", "codex", "--model", "m1"]
+LAST = {"version": 1, "provider": "codex", "model": "m2", "effort": "high", "approvalPolicy": "ask", "sandboxMode": "ro", "updatedAt": "x"}
+
+
+def runs(lab, run):
+    talk = [delta("Hel"), delta("lo é"), delta("two", "b"), delta("Hello!", replace=True), {"type": "request.required", "requestType": "tool_call_approval", "summary": "s"}, {"type": "tool.started", "itemId": "t", "itemType": "command_execution", "toolName": "bash", "inputSummary": "ls"}]
+    json_flag = ["--format", "json"]
+    for args in ([*TASK, "hi"], [*TASK, "hi", *json_flag], ["run", "--directory", "sub", "--provider", "codex", "--model", "m1", "hi"], ["run", "--session", "thread-7", "go"], ["run", "--session", "thread-7", "go", "--file", "a.txt", *json_flag], [*TASK, "--effort", "high", "--approval-policy", "ask", "--sandbox", "ro", "--wsl", "U", "hi"], [*TASK, "--file", "a.txt", "--file", "b.txt", "hi"],
+                 ["run", "--directory", ".", "--provider", "codex", "--model", "m1", "--file", "a.txt", "hi", *json_flag]):
+        replies = running(talk) if "--session" not in args else (lambda: {**running(talk)(), "run-read": lambda c: {**RUN, "threadId": "thread-7", "cursor": 0, "nextCursor": 2, "events": [delta("x"), DONE], "finished": True}, "run-start": {**RUN, "threadId": "thread-7", "result": DONE}, "run-cancel": {**RUN, "threadId": "thread-7", "retired": True}})
+        run("run", args, replies)
+    run("run", [*TASK, "hi"], running(pages=[[delta("a")], [delta("b"), delta("c", "z")], [DONE]]))
+    run("run", [*TASK, "hi"], running([]))
+    for data in ("a prompt é\n".encode(), b"", b"  ", b"/help", b"\xff", b"x" * 16385, b"y" * 70000):
+        ok = data[:1] == b"a"
+        run("run", [*TASK, "--prompt-stdin"], running([delta("x")]), data=data, **({} if ok or len(data) > 65536 else {"differs": "not valid UTF-8" if data == b"\xff" else "Run requires a plain prompt"}))
+    for finished in ({**DONE, "state": "failed", "error": "The model\nfailed."}, {**DONE, "state": "blocked"}, {**DONE, "historyCommitted": False}, {**DONE, "retirementConfirmed": False}):
+        for more in ([], json_flag):
+            run("run ended", [*TASK, "hi", *more], running([delta("part")], finished))
+    run("run odd", [*TASK, "hi"], running([], DONE, pages=[[DONE, delta("late")]]))
+    run("run odd", [*TASK, "hi"], running([], **{"run-read": lambda c: {**RUN, "cursor": 1, "nextCursor": 1, "events": [], "finished": False}}))
+    run("run odd", [*TASK, "hi"], running([], **{"run-read": lambda c: {**RUN, "runId": OTHER, "cursor": 0, "nextCursor": 0, "events": [], "finished": False}}))
+    run("run odd", [*TASK, "hi"], running([], **{"run-start": {**RUN, "result": {**DONE, "state": "failed"}}}))
+    run("run odd", [*TASK, "hi"], running([], **{"run-cancel": {**RUN, "runId": OTHER, "retired": True}}))
+    run("run odd", [*TASK, "hi"], running([], **{"run-cancel": Fail("gone")}))
+    run("run odd", [*TASK, "hi"], running([], **{"run-prepare": Fail("Unknown model m1.")}))
+    run("run odd", [*TASK, "hi"], running([], **{"run-start": Fail("It cannot start."), "run-read": lambda c: {**RUN, "cursor": 0, "nextCursor": 0, "events": [], "finished": False}}))
+    run("run odd", ["run", "--session", "thread-7", "go"], running([], **{"run-resume-prepare": RUN}))
+    run("run odd", ["run", "--directory", "sub", "--provider", "codex", "--model", "m1", "hi"], running([], **{"run-directory-prepare": lambda c: {"formatVersion": 1, "scope": "controlled-directory-run", "project": project("p", {"kind": "posix", "path": "/elsewhere"}), "created": True, "run": RUN}}))
+    run("run big", [*TASK, "hi"], running(pages=[[delta("x" * 4000, str(i))] for i in range(3)] + [[delta("y" * 4096) for _ in range(128)] for _ in range(3)] + [[DONE]]))
+    for args in (["run", "--options", "--project", "p", "--provider", "codex"], ["run", "--options", "--directory", "sub", "--provider", "codex"], ["run", "--options", "--project", "p", "--provider", "codex", "--wsl", "U"]):
+        for more in ([], json_flag):
+            run("choices", [*args, *more], running())
+    run("choices", ["run", "--options", "--project", "p", "--provider", "codex"], running([], **{"run-options": {**CHOICES, "agentKind": "pi"}}))
+    run("choices", ["run", "--options", "--project", "p", "--provider", "codex"], running([], **{"run-options": {**CHOICES, "projectId": "q"}}))
+    run("choices", ["run", "--options", "--project", "p", "--provider", "codex"], running([], **{"run-options": {**CHOICES, "models": [], "approvalPolicies": [], "sandboxModes": []}}))
+
+
+def defaults(lab, run):
+    at = "../profile/tui/last-model.json"
+    free = {"approvalPolicies": [], "sandboxModes": []}
+    open_choices = lambda c: {**CHOICES, **free, "agentKind": c["agentKind"], "projectId": c.get("projectId", "p"), **({"runtimeVariant": c["runtimeVariant"]} if "runtimeVariant" in c else {})}
+    for args in (["-p", "hi"], ["--print", "hi", "--format", "json"], ["run", "hi"], ["run", "--project", "p", "hi"], ["run", "--provider", "codex", "hi"], ["-p", "hi", "--model", "m1", "--approval-policy", "never", "--sandbox", "ro"], ["-p", "hi", "--model", "m1"], ["-p", "hi", "--approval-policy", "bad", "--sandbox", "worse"], ["-p", "hi", "--provider", "pi"], ["-p", "hi", "--effort", "low", "--file", "a.txt"], ["run", "--project", "p", "--wsl", "U", "hi"], ["-p", "hi", "--directory", "sub"]):
+        for last in (LAST, None):
+            run("defaults", args, running([delta("done")]), files={at: last} if last else None)
+    for last in ({**LAST, "version": 2, "runtimeVariant": "sdk"}, {**LAST, "version": 3}, {**LAST, "effort": ""}, "{", {**LAST, "provider": "cursor", "model": "m1"}, {**LAST, "provider": "cursor:work", "model": "gone"}, {**LAST, "model": "m1", "approvalPolicy": "old"}, [], {**LAST, "runtimeVariant": "ignored"}):
+        run("defaults", ["run", "--project", "p", "hi"], running([delta("done")]), files={at: last})
+    run("defaults", ["run", "--project", "p", "--provider", "codex", "hi"], running([delta("done")], **{"run-options": open_choices}))
+    run("defaults", ["run", "--project", "p", "--provider", "codex", "hi"], running([delta("done")], **{"run-options": {**CHOICES, **free, "models": []}}))
+    run("defaults", ["run", "--project", "p", "hi"], running([], **{"run-options": CHOICES}), files={at: {**LAST, "version": 2, "runtimeVariant": "sdk"}})
+
+
+def run_lines(lab, run):
+    for args in ([], ["a", "b"], ["--options", "x"], ["--interactive", "hi"], ["--interactive", "--prompt-stdin"], ["--interactive", "--options"], ["--repo", " ", "hi"], ["--repo", "@x", "hi"], ["--repo", "a", "--options"], ["--file", "", "hi"], ["--file", "a", "--options"], ["--format", "xml", "hi"], ["--session", "s", "--model", "m", "hi"], ["--session", "s", "--options"], ["--session", "s", "--repo", "r", "hi"], ["--options", "--model", "m", "--project", "p", "--provider", "c"],
+                 ["--project", "p", "--directory", ".", "--provider", "c", "--model", "m", "hi"], ["--directory", "", "--provider", "c", "--model", "m", "hi"], ["--directory", ".", "--wsl", "U", "--provider", "c", "--model", "m", "hi"], ["--project", "p", "--directory", ".", "hi", "--provider", "c"], ["--wsl", "U", "hi", "--provider", "c"], ["--bogus", "hi"], ["--model"], ["--json", "hi"]):
+        run("line", ["run", *args], running())
+        run("line", ["-p", *args], running())
+    for args in (["--provider", "c", "--model", "m", "hi"], ["--project", "", "--provider", "c", "--model", "m", "hi"], ["--project", "p", "--provider", "", "--model", "m", "hi"], ["--project", "p", "--provider", "c", "--model", "", "hi"], ["--project", "p", "--provider", "c", "--model", "m" * 257, "hi"], ["--session", "", "hi"], ["--options", "--project", "p"], [*TASK[1:], *["--file", "f"] * 17, "hi"]):
+        run("line", ["run", *args], running(), says="Invalid run arguments.")
+    for prompt in (" ", "/help", "  /x", "z" * 16385):
+        run("line", [*TASK, prompt], running(), says="Run requires a plain prompt")
+
+
+def repositories(lab, run):
+    def entry(id, name, **more):
+        return {"id": id, "name": name, "location": {"kind": "posix", "path": "/r"}, "source": "found", "submodule": False, "state": "ready", "hidden": False, **more}
+    known = [entry("", "root", source="root"), entry("web", "web"), entry("libs/a", "a@b"), entry("added:1", "extra", source="added"), entry("x", "same"), entry("y", "same"), entry("gone", "gone", state="missing"), entry("sub", "sub", state="not_downloaded"), entry("no", "no", hidden=True)]
+    reply = lambda layout="folder": {"formatVersion": 1, "scope": "controlled-run-repositories", "repositories": {"projectId": "p", "layout": layout, "repositories": known}}
+    for names in (["web"], ["web@main", "."], ["a@b@feat/x@1"], ["added:1@dev"], ["./web"], ["./libs/a@z"], ["same"], ["./x"], ["web@"], ["none@x"], ["gone"], ["sub"], ["no"], ["web", "./web"], ["root"], ["bad\u0007name"]):
+        for more in ([], ["--format", "json"]):
+            run("repo", [*TASK, "hi", *more, *[part for name in names for part in ("--repo", name)]], running([], **{"run-repositories": reply()}))
+    run("repo", [*TASK, "hi", "--repo", "web"], running([], **{"run-repositories": reply("single")}))
+    run("repo", ["-p", "hi", "--provider", "codex", "--model", "m1", "--approval-policy", "ask", "--sandbox", "ro", "--repo", "web"], running([], **{"run-repositories": reply()}))
+
+
+TOKEN = "33333333-3333-4333-8333-333333333333"
+
+
+def asking(lab, run):
+    def host(*requests):
+        """Each request is open until it is answered; the run ends after the last."""
+        def build():
+            state = {"at": 0}
+            ended = threading.Event()
+
+            def read(c):
+                over = state["at"] >= len(requests)
+                if over:
+                    ended.set()
+                events = [DONE] if over and c["cursor"] == 0 else []
+                return {**RUN, "cursor": c["cursor"], "nextCursor": c["cursor"] + len(events), "events": events, "finished": over}
+
+            def request(c):
+                return {**RUN, "request": requests[state["at"]] if state["at"] < len(requests) else None}
+
+            def respond(c):
+                state["at"] += 1
+                return {**RUN, "requestToken": c["requestToken"], "responded": True}
+
+            def start(c):
+                ended.wait(10)
+                return {**RUN, "result": DONE}
+            return {**running([])(), "run-read": read, "run-request-read": request, "run-request-respond": respond, "run-start": start}
+        return build
+    approval = {"requestToken": TOKEN, "requestType": "command_execution_approval", "payload": {"summary": "Run \u0007ls?", "details": {"command": "ls", "n": [1]}}}
+    pick = {"requestToken": OTHER, "requestType": "tool_user_input", "payload": {"summary": "Pick", "options": [{"optionId": "a", "label": "A", "description": "first"}, {"optionId": "b", "label": "B"}, {"optionId": "c", "label": "C"}], "multiSelect": True}}
+    free = {"requestToken": TOKEN, "requestType": "tool_user_input", "payload": {"summary": "Say"}}
+    line = [*TASK, "--interactive", "hi"]
+    ask, many, raw = "Choose a number, or j", "Choose numbers", "Response JSON"
+    for answer in ("1", "2", " 2 "):
+        run("ask", line, host(approval), keys=[(ask, answer)])
+    run("ask", line, host(approval, pick), keys=[(ask, "1"), (many, "3, 1")])
+    run("ask", [*line, "--format", "json"], host(approval), keys=[(ask, "1")])
+    run("ask", line, host(approval), keys=[(ask, ""), ("Choose an advertised", "3"), ("Choose an advertised", "1,2"), ("Choose an advertised", "01"), ("Choose an advertised", "1")])
+    run("ask", line, host(pick), keys=[(many, "1,1"), ("Choose an advertised", "2")])
+    run("ask", line, host(approval), keys=[(ask, "J"), (raw, "{"), ("Invalid JSON.", "j"), (raw, '{"optionId":"allow","s3cret":1}')])
+    run("ask", line, host(free), keys=[("Enter j to provide", "j"), (raw, '"text"')])
+    run("ask", line, host(approval), keys=[(ask, b"\x03")])
+    run("ask", line, host(approval), keys=[(ask, "j"), (raw, b"\x03")])
+    run("stop", [*TASK, "hi"], running(pages=[[delta("a")], [delta("b")], [DONE]], pause=1.0), keys=[("@run-read", b"\x03")])
+
+
+SUITES = [runs, defaults, run_lines, repositories, asking, stopping, projects, exports, agents, accounts, catalogs, codes, reading, wrong_replies, changing, confirming, logging_in, refusals, lines, helping]
 
 
 def main():

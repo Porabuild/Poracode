@@ -75,7 +75,13 @@ int64_t pc_cli_exchange(uint16_t port, const uint8_t *request, size_t size, uint
 int64_t pc_cli_watch_stop(uint8_t on);
 int64_t pc_cli_stop_requested(void);
 void pc_cli_clear_stop(void);
-int64_t pc_cli_answer(uint8_t *out, size_t size, uint8_t hidden);
+int64_t pc_cli_answer_open(uint8_t hidden);
+int64_t pc_cli_answer_wait(uint8_t *out, size_t size, uint32_t wait_ms);
+int64_t pc_cli_answer_close(void);
+int64_t pc_cli_emit(const uint8_t *data, size_t size);
+int64_t pc_cli_job_start(uint16_t port, const uint8_t *request, size_t size, uint64_t most, uint32_t wait_ms);
+int64_t pc_cli_job_finished(int64_t handle);
+int64_t pc_cli_job_collect(int64_t handle, uint8_t *out, size_t size, uint8_t drop);
 int64_t pc_cli_input(void);
 int64_t pc_cli_raw(uint8_t on);
 int64_t pc_cli_keys(uint8_t *out, size_t size, uint32_t wait_ms);
