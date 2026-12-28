@@ -579,6 +579,95 @@ fn worktree_removal_cleans_dangling_skill_junctions() {
     svc.clean_shutdown();
 }
 
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            // `mklink` takes a forward slash for an option.
+            .args([link, target].map(|path| path.components().collect::<PathBuf>()))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+/// A worktree whose packages are links to `store`, and the request to remove it.
+fn worktree_with_linked_packages(
+    tmp: &Path,
+    svc: &GitWorkspaceService,
+    link: &str,
+) -> (PathBuf, Value) {
+    let repo = tmp.join("repo");
+    if !repo.exists() {
+        fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        fs::write(repo.join(".git/info/exclude"), "node_modules\n").unwrap();
+        fs::create_dir_all(tmp.join("store/pkg/lib")).unwrap();
+        fs::write(tmp.join("store/pkg/lib/index.js"), "shared").unwrap();
+    }
+    let loc = posix_loc(&repo);
+    let added = svc
+        .dispatch(
+            "gitAddWorktree",
+            &json!({ "projectLocation": loc, "branch": "packages", "createBranch": true,
+                "startPoint": "main" }),
+        )
+        .unwrap();
+    let path = PathBuf::from(added["path"].as_str().unwrap());
+    let link = path.join(link);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    link_folder(&tmp.join("store/pkg"), &link);
+    assert!(link.join("lib/index.js").is_file());
+    let request =
+        json!({ "projectLocation": loc, "path": path, "force": true, "deleteBranch": true });
+    (path, request)
+}
+
+#[test]
+fn worktree_removal_leaves_a_linked_package_store_alone() {
+    let tmp = TempDir::new().unwrap();
+    let (svc, _) = make_service(tmp.path());
+    for link in ["node_modules", "node_modules/.bun/pkg/node_modules/pkg"] {
+        let (path, request) = worktree_with_linked_packages(tmp.path(), &svc, link);
+        svc.dispatch("gitRemoveWorktree", &request).unwrap();
+        assert!(!path.exists(), "{link}");
+        let kept = fs::read_to_string(tmp.path().join("store/pkg/lib/index.js"));
+        assert_eq!(kept.unwrap(), "shared", "{link}");
+    }
+    svc.clean_shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_link_that_cannot_be_removed_stops_the_worktree_removal() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let (path, request) = worktree_with_linked_packages(tmp.path(), &svc, "node_modules");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(path.join("node_modules"))
+        .unwrap();
+    let refused = svc.dispatch("gitRemoveWorktree", &request).unwrap_err();
+    assert!(refused.contains("Cannot remove the link"), "{refused}");
+    assert!(path.join(".git").is_file() && path.join("README.md").is_file());
+    drop(held);
+    svc.dispatch("gitRemoveWorktree", &request).unwrap();
+    assert!(!path.exists());
+    assert!(tmp.path().join("store/pkg/lib/index.js").is_file());
+    svc.clean_shutdown();
+}
+
 #[cfg(windows)]
 #[test]
 fn worktree_removal_handles_locked_files_in_one_request() {
@@ -2498,15 +2587,24 @@ fn built_in_worktrees_live_in_the_users_folder_not_the_data_root() {
     let current = add("fresh", None);
     assert!(current.starts_with(home.join("worktrees")), "{current:?}");
     let older = add("older", Some(&tmp.path().join("data/worktrees/older")));
+    let edited = add("edited", None);
+    fs::write(edited.join("new"), "work").unwrap();
 
     // Orphan cleanup still covers what earlier builds left in the data root.
-    svc.dispatch(
-        "gitPruneWorktrees",
-        &json!({ "projectLocation": posix_loc(&repo), "activeWorktreePaths": [] }),
-    )
-    .unwrap();
+    let prune = || {
+        svc.dispatch(
+            "gitPruneWorktrees",
+            &json!({ "projectLocation": posix_loc(&repo), "activeWorktreePaths": [] }),
+        )
+    };
+    let kept = prune().unwrap_err();
+    assert!(kept.contains("holds unsaved work and was kept"), "{kept}");
     assert!(!current.exists());
     assert!(!older.exists());
+    assert_eq!(fs::read_to_string(edited.join("new")).unwrap(), "work");
+    fs::remove_file(edited.join("new")).unwrap();
+    prune().unwrap();
+    assert!(!edited.exists());
     svc.clean_shutdown();
 }
 

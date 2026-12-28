@@ -642,6 +642,33 @@ impl GitWorkspaceService {
         })
     }
 
+    /// What deleting the ordinary worktree at `path` would lose. Its branch
+    /// stays, so only commits of a detached HEAD count. A folder that is gone
+    /// or is no worktree of this repository has nothing to lose.
+    pub(crate) fn work_in_worktree(
+        &self,
+        source: &ProjectLocation,
+        path: &str,
+    ) -> Result<WorkAtRisk, String> {
+        if !self.is_registered_worktree(source, path)? {
+            return Ok(WorkAtRisk::default());
+        }
+        let folder = source.host_path(path);
+        match fs::read_dir(&folder).map(|mut list| list.next().is_none()) {
+            Ok(true) => return Ok(WorkAtRisk::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(WorkAtRisk::default());
+            }
+            Ok(false) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        // Without it Git would answer for the repository around the folder.
+        if !folder.join(".git").is_file() {
+            return Err(format!("Missing worktree marker at {path}."));
+        }
+        self.work_at_risk(&source.with_worktree_path(path), None, &[])
+    }
+
     /// Commits of the branch, and of HEAD with `head`, that no other branch,
     /// tag or remote has.
     pub(crate) fn commits_only_here(

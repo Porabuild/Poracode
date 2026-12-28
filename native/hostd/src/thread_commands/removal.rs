@@ -138,6 +138,10 @@ impl ThreadCommands<'_> {
             match self.check_thread_folder(project_id, path, confirmed_work) {
                 Ok(true) => at_risk.push(index),
                 Ok(false) => {}
+                // Only its own removal fails, and keeps its threads.
+                Err(error)
+                    if error.code == "repository_check_failed"
+                        && !self.holds_several_repositories(project_id, path)? => {}
                 Err(error) => {
                     if error.code == "repository_work_at_risk" {
                         at_risk.push(index);
@@ -156,8 +160,8 @@ impl ThreadCommands<'_> {
         refusal.map_or(Ok(at_risk.first().copied()), Err)
     }
 
-    /// Whether a folder with several repositories holds work that would be
-    /// lost. More than `confirmed_work` is refused.
+    /// Whether a worktree holds work that would be lost. More than
+    /// `confirmed_work` is refused.
     fn check_thread_folder(
         &self,
         project_id: &str,
@@ -168,11 +172,7 @@ impl ThreadCommands<'_> {
             return Ok(false);
         }
         let project = self.project(&json!(project_id))?;
-        let location = &project["location"];
-        if !self.has_several_repositories(project_id, location, path)? {
-            return Ok(false);
-        }
-        let mut request = json!({ "projectLocation": location, "path": path });
+        let mut request = json!({ "projectLocation": project["location"], "path": path });
         confirmed_work.add_to(&mut request);
         let checked = self.supervise_typed(CHECK_THREAD_FOLDER, request)?;
         Ok(checked["workAtRisk"] == true)
@@ -180,7 +180,7 @@ impl ThreadCommands<'_> {
 
     /// Deletes one worktree and all of its threads. `thread_ids` is what the
     /// user approved; a thread added since then stops the command. So does more
-    /// work in one of several repositories than `confirmed_work` lists.
+    /// work in a repository than `confirmed_work` lists.
     pub fn delete_worktree_group(
         &self,
         project_id: &str,
@@ -355,7 +355,9 @@ impl ThreadCommands<'_> {
             if let Some(expected) = &worktree.branch {
                 request["expectedBranch"] = json!(expected);
             }
-            match self.supervise("gitRemoveWorktree", request) {
+            // Checked once more there: the script may have written since.
+            confirmed_work.state_in(&mut request);
+            match self.supervise_typed("gitRemoveWorktree", request) {
                 Ok(_) => {
                     branch = worktree.branch.clone();
                     break;
@@ -363,9 +365,21 @@ impl ThreadCommands<'_> {
                 // The branch was switched after it was read. Read it again.
                 Err(error)
                     if attempt + 1 < REMOVAL_ATTEMPTS
-                        && error.starts_with("Expected worktree branch") => {}
+                        && error.message.starts_with("Expected worktree branch") => {}
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "repository_work_at_risk" | "repository_check_failed"
+                    ) =>
+                {
+                    return Err(error);
+                }
                 Err(error) => {
-                    return Err(CommandError::new(500, "worktree_remove_failed", error));
+                    return Err(CommandError::new(
+                        500,
+                        "worktree_remove_failed",
+                        error.message,
+                    ));
                 }
             }
         }
@@ -377,6 +391,11 @@ impl ThreadCommands<'_> {
     /// A host without a supervisor has no checkouts of its own.
     fn supervises(&self) -> bool {
         (self.supervisor)("getThreadFollowUpQueue", json!({ "threadId": "" })).is_some()
+    }
+
+    fn holds_several_repositories(&self, project_id: &str, path: &str) -> Outcome<bool> {
+        let project = self.project(&json!(project_id))?;
+        self.has_several_repositories(project_id, &project["location"], path)
     }
 
     fn has_several_repositories(

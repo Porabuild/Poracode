@@ -297,7 +297,7 @@ pub(super) fn confirmed_work_schema() -> Value {
     json!({
         "type": "array",
         "maxItems": 500,
-        "description": "Only for a folder with several repositories. A removal that would lose work is refused and names each repository with its counts. After the user agreed to lose exactly that work, repeat the call with those counts, one entry per repository. The removal is refused again if there is more by then. repositoryId is the id from list_repositories; the project's own repository and loose files of the folder have an empty id.",
+        "description": "Only after a refusal. A removal that would lose work is refused and names each repository with its counts. After the user agreed to lose exactly that work, repeat the call with those counts, one entry per repository. The removal is refused again if there is more by then. repositoryId is the id from list_repositories; an ordinary worktree, the project's own repository and loose files of the folder have an empty id.",
         "items": object(
             &["repositoryId", "uncommitted", "unpushed"],
             json!({

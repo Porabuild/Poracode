@@ -738,6 +738,8 @@ impl GitWorkspaceService {
                 if directory_identity(directory).ok() != original {
                     return Err(format!("Worktree directory changed at {}.", wt.path));
                 }
+                #[cfg(windows)]
+                unlink_all(directory)?;
             }
         }
         let mut remove_args = vec!["worktree", "remove"];
@@ -884,13 +886,18 @@ impl GitWorkspaceService {
                 .any(|root| is_path_under_root(&norm_wt, root));
             let is_active =
                 active_paths.iter().any(|p| p == &norm_wt) || recorded.contains(&norm_wt);
-            if is_managed && !is_active {
-                self.watcher.unwatch_worktree(&wt.path);
-                if let Err(err) = self.with_repo_lock(&location, || {
+            if is_managed
+                && !is_active
+                && let Err(err) = self.with_repo_lock(&location, || {
+                    // Nobody is shown what is in it, so work stays.
+                    if self.work_in_worktree(&location, &wt.path)?.any() {
+                        return Err(format!("{} holds unsaved work and was kept.", wt.path));
+                    }
+                    self.watcher.unwatch_worktree(&wt.path);
                     self.remove_worktree_internal(&location, &wt.path, true, false, None, None)
-                }) {
-                    failures.push(err);
-                }
+                })
+            {
+                failures.push(err);
             }
         }
         if !failures.is_empty() {
@@ -1183,6 +1190,59 @@ impl GitWorkspaceService {
         )?;
         Ok(json!({ "statuses": statuses }))
     }
+}
+
+/// Takes every link out of a folder that is about to be deleted. Package
+/// managers link `node_modules` to a store that all worktrees share, and not
+/// every Git version leaves the target of a junction alone. Nothing changes if
+/// a folder cannot be read.
+#[cfg(windows)]
+fn unlink_all(root: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+
+    // What a process that just ended still deletes is no reason to stop.
+    fn unless_gone<T>(result: std::io::Result<T>, path: &Path) -> Result<Option<T>, String> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
+    }
+
+    let mut links = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Some(entries) = unless_gone(fs::read_dir(&folder), &folder)
+            .map_err(|error| format!("Cannot look for links in {error}"))?
+        else {
+            continue;
+        };
+        for entry in entries {
+            // The attributes of the entry itself; a link is not followed.
+            let entry = entry.and_then(|entry| Ok((entry.path(), entry.metadata()?)));
+            let Some((path, meta)) = unless_gone(entry, &folder)
+                .map_err(|error| format!("Cannot look for links in {error}"))?
+            else {
+                continue;
+            };
+            if meta.is_symlink() {
+                let is_folder = meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+                links.push((path, is_folder));
+            } else if meta.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    for (link, is_folder) in links {
+        let removed = if is_folder {
+            fs::remove_dir(&link)
+        } else {
+            fs::remove_file(&link)
+        };
+        unless_gone(removed, &link).map_err(|error| format!("Cannot remove the link {error}"))?;
+    }
+    Ok(())
 }
 
 /// The names processes running inside a worktree are matched by. A distro's

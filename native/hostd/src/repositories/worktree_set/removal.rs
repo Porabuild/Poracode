@@ -135,7 +135,7 @@ impl WorktreeSet {
         }
         // Again, even if the caller has just checked: an agent or a cleanup
         // script may have written more since then.
-        self.refuse_work_at_risk(location, &rows, confirmed)?;
+        self.refuse_work_at_risk(location, worktree_path, &rows, confirmed)?;
         // Read before anything goes: a branch is ours only if Git says so.
         let removed: Vec<RemovedCheckout> = rows
             .iter()
@@ -205,17 +205,40 @@ impl WorktreeSet {
         let holder = self.lock_for(&self.folder_key(location, worktree_path));
         let _holder = lock(&holder);
         let rows = self.rows_at(location, worktree_path)?;
-        self.refuse_work_at_risk(location, &rows, confirmed)
+        self.refuse_work_at_risk(location, worktree_path, &rows, confirmed)
+    }
+
+    /// What removing an ordinary worktree would lose, under the id that
+    /// [`Self::inspect`] uses for it. That one also counts the commits of the
+    /// branch, which this removal leaves alone.
+    fn ordinary_loss(&self, location: &ProjectLocation, path: &str) -> Outcome<Loss> {
+        let name = location.with_worktree_path(path).project_name();
+        let work = self
+            .git
+            .work_in_worktree(location, path)
+            .map_err(|error| unchecked(&name, &error))?;
+        Ok(Loss {
+            repository_id: ROOT_REPOSITORY_ID.to_owned(),
+            name,
+            work,
+            kept: false,
+        })
     }
 
     /// The refusal names all work, so that a client can ask about all of it.
+    /// Without `rows`, the folder is an ordinary worktree.
     fn refuse_work_at_risk(
         &self,
         location: &ProjectLocation,
+        worktree_path: &str,
         rows: &[Row],
         confirmed: &ConfirmedWork,
     ) -> Outcome<bool> {
-        let mut losses = self.losses(location, rows)?;
+        let mut losses = if rows.is_empty() {
+            vec![self.ordinary_loss(location, worktree_path)?]
+        } else {
+            self.losses(location, rows)?
+        };
         losses.retain(|loss| loss.work.any());
         if losses
             .iter()
@@ -245,8 +268,7 @@ impl WorktreeSet {
         }
         if losses.iter().any(|loss| loss.kept) {
             message.push(format!(
-                "The folder {} stays with its branch and the unsaved work in {}, because Poracode did not make it.",
-                rows[0].worktree_path,
+                "The folder {worktree_path} stays with its branch and the unsaved work in {}, because Poracode did not make it.",
                 named(true)
             ));
         }
@@ -283,6 +305,14 @@ impl WorktreeSet {
             }
             let force = !confirmed.is_empty() || payload["force"] == true;
             let Some(removed) = self.remove(&location, path, &confirmed)? else {
+                // Git deletes an ordinary worktree. A request that only says
+                // `force`, to discard one, is not asked about its work.
+                if ConfirmedWork::is_stated(payload) {
+                    self.git
+                        .close_processes_in(&location, path)
+                        .map_err(|error| CommandError::new(500, "worktree_remove_failed", error))?;
+                    self.refuse_work_at_risk(&location, path, &[], &confirmed)?;
+                }
                 return Ok(None);
             };
             if payload["deleteBranch"] == true {

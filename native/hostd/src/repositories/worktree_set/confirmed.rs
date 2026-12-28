@@ -49,11 +49,20 @@ impl ConfirmedWork {
         Ok(Self(entries))
     }
 
+    /// Whether the request says what was confirmed, even if that is nothing.
+    pub(super) fn is_stated(request: &Value) -> bool {
+        request.get(FIELD).is_some()
+    }
+
     /// Adds the confirmation to a request that [`Self::read`] will read.
     pub(crate) fn add_to(&self, request: &mut Value) {
-        if self.is_empty() {
-            return;
+        if !self.is_empty() {
+            self.state_in(request);
         }
+    }
+
+    /// Like [`Self::add_to`], but also says so when nothing is confirmed.
+    pub(crate) fn state_in(&self, request: &mut Value) {
         request[FIELD] = self
             .0
             .iter()

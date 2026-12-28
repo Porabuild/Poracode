@@ -258,6 +258,7 @@ fn removing_a_group_stops_agents_then_removes_files_then_rows() {
     assert_eq!(
         host.called(),
         [
+            "checkThreadFolder",
             "closeThreadConfirmed",
             "closeThreadConfirmed",
             "gitListWorktrees",
@@ -392,7 +393,7 @@ fn an_agent_that_does_not_stop_keeps_the_worktree() {
         (error.status, error.code.as_str()),
         (409, "thread_stop_unconfirmed")
     );
-    assert_eq!(host.called(), ["closeThreadConfirmed"]);
+    assert_eq!(host.called(), ["checkThreadFolder", "closeThreadConfirmed"]);
     assert_eq!(host.row("a")["id"], "a");
 }
 
@@ -411,7 +412,14 @@ fn a_worktree_that_is_already_gone_only_loses_its_threads() {
     let host = Host::new();
     host.in_tree("a", "tree", "feature");
     host.remove_group(&["a"]).unwrap();
-    assert_eq!(host.called(), ["closeThreadConfirmed", "gitListWorktrees"]);
+    assert_eq!(
+        host.called(),
+        [
+            "checkThreadFolder",
+            "closeThreadConfirmed",
+            "gitListWorktrees"
+        ]
+    );
     assert!(host.row("a").is_null());
 }
 
@@ -488,7 +496,13 @@ fn bulk_delete_keeps_the_checkout_but_removes_threads_when_stop_is_unconfirmed()
     );
     assert_eq!(
         host.called(),
-        ["closeThreadConfirmed", "closeThread", "closeThread"]
+        [
+            "checkThreadFolder",
+            "checkThreadFolder",
+            "closeThreadConfirmed",
+            "closeThread",
+            "closeThread"
+        ]
     );
     assert!(host.scripts.borrow().is_empty());
 }
@@ -533,6 +547,36 @@ fn bulk_delete_keeps_the_threads_of_a_worktree_it_could_not_remove() {
     assert_eq!(error.message, "Permission denied");
     assert_eq!(host.row("a")["id"], "a");
     assert!(host.row("b").is_null());
+}
+
+#[test]
+fn bulk_delete_keeps_only_the_worktree_that_could_not_be_checked() {
+    let host = Host::new();
+    host.in_tree("a", "tree", "feature");
+    host.in_tree("b", "other", "other");
+    host.tree("tree", "feature", false);
+    host.tree("other", "other", false);
+    let request = RemoveThreads {
+        thread_ids: &owned(&["a", "b"]),
+        archive: false,
+        worktrees: true,
+        confirmed_work: ConfirmedWork::default(),
+    };
+    let tree = host.path("tree");
+    let unreadable = |method: &str, payload: &Value| {
+        (method == "checkThreadFolder" && payload["path"] == tree.as_str())
+            .then(|| Err(CommandError::new(502, "repository_check_failed", "tree")))
+    };
+    let error = host
+        .run_with(unreadable, |c| c.remove_threads(&request))
+        .unwrap_err();
+    assert_eq!(error.code, "repository_check_failed");
+    assert_eq!(host.row("a")["id"], "a");
+    assert!(host.row("b").is_null());
+    assert_eq!(
+        host.payload("gitRemoveWorktree")["path"],
+        json!(host.path("other"))
+    );
 }
 
 #[test]

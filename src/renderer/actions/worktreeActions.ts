@@ -421,7 +421,9 @@ export function deleteWorktreeGroup(
       worktreePath,
       sampleThread?.worktreeBranch,
       undefined,
-      consent,
+      // Stated even when empty: the host then refuses to delete work that
+      // nobody was shown, and the user is asked.
+      { confirmedRepositoryWork: [], ...consent },
     );
   })();
 }

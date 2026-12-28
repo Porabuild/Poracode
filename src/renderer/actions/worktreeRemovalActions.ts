@@ -15,8 +15,8 @@ const checking = new Set<string>();
 
 /**
  * Runs a removal that nothing else confirms, or asks when it would lose work in
- * a worktree with several repositories or that could not be checked. A
- * worktree known to hold one repository is removed at once, as ever.
+ * a worktree with several repositories or that could not be checked. For one
+ * known to hold a single repository, the host refuses and the user is asked then.
  */
 export function removeUnlessAtRisk(
   worktrees: readonly WorktreeToRemove[],
@@ -48,7 +48,10 @@ export function removeUnlessAtRisk(
     .finally(() => checking.delete(key));
 }
 
-/** Removes a worktree and its threads. One with several repositories is confirmed first. */
+/**
+ * Removes a worktree and its threads. One with several repositories is confirmed
+ * first, any other only if the host refuses because of unsaved work.
+ */
 export async function requestWorktreeGroupRemoval(
   projectId: string,
   worktreePath: string,

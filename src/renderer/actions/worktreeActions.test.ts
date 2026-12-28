@@ -165,7 +165,7 @@ it("does not replace a question that is already on screen", async () => {
   expect(dialog()).toBe(open);
 });
 
-it("removes a folder of several repositories without threads, with consent only if given", async () => {
+it("removes a worktree without threads, always saying what the user agreed to lose", async () => {
   const { project } = pairedWorktree();
   const path = "/repo/empty";
   rememberRepositories(project.id, true);
@@ -183,7 +183,11 @@ it("removes a folder of several repositories without threads, with consent only 
   bridge.gitRemoveWorktree.mockRejectedValueOnce(refusal);
   deleteWorktreeGroup(project.id, path, []);
   await vi.waitFor(() => expect(dialog()).toMatchObject({ kind: "worktree", threadIds: [] }));
-  expect(bridge.gitRemoveWorktree.mock.calls[0]?.[0]).not.toHaveProperty("confirmedRepositoryWork");
+  // Without the field, the host takes `force` as an order to discard the work.
+  expect(bridge.gitRemoveWorktree.mock.calls[0]?.[0]).toMatchObject({
+    force: true,
+    confirmedRepositoryWork: [],
+  });
 
   deleteWorktreeGroup(project.id, path, [], { confirmedRepositoryWork: confirmed });
   await vi.waitFor(() => expect(bridge.gitRemoveWorktree).toHaveBeenCalledTimes(2));

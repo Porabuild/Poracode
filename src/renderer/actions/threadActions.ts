@@ -1262,10 +1262,11 @@ export function removeConfirmedThreadsAndWorktrees(
 
 /**
  * Sidebar-initiated delete: asks first unless the user turned confirmation off
- * and no work in a worktree with several repositories would be lost,
- * then routes through `deleteThread`. Every thread is confirmed the same way,
- * whether or not it owns a worktree — the popover only names the worktree when
- * deleting this thread is what would take the directory with it.
+ * and no work in a worktree with several repositories would be lost (for any
+ * other worktree the host refuses instead), then routes through `deleteThread`.
+ * Every thread is confirmed the same way, whether or not it owns a worktree —
+ * the popover only names the worktree when deleting this thread is what would
+ * take the directory with it.
  */
 export function requestDeleteThread(
   threadId: string,

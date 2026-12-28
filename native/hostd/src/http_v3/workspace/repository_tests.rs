@@ -64,6 +64,25 @@ impl Host {
             .to_owned()
     }
 
+    /// Answers a thread command as the supervisor of a running host does.
+    fn supervise(&self, method: &str, payload: &Value) -> Option<crate::command::Outcome<Value>> {
+        match method {
+            "closeThreadConfirmed" => Some(Ok(json!({ "confirmed": true }))),
+            // No source host in a test. Nothing may be lost while it is unknown.
+            "forgeGetPrForBranch" => Some(Ok(Value::Null)),
+            _ => Some(
+                self.supervisor
+                    .run_repository_procedure(method, payload)
+                    .unwrap_or_else(|| {
+                        let reply = self.supervisor.try_dispatch(method, payload).unwrap();
+                        reply.map_err(|error| {
+                            crate::command::CommandError::new(500, "failed", error)
+                        })
+                    }),
+            ),
+        }
+    }
+
     pub(super) fn call(&self, token: &str, procedure: &str, payload: Value) -> (u16, Value) {
         let body = json!({ "procedure": procedure, "payload": payload });
         self.post(token, "/api/git/call", &[], &body)
@@ -258,6 +277,14 @@ fn changing_repositories_needs_the_scope_that_manages_projects() {
     assert_eq!(seen["description"], "d");
 }
 
+fn commit_a_file(folder: &std::path::Path) {
+    git(folder, &["init", "--quiet", "-b", "main"]);
+    git(folder, &["config", "core.autocrlf", "false"]);
+    std::fs::write(folder.join("file"), "committed").unwrap();
+    git(folder, &["add", "-A"]);
+    git(folder, &["commit", "--quiet", "-m", "work"]);
+}
+
 /// A folder with the repositories `api` and `web-app`, each with one commit,
 /// and a thread that has a prompt and an answer.
 pub(super) fn folder_with_a_thread() -> Host {
@@ -265,11 +292,7 @@ pub(super) fn folder_with_a_thread() -> Host {
     for name in ["api", "web-app"] {
         let path = host.dir.path().join("acme-workspace").join(name);
         std::fs::create_dir(&path).unwrap();
-        git(&path, &["init", "--quiet", "-b", "main"]);
-        git(&path, &["config", "core.autocrlf", "false"]);
-        std::fs::write(path.join("file"), "committed").unwrap();
-        git(&path, &["add", "-A"]);
-        git(&path, &["commit", "--quiet", "-m", "work"]);
+        commit_a_file(&path);
     }
     let now = "2026-01-01T00:00:00.000Z";
     let thread = json!({ "id": "t", "projectId": "p", "title": "T", "agentKind": "sample",
@@ -482,19 +505,7 @@ fn a_thread_folder_is_made_read_and_deleted_with_its_thread() {
             &json!({ "thread": thread, "sortOrder": 0 }),
         )
         .unwrap();
-    let supervisor = |method: &str, payload: Value| match method {
-        "closeThreadConfirmed" => Some(Ok(json!({ "confirmed": true }))),
-        // No source host in a test. Nothing may be lost while it is unknown.
-        "forgeGetPrForBranch" => Some(Ok(Value::Null)),
-        _ => Some(
-            host.supervisor
-                .run_repository_procedure(method, &payload)
-                .unwrap_or_else(|| {
-                    let reply = host.supervisor.try_dispatch(method, &payload).unwrap();
-                    reply.map_err(|error| crate::command::CommandError::new(500, "failed", error))
-                }),
-        ),
-    };
+    let supervisor = |method: &str, payload: Value| host.supervise(method, &payload);
     let commands = crate::thread_commands::ThreadCommands {
         db: &host.db,
         events: &host.events,
@@ -576,6 +587,142 @@ fn a_thread_folder_is_made_read_and_deleted_with_its_thread() {
             .unwrap()
             .is_null()
     );
+}
+
+/// A project with one repository, and the ordinary worktree of thread `t`.
+fn ordinary_worktree() -> (Host, std::path::PathBuf) {
+    let host = Host::new();
+    let project = host.dir.path().join("acme-workspace");
+    commit_a_file(&project);
+    let added = host
+        .supervise(
+            "gitAddWorktree",
+            &json!({ "projectLocation": folder(&project), "branch": "fix",
+                "createBranch": true, "startPoint": "main" }),
+        )
+        .unwrap()
+        .unwrap();
+    let tree = std::path::PathBuf::from(added["path"].as_str().unwrap());
+    let thread = json!({ "id": "t", "projectId": "p", "title": "t", "agentKind": "sample",
+        "config": {}, "status": "idle", "attention": "none", "worktreePath": tree,
+        "worktreeBranch": "fix", "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z" });
+    let save = json!({ "thread": thread, "sortOrder": 0 });
+    host.db.execute_op("upsert_thread", &save).unwrap();
+    (host, tree)
+}
+
+#[test]
+fn unsaved_changes_in_an_ordinary_worktree_are_never_deleted_unseen() {
+    use crate::thread_commands::{RemoveThreads, ThreadCommands};
+
+    type Removal = fn(&ThreadCommands<'_>, &str) -> crate::command::Outcome<()>;
+    let removals: [(&str, Removal); 3] = [
+        ("group", |commands, tree| {
+            let nothing = ConfirmedWork::default();
+            commands.delete_worktree_group("p", tree, &["t".to_owned()], &nothing)
+        }),
+        ("bulk", |commands, _| {
+            commands.remove_threads(&RemoveThreads {
+                thread_ids: &["t".to_owned()],
+                archive: false,
+                worktrees: true,
+                confirmed_work: ConfirmedWork::default(),
+            })
+        }),
+        // The purge of old archived threads, which asks nobody.
+        ("purge", |commands, _| commands.remove_owned_worktree("t")),
+    ];
+    for (name, remove) in removals {
+        for file in ["file", "new"] {
+            let (host, tree) = ordinary_worktree();
+            std::fs::write(tree.join(file), "not committed").unwrap();
+            let supervisor = |method: &str, payload: Value| host.supervise(method, &payload);
+            let commands = ThreadCommands {
+                db: &host.db,
+                events: &host.events,
+                supervisor: &supervisor,
+                run_script: &|_, _| Ok(()),
+            };
+            let result = remove(&commands, tree.to_str().unwrap());
+            assert_eq!(
+                std::fs::read_to_string(tree.join(file)).ok().as_deref(),
+                Some("not committed"),
+                "{name} deleted {file}"
+            );
+            assert_eq!(
+                result.unwrap_err().code,
+                "repository_work_at_risk",
+                "{name}"
+            );
+            assert!(host.db.thread_exists("t"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_ordinary_worktree_goes_once_its_work_is_confirmed_or_saved() {
+    let removes = |host: &Host, tree: &std::path::Path, seen: &Value, script: &str| {
+        let writes = |_: &Value, name: &str| {
+            std::fs::write(tree.join(name), "late").map_err(|error| error.to_string())
+        };
+        if !script.is_empty() {
+            let read = json!({ "id": "p" });
+            let mut project = host.db.execute_op("read_project", &read).unwrap();
+            project["scripts"] = json!({ "cleanupScript": script });
+            let save = json!({ "project": project, "sortOrder": 0 });
+            host.db.execute_op("upsert_project", &save).unwrap();
+        }
+        let supervisor = |method: &str, payload: Value| host.supervise(method, &payload);
+        let commands = crate::thread_commands::ThreadCommands {
+            db: &host.db,
+            events: &host.events,
+            supervisor: &supervisor,
+            run_script: &writes,
+        };
+        let confirmed = ConfirmedWork::read(&json!({ "confirmedRepositoryWork": seen })).unwrap();
+        let removed = commands.delete_worktree_group(
+            "p",
+            tree.to_str().unwrap(),
+            &["t".to_owned()],
+            &confirmed,
+        );
+        assert_eq!(removed.is_ok(), !tree.exists());
+        assert_eq!(removed.is_ok(), !host.db.thread_exists("t"));
+        removed.map_err(|error| error.code)
+    };
+    let at_risk = Err("repository_work_at_risk".to_owned());
+    let nothing = json!([]);
+
+    // What a client reads after the refusal is enough to confirm it.
+    let (host, tree) = ordinary_worktree();
+    let reader = host.token(&["session:read"]);
+    std::fs::write(tree.join("new"), "work").unwrap();
+    assert_eq!(removes(&host, &tree, &nothing, ""), at_risk);
+    let at = json!({ "projectId": "p", "worktreePath": tree });
+    let (_, seen) = host.call(&reader, "inspectWorktreeRemoval", at);
+    // The cleanup script writes one more file than the user has seen.
+    assert_eq!(removes(&host, &tree, &seen["result"], "late"), at_risk);
+    std::fs::remove_file(tree.join("late")).unwrap();
+    assert_eq!(removes(&host, &tree, &seen["result"], "new"), Ok(()));
+
+    // Commits stay on their branch; those of a detached HEAD would be lost.
+    for detached in [false, true] {
+        let (host, tree) = ordinary_worktree();
+        if detached {
+            git(&tree, &["switch", "--quiet", "--detach"]);
+        }
+        std::fs::write(tree.join("new"), "work").unwrap();
+        git(&tree, &["add", "-A"]);
+        git(&tree, &["commit", "--quiet", "-m", "more"]);
+        let expected = if detached { at_risk.clone() } else { Ok(()) };
+        assert_eq!(removes(&host, &tree, &nothing, ""), expected);
+    }
+
+    // A folder that is gone already has nothing to lose.
+    let (host, tree) = ordinary_worktree();
+    std::fs::remove_dir_all(&tree).unwrap();
+    assert_eq!(removes(&host, &tree, &nothing, ""), Ok(()));
 }
 
 #[test]
