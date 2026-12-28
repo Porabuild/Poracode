@@ -27,7 +27,11 @@ export interface HostServicesCore {
    * host and (re)register that host with installed Chromium browsers. Only
    * production hosts set this: it writes into the user's browser profiles.
    */
-  readonly chromeNativeHost?: { readonly homeDir: string };
+  readonly chromeNativeHost?: {
+    readonly homeDir: string;
+    /** Verified experimental host, read when registration runs. */
+    readonly selectedBinary?: () => string | undefined;
+  };
   /** Current shared settings (browser allow gates are re-read on demand). */
   readonly getSharedSettings: () => SharedSettings;
   /** Whether the bundled Computer Use native helper is available (`poracode-hostd` owns the ingress). */
@@ -178,17 +182,19 @@ export function composeHostServices(
     console.error("[poracode] chrome bridge server failed to start:", err);
   });
   if (core.chromeNativeHost && nativeHostDir) {
-    const homeDir = core.chromeNativeHost.homeDir;
+    const { homeDir, selectedBinary } = core.chromeNativeHost;
     void Promise.resolve()
-      .then(() =>
-        registerChromeNativeHost({
+      .then(() => {
+        const binaryPath = selectedBinary?.();
+        return registerChromeNativeHost({
           hostDir: nativeHostDir,
           homeDir,
           platform: process.platform,
           env: process.env,
           extensionIds: resolveChromeSidebarExtensionIds(process.env),
-        }),
-      )
+          ...(binaryPath ? { binaryPath } : {}),
+        });
+      })
       .catch((err) => {
         console.error("[poracode] chrome native host registration failed:", err);
       });

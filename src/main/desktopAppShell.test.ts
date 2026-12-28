@@ -379,6 +379,8 @@ describe("desktopAppShell committed settings cache", () => {
               "git-helper": "",
               "mcp-relay": "",
               "usage-scanner": "",
+              hook: "",
+              "chrome-native-host": "",
             }
           : undefined,
       );

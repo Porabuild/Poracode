@@ -23,6 +23,7 @@ import {
   composeHostServices,
   type ComposedHostServices,
 } from "@/main/hostServices/composeHostServices";
+import type { DesktopHelperBackend } from "./backend/desktopHelperBackend";
 import type { DesktopBrowserNativeControl } from "./desktopAppBackendHost";
 import { setComputerUseThreads, type DesktopResourceDirs } from "./desktopAppShell";
 import { safeStorageHealth } from "./safeStorageHealth";
@@ -38,6 +39,8 @@ export interface DesktopHostServicesDeps {
   readonly shellState: ShellStateStore;
   /** The composed backend host client. */
   readonly backendHost: BackendHostClient;
+  /** Supplies the verified Chrome host of the selected helper backend. */
+  readonly helperBackend?: DesktopHelperBackend;
   /** Precomputed Computer Use helper availability (recomputed if omitted). */
   readonly computerUseAvailable?: boolean;
 }
@@ -126,7 +129,12 @@ export async function createDesktopHostServices(
         }),
       // Unpacked dev and smoke runs must not repoint the installed app's launcher.
       ...(chromeNativeHostEnabled(app.isPackaged, process.env)
-        ? { chromeNativeHost: { homeDir: homedir() } }
+        ? {
+            chromeNativeHost: {
+              homeDir: homedir(),
+              selectedBinary: () => deps.helperBackend?.chromeNativeHost,
+            },
+          }
         : {}),
       getSharedSettings: () => readSharedSettingsFile(requirePoracodePaths().settingsPath),
       computerUseAvailable:

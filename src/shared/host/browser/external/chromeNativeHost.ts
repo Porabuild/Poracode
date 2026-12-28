@@ -280,6 +280,8 @@ export interface RegisterChromeNativeHostOptions {
   platform: NodeJS.Platform;
   env: Readonly<Record<string, string | undefined>>;
   extensionIds: readonly string[];
+  /** Verified replacement for the bundled host; a missing file is ignored. */
+  binaryPath?: string;
   /** Windows registry writer; defaults to a hidden `reg.exe add`. */
   setRegistryDefault?: (key: string, value: string) => Promise<void>;
 }
@@ -311,7 +313,9 @@ export async function registerChromeNativeHost(
   options: RegisterChromeNativeHostOptions,
 ): Promise<ChromeNativeHostRegistration> {
   const { hostDir, platform } = options;
-  const hostProgramPath = tryResolveChromeNativeHostBinary();
+  const selected = options.binaryPath;
+  const hostProgramPath =
+    selected && existsSync(selected) ? selected : tryResolveChromeNativeHostBinary();
   if (!hostProgramPath)
     throw new Error("poracode-chrome-native-host is required for Chrome registration.");
   ensurePrivateDir(hostDir);

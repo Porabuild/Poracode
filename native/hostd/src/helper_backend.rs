@@ -87,6 +87,12 @@ pub(crate) fn selected_path(slot: &str) -> Option<PathBuf> {
     }
 }
 
+/// The verified Blood program for a WSL distribution. Without one the caller
+/// installs the Rust helper of the same name.
+pub(crate) fn selected_wsl_path(slot: &str, target: &str) -> Option<PathBuf> {
+    ACTIVE.get()?.wsl_path(slot, target)
+}
+
 pub fn status() -> Option<Value> {
     ACTIVE.get().map(Selection::status)
 }

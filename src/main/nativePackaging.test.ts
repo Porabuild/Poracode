@@ -109,6 +109,8 @@ describe("native N-API packaging", () => {
         "wsl-helpers/mcp-relay",
         "wsl-helpers/git-helper",
         "wsl-helpers/usage-scanner",
+        "wsl-helpers/hook",
+        "chrome-native-host",
         "execd",
       ]) {
         const bloodTargets =

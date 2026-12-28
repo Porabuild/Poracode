@@ -112,6 +112,12 @@ pub fn expected_helper_name(slot: &str) -> Option<&'static str> {
         "git-helper" => Some("poracode-git-helper"),
         "usage-scanner" => Some("poracode-usage-scanner"),
         "relay" => Some("poracode-relay"),
+        "hook" => Some("poracode-hook"),
+        "chrome-native-host" => Some("poracode-chrome-native-host"),
+        "wslfs" => Some("poracode-wslfs"),
+        "wslexec" => Some("poracode-wslexec"),
+        "service-launcher" => Some("poracode-service-launcher"),
+        "pty-job-owner" => Some("poracode-pty-job-owner"),
         _ => None,
     }
 }
@@ -282,12 +288,13 @@ impl HelperSupervisor {
         &mut self,
         plan: &poracode_hello::backend::Selection,
     ) -> Result<(), HelperError> {
-        for (&slot, frame) in plan.verified() {
+        // A program for WSL has no path on this host and no slot of its own.
+        for (slot, frame) in plan.verified() {
             if let Some(path) = plan.path(slot)
                 && (plan.active() || !self.infos.contains_key(slot))
             {
                 self.infos
-                    .insert(slot.into(), parse_hello(slot, &path, frame)?);
+                    .insert(slot.clone(), parse_hello(slot, &path, frame)?);
             }
         }
         Ok(())

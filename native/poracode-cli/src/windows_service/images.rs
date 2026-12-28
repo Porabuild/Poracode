@@ -181,6 +181,11 @@ fn gui_image(file: &mut File, size: u64, machine: u16) -> Result<(), String> {
     Ok(())
 }
 
+struct Launcher {
+    file: File,
+    hash: String,
+}
+
 pub(super) struct Images {
     pub cli: PathBuf,
     pub hostd: PathBuf,
@@ -188,6 +193,8 @@ pub(super) struct Images {
     pub launcher_hash: String,
     prefix: PathBuf,
     launcher: File,
+    /// The Blood build of the launcher, when this release carries a valid one.
+    blood_launcher: Option<Launcher>,
     _guards: Vec<File>,
 }
 
@@ -270,6 +277,47 @@ pub(super) fn inspect_release(prefix: &Path, release: &Path) -> Result<Images, S
         hashes.push(hash_file(&mut file)?.0);
         guards.push(file);
     }
+    let launcher = staged_launcher(&resources, arch, machine)?;
+    // An experimental build next to the default one is optional. Whatever is
+    // wrong with it leaves the default launcher in charge.
+    let blood = resources.join("blood-helpers");
+    let blood_launcher = (|| {
+        let guards = [
+            blood.clone(),
+            blood.join("service-launcher"),
+            blood.join("service-launcher").join(arch),
+        ]
+        .iter()
+        .map(|directory| hold_directory(directory))
+        .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, String>((guards, staged_launcher(&blood, arch, machine)?))
+    })()
+    .ok()
+    .map(|(held, launcher)| {
+        guards.extend(held);
+        launcher
+    });
+    let mut images = Images {
+        cli,
+        hostd,
+        hashes: hashes.try_into().map_err(|_| "Invalid image count.")?,
+        launcher_hash: launcher.hash,
+        prefix,
+        launcher: launcher.file,
+        blood_launcher,
+        _guards: guards,
+    };
+    // An installed launcher stays the one it was, whatever is preferred now.
+    if images.blood_launcher.is_some()
+        && let Ok(mut installed) = open_file(&images.prefix.join("service-launcher-v2.exe"))
+    {
+        let (hash, _) = hash_file(&mut installed)?;
+        images.select_launcher(&hash);
+    }
+    Ok(images)
+}
+
+fn staged_launcher(resources: &Path, arch: &str, machine: u16) -> Result<Launcher, String> {
     let manifest: Manifest = serde_json::from_slice(&read_record(
         &resources.join("service-launcher/manifest.json"),
     )?)
@@ -296,28 +344,52 @@ pub(super) fn inspect_release(prefix: &Path, release: &Path) -> Result<Images, S
         .targets
         .get(arch)
         .ok_or("Missing service launcher for this architecture.")?;
-    let mut launcher = open_file(
+    let mut file = open_file(
         &resources
             .join("service-launcher")
             .join(&artifact.relative_path),
     )?;
-    let (launcher_hash, size) = hash_file(&mut launcher)?;
-    if size != artifact.bytes || launcher_hash != artifact.sha256 {
+    let (hash, size) = hash_file(&mut file)?;
+    if size != artifact.bytes || hash != artifact.sha256 {
         return Err("Service launcher digest differs from its manifest.".into());
     }
-    gui_image(&mut launcher, size, machine)?;
-    Ok(Images {
-        cli,
-        hostd,
-        hashes: hashes.try_into().map_err(|_| "Invalid image count.")?,
-        launcher_hash,
-        prefix,
-        launcher,
-        _guards: guards,
-    })
+    gui_image(&mut file, size, machine)?;
+    Ok(Launcher { file, hash })
 }
 
 impl Images {
+    /// Use the staged launcher with this hash. Any other hash keeps the
+    /// current choice, and the usual checks then refuse the difference.
+    pub(super) fn select_launcher(&mut self, hash: &str) {
+        if let Some(other) = self
+            .blood_launcher
+            .take_if(|launcher| launcher.hash == hash)
+        {
+            self.launcher = other.file;
+            self.launcher_hash = other.hash;
+        }
+    }
+
+    /// For a new installation only. The images that the service pins stay the
+    /// Rust ones: the launcher itself has no other choice of host.
+    pub(super) fn prefer_blood_launcher(&mut self, root: &Path) {
+        use poracode_hello::backend::{Selection, backend_override, saved_blood};
+        if !backend_override().unwrap_or_else(|| saved_blood(root)) {
+            return;
+        }
+        let Some(resources) = self.hostd.ancestors().nth(3).map(Path::to_path_buf) else {
+            return;
+        };
+        if let Some(hash) = self
+            .blood_launcher
+            .as_ref()
+            .map(|launcher| launcher.hash.clone())
+            && Selection::resolve(Some(resources), true, None).active()
+        {
+            self.select_launcher(&hash);
+        }
+    }
+
     pub(super) fn install_launcher(&self, prefix: &Path) -> Result<(), String> {
         if ordinary(prefix) != self.prefix {
             return Err("Service prefix changed.".into());
@@ -369,13 +441,16 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    fn fixture(release: &Path) -> ([PathBuf; 5], String) {
-        let arch = if cfg!(target_arch = "aarch64") {
-            "win32-arm64"
+    fn target() -> (&'static str, u16) {
+        if cfg!(target_arch = "aarch64") {
+            ("win32-arm64", 0xaa64)
         } else {
-            "win32-x64"
-        };
-        let machine: u16 = if arch == "win32-x64" { 0x8664 } else { 0xaa64 };
+            ("win32-x64", 0x8664)
+        }
+    }
+
+    fn fixture(release: &Path) -> ([PathBuf; 5], String) {
+        let (arch, machine) = target();
         let resources = release.join("resources");
         let paths = [
             release.join("bin/poracode.exe"),
@@ -453,6 +528,47 @@ mod tests {
         drop(images);
         fs::hard_link(&paths[2], prefix.join("alias")).unwrap();
         assert!(inspect_release(&prefix, &release).is_err());
+    }
+
+    #[test]
+    fn an_installed_blood_launcher_stays_selected_and_a_damaged_one_never_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let prefix = canonical(temp.path()).unwrap();
+        let release = prefix.join("releases").join("candidate");
+        let (_, rust) = fixture(&release);
+        let staged = release.join("resources/service-launcher");
+        let other = release.join("resources/blood-helpers/service-launcher");
+        let (arch, _) = target();
+        fs::create_dir_all(other.join(arch)).unwrap();
+        let mut image = fs::read(staged.join(arch).join("service-launcher-v1.exe")).unwrap();
+        image.push(1);
+        let blood = crate::backup::hex_digest(Sha256::digest(&image));
+        fs::write(other.join(arch).join("service-launcher-v1.exe"), &image).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(staged.join("manifest.json")).unwrap()).unwrap();
+        manifest["targets"][arch]["bytes"] = image.len().into();
+        manifest["targets"][arch]["sha256"] = blood.clone().into();
+        fs::write(other.join("manifest.json"), manifest.to_string()).unwrap();
+
+        // Its presence alone changes nothing.
+        let mut images = inspect_release(&prefix, &release).unwrap();
+        assert_eq!(images.launcher_hash, rust);
+        images.select_launcher("unknown");
+        assert_eq!(images.launcher_hash, rust);
+        images.select_launcher(&blood);
+        images.install_launcher(&prefix).unwrap();
+        drop(images);
+        let images = inspect_release(&prefix, &release).unwrap();
+        assert_eq!(images.launcher_hash, blood);
+        drop(images.verify_launcher(&prefix).unwrap());
+        drop(images);
+
+        // A damaged build falls back to Rust, which then refuses the
+        // installed file instead of trusting it.
+        fs::write(other.join(arch).join("service-launcher-v1.exe"), b"damaged").unwrap();
+        let images = inspect_release(&prefix, &release).unwrap();
+        assert_eq!(images.launcher_hash, rust);
+        assert!(images.verify_launcher(&prefix).is_err());
     }
 
     #[derive(Default)]

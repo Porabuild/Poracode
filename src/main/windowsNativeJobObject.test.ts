@@ -150,6 +150,45 @@ describe("NativeWindowsJobObjectManager", () => {
     );
   });
 
+  it("returns to the bundled helper when the selected one fails before assignment", async () => {
+    const selected = createMockChild();
+    const bundled = createMockChild();
+    const writes = watchWrites(bundled);
+    spawnMock.mockReturnValueOnce(selected).mockReturnValueOnce(bundled);
+    const manager = new NativeWindowsJobObjectManager("helper.exe", {
+      preferredPath: () => "selected.exe",
+    });
+    const pending = manager.assignPid(4242);
+    selected.emit("error", new Error("spawn refused"));
+    await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2));
+    expect(spawnMock.mock.calls.map(([path]) => path)).toEqual(["selected.exe", "helper.exe"]);
+    await completeHandshake(bundled, nonceOf(1), 4242, writes);
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it("never assigns twice once the selected helper may hold the backend", async () => {
+    const selected = createMockChild();
+    const writes = watchWrites(selected);
+    spawnMock.mockReturnValue(selected);
+    const manager = new NativeWindowsJobObjectManager("helper.exe", {
+      preferredPath: () => "selected.exe",
+    });
+    const outcome = manager.assignPid(4242).then(
+      () => "assigned",
+      (error: Error) => error.message,
+    );
+    const nonce = nonceOf(0);
+    selected.stdout.write(`ready-v1 ${nonce}\n`);
+    await vi.waitFor(() => expect(writes.join("")).toContain("bind-v1"));
+    selected.stdout.write(`bound-v1 ${nonce}\n`);
+    await vi.waitFor(() => expect(writes.join("")).toContain("prepare-v1"));
+    selected.stdout.write(`prepared-v1 ${nonce} 1 4242 123456789\n`);
+    await vi.waitFor(() => expect(writes.join("")).toContain("assign-v1"));
+    selected.stdout.write(`error-v1 ${nonce} unavailable\n`);
+    expect(await outcome).toMatch(/helper refused/u);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
   it("spawns the helper with only the allowlisted environment", () => {
     const child = createMockChild();
     spawnMock.mockReturnValue(child);
@@ -367,6 +406,32 @@ describe("createWindowsJobObjectOwner", () => {
     const arm64 = createWindowsJobObjectOwner("resource-root", "arm64");
     expect(arm64).toBeInstanceOf(NativeWindowsJobObjectManager);
     expect(readPtyJobOwnerArtifactMock).toHaveBeenLastCalledWith("resource-root", "win32-arm64");
+  });
+
+  it("verifies the selected helper before each assignment and otherwise keeps the bundled one", () => {
+    const roots: (string | undefined)[] = [undefined, "selected-root", "damaged-root"];
+    readPtyJobOwnerArtifactMock.mockImplementation((root) => {
+      if (root === "damaged-root") throw new Error("PTY job owner content differs.");
+      return { path: `${root}/owner.exe` };
+    });
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+    try {
+      spawnMock.mockReset();
+      const owner = createWindowsJobObjectOwner("resource-root", "x64", () => roots.shift());
+      for (let i = 0; i < 3; i++) {
+        spawnMock.mockReturnValueOnce(createMockChild());
+        owner.assignPid(4242).catch(() => undefined);
+      }
+      expect(spawnMock.mock.calls.map(([path]) => path)).toEqual([
+        "resource-root/owner.exe",
+        "selected-root/owner.exe",
+        "resource-root/owner.exe",
+      ]);
+      owner.dispose();
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
   });
 
   it("falls back to the PowerShell manager when the artifact read fails or the arch has none", () => {

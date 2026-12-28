@@ -839,7 +839,8 @@ pub(super) fn wsl_helper_command(distro: &str, mode: &str) -> Result<Command, St
     command.args(super::super::wsl::exec_args(distro, None, start));
     let mut available = false;
     for target in ["linux-x64", "linux-arm64"] {
-        let binary = base.join("wslexec").join(target).join("poracode-wslexec");
+        let binary = crate::helper_backend::selected_wsl_path("wslexec", target)
+            .unwrap_or_else(|| base.join("wslexec").join(target).join("poracode-wslexec"));
         if binary.is_file() {
             let (_, hash) = super::super::wsl::sha256_file_hex(&binary)?;
             command.arg(binary).arg(hash);

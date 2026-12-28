@@ -554,12 +554,14 @@ pub(crate) fn install_and_start(root: &Path, _: &Path, prefix: &Path) -> Result<
     stopped(root)?;
     let service = if registration_present(&root.join(RECORD))? {
         let record = read_pending_registration(root, prefix)?;
-        let images = images::inspect(prefix)?;
+        let mut images = images::inspect(prefix)?;
+        images.select_launcher(&record.launcher_hash);
         complete_install(&record, &images, &Windows)?;
         drop(images);
         Service::open(root, prefix, false)?
     } else {
-        let images = images::inspect(prefix)?;
+        let mut images = images::inspect(prefix)?;
+        images.prefer_blood_launcher(root);
         let record = install(root, prefix, &images, &Windows)?;
         let launcher = images.verify_launcher(prefix)?;
         if read_registration(root, prefix)? != record {
@@ -622,7 +624,8 @@ pub(crate) fn uninstall(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     let record = read_pending_registration(&root, &prefix)?;
-    let images = images::inspect(&prefix)?;
+    let mut images = images::inspect(&prefix)?;
+    images.select_launcher(&record.launcher_hash);
     if record.binding != Binding::from(&images) || record.launcher_hash != images.launcher_hash {
         return Err("Windows service release changed.".into());
     }
