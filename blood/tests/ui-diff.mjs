@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -23,7 +24,7 @@ const profiles = {
     "--dilate-y",
     "8",
   ],
-  "cross-backend": ["--profile", "cross-backend"],
+  "render-tolerant": ["--profile", "render-tolerant"],
 };
 let lastTool;
 async function tool() {
@@ -53,7 +54,7 @@ async function priorEngine(path) {
 }
 
 // Keep independent histories for the strict 8/255 gate, the quieter
-// cross-backend pass and each focused region. No profile can realign a page.
+// render-tolerant pass and each focused region. No profile can realign a page.
 export async function inspectPair([ref, after], dir, dpr, region = null, profile = "strict") {
   const cli = await tool();
   const flags = profiles[profile];
@@ -87,6 +88,8 @@ export async function inspectPair([ref, after], dir, dpr, region = null, profile
       ref,
       after,
       ...flags,
+      "--align",
+      "viewport",
       "--no-auto-scale",
       "--max-regions",
       "0",
@@ -108,7 +111,7 @@ export async function inspectPair([ref, after], dir, dpr, region = null, profile
   );
   if (task.error) throw task.error;
   const prior = await priorEngine(priorIdentity);
-  const scope = JSON.stringify([flags, dpr, region?.rect ?? null]);
+  const scope = JSON.stringify([flags, "viewport", dpr, region?.rect ?? null]);
   const comparable = prior?.sha256 === cli.sha256 && prior?.scope === scope;
   const note = comparable
     ? ""
@@ -121,6 +124,7 @@ export async function inspectPair([ref, after], dir, dpr, region = null, profile
   const result = JSON.parse(await readFile(summary, "utf8"));
   assert.equal(result.schema_version, 2);
   assert.equal(result.size_mismatch, false);
+  assert.equal(result.align, "viewport");
   assert.equal(result.cropped_to_content, false);
   assert.equal(result.control_scale, dpr);
   const missing =
@@ -136,7 +140,20 @@ export async function inspectPair([ref, after], dir, dpr, region = null, profile
 }
 
 export async function inspectCapture(files, dir, dpr) {
-  const review = await inspectPair(files, join(dir, "cross-backend"), dpr, null, "cross-backend");
+  const target = join(dir, "render-tolerant");
+  // Carry the last native report across the v1.0.2 profile rename once.
+  // Leave the previous evidence directory available for review.
+  const legacy = join(dir, "cross-backend");
+  const history = join(target, "previous");
+  await mkdir(history, { recursive: true });
+  for (const name of ["summary.json", "uidiff.json"]) {
+    await copyFile(join(legacy, name), join(history, name), fsConstants.COPYFILE_EXCL).catch(
+      (error) => {
+        if (error.code !== "ENOENT" && error.code !== "EEXIST") throw error;
+      },
+    );
+  }
+  const review = await inspectPair(files, target, dpr, null, "render-tolerant");
   const strict = await inspectPair(files, dir, dpr);
   return { review, strict, status: Math.max(strict.status, review.status) };
 }

@@ -1,7 +1,7 @@
 - Check Blood Desktop against Electron's resizable native layout, Blood Web at ≥768 CSS px against the desktop React PWA, and Blood Web at <768 CSS px against the mobile React PWA, including live transitions across the breakpoint.
 - Keep the desktop file editor in the center pane and preserve the selected right panel and its visibility across file opens, tab changes and close. Check both against the running reference.
 - Regenerate shared defaults, schedule zones and Unicode ranges via `node blood/scripts/<defaults|zone-data|case-ranges>.mjs --write` when their source data changes, then run the parity check.
-- Use native `uidiff` with both trees, DPR, previous summary and `--fail-on missing`. Triage full frames with `cross-backend`, retain an independent strict gate, and inspect boxes and crops for both including split sheets.
+- Use native `uidiff` with both trees, DPR, previous summary and `--fail-on missing`. Triage full frames with `--profile render-tolerant --align viewport`, retain an independent strict gate, and inspect boxes and crops for both including split sheets.
 - Check geometry and reachability independently of the diff. If both clients share a defect, fix the in-scope clients and keep any approved reference correction in its own commit.
 - Publish full-resolution PNG comparison pairs with native pixel dimensions, using real 3× browser captures below 768 CSS px and 2× desktop captures. Split large reviews by section.
 - Upgrade all five BloodHeroUI packages together, review and regenerate the pinned Wasm adapter via `python3 blood/scripts/hero_runtime.py --write`, and exercise both WebGPU and Canvas 2D with the shared control tree.

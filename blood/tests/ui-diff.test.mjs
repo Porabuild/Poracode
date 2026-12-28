@@ -303,7 +303,7 @@ await test("native reports retain all numbered regions above the default two-hun
   assert.ok(summary.boxes.every((b) => typeof b.fix_hint === "string" && b.fix_hint.length > 0));
 });
 
-await test("cross-backend triage keeps native coordinates and cannot hide a low-contrast strict failure", async (t) => {
+await test("render-tolerant triage keeps native coordinates and cannot hide a low-contrast strict failure", async (t) => {
   const { ref, after, check, dir, files } = await pair(t, 480, 340);
   const tree = [{ role: "button", label: "Add", x: 104, y: 91, w: 36, h: 36 }];
   ref.paint(220, 192, 20, 20, 0x0b0b0b);
@@ -312,7 +312,9 @@ await test("cross-backend triage keeps native coordinates and cannot hide a low-
   assert.equal(first.status, 2);
   assert.equal(first.strict.status, 2);
   assert.equal(first.review.status, 0);
-  assert.equal(first.review.summary.profile, "cross-backend");
+  assert.equal(first.review.summary.profile, "render-tolerant");
+  assert.equal(first.review.summary.align, "viewport");
+  assert.equal(first.strict.summary.align, "viewport");
   assert.equal(first.review.summary.cropped_to_content, false);
   assert.equal(first.strict.summary.boxes[0].x, 220);
   assert.deepEqual(first.strict.summary.boxes[0].controls_ref, ["Add"]);
@@ -326,6 +328,29 @@ await test("cross-backend triage keeps native coordinates and cannot hide a low-
   assert.equal(next.review.metadata.comparable, true);
   const previous = async (name) =>
     JSON.parse(await readFile(join(dir, name, "previous/summary.json"), "utf8"));
-  assert.equal((await previous("cross-backend")).active_diff_px, 0);
+  assert.equal((await previous("render-tolerant")).active_diff_px, 0);
   assert.equal((await previous("")).active_diff_px, 400);
+});
+
+await test("the uidiff 1.0.2 profile rename carries a prior report once and keeps coordinates in the viewport", async (t) => {
+  const { ref, after, files, check, dir } = await pair(t, 420, 310);
+  const control = { role: "button", label: "Add", x: 118, y: 105, w: 40, h: 32 };
+  ref.paint(250, 220, 16, 16, 0xffffff);
+  after.paint(290, 220, 16, 16, 0xffffff);
+  await check([control], [], 2);
+  const prior = await inspectPair(files, join(dir, "cross-backend"), 2, null, "render-tolerant");
+  const marker = JSON.stringify({ ...prior.summary, profile: "cross-backend" });
+  await writeFile(join(dir, "cross-backend/summary.json"), marker);
+  const get = () => readFile(join(dir, "render-tolerant/previous/summary.json"), "utf8");
+  const first = await inspectCapture(files, dir, 2);
+  assert.equal(first.status, 2);
+  assert.equal(await get(), marker);
+  assert.equal(first.review.summary.align, "viewport");
+  assert.equal(first.review.summary.aligned_w, 420);
+  assert.equal(first.review.summary.aligned_h, 310);
+  assert.equal(first.review.summary.missing_ctrl_count, 1);
+  assert.ok(first.review.summary.boxes.some((b) => b.controls_ref.includes("Add")));
+  await inspectCapture(files, dir, 2);
+  assert.equal(JSON.parse(await get()).profile, "render-tolerant");
+  assert.equal(await readFile(join(dir, "cross-backend/summary.json"), "utf8"), marker);
 });

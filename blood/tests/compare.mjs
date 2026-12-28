@@ -155,7 +155,7 @@ export async function sheet(dir, title, captures, mode, viewport) {
     console.log(
       name,
       "exit=" + status,
-      "cross-backend",
+      "render-tolerant",
       review.report.split("\n", 2).join(" "),
       "strict",
       strict.status,
