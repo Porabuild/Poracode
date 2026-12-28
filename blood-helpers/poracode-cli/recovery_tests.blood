@@ -1,0 +1,156 @@
+namespace poracode_cli
+
+// A program that ends by itself after about half a second.
+priv fn brief() -> Program needs { Os } {
+    if windows() { Program { path: join(system_folder() ?? "", "ping.exe"), args: ["-n", "2", "-w", "500", "127.0.0.1"], input: .Null, output: .Null, errors: .Null, creation: NO_WINDOW } }
+    else { Program { path: "/bin/sleep", args: ["0.4"], input: .Null, output: .Null, errors: .Null } }
+}
+
+test "the end of a process is observed and its lock is taken over" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let child = start(brief())?
+        let own = Os.own_pid().to_u32()
+        assert parent_pid(child.pid) == .Some(own) && pid_is_alive(child.pid) && pid_is_alive(own) && !pid_is_alive(0)
+        assert (try wait_for_retirement(child.pid, 20)).is_err() && (try wait_for_retirement(own, 0)).is_err()
+        wait_for_retirement(child.pid, 10000)?
+        assert wait(child)?.ok() && !pid_is_alive(child.pid)
+        let lock = PrefixLock.acquire(prefix, "first")?
+        let record = parse(lock.record)?
+        record.put("pid", number(child.pid.to_u64()))
+        store(lock.path, record.compact())?
+        let next = PrefixLock.acquire(prefix, "second")?
+        next.check()?
+        next.release()
+    }
+}
+
+test "a new owner is seen when its record appears" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let root = sandbox()?
+        defer discard(root)
+        assert wait_for_owner(root, 0, false).is_none()
+        let record = join(root, OWNER_FILE)
+        store(join(root, "staged"), "{\"formatVersion\":1,\"pid\":${Os.own_pid()}}")?
+        let mover = if windows() { Program { path: join(system_folder() ?? "", "cmd.exe"), args: ["/d", "/c", "ping -n 2 127.0.0.1 >nul & move staged $OWNER_FILE >nul"], folder: root.clone(), input: .Null, output: .Null, errors: .Null, creation: NO_WINDOW } }
+            else { Program { path: "/bin/sh", args: ["-c", "sleep 0.3; mv staged $OWNER_FILE"], folder: root.clone(), input: .Null, output: .Null, errors: .Null } }
+        let child = start(mover)?
+        let owner = wait_for_owner(root, 10000, false)
+        assert wait(child)?.ok() && exists(record)
+        if owner is .Some(found) { assert found.pid == .Some(Os.own_pid().to_u32()) } else { assert false }
+        // An owner is ready only with its control endpoint.
+        assert wait_for_owner(root, 1, true).is_none()
+        store(join(root, "host-control.json"), "{}")?
+        assert wait_for_owner(root, 1, true).is_some() && !confirmed_stopped(root)
+        remove_file(record)?
+        assert wait_for_owner(root, 0, false).is_none() && confirmed_stopped(root)
+    }
+}
+
+test "programs are bounded in time and output" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let late = brief()
+        late.output = .Pipe
+        assert exchange(late, "", 40, 1000)? is .Err(.Late)
+        if windows() { return }
+        assert exchange(Program { path: "/usr/bin/head", args: ["-c", "70000", "/dev/zero"], input: .Null, output: .Pipe, errors: .Pipe }, "", 5000, 65536)? is .Err(.TooMuch)
+        let .Ok(echoed) = exchange(Program { path: "/bin/cat", input: .Pipe, output: .Pipe, errors: .Pipe }, "fixture\n", 5000, 65536)? else { assert false; return }
+        assert echoed.text() == "fixture\n" && echoed.exit.ok()
+        let output = capture(background("/bin/sh", ["-c", "echo out; echo err >&2; exit 7"]))?
+        assert output.text() == "out\n" && output.error_text() == "err\n" && output.exit.code == 7
+        assert (try capture(background("/definitely/missing", []))).is_err()
+    }
+}
+
+test "only the image of the selected release counts as its host" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let own = Os.own_pid().to_u32()
+        let program = program_path()?
+        assert image_of(own) == .Some(canonical(program)?) && owner_runs(own, program) == !(std.os.target() is .Linux)
+        assert !owner_runs(own, parent(program) ?? "") && !owner_runs(0, program)
+        assert !belongs_to_agent(0, own, "/bin/sh") && !belongs_to_agent(own, 0, "/bin/sh")
+    }
+}
+
+test "the build of a direct launch is its own folder without a digest" {
+    provide { Os } {
+        let root = canonical_plain(setting_free_folder())?
+        let hostd = join(root, "hostd")
+        let build = object([("root", quoted(root)), ("layoutKind", quoted("checkout")), ("entrypointSha256", .Null)])
+        assert direct_build(build, hostd) && !direct_build(build, join(root, "other/hostd"))
+        for (key, value) in [("entrypointSha256", quoted("unexpected")), ("layoutKind", quoted("prefix")), ("root", quoted("relative"))] {
+            let changed = build.clone()
+            changed.put(key, value.clone())
+            assert !direct_build(changed, hostd)
+        }
+    }
+}
+
+priv fn setting_free_folder() -> str needs { Os } { parent(program_path() ?? "") ?? "" }
+
+test "a changed host is refused before it runs" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let release = sandbox()?
+        defer discard(release)
+        let hostd = join_all(release, ["resources", "hostd", target_ids()[0].clone(), binary_name("poracode-hostd")])
+        store(hostd, "changed")?
+        set_mode(hostd, 0o700)?
+        let record = object([("nativeHostSha256", .Str(std.text.repeat("0", 64)))])
+        assert refusal(try Candidate.inspect(release, .Some(record))).contains("digest differs")
+    }
+}
+
+test "the previous host returns only with unchanged evidence" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let release = join_all(prefix, ["releases", "old"])
+        let other = join_all(prefix, ["releases", "other"])
+        let root = join(prefix, "profile")
+        let launcher = join(join(release, "bin"), binary_name("poracode"))
+        let hostd = join(release, "hostd")
+        let database = join(root, "state.sqlite")
+        for (path, body) in [(launcher.clone(), "launcher"), (hostd.clone(), "host"), (database.clone(), "old"), (join(other, "x"), "")] { store(path, body)? }
+        set_mode(launcher, 0o700)?
+        let lock = PrefixLock.acquire(prefix, "test")?
+        defer lock.release()
+        restore_previous_link(lock, prefix, join(prefix, "current"), .Some(release.clone()))?
+        let journal = new_journal(prefix, "new", other, .Some(release.clone()))
+        write_journal(lock, prefix, mut journal, "drained", .None)?
+        let previous = Previous { release: release.clone(), host: Candidate { hostd: hostd.clone(), version: "old", digest: file_digest(hostd)? }, launcher: file_digest(launcher)?, schema: .Some(84), pid: 1,
+            generation: "prior", service: .None, root: root.clone(), database: database_identity(root)? }
+        previous.check_evidence(lock, prefix, journal, .Some(84))?
+        assert (try previous.check_evidence(lock, prefix, journal, .None)).is_err() && (try previous.check_evidence(lock, prefix, journal, .Some(85))).is_err()
+        assert profile_schema(previous.host, join(prefix, "missing-profile"))?.is_none()
+        let changed = journal.clone()
+        changed.put("phase", quoted("swapped"))
+        assert (try previous.check_evidence(lock, prefix, changed, .Some(84))).is_err()
+        for owner in ["{\"formatVersion\":1,\"pid\":${Os.own_pid()}}", "uncertain"] {
+            store(join(root, OWNER_FILE), owner)?
+            assert (try previous.check_evidence(lock, prefix, journal, .Some(84))).is_err()
+        }
+        remove_file(join(root, OWNER_FILE))?
+        for (path, good) in [(hostd.clone(), "host"), (launcher.clone(), "launcher")] {
+            store(path, "changed")?
+            set_mode(path, 0o700)?
+            assert (try previous.check_evidence(lock, prefix, journal, .Some(84))).is_err()
+            store(path, good)?
+            set_mode(path, 0o700)?
+        }
+        previous.check_evidence(lock, prefix, journal, .Some(84))?
+        rename(database, join(root, "original"))?
+        store(database, "old")?
+        assert (try previous.check_evidence(lock, prefix, journal, .Some(84))).is_err()
+        remove_file(database)?
+        rename(join(root, "original"), database)?
+        // A release that changed during the recovery is refused as well.
+        check_recovery_state(lock, prefix, .Some(release.clone()), journal)?
+        swap_current_link(prefix, "other", other)?
+        assert (try check_recovery_state(lock, prefix, .Some(release.clone()), journal)).is_err()
+        let replacement = journal.clone()
+        write_journal(lock, prefix, mut replacement, "swapped", .None)?
+        assert (try check_recovery_state(lock, prefix, .Some(other.clone()), journal)).is_err()
+        check_recovery_state(lock, prefix, .Some(other.clone()), replacement)?
+    }
+}

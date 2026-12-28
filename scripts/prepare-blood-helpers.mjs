@@ -40,6 +40,7 @@ import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
 import { hello as verifyExecdHello } from "./prepare-execd.mjs";
 import { spec as chrome } from "./prepare-chrome-native-host.mjs";
+import { spec as cli } from "./prepare-cli.mjs";
 import { spec as credstore } from "./prepare-credstore.mjs";
 import { spec as git } from "./prepare-git-helper.mjs";
 import { spec as hook } from "./prepare-hook.mjs";
@@ -85,6 +86,7 @@ const specs = {
   "usage-scanner": usage,
   hook,
   "chrome-native-host": chrome,
+  cli,
   wslfs: wslSpec("wslfs", "WSLFS_PROTOCOL_VERSION"),
   wslexec: wslSpec("wslexec", "WSLEXEC_PROTOCOL_VERSION"),
 };
@@ -108,14 +110,23 @@ export const pinnedManifests = {
 const hostArches = process.platform === "darwin" ? ["arm64", "x64"] : [process.arch];
 const destination = join(repoRoot, "resources/blood-helpers");
 
+/** The version of a crate, which can inherit the one of the workspace. */
+function crateVersion(crateRoot) {
+  const own = /^version(?:\s*=\s*"([^"]+)"|\.workspace\s*=\s*true$)/mu;
+  const found = own.exec(readFileSync(join(crateRoot, "Cargo.toml"), "utf8"));
+  if (found?.[1]) return found[1];
+  assert(found, "Missing version of " + crateRoot);
+  const workspace = readFileSync(join(repoRoot, "native/Cargo.toml"), "utf8");
+  return /^\[workspace\.package\]\r?\n(?:[^[]*\n)?version\s*=\s*"([^"]+)"/mu.exec(workspace)?.[1];
+}
+
 export function validateBloodHello(slot, hello, path, platform, arch) {
   const spec = specs[slot];
   const version = spec.expectedVersion();
   spec.validateHello(hello, path, version);
   assert.equal(hello.platform, platform);
   assert.equal(hello.arch, arch);
-  const crate = readFileSync(join(spec.crateRoot, "Cargo.toml"), "utf8");
-  assert.equal(hello.helperVersion, /^version\s*=\s*"([^"]+)"/mu.exec(crate)?.[1]);
+  assert.equal(hello.helperVersion, crateVersion(spec.crateRoot));
   return spec.manifestFields(hello, version);
 }
 

@@ -1,0 +1,299 @@
+namespace poracode_cli
+
+// The checks of the Windows service need its file sharing rules, so these
+// tests only run there. They follow native/poracode-cli/src/windows_service.
+priv fn arch_folder() -> str { "win32-${wire.arch()}" }
+
+priv fn stage_images(release: str) -> (Vec<str>, str) needs { Os, oscrypto.Native } fails { Fault } {
+    let arch = arch_folder()
+    let resources = join(release, "resources")
+    let paths: Vec<str> = [join_all(release, ["bin", "poracode.exe"]), join_all(resources, ["hostd", arch.clone(), "poracode-hostd.exe"]), join_all(resources, ["hostdb-writer", arch.clone(), "poracode-hostdb-writer.exe"]),
+        join_all(resources, ["execd", arch.clone(), "execd-v1.exe"]), join_all(resources, ["wsl-helpers", "mcp-relay", arch.clone(), "poracode-mcp-relay.exe"])]
+    for i in 0..5u64 { store(paths[i], Vec.filled<u8>(8, i.to_u8()))? }
+    let image = gui_sample(if arch == "win32-x64" { 0x8664 } else { 0xaa64 })
+    (paths, stage_launcher(resources, image)?)
+}
+
+priv fn stage_launcher(resources: str, image: [u8]) -> str needs { Os, oscrypto.Native } fails { Fault } {
+    let arch = arch_folder()
+    let digest = hash(image)
+    let folder = join(resources, "service-launcher")
+    store(join_all(folder, [arch.clone(), "service-launcher-v1.exe"]), image)?
+    store(join(folder, "manifest.json"), "{\"formatVersion\":1,\"protocolVersion\":1,\"helperVersion\":\"1.0.0\",\"sourceSha256\":\"${std.text.repeat("a", 64)}\",\"targets\":{\"$arch\":{\"relativePath\":\"$arch/service-launcher-v1.exe\",\"bytes\":${image.len()},\"sha256\":\"$digest\"}}}")?
+    digest
+}
+
+// Whether a launcher at the prefix passes, which also closes it.
+priv fn launcher_ok(images: Images, prefix: str) -> bool needs { Os, oscrypto.Native } {
+    match try images.verify_launcher(prefix) { .Ok(file) => { close(file); true }, .Err(_) => false }
+}
+
+@target(os: "windows")
+test "staged programs are held and the launcher is installed once" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let release = join_all(prefix, ["releases", "candidate"])
+        let (paths, digest) = stage_images(release)?
+        let images = inspect_release_images(prefix, release)?
+        assert same_path(images.cli, paths[0]) && same_path(images.hostd, paths[1]) && images.launcher.hash == digest
+        for i in 0..5u64 { assert images.hashes[i] == hash(Vec.filled<u8>(8, i.to_u8())) && (try rename(paths[i], "${paths[i]}.moved")).is_err() }
+        images.install_launcher(prefix)?
+        assert launcher_ok(images, prefix) && (try images.install_launcher(prefix)).is_err()
+        images.release()
+        store(join(prefix, TASK_LAUNCHER), "changed")?
+        let again = inspect_release_images(prefix, release)?
+        assert !launcher_ok(again, prefix)
+        again.release()
+        hard_link(paths[2], join(prefix, "alias"))?
+        assert (try inspect_release_images(prefix, release)).is_err()
+    }
+}
+
+@target(os: "windows")
+test "an installed Blood launcher stays selected and a damaged one never is" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let release = join_all(prefix, ["releases", "candidate"])
+        let (_, rust) = stage_images(release)?
+        let other = join_all(release, ["resources", "blood-helpers"])
+        let image = gui_sample(if arch_folder() == "win32-x64" { 0x8664 } else { 0xaa64 })
+        image.push(1)
+        let blood = stage_launcher(other, image)?
+        let images = inspect_release_images(prefix, release)?
+        assert images.launcher.hash == rust
+        images.select_launcher("unknown")
+        assert images.launcher.hash == rust
+        images.select_launcher(blood)
+        images.install_launcher(prefix)?
+        images.release()
+        let later = inspect_release_images(prefix, release)?
+        assert later.launcher.hash == blood && launcher_ok(later, prefix)
+        later.release()
+        store(join_all(other, ["service-launcher", arch_folder(), "service-launcher-v1.exe"]), "damaged")?
+        let damaged = inspect_release_images(prefix, release)?
+        assert damaged.launcher.hash == rust && !launcher_ok(damaged, prefix)
+        damaged.release()
+    }
+}
+
+@target(os: "windows")
+test "an interrupted installation recovers only with matching ownership" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile")
+        let prefix = join(base, "install")
+        let marker = join(prefix, SERVICE_MARKER)
+        let launcher = join(prefix, TASK_LAUNCHER)
+        make_folder(root)?
+        let _ = stage_images(join_all(prefix, ["releases", "old"]))?
+        let images = inspect_release_images(prefix, join_all(prefix, ["releases", "old"]))?
+        provide { SchedulerFixture(base.clone()) } {
+            let record = install_task(root, prefix, images)?
+            remove_file(marker)?
+            complete_task(record, images)?
+            remove_file(marker)?
+            remove_file(launcher)?
+            complete_task(record, images)?
+            assert task_record(root, prefix)?.same(record) && (try install_task(root, prefix, images)).is_err()
+            store(join(base, "task"), "foreign")?
+            remove_file(marker)?
+            assert (try complete_task(record, images)).is_err() && !exists(marker)
+            remove_file(join(base, "task"))?
+            store(launcher, "foreign")?
+            let lock = PrefixLock.acquire(prefix, "x")?
+            assert (try complete_task(record, images)).is_err() && (try remove_registered_task(root, prefix, mut images, lock)).is_err() && exists(join(root, SERVICE_RECORD)) && load(launcher) == "foreign"
+            remove_file(launcher)?
+            complete_task(record, images)?
+            // A removal can continue after either file is gone.
+            remove_file(marker)?
+            remove_file(launcher)?
+            remove_registered_task(root, prefix, mut images, lock)?
+            assert !exists(join(root, SERVICE_RECORD))
+            lock.release()
+        }
+        images.release()
+    }
+}
+
+// An installation on `old` with a journal that allows the move to `new`.
+priv fn stage_move(base: str, root: str) -> (TaskRecord, Json) needs { Os, oscrypto.Native, Scheduler } fails { Fault, Failure } {
+    let prefix = join(base, "install")
+    let old = join_all(prefix, ["releases", "old"])
+    let new = join_all(prefix, ["releases", "new"])
+    let link = join(prefix, "current")
+    make_folder(root)?
+    let _ = stage_images(old)?
+    let _ = stage_images(new)?
+    store(join_all(new, ["bin", "poracode.exe"]), "new")?
+    release_link(old, link)?
+    let images = inspect_images(prefix)?
+    let installed = try install_task(root, prefix, images)
+    images.release()
+    let record = installed?
+    let _ = record.call("register", .None)?
+    let journal = new_journal(prefix, "new", new, .Some(old.clone()))
+    let service = stage_windows_upgrade(prefix, root, new)?
+    let hashes = service.at("candidate").at("binding").at("hashes").items()
+    for (key, value) in [("nativeProfileRoot", quoted(root)), ("nativeWindowsService", service), ("updatedAt", quoted("now")), ("detail", .Null), ("phase", quoted("swapped")), ("nativeHostSha256", hashes[1].clone()),
+        ("expectedEntrypointSha256", hashes[0].clone())] { journal.put(key, value.clone()) }
+    remove_folder(link)?
+    release_link(new, link)?
+    store(join(prefix, "upgrade-journal.json"), journal.compact())?
+    (record, journal)
+}
+
+priv fn activated(root: str, prefix: str) -> Result<(), Failure> needs { Sys, Scheduler } {
+    try {
+        let service = open_task(root, prefix, true)?
+        let result = try service.activate()
+        service.release()
+        result?
+    }
+}
+
+@target(os: "windows")
+test "an upgrade rebinds only the exact inactive task" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "custom profile")
+        let prefix = join(base, "install")
+        let running = join(base, "running")
+        provide { SchedulerFixture(base.clone()) } {
+            let (record, journal) = stage_move(base, root)?
+            assert same_path(task_registered_root(prefix)?, root)
+            store(running, "x")?
+            assert record.running(12)? == 11 && (try record.running(13)).is_err() && (try TaskRecord { account: "S-1-5-21-12", ..record.clone() }.running(12)).is_err()
+            let incomplete = journal.clone()
+            incomplete.put("expectedEntrypointSha256", .Null)
+            store(join(prefix, "upgrade-journal.json"), incomplete.compact())?
+            assert (try open_task(root, prefix, true)).is_err()
+            store(join(prefix, "upgrade-journal.json"), journal.compact())?
+            assert (try open_task(root, prefix, false)).is_err() && activated(root, prefix).is_err()
+            remove_file(running)?
+            let task = load(join(base, "task"))
+            store(join(base, "task"), "foreign")?
+            assert activated(root, prefix).is_err() && load(join(base, "calls")).is_empty() && task_record(root, prefix)?.same(record) && load(join(base, "task")) == "foreign"
+            store(join(base, "task"), task)?
+            // The record cannot be replaced after the task has changed.
+            let held = open(join(root, SERVICE_RECORD), .Pinned, 0)?
+            assert activated(root, prefix).is_err() && load(join(base, "calls")) == "replace " && task_record(root, prefix)?.same(record)
+            close(held)
+            activated(root, prefix)?
+            assert !task_record(root, prefix)?.same(record) && load(join(base, "calls")) == "replace " && exists(running)
+            open_task(root, prefix, false)?.release()
+        }
+    }
+}
+
+@target(os: "windows")
+test "an upgrade continues after each failure without a second replacement" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        for failure in ["replace-before", "replace-after", "start-before", "start-after"] {
+            let base = sandbox()?
+            defer discard(base)
+            let root = join(base, "profile")
+            let prefix = join(base, "install")
+            provide { SchedulerFixture(base.clone()) } {
+                let (record, _) = stage_move(base, root)?
+                store(join(base, "failure"), failure)?
+                assert activated(root, prefix).is_err() && !exists(join(base, "failure"))
+                let started = failure == "start-after"
+                assert exists(join(base, "running")) == started && activated(root, prefix).is_err() == started && exists(join(base, "running"))
+                assert !task_record(root, prefix)?.same(record) && load(join(base, "calls")) == "replace "
+                open_task(root, prefix, false)?.release()
+            }
+        }
+    }
+}
+
+@target(os: "windows")
+test "records are bounded and have one name" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let path = join(base, "record")
+        store(path, "record")?
+        assert std.bytes.eq(read_pinned(path)?, "record")
+        hard_link(path, join(base, "alias"))?
+        assert (try read_pinned(path)).is_err() && (try read_pinned(join(base, "alias"))).is_err()
+        remove_file(join(base, "alias"))?
+        store(path, std.text.repeat("x", 65537))?
+        assert (try read_pinned(path)).is_err()
+    }
+}
+
+@target(os: "windows")
+test "an interrupted junction switch is repaired from its journal" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let prefix = sandbox()?
+        defer discard(prefix)
+        let old = join_all(prefix, ["releases", "old"])
+        let new = join_all(prefix, ["releases", "new"])
+        for folder in [old.clone(), new.clone()] { make_folders(folder, 0o777)? }
+        let lock = PrefixLock.acquire(prefix, "x")?
+        defer lock.release()
+        let journal = new_journal(prefix, "new", new, .Some(old.clone()))
+        write_journal(lock, prefix, mut journal, "drained", .None)?
+        release_link(old, join(prefix, ".current.previous-new"))?
+        release_link(old, join(prefix, ".current.next-new"))?
+        assert (try repair_interrupted_junction(lock, prefix, "new", journal, old, new)).is_err() && !exists(join(prefix, "current"))
+        remove_folder(join(prefix, ".current.next-new"))?
+        release_link(new, join(prefix, ".current.next-new"))?
+        repair_interrupted_junction(lock, prefix, "new", journal, old, new)?
+        assert same_release(current_release(prefix)?, .Some(old)) && !exists(join(prefix, ".current.next-new")) && !exists(join(prefix, ".current.previous-new"))
+    }
+}
+
+@target(os: "windows")
+test "PowerShell answers through UTF-8 with a byte order mark" {
+    let script = "[Console]::InputEncoding = [Text.UTF8Encoding]::new($$false)\n[Console]::OutputEncoding = [Text.UTF8Encoding]::new($$false)\n$$request = [Console]::In.ReadToEnd() | ConvertFrom-Json\nif ($$request.version -ne 2 -or $$request.operation -ne 'context') { exit 1 }\n[Console]::Out.Write([char]0xfeff)\n[Console]::Out.Write('{\"accountSid\":\"S-1-5-18\",\"task\":null}')\n"
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let answer = task_answer(run_script(script, task_request("context", .Null, .Null, .Null).compact())?)?
+        assert answer.account == "S-1-5-18" && answer.task.is_none()
+    }
+}
+
+@target(os: "windows")
+test "a junction switch keeps releases under any name" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let prefix = join(base, "A&B %TEMP% !literal!")
+        let first = join_all(prefix, ["releases", "first"])
+        let second = join_all(prefix, ["releases", "second"])
+        for folder in [first.clone(), second.clone()] { store(join(folder, "existing"), "keep")? }
+        swap_current_link(prefix, "first", first)?
+        swap_current_link(prefix, "second", second)?
+        assert same_release(current_release(prefix)?, .Some(second.clone())) && load(join(first, "existing")) == "keep"
+        make_folder(join(prefix, ".current.next-blocked"))?
+        assert (try swap_current_link(prefix, "blocked", first)).is_err() && same_release(current_release(prefix)?, .Some(second))
+    }
+}
+
+@target(os: "windows")
+test "a retired prefix loses its dangling junction only" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let release = join_all(base, ["prefix", "releases", "1.0.0"])
+        let retired = join(base, ".poracode-uninstall-test")
+        store(join(release, "marker"), "ok")?
+        release_link(release, join_all(base, ["prefix", "current"]))?
+        rename(join(base, "prefix"), retired)?
+        assert (try entry(join(retired, "current"))).is_ok()
+        drop_junctions(retired)
+        assert (try entry(join(retired, "current"))).is_err() && load(join_all(retired, ["releases", "1.0.0", "marker"])) == "ok"
+    }
+}
+
+@target(os: "windows")
+test "a background program gets no console" {
+    let script = "Add-Type -Namespace Win -Name Kernel -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern IntPtr GetConsoleWindow();'; [Console]::Out.Write([Win.Kernel]::GetConsoleWindow().ToInt64())"
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        assert std.text.from_utf8_lossy(run_script(script, "")?) == "0"
+    }
+}

@@ -50,8 +50,10 @@ WIRE = {
     "service-launcher": "PORACODE_PINNED_SERVICE_V2 PORACODE_BASE_DIR service-startup.log",
     "pty-job-owner": ("bind-v1 prepare-v1 assign-v1 cancel-prepared-v1 close-v1 ready-v1 bound-v1 prepared-v1 assigned-v1 "
                       "cancelled-v1 retired-v1 error-v1"),
+    "poracode-cli": "version help status logs backup doctor serve relay pair stop up update uninstall upgrade",
 }
 QUALIFIED = {
+    "poracode-cli": {"service status", "service uninstall", "bundled server commands", "launchd job", "systemd unit", "scheduled task"},
     "execd": {"v5 barrier", "v5 open", "v5 opened", "v6 inventory-commit", "v6 inventory-fenced", "v6 open", "v6 opened",
               "bridge started", "bridge data", "bridge input", "bridge resize", "bridge kill", "bridge exit"},
     "relay-server": {"v3 binary", "forwarded authority"},

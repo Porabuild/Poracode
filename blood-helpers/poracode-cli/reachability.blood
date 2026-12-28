@@ -1,0 +1,89 @@
+namespace poracode_cli
+
+// How other devices reach this machine: the choice that `up` offers, the own
+// certificate of a profile and the words that describe the result.
+pub struct Addresses { pub tailnet: Option<str> = .None, pub lan: Option<str> = .None }
+
+pub fn Addresses.detect() -> Addresses needs { Os } { Addresses { tailnet: tailnet_ipv4(), lan: lan_ipv4() } }
+
+// Host and port only. The full URL can carry credentials.
+priv fn relay_name(saved: Json) -> Option<str> {
+    let url = parse_url(saved.text("relayUrl")?)?
+    let host = url.host.clone()?
+    .Some(if url.port is .Some(port) { "$host:$port" } else { host })
+}
+
+pub fn has_saved_tls(saved: Json) -> bool { saved.text("tlsCert").is_some() && saved.text("tlsKey").is_some() }
+
+// Asks the user a question and answers the line.
+pub service Asker { fn ask(question: str) -> str fails { Failure } }
+pub layer TerminalAsker: Asker needs { Os } {
+    fn ask(question: str) -> str fails { Failure } { warn_text(question); told(try read_line())? }
+}
+
+// The saved choice is marked and preselected, otherwise Tailscale is when it
+// runs. There is one answer only.
+pub fn prompt_bind_mode(saved: Json, addresses: Addresses) -> str needs { Asker } fails { Failure } {
+    let current: u64 = match saved.text("bindMode") ?? "" { "tailnet" => 1, "lan" => 2, "loopback" => 3, _ => 0 }
+    let tailnet = if addresses.tailnet is .Some(address) { " ($address)" } else { " (Tailscale is not running on this machine)" }
+    let lan = if addresses.lan is .Some(address) { " ($address)" } else { "" }
+    let certificate = if has_saved_tls(saved) { "your configured certificate" } else { "a self-signed certificate" }
+    let relay = if relay_name(saved) is .Some(host) { "; the relay at $host keeps working" } else { "" }
+    let lines: Vec<str> = ["How should your other devices reach this machine?", "  1. Tailscale: only devices on your tailnet$tailnet",
+        "  2. Local network: devices on the same network$lan, over HTTPS with $certificate", "  3. This machine only: no other device can connect$relay"]
+    if current > 0 { lines[current].push(" (current)") }
+    let fallback = if current > 0 { current } else if addresses.tailnet.is_some() { 1 } else { 0 }
+    let choice = if fallback > 0 { "Choice [$fallback]: " } else { "Choice: " }
+    let answer = Asker.ask("${std.text.join(lines, "\n")}\n$choice")?
+    let trimmed = wire.trim(answer)
+    match if trimmed.is_empty() { fallback } else { unsigned(trimmed, 255) ?? 0 } {
+        1 => "tailnet", 2 => "lan", 3 => "loopback",
+        _ => fail Failure { text: "Choose 1, 2 or 3; nothing was changed." }
+    }
+}
+
+// Whether another device can reach a server with these settings.
+pub fn reachable(saved: Json, addresses: Addresses) -> bool {
+    if saved.has("relayUrl") { return true }
+    if saved.text("host") is .Some(host) { return !std.text.eq_ignore_ascii_case(host, "localhost") && !loopback_address(host) }
+    match saved.text("bindMode") ?? "" { "lan" => true, "tailnet" => addresses.tailnet.is_some(), _ => false }
+}
+
+pub fn describe_reach(saved: Json, addresses: Addresses) -> str {
+    let name = relay_name(saved)
+    let relay = if name is .Some(host) { " and through the relay at $host" } else { "" }
+    if saved.text("host") is .Some(host) { return "The server listens on your saved host $host$relay." }
+    match saved.text("bindMode") ?? "" {
+        "tailnet" => if addresses.tailnet is .Some(address) { "Other devices reach this machine through Tailscale at $address$relay." }
+            else { "Tailscale is not running on this machine, so the server listens only on this machine until Tailscale runs and the server restarts$relay." },
+        "lan" => "Devices on your local network reach this machine${if addresses.lan is .Some(address) { " at $address" } else { "" }} over HTTPS$relay.",
+        _ => if name is .Some(host) { "Other devices reach this machine only through the relay at $host." } else { "Only this machine can connect." }
+    }
+}
+
+pub struct ProfileTls { pub cert: str, pub key: str, pub created: bool }
+
+// Creates the certificate of a profile.
+pub service Certifier { fn create(profile: str) fails { Failure } }
+
+// Reuse the pair of the profile or create it. Nothing is ever overwritten.
+pub fn ensure_profile_tls(profile: str) -> ProfileTls needs { Os, Certifier } fails { Failure } {
+    let whole = told(try absolute_path(profile))?
+    let cert = join(join(whole, "tls"), "server.crt")
+    let key = join(join(whole, "tls"), "server.key")
+    let created = match (exists(cert), exists(key)) {
+        (true, true) => false,
+        (false, false) => { Certifier.create(whole)?; true },
+        _ => fail Failure { text: "Only one of $cert and $key exists; restore or remove it first." }
+    }
+    ProfileTls { cert, key, created }
+}
+
+// The server CLI keeps the private key readable by this user only.
+pub layer ServerCliCertifier: Certifier needs { Sys } {
+    fn create(profile: str) fails { Failure } {
+        let label = "could not create TLS material for the LAN listener"
+        let output = server_cli_output(["init-tls", "--json"], "PORACODE_BASE_DIR=$profile") catch { Failure { text } => fail Failure { text: "$label: $text" } }
+        if !output.exit.ok() { fail Failure { text: "$label: ${wire.trim(output.error_text())}" } }
+    }
+}

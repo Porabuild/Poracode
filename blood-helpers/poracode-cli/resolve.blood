@@ -1,0 +1,102 @@
+namespace poracode_cli
+
+// A program that ships beside the CLI. The environment variable always wins.
+pub struct HelperSpec { pub name: str, pub resource: str, pub env: str }
+
+pub fn helpers() -> Vec<HelperSpec> {
+    [HelperSpec { name: "poracode-hostd", resource: "hostd", env: "PORACODE_HOSTD_BIN" },
+        HelperSpec { name: "poracode-execd", resource: "execd", env: "PORACODE_EXECD_BIN" },
+        HelperSpec { name: "poracode-hostdb-writer", resource: "hostdb-writer", env: "PORACODE_HOSTDB_WRITER_BIN" },
+        HelperSpec { name: "poracode-git-helper", resource: "wsl-helpers/git-helper", env: "PORACODE_GIT_HELPER_BIN" },
+        HelperSpec { name: "poracode-mcp-relay", resource: "wsl-helpers/mcp-relay", env: "PORACODE_MCP_RELAY_BIN" },
+        HelperSpec { name: "poracode-hook", resource: "wsl-helpers/hook", env: "PORACODE_HOOK_BIN" },
+        HelperSpec { name: "poracode-usage-scanner", resource: "wsl-helpers/usage-scanner", env: "PORACODE_USAGE_SCANNER_BIN" },
+        HelperSpec { name: "poracode-chrome-native-host", resource: "chrome-native-host", env: "PORACODE_CHROME_NATIVE_HOST_BIN" },
+        HelperSpec { name: "poracode-relay", resource: "relay", env: "PORACODE_RELAY_BIN" }]
+}
+
+pub fn hostd_spec() -> HelperSpec { HelperSpec { name: "poracode-hostd", resource: "hostd", env: "PORACODE_HOSTD_BIN" } }
+pub fn relay_spec() -> HelperSpec { HelperSpec { name: "poracode-relay", resource: "relay", env: "PORACODE_RELAY_BIN" } }
+
+pub fn helper(name: str) -> Option<HelperSpec> {
+    for spec in helpers() { if spec.name == name { return .Some(spec.clone()) } }
+    .None
+}
+
+// Folder names of staged programs for this system, the most specific first.
+pub fn target_ids() -> Vec<str> {
+    let own = "${wire.platform()}-${wire.arch()}"
+    if macos() { ["darwin-universal", own] } else { [own] }
+}
+
+pub fn binary_name(name: str) -> str { if windows() { "$name.exe" } else { name.clone() } }
+
+// The physical folder of the running program.
+pub fn program_folder() -> Option<str> needs { Os } {
+    let own = program_path() catch { Fault { .. } => return .None }
+    parent(plain_path(canonical(own) ?? own))
+}
+
+pub fn release_root() -> Option<str> needs { Os } { release_above(program_folder()?) }
+
+pub fn release_above(folder: str) -> Option<str> needs { Os } {
+    let root = parent(folder)?
+    if is_file(join(root, "standalone.json")) || (named(folder, "bin") && is_file(join(root, "package.json"))) { .Some(root) } else { .None }
+}
+
+pub fn release_version() -> Option<str> needs { Os, std.sys.Env } {
+    let given = setting("PORACODE_APP_VERSION")
+    if given.is_some() { return given }
+    version_in(release_root()?)
+}
+
+pub fn version_in(root: str) -> Option<str> needs { Os } {
+    let found = manifest_version(join(root, "package.json"))
+    if found.is_some() { found } else { manifest_version(join(root, "standalone.json")) }
+}
+
+priv fn manifest_version(path: str) -> Option<str> needs { Os } {
+    let text = json_file(path)?.text("version")?
+    let version = wire.trim(text).to_owned()
+    if version.is_empty() { .None } else { .Some(version) }
+}
+
+pub fn json_file(path: str) -> Option<Json> needs { Os } {
+    let bytes = read_file(path) catch { Fault { .. } => return .None }
+    try parse(bytes)
+}
+
+// Where staged programs can be, in the order of the search. An explicit
+// folder is the only one.
+pub fn resource_roots(explicit: Option<str>) -> Vec<str> needs { Os } {
+    if explicit is .Some(root) { return [root.clone()] }
+    let roots: Vec<str> = []
+    let folder = program_folder()
+    for _ in 0..5u64 {
+        let .Some(here) = folder else { break }
+        for root in [join(here, "resources"), here.clone()] {
+            let known = false
+            for other in roots { if same_path(other, root) { known = true } }
+            if !known { roots.push(root.clone()) }
+        }
+        folder = parent(here)
+    }
+    roots
+}
+
+pub fn resolve_helper(spec: HelperSpec, roots: Vec<str>) -> Option<str> needs { Os, std.sys.Env } {
+    let given = raw_setting(spec.env)
+    if given.is_some() { return given }
+    for root in roots {
+        for target in target_ids() {
+            let folder = join(join(root, spec.resource), target)
+            if spec.name == "poracode-execd" {
+                let packaged = join(folder, binary_name("execd-v1"))
+                if is_file(packaged) { return .Some(packaged) }
+            }
+            let candidate = join(folder, binary_name(spec.name))
+            if is_file(candidate) { return .Some(candidate) }
+        }
+    }
+    .None
+}

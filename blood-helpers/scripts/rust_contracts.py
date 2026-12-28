@@ -23,8 +23,14 @@ DEPS = {
     "hook": ("poracode_hook",),
     "chrome-native-host": ("poracode_chrome_native_host", "tempfile"),
     "wslexec": ("base64", "libc"),
+    "poracode-cli": ("poracode_cli", "tempfile", "sha2") if WINDOWS else ("poracode_cli", "tempfile", "sha2", "libc"),
     "execd": ("base64", "uuid", "windows", "rusqlite") if WINDOWS else ("base64", "libc", "rusqlite"),
 }
+
+
+def optimized():
+    """ThinLTO needs the bitcode that only the release profile keeps in its libraries."""
+    return ["-Clto=thin", "-Copt-level=1"] if RUST.name == "release" else ["-Copt-level=1"]
 
 
 def target_flags():
@@ -45,9 +51,10 @@ def link_dir(directory):
             os.link(lib, dest)
         except OSError:
             shutil.copyfile(lib, dest)
-    # A cross-target build stores procedural macro DLLs with the host compiler.
-    if WINDOWS and RUST.parent.name == "x86_64-pc-windows-msvc":
-        for lib in (RUST.parent.parent / "release/build").glob("*/*/out/*.dll"):
+    # A build with an explicit target keeps procedural macros with the host compiler.
+    if RUST.parent.name.count("-") > 1:
+        hosts = {RUST.parent.parent / name / "build" for name in ("release", RUST.name)}
+        for lib in (lib for host in hosts for kind in ("dll", "so", "dylib") for lib in host.glob("*/*/out/*." + kind)):
             dest = deps / lib.name
             if not dest.exists():
                 try:
@@ -121,6 +128,8 @@ def main():
     helper = args.helper
     crate = crate_path(helper)
     version = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    if isinstance(version, dict):
+        version = tomllib.loads((NATIVE / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
     with disposable(None if WINDOWS else "/tmp", "bh-") as scratch:
         deps = link_dir(scratch)
         modules = sorted((crate / "tests").glob("*.rs"))
@@ -136,7 +145,7 @@ def main():
                 binary = executable(folder, helper)
                 require(binary.is_file(), f"missing {binary}")
                 runner = scratch / f"{arm}_{source.stem}{EXT}"
-                flags = ["rustc", "--edition", "2024", "-Clto=thin", "-Copt-level=1",
+                flags = ["rustc", "--edition", "2024", *optimized(),
                          "--test", source, "-L", f"dependency={deps}", "-o", runner]
                 flags.extend(target_flags())
                 for dep in ("serde_json", *DEPS[helper]):

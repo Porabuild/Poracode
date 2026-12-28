@@ -22,14 +22,14 @@ NATIVE = ROOT.parent / "native"
 STACK = ("credstore", "usage-scanner", "relay-server", "git-helper", "mcp-relay", "execd")
 # The remaining helpers are leaves. A host never starts them as one group, and
 # four of them exist on some systems only.
-TARGETS = {**dict.fromkeys((*STACK, "hook", "chrome-native-host"), ("darwin", "linux", "windows")),
+TARGETS = {**dict.fromkeys((*STACK, "hook", "chrome-native-host", "poracode-cli"), ("darwin", "linux", "windows")),
            "wslfs": ("linux",), "wslexec": ("linux",),
            "service-launcher": ("windows",), "pty-job-owner": ("windows",)}
 HELPERS = tuple(TARGETS)
 CRATES = {"hook": "poracode-hook", "service-launcher": "server-service-launcher"}
 GUI = ("usage-scanner", "git-helper", "execd", "hook", "service-launcher", "pty-job-owner")
 VERSIONED = ("service-launcher", "pty-job-owner")
-NAMES = {h: "poracode-" + ("relay" if h == "relay-server" else h) for h in HELPERS}
+NAMES = {h: "poracode-" + ("relay" if h == "relay-server" else h.removeprefix("poracode-")) for h in HELPERS}
 ENTRIES = {h: h.replace("-", "_") + ".main" for h in HELPERS}
 BIN = ROOT / "bin"
 RUST = Path(os.environ.get("RUST_BIN_DIR", NATIVE / "target/release")).resolve()
@@ -96,6 +96,7 @@ DRIVERS = {
     "wslexec": ("wsl_commands.py", "wsl_daemon.py", "wsl_watch.py", "wsl_bridge.py"),
     "service-launcher": (),
     "pty-job-owner": (),
+    "poracode-cli": ("cli_lab.py", "fixtures/cli_host.c", "fixtures/cli_services.rs", "fixtures/cli_services.blood"),
 }
 # Provider mappings are part of the forwarder's contract.
 HOOK_INPUTS = "src/supervisor/agents/*/plugin/hook-spec.json"
@@ -127,7 +128,7 @@ def source_paths(helper, rust=False):
             paths.update(NATIVE.parent.glob(HOOK_INPUTS))
         for folder in folders:
             paths.update(p for p in (NATIVE / folder).rglob("*") if p.is_file() and
-                         p.suffix in {".rs", ".toml", ".c", ".h", ".sh", ".json", ".ico", ".mjs"})
+                         p.suffix in {".rs", ".toml", ".c", ".h", ".sh", ".json", ".ico", ".mjs", ".ps1"})
         return paths
     paths = {ROOT / "package.lock", ROOT / "workspace.blood"}
     scripts = {"lab.py", "hostd.py", "differential_verify.py", "build.py", "windows_release.py", "windows_clang.c", "rust_contracts.py",
@@ -333,8 +334,11 @@ def running(argv, cwd, env, *, pass_fds=()):
 
 
 class Pair:
-    def __init__(self, helper):
+    """The two builds of one helper. `alone` is for a run that leaves no receipt and has no host."""
+
+    def __init__(self, helper, alone=False):
         self.helper = helper
+        self.alone = alone
         self.rust = executable(RUST, helper)
         self.blood = executable(BIN, helper)
         for binary in (self.rust, self.blood):
@@ -343,7 +347,7 @@ class Pair:
         require(digest(self.rust) != digest(self.blood), "identical binary supplied as both implementations")
         self.source = sources(helper)
         self.reference = sources(helper, True)
-        self.binaries = (digest(self.rust), digest(self.blood), digest(executable(RUST, "hostd")))
+        self.binaries = (digest(self.rust), digest(self.blood), None if alone else digest(executable(RUST, "hostd")))
         self.stack = None
         self.cases = {}
         self.arch = None
@@ -403,5 +407,6 @@ class Pair:
         if WINDOWS:
             require(self.arch == "x64", "expected Windows x64 helper")
             identical("Windows PE subsystem", windows_subsystem(self.rust), windows_subsystem(self.blood))
-            windows_subsystem(executable(RUST, "hostd"))
+            if not self.alone:
+                windows_subsystem(executable(RUST, "hostd"))
         return hello

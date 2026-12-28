@@ -111,6 +111,7 @@ describe("native N-API packaging", () => {
         "wsl-helpers/usage-scanner",
         "wsl-helpers/hook",
         "chrome-native-host",
+        "cli",
         "execd",
       ]) {
         const bloodTargets =

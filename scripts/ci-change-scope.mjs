@@ -56,7 +56,7 @@ const BLOOD_PACKAGING_PATHS = [
   /^build\/(?:blood-helpers\.cjs|after-pack\.cjs)$/u,
   /^scripts\/(?:build-blood-helpers|prepare-blood-helpers|install-blood-helpers|sign-mac-execd|mac-notarization-dependency)\./u,
   /^scripts\/(?:build-desktop-artifact|assemble-server-tarball|verify-server-tarball-contents|lib\/native-helper-prepare)\.mjs$/u,
-  /^scripts\/prepare-(?:execd|relay|mcp-relay|git-helper|usage-scanner|credstore|hook|chrome-native-host)\.mjs$/u,
+  /^scripts\/prepare-(?:execd|relay|mcp-relay|git-helper|usage-scanner|credstore|hook|chrome-native-host|cli)\.mjs$/u,
   /^native\/(?:crates\/poracode-hello\/|hostd\/src\/helper_backend\.rs$)/u,
   /^src\/shared\/contracts\/(?:execd(?:Artifact)?|ptyJobOwner|serverServiceLauncher)\.ts$/u,
   /^src\/shared\/(?:runtimeResourceInventory|windowsGuiExecutable|ptyJobOwnerArtifact|serverServiceLauncherArtifact)\.ts$/u,

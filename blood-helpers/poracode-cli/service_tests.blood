@@ -1,0 +1,195 @@
+namespace poracode_cli
+
+priv fn sample_job() -> Job needs { oscrypto.Native } fails { Failure } {
+    Job.create("/Users/alice/profile.host-v1", "/Users/alice/prefix/current/bin/poracode", "/Users/alice", 501, std.text.repeat("a", 48))?
+}
+
+priv fn job_answer(job: Job, pid: u64) -> Json {
+    let arguments: Vec<Json> = []
+    for word in job.arguments { arguments.push(quoted(word)) }
+    object([("version", number(1)), ("job", object([("label", quoted(job.label)), ("program", .Str("/usr/bin/env")), ("arguments", .List(arguments)),
+        ("pid", number(pid)), ("lastExitStatus", number(0)), ("onDemand", .Bool(true)), ("session", .Str("Aqua"))]))])
+}
+
+test "the login agent has the identity of the Node installer" {
+    provide { Os, oscrypto.Native } {
+        let job = sample_job()?
+        assert job.label == "poracode-f60ac81a27ac84321bb1ae079c25c974" && valid_label(job.label) && job.arguments.len() == 12
+        assert job.arguments[6] == "PORACODE_BASE_DIR=/Users/alice/profile" && job.plist.contains("<key>LimitLoadToSessionType</key><string>Aqua</string>") && job.plist.ends_with("</dict></plist>\n")
+        assert Job.create("/a&b<c>/p", "/x/current/bin/poracode", "/h", 501, std.text.repeat("a", 48))?.plist.contains("<string>/a&amp;b&lt;c&gt;/p</string>")
+        for (root, uid, nonce) in [("relative", 501u64, 48u64), ("/a\nb", 501, 48), ("/a/..", 501, 48), ("/a", 0, 48), ("/a", 501, 47)] {
+            assert (try Job.create(root, "/x/current/bin/poracode", "/h", uid, std.text.repeat("a", nonce))).is_err()
+        }
+        assert !valid_label("poracode-F60ac81a27ac84321bb1ae079c25c974") && !valid_label("poracode-1")
+    }
+}
+
+test "a loaded job must match in every detail" {
+    provide { Os, oscrypto.Native } {
+        let job = sample_job()?
+        assert job.loaded(job_answer(job, 42))? == .Some(42) && job.loaded(parse("{\"version\":1,\"job\":null}")?)?.is_none()
+        for (key, value) in [("label", quoted("other")), ("program", quoted("/bin/sh")), ("arguments", Json.List([])), ("onDemand", .Bool(false)), ("session", quoted("System")), ("pid", quoted("4")), ("extra", .Null)] {
+            let answer = job_answer(job, 42)
+            let inner = answer.at("job")
+            inner.put(key, value.clone())
+            answer.put("job", inner)
+            assert (try job.loaded(answer)).is_err()
+        }
+        for body in ["{}", "{\"version\":2,\"job\":null}", "{\"version\":1}", "[]"] { assert (try job.loaded(parse(body)?)).is_err() }
+    }
+}
+
+test "a login agent is installed, started and removed with full custody" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if windows() || Os.user() <= 0 { return }
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile.host-v1")
+        let prefix = join(base, "install")
+        for folder in [root.clone(), prefix.clone(), join(base, "home")] { make_folder(folder)? }
+        let agent = Agent.create(root, join(prefix, "current/bin/poracode"), join(base, "home"), Os.user().to_u64(), std.text.repeat("b", 48))?
+        let lock = PrefixLock.acquire(prefix, "test")?
+        defer lock.release()
+        store(join(base, "job"), job_answer(agent.job, 0).compact())?
+        provide { LaunchdFixture(base.clone()) } {
+            // A job that is already loaded belongs to someone else.
+            assert (try agent.install(lock)).is_err() && !exists(agent.marker)
+            store(join(base, "job"), "{\"version\":1,\"job\":null}")?
+            agent.install(lock)?
+            agent.install(lock)?
+            assert agent_registered_root(prefix)? == root && load(agent.plist) == agent.job.plist && target(agent.plist)?.mode == 0o600
+            agent.start(lock)?
+            store(join(base, "job"), job_answer(agent.job, 0).compact())?
+            agent.start(lock)?
+            assert load(join(base, "calls")) == "enable enable bootstrap kickstart "
+            store(join(base, "job"), job_answer(agent.job, 77).compact())?
+            assert refusal(try agent.start(lock)) == "Login agent is still running." && (try agent.uninstall(lock)).is_err() && refusal(try agent.retired(76)).contains("restarted")
+            store(join(base, "job"), job_answer(agent.job, 0).compact())?
+            agent.retired(77)?
+            let foreign = job_answer(agent.job, 0)
+            let inner = foreign.at("job")
+            inner.put("session", quoted("System"))
+            foreign.put("job", inner)
+            store(join(base, "job"), foreign.compact())?
+            assert (try agent.uninstall(lock)).is_err()
+            store(join(base, "job"), job_answer(agent.job, 0).compact())?
+            store(lock.path, "foreign")?
+            assert refusal(try agent.uninstall(lock)).contains("lock changed")
+            store(lock.path, lock.record)?
+            store(agent.plist, "${agent.job.plist} ")?
+            assert refusal(try agent.uninstall(lock)).contains("changed") && exists(agent.marker)
+            store(agent.plist, agent.job.plist)?
+            set_mode(agent.plist, 0o600)?
+            store(join(base, "calls"), "")?
+            agent.uninstall(lock)?
+            assert load(join(base, "calls")) == "disable bootout " && !exists(agent.plist) && !exists(agent.marker) && !exists(join(root, SERVICE_RECORD))
+            // Files of someone else are never taken over.
+            store(agent.marker, "\"/other\"")?
+            assert refusal(try agent.install(lock)).contains("unowned")
+        }
+    }
+}
+
+// Each kind of question has a file with its answer.
+priv layer SystemctlFixture(move folder: str): Systemctl needs { Os } {
+    fn run(args: Vec<str>) -> str fails { Failure } {
+        if args[0] != "show" { note_call(folder, args[0]); return "" }
+        load(join(folder, if args[2].contains("MainPID") { "state" } else { "loaded" }))
+    }
+}
+priv layer Descends(answer: bool): Ancestry { fn belongs(_pid: u32, _above: u32) -> bool { answer } }
+
+test "a systemd unit is changed only while it is inactive and unaltered" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if windows() { return }
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "pro\"file % $$x")
+        make_folder(root)?
+        let unit = Unit.create(Service { root: root.clone(), executable: "/opt/p/current/bin/poracode", definitions: join(base, "units") })?
+        assert unit.contents.contains("ExecStart=\"/opt/p/current/bin/poracode\" serve --root \"$base/pro\\\"file %% $$$$x\"\n") && unit.id.len() == 41
+        assert (try Unit.create(Service { root: "relative", executable: "/x", definitions: "/d" })).is_err() && (try Unit.create(Service { root: "/a\nb", executable: "/x", definitions: "/d" })).is_err()
+        store(join(base, "state"), "ActiveState=inactive\nMainPID=0\n")?
+        store(join(base, "loaded"), "FragmentPath=${unit.definition}\nDropInPaths=\nNeedDaemonReload=no\n")?
+        provide { SystemctlFixture(base.clone()), Descends(true) } {
+            unit.install()?
+            unit.start()?
+            assert load(join(base, "calls")) == "daemon-reload enable start " && load(unit.definition) == unit.contents
+            store(join(base, "state"), "ActiveState=active\nMainPID=9\n")?
+            unit.qualify_owner(10)?
+            assert refusal(try unit.uninstall(true)).contains("still active") && refusal(try unit.uninstall(false)).contains("stop the host")
+            provide { Descends(false) } { assert (try unit.qualify_owner(10)).is_err() }
+            for state in ["ActiveState=active\n", "ActiveState=active\nMainPID=x\n", "ActiveState=active\nActiveState=active\nMainPID=1\n", "Other=1\n"] {
+                store(join(base, "state"), state)?
+                assert (try unit.qualify_owner(10)).is_err()
+            }
+            store(join(base, "state"), "ActiveState=inactive\nMainPID=0\n")?
+            store(join(base, "loaded"), "FragmentPath=${unit.definition}\nDropInPaths=/x.conf\nNeedDaemonReload=no\n")?
+            assert (try unit.start()).is_err()
+            store(join(base, "loaded"), "FragmentPath=${unit.definition}\nDropInPaths=\nNeedDaemonReload=no\n")?
+            store(unit.definition, "${unit.contents}#")?
+            assert (try unit.uninstall(true)).is_err() && exists(join(root, SERVICE_RECORD))
+            store(unit.definition, unit.contents)?
+            unit.uninstall(true)?
+            assert !exists(unit.definition) && !exists(join(root, SERVICE_RECORD))
+        }
+    }
+}
+
+test "answers of the task script are strict" {
+    let answer = task_answer("\u{feff}{\"accountSid\":\"S-1\",\"task\":{\"enabled\":true,\"instances\":1,\"wrapperPid\":11,\"hostPid\":12}}")?
+    assert answer.account == "S-1" && (answer.task ?? Task { enabled: false, instances: 0, wrapper: 0, host: 0 }).host == 12
+    assert task_answer("{\"accountSid\":\"S-1\"}")?.task.is_none() && task_answer("{\"accountSid\":\"S-1\",\"task\":null}")?.task.is_none()
+    for bad in ["", "[]", "{\"accountSid\":1,\"task\":null}", "{\"accountSid\":\"S\",\"task\":{}}", "{\"accountSid\":\"S\",\"task\":null,\"x\":1}", "{\"accountSid\":\"S\",\"task\":{\"enabled\":true,\"instances\":4294967296,\"wrapperPid\":1,\"hostPid\":1}}"] {
+        assert (try task_answer(bad)).is_err()
+    }
+    assert utf16_len("a\u{1f600}é") == 4 && TASK_SCRIPT.contains("accountSid") && !TASK_SCRIPT.starts_with("\n")
+}
+
+priv fn sample_record() -> TaskRecord {
+    let hashes: Vec<str> = []
+    for i in 0..5u64 { hashes.push(std.text.repeat("$i", 64)) }
+    TaskRecord { account: "S-1-5-21-1", nonce: std.text.repeat("a", 48), root: "C:\\Users\\a b\\p.host-v1", prefix: "C:\\inst", launcher: std.text.repeat("c", 64),
+        binding: Binding { cli: "C:\\inst\\releases\\1\\bin\\poracode.exe", hostd: "C:\\inst\\releases\\1\\resources\\hostd\\win32-x64\\poracode-hostd.exe", hashes } }
+}
+
+test "task records survive their file and refuse additions" {
+    let record = sample_record()
+    let again = TaskRecord.from_json(parse(record.json().compact())?)
+    if again is .Some(other) { assert other.same(record) && !TaskRecord { account: "S-2", ..other.clone() }.same(record) } else { assert false }
+    let value = record.json()
+    value.put("extra", .Null)
+    assert TaskRecord.from_json(value).is_none() && TaskRecord.from_json(.Null).is_none()
+}
+
+test "the task definition quotes safe paths only" {
+    let record = sample_record()
+    let definition = record.definition()?
+    let line = definition.text("arguments") ?? ""
+    assert line.starts_with("\"--run-native-v2\" \"${record.nonce}\" \"C:\\inst\" \"C:\\Users\\a b\\p\" \"0000") && line.ends_with("4\" \"C:\\Users\\a b\\p.host-v1\"") && definition.is("executable", "C:\\inst\\service-launcher-v2.exe")
+    assert checked_task_path("C:/a/b")? == "C:\\a\\b"
+    for bad in ["C:\\", "C:a", "\\\\srv\\share\\x", "C:\\a\\", "C:\\a.\\b", "C:\\a \\b", "C:\\a:b", "C:\\%x%", "C:\\$$(x)", "C:\\a\"b", "C:\\a\nb", "/a"] { assert (try checked_task_path(bad)).is_err() }
+}
+
+priv fn gui_sample(machine: u16) -> Vec<u8> {
+    let image = Vec.filled<u8>(512, 0)
+    for (at, value) in [(0u64, 77u8), (1, 90), (60, 64), (64, 80), (65, 69), (84, 240), (88, 11), (89, 2), (156, 2)] { image[at] = value }
+    image[68] = (machine & 255).to_u8()
+    image[69] = (machine >> 8).to_u8()
+    image
+}
+
+test "the launcher is a console-free program with a valid manifest" {
+    let image = gui_sample(0x8664)
+    assert gui_image(image, 512, 0x8664) && !gui_image(image, 512, 0xaa64) && !gui_image(image, 63, 0x8664) && !gui_image(image[0..100], 100, 0x8664)
+    image[156] = 3
+    assert !gui_image(image, 512, 0x8664)
+    let digest = std.text.repeat("a", 64)
+    let manifest = parse("{\"formatVersion\":1,\"protocolVersion\":1,\"helperVersion\":\"1.0.0\",\"sourceSha256\":\"$digest\",\"targets\":{\"win32-x64\":{\"relativePath\":\"win32-x64/service-launcher-v1.exe\",\"bytes\":9,\"sha256\":\"$digest\"}}}")?
+    assert launcher_image(manifest, "win32-x64")?.bytes == 9 && (try launcher_image(manifest, "win32-arm64")).is_err()
+    for (key, value) in [("formatVersion", number(2)), ("sourceSha256", quoted("x")), ("targets", object([])), ("extra", .Null)] {
+        let changed = manifest.clone()
+        changed.put(key, value.clone())
+        assert (try launcher_image(changed, "win32-x64")).is_err()
+    }
+}

@@ -1,0 +1,50 @@
+namespace poracode_cli
+
+// The scheduled task of Windows. A PowerShell script holds the rules for the
+// task itself, and gets its request as JSON.
+@derive(Copy)
+pub struct Task { pub enabled: bool, pub instances: u64, pub wrapper: u32, pub host: u32 }
+pub struct TaskAnswer { pub account: str, pub task: Option<Task> }
+
+pub service Scheduler { fn run(request: Json) -> TaskAnswer fails { Failure } }
+pub layer SystemScheduler: Scheduler needs { Sys } { fn run(request: Json) -> TaskAnswer fails { Failure } { task_answer(run_script(TASK_SCRIPT, request.compact())?)? } }
+
+pub fn task_answer(bytes: [u8]) -> TaskAnswer fails { Failure } {
+    let invalid = "Invalid Windows scheduler response."
+    let text = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { bytes[3..bytes.len()] } else { bytes }
+    let answer = need(parse_record(text), invalid)?
+    // An absent task can also be left out.
+    if answer.is_object() && !answer.has("task") { answer.put("task", .Null) }
+    let values = need(record_values(answer, ["accountSid", "task"]), invalid)?
+    let account = need(values[0].as_str(), invalid)?
+    if values[1].is_null() { return TaskAnswer { account, task: .None } }
+    let fields = need(record_values(values[1], ["enabled", "instances", "wrapperPid", "hostPid"]), invalid)?
+    let counts: Vec<u64> = []
+    for i in 1..4u64 { let n = need(fields[i].as_u64(), invalid)?; if n > 4294967295 { fail Failure { text: invalid } }; counts.push(n) }
+    TaskAnswer { account, task: .Some(Task { enabled: need(fields[0].as_bool(), invalid)?, instances: counts[0], wrapper: counts[1].to_u32(), host: counts[2].to_u32() }) }
+}
+
+priv fn utf16_len(text: str) -> u64 {
+    let count: u64 = 0
+    for c in text.chars() { let code: u32 = c; count += if code > 65535 { 2 } else { 1 } }
+    count
+}
+
+pub fn run_script(script: str, request: str) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    if request.len() > 65536 { fail Failure { text: "Windows scheduler request is too large." } }
+    let command = "[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${std.enc.base64_str(std.bytes.of_str(script), .Standard)}'))).Invoke()"
+    let system = system_folder() catch { Fault { .. } => fail Failure { text: "Cannot locate Windows PowerShell." } }
+    let folder = join_all(system, ["WindowsPowerShell", "v1.0"])
+    let path = join(folder, "powershell.exe")
+    // The complete command line has a limit of 32,767 UTF-16 units.
+    if utf16_len(command) + utf16_len(path) + 128 >= 32767 { fail Failure { text: "Windows scheduler script exceeds the command limit." } }
+    let program = Program { path, args: ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", command], env: ["PSModulePath=${join(folder, "Modules")}"],
+        input: .Pipe, output: .Pipe, errors: .Null, creation: NO_WINDOW }
+    let result = exchange(program, request, 30000, 65536) catch { Fault { .. } => fail Failure { text: "Cannot start Windows PowerShell." } }
+    match move result {
+        .Ok(output) => { if !output.exit.ok() { fail Failure { text: "Windows scheduler operation failed." } }; output.out.clone() },
+        .Err(.Late) => fail Failure { text: "Windows scheduler operation timed out." },
+        .Err(.TooMuch) => fail Failure { text: "Windows scheduler response is too large." },
+        .Err(.Lost) => fail Failure { text: "Cannot read scheduler response." }
+    }
+}

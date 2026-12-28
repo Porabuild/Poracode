@@ -1,0 +1,139 @@
+namespace poracode_cli
+
+// The command reads the local log only. It never starts or asks a host.
+priv const FOLLOW_CHUNK: u64 = 65536
+priv const TAIL_CHUNK: u64 = 16384
+
+// The log of a root. The older file counts only while it is all there is.
+pub fn host_log_path(root: str) -> str needs { Os } {
+    let current = join(root, "logs/server.log")
+    let previous = join(root, "logs/host.log")
+    if !exists(current) && exists(previous) { previous } else { current }
+}
+
+priv fn newlines(bytes: [u8]) -> u64 {
+    let count: u64 = 0
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), 10)
+    while at < bytes.len() { count += 1; at = std.bytes.find_byte(bytes, at + 1, bytes.len(), 10) }
+    count
+}
+
+// The last complete lines, read backwards from the end.
+pub fn tail_lines(path: str, count: u64) -> Vec<str> needs { Os } fails { Fault } {
+    if count == 0 { return [] }
+    let file = open(path, .Read, 0)?
+    defer close(file)
+    let position = file_facts(file)?.size
+    let chunks: Vec<std.bytes.Bytes> = []
+    let found: u64 = 0
+    while position > 0 && found <= count {
+        let size = std.num.min(TAIL_CHUNK, position)
+        position -= size
+        seek(file, position)?
+        let chunk = read_up_to(file, size)?
+        if chunk.len() < size { fail Fault { code: 0, note: "failed to fill whole buffer" } }
+        found += newlines(chunk)
+        chunks.push(chunk)
+    }
+    let bytes = std.bytes.Bytes.new()
+    while (try chunks.pop()) is .Ok(chunk) { bytes.push_bytes(chunk) }
+    let lines = std.text.from_utf8_lossy(bytes).split("\n")
+    if lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+    if position > 0 && !lines.is_empty() { lines = lines[1..lines.len()].to_vec() }
+    let tail: Vec<str> = []
+    for i in lines.len().saturating_sub(count)..lines.len() { tail.push(without_return(lines[i])) }
+    tail
+}
+
+priv fn without_return(line: str) -> str { if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() } }
+
+@derive(Copy, Eq)
+priv enum Note { Line, Notice }
+
+priv fn emit(json: bool, kind: Note, text: str) -> bool needs { Os } {
+    let line = if json {
+        object([("formatVersion", number(1)), ("view", .Str("local-log")), ("kind", .Str(if kind == .Line { "line" } else { "notice" })), ("text", quoted(text))]).compact()
+    } else if kind == .Notice { "[logs] $text" } else { text.clone() }
+    Os.print(1, "$line\n") >= 0
+}
+
+// Complete lines that are added to a log, across its rotation. The file stays
+// open, so that no other file can take over its identity.
+pub struct Follow { path: str, file: i64 = -1, seen: Option<(i64, i64)> = .None, offset: u64 = 0 }
+
+priv fn identity(file: i64) -> Option<(i64, i64)> needs { Os } {
+    let facts = file_facts(file) catch { Fault { .. } => return .None }
+    .Some((facts.device, facts.inode))
+}
+
+priv fn last_line_end(bytes: [u8]) -> Option<u64> {
+    let at = bytes.len()
+    while at > 0 { if bytes[at - 1] == 10 { return .Some(at) }; at -= 1 }
+    .None
+}
+
+pub fn Follow.at_end(path: str) -> Follow needs { Os } {
+    let follow = Follow { path: path.clone() }
+    let file = open(path, .Read, 0) catch { Fault { .. } => return follow }
+    follow.file = file
+    follow.seen = identity(file)
+    follow.offset = end_of(file) catch { Fault { .. } => 0 }
+    follow
+}
+
+priv fn end_of(file: i64) -> u64 needs { Os } fails { Fault } {
+    let length = file_facts(file)?.size
+    let start = length.saturating_sub(FOLLOW_CHUNK)
+    seek(file, start)?
+    let tail = read_up_to(file, length - start)?
+    if last_line_end(tail) is .Some(end) { start + end } else { length }
+}
+
+pub struct Step { pub replaced: bool = false, pub lines: Vec<str> = [] }
+
+pub fn Follow.poll(mut f: Follow) -> Step needs { Os } fails { Fault } {
+    let file = open(f.path, .Read, 0) catch { e => { if e.missing() { return Step {} }; fail e } }
+    let seen = identity(file)
+    let length = (file_facts(file) catch { e => { close(file); fail e } }).size
+    let replaced = f.seen.is_none() || seen != f.seen || length < f.offset
+    if f.file >= 0 { close(f.file) }
+    f.file = file
+    if replaced { f.seen = seen; f.offset = 0 }
+    seek(file, f.offset)?
+    let chunk = read_up_to(file, FOLLOW_CHUNK)?
+    // A line longer than a whole chunk is passed on in pieces.
+    let complete = last_line_end(chunk) ?? (if chunk.len() == FOLLOW_CHUNK { chunk.len() } else { 0 })
+    f.offset += complete
+    let lines: Vec<str> = []
+    if complete > 0 {
+        lines = std.text.from_utf8_lossy(chunk.view_of()[0..complete]).split("\n")
+        if lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+        for i in 0..lines.len() { lines[i] = without_return(lines[i]) }
+    }
+    Step { replaced, lines }
+}
+
+pub fn run_logs(options: LogsOptions) -> i64 needs { Sys } {
+    let path = options.file ?? host_log_path(options.root ?? default_host_root())
+    if (try entry(path)) is .Ok(found) && found.kind != .File {
+        warn("the log must be a regular file, not a link or directory")
+        return 1
+    }
+    // Taken before the tail, so that nothing written in between is missed.
+    let follow = if options.follow { Follow.at_end(path) } else { Follow { path: path.clone() } }
+    match try tail_lines(path, options.lines) {
+        .Ok(lines) => { for line in lines { if !emit(options.json, .Line, line) { return 1 } } },
+        .Err(e) => {
+            if !e.missing() { warn("could not read $path: ${e.show()}"); return 1 }
+            if !options.follow { warn("no host log at $path; start the host with `poracode-cli serve` or pass --root"); return 1 }
+            if !emit(options.json, .Notice, "Waiting for the local log file. No server was started.") { return 1 }
+        }
+    }
+    while options.follow {
+        sleep_ms(250)
+        let step = follow.poll() catch { e => { warn("could not read $path: ${e.show()}"); return 1 } }
+        if step.replaced && !emit(options.json, .Notice, "Log replaced or truncated; reading the new file.") { return 1 }
+        for line in step.lines { if !emit(options.json, .Line, line) { return 1 } }
+    }
+    0
+}

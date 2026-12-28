@@ -1,0 +1,175 @@
+namespace poracode_cli
+
+// JSON values that keep the order of their members, and print and compare as
+// serde_json does. A number is kept as the text that serde_json prints.
+pub enum Json { Null, Bool(bool), Num(str), Str(str), List(Vec<Json>), Object(Vec<Member>) }
+pub struct Member { pub key: str, pub value: Json }
+
+pub fn quoted(text: str) -> Json { .Str(text.clone()) }
+pub fn number(n: u64) -> Json { .Num("$n") }
+pub fn maybe(text: Option<str>) -> Json { if text is .Some(value) { .Str(value.clone()) } else { .Null } }
+
+pub fn object(move members: Vec<(str, Json)>) -> Json {
+    let list: Vec<Member> = []
+    for (key, value) in move members { list.push(Member { key, value }) }
+    .Object(list)
+}
+
+priv fn from_node(node: std.json.DocNode) -> Json {
+    if node.is_null() { return .Null }
+    if node.as_bool() is .Some(flag) { return .Bool(flag) }
+    if node.is_number() { return .Num(wire.number_text(std.text.from_utf8_lossy(node.raw_bytes()))) }
+    if node.is_str() { return .Str(node.as_str() ?? "") }
+    if node.is_array() {
+        let list: Vec<Json> = []
+        let it = node.elems()
+        while it.next(node) is .Some(child) { list.push(from_node(child)) }
+        return .List(list)
+    }
+    let places: Map<str, u64> = Map.new()
+    let members: Vec<Member> = []
+    let it = node.fields()
+    while it.next(node) is .Some(field) {
+        let key = field.key_str()
+        // The last of repeated members counts, in the place of the first.
+        if places.lookup(key) is .Some(at) { members[at].value = from_node(field.value); continue }
+        places.insert(key.clone(), members.len())
+        members.push(Member { key, value: from_node(field.value) })
+    }
+    .Object(members)
+}
+
+// Fails with the message and position that serde_json reports.
+pub fn parse(bytes: [u8]) -> Json fails { Failure } {
+    let doc = wire.document(bytes, .LastWins) catch { bad => fail Failure { text: wire.describe(bytes, wire.syntax(bytes, bad)) } }
+    from_node(doc.root())
+}
+
+// The same, refusing any repeated member as a strict record does.
+pub fn parse_record(bytes: [u8]) -> Option<Json> {
+    let doc = wire.document(bytes, .Unique) catch { std.json.Bad { .. } => return .None }
+    .Some(from_node(doc.root()))
+}
+
+priv fn put_break(mut out: std.bytes.Bytes, indent: u64) {
+    out.push_byte(10)
+    for _ in 0..indent { out.push_str("  ") }
+}
+
+priv fn put_json(mut out: std.bytes.Bytes, value: Json, pretty: bool, indent: u64) {
+    match value {
+        .Null => out.push_str("null"),
+        .Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
+        .Num(text) => out.push_str(text),
+        .Str(text) => std.json.push_str(mut out, text),
+        .List(items) => {
+            out.push_byte(91)
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(44) }
+                if pretty { put_break(mut out, indent + 1) }
+                put_json(mut out, items[i], pretty, indent + 1)
+            }
+            if pretty && !items.is_empty() { put_break(mut out, indent) }
+            out.push_byte(93)
+        },
+        .Object(members) => {
+            out.push_byte(123)
+            for i in 0..members.len() {
+                if i > 0 { out.push_byte(44) }
+                if pretty { put_break(mut out, indent + 1) }
+                std.json.push_str(mut out, members[i].key)
+                out.push_str(if pretty { ": " } else { ":" })
+                put_json(mut out, members[i].value, pretty, indent + 1)
+            }
+            if pretty && !members.is_empty() { put_break(mut out, indent) }
+            out.push_byte(125)
+        }
+    }
+}
+
+priv fn printed(value: Json, pretty: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    put_json(mut out, value, pretty, 0)
+    out.to_str() ?? ""
+}
+
+pub fn Json.compact(value: Json) -> str { printed(value, false) }
+pub fn Json.pretty(value: Json) -> str { printed(value, true) }
+
+priv fn place(value: Json, key: str) -> Option<u64> {
+    if value is .Object(members) { for i in 0..members.len() { if members[i].key == key { return .Some(i) } } }
+    .None
+}
+
+pub fn Json.has(value: Json, key: str) -> bool { place(value, key).is_some() }
+
+// A copy of a member, or null for a missing one.
+pub fn Json.at(value: Json, key: str) -> Json {
+    let .Some(i) = place(value, key) else { return .Null }
+    if value is .Object(members) { members[i].value.clone() } else { .Null }
+}
+
+pub fn Json.is_null(value: Json) -> bool { value is .Null }
+pub fn Json.is_object(value: Json) -> bool { value is .Object(_) }
+pub fn Json.as_str(value: Json) -> Option<str> { if value is .Str(text) { .Some(text.clone()) } else { .None } }
+pub fn Json.as_bool(value: Json) -> Option<bool> { if value is .Bool(flag) { .Some(flag) } else { .None } }
+pub fn Json.as_u64(value: Json) -> Option<u64> {
+    if value is .Num(text) { if text.starts_with("-") { .None } else { try std.num.parse_u64(text) } } else { .None }
+}
+
+pub fn Json.text(value: Json, key: str) -> Option<str> { value.at(key).as_str() }
+pub fn Json.count(value: Json, key: str) -> Option<u64> { value.at(key).as_u64() }
+pub fn Json.is(value: Json, key: str, expected: str) -> bool { value.text(key) == Option.Some(expected.clone()) }
+pub fn Json.counts(value: Json, key: str, expected: u64) -> bool { value.count(key) == Option.Some(expected) }
+pub fn Json.is_true(value: Json, key: str) -> bool { value.at(key).as_bool() == Option.Some(true) }
+
+pub fn Json.items(value: Json) -> Vec<Json> { if value is .List(items) { items.clone() } else { [] } }
+pub fn Json.members(value: Json) -> Vec<Member> { if value is .Object(members) { members.clone() } else { [] } }
+
+pub fn Json.lists(value: Json, key: str, text: str) -> bool {
+    for item in value.at(key).items() { if item.as_str() == Option.Some(text.clone()) { return true } }
+    false
+}
+
+pub fn Json.put(mut value: Json, key: str, move item: Json) {
+    let found = place(value, key)
+    match move std.mem.replace(mut value, .Null) {
+        .Object(members) => {
+            if found is .Some(i) { members[i].value = item } else { members.push(Member { key: key.clone(), value: item }) }
+            value = .Object(members)
+        },
+        other => { value = other }
+    }
+}
+
+pub fn Json.remove(mut value: Json, key: str) {
+    let found = place(value, key)
+    match move std.mem.replace(mut value, .Null) {
+        .Object(members) => {
+            if found is .Some(i) { let _ = members.try_remove(i) }
+            value = .Object(members)
+        },
+        other => { value = other }
+    }
+}
+
+// The order of members does not matter, but 1 and 1.0 are different.
+pub fn Json.same(a: Json, b: Json) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Num(x), .Num(y)) => x == y || ((x == "0.0" || x == "-0.0") && (y == "0.0" || y == "-0.0")),
+        (.Str(x), .Str(y)) => x == y,
+        (.List(x), .List(y)) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !x[i].same(y[i]) { return false } }
+            true
+        },
+        (.Object(x), .Object(y)) => {
+            if x.len() != y.len() { return false }
+            for member in x { if !b.has(member.key) || !member.value.same(b.at(member.key)) { return false } }
+            true
+        },
+        _ => false
+    }
+}

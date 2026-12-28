@@ -1,0 +1,57 @@
+namespace poracode_cli
+
+pub const SERVICE_MARKER: str = ".native-service-profile-v1.json"
+pub const SERVICE_RECORD: str = ".native-service-v1.json"
+pub const NODE_REGISTRATION: str = "service-registration.json"
+
+// Whether an entry of this name exists, also as a broken link.
+pub fn present(path: str) -> bool needs { Os } fails { Failure } {
+    let _ = entry(path) catch { e => { if e.missing() { return false }; fail Failure { text: "Cannot inspect service registration: ${e.show()}" } } }
+    true
+}
+
+// A record that only its owner can write, without following a link or
+// waiting at a pipe that took its place.
+pub fn read_custody(path: str) -> std.bytes.Bytes needs { Os } fails { Failure } {
+    let file = told(try open(path, .ReadOwn, 0))?
+    defer close(file)
+    let facts = told(try file_facts(file))?
+    if facts.kind != .File || facts.size > 16384 { fail Failure { text: "service custody file is not a bounded regular file" } }
+    if !windows() && (facts.links != 1 || facts.owner.to_i64() != Os.user() || facts.mode & 0o022 != 0) {
+        fail Failure { text: "service custody file has unsafe ownership or permissions" }
+    }
+    let bytes = told(try read_up_to(file, 16385))?
+    if bytes.len() != facts.size { fail Failure { text: "service custody file changed while reading" } }
+    bytes
+}
+
+// The profile that a prefix serves.
+pub fn marked_profile(prefix: str) -> str needs { Os } fails { Failure } {
+    let bytes = read_custody(join(prefix, SERVICE_MARKER))?
+    let marker = parse(bytes) catch { Failure { .. } => fail Failure { text: "Invalid service marker." } }
+    let root = need(marker.as_str(), "Invalid service marker.")?
+    if !absolute(root) || !same_path(canonical_install_path(root)?, root) || within(root, prefix) || within(prefix, root) { fail Failure { text: "Invalid service profile." } }
+    root
+}
+
+pub fn create_custody(path: str, contents: [u8], private: bool) needs { Os } fails { Failure } {
+    let file = told(try open(path, .Create, if private { 0o600 } else { 0o644 }))?
+    defer close(file)
+    told(try write_all(file, contents))?
+    told(try sync(file))?
+}
+
+// The values of a strict record, in the order of the names. Any other member
+// refuses the record. An array of the values counts as the record itself.
+pub fn record_values(value: Json, names: [str]) -> Option<Vec<Json>> {
+    match value {
+        .List(items) => if items.len() == names.len() { .Some(items.clone()) } else { .None },
+        .Object(members) => {
+            if members.len() != names.len() { return .None }
+            let found: Vec<Json> = []
+            for name in names { if !value.has(name) { return .None }; found.push(value.at(name)) }
+            .Some(found)
+        },
+        _ => .None
+    }
+}

@@ -3328,6 +3328,742 @@
         "mutations": 150,
         "custody": 3
       }
+    },
+    "poracode-cli": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-cli",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 1
+        }
+      },
+      "modes": {
+        "--abandon-journal": ["journal-phases", "arguments"],
+        "--all": ["systemd-lifecycle"],
+        "--allow-live": ["backup-copies"],
+        "--bin-dir": ["uninstall-refusals"],
+        "--bind-mode": ["up-settings", "serve-settings"],
+        "--build-entrypoint-sha256": ["upgrade-live", "upgrade-fresh"],
+        "--build-layout-kind": ["upgrade-live", "upgrade-fresh"],
+        "--build-root": ["upgrade-live", "upgrade-fresh"],
+        "--build-version": ["serve-environment"],
+        "--channel": ["update-named", "argument-storm"],
+        "--config": ["serve-environment"],
+        "--confirm": ["upgrade-resume", "journal-phases"],
+        "--credstore": ["backend-selection"],
+        "--execd": ["backend-selection"],
+        "--expected-sha256": ["upgrade-live"],
+        "--expected-version": ["upgrade-live"],
+        "--follow": ["log-follow"],
+        "--framed-ipc": ["serve-settings", "serve-config"],
+        "--from": ["upgrade-fresh", "upgrade-archives"],
+        "--hello": ["hello", "arguments"],
+        "--help": ["arguments"],
+        "--host": ["serve-settings", "up-settings"],
+        "--host-control": ["upgrade-live", "serve-environment"],
+        "--host-mode": ["serve-environment"],
+        "--host-stop": ["host-requests", "stop-if-pid"],
+        "--hostdb-writer": ["backend-selection"],
+        "--if-pid": ["stop-if-pid"],
+        "--json": ["arguments", "owner-records", "service-status"],
+        "--lan": ["up-settings", "up-certificates"],
+        "--lines": ["log-tails"],
+        "--local-only": ["up-settings", "up-existing"],
+        "--log-file": ["log-tails"],
+        "--log-level": ["serve-config", "serve-environment"],
+        "--log-max-bytes": ["serve-config"],
+        "--log-max-files": ["serve-config", "serve-environment"],
+        "--mcp-relay": ["backend-selection"],
+        "--no-open": ["serve-environment"],
+        "--no-pair": ["up-settings"],
+        "--no-service": ["up-settings", "up-existing"],
+        "--open": ["serve-environment"],
+        "--out": ["backup-copies", "backup-refusals"],
+        "--owner-generation": ["stop-if-pid"],
+        "--port": ["serve-settings", "up-settings"],
+        "--prefix": ["service-prefix", "uninstall-refusals"],
+        "--profile-namespace": ["serve-environment"],
+        "--qr": ["up-questions"],
+        "--relay-addr": ["serve-environment"],
+        "--relay-host": ["up-settings", "argument-storm"],
+        "--relay-url": ["relay-url", "up-settings"],
+        "--resources": ["doctor-discovery"],
+        "--resume": ["upgrade-resume", "journal-phases"],
+        "--root": ["owner-states", "serve-environment"],
+        "--runtime-download-stdio": ["update-newest", "update-rejected"],
+        "--scope": ["host-requests"],
+        "--serve": ["serve-settings"],
+        "--server-banner": ["serve-environment"],
+        "--shutdown-drain-ms": ["serve-config"],
+        "--ssh-owner-status": ["upgrade-live"],
+        "--ssh-pair": ["host-requests"],
+        "--staging": ["upgrade-live"],
+        "--tailnet": ["up-settings", "up-descriptions"],
+        "--tls-cert": ["serve-settings", "serve-environment"],
+        "--tls-key": ["serve-settings", "serve-environment"],
+        "--to": ["server-cli"],
+        "--trusted-proxies": ["serve-environment"],
+        "--upgrade-admit": ["upgrade-live"],
+        "--upgrade-backup": ["upgrade-backup"],
+        "--upgrade-config": ["upgrade-live"],
+        "--upgrade-plan": ["upgrade-live", "upgrade-backup"],
+        "--upgrade-status": ["upgrade-live"],
+        "--upgrade-verify-backup": ["upgrade-backup"],
+        "--version": ["arguments", "release-identity"],
+        "--web-root": ["serve-environment"],
+        "--yes": ["uninstall"]
+      },
+      "commands": {
+        "version": ["arguments", "release-identity"],
+        "help": ["arguments"],
+        "status": ["owner-records", "owner-states"],
+        "logs": ["log-tails", "log-follow"],
+        "backup": ["backup-copies", "backup-refusals"],
+        "doctor": ["doctor-discovery", "doctor-replies", "doctor-layouts"],
+        "serve": [
+          "serve-settings",
+          "serve-config",
+          "serve-environment",
+          "delegate-exits",
+          "delegate-signals"
+        ],
+        "relay": ["delegate-exits", "delegate-signals", "backend-selection"],
+        "pair": ["host-requests"],
+        "stop": ["host-requests", "stop-if-pid"],
+        "up": ["up-settings", "up-existing", "up-certificates", "up-questions", "up-descriptions"],
+        "update": [
+          "update-newest",
+          "update-named",
+          "update-rejected",
+          "update-running",
+          "update-shared"
+        ],
+        "uninstall": ["uninstall", "uninstall-refusals", "uninstall-commands"],
+        "upgrade": [
+          "upgrade-fresh",
+          "upgrade-live",
+          "upgrade-backup",
+          "upgrade-refused",
+          "upgrade-restart",
+          "upgrade-resume"
+        ],
+        "service status": ["service-status", "service-prefix"],
+        "service uninstall": ["service-status"],
+        "bundled server commands": ["server-cli"],
+        "launchd job": ["launchd-jobs"],
+        "systemd unit": [
+          "systemd-lifecycle",
+          "systemd-answers",
+          "systemd-custody",
+          "systemd-names",
+          "systemd-roots"
+        ],
+        "scheduled task": ["task-script", "unit.static_transport_fixture_accepts_utf8_and_bom"]
+      },
+      "errors": {
+        "usage": ["arguments", "argument-storm"],
+        "missing or failed program": ["delegate-exits", "host-requests"],
+        "invalid settings": ["serve-settings", "up-existing"],
+        "invalid server configuration": ["serve-config"],
+        "uncertain owner": ["owner-records", "uninstall-refusals"],
+        "refused backup": ["backup-refusals"],
+        "unsafe archive": ["upgrade-archives"],
+        "checksum mismatch": ["update-rejected"],
+        "failed upgrade": ["upgrade-refused", "upgrade-restart"],
+        "invalid journal": ["journal-records"],
+        "held install lock": ["install-lock"],
+        "unowned prefix": ["uninstall-refusals"],
+        "altered service files": ["service-custody", "systemd-custody"]
+      },
+      "edges": {
+        "terminal questions": ["up-questions"],
+        "signal forwarding": ["delegate-signals"],
+        "log rotation": ["log-follow"],
+        "rust fallback of the helper backend": ["backend-fallback", "backend-packages"],
+        "interrupted upgrade at each phase": ["journal-phases", "upgrade-resume"],
+        "environment before configuration": ["serve-environment"],
+        "shared install of a cached release": ["update-shared"]
+      },
+      "platforms": {
+        "service-custody": ["darwin", "linux"],
+        "doctor-replies": ["darwin", "linux"],
+        "doctor-layouts": ["darwin", "linux"],
+        "release-identity": ["darwin", "linux"],
+        "serve-settings": ["darwin", "linux"],
+        "serve-config": ["darwin", "linux"],
+        "serve-environment": ["darwin", "linux"],
+        "delegate-exits": ["darwin", "linux"],
+        "delegate-signals": ["darwin", "linux"],
+        "backend-selection": ["darwin", "linux"],
+        "backend-fallback": ["darwin", "linux"],
+        "backend-packages": ["darwin", "linux"],
+        "server-cli": ["darwin", "linux"],
+        "up-certificates": ["darwin", "linux"],
+        "up-questions": ["darwin", "linux"],
+        "up-descriptions": ["darwin", "linux"],
+        "uninstall-commands": ["darwin", "linux"],
+        "update-newest": ["darwin", "linux"],
+        "update-named": ["darwin", "linux"],
+        "update-rejected": ["darwin", "linux"],
+        "update-running": ["darwin", "linux"],
+        "update-shared": ["darwin", "linux"],
+        "upgrade-fresh": ["darwin", "linux"],
+        "upgrade-live": ["darwin", "linux"],
+        "upgrade-backup": ["darwin", "linux"],
+        "upgrade-refused": ["darwin", "linux"],
+        "upgrade-restart": ["darwin", "linux"],
+        "upgrade-resume": ["darwin", "linux"],
+        "upgrade-archives": ["darwin", "linux"],
+        "journal-phases": ["darwin", "linux"],
+        "journal-records": ["darwin", "linux"],
+        "install-lock": ["darwin", "linux"],
+        "systemd-lifecycle": ["darwin", "linux"],
+        "systemd-answers": ["darwin", "linux"],
+        "systemd-custody": ["darwin", "linux"],
+        "systemd-names": ["darwin", "linux"],
+        "systemd-roots": ["darwin", "linux"],
+        "launchd-jobs": ["darwin", "linux"],
+        "unit.node_identity_and_plist_arguments": ["darwin"],
+        "unit.loaded_requires_exact_identity": ["darwin"],
+        "unit.rejects_invalid_account_nonce_and_paths": ["darwin"],
+        "unit.rejects_invalid_labels": ["darwin"],
+        "unit.waits_for_owned_process_exit_and_rejects_timeout": ["darwin"],
+        "unit.rejects_unrelated_or_invalid_processes": ["darwin"],
+        "unit.install_is_separate_from_start_and_uninstall_refuses_a_live_job": ["darwin"],
+        "unit.foreign_loaded_job_modified_plist_and_lost_lock_prevent_effects": ["darwin"],
+        "unit.systemctl_transport_bounds_process_time_and_output": ["linux"],
+        "unit.background_host_command_does_not_create_a_console": ["windows"],
+        "unit.background_host_console_child": ["windows"],
+        "unit.retirement_wait_survives_an_unrelated_signal": ["linux"],
+        "unit.retirement_requires_process_exit": ["linux", "windows"],
+        "unit.interrupted_junction_requires_both_verified_links_before_repair": ["windows"],
+        "unit.running_image_must_match_the_selected_release": ["darwin", "windows"],
+        "unit.junction_switch_preserves_releases_and_literal_paths": ["windows"],
+        "unit.remove_retired_junctions_clears_dangling_current_junction_without_touching_releases": [
+          "windows"
+        ],
+        "unit.windows_pid_probe_observes_process_exit": ["windows"],
+        "unit.static_transport_fixture_accepts_utf8_and_bom": ["windows"],
+        "unit.staged_images_are_pinned_and_launcher_is_installed_once": ["windows"],
+        "unit.an_installed_blood_launcher_stays_selected_and_a_damaged_one_never_is": ["windows"],
+        "unit.interrupted_service_files_recover_only_with_matching_ownership": ["windows"],
+        "unit.scheduled_upgrade_only_rebinds_the_exact_inactive_task_and_recovers_partial_replacement": [
+          "windows"
+        ],
+        "unit.scheduled_upgrade_retries_controller_failures_without_duplicate_replacement": [
+          "windows"
+        ],
+        "unit.records_are_bounded_and_reject_hardlinks": ["windows"],
+        "upstream.cli.backup_refuses_symlinked_artifacts": ["darwin", "linux"],
+        "upstream.cli.doctor_probes_installed_helpers_and_reports_json": ["darwin", "linux"],
+        "upstream.cli.serve_delegates_to_hostd_and_forwards_the_exit_code": ["darwin", "linux"],
+        "upstream.cli.scheduled_service_does_not_add_unpinned_startup_probes": ["darwin", "linux"],
+        "upstream.cli.forced_rust_and_failed_blood_pin_the_packaged_relay": ["darwin", "linux"],
+        "upstream.cli.relay_delegates_to_relay_and_forwards_the_exit_code": ["darwin", "linux"],
+        "upstream.cli.serve_forwards_sigterm_to_the_hostd_helper": ["darwin", "linux"],
+        "upstream.cli.relay_forwards_sigint_to_the_relay_helper": ["darwin", "linux"],
+        "upstream.cli.headless_empty_invocation_and_pair_stop_delegate_to_hostd": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.cli.symlinked_release_supports_version_up_update_and_uninstall_preserving_profile": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.cli.uninstall_preserves_foreign_commands_and_refuses_unowned_prefix_entries": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.cli.uninstall_refuses_uncertain_owner_and_profile_inside_prefix": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.cli.upgrade_refuses_malformed_owner_without_swapping_or_leaving_a_release": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.cli.killed_upgrade_reclaims_lock_without_removing_staged_or_profile_data": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.cli.upgrade_rejects_unsafe_tarballs_and_cli_only_release": ["darwin", "linux"]
+      },
+      "internalFlags": {
+        "--bogus": "unknown argument in Rust test fixtures",
+        "--unknown": "unknown argument in Rust test fixtures",
+        "--not-a-command": "unknown argument in Rust test fixtures",
+        "--exact": "argument of the Rust test runner",
+        "--list": "argument of the Rust test runner",
+        "--public-base-url": "forwarded relay argument in Rust test fixtures",
+        "--desktop-ipc": "argument of a desktop host that the Linux process check refuses",
+        "--user": "fixed argument of systemctl",
+        "--run-native-v2": "first argument of the service launcher, inside the task definition"
+      },
+      "rustTests": {
+        "src/args.rs::upgrade_recovery_options": ["arguments", "journal-phases"],
+        "src/args.rs::up_relay_requires_secure_url": ["relay-url"],
+        "src/args.rs::top_level_flags_parse_exactly": ["arguments", "argument-storm"],
+        "src/args.rs::version_supports_json_output": ["arguments"],
+        "src/args.rs::logs_defaults_and_parses_root_and_lines": ["log-tails", "argument-storm"],
+        "src/args.rs::status_defaults_to_no_explicit_root": ["owner-states"],
+        "src/args.rs::service_status_parses_root_and_json": ["service-status"],
+        "src/args.rs::backup_requires_out_and_parses_optional_root_and_json": [
+          "backup-copies",
+          "argument-storm"
+        ],
+        "src/args.rs::doctor_parses_resources_and_root": ["doctor-discovery"],
+        "src/args.rs::serve_forwards_arguments_after_the_separator": ["serve-environment"],
+        "src/args.rs::serve_takes_the_server_config_and_web_app_options": ["serve-environment"],
+        "src/args.rs::relay_forwards_arguments_after_the_separator": ["delegate-exits"],
+        "src/args.rs::invalid_ports_and_flags_fail_closed": ["argument-storm", "arguments"],
+        "src/args.rs::headless_empty_args_parse_as_serve_and_standalone_commands_parse": [
+          "serve-environment",
+          "arguments"
+        ],
+        "src/backup.rs::sha256_hex_matches_known_digests": ["backup-copies"],
+        "src/backup.rs::iso8601_formats_epoch_milliseconds": ["backup-copies"],
+        "src/backup.rs::create_copies_present_artifacts_and_hashes_them": ["backup-copies"],
+        "src/backup.rs::create_accepts_an_existing_empty_destination": ["backup-copies"],
+        "src/backup.rs::create_refuses_a_non_empty_destination": ["backup-copies"],
+        "src/backup.rs::create_refuses_a_root_without_host_state": ["backup-copies"],
+        "src/backup.rs::create_refuses_a_destination_inside_the_root": [
+          "backup-copies",
+          "backup-refusals"
+        ],
+        "src/backup.rs::create_refuses_a_live_owner_unless_allowed": ["backup-copies"],
+        "src/backup.rs::create_refuses_symlinked_artifacts": ["backup-refusals"],
+        "src/backup.rs::create_restricts_backup_output_to_the_owner": ["backup-copies"],
+        "src/delegate.rs::serve_arguments_forward_root_bind_flags_and_passthrough": [
+          "serve-environment",
+          "serve-settings"
+        ],
+        "src/delegate.rs::serve_arguments_fall_back_to_env_host_and_port": ["serve-environment"],
+        "src/delegate.rs::relay_arguments_omit_absent_bind_flags": [
+          "delegate-exits",
+          "backend-selection"
+        ],
+        "src/delegate.rs::serve_arguments_read_settings_json_remote_access_and_forward_new_flags": [
+          "serve-settings"
+        ],
+        "src/doctor.rs::protocol_version_accepts_relay_config_version": ["doctor-replies"],
+        "src/hello.rs::hello_contract_matches_the_wire_handshake": ["hello"],
+        "src/hello.rs::hello_line_is_one_json_document": ["hello"],
+        "src/hello.rs::version_json_reports_the_binary_identity": ["arguments"],
+        "src/lib.rs::usage_error_exits_two_with_the_usage_text": ["arguments"],
+        "src/lib.rs::help_and_version_exit_zero": ["arguments"],
+        "src/logs.rs::tail_returns_the_requested_number_of_trailing_lines": ["log-tails"],
+        "src/logs.rs::tail_handles_missing_trailing_newline_and_crlf": ["log-tails"],
+        "src/logs.rs::tail_of_an_empty_log_is_empty": ["log-tails"],
+        "src/logs.rs::tail_spans_multiple_read_chunks": ["log-tails"],
+        "src/logs.rs::follow_reports_new_complete_lines_across_rotation": ["log-follow"],
+        "src/logs.rs::missing_log_reports_not_found": ["log-tails"],
+        "src/macos_service/job.rs::node_identity_and_plist_arguments": [
+          "launchd-jobs",
+          "unit.node_identity_and_plist_arguments"
+        ],
+        "src/macos_service/job.rs::loaded_requires_exact_identity": [
+          "launchd-jobs",
+          "unit.loaded_requires_exact_identity"
+        ],
+        "src/macos_service/job.rs::rejects_invalid_account_nonce_and_paths": [
+          "launchd-jobs",
+          "unit.rejects_invalid_account_nonce_and_paths"
+        ],
+        "src/macos_service/launchd.rs::rejects_invalid_labels": ["unit.rejects_invalid_labels"],
+        "src/macos_service/process.rs::waits_for_owned_process_exit_and_rejects_timeout": [
+          "unit.waits_for_owned_process_exit_and_rejects_timeout"
+        ],
+        "src/macos_service/process.rs::rejects_unrelated_or_invalid_processes": [
+          "unit.rejects_unrelated_or_invalid_processes"
+        ],
+        "src/macos_service.rs::install_is_separate_from_start_and_uninstall_refuses_a_live_job": [
+          "unit.install_is_separate_from_start_and_uninstall_refuses_a_live_job"
+        ],
+        "src/macos_service.rs::foreign_loaded_job_modified_plist_and_lost_lock_prevent_effects": [
+          "unit.foreign_loaded_job_modified_plist_and_lost_lock_prevent_effects"
+        ],
+        "src/resolve.rs::implicit_roots_are_anchored_to_the_executable": ["doctor-discovery"],
+        "src/resolve.rs::explicit_resources_root_is_authoritative": ["doctor-discovery"],
+        "src/resolve.rs::staged_layout_resolves_the_host_helper": [
+          "doctor-discovery",
+          "doctor-layouts"
+        ],
+        "src/resolve.rs::execd_prefers_the_packaged_filename_over_a_build_output": [
+          "doctor-layouts"
+        ],
+        "src/resolve.rs::release_root_requires_standalone_or_bin_package_manifest": [
+          "release-identity"
+        ],
+        "src/server_cli.rs::install_and_service_commands_stay_native": ["server-cli"],
+        "src/server_cli.rs::a_missing_or_old_node_names_the_needed_version": ["server-cli"],
+        "src/server_config.rs::the_config_path_prefers_the_file_inside_the_profile": [
+          "serve-config"
+        ],
+        "src/server_config.rs::bad_files_are_refused_without_quoting_them": ["serve-config"],
+        "src/service.rs::manager_kind_matches_the_platform": ["service-status"],
+        "src/service.rs::a_prefix_resolves_to_its_node_service_profile": ["service-prefix"],
+        "src/service.rs::report_flattens_owner_state_beside_the_manager": ["service-status"],
+        "src/service_files.rs::rejects_aliases_shared_writers_and_oversized_records": [
+          "service-custody",
+          "service-prefix"
+        ],
+        "src/service_native.rs::interrupted_install_reloads_only_owned_inactive_units": [
+          "systemd-lifecycle",
+          "systemd-answers"
+        ],
+        "src/service_native.rs::loaded_unit_rejects_drop_ins_stale_and_incomplete_identity": [
+          "systemd-answers"
+        ],
+        "src/service_native.rs::systemctl_transport_bounds_process_time_and_output": [
+          "unit.systemctl_transport_bounds_process_time_and_output"
+        ],
+        "src/service_native.rs::service_state_requires_both_fields_in_one_response": [
+          "systemd-answers"
+        ],
+        "src/service_native.rs::service_retirement_waits_for_process_exit_before_rechecking_systemd": [
+          "systemd-lifecycle"
+        ],
+        "src/service_native.rs::restart_requires_matching_owner_and_waits_for_retirement": [
+          "systemd-lifecycle"
+        ],
+        "src/service_native.rs::uninstall_requires_stopped_owner_and_matching_definition": [
+          "systemd-lifecycle",
+          "systemd-custody"
+        ],
+        "src/service_native.rs::install_start_and_retirement_require_matching_custody": [
+          "systemd-custody"
+        ],
+        "src/service_native.rs::upgrade_selects_the_registered_custom_root_and_refuses_a_mismatched_prefix": [
+          "systemd-roots"
+        ],
+        "src/service_native.rs::refuses_foreign_definition_without_custody": ["systemd-custody"],
+        "src/standalone/self_update/tests.rs::a_newer_nightly_is_found_checked_and_made_active": [
+          "update-newest"
+        ],
+        "src/standalone/self_update/tests.rs::a_running_server_is_replaced_through_the_upgrade_path": [
+          "update-running"
+        ],
+        "src/standalone/self_update/tests.rs::a_bad_archive_leaves_the_install_as_it_was": [
+          "update-rejected"
+        ],
+        "src/standalone/self_update/tests.rs::up_from_a_cache_shares_one_install_and_never_downgrades_it": [
+          "update-shared"
+        ],
+        "src/standalone/self_update/tests.rs::a_folder_with_other_files_is_not_taken_over": [
+          "update-shared"
+        ],
+        "src/standalone/self_update/tests.rs::newer_versions_sort_after_older_ones": [
+          "update-shared",
+          "update-named"
+        ],
+        "src/standalone/self_update/tests.rs::an_install_made_another_way_is_not_touched": [
+          "update-named"
+        ],
+        "src/standalone/self_update/tests.rs::a_stable_install_follows_the_latest_plain_release": [
+          "update-named"
+        ],
+        "src/standalone/self_update/tests.rs::versions_name_one_channel": [
+          "update-named",
+          "update-newest"
+        ],
+        "src/standalone.rs::background_host_command_does_not_create_a_console": [
+          "unit.background_host_command_does_not_create_a_console"
+        ],
+        "src/standalone.rs::background_host_console_child": ["unit.background_host_console_child"],
+        "src/standalone.rs::retirement_wait_survives_an_unrelated_signal": [
+          "unit.retirement_wait_survives_an_unrelated_signal"
+        ],
+        "src/standalone.rs::retirement_requires_process_exit": [
+          "upgrade-live",
+          "unit.retirement_requires_process_exit"
+        ],
+        "src/standalone.rs::owner_watch_observes_atomic_publication_and_removal": [
+          "upgrade-live",
+          "unit.owner_watch_observes_atomic_publication_and_removal"
+        ],
+        "src/standalone.rs::up_no_pair_does_not_read_profile_or_create_a_grant": ["up-settings"],
+        "src/standalone.rs::up_asks_only_an_interactive_run_and_saves_into_the_config_file": [
+          "up-questions",
+          "up-existing"
+        ],
+        "src/standalone.rs::unchanged_settings_do_not_restart": ["up-existing", "up-settings"],
+        "src/standalone.rs::saved_tls_pair_and_environment_precedence": ["serve-environment"],
+        "src/standalone.rs::server_config_file_drives_serve_and_yields_to_environment_and_flags": [
+          "serve-config",
+          "serve-environment"
+        ],
+        "src/standalone.rs::saved_lan_with_tls_uses_the_lan_bind": ["serve-settings"],
+        "src/standalone.rs::saved_serve_settings_respect_exposure_and_relay_policy": [
+          "serve-settings"
+        ],
+        "src/standalone.rs::direct_build_requires_the_verified_helper_directory_and_no_claimed_digest": [
+          "upgrade-restart",
+          "unit.direct_build_requires_the_verified_helper_directory_and_no_claimed_digest"
+        ],
+        "src/standalone.rs::pre_swap_recovery_requires_unchanged_stopped_owner_build_journal_and_schema": [
+          "upgrade-restart",
+          "unit.pre_swap_recovery_requires_unchanged_stopped_owner_build_journal_and_schema"
+        ],
+        "src/standalone.rs::upgrade_journal_is_atomic_and_compatible_with_shared_schema": [
+          "journal-records",
+          "unit.upgrade_journal_is_atomic_and_compatible_with_shared_schema"
+        ],
+        "src/standalone.rs::restore_only_repairs_a_missing_link_to_a_verified_previous_release": [
+          "upgrade-refused",
+          "unit.restore_only_repairs_a_missing_link_to_a_verified_previous_release"
+        ],
+        "src/standalone.rs::malformed_terminal_journal_is_not_overwritten": ["journal-records"],
+        "src/standalone.rs::install_lock_preserves_pending_recovery": ["journal-phases"],
+        "src/standalone.rs::stale_reclamation_restores_a_racing_live_successor": [
+          "install-lock",
+          "unit.stale_reclamation_restores_a_racing_live_successor"
+        ],
+        "src/standalone.rs::directory_sync_failure_preserves_the_replaced_checkpoint": [
+          "unit.directory_sync_failure_preserves_the_replaced_checkpoint"
+        ],
+        "src/standalone.rs::failed_journal_replace_preserves_the_previous_checkpoint": [
+          "unit.failed_journal_replace_preserves_the_previous_checkpoint"
+        ],
+        "src/standalone.rs::interrupted_journal_writes_never_override_the_checkpoint": [
+          "unit.interrupted_journal_writes_never_override_the_checkpoint"
+        ],
+        "src/standalone.rs::recovery_refuses_replaced_journal_or_changed_release": [
+          "journal-records",
+          "unit.recovery_refuses_replaced_journal_or_changed_release"
+        ],
+        "src/standalone.rs::recovery_checks_host_digest_before_invoking_staged_binary": [
+          "unit.recovery_checks_host_digest_before_invoking_staged_binary"
+        ],
+        "src/standalone.rs::interrupted_junction_requires_both_verified_links_before_repair": [
+          "unit.interrupted_junction_requires_both_verified_links_before_repair"
+        ],
+        "src/standalone.rs::install_lock_recovers_after_holder_exit": [
+          "install-lock",
+          "unit.install_lock_recovers_after_holder_exit"
+        ],
+        "src/standalone.rs::install_lock_excludes_competitors_and_preserves_a_replacement": [
+          "install-lock",
+          "unit.install_lock_excludes_competitors_and_preserves_a_replacement"
+        ],
+        "src/standalone.rs::running_image_must_match_the_selected_release": [
+          "unit.running_image_must_match_the_selected_release"
+        ],
+        "src/standalone.rs::junction_switch_preserves_releases_and_literal_paths": [
+          "unit.junction_switch_preserves_releases_and_literal_paths"
+        ],
+        "src/standalone.rs::staged_launcher_must_be_executable_and_inside_release": [
+          "upgrade-archives"
+        ],
+        "src/standalone.rs::validate_tar_listing_accepts_clean_entries_and_rejects_traversal_and_links": [
+          "upgrade-archives"
+        ],
+        "src/standalone.rs::apply_up_settings_writes_settings_json_atomically": [
+          "up-settings",
+          "up-existing"
+        ],
+        "src/standalone.rs::resolve_tar_program_returns_non_empty_executable": ["upgrade-archives"],
+        "src/standalone.rs::strip_windows_verbatim_prefix_handles_drive_and_unc_paths": [
+          "unit.strip_windows_verbatim_prefix_handles_drive_and_unc_paths"
+        ],
+        "src/standalone.rs::read_settings_object_accepts_v6_and_rejects_v7": ["up-existing"],
+        "src/standalone.rs::remove_retired_junctions_clears_dangling_current_junction_without_touching_releases": [
+          "unit.remove_retired_junctions_clears_dangling_current_junction_without_touching_releases"
+        ],
+        "src/status.rs::the_parent_of_a_child_process_is_this_process": [
+          "unit.the_parent_of_a_child_process_is_this_process"
+        ],
+        "src/status.rs::owner_generation_requires_matching_pid": ["stop-if-pid"],
+        "src/status.rs::host_root_id_is_sha256_of_the_identity_bytes": ["backup-copies"],
+        "src/status.rs::missing_owner_record_reports_stopped_with_epoch": ["owner-records"],
+        "src/status.rs::live_owner_record_reports_live": ["owner-states"],
+        "src/status.rs::dead_owner_pid_reports_stale": ["owner-records"],
+        "src/status.rs::malformed_and_unknown_records_fail_closed": ["owner-records"],
+        "src/status.rs::owner_metadata_rejects_non_files_and_oversized_records": ["owner-states"],
+        "src/status.rs::windows_pid_probe_observes_process_exit": [
+          "unit.windows_pid_probe_observes_process_exit"
+        ],
+        "src/status.rs::invalid_epoch_counter_is_reported": ["owner-records"],
+        "src/up_reachability.rs::the_prompt_preselects_the_saved_choice_or_tailscale": [
+          "up-questions"
+        ],
+        "src/up_reachability.rs::reachability_follows_the_bind_the_server_will_use": [
+          "up-descriptions"
+        ],
+        "src/up_reachability.rs::profile_tls_is_created_once_and_never_half_replaced": [
+          "up-certificates"
+        ],
+        "src/windows_service/controller.rs::static_transport_fixture_accepts_utf8_and_bom": [
+          "unit.static_transport_fixture_accepts_utf8_and_bom"
+        ],
+        "src/windows_service/images.rs::staged_images_are_pinned_and_launcher_is_installed_once": [
+          "unit.staged_images_are_pinned_and_launcher_is_installed_once"
+        ],
+        "src/windows_service/images.rs::an_installed_blood_launcher_stays_selected_and_a_damaged_one_never_is": [
+          "unit.an_installed_blood_launcher_stays_selected_and_a_damaged_one_never_is"
+        ],
+        "src/windows_service/images.rs::interrupted_service_files_recover_only_with_matching_ownership": [
+          "unit.interrupted_service_files_recover_only_with_matching_ownership"
+        ],
+        "src/windows_service/images.rs::scheduled_upgrade_only_rebinds_the_exact_inactive_task_and_recovers_partial_replacement": [
+          "unit.scheduled_upgrade_only_rebinds_the_exact_inactive_task_and_recovers_partial_replacement"
+        ],
+        "src/windows_service/images.rs::scheduled_upgrade_retries_controller_failures_without_duplicate_replacement": [
+          "unit.scheduled_upgrade_retries_controller_failures_without_duplicate_replacement"
+        ],
+        "src/windows_service/images.rs::records_are_bounded_and_reject_hardlinks": [
+          "unit.records_are_bounded_and_reject_hardlinks"
+        ],
+        "tests/cli.rs::hello_matches_the_prepare_driver_contract": [
+          "upstream.cli.hello_matches_the_prepare_driver_contract"
+        ],
+        "tests/cli.rs::version_and_help_are_concise_and_successful": [
+          "upstream.cli.version_and_help_are_concise_and_successful"
+        ],
+        "tests/cli.rs::version_json_reports_the_binary_identity": [
+          "upstream.cli.version_json_reports_the_binary_identity"
+        ],
+        "tests/cli.rs::logs_tails_the_host_log_with_the_requested_line_count": [
+          "upstream.cli.logs_tails_the_host_log_with_the_requested_line_count"
+        ],
+        "tests/cli.rs::logs_reports_a_missing_log_without_starting_an_owner": [
+          "upstream.cli.logs_reports_a_missing_log_without_starting_an_owner"
+        ],
+        "tests/cli.rs::logs_rejects_invalid_line_counts": [
+          "upstream.cli.logs_rejects_invalid_line_counts"
+        ],
+        "tests/cli.rs::stop_if_pid_leaves_an_owner_it_did_not_start": [
+          "upstream.cli.stop_if_pid_leaves_an_owner_it_did_not_start"
+        ],
+        "tests/cli.rs::unknown_and_empty_commands_exit_two": [
+          "upstream.cli.unknown_and_empty_commands_exit_two"
+        ],
+        "tests/cli.rs::commands_the_binary_lacks_run_in_the_bundled_server_cli": [
+          "upstream.cli.commands_the_binary_lacks_run_in_the_bundled_server_cli"
+        ],
+        "tests/cli.rs::status_reports_stopped_root_with_fencing_epoch": [
+          "upstream.cli.status_reports_stopped_root_with_fencing_epoch"
+        ],
+        "tests/cli.rs::status_reports_live_and_stale_owner_leases": [
+          "upstream.cli.status_reports_live_and_stale_owner_leases"
+        ],
+        "tests/cli.rs::service_status_reports_the_platform_manager_and_owner_state": [
+          "upstream.cli.service_status_reports_the_platform_manager_and_owner_state"
+        ],
+        "tests/cli.rs::backup_copies_present_artifacts_and_writes_a_sha256_manifest": [
+          "upstream.cli.backup_copies_present_artifacts_and_writes_a_sha256_manifest"
+        ],
+        "tests/cli.rs::backup_refuses_a_non_empty_destination": [
+          "upstream.cli.backup_refuses_a_non_empty_destination"
+        ],
+        "tests/cli.rs::backup_refuses_a_destination_inside_the_root": [
+          "upstream.cli.backup_refuses_a_destination_inside_the_root"
+        ],
+        "tests/cli.rs::backup_refuses_a_live_owner_without_allow_live": [
+          "upstream.cli.backup_refuses_a_live_owner_without_allow_live"
+        ],
+        "tests/cli.rs::backup_refuses_symlinked_artifacts": [
+          "upstream.cli.backup_refuses_symlinked_artifacts"
+        ],
+        "tests/cli.rs::doctor_probes_installed_helpers_and_reports_json": [
+          "upstream.cli.doctor_probes_installed_helpers_and_reports_json"
+        ],
+        "tests/cli.rs::serve_delegates_to_hostd_and_forwards_the_exit_code": [
+          "upstream.cli.serve_delegates_to_hostd_and_forwards_the_exit_code"
+        ],
+        "tests/cli.rs::scheduled_service_does_not_add_unpinned_startup_probes": [
+          "upstream.cli.scheduled_service_does_not_add_unpinned_startup_probes"
+        ],
+        "tests/cli.rs::forced_rust_and_failed_blood_pin_the_packaged_relay": [
+          "upstream.cli.forced_rust_and_failed_blood_pin_the_packaged_relay"
+        ],
+        "tests/cli.rs::relay_delegates_to_relay_and_forwards_the_exit_code": [
+          "upstream.cli.relay_delegates_to_relay_and_forwards_the_exit_code"
+        ],
+        "tests/cli.rs::missing_helper_override_fails_without_falling_back": [
+          "upstream.cli.missing_helper_override_fails_without_falling_back"
+        ],
+        "tests/cli.rs::serve_forwards_sigterm_to_the_hostd_helper": [
+          "upstream.cli.serve_forwards_sigterm_to_the_hostd_helper"
+        ],
+        "tests/cli.rs::relay_forwards_sigint_to_the_relay_helper": [
+          "upstream.cli.relay_forwards_sigint_to_the_relay_helper"
+        ],
+        "tests/cli.rs::version_honors_app_version_env_override": [
+          "upstream.cli.version_honors_app_version_env_override"
+        ],
+        "tests/cli.rs::doctor_json_reports_checks_and_host_services_capabilities": [
+          "upstream.cli.doctor_json_reports_checks_and_host_services_capabilities"
+        ],
+        "tests/cli.rs::headless_empty_invocation_and_pair_stop_delegate_to_hostd": [
+          "upstream.cli.headless_empty_invocation_and_pair_stop_delegate_to_hostd"
+        ],
+        "tests/cli.rs::symlinked_release_supports_version_up_update_and_uninstall_preserving_profile": [
+          "upstream.cli.symlinked_release_supports_version_up_update_and_uninstall_preserving_profile"
+        ],
+        "tests/cli.rs::uninstall_preserves_foreign_commands_and_refuses_unowned_prefix_entries": [
+          "upstream.cli.uninstall_preserves_foreign_commands_and_refuses_unowned_prefix_entries"
+        ],
+        "tests/cli.rs::uninstall_refuses_uncertain_owner_and_profile_inside_prefix": [
+          "upstream.cli.uninstall_refuses_uncertain_owner_and_profile_inside_prefix"
+        ],
+        "tests/cli.rs::upgrade_and_uninstall_refuse_an_existing_install_lock": [
+          "upstream.cli.upgrade_and_uninstall_refuse_an_existing_install_lock"
+        ],
+        "tests/cli.rs::upgrade_recovery_preserves_data_and_refuses_unsafe_requests": [
+          "upstream.cli.upgrade_recovery_preserves_data_and_refuses_unsafe_requests"
+        ],
+        "tests/cli.rs::upgrade_refuses_malformed_owner_without_swapping_or_leaving_a_release": [
+          "upstream.cli.upgrade_refuses_malformed_owner_without_swapping_or_leaving_a_release"
+        ],
+        "tests/cli.rs::killed_upgrade_reclaims_lock_without_removing_staged_or_profile_data": [
+          "upstream.cli.killed_upgrade_reclaims_lock_without_removing_staged_or_profile_data"
+        ],
+        "tests/cli.rs::upgrade_rejects_unsafe_tarballs_and_cli_only_release": [
+          "upstream.cli.upgrade_rejects_unsafe_tarballs_and_cli_only_release"
+        ]
+      },
+      "protocol": 1,
+      "minimumComparisons": {
+        "arguments": 39,
+        "argument-storm": 480,
+        "relay-url": 49,
+        "owner-records": 90,
+        "owner-states": 10,
+        "service-prefix": 30,
+        "log-tails": 80,
+        "log-follow": 4,
+        "backup-copies": 14,
+        "host-requests": 20,
+        "stop-if-pid": 8,
+        "serve-settings": 100,
+        "serve-config": 150,
+        "serve-environment": 80,
+        "delegate-exits": 20,
+        "delegate-signals": 4,
+        "backend-selection": 25,
+        "backend-fallback": 46,
+        "backend-packages": 14,
+        "server-cli": 40,
+        "up-existing": 100,
+        "up-settings": 20,
+        "up-questions": 40,
+        "up-descriptions": 40,
+        "uninstall-refusals": 20,
+        "update-named": 20,
+        "update-rejected": 12,
+        "update-shared": 12,
+        "upgrade-live": 6,
+        "upgrade-refused": 8,
+        "upgrade-resume": 7,
+        "upgrade-archives": 25,
+        "journal-phases": 150,
+        "journal-records": 130,
+        "install-lock": 40,
+        "systemd-answers": 80,
+        "systemd-custody": 30,
+        "systemd-lifecycle": 20,
+        "launchd-jobs": 50
+      }
     }
   }
 }

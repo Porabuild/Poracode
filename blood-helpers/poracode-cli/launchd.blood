@@ -1,0 +1,110 @@
+namespace poracode_cli
+
+pub service Launchd {
+    fn query(label: str) -> Json fails { Failure }
+    fn bootstrap(plist: str) fails { Failure }
+    fn bootout(label: str) fails { Failure }
+    fn kickstart(label: str) fails { Failure }
+    fn enable(label: str, enabled: bool) fails { Failure }
+}
+
+priv const QUERY: str = r#"
+ObjC.import('Foundation');
+ObjC.import('ServiceManagement');
+function run(args) {
+  if (args.length !== 1 || !/^poracode-[a-f0-9]{32}$/.test(args[0])) throw Error('Invalid service label');
+  var reference = $.SMJobCopyDictionary($.kSMDomainUserLaunchd, $(args[0]));
+  var object = ObjC.castRefToObject(reference);
+  var job = object ? ObjC.deepUnwrap(object) : null;
+  return JSON.stringify({version:1, job:job ? {
+    label:job.Label, program:job.Program, arguments:job.ProgramArguments,
+    pid:job.PID || 0, lastExitStatus:job.LastExitStatus || 0,
+    onDemand:job.OnDemand, session:job.LimitLoadToSessionType
+  } : null});
+}"#
+
+pub fn valid_label(label: str) -> bool { label.len() == 41 && label.starts_with("poracode-") && std.enc.is_lower_hex(label[9..41].clone()) }
+
+priv fn run_launchd(path: str, move args: Vec<str>) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let program = Program { path: path.clone(), args, env: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"], clear: true, input: .Null, output: .Pipe, errors: .Null }
+    let result = exchange(program, "", 30000, 1048576) catch { Fault { .. } => fail Failure { text: "Could not start the selected launchd operation." } }
+    match move result {
+        .Ok(output) => { if !output.exit.ok() { fail Failure { text: "The selected launchd operation failed." } }; output.out.clone() },
+        .Err(.Late) => fail Failure { text: "The selected launchd operation timed out." },
+        .Err(.TooMuch) => fail Failure { text: "Launchd output exceeded the limit." },
+        .Err(.Lost) => fail Failure { text: "The selected launchd operation failed." }
+    }
+}
+
+priv fn gui_domain(uid: u64) -> str needs { Os } fails { Failure } {
+    let (selected, _) = account()?
+    if selected != uid { fail Failure { text: "Launchd requires the selected graphical user." } }
+    "gui/$uid"
+}
+
+priv fn job_target(uid: u64, label: str) -> str needs { Os } fails { Failure } {
+    if !valid_label(label) { fail Failure { text: "Invalid launchd service label." } }
+    "${gui_domain(uid)?}/$label"
+}
+
+pub layer SystemLaunchd(uid: u64): Launchd needs { Sys } {
+    fn query(label: str) -> Json fails { Failure } {
+        let _ = job_target(uid, label)?
+        let answer = run_launchd("/usr/bin/osascript", ["-l", "JavaScript", "-e", QUERY, "--", label.clone()])?
+        parse(answer) catch { Failure { .. } => fail Failure { text: "Invalid launchd identity response." } }
+    }
+    fn bootstrap(plist: str) fails { Failure } {
+        if !absolute(plist) || extension(plist) != Option.Some("plist") || !control_free(plist) { fail Failure { text: "Invalid launchd plist path." } }
+        let _ = run_launchd("/bin/launchctl", ["bootstrap", gui_domain(uid)?, plist.clone()])?
+    }
+    fn bootout(label: str) fails { Failure } { let _ = run_launchd("/bin/launchctl", ["bootout", job_target(uid, label)?])? }
+    fn kickstart(label: str) fails { Failure } { let _ = run_launchd("/bin/launchctl", ["kickstart", job_target(uid, label)?])? }
+    fn enable(label: str, enabled: bool) fails { Failure } { let _ = run_launchd("/bin/launchctl", [if enabled { "enable" } else { "disable" }, job_target(uid, label)?])? }
+}
+
+// The user of the active graphical session with the physical home folder.
+pub fn account() -> (u64, str) needs { Os } fails { Failure } {
+    let out = Vec.filled<u8>(4096, 0)
+    let homeless = "Cannot identify the macOS account home."
+    let count = Os.account(mut out.slice_mut(0, 4096))
+    match count {
+        -1 => fail Failure { text: "The macOS login agent requires this account's active graphical session." },
+        -2 => fail Failure { text: homeless },
+        -3 => fail Failure { text: "Cannot identify the active macOS console account." },
+        _ => {}
+    }
+    let home = std.text.from_utf8_lossy(out[0..std.num.max(count, 0).to_u64()])
+    if !absolute(home) { fail Failure { text: homeless } }
+    (Os.user().to_u64(), canonical(home) catch { Fault { .. } => fail Failure { text: homeless } })
+}
+
+priv fn process_facts(pid: u32) -> Option<[i64; 4]> needs { Os } {
+    let facts = [0i64; 4]
+    if pid <= 1 || Os.process(pid, mut facts) < 0 { .None } else { .Some(facts) }
+}
+
+// Whether a process descends from this one, with every process between them
+// owned by this user and still the same at the end of the walk.
+pub fn belongs_to_agent(child: u32, above: u32, executable: str) -> bool needs { Os } {
+    if child <= 1 || above <= 1 { return false }
+    // The caller checks the image of the host itself, also after an exec.
+    if child == above { return true }
+    let expected: Option<str> = try canonical(executable)
+    let .Some(top) = process_facts(above) else { return false }
+    let user = Os.user()
+    if expected.is_none() || image_of(above) != expected || top[1] != user { return false }
+    let chain: Vec<(u32, [i64; 4])> = []
+    let pid = child
+    for _ in 0..64u64 {
+        if pid == above {
+            for (seen, facts) in chain { if process_facts(seen) != Option.Some(facts) { return false } }
+            return image_of(above) == expected && process_facts(above) == Option.Some(top)
+        }
+        let .Some(facts) = process_facts(pid) else { return false }
+        if facts[1] != user || facts[0] == pid.to_i64() { return false }
+        for (seen, _) in chain { if seen == pid { return false } }
+        chain.push((pid, facts))
+        pid = facts[0].to_u32()
+    }
+    false
+}

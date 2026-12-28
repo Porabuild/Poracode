@@ -1,0 +1,137 @@
+namespace poracode_cli
+
+// Flags win. Otherwise an interactive run asks, and a script keeps what is
+// saved or learns which flag to pass. Nothing is written here.
+pub fn choose_reachability(given: UpOptions, saved: Json, addresses: Addresses, interactive: bool) -> UpOptions needs { Asker } fails { Failure } {
+    let o = given.clone()
+    if o.bind_mode.is_some() || o.host.is_some() || o.relay_host.is_some() { return o }
+    if interactive { o.bind_mode = .Some(prompt_bind_mode(saved, addresses)?); return o }
+    if o.port.is_none() && !saved.has("bindMode") && !saved.has("host") && !saved.has("relayUrl") {
+        fail Failure { text: "Choose how your other devices reach this machine: --tailnet (Tailscale), --lan (the local network, over HTTPS) or --local-only (this machine only); --relay-url URL adds a relay. Nothing was changed." }
+    }
+    o
+}
+
+priv fn up_fields(o: UpOptions) -> Vec<(str, Json)> {
+    let fields: Vec<(str, Json)> = []
+    if o.bind_mode is .Some(mode) { fields.push(("bindMode", quoted(mode))) }
+    if o.host is .Some(host) { fields.push(("host", quoted(host))) }
+    if o.port is .Some(port) { fields.push(("port", number(port.to_u64()))) }
+    if o.relay_host is .Some(url) { fields.push(("relayUrl", quoted(url))) }
+    fields
+}
+
+pub fn up_settings_changed(root: str, o: UpOptions) -> bool needs { Os } fails { Failure } {
+    let saved = saved_remote(root)?
+    // Without a saved mode the server listens on this machine only.
+    if !saved.has("bindMode") { saved.put("bindMode", .Str("loopback")) }
+    for (key, value) in up_fields(o) { if !saved.has(key) || !saved.at(key).same(value) { return true } }
+    false
+}
+
+// Save the chosen settings. Answers the flags to show and the mode in effect.
+pub fn apply_up_settings(root: str, o: UpOptions) -> (Vec<str>, str) needs { Os, std.sys.Clock } fails { Failure } {
+    let saved = saved_remote(root)?
+    let mode = (o.bind_mode ?? saved.text("bindMode") ?? "loopback").clone()
+    let flags: Vec<str> = []
+    if o.bind_mode is .Some(chosen) { flags.push("--bind-mode"); flags.push(chosen.clone()) }
+    if o.host.is_some() { flags.push("--host") }
+    if o.port is .Some(port) { flags.push("--port"); flags.push("$port") }
+    if o.relay_host.is_some() { flags.push("--relay-url") }
+    save_remote_fields(root, up_fields(o))?
+    (flags, mode)
+}
+
+priv fn save_profile_tls(root: str) needs { Sys } fails { Failure } {
+    let tls = provide { ServerCliCertifier } { ensure_profile_tls(profile_folder(root))? }
+    if tls.created { say_line("Created self-signed TLS material for the LAN listener.") }
+    save_remote_fields(root, [("tlsCert", quoted(tls.cert)), ("tlsKey", quoted(tls.key))])?
+}
+
+priv fn reach_line(root: str, addresses: Addresses) -> str needs { Os } {
+    let saved = saved_remote(root) catch { Failure { text } => return text }
+    describe_reach(saved, addresses)
+}
+
+priv struct Plan { options: UpOptions, needs_tls: bool, managed: bool, interactive: bool, addresses: Addresses, root: str }
+
+priv fn plan_up(given: UpOptions) -> Plan needs { Sys } fails { Failure } {
+    let root = (given.root ?? default_host_root()).clone()
+    let addresses = Addresses.detect()
+    let interactive = terminal(0) && terminal(2)
+    let saved = saved_remote(root)?
+    let options = provide { TerminalAsker } { choose_reachability(given, saved, addresses, interactive)? }
+    // A LAN listener is always encrypted here. Only the user can accept
+    // plaintext, and `up` never does so instead.
+    let needs_tls = options.bind_mode == Option.Some("lan") && !has_saved_tls(saved) && setting("PORACODE_REMOTE_TLS_CERT").is_none()
+    Plan { managed: !options.no_service && release_root().is_some(), options, needs_tls, interactive, addresses, root }
+}
+
+pub fn run_up(given: UpOptions) -> i64 needs { Sys } {
+    let plan = plan_up(given) catch { Failure { text } => { warn(text); return 1 } }
+    if !plan.managed { return finish_up(plan, .None, 0) catch { Failure { text } => { warn(text); 1 } } }
+    let shared = run_shared(plan.interactive) catch { Failure { text } => { warn(text); return 1 } }
+    if shared is .Some(code) { return code }
+    if plan.options.relay_host is .Some(url) && !valid_relay_url(url) { warn("the relay URL must not carry credentials, a query, or a fragment"); return 1 }
+    up_with_service(plan) catch { Failure { text } => { warn(text); 1 } }
+}
+
+priv fn up_with_service(plan: Plan) -> i64 needs { Sys } fails { Failure } {
+    let lock = PrefixLock.acquire(service_prefix()?, "service-up")?
+    defer lock.release()
+    let service = service_prepare(plan.root)?
+    let owner = inspect(plan.root)
+    let running: u32 = 0
+    if owner.owner == .Live && owner.pid is .Some(pid) {
+        service_qualify_running(service, pid)?
+        if !up_settings_changed(plan.root, plan.options)? && !plan.needs_tls {
+            lock.release()
+            say_line("The background service is already running.")
+            say_line(reach_line(plan.root, plan.addresses))
+            return pair_after_up(plan.options, plan.root)
+        }
+        if terminal(0) && terminal(1) && !confirm_restart() { fail Failure { text: "service was left unchanged" } }
+        running = pid
+    } else if owner.owner != .Stopped { fail Failure { text: "host ownership is uncertain; service was left unchanged" } }
+    finish_up(plan, .Some((service, lock.clone())), running)?
+}
+
+priv fn finish_up(plan: Plan, service: Option<(Service, PrefixLock)>, running: u32) -> i64 needs { Sys } fails { Failure } {
+    let root = plan.root.clone()
+    // After the question about a restart, so that a refusal leaves nothing behind.
+    if plan.needs_tls { save_profile_tls(root)? }
+    let (flags, mode) = apply_up_settings(root, plan.options)?
+    if !flags.is_empty() { say_line("Saved remote access settings: ${std.text.join(flags, " ")}") }
+    say_line("Configured bind mode: $mode")
+    say_line(reach_line(root, plan.addresses))
+    let .Some((s, lock)) = service else {
+        say_line(if plan.options.no_service { "No background service was changed (--no-service)." }
+            else { "No background service was changed. Native service installation is unavailable for this release or platform." })
+        say_line("Saved settings apply the next time the server starts.")
+        return 0
+    }
+    lock.check()?
+    let _ = saved_serve_options(ServeOptions {}, s.root) catch { Failure { text } => fail Failure { text: "settings saved, but service activation refused: $text" } }
+    let activated = if running != 0 { try service_restart(s, running, lock) } else { try service_install_and_start(s, lock) }
+    if activated is .Err(e) { fail Failure { text: "settings saved, but service activation failed: ${e.text}" } }
+    lock.release()
+    say_line("Background service started.")
+    pair_after_up(plan.options, s.root)
+}
+
+priv fn pair_after_up(o: UpOptions, root: str) -> i64 needs { Sys } {
+    if o.no_pair || !terminal(0) || !terminal(1) { return 0 }
+    let saved = saved_remote(root) catch { Failure { .. } => return 1 }
+    if !reachable(saved, Addresses.detect()) { return 0 }
+    say_line("Waiting for the service to answer...")
+    if wait_for_owner(root, 10000, false).is_none() { warn("service did not become ready for pairing"); return 1 }
+    say_line("Scan the code with the Poracode app, or open the link on your other device.")
+    // The server CLI draws the code. Without Node, the plain link stands in.
+    let drawing = server_cli_program(["pairings", "create", "--qr"]) ?? .None
+    if drawing is .Some(program) {
+        let own = program.clone()
+        own.env.push("PORACODE_BASE_DIR=${profile_folder(root)}")
+        if run_in_foreground(own) == 0 { return 0 }
+    }
+    run_pair(PairOptions { root: .Some(root.clone()) })
+}

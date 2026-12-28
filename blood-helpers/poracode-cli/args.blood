@@ -1,0 +1,341 @@
+namespace poracode_cli
+
+pub struct LogsOptions { pub root: Option<str> = .None, pub lines: u64 = 100, pub follow: bool = false, pub json: bool = false, pub file: Option<str> = .None }
+pub struct StatusOptions { pub root: Option<str> = .None, pub prefix: Option<str> = .None, pub json: bool = false }
+pub struct BackupOptions { pub root: Option<str> = .None, pub out: str = "", pub json: bool = false, pub allow_live: bool = false }
+pub struct DoctorOptions { pub root: Option<str> = .None, pub resources: Option<str> = .None, pub json: bool = false }
+pub struct ServeOptions {
+    pub root: Option<str> = .None,
+    pub host: Option<str> = .None,
+    pub port: Option<u16> = .None,
+    pub open: bool = false,
+    pub config: Option<str> = .None,
+    pub trusted_proxies: Option<str> = .None,
+    pub profile_namespace: Option<str> = .None,
+    pub host_mode: Option<str> = .None,
+    pub build_version: Option<str> = .None,
+    pub framed_ipc: bool = false,
+    pub passthrough: Vec<str> = []
+}
+pub struct RelayOptions { pub host: Option<str> = .None, pub port: Option<u16> = .None, pub passthrough: Vec<str> = [] }
+pub struct PairOptions { pub root: Option<str> = .None, pub json: bool = false, pub scope: Option<str> = .None }
+pub struct StopOptions { pub root: Option<str> = .None, pub if_pid: Option<u32> = .None }
+pub struct UpOptions {
+    pub root: Option<str> = .None,
+    pub bind_mode: Option<str> = .None,
+    pub host: Option<str> = .None,
+    pub port: Option<u16> = .None,
+    pub relay_host: Option<str> = .None,
+    pub no_service: bool = false,
+    pub no_pair: bool = false
+}
+pub struct UpdateOptions { pub version: Option<str> = .None, pub channel: Option<str> = .None, pub prefix: Option<str> = .None, pub json: bool = false }
+pub struct UninstallOptions { pub prefix: Option<str> = .None, pub bin_dir: Option<str> = .None, pub yes: bool = false, pub json: bool = false }
+pub struct UpgradeOptions {
+    pub from: Option<str> = .None,
+    pub resume: bool = false,
+    pub abandon_journal: bool = false,
+    pub confirm: bool = false,
+    pub prefix: Option<str> = .None,
+    pub json: bool = false
+}
+
+pub enum Command {
+    Hello, Help, Version(bool),
+    Status(StatusOptions), ServiceStatus(StatusOptions), ServiceUninstall(StatusOptions),
+    Backup(BackupOptions), Doctor(DoctorOptions), Logs(LogsOptions),
+    Serve(ServeOptions), Relay(RelayOptions), Pair(PairOptions), Stop(StopOptions), Up(UpOptions),
+    Update(UpdateOptions), Uninstall(UninstallOptions), Upgrade(UpgradeOptions)
+}
+
+// One word of the command line. A flag can carry its value after `=`.
+priv struct Word { whole: str, name: str, inline: Option<str> }
+
+priv struct Words { items: Vec<str>, at: u64 }
+
+priv fn Words.next(mut w: Words) -> Option<Word> {
+    if w.at >= w.items.len() { return .None }
+    let whole = w.items[w.at].clone()
+    w.at += 1
+    let mark = std.bytes.find_byte(whole, 0, whole.len(), 61)
+    if mark == whole.len() { return .Some(Word { name: whole.clone(), whole, inline: .None }) }
+    .Some(Word { name: whole[0..mark].clone(), inline: .Some(whole[mark + 1..whole.len()].clone()), whole })
+}
+
+priv fn Words.rest(mut w: Words) -> Vec<str> {
+    let found = w.items.slice(w.at, w.items.len())
+    w.at = w.items.len()
+    found
+}
+
+priv fn Words.value(mut w: Words, word: Word) -> str fails { Failure } {
+    if word.inline is .Some(text) {
+        if text.is_empty() { fail Failure { text: "${word.name} requires a value" } }
+        return text.clone()
+    }
+    if w.at >= w.items.len() || w.items[w.at].is_empty() || w.items[w.at].starts_with("--") { fail Failure { text: "${word.name} requires a value" } }
+    w.at += 1
+    w.items[w.at - 1].clone()
+}
+
+// Whether this is the flag, written without a value.
+priv fn Word.flag(word: Word, name: str) -> bool { word.name == name && word.inline.is_none() }
+
+priv fn unknown(command: str, word: Word) -> Failure { Failure { text: "unknown $command argument: ${word.whole}" } }
+
+// Rust reads a sign and leading zeros, and refuses anything else around the digits.
+pub fn unsigned(text: str, most: u64) -> Option<u64> {
+    let digits = if text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
+    if !digits_only(digits) { return .None }
+    let value: Option<u64> = try std.num.parse_u64(digits)
+    if value is .Some(n) && n <= most { .Some(n) } else { .None }
+}
+
+priv fn port(text: str) -> u16 fails { Failure } {
+    let .Some(value) = unsigned(text, 65535) else { fail Failure { text: "--port must be a port number, got $text" } }
+    value.to_u16()
+}
+
+pub fn parse_args(move items: Vec<str>, headless: bool) -> Command fails { Failure } {
+    let words = Words { items, at: 0 }
+    let .Some(first) = words.next() else {
+        if headless { return .Serve(ServeOptions {}) }
+        fail Failure { text: "missing command" }
+    }
+    match first.whole {
+        "--hello" => .Hello,
+        "--version" => .Version(false),
+        "--help" | "-h" | "help" => .Help,
+        "version" => version_args(mut words)?,
+        "logs" => logs_args(mut words)?,
+        "status" => .Status(status_args(mut words, "status", false)?),
+        "service" => service_args(mut words)?,
+        "backup" => backup_args(mut words)?,
+        "doctor" => doctor_args(mut words)?,
+        "serve" => serve_args(mut words)?,
+        "relay" => relay_args(mut words)?,
+        "pair" => pair_args(mut words)?,
+        "stop" => stop_args(mut words)?,
+        "up" => up_args(mut words)?,
+        "update" => update_args(mut words)?,
+        "uninstall" => uninstall_args(mut words)?,
+        "upgrade" => upgrade_args(mut words)?,
+        other => fail Failure { text: "unknown command: $other" }
+    }
+}
+
+priv fn version_args(mut words: Words) -> Command fails { Failure } {
+    let json = false
+    while words.next() is .Some(word) { if word.flag("--json") { json = true } else { fail unknown("version", word) } }
+    .Version(json)
+}
+
+priv fn logs_args(mut words: Words) -> Command fails { Failure } {
+    let o = LogsOptions {}
+    while words.next() is .Some(word) {
+        if word.flag("--follow") { o.follow = true }
+        else if word.flag("--json") { o.json = true }
+        else if word.name == "--log-file" { o.file = .Some(words.value(word)?) }
+        else if word.name == "--root" { o.root = .Some(words.value(word)?) }
+        else if word.name == "--lines" {
+            let text = words.value(word)?
+            o.lines = unsigned(text, std.u64.MAX) ?? 0
+            if o.lines == 0 { fail Failure { text: "--lines must be a positive line count, got $text" } }
+        } else { fail unknown("logs", word) }
+    }
+    .Logs(o)
+}
+
+priv fn status_args(mut words: Words, label: str, service: bool) -> StatusOptions fails { Failure } {
+    let o = StatusOptions {}
+    while words.next() is .Some(word) {
+        if word.name == "--root" { o.root = .Some(words.value(word)?) }
+        else if service && word.name == "--prefix" { o.prefix = .Some(words.value(word)?) }
+        else if word.flag("--json") { o.json = true }
+        else { fail unknown(label, word) }
+    }
+    o
+}
+
+priv fn service_args(mut words: Words) -> Command fails { Failure } {
+    let .Some(word) = words.next() else { fail Failure { text: "service requires a subcommand: status" } }
+    if word.whole != "status" && word.whole != "uninstall" { fail Failure { text: "unknown service command: ${word.whole}" } }
+    let o = status_args(mut words, "service status", true)?
+    if o.root.is_some() && o.prefix.is_some() { fail Failure { text: "service status takes --root or --prefix, not both" } }
+    if word.whole == "status" { return .ServiceStatus(o) }
+    if o.prefix.is_some() { fail Failure { text: "unknown service status argument: --prefix" } }
+    .ServiceUninstall(o)
+}
+
+priv fn backup_args(mut words: Words) -> Command fails { Failure } {
+    let o = BackupOptions {}
+    while words.next() is .Some(word) {
+        if word.name == "--root" { o.root = .Some(words.value(word)?) }
+        else if word.name == "--out" { o.out = words.value(word)? }
+        else if word.flag("--json") { o.json = true }
+        else if word.flag("--allow-live") { o.allow_live = true }
+        else { fail unknown("backup", word) }
+    }
+    if o.out.is_empty() { fail Failure { text: "backup requires --out <dir>" } }
+    .Backup(o)
+}
+
+priv fn doctor_args(mut words: Words) -> Command fails { Failure } {
+    let o = DoctorOptions {}
+    while words.next() is .Some(word) {
+        if word.name == "--root" { o.root = .Some(words.value(word)?) }
+        else if word.name == "--resources" { o.resources = .Some(words.value(word)?) }
+        else if word.flag("--json") { o.json = true }
+        else { fail unknown("doctor", word) }
+    }
+    .Doctor(o)
+}
+
+priv fn serve_args(mut words: Words) -> Command fails { Failure } {
+    let o = ServeOptions {}
+    let chosen = false
+    while words.next() is .Some(word) {
+        if word.whole == "--" { o.passthrough = words.rest(); break }
+        if word.flag("--open") || word.flag("--no-open") {
+            if chosen { fail Failure { text: "pass --open or --no-open once" } }
+            chosen = true
+            o.open = word.name == "--open"
+            continue
+        }
+        if word.flag("--framed-ipc") { o.framed_ipc = true; continue }
+        match word.name {
+            "--root" => { o.root = .Some(words.value(word)?) },
+            "--host" => { o.host = .Some(words.value(word)?) },
+            "--port" => { o.port = .Some(port(words.value(word)?)?) },
+            "--config" => { o.config = .Some(words.value(word)?) },
+            "--trusted-proxies" => { o.trusted_proxies = .Some(words.value(word)?) },
+            "--profile-namespace" => { o.profile_namespace = .Some(words.value(word)?) },
+            "--host-mode" => { o.host_mode = .Some(words.value(word)?) },
+            "--build-version" => { o.build_version = .Some(words.value(word)?) },
+            _ => fail unknown("serve", word)
+        }
+    }
+    .Serve(o)
+}
+
+priv fn relay_args(mut words: Words) -> Command fails { Failure } {
+    let o = RelayOptions {}
+    while words.next() is .Some(word) {
+        if word.whole == "--" { o.passthrough = words.rest(); break }
+        if word.name == "--host" { o.host = .Some(words.value(word)?) }
+        else if word.name == "--port" { o.port = .Some(port(words.value(word)?)?) }
+        else { fail unknown("relay", word) }
+    }
+    .Relay(o)
+}
+
+priv fn pair_args(mut words: Words) -> Command fails { Failure } {
+    let o = PairOptions {}
+    while words.next() is .Some(word) {
+        if word.name == "--root" { o.root = .Some(words.value(word)?) }
+        else if word.flag("--json") { o.json = true }
+        else if word.name == "--scope" {
+            let scope = words.value(word)?
+            if scope != "viewer" && scope != "operator" { fail Failure { text: "--scope must be viewer or operator, got $scope" } }
+            o.scope = .Some(scope)
+        } else { fail unknown("pair", word) }
+    }
+    .Pair(o)
+}
+
+priv fn stop_args(mut words: Words) -> Command fails { Failure } {
+    let o = StopOptions {}
+    while words.next() is .Some(word) {
+        if word.name == "--root" { o.root = .Some(words.value(word)?) }
+        else if word.name == "--if-pid" {
+            let text = words.value(word)?
+            let pid = unsigned(text, 4294967295) ?? 0
+            if pid == 0 { fail Failure { text: "--if-pid must be a process id, got $text" } }
+            o.if_pid = .Some(pid.to_u32())
+        } else { fail unknown("stop", word) }
+    }
+    .Stop(o)
+}
+
+priv fn choose_mode(mut o: UpOptions, mode: str) fails { Failure } {
+    if o.bind_mode is .Some(existing) && existing != mode { fail Failure { text: "choose one bind mode for up" } }
+    o.bind_mode = .Some(mode.clone())
+}
+
+priv fn up_args(mut words: Words) -> Command fails { Failure } {
+    let o = UpOptions {}
+    while words.next() is .Some(word) {
+        if word.flag("--local-only") { choose_mode(mut o, "loopback")?; continue }
+        if word.flag("--tailnet") { choose_mode(mut o, "tailnet")?; continue }
+        if word.flag("--lan") { choose_mode(mut o, "lan")?; continue }
+        if word.flag("--no-service") { o.no_service = true; continue }
+        if word.flag("--no-pair") { o.no_pair = true; continue }
+        match word.name {
+            "--bind-mode" => {
+                let raw = words.value(word)?
+                let mode = match raw {
+                    "loopback" | "local-only" | "local" => "loopback", "tailnet" => "tailnet", "lan" => "lan",
+                    _ => fail Failure { text: "--bind-mode must be loopback, tailnet, or lan, got $raw" }
+                }
+                choose_mode(mut o, mode)?
+            },
+            "--root" => { o.root = .Some(words.value(word)?) },
+            "--host" => { o.host = .Some(words.value(word)?) },
+            "--port" => { o.port = .Some(port(words.value(word)?)?) },
+            "--relay-host" | "--relay-url" => {
+                let value = words.value(word)?
+                if !secure_url(value) { fail Failure { text: "--relay-url must be a wss:// or https:// URL." } }
+                o.relay_host = .Some(value)
+            },
+            "--prefix" => { let _ = words.value(word)? },
+            _ => fail unknown("up", word)
+        }
+    }
+    .Up(o)
+}
+
+priv fn update_args(mut words: Words) -> Command fails { Failure } {
+    let o = UpdateOptions {}
+    while words.next() is .Some(word) {
+        if word.flag("--json") { o.json = true }
+        else if word.name == "--channel" {
+            let channel = words.value(word)?
+            if channel != "stable" && channel != "nightly" { fail Failure { text: "--channel must be stable or nightly, got $channel" } }
+            o.channel = .Some(channel)
+        } else if word.name == "--prefix" { o.prefix = .Some(words.value(word)?) }
+        else if !word.whole.starts_with("-") && o.version.is_none() { o.version = .Some(word.whole.clone()) }
+        else { fail unknown("update", word) }
+    }
+    if o.version.is_some() && o.channel.is_some() { fail Failure { text: "pass a version or --channel, not both" } }
+    .Update(o)
+}
+
+priv fn uninstall_args(mut words: Words) -> Command fails { Failure } {
+    let o = UninstallOptions {}
+    while words.next() is .Some(word) {
+        if word.flag("--yes") { o.yes = true }
+        else if word.flag("--json") { o.json = true }
+        else if word.name == "--bin-dir" { o.bin_dir = .Some(words.value(word)?) }
+        else if word.name == "--prefix" { o.prefix = .Some(words.value(word)?) }
+        else { fail unknown("uninstall", word) }
+    }
+    .Uninstall(o)
+}
+
+priv fn upgrade_args(mut words: Words) -> Command fails { Failure } {
+    let o = UpgradeOptions {}
+    while words.next() is .Some(word) {
+        if word.name == "--from" { o.from = .Some(words.value(word)?) }
+        else if word.name == "--prefix" { o.prefix = .Some(words.value(word)?) }
+        else if word.flag("--json") { o.json = true }
+        else if word.flag("--resume") { o.resume = true }
+        else if word.flag("--abandon-journal") { o.abandon_journal = true }
+        else if word.flag("--confirm") { o.confirm = true }
+        else { fail unknown("upgrade", word) }
+    }
+    if (o.resume && o.abandon_journal) || (o.abandon_journal && (!o.confirm || o.from.is_some())) || (!o.resume && !o.abandon_journal && o.confirm) {
+        fail Failure { text: "invalid upgrade recovery options" }
+    }
+    if !o.resume && !o.abandon_journal && o.from.is_none() { fail Failure { text: "upgrade requires --from <tarball>" } }
+    .Upgrade(o)
+}

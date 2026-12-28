@@ -1,0 +1,55 @@
+namespace poracode_cli
+
+priv fn tar_program() -> str needs { Os, std.sys.Env } {
+    if windows() {
+        // Only the tar of the system reads zip files and Windows paths.
+        let own = join_all(setting("SystemRoot") ?? setting("windir") ?? "C:\\Windows", ["System32", "tar.exe"])
+        if is_file(own) { return own }
+    }
+    "tar"
+}
+
+// Runs tar on a release archive. `mode` is `t`, `tv` or `x`.
+priv fn run_tar(mode: str, archive: str, into: Option<str>) -> str needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let zip = std.text.eq_ignore_ascii_case(extension(archive) ?? "", "zip")
+    let flag = "-$mode${if zip { "" } else { "z" }}f"
+    let args: Vec<str> = [flag.clone(), archive.clone()]
+    add(mut args, "-C", into)
+    let output = told_as(try capture(background(tar_program(), args)), "could not run tar")?
+    if !output.exit.ok() { fail Failure { text: "tar $flag failed: ${wire.trim(output.error_text())}" } }
+    output.text()
+}
+
+// Refuse an archive with entries outside its folder before any is extracted.
+pub fn check_archive(archive: str) needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let names = run_tar("t", archive, .None)?
+    validate_listing(names, run_tar("tv", archive, .None)?)?
+}
+
+pub fn extract_archive(archive: str, folder: str) needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } { let _ = run_tar("x", archive, .Some(folder.clone()))? }
+
+pub fn validate_listing(names: str, verbose: str) fails { Failure } {
+    let count: u64 = 0
+    for line in names.split("\n") {
+        let name = wire.trim(line).to_owned()
+        if name.is_empty() || name == "." || name == "./" { continue }
+        count += 1
+        if !contained_entry(name) { fail Failure { text: "Refusing to extract tarball: unsafe path entry ($name)" } }
+    }
+    if count == 0 { fail Failure { text: "Refusing to extract empty or unreadable tarball." } }
+    for line in verbose.split("\n") {
+        let shown = wire.trim(line).to_owned()
+        if shown.is_empty() { continue }
+        match shown.byte(0) {
+            108 | 104 | 98 | 99 | 112 => fail Failure { text: "Refusing to extract tarball: link or special entry is not allowed ($shown)" },
+            _ => {}
+        }
+    }
+}
+
+priv fn contained_entry(name: str) -> bool {
+    if name.is_empty() || name.starts_with("/") || name.contains("\\") { return false }
+    if name.len() >= 2 && std.text.is_ascii_alpha(name.byte(0)) && name.byte(1) == 58 { return false }
+    for part in name.split("/") { if part == ".." { return false } }
+    true
+}

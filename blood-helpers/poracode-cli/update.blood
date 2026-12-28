@@ -1,0 +1,325 @@
+namespace poracode_cli
+
+// Updates of an installation that the one-line installers made: a prefix with
+// `releases/<id>` and `current`. The archive is checked against the published
+// digests before anything is extracted.
+priv const REPOSITORY: str = "Porabuild/Poracode"
+priv const MAX_TEXT: u64 = 67108864
+priv const MAX_ARCHIVE: u64 = 1073741824
+
+pub struct Download { pub url: str, pub json: bool = false, pub to: str, pub sha256: Option<str> = .None, pub most: u64 }
+
+// What reaches outside of the prefix, so that a test never does.
+pub service Outside {
+    // Fails with the reason code of the downloader.
+    fn fetch(item: Download) fails { Failure }
+    // The version that the staged host of a release reports.
+    fn probe(release: str) -> str fails { Failure }
+    // Whether a server or a registered service uses the prefix.
+    fn in_use(prefix: str) -> bool fails { Failure }
+    // Replaces the running release of a prefix with an archive.
+    fn upgrade(archive: str, prefix: str) fails { Failure }
+}
+
+pub layer RealOutside: Outside needs { Sys } {
+    fn fetch(item: Download) fails { Failure } { download(item)? }
+    fn probe(release: str) -> str fails { Failure } { Candidate.inspect(release, .None)?.version }
+    fn in_use(prefix: str) -> bool fails { Failure } { prefix_in_use(prefix)? }
+    fn upgrade(archive: str, prefix: str) fails { Failure } { let _ = perform_upgrade(UpgradeOptions { from: .Some(archive.clone()), prefix: .Some(prefix.clone()) })? }
+}
+
+priv struct Wanted { version: str, target: str }
+priv struct Install { prefix: str, current: str, version: str, target: str }
+
+pub fn run_update(o: UpdateOptions) -> i64 needs { Sys } {
+    let result = provide { RealOutside } { update(o) catch { Failure { text } => object([("ok", .Bool(false)), ("outcome", .Str("failed")), ("detail", quoted(text))]) } }
+    let ok = result.is_true("ok")
+    let detail = result.text("detail") ?? ""
+    if o.json { say_line(result.compact()) } else if ok { say_line(detail) } else { warn(detail) }
+    if ok { 0 } else { 1 }
+}
+
+pub fn update(o: UpdateOptions) -> Json needs { Sys, Outside } fails { Failure } {
+    let install = installed_release(o.prefix)?
+    refuse_pending_migration(install.prefix)?
+    let work = join(install.prefix, ".update-${uuid()}")
+    told_as(try make_folder(work), "could not create $work")?
+    let result = try update_in(o, install, work)
+    drop_tree(work)
+    result?
+}
+
+priv fn update_in(o: UpdateOptions, install: Install, work: str) -> Json needs { Sys, Outside } fails { Failure } {
+    let nightly = if o.channel is .Some(channel) { channel == "nightly" } else { is_nightly(install.version) }
+    let version = if o.version is .Some(text) { explicit_version(text)? } else { latest_version(nightly, work)? }
+    if is_nightly(version) != is_nightly(install.version) {
+        fail Failure { text: "Stable and nightly use separate profiles. Install the other channel in a separate prefix instead of switching this installation." }
+    }
+    if version == install.version { return update_answer(install, "current", version, "Poracode $version is already current.") }
+    if !o.json { warn_text("Downloading Poracode $version for ${install.target}...\n") }
+    let archive = download_archive(version, install.target, work)?
+    if Outside.in_use(install.prefix)? {
+        Outside.upgrade(archive, install.prefix)?
+        return update_answer(install, "upgraded", version, "Updated Poracode ${install.version} to $version and restarted the server.")
+    }
+    let removed = place_release(install.prefix, .Some(install.current.clone()), archive, version, install.target)?
+    let note = if removed == 0 { "" } else { " Removed $removed older release(s)." }
+    update_answer(install, "installed", version, "Updated Poracode ${install.version} to $version. The previous release is kept.$note")
+}
+
+priv fn update_answer(install: Install, outcome: str, version: str, detail: str) -> Json {
+    object([("ok", .Bool(true)), ("outcome", quoted(outcome)), ("version", quoted(version)), ("previous", quoted(install.version)), ("prefix", quoted(install.prefix)), ("detail", quoted(detail))])
+}
+
+// The version and target that a self-contained release declares.
+pub fn release_marker(release: str) -> Option<(str, str)> needs { Os } {
+    let marker = json_file(join(release, "standalone.json"))?
+    let version = marker.text("version")?
+    if !marker.is("kind", "poracode-standalone-runtime") || !is_version(version) { return .None }
+    .Some((version, marker.text("target") ?? ""))
+}
+
+priv fn own_prefix() -> Option<str> needs { Os } {
+    let release = release_root()?
+    let _ = release_marker(release)?
+    let releases = parent(release)?
+    let prefix = parent(releases)?
+    if named(releases, "releases") && exists(join(prefix, "current")) { .Some(prefix) } else { .None }
+}
+
+priv fn installed_release(explicit: Option<str>) -> Install needs { Os } fails { Failure } {
+    let given = if explicit is .Some(prefix) { against_current(prefix) } else {
+        need(own_prefix(), "This poracode was not installed by the one-line installer. Update it with what installed it (the desktop app's updater, Homebrew, Scoop, the AUR, or npx poracode@latest), or pass --prefix for a one-line-installer prefix.")?
+    }
+    let prefix = told_as(try canonical_plain(given), "Cannot resolve $given")?
+    let current = need(current_release(prefix)?, "$prefix has no current release link; it is not an installed prefix.")?
+    let (version, target) = need(release_marker(current), "$current is not a self-contained release; upgrade it with poracode upgrade --from <tarball>.")?
+    Install { prefix, current, version, target }
+}
+
+// The newest published version of a channel. The release page has no rate
+// limit, but it names only the newest stable release.
+pub fn latest_version(nightly: bool, work: str) -> str needs { Os, Outside } fails { Failure } {
+    let url = if nightly { "https://api.github.com/repos/$REPOSITORY/releases?per_page=100" } else { "https://github.com/$REPOSITORY/releases/latest" }
+    let path = join(work, "releases.json")
+    Outside.fetch(Download { url, json: true, to: path.clone(), most: MAX_TEXT }) catch {
+        Failure { text } => fail Failure { text: "Could not look up the latest release ($text); pass a version." }
+    }
+    let found = need(json_file(path), "GitHub returned an unexpected response; pass a version.")?
+    let releases: Vec<Json> = if nightly { found.items() } else { [found] }
+    for release in releases {
+        let tag = release.text("tag_name") ?? ""
+        if !tag.starts_with("v") { continue }
+        let version = tag[1..tag.len()].clone()
+        if if nightly { is_nightly(version) } else { is_version(version) && !version.contains("-") } { return version }
+    }
+    fail Failure { text: "No ${if nightly { "nightly" } else { "stable" }} release was found; pass a version." }
+}
+
+priv fn download_failure(url: str, code: str) -> Failure {
+    Failure { text: if code == "invalid-url" { "Could not download $url: a public https address is needed." } else { "Could not download $url ($code)." } }
+}
+
+pub fn download_archive(version: str, target: str, work: str) -> str needs { Os, std.sys.Env, Outside } fails { Failure } {
+    let name = "poracode-$version-$target.${if target.starts_with("win32-") { "zip" } else { "tar.gz" }}"
+    let base = setting("PORACODE_RELEASE_BASE_URL") ?? "https://github.com/$REPOSITORY/releases/download"
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let list_url = "$base/v$version/SHA256SUMS"
+    let list_path = join(work, "SHA256SUMS")
+    Outside.fetch(Download { url: list_url.clone(), to: list_path.clone(), most: MAX_TEXT }) catch {
+        Failure { text } => {
+            if text == "http-error:404" { fail Failure { text: "Release $version publishes no SHA256SUMS; it does not exist or predates the self-contained CLI." } }
+            fail download_failure(list_url, text)
+        }
+    }
+    let bytes = read_file(list_path) catch { Fault { .. } => fail Failure { text: "SHA256SUMS is not readable." } }
+    let sums = bytes.to_str() catch { std.Malformed { .. } => fail Failure { text: "SHA256SUMS is not readable." } }
+    let digest = need(published_digest(sums, name), "Release $version has no self-contained archive for $target.")?
+    let archive = join(work, name)
+    let url = "$base/v$version/$name"
+    Outside.fetch(Download { url: url.clone(), to: archive.clone(), sha256: .Some(digest), most: MAX_ARCHIVE }) catch {
+        Failure { text } => {
+            if text == "sha256-mismatch" { fail Failure { text: "Checksum mismatch for $name; nothing was changed." } }
+            fail download_failure(url, text)
+        }
+    }
+    archive
+}
+
+// An owner that is uncertain counts as a use: `upgrade` then refuses and says why.
+priv fn prefix_in_use(prefix: str) -> bool needs { Sys } fails { Failure } {
+    let root = upgrade_profile(prefix)?
+    if present(join(prefix, SERVICE_MARKER))? || present(join(prefix, NODE_REGISTRATION))? || present(join(root, SERVICE_RECORD))? { return true }
+    !confirmed_stopped(root)
+}
+
+// Install an archive beside the active release and make it the active one.
+// Answers how many older releases were removed.
+pub fn place_release(prefix: str, active: Option<str>, archive: str, version: str, target: str) -> u64 needs { Sys, Outside } fails { Failure } {
+    let lock = PrefixLock.acquire(prefix, "update-$version")?
+    defer lock.release()
+    refuse_pending_migration(prefix)?
+    if !same_release(current_release(prefix)?, active) { fail Failure { text: "The current release changed during the download; try again." } }
+    check_archive(archive)?
+    let releases = join(prefix, "releases")
+    told_as(try make_folders(releases, 0o777), "could not create $releases")?
+    let release = join(releases, version)
+    if same_release(active, .Some(release.clone())) { fail Failure { text: "The active release is stored under the requested version." } }
+    if present(release)? { told_as(try retire(release), "could not replace $release")? }
+    told_as(try make_folder(release), "could not create $release")?
+    if (try stage_release(prefix, release, archive, Wanted { version: version.clone(), target: target.clone() }, lock)) is .Err(e) {
+        drop_release(release)
+        fail Failure { text: "${e.text} The installed release is unchanged." }
+    }
+    prune_releases(prefix, release, active)
+}
+
+priv fn stage_release(prefix: str, release: str, archive: str, wanted: Wanted, lock: PrefixLock) needs { Sys, Outside } fails { Failure } {
+    extract_archive(archive, release)?
+    let _ = staged_launcher(release)?
+    let (declared, own_target) = need(release_marker(release), "The archive is not a self-contained release.")?
+    if declared != wanted.version || own_target != wanted.target || Outside.probe(release)? != wanted.version { fail Failure { text: "The archive is not Poracode ${wanted.version} for ${wanted.target}." } }
+    lock.check()?
+    swap_current_link(prefix, wanted.version, release)?
+}
+
+// Move a release away before its removal. On Windows the move fails for one
+// that runs, which then stays whole.
+priv fn retire(release: str) needs { Os, oscrypto.Native } fails { Fault } {
+    let aside = beside(release, ".retired-${uuid()}")
+    rename(release, aside)?
+    drop_tree(aside)
+}
+
+priv fn drop_release(release: str) needs { Os, oscrypto.Native } { retire(release) catch { Fault { .. } => return } }
+
+priv fn prune_releases(prefix: str, release: str, active: Option<str>) -> u64 needs { Sys } {
+    let folder = join(prefix, "releases")
+    let removed: u64 = 0
+    let kept: Vec<str> = []
+    let previous = if active is .Some(path) { path.clone() } else { release.clone() }
+    for path in [release.clone(), previous.clone()] { if release_marker(path) is .Some((version, _)) { kept.push(version) } }
+    let cache = tui_cache()
+    for name in list(folder) ?? [] {
+        let path = join(folder, name)
+        let real = if (try entry(path)) is .Ok(facts) { facts.kind == .Folder } else { false }
+        if !real || same_path(path, release) || same_path(path, previous) || name.starts_with(".") { continue }
+        let .Some((version, _)) = release_marker(path) else { continue }
+        if (try retire(path)).is_err() { continue }
+        removed += 1
+        if !kept.contains(version) && cache is .Some(cache) { drop_tree(join(cache, version)) }
+    }
+    removed
+}
+
+priv fn own_home() -> Option<str> needs { std.sys.Env } { setting(if windows() { "USERPROFILE" } else { "HOME" }) }
+
+// Where src/server/cliTuiDownload.ts keeps the terminal UI of each version.
+priv fn tui_cache() -> Option<str> needs { Os, std.sys.Env } {
+    if setting("PORACODE_TUI_CACHE_DIR") is .Some(path) { return .Some(against_current(path)) }
+    let cache = match std.os.target() {
+        .Windows => setting("LOCALAPPDATA") ?? join_all(own_home()?, ["AppData", "Local"]),
+        .MacOs => join_all(own_home()?, ["Library", "Caches"]),
+        _ => setting("XDG_CACHE_HOME") ?? join(own_home()?, ".cache")
+    }
+    .Some(join_all(cache, ["poracode", "tui"]))
+}
+
+// The host of this release has the HTTPS client.
+priv fn download(item: Download) needs { Sys } fails { Failure } {
+    let request = object([("url", quoted(item.url)), ("json", .Bool(item.json)), ("destPath", quoted(item.to)), ("tempPath", .Str(beside(item.to, ".poracode-download-${uuid()}.tmp"))),
+        ("sha256", maybe(item.sha256)), ("maxBytes", number(item.most))]).compact()
+    let program = Program { path: resolve_hostd()?, args: ["--runtime-download-stdio"], input: .Pipe, output: .Pipe, errors: .Null, creation: NO_WINDOW }
+    let child = told_as(try start(program), "cannot start the downloader")?
+    // A helper that ended early says why in its output.
+    let _ = Os.write(child.input, request)
+    close(child.input)
+    let runs: Vec<Running> = [follow(child, std.u64.MAX)]
+    drive(mut runs, .None)
+    let .Ok(run) = (try runs.pop()) else { fail Failure { text: "download-failed" } }
+    let output = match move run.result() { .Ok(output) => output, .Err(_) => fail Failure { text: "download-failed" } }
+    let lines = output.text().lines()
+    let last = if lines.is_empty() { Json.Null } else { parse(lines[lines.len() - 1]) ?? .Null }
+    if last.is("kind", "done") && output.exit.ok() { return }
+    let code = last.text("code") ?? "download-failed"
+    fail Failure { text: if last.count("status") is .Some(status) { "$code:$status" } else { code } }
+}
+
+// Run this command line from the shared prefix when this release cannot carry
+// a service itself, and install it there first. None when it can.
+pub fn run_shared(interactive: bool) -> Option<i64> needs { Sys } fails { Failure } {
+    let .Some(release) = release_root() else { return .None }
+    if named(parent(release) ?? "", "releases") { return .None }
+    let (version, target) = release_marker(release) ?? (release_version() ?? "", "")
+    if !is_version(version) { fail Failure { text: "The running release has no valid version." } }
+    if target.is_empty() { target = "${wire.platform()}-${wire.arch()}" }
+    let shared = provide { RealOutside, TerminalConsent(interactive) } { share_release(shared_prefix()?, version, target)? }
+    let launcher = join(join(shared, "bin"), binary_name("poracode"))
+    // This variable names the release that started the command.
+    let program = Program { path: launcher.clone(), args: std.os.args(), env: ["PORACODE_APP_VERSION"] }
+    let child = told_as(try start(program), "cannot run $launcher")?
+    .Some(told_as(try wait(child), "cannot run $launcher")?.code_or(1))
+}
+
+// Whether the user lets a running server restart.
+pub service Consent { fn granted() -> bool }
+pub layer TerminalConsent(interactive: bool): Consent needs { Os } { fn granted() -> bool { !interactive || confirm_restart() } }
+
+pub fn confirm_restart() -> bool needs { Os } {
+    say("Restart the background service and stop running turns? [y/N] ")
+    std.text.eq_ignore_ascii_case(wire.trim(read_line() ?? ""), "y")
+}
+
+// Mirrors `defaultCliInstallPrefix` in packages/poracode-cli.
+priv fn shared_prefix() -> str needs { Os, std.sys.Env } fails { Failure } {
+    if setting("PORACODE_INSTALL_DIR") is .Some(path) { return against_current(path) }
+    let home = need(own_home(), "The home directory is unavailable; set PORACODE_INSTALL_DIR.")?
+    if windows() { return join_all(setting("LOCALAPPDATA") ?? join_all(home, ["AppData", "Local"]), ["Poracode", "server"]) }
+    join_all(home, [".local", "share", "poracode", "server"])
+}
+
+// The active release of the shared prefix, at least as new as this version.
+pub fn share_release(given: str, version: str, target: str) -> str needs { Sys, Outside, Consent } fails { Failure } {
+    ensure_private_folder(given)?
+    let prefix = told_as(try canonical_plain(given), "Cannot resolve $given")?
+    let .Some(current) = current_release(prefix)? else {
+        let foreign = !(list(join(prefix, "releases")) ?? []).is_empty()
+        for name in told(try list(prefix))? { if name != "releases" { foreign = true } }
+        if foreign { fail Failure { text: "$prefix is not empty and has no active release; it was not changed." } }
+        warn_text("Installing Poracode $version in $prefix...\n")
+        let work = join(prefix, ".update-${uuid()}")
+        told_as(try make_folder(work), "could not create $work")?
+        let result = try first_install(prefix, work, Wanted { version: version.clone(), target: target.clone() })
+        drop_tree(work)
+        result?
+        return need(current_release(prefix)?, "The install did not finish.")?
+    }
+    let (installed_version, _) = need(release_marker(current), "$current is not a self-contained release.")?
+    if is_nightly(version) != is_nightly(installed_version) { fail Failure { text: "Stable and nightly use separate profiles and prefixes; the installed release was not changed." } }
+    let order = compare_versions(version, installed_version)
+    if order == .Less { warn_text("Keeping the newer installed Poracode $installed_version.\n") }
+    if order != .Greater { return current }
+    if Outside.in_use(prefix)? && !Consent.granted() { fail Failure { text: "Nothing was changed; the background service keeps running." } }
+    let updated = update(UpdateOptions { version: .Some(version.clone()), prefix: .Some(prefix.clone()) })?
+    warn_text("${updated.text("detail") ?? ""}\n")
+    need(current_release(prefix)?, "The update did not finish.")?
+}
+
+priv fn first_install(prefix: str, work: str, wanted: Wanted) needs { Sys, Outside } fails { Failure } {
+    let given = local_archive()?
+    let archive = if given is .Some(path) { path } else { download_archive(wanted.version, wanted.target, work)? }
+    let _ = place_release(prefix, .None, archive, wanted.version, wanted.target)?
+}
+
+// A local archive counts only with the digest that must come with it.
+priv fn local_archive() -> Option<str> needs { Os, oscrypto.Native, std.sys.Env } fails { Failure } {
+    match (setting("PORACODE_SERVER_TARBALL"), setting("PORACODE_SERVER_TARBALL_SHA256")) {
+        (.None, .None) => .None,
+        (.Some(given), .Some(digest)) => {
+            let path = against_current(given)
+            if file_digest(path)? != digest { fail Failure { text: "Checksum mismatch for the local server archive." } }
+            .Some(path)
+        },
+        _ => fail Failure { text: "PORACODE_SERVER_TARBALL and PORACODE_SERVER_TARBALL_SHA256 must be set together." }
+    }
+}

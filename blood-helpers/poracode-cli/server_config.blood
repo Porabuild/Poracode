@@ -1,0 +1,141 @@
+namespace poracode_cli
+
+// `<profile>/poracode-server.json`, or `<profile>.server.json` beside it. A
+// flag wins over the environment, which wins over this file, which wins over
+// `remoteAccess` in the settings of the profile.
+priv const CONFIG_FILE: str = "poracode-server.json"
+priv const MIN_DRAIN_MS: u64 = 500
+priv const MAX_DRAIN_MS: u64 = 120000
+
+pub fn config_text(config: Json, field: str) -> Option<str> { .Some(wire.trim(config.text(field)?).to_owned()) }
+
+pub fn config_proxies(config: Json) -> Option<str> {
+    let .List(items) = config.at("trustedProxies") else { return .None }
+    let list: Vec<str> = []
+    for item in items { if item.as_str() is .Some(text) { list.push(wire.trim(text).to_owned()) } }
+    .Some(std.text.join(list, ","))
+}
+
+// The profile whose owned sibling is this root.
+pub fn profile_folder(root: str) -> str {
+    let end = root.len()
+    while end > 0 && (root.byte(end - 1) == 47 || root.byte(end - 1) == 92) { end -= 1 }
+    if end > 8 && root[0..end].ends_with(".host-v1") { root[0..end - 8].clone() } else { root.clone() }
+}
+
+pub fn default_config_path(root: str) -> str needs { Os } {
+    let profile = profile_folder(root)
+    let inside = join(profile, CONFIG_FILE)
+    if exists(inside) { inside } else { "$profile.server.json" }
+}
+
+// A missing file is no configuration. Anything else that cannot be read in
+// full is refused, so that a typo never falls back to the defaults.
+pub fn load_config(path: str) -> Option<Json> needs { Os } fails { Failure } {
+    match try target(path) {
+        .Ok(found) => { if found.kind != .File || found.size > 1048576 { fail Failure { text: "Server config file $path is not a regular file" } } },
+        .Err(e) => { if e.missing() { return .None }; fail Failure { text: "could not inspect $path: ${e.show()}" } }
+    }
+    let bytes = told_as(try read_file(path), "could not read $path")?
+    if (try std.bytes.validate_utf8(bytes)).is_err() { fail Failure { text: "could not read $path: stream did not contain valid UTF-8" } }
+    // The message of the parser can quote private input.
+    let config = parse(bytes) catch { Failure { .. } => fail Failure { text: "Server config file $path is not valid JSON. Check its JSON syntax." } }
+    if !config.is_object() { fail Failure { text: "Server config file $path is invalid: expected a JSON object" } }
+    for member in config.members() {
+        validate_config(member.key, member.value) catch { Failure { text } => fail Failure { text: "Server config file $path is invalid: $text" } }
+    }
+    .Some(config)
+}
+
+priv fn filled(value: Json) -> bool { !wire.trim(value.as_str() ?? "").is_empty() }
+priv fn between(value: Json, least: u64, most: u64) -> bool { if value.as_u64() is .Some(n) { n >= least && n <= most } else { false } }
+
+priv fn validate_config(name: str, value: Json) fails { Failure } {
+    let word = value.as_str() ?? ""
+    let (valid, expected) = match name {
+        "host" | "relayUrl" | "tlsCert" | "tlsKey" => (filled(value), "a non-empty string"),
+        "port" => (between(value, 0, 65535), "a port number"),
+        "bindMode" => (word == "loopback" || word == "tailnet" || word == "lan", "loopback, tailnet or lan"),
+        "trustedProxies" => {
+            let items = value.items()
+            let good = !items.is_empty()
+            for item in items { if !filled(item) { good = false } }
+            (good, "a non-empty list of addresses")
+        },
+        "logLevel" => (word == "debug" || word == "info" || word == "warn" || word == "error", "debug, info, warn or error"),
+        "logMaxBytes" => (between(value, 65536, 1073741824), "65536 to 1073741824"),
+        "logMaxFiles" => (between(value, 1, 100), "1 to 100"),
+        "shutdownDrainDeadlineMs" => (between(value, MIN_DRAIN_MS, MAX_DRAIN_MS), "500 to 120000"),
+        _ => fail Failure { text: "unknown field ${wire.debug_text(name)} (known: host, port, bindMode, relayUrl, tlsCert, tlsKey, trustedProxies, logLevel, logMaxBytes, logMaxFiles, shutdownDrainDeadlineMs)" }
+    }
+    if !valid { fail Failure { text: "$name must be $expected" } }
+}
+
+pub fn environment_bind_mode(raw: Option<str>) -> Option<str> needs { Os } {
+    let given = raw.clone()?
+    let mode = std.text.ascii_lower_str(given)
+    if mode == "loopback" || mode == "tailnet" || mode == "lan" { return .Some(mode) }
+    warn("unknown PORACODE_REMOTE_BIND_MODE value ${wire.debug_text(given)} (expected loopback, tailnet or lan); ignoring it")
+    .None
+}
+
+// Lay the file and the mode of the environment over the saved settings.
+pub fn apply_config(mut saved: Json, config: Json, env_host: bool, env_mode: Option<str>) {
+    // Whoever names a host or a mode decides the bind as a whole.
+    let mode = if env_mode.is_some() { env_mode.clone() } else { config_text(config, "bindMode") }
+    let host = config_text(config, "host")
+    if env_host || mode.is_some() || host.is_some() {
+        saved.remove("host")
+        saved.remove("bindMode")
+        if host is .Some(text) { saved.put("host", quoted(text)) }
+        if mode is .Some(text) { saved.put("bindMode", quoted(text)) }
+    }
+    if config.text("tlsCert").is_some() || config.text("tlsKey").is_some() {
+        saved.remove("tlsCert")
+        saved.remove("tlsKey")
+    }
+    for field in ["port", "relayUrl", "tlsCert", "tlsKey"] { if config.has(field) { saved.put(field, config.at(field)) } }
+}
+
+pub fn drain_deadline_ms(environment: Option<str>, config: Json) -> Option<u64> needs { Os } {
+    if environment is .Some(raw) {
+        if unsigned(raw, std.u64.MAX) is .Some(value) { return .Some(std.num.clamp(value, MIN_DRAIN_MS, MAX_DRAIN_MS)) }
+        warn("ignoring invalid PORACODE_SHUTDOWN_DRAIN_DEADLINE_MS value ${wire.debug_text(raw)}")
+    }
+    config.count("shutdownDrainDeadlineMs")
+}
+
+priv fn route(address: u32, port: u16) -> Option<str> needs { Os } {
+    let out = Vec.filled<u8>(64, 0)
+    let count = Os.route(address, port, mut out.slice_mut(0, 64))
+    if count <= 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..count.to_u64()])) }
+}
+
+pub fn ipv4_octets(text: str) -> Option<[u8; 4]> {
+    let address = std.sys.Ipv4Addr.parse(text) catch { std.Malformed { .. } => return .None }
+    .Some(address.octets())
+}
+
+// The range that Tailscale uses.
+pub fn tailnet_address(text: str) -> bool {
+    let .Some(octets) = ipv4_octets(text) else { return false }
+    octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127
+}
+
+pub fn loopback_address(text: str) -> bool {
+    if ipv4_octets(text) is .Some(octets) { return octets[0] == 127 }
+    let address = std.sys.Ipv6Addr.parse(text) catch { std.Malformed { .. } => return false }
+    address == std.sys.Ipv6Addr.LOCALHOST
+}
+
+// Found from the route to MagicDNS. Nothing is sent.
+pub fn tailnet_ipv4() -> Option<str> needs { Os } {
+    let found = route(0x64646464, 53)?
+    if tailnet_address(found) { .Some(found) } else { .None }
+}
+
+// The address that the default route leaves from.
+pub fn lan_ipv4() -> Option<str> needs { Os } {
+    let found = route(0xc0000201, 9)?
+    if loopback_address(found) || found == "0.0.0.0" { .None } else { .Some(found) }
+}

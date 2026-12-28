@@ -1,0 +1,66 @@
+namespace poracode_cli
+
+// The login agent as launchd must know it, byte for byte.
+pub struct Job { pub label: str, pub plist: str, pub arguments: Vec<str> }
+
+priv fn control_free(text: str) -> bool {
+    for c in text.chars() { let code: u32 = c; if code < 32 || (code >= 127 && code < 160) { return false } }
+    true
+}
+
+priv fn xml_path(path: str) -> str fails { Failure } {
+    if !absolute_in(path, false) || !control_free(path) || path.contains("\u{fffe}") || path.contains("\u{ffff}") { fail Failure { text: "Service paths must be absolute XML text." } }
+    path.clone()
+}
+
+priv fn xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+pub fn Job.create(root: str, executable: str, home: str, uid: u64, nonce: str) -> Job needs { oscrypto.Native } fails { Failure } {
+    let _ = xml_path(root)?
+    let _ = xml_path(executable)?
+    let _ = xml_path(home)?
+    let namespace_path = if root.ends_with(".host-v1") { root[0..root.len() - 8].clone() } else { root.clone() }
+    let at = namespace_path.rfind("/") catch { NotFound { .. } => 0 }
+    let name = namespace_path[at + 1..namespace_path.len()].clone()
+    if name.is_empty() || name == "." || name == ".." { fail Failure { text: "Service root must have a profile namespace." } }
+    if uid == 0 || nonce.len() != 48 || !std.enc.is_lower_hex(nonce) { fail Failure { text: "Invalid macOS service account or registration nonce." } }
+    let prefix = need(parent_in(parent_in(parent_in(executable, false) ?? "", false) ?? "", false), "Service launcher must be under current/bin.")?
+    let identity = "[${quoted(namespace_path).compact()},{\"kind\":\"uid\",\"id\":\"$uid\"}]"
+    let label = "poracode-${hash(identity)[0..32]}"
+    let arguments: Vec<str> = ["/usr/bin/env", "-i", "-C", prefix, "HOME=$home", "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
+        "PORACODE_BASE_DIR=$namespace_path", "PORACODE_SERVICE_REGISTRATION_NONCE=$nonce", executable.clone(), "serve", "--root", root.clone()]
+    let strings = ""
+    for argument in arguments { strings.push("<string>${xml(argument)}</string>") }
+    let lines: Vec<str> = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+        "<plist version=\"1.0\"><dict>", "<key>Label</key><string>$label</string>", "<key>Program</key><string>/usr/bin/env</string>",
+        "<key>ProgramArguments</key><array>$strings</array>", "<key>RunAtLoad</key><true/>", "<key>KeepAlive</key><false/>",
+        "<key>LimitLoadToSessionType</key><string>Aqua</string>", "</dict></plist>", ""]
+    Job { label, plist: std.text.join(lines, "\n"), arguments }
+}
+
+// The process of the loaded job, zero without one, and None when launchd
+// does not know the job. A job that differs in any detail is refused.
+pub fn Job.loaded(job: Job, answer: Json) -> Option<u32> fails { Failure } {
+    let invalid = "Invalid launchd identity response."
+    if !answer.has("job") { fail Failure { text: invalid } }
+    let values = need(record_values(answer, ["version", "job"]), invalid)?
+    let version = need(values[0].as_u64(), invalid)?
+    let fields = if values[1].is_null() { [] } else {
+        need(record_values(values[1], ["label", "program", "arguments", "pid", "lastExitStatus", "onDemand", "session"]), invalid)?
+    }
+    if !fields.is_empty() {
+        let whole = fields[3].as_u64() ?? 4294967296
+        for item in fields[2].items() { if item.as_str().is_none() { fail Failure { text: invalid } } }
+        let status: Option<i64> = if fields[4] is .Num(text) { try std.num.parse_i64(text) } else { .None }
+        if fields[0].as_str().is_none() || fields[1].as_str().is_none() || !(fields[2] is .List(_)) || whole > 4294967295 || status.is_none() ||
+            fields[5].as_bool().is_none() || fields[6].as_str().is_none() { fail Failure { text: invalid } }
+    }
+    if version != 1 { fail Failure { text: "Unsupported launchd identity response." } }
+    if fields.is_empty() { return .None }
+    let arguments: Vec<str> = []
+    for item in fields[2].items() { arguments.push(item.as_str() ?? "") }
+    if fields[0].as_str() != Option.Some(job.label.clone()) || fields[1].as_str() != Option.Some("/usr/bin/env") || arguments != job.arguments ||
+        fields[5].as_bool() != Option.Some(true) || fields[6].as_str() != Option.Some("Aqua") { fail Failure { text: "Loaded launchd job differs from the registered service." } }
+    .Some((fields[3].as_u64() ?? 0).to_u32())
+}

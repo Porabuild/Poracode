@@ -1,0 +1,86 @@
+namespace poracode_cli
+
+// The lock that this program shares with the Node installer. Only a complete
+// record of a dead process on this machine is ever replaced, and a release
+// never removes the lock of a successor.
+pub struct PrefixLock { path: str, record: str }
+
+pub fn host_name() -> str needs { Os, std.sys.Env } {
+    if windows() { return setting("COMPUTERNAME") ?? "" }
+    let out = Vec.filled<u8>(256, 0)
+    let count = Os.host_name(mut out.slice_mut(0, 256))
+    if count <= 0 { "" } else { std.text.from_utf8_slice(out[0..count.to_u64()]) ?? "" }
+}
+
+pub fn PrefixLock.acquire(prefix: str, operation: str) -> PrefixLock needs { Sys } fails { Failure } {
+    let lock = PrefixLock.claim(prefix, operation)?
+    refuse_open_journal(prefix) catch { Failure { text } => { lock.release(); fail Failure { text } } }
+    lock
+}
+
+priv fn refuse_open_journal(prefix: str) needs { Os } fails { Failure } {
+    let .Some(journal) = read_upgrade_journal(prefix)? else { return }
+    match journal.text("phase") ?? "" {
+        "complete" | "failed" => return,
+        "recovery-required" => fail Failure { text: "This upgrade requires manual recovery. Inspect the database and backup before changing this installation." },
+        _ => fail Failure { text: "Resolve the previous upgrade journal with upgrade --resume before changing this installation." }
+    }
+}
+
+pub fn PrefixLock.claim(prefix: str, operation: str) -> PrefixLock needs { Sys } fails { Failure } {
+    let path = join(prefix, "upgrade.lock")
+    let host = host_name()
+    let record = object([("formatVersion", number(1)), ("token", .Str(uuid())), ("pid", number(Os.own_pid().to_u64())), ("processIdentity", .Null),
+        ("hostname", quoted(host)), ("acquiredAt", .Str(now_iso8601())), ("releaseId", quoted(operation))]).compact()
+    // Exclusive creation also works without hard links. Both installers
+    // refuse an incomplete record that they meet during the first write.
+    let opened = try open(path, .Create, 0o600)
+    if opened is .Err(e) && e.occupied() && reclaim(path, host) { opened = try open(path, .Create, 0o600) }
+    let file = match opened {
+        .Ok(file) => file,
+        .Err(e) => fail Failure { text: if e.occupied() { "Install prefix is locked. Verify the holder of upgrade.lock before retrying." } else { "Cannot claim upgrade.lock: ${e.show()}" } }
+    }
+    let written = try write_all(file, record)
+    close(file)
+    if written is .Err(e) {
+        // A partial record is never taken for a stale one.
+        if (try read_metadata(path, record.len())) is .Ok(text) && record.starts_with(text) { drop_file(path) }
+        fail Failure { text: "Cannot write upgrade.lock: ${e.show()}" }
+    }
+    PrefixLock { path, record }
+}
+
+priv fn reclaim(path: str, host: str) -> bool needs { Os, oscrypto.Native } {
+    let observed = read_metadata(path, 16384) catch { Fault { .. } => return false }
+    let record = parse(observed) catch { Failure { .. } => return false }
+    let pid = record.count("pid") ?? 0
+    let identity = record.at("processIdentity")
+    if !record.counts("formatVersion", 1) || (record.text("token") ?? "").len() < 16 || !record.has("processIdentity") || !(identity.is_null() || identity.as_str().is_some()) ||
+        record.text("acquiredAt").is_none() || record.text("releaseId").is_none() || host.is_empty() || !std.text.eq_ignore_ascii_case(record.text("hostname") ?? "", host) ||
+        pid == 0 || pid > 2147483647 || pid_is_alive(pid.to_u32()) { return false }
+    quarantine(path, observed)
+}
+
+// A live successor can replace the dead lock between the look at it and the
+// rename. Put such a lock back.
+pub fn quarantine(path: str, observed: str) -> bool needs { Os, oscrypto.Native } {
+    let aside = beside(path, "upgrade.lock.stale-${uuid()}")
+    if (try rename(path, aside)).is_err() { return false }
+    let found = try read_metadata(aside, 16384)
+    let stale = if found is .Ok(text) { text == observed } else { false }
+    // Without its place, the lock stays aside for a recovery by hand.
+    if !stale && (try hard_link(aside, path)) is .Err(e) && !e.occupied() { return false }
+    drop_file(aside)
+    stale
+}
+
+pub fn PrefixLock.held(lock: PrefixLock) -> bool needs { Os } {
+    let found = try read_metadata(lock.path, lock.record.len())
+    if found is .Ok(text) { text == lock.record } else { false }
+}
+
+pub fn PrefixLock.check(lock: PrefixLock) needs { Os } fails { Failure } {
+    if !lock.held() { fail Failure { text: "Install prefix lock changed; operation refused." } }
+}
+
+pub fn PrefixLock.release(lock: PrefixLock) needs { Os } { if lock.held() { drop_file(lock.path) } }

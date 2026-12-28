@@ -1,0 +1,117 @@
+namespace poracode_cli
+
+priv const REMOTE_PROTOCOL: u64 = 17
+
+priv struct Report {
+    name: str,
+    available: bool = false,
+    path: Option<str> = .None,
+    version: Option<str> = .None,
+    protocol: Option<u64> = .None,
+    remote: Option<u64> = .None,
+    error: Option<str> = .None
+}
+
+priv fn Report.json(r: Report) -> Json {
+    let fields: Vec<(str, Json)> = [("name", quoted(r.name)), ("available", .Bool(r.available))]
+    if r.path is .Some(path) { fields.push(("path", quoted(path))) }
+    if r.version is .Some(version) { fields.push(("version", quoted(version))) }
+    if r.protocol is .Some(protocol) { fields.push(("protocolVersion", number(protocol))) }
+    if r.error is .Some(error) { fields.push(("error", quoted(error))) }
+    object(fields)
+}
+
+priv fn computer_use_helper(roots: Vec<str>) -> Option<str> needs { Os, std.sys.Env } {
+    let binary = binary_name("poracode-computer-use")
+    if raw_setting("PORACODE_COMPUTER_USE_HELPER_ROOT") is .Some(root) {
+        for target in target_ids() {
+            let candidate = join(join(root, target), binary)
+            if is_file(candidate) { return .Some(candidate) }
+        }
+        if is_file(join(root, binary)) { return .Some(join(root, binary)) }
+    }
+    resolve_helper(HelperSpec { name: "poracode-computer-use", resource: "computer-use-helper", env: "PORACODE_COMPUTER_USE_HELPER_BIN" }, roots)
+}
+
+priv fn computer_use(roots: Vec<str>) -> (bool, str) needs { Os, std.sys.Env } {
+    let expected = std.text.ascii_lower_str(setting("PORACODE_EXPECT_COMPUTER_USE") ?? "")
+    if expected == "false" || expected == "0" { return (false, "disabled by PORACODE_EXPECT_COMPUTER_USE") }
+    if computer_use_helper(roots) is .Some(path) { return (true, "computer-use helper staged at $path") }
+    if expected == "true" || expected == "1" { return (true, "enabled by PORACODE_EXPECT_COMPUTER_USE") }
+    (false, "computer-use helper is absent from resources/computer-use-helper")
+}
+
+// Ask a program who it is, with limits for its time and its output.
+pub fn hello_output(path: str) -> Output needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let program = Program { path: path.clone(), args: ["--hello"], input: .Null, output: .Pipe, errors: .Null, creation: DETACHED }
+    let result = told(try exchange(program, "", 5000, 65536))?
+    match move result {
+        .Ok(output) => output,
+        .Err(trouble) => fail Failure { text: match trouble { .Late => "timed out", .TooMuch => "exceeded the output limit", .Lost => "helper stdout unavailable" } }
+    }
+}
+
+priv fn read_hello(path: str) -> Json needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let output = hello_output(path) catch { Failure { text } => fail Failure { text: "--hello failed: $text" } }
+    if !output.exit.ok() { fail Failure { text: "--hello exited with ${output.exit.show()}" } }
+    let line = ""
+    for candidate in output.text().lines() { if line.is_empty() && !wire.trim(candidate).is_empty() { line = candidate.clone() } }
+    if line.is_empty() { fail Failure { text: "--hello printed no payload" } }
+    let hello = parse(line) catch { Failure { text } => fail Failure { text: "--hello returned invalid JSON: $text" } }
+    if hello.text("helper").is_none() { fail Failure { text: "--hello payload has no helper" } }
+    if hello.text("helperVersion").is_none() { fail Failure { text: "--hello payload has no helperVersion" } }
+    hello
+}
+
+priv fn probe(spec: HelperSpec, roots: Vec<str>) -> Report needs { Os, std.sys.Env, std.sys.Clock } {
+    let report = Report { name: spec.name.clone(), path: resolve_helper(spec, roots) }
+    let .Some(path) = report.path else { report.error = .Some("not found; set ${spec.env} or stage resources/${spec.resource}"); return report }
+    let hello = read_hello(path) catch { Failure { text } => { report.error = .Some(text); return report } }
+    report.version = hello.text("helperVersion")
+    let protocol = hello.count("protocolVersion")
+    report.protocol = if protocol.is_some() { protocol } else { hello.count("relayConfigVersion") }
+    let name = hello.text("helper") ?? ""
+    if name != spec.name { report.error = .Some("handshake identified $name instead of ${spec.name}"); return report }
+    report.available = true
+    report.remote = hello.count("remoteProtocolVersion")
+    report
+}
+
+pub fn run_doctor(options: DoctorOptions) -> i64 needs { Sys } {
+    let root = options.root ?? default_host_root()
+    let roots = resource_roots(options.resources)
+    let resources = options.resources.clone()
+    for candidate in roots { if resources.is_none() && is_folder(candidate) { resources = .Some(candidate.clone()) } }
+    let (computer, reason) = computer_use(roots)
+    let version = release_version() ?? HELPER_VERSION
+    let remote = REMOTE_PROTOCOL
+    let reports: Vec<Report> = []
+    for spec in helpers() {
+        let report = probe(spec, roots)
+        if spec.name == "poracode-hostd" && report.remote is .Some(found) { remote = found }
+        reports.push(report)
+    }
+    if options.json {
+        let fields: Vec<(str, Json)> = [("root", quoted(root)), ("hostRootId", quoted(host_root_id(root)))]
+        if resources is .Some(path) { fields.push(("resources", quoted(path))) }
+        fields.push(("versions", object([("appVersion", quoted(version)), ("remoteProtocolVersion", number(remote))])))
+        fields.push(("profile", object([("profileNamespace", quoted(if root.ends_with(".host-v1") { root[0..root.len() - 8].clone() } else { root.clone() }))])))
+        let items: Vec<Json> = []
+        for report in reports { items.push(report.json()) }
+        fields.push(("helpers", .List(items)))
+        fields.push(("checks", .List([])))
+        fields.push(("hostServices", object([("ssh", object([("enabled", .Bool(true)), ("reason", .Str("native SSH runtime is built into poracode-hostd"))])),
+            ("computerUse", object([("enabled", .Bool(computer)), ("reason", quoted(reason))]))])))
+        say_line(object(fields).compact())
+        return 0
+    }
+    let text = "root: $root\nhostRootId: ${host_root_id(root)}\nresources: ${resources ?? "none discovered"}\n"
+    for report in reports {
+        if report.available {
+            let protocol = if report.protocol is .Some(n) { "$n" } else { "unknown" }
+            text.push("${report.name}: available ${report.version ?? "unknown"} (protocol $protocol) ${report.path ?? ""}\n")
+        } else { text.push("${report.name}: unavailable (${report.error ?? ""})\n") }
+    }
+    say(text)
+    0
+}

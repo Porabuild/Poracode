@@ -1,0 +1,130 @@
+namespace poracode_cli
+
+priv fn remote_defaults(root: str) -> (Option<str>, Option<u16>) needs { Os } {
+    let remote = (json_file(join(root, "settings.json")) ?? .Null).at("remoteAccess")
+    let text = wire.trim(remote.text("host") ?? "").to_owned()
+    let host: Option<str> = if !text.is_empty() { .Some(text) } else {
+        match remote.text("bindMode") ?? "" { "lan" => .Some("0.0.0.0"), "loopback" => .Some("127.0.0.1"), _ => .None }
+    }
+    let port = remote.count("port") ?? 0
+    (host, if port > 0 && port <= 65535 { .Some(port.to_u16()) } else { .None })
+}
+
+pub fn serve_arguments(o: ServeOptions, root: str) -> Vec<str> needs { Os, std.sys.Env } {
+    let (saved_host, saved_port) = remote_defaults(root)
+    let env_port = unsigned(setting("PORACODE_REMOTE_ACCESS_PORT") ?? "", 65535)
+    let env_host = setting("PORACODE_REMOTE_ACCESS_HOST")
+    let port: Option<u16> = if env_port is .Some(n) { .Some(n.to_u16()) } else { saved_port }
+    serve_arguments_with(o, root, if env_host.is_some() { env_host } else { saved_host }, port)
+}
+
+pub fn serve_arguments_with(o: ServeOptions, root: str, host: Option<str>, port: Option<u16>) -> Vec<str> {
+    let args: Vec<str> = ["--serve", "--root", root.clone()]
+    add(mut args, "--host", if o.host.is_some() { o.host.clone() } else { host.clone() })
+    if (if o.port.is_some() { o.port } else { port }) is .Some(n) { add(mut args, "--port", .Some("$n")) }
+    if o.open { args.push("--open") }
+    add(mut args, "--profile-namespace", o.profile_namespace)
+    add(mut args, "--host-mode", o.host_mode)
+    add(mut args, "--build-version", o.build_version)
+    if o.framed_ipc { args.push("--framed-ipc") }
+    for arg in o.passthrough { args.push(arg.clone()) }
+    args
+}
+
+pub fn add(mut args: Vec<str>, flag: str, value: Option<str>) { if value is .Some(text) { args.push(flag.clone()); args.push(text.clone()) } }
+
+pub fn relay_arguments(o: RelayOptions) -> Vec<str> {
+    let args: Vec<str> = ["--serve"]
+    add(mut args, "--host", o.host)
+    if o.port is .Some(n) { add(mut args, "--port", .Some("$n")) }
+    for arg in o.passthrough { args.push(arg.clone()) }
+    args
+}
+
+// Only installed resources count, or an explicit absolute folder. A user who
+// chose no backend keeps the normal search for programs.
+priv fn helper_plan(root: str, roots: Vec<str>) -> Option<Selection> needs { Sys } {
+    if pinned_service() { return .None }
+    let resources = helper_resources(resolve_helper(hostd_spec(), roots))?
+    let choice = backend_override()
+    let requested = choice ?? saved_blood(root)
+    if requested || choice.is_some() { .Some(select(.Some(resources), requested)) } else { .None }
+}
+
+// Start a program with the streams of this one, pass on signals to stop and
+// answer its exit code.
+priv fn delegate(spec: HelperSpec, move args: Vec<str>, noun: str, move env: Vec<str>) -> i64 needs { Sys } {
+    let roots = resource_roots(.None)
+    let selected: Option<str> = .None
+    if spec.name == "poracode-relay" && helper_plan(default_host_root(), roots) is .Some(plan) { selected = plan.path("relay") }
+    let pinned = selected.is_some()
+    let .Some(binary) = (if pinned { selected } else { resolve_helper(spec, roots) }) else {
+        warn("$noun binary was not found; set ${spec.env} or stage resources/${spec.resource}/<target>/${spec.name}")
+        return 1
+    }
+    if (try checked(Os.forward_start())) is .Err(e) {
+        warn("could not install ${if windows() { "console " } else { "" }}signal forwarding: ${e.show()}")
+        return 1
+    }
+    let changes: Vec<str> = []
+    if pinned || setting(spec.env).is_none() { changes.push("${spec.env}=$binary") }
+    // A later entry replaces an earlier one of the same name.
+    for entry in env {
+        let mark = std.bytes.find_byte(entry, 0, entry.len(), 61)
+        let name = entry[0..mark].clone()
+        changes.retain { known => !known.starts_with("$name=") }
+        changes.push(entry.clone())
+    }
+    let program = Program { path: binary.clone(), args, env: changes, creation: 0x200 }
+    let child = start(program) catch { e => { warn("could not run ${spec.name} at $binary: ${e.show()}"); return 1 } }
+    Os.forward_to(child.pid)
+    let result = try wait(child)
+    Os.forward_to(0)
+    match result {
+        .Ok(exit) => exit.code_or(128 + exit.signal),
+        .Err(e) => { warn("lost ${spec.name} at $binary: ${e.show()}"); 1 }
+    }
+}
+
+pub fn run_serve(options: ServeOptions) -> i64 needs { Sys } {
+    let root = options.root ?? default_host_root()
+    let resolved = if options.framed_ipc { options.clone() } else { saved_serve_options(options, root) catch { Failure { text } => { warn(text); return 1 } } }
+    let args = serve_arguments(resolved, root)
+    let env: Vec<str> = []
+    let release = release_root()
+    if !options.framed_ipc || setting("PORACODE_HEADLESS_SERVER") == Option.Some("1") || release.is_some() {
+        let given = options.passthrough.clone()
+        if !options.framed_ipc && !has_flag(given, "--server-banner") { args.push("--server-banner") }
+        if !has_flag(given, "--host-control") { args.push("--host-control") }
+        if !has_flag(given, "--profile-namespace") { add(mut args, "--profile-namespace", setting("PORACODE_BASE_DIR")) }
+        if !has_flag(given, "--web-root") {
+            let web = setting("PORACODE_WEB_ROOT")
+            if web.is_none() && release is .Some(folder) && is_file(join(join(folder, "renderer"), "index.html")) { web = .Some(join(folder, "renderer")) }
+            add(mut args, "--web-root", web)
+        }
+        if setting("PORACODE_COMPUTER_USE_HELPER_ROOT").is_none() && release is .Some(folder) {
+            let helper_root = join(join(folder, "resources"), "computer-use-helper")
+            if is_folder(helper_root) { env.push("PORACODE_COMPUTER_USE_HELPER_ROOT=$helper_root") }
+        }
+        let roots = resource_roots(.None)
+        let plan = helper_plan(root, roots)
+        if plan is .Some(selected) {
+            if selected.active() { for (key, slot) in overrides() { if selected.path(slot) is .Some(path) { env.push("$key=$path") } } }
+            else if selected.failure is .Some(reason) { env.push("PORACODE_HELPER_FALLBACK=$reason") }
+        }
+        for (name, slot) in [("poracode-hostdb-writer", "hostdb-writer"), ("poracode-execd", "execd"), ("poracode-mcp-relay", "mcp-relay"), ("poracode-credstore", "credstore")] {
+            if has_flag(given, "--$slot") { continue }
+            let path: Option<str> = .None
+            if plan is .Some(selected) && selected.path(slot) is .Some(found) && is_file(found) { path = .Some(found) }
+            if path.is_none() && helper(name) is .Some(spec) { path = resolve_helper(spec, roots) }
+            add(mut args, "--$slot", path)
+        }
+    }
+    if release is .Some(folder) {
+        let staging = installed_staging_args(folder, root) catch { Failure { text } => { warn(text); return 1 } }
+        for arg in staging { args.push(arg.clone()) }
+    }
+    delegate(hostd_spec(), args, "hostd", env)
+}
+
+pub fn run_relay(options: RelayOptions) -> i64 needs { Sys } { delegate(relay_spec(), relay_arguments(options), "relay", []) }

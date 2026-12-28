@@ -1,0 +1,50 @@
+namespace poracode_cli
+
+pub const HELPER_NAME: str = "poracode-cli"
+pub const HELPER_VERSION: str = "0.1.0"
+pub const PROTOCOL_VERSION: u64 = 1
+
+pub fn version_json() -> Json {
+    object([("binary", .Str(HELPER_NAME)), ("version", .Str(HELPER_VERSION)), ("protocolVersion", number(PROTOCOL_VERSION)),
+        ("platform", .Str(wire.platform())), ("arch", .Str(wire.arch()))])
+}
+
+priv const USAGE: str = r#"@ 0.1.0
+Portable Poracode host CLI.
+
+Usage:
+  @ --hello
+  @ --version
+  @ --help
+  @ version [--json]
+  @ logs [--root <dir>] [--lines <n>] [--follow] [--json] [--log-file <path>]
+  @ status [--root <dir>] [--json]
+  @ service status [--root <dir> | --prefix <dir>] [--json]
+  @ backup [--root <dir>] --out <dir> [--json] [--allow-live]
+  @ doctor [--root <dir>] [--resources <dir>] [--json]
+  @ serve [--root <dir>] [--open|--no-open] [--config <path>] [--host <ip>] [--port <port>]
+             [--trusted-proxies <list>] [--framed-ipc] [-- <hostd args>]
+  @ relay [--host <ip>] [--port <port>] [-- <relay args>]
+  @ pair [--root <dir>] [--json]
+  @ stop [--root <dir>] [--if-pid <pid>]
+  @ up [--local-only|--tailnet|--lan|--bind-mode <mode>] [--no-service] [--root <dir>] [--host <ip>] [--port <port>] [--relay-host <url>]
+  @ update [<version>] [--channel stable|nightly] [--prefix <dir>] [--json]
+  @ uninstall [--yes] [--json] [--bin-dir <dir>] [--prefix <dir>]
+  @ upgrade (--from <tarball> | --resume [--from <tarball>] [--confirm] | --abandon-journal --confirm) [--prefix <dir>] [--json]
+
+Commands run by the bundled server CLI. They need Node.js:
+  @                        Open the terminal UI.
+  @ -p <prompt> | run ...  Run one task.
+  @ auth | clients | mcp | plugins | projects | providers | sessions ...
+  @ configure | init-tls | pairings ...
+
+Environment:
+  PORACODE_BASE_DIR        Profile namespace owned as <dir>.host-v1.
+  PORACODE_HOSTD_BIN       Explicit poracode-hostd binary.
+  PORACODE_RELAY_BIN       Explicit poracode-relay binary.
+  PORACODE_HELPER_BACKEND  Override the saved helper backend (rust or blood).
+  PORACODE_<HELPER>_BIN    Explicit binary for each helper doctor probes.
+  PORACODE_NODE_PATH       Node.js executable for the server CLI commands.
+"#
+
+pub fn usage() -> str { USAGE.replace("@", HELPER_NAME) }

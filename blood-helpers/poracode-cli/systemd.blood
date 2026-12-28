@@ -1,0 +1,280 @@
+namespace poracode_cli
+
+// The user service of Linux.
+pub service Systemctl { fn run(args: Vec<str>) -> str fails { Failure } }
+pub layer SystemSystemctl: Systemctl needs { Sys } { fn run(args: Vec<str>) -> str fails { Failure } { run_systemctl(args)? } }
+
+priv fn run_systemctl(args: Vec<str>) -> str needs { Sys } fails { Failure } {
+    let line: Vec<str> = ["--user"]
+    for arg in args { line.push(arg.clone()) }
+    let program = Program { path: "/usr/bin/systemctl", args: line, input: .Null, output: .Pipe, errors: .Pipe }
+    let result = told_as(try exchange(program, "", 30000, 65536), "could not run systemctl")?
+    match move result {
+        .Ok(output) => {
+            if !output.exit.ok() { fail Failure { text: "systemctl failed: ${wire.trim(output.error_text())}" } }
+            output.text()
+        },
+        .Err(.Late) => fail Failure { text: "systemctl timed out" },
+        .Err(.TooMuch) => fail Failure { text: "systemctl output exceeded the limit" },
+        .Err(.Lost) => fail Failure { text: "systemctl transport failed" }
+    }
+}
+
+priv fn checked_unit_path(path: str) needs { } fails { Failure } {
+    if !absolute(path) || !control_free(path) { fail Failure { text: "service paths must be absolute and contain no control characters" } }
+}
+
+priv fn unit_quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%").replace("$$", "$$$$")}\"" }
+
+pub struct Unit { root: str, executable: str, definition: str, id: str, contents: str }
+
+pub fn Unit.create(s: Service) -> Unit needs { oscrypto.Native } fails { Failure } {
+    checked_unit_path(s.root)?
+    let id = "poracode-${hash(s.root)[0..32]}"
+    checked_unit_path(s.executable)?
+    let contents = "[Unit]\nDescription=Poracode $id\n\n[Service]\nType=exec\nExecStart=${unit_quoted(s.executable)} serve --root ${unit_quoted(s.root)}\nRestart=no\nUnsetEnvironment=NODE_OPTIONS NODE_PATH PORACODE_APP_VERSION\n\n[Install]\nWantedBy=default.target\n"
+    Unit { root: s.root.clone(), executable: s.executable.clone(), definition: join(s.definitions, "$id.service"), id, contents }
+}
+
+priv fn Unit.name(u: Unit) -> str { "${u.id}.service" }
+
+priv fn unit_record(root: str) -> Vec<Json> needs { Os } fails { Failure } {
+    let invalid = "invalid service registration"
+    let record = need(parse_record(read_custody(join(root, SERVICE_RECORD))?), invalid)?
+    let values = need(record_values(record, ["version", "root", "executable", "definition", "digest"]), invalid)?
+    if (values[0].as_u64() ?? 4294967296) > 4294967295 { fail Failure { text: invalid } }
+    for i in 1..5u64 { if values[i].as_str().is_none() { fail Failure { text: invalid } } }
+    values
+}
+
+priv fn Unit.verify(u: Unit) needs { Os, oscrypto.Native } fails { Failure } {
+    let values = unit_record(u.root)?
+    let own = values[0].as_u64() == Option.Some(1) && same_path(values[1].as_str() ?? "", u.root) && same_path(values[2].as_str() ?? "", u.executable) &&
+        same_path(values[3].as_str() ?? "", u.definition) && values[4].as_str() == Option.Some(hash(u.contents))
+    if !own || !std.bytes.eq(read_custody(u.definition)?, u.contents) { fail Failure { text: "service registration or definition changed; refusing to alter it" } }
+}
+
+// The lines of `systemctl show`, which must name each property exactly once.
+priv fn properties(text: str, names: [str], invalid: str) -> Vec<Option<str>> fails { Failure } {
+    let found: Vec<Option<str>> = []
+    for _ in names { found.push(.None) }
+    for line in text.lines() {
+        let mark = std.bytes.find_byte(line, 0, line.len(), 61)
+        let known = false
+        for i in 0..names.len() {
+            if mark < line.len() && line[0..mark] == names[i] && found[i].is_none() { found[i] = .Some(line[mark + 1..line.len()].clone()); known = true }
+        }
+        if !known { fail Failure { text: invalid.clone() } }
+    }
+    found
+}
+
+priv fn Unit.state(u: Unit) -> (str, u32) needs { Systemctl } fails { Failure } {
+    let found = properties(Systemctl.run(["show", u.name(), "--property=ActiveState,MainPID"])?, ["ActiveState", "MainPID"], "invalid service state")?
+    if found[0] == Option.Some("") { fail Failure { text: "invalid service state" } }
+    let pid: Option<u64> = .None
+    if found[1] is .Some(text) { pid = .Some(need(unsigned(text, 4294967295), "invalid service PID")?) }
+    (need(found[0].clone(), "incomplete service state")?, need(pid, "incomplete service state")?.to_u32())
+}
+
+// The definition that systemd has loaded, its additions, and whether it is
+// older than the file.
+priv fn Unit.loaded(u: Unit) -> (str, str, bool) needs { Systemctl } fails { Failure } {
+    let invalid = "invalid loaded service identity"
+    let answer = Systemctl.run(["show", u.name(), "--property=FragmentPath,DropInPaths,NeedDaemonReload", "--all"])?
+    let found = properties(answer, ["FragmentPath", "DropInPaths", "NeedDaemonReload"], invalid)?
+    let reload = need(found[2].clone(), invalid)?
+    if reload != "yes" && reload != "no" { fail Failure { text: invalid } }
+    (need(found[0].clone(), invalid)?, need(found[1].clone(), invalid)?, reload == "yes")
+}
+
+priv fn Unit.qualify_loaded(u: Unit) needs { Systemctl } fails { Failure } {
+    let (fragment, additions, reload) = u.loaded()?
+    if !same_path(fragment, u.definition) || !additions.is_empty() || reload { fail Failure { text: "loaded service definition does not match registered definition" } }
+}
+
+priv fn control_unit(args: Vec<str>) needs { Systemctl } fails { Failure } { let _ = Systemctl.run(args)? }
+
+pub fn Unit.install(u: Unit) needs { Os, oscrypto.Native, Systemctl } fails { Failure } {
+    let record = join(u.root, SERVICE_RECORD)
+    if exists(record) {
+        u.verify()?
+        let (fragment, additions, reload) = u.loaded()?
+        if additions.is_empty() && (fragment.is_empty() || (same_path(fragment, u.definition) && reload)) {
+            let (state, pid) = u.state()?
+            if state != "inactive" || pid != 0 { fail Failure { text: "native service is still active; stop it before recovery" } }
+            u.verify()?
+            control_unit(["daemon-reload"])?
+        }
+        u.qualify_loaded()?
+        control_unit(["enable", u.name()])?
+        return
+    }
+    if exists(u.definition) { fail Failure { text: "service definition already exists without matching custody" } }
+    told(try make_folders(parent(u.definition) ?? "", 0o777))?
+    let registration = object([("version", number(1)), ("root", quoted(u.root)), ("executable", quoted(u.executable)), ("definition", quoted(u.definition)), ("digest", .Str(hash(u.contents)))])
+    // The record comes first. An interrupted installation stays for inspection.
+    create_custody(record, registration.pretty(), true)?
+    create_custody(u.definition, u.contents, false)?
+    u.verify()?
+    control_unit(["daemon-reload"])?
+    control_unit(["enable", u.name()])?
+}
+
+pub fn Unit.start(u: Unit) needs { Os, oscrypto.Native, Systemctl } fails { Failure } {
+    u.verify()?
+    u.qualify_loaded()?
+    control_unit(["start", u.name()])?
+}
+
+// Whether a process belongs to the main process of a unit.
+pub service Ancestry { fn belongs(pid: u32, above: u32) -> bool }
+pub layer SystemAncestry: Ancestry needs { Os } { fn belongs(pid: u32, above: u32) -> bool { belongs_to_unit(pid, above) } }
+
+priv fn belongs_to_unit(child: u32, above: u32) -> bool needs { Os } {
+    let pid = child
+    for _ in 0..64u64 {
+        if pid == above { return true }
+        if pid <= 1 { return false }
+        let .Some(next) = parent_pid(pid) else { return false }
+        if next == pid { return false }
+        pid = next
+    }
+    false
+}
+
+pub fn Unit.qualify_owner(u: Unit, pid: u32) needs { Os, oscrypto.Native, Systemctl, Ancestry } fails { Failure } {
+    u.verify()?
+    u.qualify_loaded()?
+    let (state, main) = u.state()?
+    if state != "active" || main == 0 || !Ancestry.belongs(pid, main) { fail Failure { text: "the running owner does not belong to the registered service" } }
+}
+
+pub fn Unit.wait_stopped(u: Unit) needs { Os, std.sys.Clock, Systemctl } fails { Failure } {
+    let deadline = ticks() + 10000
+    let retired: u32 = 0
+    let pause: u64 = 50
+    loop {
+        let (state, pid) = u.state()?
+        if state == "inactive" && pid == 0 { return }
+        let left = deadline.saturating_sub(ticks())
+        if left == 0 { fail Failure { text: "service did not stop after authenticated shutdown" } }
+        if pid != 0 && pid != retired { wait_for_retirement(pid, left)?; retired = pid }
+        else {
+            // The process has ended, but systemd can still be putting the unit away.
+            sleep_ms(std.num.min(pause, left))
+            pause = std.num.min(pause * 2, 500)
+        }
+    }
+}
+
+pub fn Unit.restart(u: Unit, pid: u32) needs { Os, oscrypto.Native, std.sys.Clock, Systemctl, Ancestry, Shutdown } fails { Failure } {
+    u.qualify_owner(pid)?
+    u.verify()?
+    Shutdown.request()?
+    u.wait_stopped()?
+    u.start()?
+}
+
+pub fn Unit.uninstall(u: Unit, stopped: bool) needs { Os, oscrypto.Native, Systemctl } fails { Failure } {
+    if !stopped { fail Failure { text: "stop the host owner before removing its service" } }
+    u.verify()?
+    u.qualify_loaded()?
+    let (state, pid) = u.state()?
+    if state != "inactive" || pid != 0 { fail Failure { text: "native service is still active; stop it before removal" } }
+    control_unit(["disable", u.name()])?
+    u.verify()?
+    told(try remove_file(u.definition))?
+    control_unit(["daemon-reload"])?
+    told(try remove_file(join(u.root, SERVICE_RECORD)))?
+}
+
+pub fn unit_prepare(given: str) -> Service needs { Sys } fails { Failure } {
+    let prefix = service_prefix()?
+    if exists(join(prefix, NODE_REGISTRATION)) { fail Failure { text: "an existing service registration requires a compatible service manager" } }
+    let executable = join_all(prefix, ["current", "bin", "poracode"])
+    if !same_path(told(try canonical(executable))?, told(try canonical(told(try program_path())?))?) { fail Failure { text: "the current release does not match the installed service launcher" } }
+    let home = need(std.sys.Env.var("HOME"), "HOME is required for user services")?
+    let definitions = join(raw_setting("XDG_CONFIG_HOME") ?? join(home, ".config"), "systemd/user")
+    let root = told(try absolute_path(given))?
+    checked_unit_path(root)?
+    checked_unit_path(definitions)?
+    Service { root, executable, definitions }
+}
+
+priv fn unit_marker(executable: str) -> str fails { Failure } { join(need(above(executable, 3), "invalid service launcher location")?, SERVICE_MARKER) }
+
+pub fn unit_registered_root(prefix: str) -> str needs { Os } fails { Failure } {
+    let root = marked_profile(prefix)?
+    let values = unit_record(root)?
+    if values[0].as_u64() != Option.Some(1) || !same_path(values[1].as_str() ?? "", root) || !same_path(values[2].as_str() ?? "", join(prefix, "current/bin/poracode")) {
+        fail Failure { text: "service registration does not match the installation" }
+    }
+    root
+}
+
+priv fn qualify_marker(root: str, executable: str) needs { Os } fails { Failure } {
+    let bytes = read_custody(unit_marker(executable)?)?
+    let marker = parse(bytes) ?? .Null
+    let recorded = need(marker.as_str(), "invalid service prefix marker")?
+    if !same_path(recorded, root) { fail Failure { text: "service prefix belongs to another profile" } }
+}
+
+// The unit of a service whose prefix names this profile.
+priv fn own_unit(s: Service) -> Unit needs { Os, oscrypto.Native } fails { Failure } {
+    let root = told(try canonical(s.root))?
+    qualify_marker(root, s.executable)?
+    Unit.create(Service { root, executable: s.executable.clone(), definitions: s.definitions.clone() })?
+}
+
+pub fn unit_inspect(root: str) -> bool needs { Sys } fails { Failure } {
+    if !present(join(root, SERVICE_RECORD))? { return false }
+    let unit = own_unit(unit_prepare(root)?)?
+    if !exists(join(unit.root, SERVICE_RECORD)) { return false }
+    unit.verify()?
+    true
+}
+
+pub fn unit_qualify_existing(s: Service) needs { Sys } fails { Failure } {
+    let unit = own_unit(s)?
+    unit.verify()?
+    provide { SystemSystemctl } { unit.qualify_loaded()? }
+}
+
+pub fn unit_qualify_running(s: Service, pid: u32) needs { Sys } fails { Failure } {
+    let unit = own_unit(s)?
+    provide { SystemSystemctl, SystemAncestry } { unit.qualify_owner(pid)? }
+}
+
+pub fn unit_wait_stopped(s: Service) needs { Sys } fails { Failure } {
+    let unit = own_unit(s)?
+    unit.verify()?
+    provide { SystemSystemctl } { unit.qualify_loaded()?; unit.wait_stopped()? }
+}
+
+pub fn unit_start_existing(s: Service) needs { Sys } fails { Failure } {
+    let unit = own_unit(s)?
+    provide { SystemSystemctl } { unit.start()? }
+}
+
+pub fn unit_restart(s: Service, pid: u32) needs { Sys } fails { Failure } {
+    let unit = own_unit(s)?
+    provide { SystemSystemctl, SystemAncestry, OwnerShutdown(s.root.clone(), pid) } { unit.restart(pid)? }
+}
+
+pub fn unit_install_and_start(s: Service) needs { Sys } fails { Failure } {
+    let root = told(try canonical(s.root))?
+    let marker = unit_marker(s.executable)?
+    if (try entry(marker)).is_err() { create_custody(marker, quoted(root).compact(), true)? }
+    let unit = own_unit(s)?
+    provide { SystemSystemctl } { unit.install()?; unit.start()? }
+}
+
+pub fn unit_uninstall(given: str) needs { Sys } fails { Failure } {
+    let s = unit_prepare(given)?
+    let root = told(try canonical(s.root))?
+    let stopped = inspect(root).owner == .Stopped
+    let unit = own_unit(s)?
+    provide { SystemSystemctl } { unit.uninstall(stopped)? }
+    told(try remove_file(unit_marker(s.executable)?))?
+}

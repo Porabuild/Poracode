@@ -1,0 +1,15 @@
+Package {
+    name: "poracode_cli"
+    entry: "poracode_cli.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: ["pc_cli_*"]
+        macos: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c"] }
+        linux: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c"] }
+        windows: Link { c_sources: ["files_windows.c", "children_windows.c", "native_windows.c"], libs: ["ws2_32"] }
+    }
+}

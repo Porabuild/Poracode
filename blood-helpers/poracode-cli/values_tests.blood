@@ -1,0 +1,133 @@
+namespace poracode_cli
+
+test "POSIX paths split and compare by components" {
+    assert parent_in("/a/b/", false) == .Some("/a") && parent_in("/a//b/.", false) == .Some("/a") && parent_in("a", false) == .Some("")
+    assert parent_in("/", false).is_none() && parent_in("", false).is_none() && parent_in("/a", false) == .Some("/")
+    assert file_name_in("/a/b/.", false) == .Some("b") && file_name_in("/a/..", false).is_none() && file_name_in("/", false).is_none()
+    assert same_path_in("/a//b/./c/", "/a/b/c", false) && !same_path_in("/a/b", "a/b", false) && !same_path_in("/a/../a", "/a", false)
+    assert within_in("/a/b/c", "/a/b", false) && !within_in("/a/bc", "/a/b", false) && within_in("/a", "/", false)
+    assert join_in("/a", "b", false) == "/a/b" && join_in("/a/", "b", false) == "/a/b" && join_in("/a", "/b", false) == "/b" && join_in("", "b", false) == "b"
+    assert absolute_in("/a", false) && !absolute_in("a", false) && !absolute_in("", false)
+}
+
+test "Windows paths keep drives, shares and verbatim prefixes" {
+    assert parent_in("C:\\a\\b", true) == .Some("C:\\a") && parent_in("C:\\a", true) == .Some("C:\\") && parent_in("C:\\", true).is_none()
+    assert same_path_in("c:/a/b", "C:\\a\\b\\", true) && !same_path_in("C:\\a", "D:\\a", true) && !same_path_in("C:a", "C:\\a", true)
+    assert within_in("\\\\srv\\share\\x\\y", "\\\\srv\\share\\x", true) && !within_in("\\\\srv\\other\\x", "\\\\srv\\share", true)
+    assert join_in("C:\\a", "b\\c", true) == "C:\\a\\b\\c" && join_in("C:\\a", "\\b", true) == "C:\\b" && join_in("C:\\a", "D:b", true) == "D:b" && join_in("C:", "b", true) == "C:b"
+    assert absolute_in("C:\\a", true) && absolute_in("\\\\srv\\share", true) && absolute_in("\\\\?\\C:\\a", true) && !absolute_in("C:a", true) && !absolute_in("\\a", true)
+    assert file_name_in("C:/a/poracode.exe", true) == .Some("poracode.exe") && file_name_in("C:\\", true).is_none()
+    assert plain_path("\\\\?\\D:\\a\\b") == "D:\\a\\b" && plain_path("\\\\?\\UNC\\srv\\share\\dir") == "\\\\srv\\share\\dir" && plain_path("/tmp/x") == "/tmp/x"
+}
+
+test "JSON prints as serde_json does" {
+    let value = parse("{\"b\":1,\"a\":[true,null,1.50,1e3,-0.0,18446744073709551616],\"b\":{\"x\":\"\\u00e9\\n\\\"\\u007f\"},\"e\":[],\"f\":{}}")?
+    assert value.compact() == "{\"b\":{\"x\":\"é\\n\\\"\u{7f}\"},\"a\":[true,null,1.5,1000.0,-0.0,1.8446744073709552e+19],\"e\":[],\"f\":{}}"
+    assert object([("a", .List([number(1), .Null])), ("e", object([]))]).pretty() == "{\n  \"a\": [\n    1,\n    null\n  ],\n  \"e\": {}\n}"
+    assert refusal(try parse("{x")) == "key must be a string at line 1 column 2" && refusal(try parse("")) == "EOF while parsing a value at line 1 column 0"
+    assert parse("{\"a\":1,\"b\":2}")?.same(parse("{\"b\":2,\"a\":1}")?) && !parse("[1]")?.same(parse("[1.0]")?) && !parse("{\"a\":1}")?.same(parse("{\"a\":1,\"b\":1}")?)
+    assert parse_record("{\"a\":1,\"a\":1}").is_none() && parse_record("{\"a\":1}").is_some()
+    value.put("b", number(2))
+    value.remove("a")
+    assert value.compact() == "{\"b\":2,\"e\":[],\"f\":{}}" && value.at("missing").is_null() && !value.has("missing")
+    assert record_values(parse("{\"a\":1,\"b\":2}")?, ["b", "a"]).is_some() && record_values(parse("{\"a\":1}")?, ["a", "b"]).is_none() && record_values(parse("[1,2]")?, ["a", "b"]).is_some()
+}
+
+test "JSON survives printing and reading" (seed: u64) {
+    let value = object([("n$seed", number(seed * 1234567890123)), ("text", quoted(std.text.repeat("\"\\\u{1}é\u{1f600}", seed % 9))), ("list", .List([.Bool(seed % 2 == 0), .Null]))])
+    assert parse(value.compact())?.same(value) && parse(value.pretty())?.same(value)
+}
+
+priv fn seen_host(url: str) -> Option<str> { parse_url(url)?.host }
+
+test "relay URLs are secure and carry nothing else" {
+    for good in ["wss://relay.example/host", "https://relay.example", "WSS:\\\\Relay:443", " https://[::1]:9/ "] { assert secure_url(good) && valid_relay_url(good) }
+    for bad in ["http://relay", "wss://", "relay", "wss://a b", "wss://x:99999", "wss://[::1", "wss://1.2.3.256", "ftp://x"] { assert !secure_url(bad) && !valid_relay_url(bad) }
+    for bad in ["wss://u:p@relay", "wss://u@relay", "wss://relay?q", "wss://relay#f"] { assert secure_url(bad) && !valid_relay_url(bad) }
+    let url = parse_url("https://B\u{fc}cher.example:443/x") ?? Address { scheme: "", credentials: false, host: .None, port: .None, query: false, fragment: false }
+    assert url.host == .Some("xn--bcher-kva.example") && url.port.is_none()
+    assert seen_host("wss://0x7f.1:80") == .Some("127.0.0.1") && seen_host("http://[2001:db8:0:0:1:0:0:1]") == .Some("[2001:db8::1:0:0:1]")
+    assert valid_endpoint("http://127.0.0.1:1/") && !valid_endpoint("http://127.0.0.1:0/") && !valid_endpoint("wss://x")
+}
+
+priv fn command_of(line: str) -> Command fails { Failure } { parse_args(words(line), false)? }
+
+test "arguments fill the options of each command" {
+    assert command_of("--hello")? is .Hello && command_of("help")? is .Help && command_of("version --json")? is .Version(true)
+    let .Logs(logs) = command_of("logs --root /r --lines=25 --follow --json --log-file f")? else { assert false; return }
+    assert logs.root == .Some("/r") && logs.lines == 25 && logs.follow && logs.json && logs.file == .Some("f")
+    let .Serve(serve) = command_of("serve --host 0.0.0.0 --port 8080 --framed-ipc --open --config=c -- --shutdown-drain-ms 5")? else { assert false; return }
+    assert serve.host == .Some("0.0.0.0") && serve.port == .Some(8080) && serve.framed_ipc && serve.open && serve.passthrough == ["--shutdown-drain-ms", "5"].to_vec()
+    let .Up(up) = command_of("up --local-only --no-service --port 49200 --relay-url wss://relay.example/host")? else { assert false; return }
+    assert up.bind_mode == .Some("loopback") && up.no_service && !up.no_pair && up.port == .Some(49200)
+    let .Upgrade(upgrade) = command_of("upgrade --resume --from a --confirm --prefix p")? else { assert false; return }
+    assert upgrade.resume && upgrade.confirm && upgrade.from == .Some("a") && !upgrade.json
+    let .Stop(stop) = command_of("stop --if-pid 4242")? else { assert false; return }
+    assert stop.if_pid == .Some(4242)
+    assert parse_args([], true)? is .Serve(_) && command_of("service status --prefix /p")? is .ServiceStatus(_) && command_of("service uninstall --json")? is .ServiceUninstall(_)
+}
+
+test "refused arguments name their problem" {
+    let rows = [("--unknown", "unknown command: --unknown"), ("logs --lines 0", "--lines must be a positive line count, got 0"), ("logs --lines", "--lines requires a value"), ("service", "service requires a subcommand: status"),
+        ("service start", "unknown service command: start"), ("service status --root /a --prefix /b", "service status takes --root or --prefix, not both"), ("service uninstall --prefix /b", "unknown service status argument: --prefix"),
+        ("backup --json", "backup requires --out <dir>"), ("backup --out x --allow-live=1", "unknown backup argument: --allow-live=1"), ("serve --port not-a-port", "--port must be a port number, got not-a-port"),
+        ("serve --open --no-open", "pass --open or --no-open once"), ("upgrade --json", "upgrade requires --from <tarball>"), ("upgrade --abandon-journal", "invalid upgrade recovery options"),
+        ("upgrade --from x --confirm", "invalid upgrade recovery options"), ("up --lan --tailnet", "choose one bind mode for up"), ("up --relay-url http://r", "--relay-url must be a wss:// or https:// URL."),
+        ("stop --if-pid 0", "--if-pid must be a process id, got 0"), ("update 1.0.0 --channel stable", "pass a version or --channel, not both"), ("pair --scope admin", "--scope must be viewer or operator, got admin")]
+    for (line, message) in rows { assert refusal(try command_of(line)) == message }
+    assert refusal(try parse_args([], false)) == "missing command"
+}
+
+test "usage and version identify the program" {
+    assert usage().starts_with("poracode-cli 0.1.0\nPortable Poracode host CLI.\n") && usage().contains("  poracode-cli upgrade (--from <tarball>") && !usage().contains("@")
+    assert version_json().is("binary", "poracode-cli") && version_json().counts("protocolVersion", 1)
+}
+
+test "Windows command lines quote for the C runtime and for cmd.exe" {
+    assert windows_line("C:\\a b\\x.exe", ["plain", "", "two words", "q\"uote", "end\\", "sp ace\\"]) == "\"C:\\a b\\x.exe\" plain \"\" \"two words\" q\\\"uote end\\ \"sp ace\\\\\""
+    assert batch_line("C:\\x.cmd", ["--version", "a&b", "50%", "q\"x", ""])? == "cmd.exe /e:ON /v:OFF /d /c \"\"C:\\x.cmd\" --version \"a&b\" \"50%%cd:~,%\" \"q\"\"x\" \"\"\""
+    assert (try batch_line("C:\\x.cmd", ["a\nb"])).is_err() && (try batch_line("C:\\x\".cmd", [])).is_err()
+}
+
+test "exit states read like the reference" {
+    if windows() { assert Exit { code: 3 }.show() == "exit code: 3" && Exit { code: 3221225786 }.show() == "exit code: 0xc000013a"; return }
+    assert Exit { code: 3 }.show() == "exit status: 3" && Exit { code: -1, signal: 9 }.show() == "signal: 9 (SIGKILL)" && Exit { code: -1, signal: 6, core: true }.show() == "signal: 6 (SIGABRT) (core dumped)"
+    assert Exit { code: -1, signal: 9 }.code_or(1) == 1 && Exit { code: 7 }.code_or(1) == 7 && Exit { code: 0 }.ok()
+}
+
+test "timestamps are UTC with milliseconds" {
+    assert iso8601(0) == "1970-01-01T00:00:00.000Z" && iso8601(1700000000123) == "2023-11-14T22:13:20.123Z" && iso8601(951782400000) == "2000-02-29T00:00:00.000Z" && iso8601(4107542399999) == "2100-02-28T23:59:59.999Z"
+}
+
+test "versions name one channel and sort by precedence" {
+    for good in ["1.2.3", "2.0.0-nightly.7", "1.0.0-rc.1"] { assert is_version(good) }
+    for bad in ["1.2", "1.2.3.4", "1.2.x", "1.2.3-", "1.2.3-a_b", "", "v1.2.3"] { assert !is_version(bad) }
+    assert is_nightly("2.0.0-nightly.7") && !is_nightly("2.0.0-nightly.x") && !is_nightly("2.0.0-rc.1") && explicit_version(" v1.2.3 ")? == "1.2.3"
+    let order = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.9.0", "1.10.0", "2.0.0-nightly.9", "2.0.0-nightly.10", "2.0.0"]
+    for i in 0..order.len() { for k in 0..order.len() { assert compare_versions(order[i], order[k]) == i.cmp(k) } }
+}
+
+test "published digests belong to exactly one name" {
+    let digest = std.text.repeat("aB", 32)
+    let sums = "${std.text.repeat("0", 64)}  other.tar.gz\n$digest *x.tar.gz\r\nshort  y\n"
+    assert published_digest(sums, "x.tar.gz") == .Some(std.text.repeat("ab", 32)) && published_digest(sums, "y").is_none() && published_digest(sums, "gz").is_none()
+}
+
+test "archives stay inside their folder" {
+    validate_listing("./\nbin/\nbin/poracode\n", "drwxr-xr-x 0/0 0 ./\n-rwxr-xr-x 0/0 12 bin/poracode\n")?
+    for bad in ["/etc/passwd", "foo/../../x", "../x", "foo\\bar", "C:\\x"] { assert refusal(try validate_listing(bad, "-rw a")).contains("unsafe path") }
+    for bad in ["lrwxrwxrwx link -> /x", "hrwxr-xr-x a link to b", "prw- pipe", "crw- c", "brw- b"] { assert refusal(try validate_listing("x", bad)).contains("link or special") }
+    assert refusal(try validate_listing("./\n\n", "")).contains("empty or unreadable")
+}
+
+test "Windows shims start the launcher that they name" {
+    let shim = "@echo off\r\nsetlocal DisableDelayedExpansion\r\nrem poracode-installer-shim v1\r\n"
+    assert shim_target("$shim\"C:\\p\\current\\bin\\poracode.exe\" %*\r\n", "C:\\bin") == .Some("C:\\p\\current\\bin\\poracode.exe")
+    assert shim_target("$shim\"C:\\p\"\r\n", "C:\\bin").is_none() && shim_target("@echo off\r\n", "C:\\bin").is_none() && shim_target("${shim}rem more\r\n\"x\" %*\r\n", "b").is_none()
+    if windows() { assert shim_target("$shim\"%~DP0\\..\\x.exe\" %*", "C:\\bin") == .Some("C:\\bin\\..\\x.exe") }
+}
+
+test "Node versions compare by number" {
+    assert node_version(" >=26.13.0") == .Some(NodeVersion { major: 26, minor: 13, patch: 0 }) && node_version("v26.14.1\n") == .Some(NodeVersion { major: 26, minor: 14, patch: 1 }) && node_version("nightly").is_none()
+    assert older(NodeVersion { major: 26, minor: 9, patch: 9 }, NodeVersion { major: 26, minor: 13, patch: 0 }) && !older(NodeVersion { major: 27, minor: 0, patch: 0 }, NodeVersion { major: 26, minor: 13, patch: 0 })
+}

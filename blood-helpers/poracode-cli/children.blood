@@ -1,0 +1,300 @@
+namespace poracode_cli
+
+@derive(Copy)
+pub enum Stream { Inherit, Null, Pipe }
+
+pub struct Program {
+    pub path: str,
+    pub args: Vec<str> = [],
+    // "NAME=value" sets a variable and "NAME" removes it.
+    pub env: Vec<str> = [],
+    pub clear: bool = false,
+    pub folder: str = "",
+    pub input: Stream = .Inherit,
+    pub output: Stream = .Inherit,
+    pub errors: Stream = .Inherit,
+    pub group: bool = false,
+    // Creation flags of Windows.
+    pub creation: u32 = 0
+}
+
+priv const NO_WINDOW: u32 = 0x08000000
+priv const DETACHED: u32 = 8
+
+// A program whose output is read, without a console window.
+pub fn background(path: str, move args: Vec<str>) -> Program {
+    Program { path: path.clone(), args, input: .Inherit, output: .Pipe, errors: .Pipe, creation: NO_WINDOW }
+}
+
+@derive(Copy, Eq)
+pub struct Exit { pub code: i64, pub signal: i64 = 0, pub core: bool = false }
+
+pub fn Exit.ok(e: Exit) -> bool { e.signal == 0 && e.code == 0 }
+// The code, or this one after a signal.
+pub fn Exit.code_or(e: Exit, other: i64) -> i64 { if e.signal == 0 { e.code } else { other } }
+
+priv fn signal_label(n: i64) -> str {
+    let mac = macos()
+    let name = match n {
+        1 => "SIGHUP", 2 => "SIGINT", 3 => "SIGQUIT", 4 => "SIGILL", 5 => "SIGTRAP", 6 => "SIGABRT", 8 => "SIGFPE", 9 => "SIGKILL",
+        11 => "SIGSEGV", 13 => "SIGPIPE", 14 => "SIGALRM", 15 => "SIGTERM", 21 => "SIGTTIN", 22 => "SIGTTOU", 24 => "SIGXCPU",
+        25 => "SIGXFSZ", 26 => "SIGVTALRM", 27 => "SIGPROF", 28 => "SIGWINCH",
+        7 => if mac { "SIGEMT" } else { "SIGBUS" }, 10 => if mac { "SIGBUS" } else { "SIGUSR1" }, 12 => if mac { "SIGSYS" } else { "SIGUSR2" },
+        16 => if mac { "SIGURG" } else { "SIGSTKFLT" }, 17 => if mac { "SIGSTOP" } else { "SIGCHLD" }, 18 => if mac { "SIGTSTP" } else { "SIGCONT" },
+        19 => if mac { "SIGCONT" } else { "SIGSTOP" }, 20 => if mac { "SIGCHLD" } else { "SIGTSTP" }, 23 => if mac { "SIGIO" } else { "SIGURG" },
+        29 => if mac { "SIGINFO" } else { "SIGIO" }, 30 => if mac { "SIGUSR1" } else { "SIGPWR" }, 31 => if mac { "SIGUSR2" } else { "SIGSYS" },
+        _ => ""
+    }
+    if name.is_empty() { "" } else { " ($name)" }
+}
+
+pub fn Exit.show(e: Exit) -> str {
+    if e.signal != 0 { return "signal: ${e.signal}${signal_label(e.signal)}${if e.core { " (core dumped)" } else { "" }}" }
+    if !windows() { return "exit status: ${e.code}" }
+    if e.code < 2147483648 { return "exit code: ${e.code}" }
+    let hex = std.enc.hex_str([(e.code >> 24).to_u8(), ((e.code >> 16) & 255).to_u8(), ((e.code >> 8) & 255).to_u8(), (e.code & 255).to_u8()])
+    "exit code: 0x$hex"
+}
+
+pub struct Output { pub exit: Exit, pub out: std.bytes.Bytes, pub err: std.bytes.Bytes }
+
+pub fn Output.text(o: Output) -> str { std.text.from_utf8_lossy(o.out) }
+pub fn Output.error_text(o: Output) -> str { std.text.from_utf8_lossy(o.err) }
+
+// The quoting that the C runtime of a Windows program undoes.
+pub fn windows_argument(arg: str) -> str {
+    let spaced = arg.is_empty() || arg.contains(" ") || arg.contains("\t")
+    let out = if spaced { "\"" } else { "" }
+    let slashes: u64 = 0
+    for c in arg.chars() {
+        if c == '\\' { slashes += 1 } else {
+            if c == '"' { for _ in 0..slashes + 1 { out.push("\\") } }
+            slashes = 0
+        }
+        out.push_char(c)
+    }
+    if spaced { for _ in 0..slashes { out.push("\\") }; out.push("\"") }
+    out
+}
+
+pub fn windows_line(path: str, args: Vec<str>) -> str {
+    let line = "\"$path\""
+    for arg in args { line.push(" "); line.push(windows_argument(arg)) }
+    line
+}
+
+// An argument of a batch file passes through cmd.exe, which expands variables
+// and has quoting rules of its own.
+priv fn batch_argument(arg: str) -> str {
+    let quote = arg.is_empty() || arg.ends_with("\\")
+    for c in arg.chars() {
+        let code: u32 = c
+        let plain = code >= 160 || (code < 128 && (std.text.is_ascii_alnum(code.to_u8()) || "#$$*+-./:?@\\_".contains(std.text.from_scalar(c))))
+        if !plain { quote = true }
+    }
+    let out = if quote { "\"" } else { "" }
+    let slashes: u64 = 0
+    for c in arg.chars() {
+        if c == '\\' { slashes += 1 } else {
+            if c == '"' { for _ in 0..slashes { out.push("\\") }; out.push("\"") }
+            else if c == '%' || c == '\r' { out.push("%%cd:~,") }
+            slashes = 0
+        }
+        out.push_char(c)
+    }
+    if quote { for _ in 0..slashes { out.push("\\") }; out.push("\"") }
+    out
+}
+
+pub fn batch_line(script: str, args: Vec<str>) -> str fails { Fault } {
+    if script.contains("\"") || script.ends_with("\\") { fail Fault { code: 0, note: "Windows file names may not contain `\"` or end with `\\`" } }
+    let line = "cmd.exe /e:ON /v:OFF /d /c \"\"$script\""
+    for arg in args {
+        if arg.contains("\r") || arg.contains("\n") { fail Fault { code: 0, note: "batch file arguments are invalid" } }
+        line.push(" ")
+        line.push(batch_argument(arg))
+    }
+    line.push("\"")
+    line
+}
+
+// Find a program as the reference does: a path as it is, and a plain name in
+// the folder of this program, the system folders and PATH.
+priv fn windows_program(path: str) -> str needs { Os, std.sys.Env } fails { Fault } {
+    if path.is_empty() || path.ends_with("\\") || path.ends_with("/") { fail Fault { code: 0, note: "program path has no file name" } }
+    let suffixed = std.text.ascii_lower_str(path).ends_with(".exe")
+    if path.contains("\\") || path.contains("/") || path.contains(":") {
+        if !suffixed && exists("$path.exe") { return "$path.exe" }
+        return path.clone()
+    }
+    let folders: Vec<str> = []
+    if (try program_path()) is .Ok(own) && parent(own) is .Some(folder) { folders.push(folder) }
+    if (try system_folder()) is .Ok(system) { folders.push(system.clone()); if parent(system) is .Some(root) { folders.push(root) } }
+    for part in (std.sys.Env.var("PATH") ?? "").split(";") { if !part.is_empty() { folders.push(part.replace("\"", "")) } }
+    let name = if path.contains(".") { path.clone() } else { "$path.exe" }
+    for folder in folders {
+        let candidate = join(folder, name)
+        if exists(candidate) { return candidate }
+    }
+    fail Fault { code: 0, note: "program not found" }
+}
+
+pub fn system_folder() -> str needs { Os } fails { Fault } {
+    let out = Vec.filled<u8>(4096, 0)
+    text_from(Os.system_folder(mut out.slice_mut(0, 4096)), out)?
+}
+
+priv fn block(entries: Vec<str>) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    for entry in entries { bytes.push_str(entry); bytes.push_byte(0) }
+    bytes
+}
+
+priv fn stream_code(stream: Stream) -> u8 { match stream { .Inherit => 0, .Null => 1, .Pipe => 2 } }
+
+@derive(Copy)
+pub struct Child { pub handle: i64, pub pid: u32, pub input: i64, pub output: i64, pub errors: i64 }
+
+pub fn start(p: Program) -> Child needs { Os, std.sys.Env } fails { Fault } {
+    let path = p.path.clone()
+    let args = block(p.args)
+    if windows() {
+        path = windows_program(p.path)?
+        let lower = std.text.ascii_lower_str(path)
+        let line = if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            let script = path.clone()
+            path = join(system_folder()?, "cmd.exe")
+            batch_line(script, p.args)?
+        } else { windows_line(p.path, p.args) }
+        args = block([line])
+    }
+    let streams = [stream_code(p.input), stream_code(p.output), stream_code(p.errors)]
+    let handles = [-1i64; 4]
+    let handle = checked(Os.spawn(path, args, block(p.env), if p.clear { 1 } else { 0 }, p.folder, streams, if p.group { 1 } else { 0 }, p.creation, mut handles))?
+    Child { handle, pid: handles[3].to_u32(), input: handles[0], output: handles[1], errors: handles[2] }
+}
+
+pub fn wait(child: Child) -> Exit needs { Os } fails { Fault } { ended(child.handle, -1)? ?? Exit { code: 1 } }
+
+priv fn ended(handle: i64, wait_ms: i64) -> Option<Exit> needs { Os } fails { Fault } {
+    let status = [0i64; 3]
+    if checked(Os.wait(handle, wait_ms, mut status))? == 0 { return .None }
+    .Some(Exit { code: status[0], signal: status[1], core: status[2] != 0 })
+}
+
+@derive(Copy, Eq)
+pub enum Trouble { Late, TooMuch, Lost }
+
+// A program whose streams are read next to those of others.
+pub struct Running {
+    pub handle: i64,
+    pub files: Vec<i64>,
+    pub data: Vec<std.bytes.Bytes>,
+    pub most: u64,
+    pub exit: Option<Exit> = .None,
+    pub trouble: Option<Trouble> = .None
+}
+
+pub fn follow(child: Child, most: u64) -> Running {
+    Running { handle: child.handle, files: [child.output, child.errors], data: [std.bytes.Bytes.new(), std.bytes.Bytes.new()], most }
+}
+
+priv fn Running.finished(r: Running) -> bool { r.exit.is_some() || r.trouble.is_some() }
+
+priv fn Running.give_up(mut r: Running, trouble: Trouble) needs { Os } {
+    r.trouble = .Some(trouble)
+    let _ = Os.kill(r.handle)
+    for i in 0..2u64 { if r.files[i] >= 0 { close(r.files[i]); r.files[i] = -1 } }
+    let _ = ended(r.handle, -1) catch { Fault { .. } => return }
+}
+
+priv fn Running.take(mut r: Running, i: u64, mut chunk: Vec<u8>) needs { Os } {
+    let count = read_some(r.files[i], mut chunk) catch { Fault { .. } => { r.give_up(.Lost); return } }
+    if count == 0 { close(r.files[i]); r.files[i] = -1; return }
+    r.data[i].push_bytes(chunk[0..count])
+    if r.data[i].len() > r.most { r.give_up(.TooMuch) }
+}
+
+// Read every stream to its end and wait for every program, together. The
+// deadline also covers a stream that a grandchild keeps open.
+pub fn drive(mut runs: Vec<Running>, deadline: Option<u64>) needs { Os, std.sys.Clock } {
+    let chunk = Vec.filled<u8>(65536, 0)
+    loop {
+        let files: Vec<i64> = []
+        let owners: Vec<(u64, u64)> = []
+        let leaving = false
+        let pending = false
+        for i in 0..runs.len() {
+            if runs[i].finished() { continue }
+            if runs[i].files[0] < 0 && runs[i].files[1] < 0 {
+                let alone = deadline.is_none() && runs.len() == 1
+                let result = try ended(runs[i].handle, if alone { -1 } else { 0 })
+                match result { .Ok(exit) => { runs[i].exit = exit }, .Err(_) => { runs[i].trouble = .Some(.Lost) } }
+                if runs[i].finished() { continue }
+                leaving = true
+            }
+            pending = true
+            for k in 0..2u64 { if runs[i].files[k] >= 0 { files.push(runs[i].files[k]); owners.push((i, k)) } }
+        }
+        if !pending { return }
+        let left: u64 = 1000
+        if deadline is .Some(end) {
+            left = std.num.min(end.saturating_sub(ticks()), 1000)
+            if left == 0 {
+                for i in 0..runs.len() { if !runs[i].finished() { runs[i].give_up(.Late) } }
+                return
+            }
+        }
+        if leaving { left = std.num.min(left, 2) }
+        if files.is_empty() { sleep_ms(left); continue }
+        let ready = Os.ready(files, left.to_u32())
+        for at in 0..files.len() {
+            let (i, k) = owners[at]
+            if ready > 0 && (ready >> at.to_i64()) & 1 == 1 && !runs[i].finished() { runs[i].take(k, mut chunk) }
+        }
+    }
+}
+
+pub fn Running.result(move r: Running) -> Result<Output, Trouble> {
+    if r.trouble is .Some(trouble) { return .Err(trouble) }
+    let err = r.data.pop() ?? std.bytes.Bytes.new()
+    let out = r.data.pop() ?? std.bytes.Bytes.new()
+    .Ok(Output { exit: r.exit ?? Exit { code: 1 }, out, err })
+}
+
+// Run to the end and keep the output, as Command::output does.
+pub fn capture(p: Program) -> Output needs { Os, std.sys.Env, std.sys.Clock } fails { Fault } {
+    let quiet = p.clone()
+    if quiet.input is .Inherit { quiet.input = .Null }
+    let runs: Vec<Running> = [follow(start(quiet)?, std.u64.MAX)]
+    drive(mut runs, .None)
+    let .Ok(done) = (try runs.pop()) else { fail Fault { code: 0, note: "program was lost" } }
+    match move done.result() { .Ok(output) => output, .Err(_) => fail Fault { code: 0, note: "program output was lost" } }
+}
+
+// The same with a request on the input, a limit in time and one in size.
+pub fn exchange(p: Program, request: [u8], wait_ms: u64, most: u64) -> Result<Output, Trouble> from {} needs { Os, std.sys.Env, std.sys.Clock } fails { Fault } {
+    let deadline = ticks() + wait_ms
+    let child = start(p)?
+    if child.input >= 0 {
+        // A program that ended early says why in its output.
+        let _ = Os.write(child.input, request)
+        close(child.input)
+    }
+    let runs: Vec<Running> = [follow(child, most)]
+    drive(mut runs, .Some(deadline))
+    let .Ok(done) = (try runs.pop()) else { fail Fault { code: 0, note: "program was lost" } }
+    done.result()
+}
+
+// Give a program this terminal and answer its exit code. Only on Windows does
+// this process stay to wait for it.
+pub fn run_in_foreground(p: Program) -> i64 needs { Os, std.sys.Env } {
+    let result: Result<i64, Fault> = try {
+        if windows() {
+            let _ = checked(Os.forward_start())?
+            wait(start(p)?)?.code_or(1)
+        } else { checked(Os.replace(p.path, block(p.args), block(p.env)))? }
+    }
+    match result { .Ok(code) => code, .Err(e) => { warn("could not run ${p.path}: ${e.show()}"); 1 } }
+}

@@ -1,0 +1,44 @@
+namespace poracode_cli
+
+priv fn run_command(command: Command) -> i64 needs { Sys } {
+    match command {
+        .Hello => { say_line(wire.hello(HELPER_NAME, HELPER_VERSION, PROTOCOL_VERSION)); 0 },
+        .Version(json) => { say_line(if json { version_json().pretty() } else { release_version() ?? "$HELPER_NAME $HELPER_VERSION" }); 0 },
+        .Help => { say(usage()); 0 },
+        .Status(o) => run_status(o),
+        .ServiceStatus(o) => run_service_status(o),
+        .ServiceUninstall(o) => run_service_uninstall(o),
+        .Backup(o) => run_backup(o),
+        .Doctor(o) => run_doctor(o),
+        .Logs(o) => run_logs(o),
+        .Serve(o) => run_serve(o),
+        .Relay(o) => run_relay(o),
+        .Pair(o) => run_pair(o),
+        .Stop(o) => run_stop(o),
+        .Up(o) => run_up(o),
+        .Update(o) => run_update(o),
+        .Uninstall(o) => run_uninstall(o),
+        .Upgrade(o) => run_upgrade(o)
+    }
+}
+
+pub fn run(args: Vec<str>) -> i64 needs { Sys } {
+    let headless = setting("PORACODE_HEADLESS_SERVER") == Option.Some("1")
+    let command = parse_args(args.clone(), headless) catch {
+        Failure { text } => {
+            if run_server_cli(args) is .Some(code) { return code }
+            warn(text)
+            warn_text(usage())
+            return 2
+        }
+    }
+    run_command(command)
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Clock } {
+    provide { Os, oscrypto.Native } {
+        let _ = Os.begin()
+        // The code of a Windows program can be larger than one byte.
+        Os.exit(run(std.os.args()).to_u32())
+    }
+}
