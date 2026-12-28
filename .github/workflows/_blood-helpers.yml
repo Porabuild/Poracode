@@ -20,20 +20,6 @@ on:
         required: false
       APPLE_TEAM_ID:
         required: false
-      AZURE_TENANT_ID:
-        required: false
-      AZURE_CLIENT_ID:
-        required: false
-      AZURE_CLIENT_SECRET:
-        required: false
-      AZURE_SIGNING_ENDPOINT:
-        required: false
-      AZURE_SIGNING_ACCOUNT_NAME:
-        required: false
-      AZURE_SIGNING_CERT_PROFILE:
-        required: false
-      AZURE_SIGNING_PUBLISHER_NAME:
-        required: false
 
 permissions:
   contents: read
@@ -138,17 +124,6 @@ jobs:
           xcrun notarytool submit tmp/blood.zip --wait --output-format json \
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
           node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
-      - name: Authenticode sign every Windows binary including execd-v1.exe
-        if: inputs.release && runner.os == 'Windows'
-        env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_SIGNING_ACCOUNT_NAME }}
-          AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
-          AZURE_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_SIGNING_PUBLISHER_NAME }}
-        run: node scripts/sign-windows-blood.mjs
       - name: Verify the staged bundle with the host resolver
         run: python scripts/build-blood-helpers.py --verify-staged
       - name: Freeze the verified resource tree

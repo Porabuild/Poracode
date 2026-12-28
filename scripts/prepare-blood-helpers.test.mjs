@@ -24,11 +24,6 @@ import {
   validateBloodHello,
 } from "./prepare-blood-helpers.mjs";
 import { signMacBlood, verifyMacCodeSignature, verifySignature } from "./sign-mac-execd.mjs";
-import {
-  signWindowsBlood,
-  windowsBloodImages,
-  windowsSigningOptions,
-} from "./sign-windows-blood.mjs";
 import { installBlood } from "./install-blood-helpers.mjs";
 import { buildElectronBuilderConfig } from "./build-desktop-artifact.mjs";
 import { affectsBloodHelpers } from "./ci-change-scope.mjs";
@@ -219,7 +214,7 @@ void test("each system ships exactly the programs it can run", () => {
   assert.throws(() => blood.layout("win32", ["arm64"]));
 });
 
-void test("a Windows package adds the WSL programs of both Linux archives and signs only its own", async (t) => {
+void test("a Windows package adds the WSL programs of both Linux archives", (t) => {
   const root = scratch(t);
   archive(root, "win32", "x64");
   for (const arch of ["x64", "arm64"]) archive(root, "linux", arch);
@@ -234,15 +229,6 @@ void test("a Windows package adds the WSL programs of both Linux archives and si
       ["arm64", "x64"].map((arch) => `wsl-helpers/${slot}/linux-${arch}/poracode-${slot}`),
     ),
   );
-  const signed = [];
-  await signWindowsBlood(
-    dest,
-    (path) => appendFileSync(path, "signed"),
-    (path) => signed.push(path),
-  );
-  assert.deepEqual(signed, windowsBloodImages(dest));
-  assert.equal(signed.length, 10);
-  assert.equal(checkBlood(dest, "win32", ["x64"]).length, 16);
   // One missing program refuses the whole package.
   rmSync(guest[0]);
   assert.throws(() => checkBlood(dest, "win32", ["x64"]));
@@ -322,33 +308,19 @@ void test("macOS signs all nine files and refreshes the byte inventory", (t) => 
   );
 });
 
-void test("Windows uses signed GUI programs without a console and rejects a missing signature", async (t) => {
+void test("Windows uses GUI programs without a console and rejects changed bytes", (t) => {
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
-  assert.throws(() => windowsSigningOptions({}), /Missing Azure/u);
-  const signed = [];
-  await signWindowsBlood(
-    root,
-    (path) => appendFileSync(path, "signed"),
-    (path) => signed.push(path),
-  );
-  assert.equal(signed.length, 10);
-  assert.deepEqual(checkBlood(root, "win32", ["x64"]), signed);
-  await assert.rejects(
-    signWindowsBlood(
-      root,
-      () => {},
-      () => {
-        throw new Error("no signature");
-      },
-    ),
-    /no signature/u,
-  );
+  const files = checkBlood(root, "win32", ["x64"]);
+  assert.equal(files.length, 10);
   for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
     assert.throws(() => checkLinks(file, "win32", "x64", slot), /GUI image/u);
+    rmSync(file);
   }
+  appendFileSync(files[0], "changed");
+  assert.throws(() => checkBlood(root, "win32", ["x64"]), /Wrong Blood size/u);
   assert(!existsSync(join(root, "execd", "win32-arm64")));
 });
 
@@ -415,7 +387,7 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   const resolver = build.steps.findIndex((step) =>
     step.run?.includes("build-blood-helpers.py --verify-staged"),
   );
-  assert(resolver > build.steps.findIndex((step) => step.run?.includes("sign-windows-blood.mjs")));
+  assert(resolver > build.steps.findIndex((step) => step.run?.includes("sign-mac-execd.mjs")));
   assert(resolver < build.steps.findIndex((step) => step.run?.includes("tar -cf")));
   const ci = workflow("ci").jobs;
   assert(
@@ -442,6 +414,9 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   assert.equal(ci.blood_helpers.secrets, undefined);
   assert.equal(workflow("release-nightly").jobs.blood_helpers.with.release, true);
   assert.equal(workflow("release").jobs.blood_helpers, undefined);
+  // Windows programs ship unsigned. A step that needs a certificate stops the whole Nightly.
+  for (const name of ["_blood-helpers", "_build", "_server-artifact", "release-nightly"])
+    assert.doesNotMatch(JSON.stringify(workflow(name)), /AZURE_|sign-windows/u);
   for (const job of [
     workflow("_build").jobs.build,
     workflow("_build").jobs.mac_prepare,

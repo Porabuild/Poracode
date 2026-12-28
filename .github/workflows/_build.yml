@@ -38,8 +38,6 @@ on:
         required: false
       SENTRY_AUTH_TOKEN:
         required: false
-      AZURE_SIGNING_PUBLISHER_NAME:
-        required: false
 
 permissions:
   contents: read
@@ -549,11 +547,9 @@ jobs:
       - name: Verify the packaged Blood helpers
         if: inputs.channel == 'nightly'
         shell: bash
-        env:
-          AZURE_SIGNING_PUBLISHER_NAME: ${{ matrix.platform == 'win' && secrets.AZURE_SIGNING_PUBLISHER_NAME || '' }}
         run: |
           if [ "${{ matrix.platform }}" = win ]; then
-            node scripts/sign-windows-blood.mjs release/win-unpacked/resources/blood-helpers
+            node scripts/prepare-blood-helpers.mjs --check release/win-unpacked/resources/blood-helpers
             node scripts/prepare-blood-helpers.mjs --check-host release/win-unpacked/resources
           else
             node scripts/prepare-blood-helpers.mjs --check release/linux*-unpacked/resources/blood-helpers
