@@ -233,16 +233,61 @@ fn is_gone(script: &str) -> bool {
     missing(Path::new(script)) && missing(Path::new(&script.replace(r"\\", r"\")))
 }
 
+/// Whether `hook` has at least one command field and every one satisfies `predicate`.
+fn all_hook_commands(hook: &Value, mut predicate: impl FnMut(&str) -> bool) -> bool {
+    let mut commands = ["command", "bash", "powershell"]
+        .into_iter()
+        .filter_map(|key| hook[key].as_str())
+        .peekable();
+    commands.peek().is_some() && commands.all(&mut predicate)
+}
+
 /// Whether every command of `hook` runs a forwarder that is no longer there.
 fn forwarder_is_gone(hook: &Value, managed: &Regex) -> bool {
-    let commands: Vec<&str> = ["command", "bash", "powershell"]
-        .iter()
-        .filter_map(|key| hook[*key].as_str())
-        .collect();
-    !commands.is_empty()
-        && commands
-            .iter()
-            .all(|command| forwarder_path(command, managed).is_some_and(is_gone))
+    all_hook_commands(hook, |command| {
+        forwarder_path(command, managed).is_some_and(is_gone)
+    })
+}
+
+/// Whether `script` is an absolute path to a retired pre-rebrand Lightcode
+/// plugin script (`.../plugins/lightcode/scripts/on-*.mjs`). Unlike
+/// `agent-plugins/` forwarders, no current channel writes or refreshes these
+/// scripts, so leftover entries are cleared even when the old `.mjs` files
+/// remain on disk.
+fn is_retired_lightcode_script(script: &str) -> bool {
+    if !Path::new(script).is_absolute() {
+        return false;
+    }
+    let mut parts = script
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .rev();
+    let (Some(file), Some("scripts"), Some("lightcode"), Some("plugins")) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    file.strip_prefix("on-")
+        .and_then(|rest| rest.strip_suffix(".mjs"))
+        .is_some_and(|stem| {
+            !stem.is_empty()
+                && stem
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+}
+
+/// Whether `command` runs only a retired Lightcode plugin script via `node`.
+fn is_retired_lightcode_command(command: &str) -> bool {
+    matches!(
+        words(command).as_deref(),
+        Some([node, script]) if program(node) == "node" && is_retired_lightcode_script(script.text)
+    )
+}
+
+/// Whether every command of `hook` runs a retired Lightcode plugin script.
+fn is_retired_lightcode_hook(hook: &Value) -> bool {
+    all_hook_commands(hook, is_retired_lightcode_command)
 }
 
 /// Picks the hooks an edit takes out.
@@ -429,13 +474,19 @@ fn take_out(path: &Path, file: &HookFile, unwanted: Unwanted<'_>) -> Result<bool
 /// Removes this host's hooks from the file at `path`, if it has any.
 pub(super) fn clear(path: &Path, file: &HookFile, kind: &str) -> Result<(), String> {
     let managed = managed(kind)?;
-    take_out(path, file, &|hook| runs_forwarder(hook, &managed)).map(|_| ())
+    take_out(path, file, &|hook| {
+        runs_forwarder(hook, &managed) || is_retired_lightcode_hook(hook)
+    })
+    .map(|_| ())
 }
 
-/// Removes the app's hooks whose forwarder no longer exists, and no others.
+/// Removes the app's hooks whose forwarder no longer exists, as well as retired
+/// Lightcode plugin script entries, and no others.
 pub(super) fn repair(path: &Path, file: &HookFile, kind: &str) -> Result<bool, String> {
     let managed = managed(kind)?;
-    take_out(path, file, &|hook| forwarder_is_gone(hook, &managed))
+    take_out(path, file, &|hook| {
+        forwarder_is_gone(hook, &managed) || is_retired_lightcode_hook(hook)
+    })
 }
 
 /// Replaces the file in one step, keeping its permissions. A link is written

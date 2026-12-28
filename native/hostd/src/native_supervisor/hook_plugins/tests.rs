@@ -398,3 +398,134 @@ fn only_a_host_with_an_app_root_in_the_home_repairs_at_start() {
         home.join(".poracode-smoke/run/data.host-v1")
     ));
 }
+
+#[test]
+fn retired_lightcode_plugin_scripts_are_removed_even_when_still_on_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plugins = plugins(dir.path());
+    let home = dir.path().join("home");
+    let scripts_dir = home.join(".claude/plugins/lightcode/scripts");
+
+    let script = |name: &str| {
+        let path = scripts_dir.join(name);
+        seed(&path, "// still on disk\n");
+        path
+    };
+    let on_post_tool = script("on-post-tool-use.mjs")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let on_stop = script("on-stop.mjs");
+    let on_notif = script("on-notification.mjs")
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let settings = home.join(".claude/settings.json");
+    let stop_cmd = format!("node.exe '{}'", on_stop.display());
+    seed(
+        &settings,
+        &format!(
+            "\u{feff}{{\n  \"zeta\": {{ \"keep\":  [1,2] }},\n  \"model\": \"sonnet\",\n  \"hooks\": {},\n  \"enabledPlugins\": {{ \"example\": true }}\n}}\n",
+            json!({
+                "Notification": [
+                    {
+                        "matcher": "idle_prompt",
+                        "hooks": [
+                            { "type": "command", "command": format!("node \"{on_notif}\"") }
+                        ]
+                    }
+                ],
+                "PostToolUse": [
+                    {
+                        "hooks": [
+                            { "type": "command", "command": format!("node \"{on_post_tool}\"") }
+                        ]
+                    }
+                ],
+                "Stop": [
+                    {
+                        "hooks": [
+                            { "type": "command", "command": stop_cmd }
+                        ]
+                    }
+                ]
+            })
+        ),
+    );
+
+    assert_eq!(plugins.repair_dead(), std::slice::from_ref(&settings));
+    let raw = std::fs::read_to_string(&settings).expect("read");
+    assert!(raw.starts_with('\u{feff}'), "BOM should be preserved");
+    assert!(
+        raw.contains(r#""zeta": { "keep":  [1,2] }"#),
+        "unrelated formatting should be preserved: {raw}"
+    );
+    let after: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).expect("json");
+    assert_eq!(after["model"], "sonnet");
+    assert_eq!(after["enabledPlugins"]["example"], true);
+    assert!(
+        after.get("hooks").is_none(),
+        "empty hooks object should be removed: {after}"
+    );
+    // Running again is a no-op.
+    assert!(plugins.repair_dead().is_empty());
+}
+
+#[test]
+fn retired_lightcode_cleanup_preserves_user_hooks_and_respects_claude_config_dir() {
+    std::thread_local! {
+        static CLAUDE_DIR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let custom_config = dir.path().join("custom-claude");
+    let on_stop = custom_config.join("plugins/lightcode/scripts/on-stop.mjs");
+    seed(&on_stop, "// still on disk\n");
+    let on_stop_str = on_stop.to_string_lossy().replace('\\', "/");
+
+    let other_plugin = custom_config
+        .join("plugins/other/scripts/on-stop.mjs")
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let settings = custom_config.join("settings.json");
+    let expected: Vec<Value> = [
+        "say done".to_owned(),
+        format!("node \"{on_stop_str}\" && say done"),
+        format!("node \"{other_plugin}\""),
+        "node \"plugins/lightcode/scripts/on-stop.mjs\"".to_owned(),
+        "node \"~/.claude/plugins/lightcode/scripts/on-stop.mjs\"".to_owned(),
+    ]
+    .into_iter()
+    .map(|command| json!({ "type": "command", "command": command }))
+    .collect();
+    let mut stop_hooks = expected.clone();
+    stop_hooks.push(json!({
+        "type": "command",
+        "command": format!("node \"{}\"", on_stop.display())
+    }));
+    seed(
+        &settings,
+        &json!({
+            "hooks": {
+                "Stop": [{ "hooks": stop_hooks }]
+            }
+        })
+        .to_string(),
+    );
+
+    let mut plugins = plugins(dir.path());
+    plugins.variable = |name| {
+        (name == "CLAUDE_CONFIG_DIR")
+            .then(|| CLAUDE_DIR.with_borrow(Clone::clone))
+            .flatten()
+    };
+    CLAUDE_DIR.set(Some(custom_config.to_string_lossy().into_owned()));
+    let repaired = plugins.repair_dead();
+    let _ = CLAUDE_DIR.take();
+
+    assert_eq!(repaired, std::slice::from_ref(&settings));
+    assert_eq!(
+        json_file(&settings),
+        json!({ "hooks": { "Stop": [{ "hooks": expected }] } })
+    );
+}
