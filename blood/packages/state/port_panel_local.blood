@@ -1,0 +1,252 @@
+/// Authority-scoped state for the managed local Ports panel. Listeners can
+/// only be discovered or terminated by the managed local owner through typed
+/// requests; the panel never probes, scans, or touches a process itself.
+namespace state
+
+/// Kind of a local command addressed to the managed owner.
+@derive(Copy, Eq)
+pub enum PortPanelLocalCommandKind { List, Close }
+
+/// Authority of the managed local owner. Commands carry this exact identity
+/// plus the session revision and epoch; late completions for an old authority
+/// are ignored.
+pub struct PortPanelLocalOwner {
+    pub managed: bool = false
+    pub host: str = ""
+    pub client: str = ""
+    pub epoch: u64 = 0
+    pub session_revision: u64 = 0
+}
+
+/// A local owner may receive listener commands only when it is the managed
+/// owner and has a stable host identity.
+pub fn PortPanelLocalOwner.valid(o: PortPanelLocalOwner) -> bool {
+    o.managed && !o.host.is_empty()
+}
+
+/// Exact stable listener identity sent to the managed owner for termination.
+pub struct PortPanelLocalTarget {
+    pub port: u64 = 0
+    pub address: str = ""
+    pub pid: u64 = 0
+    pub process_started_at: str = ""
+}
+
+/// True when the target has every field required by the owner's close schema.
+pub fn PortPanelLocalTarget.valid(t: PortPanelLocalTarget) -> bool {
+    t.port >= 1 && t.port <= 65535 && !t.address.is_empty() && t.pid >= 5 &&
+        !t.process_started_at.is_empty()
+}
+
+/// Stable textual identity for one listener owner snapshot.
+pub fn PortPanelLocalTarget.identity(t: PortPanelLocalTarget) -> str {
+    "${t.address}:${t.port}:${t.pid}:${t.process_started_at}"
+}
+
+/// Exact JSON payload accepted by the managed owner's close-port command.
+pub fn PortPanelLocalTarget.payload(t: PortPanelLocalTarget) -> str {
+    "{\"port\":${t.port},\"address\":${std.json.encode(t.address)},\"pid\":${t.pid},\"processStartedAt\":${std.json.encode(t.process_started_at)}}"
+}
+
+/// A local-only command addressed to the managed owner.
+pub struct PortPanelLocalRequest {
+    pub id: u64 = 0
+    pub owner: PortPanelLocalOwner = PortPanelLocalOwner {}
+    pub kind: PortPanelLocalCommandKind = .List
+    pub target: PortPanelLocalTarget = PortPanelLocalTarget {}
+}
+
+/// Open local context menu with the captured listener and anchor position.
+pub struct PortPanelLocalMenu {
+    pub port: protocol.PortPanelLocalPort = protocol.PortPanelLocalPort {}
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+/// State of the local listeners panel.
+pub struct PortPanelLocal {
+    pub owner: PortPanelLocalOwner = PortPanelLocalOwner {}
+    pub active: bool = false
+    pub can_open_in_app: bool = false
+    pub ports: Option<Vec<protocol.PortPanelLocalPort>> = .None
+    pub notice: PortPanelMessage = PortPanelMessage {}
+    pub loading: bool = false
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+    pub refresh_seen: u64 = 0
+    pub closing: bool = false
+    pub menu: Option<PortPanelLocalMenu> = .None
+    pub confirm: Option<protocol.PortPanelLocalPort> = .None
+    pub effects: Vec<PortPanelEffect> = []
+    pub toasts: Vec<PortPanelToast> = []
+    priv next_request: u64 = 0
+    priv next_effect: u64 = 0
+    priv pending: Vec<PortPanelLocalRequest> = []
+    priv list_inflight: u64 = 0
+    priv close_inflight: u64 = 0
+    priv pending_copy: u64 = 0
+    priv pending_open: u64 = 0
+}
+
+/// Create an idle local panel.
+pub fn PortPanelLocal.new() -> PortPanelLocal { PortPanelLocal {} }
+
+/// Format a listener address like the reference panel, bracketing IPv6.
+pub fn port_panel_local_address(address: str, port: u64) -> str {
+    if address.contains(":") { return "[$address]:$port" }
+    "$address:$port"
+}
+
+/// Project a listener into its exact closable target, or None when its owner
+/// cannot be safely identified.
+pub fn port_panel_local_target(port: protocol.PortPanelLocalPort) -> Option<PortPanelLocalTarget> {
+    if !port.can_close { return .None }
+    let pid = port.pid ?? 0u64
+    let .Some(started) = port.process_started_at else { return .None }
+    let target = PortPanelLocalTarget {
+        port: port.port, address: port.address.clone(), pid, process_started_at: started.clone()
+    }
+    if !target.valid() { return .None }
+    .Some(target)
+}
+
+/// True when closing this listener is enabled for the user.
+pub fn port_panel_local_port_closable(port: protocol.PortPanelLocalPort) -> bool {
+    port_panel_local_target(port).is_some()
+}
+
+priv fn port_panel_local_port(l: PortPanelLocal, index: u64) -> Option<protocol.PortPanelLocalPort> {
+    let .Some(rows) = l.ports.clone() else { return .None }
+    if index >= rows.len() { return .None }
+    .Some(rows[index].clone())
+}
+
+priv fn port_panel_local_push_toast(mut l: PortPanelLocal, level: PortPanelToastLevel, key: str, text: str) {
+    l.toasts.push(PortPanelToast { level, key: key.clone(), text: text.clone() })
+}
+
+priv fn port_panel_local_reset(mut l: PortPanelLocal) {
+    l.generation += 1
+    l.pending.clear()
+    l.list_inflight = 0
+    l.close_inflight = 0
+    l.ports = .None
+    l.notice = PortPanelMessage {}
+    l.loading = false
+    l.closing = false
+    l.menu = .None
+    l.confirm = .None
+    l.effects.clear()
+    l.toasts.clear()
+    l.pending_copy = 0
+    l.pending_open = 0
+}
+
+priv fn port_panel_local_start_list(mut l: PortPanelLocal) {
+    if !l.active || !l.owner.valid() { return }
+    let kept: Vec<PortPanelLocalRequest> = []
+    for request in l.pending {
+        if request.kind == .List { continue }
+        kept.push(request.clone())
+    }
+    l.pending = move kept
+    l.generation += 1
+    l.next_request += 1
+    let id = l.next_request
+    l.list_inflight = id
+    l.loading = true
+    l.pending.push(PortPanelLocalRequest { id, owner: l.owner.clone(), kind: .List })
+    l.revision += 1
+}
+
+/// Activation, local browser capability and refresh version for one update.
+@derive(Copy)
+pub struct PortPanelLocalUpdate {
+    pub active: bool = true
+    pub can_open_in_app: bool = false
+    pub refresh_version: u64 = 0
+}
+
+/// Bind authority, activation and header refresh. A new owner resets cached
+/// listeners; an activation or refresh requests one fresh owner scan.
+pub fn PortPanelLocal.update(
+    mut l: PortPanelLocal,
+    owner: PortPanelLocalOwner,
+    update: PortPanelLocalUpdate,
+) {
+    l.can_open_in_app = update.can_open_in_app
+    if !update.active {
+        if l.active || l.loading || l.list_inflight != 0 || l.close_inflight != 0 || !l.pending.is_empty() {
+            l.leave()
+        }
+        return
+    }
+    let owner_changed = l.owner.managed != owner.managed || l.owner.host != owner.host ||
+        l.owner.client != owner.client || l.owner.epoch != owner.epoch ||
+        l.owner.session_revision != owner.session_revision
+    let was_active = l.active
+    if owner_changed || !was_active {
+        if owner_changed {
+            port_panel_local_reset(mut l)
+            l.owner = owner.clone()
+        }
+        l.active = true
+        l.refresh_seen = update.refresh_version
+        l.revision += 1
+        if l.owner.valid() { port_panel_local_start_list(mut l) }
+        return
+    }
+    if update.refresh_version != l.refresh_seen {
+        l.refresh_seen = update.refresh_version
+        if l.owner.valid() { port_panel_local_start_list(mut l) }
+    }
+}
+
+/// Leave/unmount the local panel and drop all transient state.
+pub fn PortPanelLocal.leave(mut l: PortPanelLocal) {
+    let had = l.active || l.loading || l.list_inflight != 0 || l.close_inflight != 0 ||
+        !l.pending.is_empty() || l.ports.is_some()
+    port_panel_local_reset(mut l)
+    l.active = false
+    if had { l.revision += 1 }
+}
+
+/// Retry the last failed scan through the same managed owner.
+pub fn PortPanelLocal.retry(mut l: PortPanelLocal) -> bool {
+    if !l.active || !l.owner.valid() { return false }
+    port_panel_local_start_list(mut l)
+    true
+}
+
+/// Consume the next local command for delivery to the managed owner.
+pub fn PortPanelLocal.take_request(mut l: PortPanelLocal) -> Option<PortPanelLocalRequest> {
+    if l.pending.is_empty() { return .None }
+    l.pending.try_remove(0)
+}
+
+/// Complete the current listener scan. Superseded or foreign replies are
+/// ignored and never replace the current list.
+pub fn PortPanelLocal.complete_list(mut l: PortPanelLocal, id: u64, raw: str) -> bool {
+    if id == 0 || l.list_inflight != id { return false }
+    l.list_inflight = 0
+    l.loading = false
+    let parsed: Option<Vec<protocol.PortPanelLocalPort>> = try protocol.port_panel_parse_local_ports(raw)
+    if parsed is .Some(rows) {
+        l.ports = .Some(move rows)
+        l.notice = PortPanelMessage {}
+    } else {
+        l.notice = PortPanelMessage { text: "Request failed" }
+    }
+    l.revision += 1
+    true
+}
+
+/// Fail the current listener scan while keeping any previous live rows.
+pub fn PortPanelLocal.fail_list(mut l: PortPanelLocal, id: u64, message: str) -> bool {
+    if id == 0 || l.list_inflight != id { return false }
+    l.list_inflight = 0
+    l.loading = false
+    l.notice = PortPanelMessage { text: if message.is_empty() { "Request failed" } else { message.clone() } }
+    l.revision += 1
+    true
+}

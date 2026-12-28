@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      211 of 813 |     141 |     461 |
-| Reference suites                       |    172 of 1,510 |     114 |   1,224 |
-| Individual test declarations           | 2,020 of 14,739 |         |         |
+| Feature inventory                      |      216 of 813 |     140 |     457 |
+| Reference suites                       |    174 of 1,510 |     115 |   1,221 |
+| Individual test declarations           | 2,040 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ On macOS arm64, `cd blood && blood pkg fetch --offline --frozen && blood load . 
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- Ports on the local managed desktop and paired forwarding on the selected remote owner. The 0.0.25 build produced 18,890,277 desktop bytes and 14,228,007 Wasm bytes. `tmp/blood/ports24-release.log` includes `blood check`, zero lint, 100 guarded checks, 33 + 11 browser cases, `python3 blood/tests/local_ports.py --device` and `python3 blood/tests/managed.py --window`. A disposable loopback HTTP service received the phone's authenticated test request through a real Rust forward and was stopped. The listener test checks only its own children, including stale identities and a process which declines SIGTERM. The fixture-only macOS commands passed to the Electron screenshot process report two synthetic services. Reference captures for this panel require a dedicated `python3 blood/scripts/visual_parity.py --scene ports ports-actions` launch. `tmp/pr-shots/blood-ports/{review.md,sheets,after}` records full-frame uidiff measurements and residual differences. The application browser and the inbound managed IPC port broker still need integration. The desktop currently offers the system browser for local rows. The narrower desktop drawer deliberately keeps listener addresses readable. No phone layout is used there.
 
 - Draft presentation controls use a single current-mode button below 768 CSS pixels on the PWA. At 768 and above the browser has a labeled tab list. Desktop retains both tabs at 390. A stale selection event cannot change the active host or WSL distribution. The compact tap changes mode without a picker. The desktop controls retain their names through the native control-tree export. `tmp/blood/presentation23-c.log` records 37 guarded checks, 3 Chromium cases, zero lint, and 18,657,333 desktop bytes and 14,046,717 Wasm bytes on macOS. The earlier reference checks include the four presentation cases and five draft cases. `tmp/pr-shots/blood-presentation/{review.md,sheets,after}` covers 44 final uidiff reports in both themes with the two breakpoints. No Chat, CLI, or Thread mode control is missing or extra. The full viewport still exits 2. Exact model-family mapping, preference restoration and missing runtime installation across a surface switch remain open.
 

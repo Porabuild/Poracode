@@ -6,6 +6,7 @@ namespace app_web
 pub fn hold(handle: u64, x: f32, y: f32, activate: bool) -> u64 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
     defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.ports.open {return port_context(mut s,x,y,activate)}
     if !s.model.git.visible || s.model.git.dialog != .Closed || s.model.explorer.dialog != .Closed ||
         !x.is_finite() || !y.is_finite() { return 0 }
     let root = ui_app.workspace_id()
@@ -41,6 +42,31 @@ pub fn hold(handle: u64, x: f32, y: f32, activate: bool) -> u64 {
             invalidate_frame(mut s)
         }
         return id ^ revision
+    }
+    0
+}
+
+priv fn port_context(mut s:State,x:f32,y:f32,activate:bool) -> u64 {
+    let p=s.model.ports
+    if !p.owns(s.model.connection) || p.local || p.modal() || !x.is_finite() || !y.is_finite() ||
+        s.model.navigation.menu!=.Closed || s.model.composer.menu!=.Closed {return 0}
+    let surface=ui.Id.root().child("surface")
+    for item in s.surface.controls {
+        if item.role!=7u8 || (item.flags&ui.DISABLED)!=0 || x<item.x || y<item.y ||
+            x>=item.x+item.w || y>=item.y+item.h {continue}
+        for parent in [surface,surface.child("workspace"),surface.child("ports-drawer").child("place").child("panel")] {
+            let rows=parent.child("ports").child("panel").child("body").child("active")
+            for i in 0..p.remote_view.forward_rows.len() {
+                if rows.index(i).child("row").child("target").bits!=item.id {continue}
+                let token=item.id ^ p.revision
+                if activate {
+                    let command=state.PortTarget {revision:p.revision,operation:.Menu,index:i,x:x.to_f64(),y:y.to_f64()}
+                    s.model.port_action(.Act(command))
+                    invalidate_frame(mut s)
+                }
+                return token
+            }
+        }
     }
     0
 }

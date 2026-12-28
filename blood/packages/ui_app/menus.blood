@@ -2,6 +2,7 @@ namespace ui_app
 
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
     if !s.quick_drawing {
+        if s.ports.open {s.ports.set_size(compact(s.surface,scene.slab.v.vw),s.catalog)}
         if s.navigation.expanded_overlay && (scene.slab.v.vw>=890.0 || compact(s.surface,scene.slab.v.vw)) {
             s.navigation.expanded_overlay=false
         }

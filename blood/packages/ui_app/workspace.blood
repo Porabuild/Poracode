@@ -94,6 +94,11 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         editor_surface(s,mut v)
         return
     }
+    if small && s.ports.open {
+        ports_content(s,mut v,width)
+        ports_layers(s,mut v)
+        return
+    }
     if small && s.workflow.open { workflow_view(s,mut v,width) }
     else if small && s.git.visible { mobile_workspace(s, mut v) }
     else if !editing && s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
@@ -140,11 +145,13 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             }
             if panel>0.0 && s.workflow.open && !usage { workflow_view(s,mut v,panel) }
             else if usage && panel>0.0 {usage_rail_panel(s,mut v,panel)}
+            else if s.ports.open && panel>0.0 {ports_content(s,mut v,panel)}
             else if panel > 0.0 { git_panel(s, mut v, panel) }
         }
         if panel==0.0 {
             if usage {usage_rail_overlay(s,mut v)}
             else if s.workflow.open {workflow_view(s,mut v,width)}
+            else if s.ports.open {ports_drawer(s,mut v)}
             else if s.git.visible {git_overlay(s,mut v)}
         }
         if s.usage_rail.chooser {usage_rail_host(s,mut v)}
@@ -177,5 +184,6 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     else if s.git.dialog != .Closed { git_dialog(s, mut v) }
     else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
     else if s.composer.menu!=.Closed {choose_menu(s,mut v)}
+    else if s.ports.open && (s.ports.modal() || !s.ports.toast.is_empty()) {ports_layers(s,mut v)}
     else {voice_feedback(s,mut v,t)}
 }

@@ -1,7 +1,7 @@
 namespace shell_desktop
 
 priv fn launch() -> u8
-    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, Microphone, std.tasks.Tasks }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let args = std.os.args()
     let options = hero.capture.Options.parse(args, "workspace") catch { hero.capture.Error { .. } => fail .Install }
@@ -57,7 +57,7 @@ priv fn refused(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, Microphone, std.tasks.PoolTasks } {
+    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks } {
         launch() catch {
             Startup.AlreadyOwned => refused("The profile is in use by another host.")
             Startup.Credentials => refused("The profile credential could not be verified.")

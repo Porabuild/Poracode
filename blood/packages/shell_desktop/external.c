@@ -89,6 +89,32 @@ static uint32_t open_link(const uint8_t *input, size_t count) {
 #endif
 }
 
+// Listener addresses come from the local kernel. Accept only the
+// numeric HTTP origin produced by the device worker, without a path.
+uint32_t pc_open_listener(const uint8_t *input, size_t count) {
+    if (!input || count < 10 || count > 96 || !ascii_prefix(input,count,"http://")) return 0;
+    size_t i = 7;
+    int bracket = input[i] == '[';
+    if (bracket) ++i;
+    size_t start = i;
+    for (; i < count; ++i) {
+        uint8_t c = input[i];
+        if (bracket ? c == ']' : c == ':') break;
+        if ((c >= '0' && c <= '9') || c == '.') continue;
+        if (bracket && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':')) continue;
+        return 0;
+    }
+    if (i == start || i >= count) return 0;
+    if (bracket) ++i;
+    if (i >= count || input[i++]!=':' || count-i > 5) return 0;
+    unsigned port = 0;
+    for (; i < count; ++i) {
+        if (input[i] < '0' || input[i] > '9') return 0;
+        port = port*10 + input[i]-'0';
+    }
+    return port > 0 && port <= 65535 ? open_link(input,count) : 0;
+}
+
 uint32_t pc_open_https(const uint8_t *input, size_t count) {
     if (!input || count <= 8 || count > 2048 || memcmp(input, "https://", 8)) return 0;
     return open_link(input, count);

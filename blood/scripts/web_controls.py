@@ -20,6 +20,7 @@ def window(source, replace):
         radioGroup: field ? 0 : ((reserved >> 7) & 3) | ((reserved >> 10) & 4),
         familyInput: field && !!(reserved & 4096),
         callbackInput: field && !!(reserved & 16384),
+        heading: !field && !!(reserved & 2) && !!(reserved & 512),
         progressImage: !field && !!(reserved & 2) && !!(reserved & 16384),
         menuCommand: !field && !!(reserved & 32768),
         menuRadio: !field && !(reserved & 2) && !!(reserved & 16384),
@@ -36,6 +37,15 @@ def window(source, replace):
 
 def host(source, replace):
     source = 'import { installHolds } from "./compact.js";\nimport { fieldHitClip } from "./field-hit.js";\n' + source
+    # Refresh the name when one dialog directly replaces another, and
+    # keep the host fallback for untitled sheets and caller-named layers.
+    source = replace(source, "      const focusMoved = nextFocus !== prevFocus", """
+      if (wantModal && prevOverlayAriaLabel === null && accessOverlay.getAttribute?.('aria-labelledby') == null) {
+        const heading = frame.labels?.find(label => label.heading && label.overlay)
+        const title = heading?.name || heading?.value || 'Dialog'
+        if (accessOverlay.getAttribute?.('aria-label') !== title) accessOverlay.setAttribute?.('aria-label',title)
+      }
+      const focusMoved = nextFocus !== prevFocus""")
     source = replace(source, "    const hasTabIndex =", """
     cleanups.push(installHolds(surface, ui.port, () => {releasePointer();send(ev.cancel)}, () => send()))
     const hasTabIndex =""")

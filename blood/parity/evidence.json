@@ -15391,5 +15391,239 @@
         "cases": [12]
       }
     }
+  },
+  "forwarding-urls": {
+    "complete": true,
+    "features": ["pwa:src/renderer/pwa/portForward.ts"],
+    "implementation": [
+      "packages/protocol/port_panel.blood",
+      "packages/protocol/port_panel_responses.blood",
+      "packages/protocol/auth.blood",
+      "packages/state/ports.blood",
+      "packages/state/ports_actions.blood",
+      "packages/state/port_panel.blood",
+      "packages/state/port_panel_view.blood",
+      "packages/state/port_panel_forward.blood",
+      "packages/state/port_panel_commands.blood",
+      "packages/state/port_panel_results.blood"
+    ],
+    "checks": [
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: isDirectEndpoint accepts direct HTTP",
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: isDirectEndpoint rejects HTTPS",
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: isDirectEndpoint rejects relay paths",
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: raw TCP URL formats IPv4 host",
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: raw TCP URL brackets expanded IPv6",
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: raw TCP URL preserves bracketed IPv6",
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: enter URL keeps relay trailing slash base path",
+      "packages/protocol/port_panel_tests.blood#port panel URL helper: enter URL drops endpoint query parameters",
+      "packages/protocol/port_panel_tests.blood#every entry token byte",
+      "packages/state/port_panel_browser_tests.blood#a late entry or a mismatched",
+      "tests/ports-browser.test.mjs#paired desktop mints fresh links",
+      "tests/ports-browser.test.mjs#the phone uses a bottom",
+      "tests/ports-browser.test.mjs#long press on a compact forward",
+      "tests/ports-live.test.mjs#the paired phone creates"
+    ],
+    "suites": {
+      "src/renderer/pwa/portForward.test.ts": {
+        "digest": "2d1e9a02862bb2046efd931b3d49b7075d71cba96d1cba37604f92f2db2adfbc",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "paired-forwarding": {
+    "complete": true,
+    "features": ["http:ports-read", "http:port-forward", "http:port-enter", "http:port-unforward"],
+    "implementation": [
+      "packages/protocol/port_panel.blood",
+      "packages/protocol/port_panel_responses.blood",
+      "packages/protocol/auth.blood",
+      "packages/state/ports.blood",
+      "packages/state/ports_actions.blood",
+      "packages/state/port_panel.blood",
+      "packages/state/port_panel_view.blood",
+      "packages/state/port_panel_forward.blood",
+      "packages/state/port_panel_commands.blood",
+      "packages/state/port_panel_results.blood",
+      "packages/ui_app/ports.blood",
+      "packages/ui_app/ports_overlays.blood",
+      "packages/ui_app/ports_view.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/utility.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/app_web/browser/port-actions.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/compact.blood",
+      "packages/app_web/port_actions.blood",
+      "packages/app_web/edit.blood"
+    ],
+    "checks": [
+      "packages/state/port_panel_forward_tests.blood#port panel paired: loads detected ports and forwards one through the selected desktop client",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: active-forward actions stay separate from row open",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: lacks scope explains the limitation and sends no request",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: compact actions render in a bottom sheet",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: compact layout places refresh bottom left and forward bottom right",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: header refresh version reloads the list",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: missing enterPath keeps forward and warns without opening",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: host without browser capability warns on start",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: legacy browser support blocks enter links while raw forwarding works",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: definitive 503 on open stays listed and never falls back to raw HTTP",
+      "packages/state/port_panel_forward_tests.blood#port panel paired: direct endpoint copies enter link and raw address separately",
+      "packages/state/port_panel_browser_tests.blood#port panel paired: relay endpoint offers only the enter link",
+      "packages/state/port_panel_browser_tests.blood#port panel paired: unavailable browser forwarding writes nothing to clipboard",
+      "packages/state/port_panel_browser_tests.blood#port panel paired: browser open failure reports danger and keeps the forward",
+      "packages/protocol/port_panel_tests.blood#every entry token byte",
+      "packages/state/port_panel_browser_tests.blood#a late entry or a mismatched",
+      "packages/ui_app/ports_tests.blood#compact forwarding exposes",
+      "packages/ui_app/ports_tests.blood#header refresh and manual",
+      "packages/ui_app/ports_tests.blood#scope narrowing and session",
+      "packages/ui_app/ports_tests.blood#a document stays in the center",
+      "tests/ports-browser.test.mjs#paired desktop mints fresh links",
+      "tests/ports-browser.test.mjs#the phone uses a bottom",
+      "tests/ports-browser.test.mjs#long press on a compact forward",
+      "tests/ports-live.test.mjs#the paired phone creates"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.test.tsx": {
+        "digest": "be2165b5a91ea4b952c62889845bb5a0b4a31c0ca59dce6a76565da6a5475b42",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+      }
+    }
+  },
+  "ports-header": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/ports.blood",
+      "packages/state/ports_actions.blood",
+      "packages/state/port_panel.blood",
+      "packages/state/port_panel_view.blood",
+      "packages/ui_app/ports.blood",
+      "packages/ui_app/ports_overlays.blood",
+      "packages/ui_app/ports_view.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/utility.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/app_web/browser/port-actions.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/compact.blood",
+      "packages/app_web/port_actions.blood",
+      "packages/app_web/edit.blood"
+    ],
+    "checks": [
+      "packages/state/port_panel_tests.blood#port panel header actions use the shared chrome store",
+      "packages/ui_app/ports_tests.blood#compact forwarding exposes",
+      "packages/ui_app/ports_tests.blood#header refresh and manual",
+      "packages/ui_app/ports_tests.blood#scope narrowing and session",
+      "packages/ui_app/ports_tests.blood#a document stays in the center",
+      "tests/ports-browser.test.mjs#paired desktop mints fresh links",
+      "tests/ports-browser.test.mjs#the phone uses a bottom",
+      "tests/ports-browser.test.mjs#long press on a compact forward",
+      "tests/ports-live.test.mjs#the paired phone creates"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/parts/PortsPanelHeaderActions.test.tsx": {
+        "digest": "d5581a9a4501ea6a4004ef81d70446eeddff511194194dcc088b37c39e4cd65e",
+        "cases": [1]
+      }
+    }
+  },
+  "desktop-listener-ownership": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/port_panel.blood",
+      "packages/protocol/port_panel_responses.blood",
+      "packages/protocol/auth.blood",
+      "packages/state/ports.blood",
+      "packages/state/ports_actions.blood",
+      "packages/state/port_panel.blood",
+      "packages/state/port_panel_view.blood",
+      "packages/state/port_panel_local.blood",
+      "packages/state/port_panel_local_actions.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/local_ports.blood",
+      "packages/shell_desktop/local_ports.c",
+      "packages/shell_desktop/listeners_darwin.h",
+      "packages/shell_desktop/listeners_windows.h",
+      "packages/shell_desktop/listeners_linux.h",
+      "packages/shell_desktop/external.c",
+      "packages/ui_app/ports.blood",
+      "packages/ui_app/ports_overlays.blood",
+      "packages/ui_app/ports_view.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/utility.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/file_browser.blood"
+    ],
+    "checks": [
+      "packages/state/port_panel_tests.blood#port panel local: confirms termination, sends exact identity and reloads after success",
+      "packages/state/port_panel_tests.blood#port panel local: disables closing listeners whose owner cannot be safely identified",
+      "packages/state/port_panel_tests.blood#port panel local: failed close reports a warning, keeps live rows and reloads",
+      "packages/state/port_panel_tests.blood#port panel local: ignores older scan responses after a refresh",
+      "packages/state/port_panel_tests.blood#port panel local: scan errors surface and retry through the owner",
+      "packages/ui_app/ports_tests.blood#a managed listener requires",
+      "packages/shell_desktop/local_ports_tests.blood#a desktop listener projects",
+      "packages/shell_desktop/local_ports_tests.blood#a non-owner and a replaced",
+      "tests/local_ports.py#inspect(lib, p)",
+      "tests/listener_device.blood#the managed device adapter lists"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.test.tsx": {
+        "digest": "fa9796315d45e39d0d824d3a22eb2ec655f29c673e715c844bdc6c59ce6aed31",
+        "cases": [3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "desktop-listener-browser": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/port_panel.blood",
+      "packages/protocol/port_panel_responses.blood",
+      "packages/protocol/auth.blood",
+      "packages/state/ports.blood",
+      "packages/state/ports_actions.blood",
+      "packages/state/port_panel.blood",
+      "packages/state/port_panel_view.blood",
+      "packages/state/port_panel_local.blood",
+      "packages/state/port_panel_local_actions.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/local_ports.blood",
+      "packages/shell_desktop/local_ports.c",
+      "packages/shell_desktop/listeners_darwin.h",
+      "packages/shell_desktop/listeners_windows.h",
+      "packages/shell_desktop/listeners_linux.h",
+      "packages/shell_desktop/external.c",
+      "packages/ui_app/ports.blood",
+      "packages/ui_app/ports_overlays.blood",
+      "packages/ui_app/ports_view.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/utility.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/file_browser.blood"
+    ],
+    "checks": [
+      "packages/state/port_panel_tests.blood#port panel local: lists listeners without pairing and opens rows in the app browser",
+      "packages/state/port_panel_tests.blood#port panel local: context menu offers system and copy actions from right-click and overflow",
+      "packages/ui_app/ports_tests.blood#a managed listener requires",
+      "packages/shell_desktop/local_ports_tests.blood#a desktop listener projects",
+      "packages/shell_desktop/local_ports_tests.blood#a non-owner and a replaced",
+      "tests/local_ports.py#inspect(lib, p)",
+      "tests/listener_device.blood#the managed device adapter lists"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.test.tsx": {
+        "digest": "fa9796315d45e39d0d824d3a22eb2ec655f29c673e715c844bdc6c59ce6aed31",
+        "cases": [1, 2]
+      }
+    }
   }
 }

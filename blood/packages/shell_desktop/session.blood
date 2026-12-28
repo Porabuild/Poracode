@@ -191,7 +191,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
 }
 
 pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, FontInventory, Microphone, std.tasks.Tasks }
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, Installation, ui.WindowHost, Wake, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
     let options = hero.capture.Options.parse(std.os.args(), "workspace") catch { hero.capture.Error { .. } => fail .Install }
     if options.offscreen() {

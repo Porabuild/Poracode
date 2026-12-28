@@ -1,0 +1,295 @@
+namespace state
+
+/// Start (or idempotently re-mint) a forward for one detected or manual port.
+pub fn PortPanelForward.start_forward(mut f: PortPanelForward, mut c: Connection, target_port: u64) -> bool {
+    if target_port < 1 || target_port > 65535 { return false }
+    if !f.active || !port_panel_server_uses_ports(f.server) { return false }
+    if !port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) { return false }
+    if c.phase != .Live || f.busy_port != 0 { return false }
+    f.busy_port = target_port
+    f.revision += 1
+    let body = protocol.port_panel_forward_body(target_port) ?? ""
+    let token: Option<u64> = try c.request_json("port-forward", Command { body })
+    let .Some(value) = token else {
+        f.busy_port = 0
+        f.revision += 1
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_request_rejection(c, "port-forward"))
+        return false
+    }
+    let server_key = port_panel_forward_server_key(f)
+    f.jobs.push(PortPanelForwardJob {
+        token: value, kind: .Start, host: f.host.clone(), client: f.client.clone(),
+        endpoint: f.endpoint.clone(), epoch: f.epoch, server_key,
+        target_port
+    })
+    true
+}
+
+/// Open an active forward in the external browser using a fresh enter link.
+pub fn PortPanelForward.open_forward(mut f: PortPanelForward, mut c: Connection, forward_id: str) -> bool {
+    if forward_id.is_empty() || !f.active || !f.opening_id.is_empty() || !port_panel_forward_has(f, forward_id) {
+        return false
+    }
+    if !port_panel_server_uses_ports(f.server) { return false }
+    if !port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) { return false }
+    if c.phase != .Live { return false }
+    let .Some(server) = f.server.clone() else { return false }
+    if !server.browser_forward_available() {
+        port_panel_forward_push_toast(mut f, .Warning, "Browser forwarding isn't set up on this desktop.", "")
+        f.revision += 1
+        return false
+    }
+    f.opening_id = forward_id.clone()
+    f.revision += 1
+    let body = protocol.port_panel_id_body(forward_id) ?? ""
+    let token: Option<u64> = try c.request_json("port-enter", Command { body })
+    let .Some(value) = token else {
+        f.opening_id = ""
+        f.revision += 1
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_request_rejection(c, "port-enter"))
+        return false
+    }
+    let server_key = port_panel_forward_server_key(f)
+    f.jobs.push(PortPanelForwardJob {
+        token: value, kind: .Open, host: f.host.clone(), client: f.client.clone(),
+        endpoint: f.endpoint.clone(), epoch: f.epoch, server_key,
+        forward_id: forward_id.clone()
+    })
+    true
+}
+
+/// Stop one active forward on the paired host.
+pub fn PortPanelForward.stop_forward(mut f: PortPanelForward, mut c: Connection, forward_id: str) -> bool {
+    if forward_id.is_empty() || !f.active || !f.stopping_id.is_empty() || !port_panel_forward_has(f, forward_id) {
+        return false
+    }
+    if !port_panel_server_uses_ports(f.server) { return false }
+    if !port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) { return false }
+    if c.phase != .Live { return false }
+    f.stopping_id = forward_id.clone()
+    f.revision += 1
+    let body = protocol.port_panel_id_body(forward_id) ?? ""
+    let token: Option<u64> = try c.request_json("port-unforward", Command { body })
+    let .Some(value) = token else {
+        f.stopping_id = ""
+        f.revision += 1
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_request_rejection(c, "port-unforward"))
+        return false
+    }
+    let server_key = port_panel_forward_server_key(f)
+    f.jobs.push(PortPanelForwardJob {
+        token: value, kind: .Stop, host: f.host.clone(), client: f.client.clone(),
+        endpoint: f.endpoint.clone(), epoch: f.epoch, server_key,
+        forward_id: forward_id.clone()
+    })
+    true
+}
+
+/// Mint and copy a fresh enter link. Requires the host browser-forward
+/// capability before any request or clipboard effect is issued.
+pub fn PortPanelForward.copy_link(mut f: PortPanelForward, mut c: Connection, forward_id: str) -> bool {
+    if forward_id.is_empty() || !f.active || !f.copying_id.is_empty() || !port_panel_forward_has(f, forward_id) {
+        return false
+    }
+    if !port_panel_server_uses_ports(f.server) { return false }
+    if !port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) { return false }
+    if c.phase != .Live { return false }
+    let .Some(server) = f.server.clone() else { return false }
+    if !server.browser_forward_available() {
+        port_panel_forward_push_toast(mut f, .Warning, "Browser forwarding isn't set up on this desktop.", "")
+        f.revision += 1
+        return false
+    }
+    f.copying_id = forward_id.clone()
+    f.revision += 1
+    let body = protocol.port_panel_id_body(forward_id) ?? ""
+    let token: Option<u64> = try c.request_json("port-enter", Command { body })
+    let .Some(value) = token else {
+        f.copying_id = ""
+        f.revision += 1
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_request_rejection(c, "port-enter"))
+        return false
+    }
+    let server_key = port_panel_forward_server_key(f)
+    f.jobs.push(PortPanelForwardJob {
+        token: value, kind: .CopyLink, host: f.host.clone(), client: f.client.clone(),
+        endpoint: f.endpoint.clone(), epoch: f.epoch, server_key,
+        forward_id: forward_id.clone()
+    })
+    true
+}
+
+/// Explicitly copy a direct endpoint's raw TCP address with a freshly minted
+/// connect ticket. Refused for relay/HTTPS endpoints and non-direct servers.
+pub fn PortPanelForward.copy_raw(mut f: PortPanelForward, mut c: Connection, forward_id: str) -> bool {
+    if forward_id.is_empty() || !f.active || !f.copying_id.is_empty() { return false }
+    if !port_panel_server_uses_ports(f.server) { return false }
+    if !port_panel_authority_matches(c, f.host, f.client, f.endpoint, f.epoch) { return false }
+    if c.phase != .Live { return false }
+    let .Some(server) = f.server.clone() else { return false }
+    if !protocol.port_panel_is_direct_endpoint(server.endpoint) { return false }
+    let .Some(forward) = port_panel_forward_find(f, forward_id) else { return false }
+    let host = protocol.port_panel_endpoint_host(server.endpoint) ?? ""
+    if host.is_empty() { return false }
+    f.copying_id = forward_id.clone()
+    f.revision += 1
+    let body = protocol.port_panel_forward_body(forward.target_port) ?? ""
+    let token: Option<u64> = try c.request_json("port-forward", Command { body })
+    let .Some(value) = token else {
+        f.copying_id = ""
+        f.revision += 1
+        port_panel_forward_push_message_toast(mut f, .Danger, port_panel_request_rejection(c, "port-forward"))
+        return false
+    }
+    let server_key = port_panel_forward_server_key(f)
+    f.jobs.push(PortPanelForwardJob {
+        token: value, kind: .CopyRaw, host: f.host.clone(), client: f.client.clone(),
+        endpoint: f.endpoint.clone(), epoch: f.epoch, server_key,
+        target_port: forward.target_port, listen_port: forward.listen_port,
+        forward_id: forward_id.clone()
+    })
+    true
+}
+
+/// Open desktop forward actions as a context menu at the pointer anchor.
+pub fn PortPanelForward.open_actions_at(mut f: PortPanelForward, forward_id: str, x: f64, y: f64) -> bool {
+    if !port_panel_forward_has(f, forward_id) { return false }
+    f.action_forward_id = forward_id.clone()
+    f.action_x = x
+    f.action_y = y
+    f.action_has_position = true
+    f.revision += 1
+    true
+}
+
+/// Open desktop forward actions from the overflow button or compact sheet.
+pub fn PortPanelForward.open_actions(mut f: PortPanelForward, forward_id: str) -> bool {
+    if !port_panel_forward_has(f, forward_id) { return false }
+    f.action_forward_id = forward_id.clone()
+    f.action_x = 0.0
+    f.action_y = 0.0
+    f.action_has_position = false
+    f.revision += 1
+    true
+}
+
+/// Close the forward action menu or compact sheet.
+pub fn PortPanelForward.close_actions(mut f: PortPanelForward) -> bool {
+    if f.action_forward_id.is_empty() { return false }
+    f.action_forward_id = ""
+    f.action_has_position = false
+    f.revision += 1
+    true
+}
+
+/// Execute one forward action (`open`, `copy`, `raw`, `stop`) for the current
+/// action target. Desktop menus close on selection; the compact sheet stays
+/// open for copy actions and closes on open or successful stop.
+pub fn PortPanelForward.action(mut f: PortPanelForward, mut c: Connection, item_id: str) -> bool {
+    let target = f.action_forward_id.clone()
+    if target.is_empty() || !port_panel_forward_has(f, target) { return false }
+    let compact = f.compact
+    if item_id == "open" {
+        if f.opening_id == target { return false }
+        f.action_forward_id = ""
+        f.action_has_position = false
+        f.revision += 1
+        return f.open_forward(mut c, target)
+    }
+    if item_id == "copy" {
+        if f.copying_id == target { return false }
+        if !compact {
+            f.action_forward_id = ""
+            f.action_has_position = false
+            f.revision += 1
+        }
+        return f.copy_link(mut c, target)
+    }
+    if item_id == "raw" {
+        if !compact {
+            f.action_forward_id = ""
+            f.action_has_position = false
+            f.revision += 1
+        }
+        return f.copy_raw(mut c, target)
+    }
+    if item_id == "stop" {
+        if f.stopping_id == target { return false }
+        if !compact {
+            f.action_forward_id = ""
+            f.action_has_position = false
+            f.revision += 1
+        }
+        return f.stop_forward(mut c, target)
+    }
+    false
+}
+
+/// Open the manual forward sheet from the header or compact action.
+pub fn PortPanelForward.open_manual(mut f: PortPanelForward) {
+    if !f.manual_open {
+        f.manual_open = true
+        f.revision += 1
+    }
+}
+
+/// Close the manual forward sheet.
+pub fn PortPanelForward.close_manual(mut f: PortPanelForward) {
+    if f.manual_open {
+        f.manual_open = false
+        f.revision += 1
+    }
+}
+
+/// Update the manual port input text.
+pub fn PortPanelForward.set_manual_port(mut f: PortPanelForward, value: str) {
+    if f.manual_port != value {
+        f.manual_port = value.clone()
+        f.revision += 1
+    }
+}
+
+priv fn port_panel_manual_number(f: PortPanelForward) -> Option<u64> {
+    let text = f.manual_port.trim()
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    let value = std.num.parse_u64(text) ?? 0u64
+    if value < 1 || value > 65535 { return .None }
+    .Some(value)
+}
+
+/// True when the manual port input is an integer from 1 to 65535.
+pub fn PortPanelForward.manual_port_valid(f: PortPanelForward) -> bool {
+    port_panel_manual_number(f).is_some()
+}
+
+/// Submit the manual port sheet, closing it and starting the forward.
+pub fn PortPanelForward.submit_manual(mut f: PortPanelForward, mut c: Connection) -> bool {
+    if !f.active || !f.manual_open { return false }
+    let .Some(port) = port_panel_manual_number(f) else { return false }
+    f.manual_open = false
+    f.manual_port = ""
+    f.revision += 1
+    f.start_forward(mut c, port)
+}
+
+priv fn port_panel_forward_open_target(mut f: PortPanelForward,forward_id:str,enter_path: Option<str>) {
+    let .Some(server) = f.server.clone() else { return }
+    if server.browser_forward_available() {
+        if enter_path is .Some(path) && !path.is_empty() {
+            let url = protocol.port_panel_bound_url(server.endpoint,forward_id,path) ?? ""
+            if !url.is_empty() {
+                let id = port_panel_forward_next_effect(mut f)
+                f.pending_open = id
+                f.effects.push(PortPanelEffect.OpenExternalBrowser { id, url })
+                f.revision += 1
+                return
+            }
+        }
+    }
+    port_panel_forward_push_toast(mut f, .Warning, "Browser forwarding isn't set up on this desktop.", "")
+    f.revision += 1
+}

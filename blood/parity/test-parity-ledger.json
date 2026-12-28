@@ -19015,14 +19015,14 @@
         "keeps the relay base path in the enter URL and drops endpoint query parameters"
       ],
       "mapped": {
-        "1": ["pwa-portForward"],
-        "2": ["pwa-portForward"],
-        "3": ["pwa-portForward"],
-        "4": ["pwa-portForward"],
-        "5": ["pwa-portForward"],
-        "6": ["pwa-portForward"],
-        "7": ["pwa-portForward"],
-        "8": ["pwa-portForward"]
+        "1": ["pwa-portForward", "forwarding-urls"],
+        "2": ["pwa-portForward", "forwarding-urls"],
+        "3": ["pwa-portForward", "forwarding-urls"],
+        "4": ["pwa-portForward", "forwarding-urls"],
+        "5": ["pwa-portForward", "forwarding-urls"],
+        "6": ["pwa-portForward", "forwarding-urls"],
+        "7": ["pwa-portForward", "forwarding-urls"],
+        "8": ["pwa-portForward", "forwarding-urls"]
       },
       "verifiedCases": 8,
       "status": "verified"
@@ -28173,9 +28173,17 @@
         "ignores an older response after refreshing",
         "surfaces scan errors and retries"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["desktop-listener-ownership"],
+        "4": ["desktop-listener-ownership"],
+        "5": ["desktop-listener-ownership"],
+        "6": ["desktop-listener-ownership"],
+        "7": ["desktop-listener-ownership"],
+        "1": ["desktop-listener-browser"],
+        "2": ["desktop-listener-browser"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.test.tsx",
@@ -28197,18 +28205,35 @@
         "writes nothing to the clipboard when copying the link reports browser forwarding unavailable",
         "keeps the forward listed when the browser fails to open the enter URL"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["paired-forwarding"],
+        "2": ["paired-forwarding"],
+        "3": ["paired-forwarding"],
+        "4": ["paired-forwarding"],
+        "5": ["paired-forwarding"],
+        "6": ["paired-forwarding"],
+        "7": ["paired-forwarding"],
+        "8": ["paired-forwarding"],
+        "9": ["paired-forwarding"],
+        "10": ["paired-forwarding"],
+        "11": ["paired-forwarding"],
+        "12": ["paired-forwarding"],
+        "13": ["paired-forwarding"],
+        "14": ["paired-forwarding"]
+      },
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/parts/PortsPanelHeaderActions.test.tsx",
       "domain": "src/renderer/views/MainView",
       "digest": "d5581a9a4501ea6a4004ef81d70446eeddff511194194dcc088b37c39e4cd65e",
       "cases": ["puts small header actions on the chrome store"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["ports-header"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.chromium.test.tsx",

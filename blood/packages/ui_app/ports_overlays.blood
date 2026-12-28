@@ -1,0 +1,112 @@
+namespace ui_app
+
+priv fn forward_form(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let entry=s.ports.remote_view.manual
+    let cancel=port_message(s,.Dismiss)
+    let target=port_message(s,.Submit)
+    let disabled=!entry.valid || s.ports.data.forward.busy_port!=0
+    hero.text(mut v,"hint",entry.hint,t,hero.Text {muted:true,size:12.0,width:.Fill,line_height:16.0})
+    hero.input(mut v,"port",entry.port_label,entry.value,settings_field(t,false),hero.Input {}) {move value=>
+        .Ports(.Edit(move value))
+    }
+    input_enter(mut v,"port",target.clone())
+    v.row("buttons",ui.Box {justify:.End,gap:8.0}) {mut v=>
+        dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost},cancel)
+        dialog_button(s,mut v,"submit",entry.submit_label,t,hero.Button {disabled},target)
+    }
+}
+
+priv fn port_manual(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let title=s.ports.remote_view.manual.label
+    let dismiss=port_message(s,.Dismiss)
+    let spec=hero.Panel {height:242.0,width:420.0,gap:12.0,padding:16.0,dismiss_outside:true}
+    if compact(s.surface,v.width()) {
+        compact_layer(s,mut v,"forward",title,t,spec,true,dismiss) {mut v=>forward_form(s,mut v,t)}
+    } else {
+        modal(s,mut v,"forward",title,t,spec,dismiss) {mut v=>forward_form(s,mut v,t)}
+    }
+}
+
+priv fn port_confirm(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let panel=s.ports.local_view
+    let busy=panel.confirm_pending
+    modal_tone(s,mut v,"close-port",panel.confirm_title,t,hero.Panel {
+        width:448.0,gap:14.0,padding:16.0,header_icon:.Some(.TriangleAlert),close_button:!busy,dismiss_outside:!busy
+    },.Danger,port_message(s,.Dismiss)) {mut v=>
+        hero.text(mut v,"description",panel.confirm_body,t,hero.Text {width:.Fill,line_height:20.0,size:14.0})
+        v.row("buttons",ui.Box {justify:.End,gap:8.0}) {mut v=>
+            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {
+                variant:.Ghost,disabled:busy
+            },port_message(s,.Dismiss))
+            dialog_button(s,mut v,"confirm",panel.confirm_label,t,hero.Button {
+                variant:.Danger,pending:busy,disabled:busy
+            },port_message(s,.Confirm))
+        }
+    }
+}
+
+priv fn port_options(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,items:Vec<state.PortPanelMenuItem>) {
+    let small=compact(s.surface,v.width())
+    for i in 0..items.len() {
+        let item=items[i]
+        let mark:Option<hero.theme.IconName> = match item.icon {
+            "globe"=>.Some(.Globe)
+            "external-link"=>.Some(.ExternalLink)
+            "copy"=>.Some(.Copy)
+            _=>.None
+        }
+        let colors=if item.danger {hero.theme.Theme {foreground:t.danger,..t}} else {t}
+        action(mut v,item.id,item.label,item.label,colors,ActionStyle {
+            icon:mark,extra:if item.icon=="unplug" {.Some(.Unplug)} else if item.icon=="network" {.Some(.Network)} else {.None},
+            height:if small {44.0} else {28.0},size:if small {14.0} else {12.0},
+            inset:10.0,gap:8.0,glyph:16.0,disabled:item.disabled
+        },port_message(s,.Action,i))
+    }
+}
+
+priv fn port_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let p=s.ports
+    let items=if p.local {p.local_view.menu_items} else {p.remote_view.action_items}
+    if items.is_empty() {return}
+    let dismiss=port_message(s,.Dismiss)
+    if compact(s.surface,v.width()) {
+        let h=60.0+46.0*items.len().to_f32()
+        compact_layer(s,mut v,"port-actions",p.remote_view.action_label,t,
+            hero.Panel {height:h,gap:2.0,dismiss_outside:true},true,dismiss) {mut v=>
+            port_options(s,mut v,t,items)
+        }
+    } else {
+        let x=if p.local {p.local_view.menu_x} else {p.data.forward.action_x}
+        let y=if p.local {p.local_view.menu_y} else {p.data.forward.action_y}
+        let anchor=ui.Rect.new(if x>0.0 {x.to_f32()} else {v.width()-20.0},
+            if y>0.0 {y.to_f32()} else if p.local {139.0} else {154.0},1.0,1.0)
+        hero.popover(mut v,"port-actions",t,hero.Popover {
+            anchor,placement:.BottomEnd,width:std.f32.min(v.width()-16.0,224.0),
+            height:12.0+30.0*items.len().to_f32(),offset:5.0,padding:6.0
+        },dismiss) {mut v=>
+            v.col("items",ui.Box {gap:2.0}) {mut v=>port_options(s,mut v,t,items)}
+        }
+    }
+}
+
+pub fn ports_layers(s:Model,mut v:ui.View<Msg>) {
+    let p=s.ports
+    let t=s.theme
+    if p.local_view.confirm_open {port_confirm(s,mut v,t)}
+    else if p.remote_view.manual.open {port_manual(s,mut v,t)}
+    else if p.modal() {port_menu(s,mut v,t)}
+    if p.toast.is_empty() {return}
+    let color:hero.core.Color=match p.severity {.Success=>.Success, .Warning=>.Warning, .Danger=>.Danger}
+    let toast=hero.Toast {key:"ports",title:p.toast.clone(),color}
+    hero.toast_region(mut v,"ports-toast",[toast],t) {_name=>Msg.Ports(.DismissToast)}
+}
+
+/// The compact sheet contains buttons. A desktop context menu uses the
+/// same command semantics as the project menu on either desktop shell.
+pub fn port_menu_command(id:ui.Id) -> bool {
+    let list=ui.Id.root().child("surface").child("port-actions").child("place").child("panel").child("items")
+    for item in ["open","system","copy","address","raw","close","stop"] {
+        if id==list.child(item).child("action") {return true}
+    }
+    false
+}

@@ -14,6 +14,7 @@ priv enum DeviceJob {
     Learning {job:state.LearningJob}
     WslSources {id:u64,epoch:u64}
     VoiceWait {request:protocol.Request}
+    Listener {request:state.PortPanelLocalRequest}
     CloneParent {request:state.CloneParent}
     Memory {job:state.MemoryDeviceRequest}
     Skills {job:ui_app.SkillDeviceJob}
@@ -45,7 +46,7 @@ priv fn public_notes() -> str needs { transport_native.Network,std.sys.Clock } {
 }
 
 priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:std.sync.Channel<Delivery>,control:std.sync.Mutex<Option<transport_native.Stream>>,files:std.sync.Mutex<LocalFiles>)
-    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory } {
+    needs { std.sys.Fs,std.sys.Clock,transport_native.Network,Wake,FontInventory,LocalListeners } {
     loop {
         let .Ok(job)=try jobs.recv() else { return }
         match job {
@@ -70,6 +71,13 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
                 let picture=render_file(files,id,size)
                 if picture.is_some() {
                     let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,quick_picture:quick,picture:move picture})
+                }
+            }
+            .Listener(req)=>{
+                if !jobs.is_closed() && (control.with {mut current=>current.is_some()}) {
+                    if !emit(window,out,listener_job(req)) {return}
+                } else if !jobs.is_closed() {
+                    let _=emit(window,out,Delivery {epoch:req.owner.epoch,serial:req.id,status:0,listener:.Some(req.kind)})
                 }
             }
             .VoiceWait(req)=>{

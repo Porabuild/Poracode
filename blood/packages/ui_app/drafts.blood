@@ -146,7 +146,7 @@ pub fn Model.can_edit(s: Model) -> bool {
             !s.media.menu && s.media.preview==0 && s.git.dialog==.Closed && s.composer.menu==.Closed
     }
     (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
-        !s.explorer.session.active() && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
+        !s.explorer.session.active() && !s.ports.overlay() && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
         !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
@@ -233,6 +233,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
 
 pub fn Model.reconcile(mut s: Model) {
     s.voice_tick()
+    s.reconcile_ports()
     s.update_create_menu()
     if s.composer.host != s.connection.host_id {
         s.media.clear(mut s.connection)

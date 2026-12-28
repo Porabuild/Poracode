@@ -72,6 +72,10 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
             }
             action(mut v, "project", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t, ActionStyle { icon: .Some(.FolderPlus) }, .AddProject)
             action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t, ActionStyle { icon: .Some(.GitBranch) }, .Git(.Toggle))
+            if s.ports_available() {
+                let name=s.catalog.text("Ports")
+                action(mut v,"ports",name,name,t,ActionStyle {height:44.0,extra:.Some(.Plug)},.Ports(.Show(true)))
+            }
             action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle { icon: .Some(.Terminal) }, .ToggleTerminal)
             release_link(s,mut v,false)
             action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t, ActionStyle { icon: .Some(.Settings) }, .Settings)
@@ -80,15 +84,14 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn circle(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, move event: Msg) {
-    hero.button(mut v, key, name, t, hero.Button {
-        variant: .Tertiary, size: .Lg, radius: .Full, icon: .Some(icon), icon_only: true
-    }, move event)
+    let phone=mobile_theme(t)
+    utility_circle(mut v,key,name,icon,phone,utility_glass(phone),false,move event)
 }
 
 pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     v.row("heading", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
-        v.spacer("balance", .Fixed(40.0), .Hug)
+        v.spacer("balance", .Fixed(44.0), .Hug)
         v.spacer("start", .Fill, .Hug)
         wordmark(mut v, t, 14.0)
         v.spacer("end", .Fill, .Hug)

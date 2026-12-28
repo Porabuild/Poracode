@@ -1505,29 +1505,29 @@
       "id": "http:port-enter",
       "method": "POST",
       "path": "/api/ports/enter",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
     },
     {
       "id": "http:port-forward",
       "method": "POST",
       "path": "/api/ports/forward",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
     },
     {
       "id": "http:port-unforward",
       "method": "POST",
       "path": "/api/ports/unforward",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
     },
     {
       "id": "http:ports-read",
       "method": "GET",
       "path": "/api/ports",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["paired-forwarding"]
     },
     {
       "id": "http:pr-watch-agent-sync",
@@ -3438,8 +3438,8 @@
       "source": "src/renderer/pwa/portForward.ts",
       "digest": "69eac1bbe21f20718870399f301dfac614cb77ecbfe4eb28dba8bf231cbef738",
       "exports": ["buildEnterUrl", "buildRawTcpUrl", "isDirectEndpoint"],
-      "status": "partial",
-      "proofs": ["pwa-portForward-integration"]
+      "status": "verified",
+      "proofs": ["forwarding-urls", "pwa-portForward-integration"]
     },
     {
       "id": "pwa:src/renderer/pwa/push/WebPushPermissionPrompt.tsx",

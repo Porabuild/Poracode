@@ -10,6 +10,7 @@ pub enum Msg {
     EditLink { value: str }
     Connect
     Manual
+    Ports {event:PortsAction}
     Git { event: GitMessage }
     ReviewNote {action:NoteAction}
     Files { action: FileMessage }
@@ -117,6 +118,7 @@ pub struct Model {
     pub explorer: Explorer = Explorer {}
     pub selection: TranscriptSelection = TranscriptSelection {}
     pub git: GitPanel = GitPanel {}
+    pub ports:state.Ports=state.Ports.new()
     pub navigation: Navigation = Navigation {}
     pub sidebar: bool = true
     pub title: str = "Home"
@@ -273,7 +275,11 @@ impl ui.App<Msg> for Model {
             (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
             s.workflow_action(.Close)
         }
+        if s.ports.open && !s.quick_drawing && (msg is .UsageRail {..} | .Settings | .Home | .ToggleFiles | .Git {..} | .ToggleTerminal) {
+            s.ports.close(mut s.connection)
+        }
         match msg {
+            .Ports(event)=>s.port_action(event)
             .Notify(allow)=>if s.surface==.Browser && s.push.visible {
                 if allow {s.push.allow()} else {s.push.dismiss()}
             }

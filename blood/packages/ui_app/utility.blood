@@ -60,3 +60,14 @@ fn utility_loader(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme
         if show_label {hero.text(mut v, "label", label, t, hero.Text { size: 12.0, muted: true })}
     }
 }
+
+/// Utility page titles travel with Back. The complete visible caption
+/// shares one accessible tap target.
+fn utility_back(mut v:ui.View<Msg>,name:view str,title:view str,t:hero.theme.Theme,move event:Msg) {
+    let style=ui.Font {size_pt:15.0,face:ui.FACE_SEMIBOLD,explicit_face:true}
+    let width=std.f32.clamp(v.measure_text(title,style)+44.0,44.0,std.f32.max(44.0,v.width()-32.0))
+    action(mut v,"back",name,title,t,ActionStyle {
+        icon:.Some(.ChevronLeft),glyph:20.0,width,height:44.0,inset:6.0,gap:3.0,
+        face:ui.FACE_SEMIBOLD,size:15.0
+    },move event)
+}

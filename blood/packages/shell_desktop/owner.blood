@@ -86,7 +86,7 @@ priv fn admit(mut model:ui_app.Model, line:str,generation:str,p:Paths,key:str) -
 }
 
 pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
-    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, Microphone, std.tasks.Tasks }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let lease = spawn_helper(p, "poracode-hostd", ["--own-desktop-v2", p.root.clone(), "$SCHEMA", REGISTRY_DIGEST])?
     defer { retire(move lease) }

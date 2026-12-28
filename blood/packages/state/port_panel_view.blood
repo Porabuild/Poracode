@@ -1,0 +1,365 @@
+/// Portable view models and localized labels for the local and paired Ports
+/// panels. Menu actions, disabled transitions and compact/desktop presentation
+/// are decided here so the UI layer only renders the returned descriptions.
+namespace state
+
+/// Which branch the local panel renders for this state.
+@derive(Copy, Eq)
+pub enum PortPanelLocalKind { Loading, Error, Empty, List }
+
+/// One local listener row with its exact display labels.
+pub struct PortPanelLocalRowView {
+    pub name:str=""
+    pub index: u64 = 0
+    pub address: str = ""
+    pub owner: str = ""
+    pub subtitle: str = ""
+    pub url: Option<str> = .None
+    pub can_close: bool = false
+    pub actions_label: str = ""
+}
+
+/// Complete local panel view for one render pass.
+pub struct PortPanelLocalView {
+    pub kind: PortPanelLocalKind = .Loading
+    pub intro: str = ""
+    pub error_title: str = ""
+    pub error_detail: str = ""
+    pub loading_label: str = ""
+    pub empty_label: str = ""
+    pub retry_label: str = ""
+    pub retry_disabled: bool = false
+    pub rows: Vec<PortPanelLocalRowView> = []
+    pub menu_open: bool = false
+    pub menu_x: f64 = 0.0
+    pub menu_y: f64 = 0.0
+    pub menu_items: Vec<PortPanelMenuItem> = []
+    pub confirm_open: bool = false
+    pub confirm_title: str = ""
+    pub confirm_body: str = ""
+    pub confirm_label: str = ""
+    pub confirm_pending: bool = false
+}
+
+priv fn port_panel_local_menu_item(
+    id: str,
+    label_key: str,
+    catalog: Catalog,
+    icon: str,
+    disabled: bool,
+    danger: bool,
+    separator_before: bool,
+) -> PortPanelMenuItem {
+    PortPanelMenuItem {
+        id: id.clone(), label_key: label_key.clone(), label: catalog.text(label_key).to_owned(),
+        icon: icon.clone(), disabled, danger, separator_before
+    }
+}
+
+/// Desktop context menu entries for the currently selected local listener.
+pub fn port_panel_local_menu_items(l: PortPanelLocal, catalog: Catalog) -> Vec<PortPanelMenuItem> {
+    let items: Vec<PortPanelMenuItem> = []
+    let .Some(menu) = l.menu.clone() else { return items }
+    let port = menu.port
+    let has_url = port.url is .Some(url) && !url.is_empty()
+    if l.can_open_in_app {
+        items.push(port_panel_local_menu_item(
+            "open", "Open in Poracode browser", catalog, "globe", !has_url, false, false
+        ))
+    }
+    items.push(port_panel_local_menu_item(
+        "system", "Open in system browser", catalog, "external-link", !has_url, false, false
+    ))
+    items.push(port_panel_local_menu_item(
+        "copy", "Copy link", catalog, "copy", !has_url, false, false
+    ))
+    items.push(port_panel_local_menu_item(
+        "address", "Copy address", catalog, "network", false, false, false
+    ))
+    let close_disabled = l.closing || !port_panel_local_port_closable(port)
+    items.push(port_panel_local_menu_item(
+        "close", "Close port", catalog, "unplug", close_disabled, true, true
+    ))
+    move items
+}
+
+/// Build the local panel's rows, empty/loading/error branch and dialogs.
+pub fn port_panel_local_view(l: PortPanelLocal, catalog: Catalog) -> PortPanelLocalView {
+    let view = PortPanelLocalView {
+        intro: catalog.text("Listening ports on this computer.").to_owned(),
+        error_title: catalog.text("Can't load ports").to_owned(),
+        error_detail: port_panel_message_text(l.notice, catalog),
+        loading_label: catalog.text("Looking for listening ports…").to_owned(),
+        empty_label: catalog.text("No listening ports").to_owned(),
+        retry_label: catalog.text("Retry").to_owned(),
+        retry_disabled: l.loading,
+        menu_open: l.menu_open(),
+        menu_items: port_panel_local_menu_items(l, catalog)
+    }
+    if l.menu is .Some(menu) {
+        view.menu_x = menu.x
+        view.menu_y = menu.y
+    }
+    if !l.notice.key.is_empty() || !l.notice.text.is_empty() {
+        view.kind = .Error
+    } else if l.ports.is_none() {
+        view.kind = .Loading
+    } else {
+        let .Some(rows) = l.ports.clone() else { return view }
+        if rows.is_empty() {
+            view.kind = .Empty
+        } else {
+            view.kind = .List
+            let unknown = catalog.text("Unknown process").to_owned()
+            let actions_key = "Actions for port {0}"
+            for index in 0..rows.len() {
+                let port = rows[index].clone()
+                let owner = if port.process_name is .Some(name) { name.clone() } else { unknown.clone() }
+                let subtitle = owner.clone()
+                if port.pid is .Some(pid) && pid > 0 {
+                    subtitle.push(" · ")
+                    std.text.push_u64(mut subtitle, pid)
+                }
+                let address = port_panel_local_address(port.address, port.port)
+                view.rows.push(PortPanelLocalRowView {
+                    name:"$address $subtitle",index,
+                    address,
+                    owner,
+                    subtitle,
+                    url: port.url.clone(),
+                    can_close: port_panel_local_port_closable(port),
+                    actions_label: catalog.text(actions_key).to_owned()
+                        .replace("{0}", "${port.port}")
+                })
+            }
+        }
+    }
+    if l.confirm is .Some(port) {
+        view.confirm_open = true
+        view.confirm_label = catalog.text("Close port").to_owned()
+        view.confirm_pending = l.closing
+        view.confirm_title = catalog.text("Close port {0}?").to_owned()
+            .replace("{0}", "${port.port}")
+        let pid = port.pid ?? 0u64
+        let owner = if port.process_name is .Some(name) { name.clone() } else { "$pid" }
+        view.confirm_body = catalog.text("This stops {0} (PID {1}) and closes all ports used by that process.")
+            .to_owned().replace("{0}", owner).replace("{1}", "$pid")
+    }
+    move view
+}
+
+/// Which branch the paired panel renders for this state.
+@derive(Copy, Eq)
+pub enum PortPanelForwardKind { NoServer, NoScope, Notice, Loading, Content }
+
+/// One detected or active-forward row in the paired panel.
+pub struct PortPanelForwardRowView {
+    pub name:str=""
+    pub id: str = ""
+    pub kind: str = ""
+    pub target_port: u64 = 0
+    pub title: str = ""
+    pub meta: str = ""
+    pub busy: bool = false
+    pub actions_label: str = ""
+    pub row_mode: str = ""
+}
+
+/// Manual forward bottom-sheet model.
+pub struct PortPanelManualForwardView {
+    pub open: bool = false
+    pub label: str = ""
+    pub close_label: str = ""
+    pub hint: str = ""
+    pub port_label: str = ""
+    pub placeholder: str = ""
+    pub value: str = ""
+    pub valid: bool = false
+    pub submit_label: str = ""
+}
+
+/// Complete paired panel view for one render pass.
+pub struct PortPanelForwardView {
+    pub kind: PortPanelForwardKind = .NoServer
+    pub compact: bool = false
+    pub intro: str = ""
+    pub title: str = ""
+    pub hint: str = ""
+    pub retry_label: str = ""
+    pub retry_disabled: bool = false
+    pub loading: bool = false
+    pub loaded: bool = false
+    pub active_heading: str = ""
+    pub detected_heading: str = ""
+    pub forward_rows: Vec<PortPanelForwardRowView> = []
+    pub detected_rows: Vec<PortPanelForwardRowView> = []
+    pub show_detected_section: bool = false
+    pub no_detected_title: str = ""
+    pub no_detected_hint: str = ""
+    pub compact_refresh: Option<PortPanelCompactButton> = .None
+    pub compact_forward: Option<PortPanelCompactButton> = .None
+    pub action_mode: str = ""
+    pub action_label: str = ""
+    pub action_close_label: str = ""
+    pub action_items: Vec<PortPanelMenuItem> = []
+    pub manual: PortPanelManualForwardView = PortPanelManualForwardView {}
+}
+
+priv fn port_panel_forward_menu_item(
+    id: str,
+    label_key: str,
+    catalog: Catalog,
+    icon: str,
+    disabled: bool,
+    danger: bool,
+) -> PortPanelMenuItem {
+    PortPanelMenuItem {
+        id: id.clone(), label_key: label_key.clone(), label: catalog.text(label_key).to_owned(),
+        icon: icon.clone(), disabled, danger, separator_before: false
+    }
+}
+
+/// Desktop menu / compact sheet entries for the selected active forward.
+pub fn port_panel_forward_action_items(f: PortPanelForward, catalog: Catalog) -> Vec<PortPanelMenuItem> {
+    let items: Vec<PortPanelMenuItem> = []
+    let id = f.action_forward_id.clone()
+    if id.is_empty() || !port_panel_forward_has(f, id) { return items }
+    let opening = f.opening_id == id
+    let copying = f.copying_id == id
+    let stopping = f.stopping_id == id
+    items.push(port_panel_forward_menu_item(
+        "open", "Open in browser", catalog, "external-link", opening, false
+    ))
+    items.push(port_panel_forward_menu_item(
+        "copy", "Copy link", catalog, "copy", copying, false
+    ))
+    let direct = if f.server is .Some(server) {
+        protocol.port_panel_is_direct_endpoint(server.endpoint)
+    } else { false }
+    if direct {
+        items.push(port_panel_forward_menu_item(
+            "raw", "Copy raw address", catalog, "network", false, false
+        ))
+    }
+    items.push(port_panel_forward_menu_item(
+        "stop", "Stop forwarding", catalog, "unplug", stopping, true
+    ))
+    move items
+}
+
+/// Build the paired panel's empty/error/loading/content branch, rows, compact
+/// buttons, action menu/sheet and manual sheet.
+pub fn port_panel_forward_view(f: PortPanelForward, catalog: Catalog) -> PortPanelForwardView {
+    let view = PortPanelForwardView {
+        compact: f.compact,
+        intro: catalog.text("Dev servers listening on your desktop's localhost.").to_owned(),
+        retry_label: catalog.text("Retry").to_owned(),
+        retry_disabled: f.loading,
+        loading: f.loading,
+        loaded: f.loaded,
+        active_heading: catalog.text("Active forwards").to_owned(),
+        detected_heading: catalog.text("Detected").to_owned(),
+        no_detected_title: catalog.text("No dev servers detected").to_owned(),
+        no_detected_hint: catalog.text("Start a dev server on your desktop, then tap refresh.").to_owned()
+    }
+    let has_server = f.server.is_some()
+    let can_use = port_panel_server_uses_ports(f.server)
+    if !has_server {
+        view.kind = .NoServer
+        view.title = catalog.text("No desktop connection").to_owned()
+        view.hint = catalog.text("Pair a desktop from Connections to forward its ports.").to_owned()
+    } else if !can_use {
+        view.kind = .NoScope
+        view.title = catalog.text("Port forwarding isn't enabled").to_owned()
+        view.hint = catalog.text("Re-pair this connection to grant access to port forwarding.").to_owned()
+    } else if !f.notice.key.is_empty() || !f.notice.text.is_empty() {
+        view.kind = .Notice
+        view.title = catalog.text("Can't load ports").to_owned()
+        view.hint = port_panel_message_text(f.notice, catalog)
+    } else if f.loading && !f.loaded {
+        view.kind = .Loading
+        view.title = catalog.text("Looking for dev servers…").to_owned()
+    } else {
+        view.kind = .Content
+    }
+    let row_mode = if f.compact { "compact" } else { "desktop" }
+    if view.kind == .Content {
+        for i in 0..f.forwards.len() {
+            let forward = f.forwards[i].clone()
+            let title=catalog.text("Port {0}").to_owned().replace("{0}","${forward.target_port}")
+            let meta=catalog.text("localhost:{0} on desktop").to_owned().replace("{0}","${forward.target_port}")
+            view.forward_rows.push(PortPanelForwardRowView {
+                name:"$title $meta",
+                id: forward.id.clone(),
+                kind: "forward",
+                target_port: forward.target_port,
+                title,meta,
+                busy: f.opening_id == forward.id,
+                actions_label: catalog.text("Actions").to_owned(),
+                row_mode: row_mode.clone()
+            })
+        }
+        let visible = f.visible_detected()
+        view.show_detected_section = !visible.is_empty() || f.forwards.is_empty()
+        let web = catalog.text("Web server").to_owned()
+        for port in visible {
+            let meta = if port.label is .Some(label) && !label.is_empty() {
+                label.clone()
+            } else if port.protocol == "http" {
+                web.clone()
+            } else { "" }
+            let title="localhost:${port.port}"
+            view.detected_rows.push(PortPanelForwardRowView {
+                name:if meta.is_empty() {title.clone()} else {"$title $meta"},
+                id: "detected:${port.port}",
+                kind: "detected",
+                target_port: port.port,
+                title,
+                meta,
+                busy: f.busy_port == port.port,
+                actions_label: "",
+                row_mode: row_mode.clone()
+            })
+        }
+    }
+    if f.compact {
+        view.compact_refresh = .Some(PortPanelCompactButton {
+            id: "refresh", label: catalog.text("Refresh").to_owned(),
+            placement: "bottom-left", disabled: !can_use || f.loading
+        })
+        if can_use {
+            view.compact_forward = .Some(PortPanelCompactButton {
+                id: "forward", label: catalog.text("Forward a port").to_owned(),
+                placement: "bottom-right", disabled: false
+            })
+        }
+    }
+    let action_id = f.action_forward_id.clone()
+    if !action_id.is_empty() && port_panel_forward_has(f, action_id) {
+        view.action_items = port_panel_forward_action_items(f, catalog)
+        if f.compact {
+            view.action_mode = "sheet"
+            view.action_close_label = catalog.text("Close forward actions").to_owned()
+            for i in 0..f.forwards.len() {
+                if f.forwards[i].id == action_id {
+                    view.action_label = catalog.text("Port {0}").to_owned()
+                        .replace("{0}", "${f.forwards[i].target_port}")
+                }
+            }
+        } else {
+            view.action_mode = "menu"
+        }
+    }
+    view.manual = PortPanelManualForwardView {
+        open: f.manual_open,
+        label: catalog.text("Forward a port").to_owned(),
+        close_label: catalog.text("Close forward a port").to_owned(),
+        hint: catalog.text("Enter the port a dev server on your desktop is listening on.").to_owned(),
+        port_label: catalog.text("Port").to_owned(),
+        placeholder: catalog.text("3000").to_owned(),
+        value: f.manual_port.clone(),
+        valid: f.manual_port_valid(),
+        submit_label: catalog.text("Forward").to_owned()
+    }
+    move view
+}

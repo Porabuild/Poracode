@@ -211,9 +211,9 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
             }
         }
     }
-    if s.model.add_project && s.model.project_form.page==.Menu {
+    if (s.model.add_project && s.model.project_form.page==.Menu) || s.model.ports.modal() {
         for node in mut s.surface.controls {
-            if node.role==7u8 && ui_app.project_menu_command(ui.Id {bits:node.id}) {
+            if node.role==7u8 && (ui_app.project_menu_command(ui.Id {bits:node.id}) || ui_app.port_menu_command(ui.Id {bits:node.id})) {
                 node.reserved=node.reserved|32768u16
             }
         }
@@ -272,6 +272,7 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
         if item.bounds.w <= 0.0 || item.bounds.h <= 0.0 { continue }
         let label = item.to_abi(item.label_at, item.value_at)
         label.reserved = if spinner {2u16|16384u16} else {2u16}
+        if item.role==.Heading {label.reserved=label.reserved|512u16}
         if i < overlay { label.flags = label.flags | 128u8 }
         s.surface.controls.push(label)
     }

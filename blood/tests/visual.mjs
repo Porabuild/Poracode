@@ -6,6 +6,12 @@ import { spawnSync } from "node:child_process";
 import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
 import { sheet, webScale } from "./compare.mjs";
+import {
+  portScene,
+  desktopListeners,
+  showDesktopPorts,
+  showPairedPorts,
+} from "./ports-capture.mjs";
 import { verifyFork } from "./fork.mjs";
 import { managedExchangeBudget } from "./capture-budget.mjs";
 import { encodeMetalCapture } from "./metal-capture.mjs";
@@ -139,6 +145,7 @@ const threadName = (scene) =>
 const editorScene = (scene) =>
   scene === "editor" || scene === "editor-inline" || scene === "editor-git";
 const onThread = (scene) =>
+  portScene(scene) ||
   rich(scene) ||
   editorScene(scene) ||
   ["thread", "thread-open", "workflow", "git", "diff", "diff-comment"].includes(scene);
@@ -199,6 +206,7 @@ async function nativeCapture(thread, selected) {
   );
   const env = isolated(profile);
   const plans = [];
+  const listeners = selected.some(portScene) ? await desktopListeners(electron) : "";
   if (selected.some(onThread) || selected.some(projectScene))
     env.PORACODE_CAPTURE_THREAD_ID = thread;
   const pane = selected.find((name) => projectCreation(name) || utilityScenes.includes(name));
@@ -217,6 +225,7 @@ async function nativeCapture(thread, selected) {
         await mkdir(dir, { recursive: true });
         const file = join(dir, process.platform === "darwin" ? "desktop.metal.png" : "desktop.png");
         const plan = { width, height, scene, theme, file, tree: join(dir, "desktop.json") };
+        if (portScene(scene)) plan.listeners = listeners;
         if (buttons[scene] || addMenu(scene)) {
           plan.script = join(profile, scene + ".json");
           await writeFile(
@@ -629,7 +638,9 @@ async function browserCapture(client, dir, scene, resized = false) {
     await select(back);
     if (!compact) await button(page, back).waitFor({ state: "hidden", timeout: 7000 });
   }
-  if (pullRequestScene(scene)) {
+  if (portScene(scene)) {
+    await showPairedPorts(client, scene, select, referenceThread, press);
+  } else if (pullRequestScene(scene)) {
     if (compact) await select("More");
     if (reference) await referenceThread(page, "Pull requests").click({ timeout: 7000 });
     else await select("Pull requests");
@@ -1172,6 +1183,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await launch.waitFor({ state: "detached", timeout: 7000 });
       if (editorScene(scene) && !gitPane(scene)) await openEditor(electron, true, false, scene);
       if (scene === "workflow") await openWorkflow(electron, true);
+      if (portScene(scene)) await showDesktopPorts(electron, scene);
       if (addMenu(scene)) {
         await button(electron, "Add attachment or capability").click({ timeout: 7000 });
         await referenceThread(electron, "File").waitFor({ timeout: 7000 });
@@ -1255,6 +1267,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await electron.evaluate(() => {
         window.__poracodeDev.stores.panel.getState().setGitHubActionsContext(null);
       });
+    if (portScene(scene))
+      await electron.evaluate(() =>
+        window.__poracodeDev.stores.panel.getState().setPortsPanelOpen(false),
+      );
     if (scene === "diff-comment") await closeReviewNote(electron, true);
     if (scene === "settings-mcp-import") {
       const picker = button(electron, "Refresh MCP server sources");
@@ -1356,10 +1372,11 @@ async function main() {
     const groups = [
       {
         items: selected.filter(
-          (scene) => !utilityScenes.includes(scene) && !desktopOnly.has(scene),
+          (scene) => !portScene(scene) && !utilityScenes.includes(scene) && !desktopOnly.has(scene),
         ),
         settings: {},
       },
+      { items: selected.filter(portScene), settings: {} },
       ...selected
         .filter((scene) => utilityScenes.includes(scene))
         .map((scene) => ({
@@ -1488,7 +1505,7 @@ async function main() {
             const title = [scene, mode, size].join(" · ");
             const metrics = await sheet(dir, title, captures, mode, {
               ...viewport,
-              rightDrawer: scene === "editor-inline" || gitPane(scene),
+              rightDrawer: scene === "editor-inline" || gitPane(scene) || portScene(scene),
             });
             console.log(title, JSON.stringify(metrics));
           }

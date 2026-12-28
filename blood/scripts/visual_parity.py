@@ -13,12 +13,13 @@ import subprocess
 import tempfile
 
 import visual_fixture
+import visual_ports
 
 REPO = Path(__file__).resolve().parents[2]
 CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
-SCENES = ("quick-composer", "notification-prompt", "project-add", "project-new", "project-clone", "draft", "model-picker", "effort", "permissions", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
+SCENES = ("ports", "ports-actions", "quick-composer", "notification-prompt", "project-add", "project-new", "project-clone", "draft", "model-picker", "effort", "permissions", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 
@@ -44,6 +45,8 @@ def compare(args, env, session):
         raise ValueError("A managed, isolated mock session from this worktree is required")
     # A separate native window retains the same dimensions across parent
     # widths. It is not a desktop PWA or mobile PWA page.
+    if any(scene in ("ports","ports-actions") for scene in args.scene):
+        visual_ports.require(session.parent)
     quick_failed = False
     if "quick-composer" in args.scene:
         try:
@@ -120,6 +123,8 @@ def main():
             env["PORACODE_DISABLE_USAGE_COLLECTION"] = "0"
         if any(scene.startswith("pr-") for scene in args.scene):
             env.update(visual_fixture.seed_review(profile / "home", profile / "project", env))
+        if any(scene in ("ports","ports-actions") for scene in args.scene):
+            visual_ports.prepare(profile,env)
         owner = visual_fixture.launch(profile, env, TMP / "visual-launch.log")
         visual_fixture.ready(owner, session)
         compare(args, env, session)

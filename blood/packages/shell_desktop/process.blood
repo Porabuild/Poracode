@@ -4,6 +4,7 @@ namespace shell_desktop
 
 pub extern service Installation {
     fn share_image(png:[u8],rgba:[u8],width:u32,height:u32) -> u32 = "pc_share_image"
+    fn open_listener(link:[u8]) -> u32 = "pc_open_listener"
     fn open_https(link:[u8]) -> u32 = "pc_open_https"
     fn open_mic_settings() -> u32 = "pc_open_mic_settings"
     fn open_authorization(link:[u8]) -> u32 = "pc_open_authorization"

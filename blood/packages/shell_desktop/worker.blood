@@ -15,6 +15,7 @@ priv struct Delivery {
     preferences:bool = false
     learning:bool=false
     wsls:bool=false
+    listener:Option<state.PortPanelLocalCommandKind> = .None
     clone_parent:bool=false
     memory_command:bool=false
     skill_command:bool=false
@@ -145,6 +146,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         let changed=out.len()>0
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if reply.listener is .Some(kind) {
+                if listener_reply(mut model,reply,kind) {scene.invalidate()}
+                continue
+            }
             if reply.clone_parent {
                 if model.managed && !model.remote_session && model.project_form.accept_clone_parent(
                     model.connection,reply.serial,reply.epoch,reply.data) {scene.invalidate()}
@@ -262,6 +267,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.voice.failure="Microphone permission was denied."
             scene.invalidate()
         }
+        if listener_offers(mut model,mut sh,jobs) {scene.invalidate()}
         let external=model.take_external_url()
         if !external.is_empty() && Installation.open_https(external)==0 {
             if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
@@ -343,11 +349,12 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
         if sync_window_style(mut style,mut sh,mut model) {scene.invalidate()}
+        let port_revision=model.ports.revision
         let recording_seconds=model.voice.elapsed
         let pre_tick=model.pullreq.revision
         let copy_due=model.profile.copied_until
         model.tick_reads(std.sys.Clock.now()/1000000)
-        if recording_seconds!=model.voice.elapsed || pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
+        if port_revision!=model.ports.revision || recording_seconds!=model.voice.elapsed || pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
         if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
         if speech_reconcile(mut model,mut quick,source,speech,recorder) {scene.invalidate()}
         let frame = scene.step_host(model, mut sh)
@@ -376,7 +383,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
 }
 
 pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { Wake, FontInventory, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
+    needs { Wake, FontInventory, LocalListeners, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
     fails { Startup, transport_native.Failure } {
     let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard {})
     if !sh.is_open() { fail .Install }

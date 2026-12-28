@@ -1,7 +1,7 @@
 namespace ui_app
 
 pub fn panel_width(s: Model, width: f32, sidebar: f32) -> f32 {
-    if !s.git.visible { return 0.0 }
+    if !s.git.visible && !s.ports.open {return 0.0}
     let body = width - sidebar
     if (s.git.maximized && !s.explorer.session.active()) || compact(s.surface, width) { return body }
     if body - 480.0 < 540.0 { return 0.0 }
@@ -90,6 +90,7 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
     v.col("git", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
         v.row("tabs", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
             compact_action(mut v, "files", s.catalog.text("Files"), .FolderOpen, t, 28.0, .Git(.ChangeTab(true)))
+            ports_tab(s,mut v,28.0)
             compact_action(mut v, "branch", s.catalog.text("Branches"), .GitBranch, t, 28.0, .Git(.Show(.Branch)))
             compact_action(mut v, "trees", s.catalog.text("Worktrees"), .GitMerge, t, 28.0, .Git(.Show(.Worktrees)))
             compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Git(.Refresh))

@@ -1,5 +1,6 @@
 import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
+import { performPortAction } from "./port-actions.js";
 import { dictation } from "./dictation.js";
 import { deviceSettings } from "./device-settings.js";
 import { terminalMetrics } from "./terminal-measure.js";
@@ -162,6 +163,30 @@ export function bridge(exports, handle, guard, reserve) {
           n,
         ),
       );
+    },
+    portAction() {
+      return guard(() => {
+        const capacity = exports.poracode_port_action(handle, 0, 0) >>> 0;
+        if (!capacity) return null;
+        if (capacity !== 32768) throw Error("Invalid port action capacity");
+        const ptr = reserve(capacity);
+        const size = exports.poracode_port_action(handle, ptr, capacity) >>> 0;
+        const input = new Uint8Array(exports.memory.buffer, ptr, capacity);
+        try {
+          if (!size) return null;
+          if (size < 10 || size > capacity || input[8] > 1) throw Error("Invalid port action");
+          return {
+            serial: new DataView(input.buffer, ptr, size).getBigUint64(0),
+            copy: input[8] === 1,
+            value: decoder.decode(input.subarray(9, size)),
+          };
+        } finally {
+          input.fill(0);
+        }
+      });
+    },
+    portResult(serial, copy, ok) {
+      guard(() => exports.poracode_port_result(handle, serial, (copy ? 2 : 0) | (ok ? 1 : 0)));
     },
     copy() {
       return guard(() => {
@@ -895,6 +920,16 @@ export async function transport(port, redraw, options) {
           if (port.voiceResult(id, 10, crypto.randomUUID())) redraw();
         } else if (op) voice.command(id, op);
         else if (port.voiceResult(id, 8)) redraw();
+      }
+      const effect = port.portAction();
+      if (effect) {
+        const { serial, copy: toClipboard } = effect;
+        void performPortAction(effect).then((ok) => {
+          if (!closed) {
+            port.portResult(serial, toClipboard, ok);
+            redraw();
+          }
+        });
       }
       const offer = port.copy();
       if (offer) void copy(offer);

@@ -1,0 +1,355 @@
+/// Portable port-forwarding protocol helpers. These functions only validate
+/// and shape bytes: URL helpers never open, fetch, or connect to a host, and
+/// decoders never inspect local processes or the network.
+namespace protocol
+
+/// A detected development listener reported by the paired desktop host.
+pub struct PortPanelDetected {
+    pub port: u64 = 0
+    pub protocol: str = "unknown"
+    pub label: Option<str> = .None
+}
+
+/// An active forward owned by the paired desktop host.
+pub struct PortPanelForwardInfo {
+    pub id: str = ""
+    pub target_port: u64 = 0
+    pub listen_port: u64 = 0
+    pub created_at: u64 = 0
+}
+
+/// Fresh scan plus currently-open forwards from `GET /api/ports`.
+pub struct PortPanelSnapshot {
+    pub detected: Vec<PortPanelDetected> = []
+    pub forwards: Vec<PortPanelForwardInfo> = []
+}
+
+/// Reply from `POST /api/ports/forward`. `enterPath` is relative, single-use
+/// and remains ephemeral: callers consume it through `port_panel_build_enter_url`.
+pub struct PortPanelForwardReply {
+    pub forward: PortPanelForwardInfo = PortPanelForwardInfo {}
+    pub enter_path: Option<str> = .None
+    pub connect_ticket: str = ""
+}
+
+/// Local listener reported by the managed host. Owner identity fields are
+/// nullable because a listener may lack an identifiable or closable process.
+pub struct PortPanelLocalPort {
+    pub port: u64 = 0
+    pub address: str = ""
+    pub url: Option<str> = .None
+    pub pid: Option<u64> = .None
+    pub process_name: Option<str> = .None
+    pub process_started_at: Option<str> = .None
+    pub can_close: bool = false
+}
+
+priv struct PortPanelUrlParts {
+    scheme: str = ""
+    host: str = ""
+    port: str = ""
+    path: str = ""
+}
+
+priv fn port_panel_hex_digit(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+priv fn port_panel_valid_ipv4(text: str) -> bool {
+    let parts = text.split(".")
+    if parts.len() != 4 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > 3 { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 { return false }
+        }
+        let value = std.num.parse_u64(part) ?? 256u64
+        if value > 255 { return false }
+    }
+    true
+}
+
+priv fn port_panel_ipv6_group(group: str, allow_v4: bool) -> bool {
+    if group.is_empty() { return false }
+    if group.contains(".") { return allow_v4 && port_panel_valid_ipv4(group) }
+    if group.len() > 4 { return false }
+    for i in 0..group.len() {
+        if !port_panel_hex_digit(group.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn port_panel_valid_ipv6(inner: str) -> bool {
+    if inner.is_empty() || inner.len() > 64 || !inner.contains(":") { return false }
+    if inner.starts_with(":") && !inner.starts_with("::") { return false }
+    if inner.ends_with(":") && !inner.ends_with("::") { return false }
+    if inner.contains("::") {
+        let at = inner.find("::") ?? 0u64
+        if inner[at + 2..inner.len()].clone().contains("::") { return false }
+        let left = inner[0..at].clone()
+        let right = inner[at + 2..inner.len()].clone()
+        let left_groups = if left.is_empty() { [] } else { left.split(":") }
+        let right_groups = if right.is_empty() { [] } else { right.split(":") }
+        if left_groups.len() + right_groups.len() >= 8 { return false }
+        for i in 0..left_groups.len() {
+            let last = i + 1 == left_groups.len() && right_groups.is_empty()
+            if !port_panel_ipv6_group(left_groups[i], last) { return false }
+        }
+        for i in 0..right_groups.len() {
+            let last = i + 1 == right_groups.len()
+            if !port_panel_ipv6_group(right_groups[i], last) { return false }
+        }
+        return true
+    }
+    let groups = inner.split(":")
+    if groups.len() != 8 { return false }
+    for i in 0..groups.len() {
+        let last = i + 1 == groups.len()
+        if !port_panel_ipv6_group(groups[i], last) { return false }
+    }
+    true
+}
+
+priv fn port_panel_valid_host_text(host: str) -> bool {
+    if host.is_empty() || host.len() > 255 { return false }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 45 || b == 46 || b == 95 {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn port_panel_default_port(scheme: str, port: u64) -> bool {
+    (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+}
+
+priv fn port_panel_normalize_path(path: str) -> str fails { InvalidLink } {
+    if path.is_empty() { return "" }
+    let trailing = path.ends_with("/")
+    let parts: Vec<str> = []
+    for segment in path.split("/") {
+        if segment.is_empty() { continue }
+        let plain = decode_param(segment)?
+        if plain == "." { continue }
+        if plain == ".." {
+            let _ = parts.pop() ?? ""
+            continue
+        }
+        if plain.contains("/") || plain.contains("\\") { fail InvalidLink {} }
+        parts.push(segment.clone())
+    }
+    if parts.is_empty() {
+        if trailing { return "/" }
+        return ""
+    }
+    let result = "/${std.text.join(parts, "/")}"
+    if trailing { result.push("/") }
+    move result
+}
+
+priv fn port_panel_parse_url(value: str) -> PortPanelUrlParts fails { InvalidLink } {
+    if value.len() > 16384 { fail InvalidLink {} }
+    let text = value.trim()
+    if text.is_empty() { fail InvalidLink {} }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b <= 32 || b == 92 || b == 127 { fail InvalidLink {} }
+    }
+    let sep = text.find("://") catch { NotFound { .. } => fail InvalidLink {} }
+    if sep == 0 { fail InvalidLink {} }
+    for i in 0..sep {
+        let b = text.byte(i)
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if i == 0 {
+            if !letter { fail InvalidLink {} }
+        } else if !letter && !(b >= 48 && b <= 57) && b != 43 && b != 45 && b != 46 {
+            fail InvalidLink {}
+        }
+    }
+    let scheme = std.text.ascii_lower_str(text[0..sep].clone())
+    if scheme != "http" && scheme != "https" { fail InvalidLink {} }
+    let rest = text[sep + 3..text.len()].clone()
+    let hash = rest.find("#") ?? rest.len()
+    let base = rest[0..hash].clone()
+    let query = base.find("?") ?? base.len()
+    let address = base[0..query].clone()
+    let slash = address.find("/") ?? address.len()
+    let authority = address[0..slash].clone()
+    if authority.is_empty() || authority.contains("@") { fail InvalidLink {} }
+    let raw_path = if slash < address.len() { address[slash..address.len()].clone() } else { "" }
+    let host = ""
+    let port_raw = ""
+    if authority.starts_with("[") {
+        let close = authority.find("]") catch { NotFound { .. } => fail InvalidLink {} }
+        let inner = authority[1..close].clone()
+        if !port_panel_valid_ipv6(inner) { fail InvalidLink {} }
+        host = std.text.ascii_lower_str(authority[0..close + 1].clone())
+        let tail = authority[close + 1..authority.len()].clone()
+        if !tail.is_empty() {
+            if !tail.starts_with(":") { fail InvalidLink {} }
+            port_raw = tail[1..tail.len()].clone()
+        }
+    } else {
+        if authority.contains("[") || authority.contains("]") { fail InvalidLink {} }
+        let colon = authority.find(":") ?? authority.len()
+        if colon < authority.len() {
+            let at = colon
+            if authority[at + 1..authority.len()].clone().contains(":") { fail InvalidLink {} }
+            let raw_host = authority[0..at].clone()
+            if !port_panel_valid_host_text(raw_host) { fail InvalidLink {} }
+            host = std.text.ascii_lower_str(raw_host)
+            port_raw = authority[at + 1..authority.len()].clone()
+        } else {
+            if !port_panel_valid_host_text(authority) { fail InvalidLink {} }
+            host = std.text.ascii_lower_str(authority)
+        }
+    }
+    let port = ""
+    if !port_raw.is_empty() {
+        for i in 0..port_raw.len() {
+            let b = port_raw.byte(i)
+            if b < 48 || b > 57 { fail InvalidLink {} }
+        }
+        let number = std.num.parse_u64(port_raw) ?? 0u64
+        if number == 0 || number > 65535 { fail InvalidLink {} }
+        if !port_panel_default_port(scheme, number) { port = ":$number" }
+    } else if authority.ends_with(":") && !authority.starts_with("[") {
+        fail InvalidLink {}
+    }
+    let path = port_panel_normalize_path(raw_path)?
+    PortPanelUrlParts { scheme, host, port, path }
+}
+
+priv fn port_panel_origin(parts: PortPanelUrlParts) -> str {
+    "${parts.scheme}://${parts.host}${parts.port}"
+}
+
+/// True when the endpoint is a plain direct HTTP origin (no credentials and
+/// no relay `/s/<id>/` prefix), matching the browser PWA helper.
+pub fn port_panel_is_direct_endpoint(endpoint: str) -> bool {
+    let parts = port_panel_parse_url(endpoint) catch { InvalidLink { .. } => return false }
+    if parts.scheme != "http" { return false }
+    if parts.path.starts_with("/s/") { return false }
+    true
+}
+
+/// Build the explicit raw-TCP address for a forwarded listener. The caller
+/// presents the connect ticket separately; this is never a browser entry URL.
+pub fn port_panel_build_raw_tcp_url(advertised_host: str, listen_port: u64) -> str fails { InvalidLink } {
+    if listen_port < 1 || listen_port > 65535 { fail InvalidLink {} }
+    let host = advertised_host.trim()
+    if host.is_empty() || host.len() > 512 { fail InvalidLink {} }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if b <= 32 || b == 47 || b == 63 || b == 35 || b == 64 || b == 92 || b == 127 ||
+            b == 34 || b == 60 || b == 62 || b == 94 || b == 124 || b == 123 || b == 125 {
+            fail InvalidLink {}
+        }
+    }
+    let formatted = if host.contains(":") && !host.starts_with("[") { "[$host]" } else { host.clone() }
+    if formatted.starts_with("[") {
+        if !formatted.ends_with("]") { fail InvalidLink {} }
+        let inner = formatted[1..formatted.len() - 1].clone()
+        if !port_panel_valid_ipv6(inner) { fail InvalidLink {} }
+    } else {
+        if formatted.contains("[") || formatted.contains("]") || formatted.contains(":") { fail InvalidLink {} }
+        if !port_panel_valid_host_text(formatted) { fail InvalidLink {} }
+    }
+    "http://$formatted:$listen_port/"
+}
+
+priv fn port_panel_enter_id(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn port_panel_valid_enter_path(path: str) -> bool {
+    if !path.starts_with("/forward/") || path.len() > 4096 { return false }
+    let rest = path[9..path.len()].clone()
+    let marker = rest.find("/enter?fwt=") catch { NotFound { .. } => return false }
+    let start = marker + "/enter?fwt=".len()
+    if start > rest.len() { return false }
+    let id = rest[0..marker].clone()
+    let token = rest[start..rest.len()].clone()
+    if !port_panel_enter_id(id) || !port_panel_enter_id(token) { return false }
+    true
+}
+
+/// Build a fresh same-host entry URL under the endpoint's base path, dropping
+/// the endpoint query and trailing slashes. Relative `/forward/...` entry
+/// paths are mandatory; absolute or cross-host entries are refused.
+pub fn port_panel_build_enter_url(endpoint: str, enter_path: str) -> str fails { InvalidLink } {
+    let parts = port_panel_parse_url(endpoint)?
+    if !port_panel_valid_enter_path(enter_path) { fail InvalidLink {} }
+    let origin = port_panel_origin(parts)
+    let base = parts.path.clone()
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == 47 {
+        end -= 1
+    }
+    "${origin}${base[0..end]}$enter_path"
+}
+
+/// Host portion of an HTTP(S) endpoint, with brackets retained for IPv6.
+pub fn port_panel_endpoint_host(endpoint: str) -> str fails { InvalidLink } {
+    let parts = port_panel_parse_url(endpoint)?
+    parts.host.clone()
+}
+
+/// Read the optional `browserForward.versions` capability. Returns `None`
+/// when absent or malformed, `Some(true)` when version 1 is advertised and
+/// `Some(false)` when the capability exists without version 1.
+pub fn port_panel_browser_forward_capability(capabilities_json: str) -> Option<bool> {
+    try {
+        let root = std.json.Cursor.new(capabilities_json)
+        if !(root.kind()? is .Object) { return .None }
+        let .Some(capability) = root.opt_field("browserForward")? else { return .None }
+        if !(capability.kind()? is .Object) { return .None }
+        let .Some(versions) = capability.opt_field("versions")? else { return .None }
+        if !(versions.kind()? is .Array) { return .None }
+        let found = false
+        let count = 0u64
+        let more = true
+        while more {
+            let next = versions.next_elem()?
+            if next is .Some(item) {
+                count += 1
+                if count > 64 { return .None }
+                if item.kind()? is .Number && item.as_u64()? == 1 { found = true }
+            } else {
+                more = false
+            }
+        }
+        .Some(found)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Encode the `POST /api/ports/forward` request body.
+pub fn port_panel_forward_body(target_port: u64) -> str fails { InvalidLink } {
+    if target_port < 1 || target_port > 65535 { fail InvalidLink {} }
+    "{\"targetPort\":$target_port}"
+}
+
+/// Encode the `POST /api/ports/enter` or `POST /api/ports/unforward` body.
+pub fn port_panel_id_body(id: str) -> str fails { InvalidLink } {
+    if id.is_empty() || id.len() > 1024 { fail InvalidLink {} }
+    "{\"id\":${std.json.encode(id)}}"
+}
+
+/// Bind an entry ticket to the exact forward selected by the user.
+pub fn port_panel_bound_url(endpoint:str,id:str,path:str) -> str fails {InvalidLink} {
+    if !port_panel_enter_id(id) || !path.starts_with("/forward/$id/enter?fwt=") {fail InvalidLink {}}
+    port_panel_build_enter_url(endpoint,path)?
+}

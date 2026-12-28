@@ -8,6 +8,7 @@ priv struct Shot {
     file: str
     tree: str = ""
     script: str = ""
+    listeners:str=""
     theme: str
     width: u64
     height: u64
@@ -126,6 +127,23 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                     if !copy.add_project || !copy.project_form.local || copy.project_form.page!=expected ||
                         copy.project_form.submitted || copy.project_form.sources.pending() ||
                         copy.project_form.parent!="/projects" {fail .Bootstrap}
+                }
+                "ports" | "ports-actions"=>{
+                    // Only the disposable headless fixture supplies rows.
+                    // This path never has access to a listener worker.
+                    if shot.listeners.is_empty() || shot.listeners.len()>4096 {fail .Bootstrap}
+                    copy.managed=true
+                    copy.remote_session=false
+                    copy.port_action(.Show(false))
+                    let .Some(read)=copy.ports.next_device(copy.connection) else {fail .Bootstrap}
+                    if read.kind!=.List || !copy.ports.device_result(copy.connection,read.id,.List,shot.listeners) {fail .Bootstrap}
+                    copy.reconcile_ports()
+                    if copy.ports.local_view.rows.len()!=2 {fail .Bootstrap}
+                    if shot.scene=="ports-actions" {
+                        prime_layout(mut copy,size)?
+                        copy.port_action(.Act(state.PortTarget {revision:copy.ports.revision,operation:.Menu,index:0}))
+                        if !copy.ports.local_view.menu_open {fail .Bootstrap}
+                    }
                 }
                 "automations"=>if !copy.automations.open {fail .Bootstrap}
                 "thread" | "thread-open" | "tools" | "tools-add" | "tools-servers" | "workflow"=>()

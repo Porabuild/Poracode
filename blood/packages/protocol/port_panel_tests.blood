@@ -1,0 +1,235 @@
+namespace protocol
+
+priv fn pp_invalid_enter(endpoint: str, enter_path: str) -> bool {
+    let built: Option<str> = try port_panel_build_enter_url(endpoint, enter_path)
+    built.is_none()
+}
+
+priv fn pp_invalid_raw(host: str, port: u64) -> bool {
+    let built: Option<str> = try port_panel_build_raw_tcp_url(host, port)
+    built.is_none()
+}
+
+test "port panel URL helper: isDirectEndpoint accepts direct HTTP" {
+    assert port_panel_is_direct_endpoint("http://192.168.1.10:3200")
+    assert port_panel_is_direct_endpoint("http://127.0.0.1:45123")
+    assert port_panel_is_direct_endpoint("HTTP://LOCALHOST:8080/path")
+    assert port_panel_is_direct_endpoint("http://host.test:80/s")
+    assert !port_panel_is_direct_endpoint("http://user:pass@192.168.1.10:3200")
+    assert !port_panel_is_direct_endpoint("not a url")
+}
+
+test "port panel URL helper: isDirectEndpoint rejects HTTPS" {
+    assert !port_panel_is_direct_endpoint("https://desktop.example.test")
+    assert !port_panel_is_direct_endpoint("https://192.168.1.10:3200")
+}
+
+test "port panel URL helper: isDirectEndpoint rejects relay paths" {
+    assert !port_panel_is_direct_endpoint("https://relay.example.test/s/desktop-1/")
+    assert !port_panel_is_direct_endpoint("http://relay.example.test/s/desktop-1/")
+    assert !port_panel_is_direct_endpoint("http://relay.example.test/s/desktop-1")
+    assert !port_panel_is_direct_endpoint("http://relay.example.test/s/")
+    assert port_panel_is_direct_endpoint("http://relay.example.test/s")
+}
+
+test "port panel URL helper: raw TCP URL formats IPv4 host" {
+    assert port_panel_build_raw_tcp_url("192.168.1.10", 4100)? == "http://192.168.1.10:4100/"
+    assert port_panel_build_raw_tcp_url(" 192.168.1.10 ", 4100)? == "http://192.168.1.10:4100/"
+    assert port_panel_build_raw_tcp_url("desktop.example.test", 1)? == "http://desktop.example.test:1/"
+}
+
+test "port panel URL helper: raw TCP URL brackets expanded IPv6" {
+    assert port_panel_build_raw_tcp_url("fd7a:115c:a1e0::1", 4100)? == "http://[fd7a:115c:a1e0::1]:4100/"
+}
+
+test "port panel URL helper: raw TCP URL preserves bracketed IPv6" {
+    assert port_panel_build_raw_tcp_url("[::1]", 4100)? == "http://[::1]:4100/"
+    assert port_panel_build_raw_tcp_url("::1", 4100)? == "http://[::1]:4100/"
+}
+
+test "port panel URL helper: enter URL keeps relay trailing slash base path" {
+    assert port_panel_build_enter_url(
+        "https://relay.example.test/s/desktop-1/", "/forward/fwd-1/enter?fwt=token"
+    )? == "https://relay.example.test/s/desktop-1/forward/fwd-1/enter?fwt=token"
+}
+
+test "port panel URL helper: enter URL drops endpoint query parameters" {
+    assert port_panel_build_enter_url(
+        "https://relay.example.test/s/desktop-1/?session=abc", "/forward/fwd-1/enter?fwt=token"
+    )? == "https://relay.example.test/s/desktop-1/forward/fwd-1/enter?fwt=token"
+}
+
+test "port panel URL helper: enter links preserve scheme and never leak endpoint queries" {
+    for endpoint in [
+        "http://192.168.1.10:3200"
+        "https://relay.example.test/s/desktop-1/"
+        "https://relay.example.test:443/s/desktop-1///"
+        "https://relay.example.test/s/desktop-1/?session=secret#frag"
+    ] {
+        let built = port_panel_build_enter_url(endpoint, "/forward/fwd-1/enter?fwt=token")?
+        assert built.ends_with("/forward/fwd-1/enter?fwt=token")
+        assert !built.contains("session=")
+        if endpoint.starts_with("https://") {
+            assert built.starts_with("https://")
+            assert !built.starts_with("http://")
+        }
+    }
+    assert port_panel_build_enter_url("https://relay.example.test:443/s/desktop-1/", "/forward/fwd-1/enter?fwt=token")? ==
+        "https://relay.example.test/s/desktop-1/forward/fwd-1/enter?fwt=token"
+    assert port_panel_build_enter_url("http://192.168.1.10:3200", "/forward/fwd-1/enter?fwt=token")? ==
+        "http://192.168.1.10:3200/forward/fwd-1/enter?fwt=token"
+}
+
+test "port panel URL helper: malformed enter paths and credential endpoints are refused" {
+    for path in [
+        "https://evil.example/forward/fwd-1/enter?fwt=token"
+        "//evil.example/forward/fwd-1/enter?fwt=token"
+        "/forward/fwd-1/enter?fwt="
+        "/forward/fwd-1/enter?fwt=token&next=evil"
+        "/forward/../enter?fwt=token"
+        "/forward/fwd 1/enter?fwt=token"
+        "/forward/fwd-1/enter"
+        "/other/fwd-1/enter?fwt=token"
+    ] {
+        assert pp_invalid_enter("https://relay.example.test/s/desktop-1/", path)
+    }
+    assert pp_invalid_enter("https://user:pass@relay.example.test/s/desktop-1/", "/forward/fwd-1/enter?fwt=token")
+    assert pp_invalid_enter("ftp://relay.example.test/s/desktop-1/", "/forward/fwd-1/enter?fwt=token")
+    assert pp_invalid_enter("https://relay.example.test", "")
+}
+
+test "port panel URL helper: raw TCP addresses reject unsafe hosts and ports" {
+    assert pp_invalid_raw("", 4100)
+    assert pp_invalid_raw("host/path", 4100)
+    assert pp_invalid_raw("host?x", 4100)
+    assert pp_invalid_raw("host#x", 4100)
+    assert pp_invalid_raw("user@host", 4100)
+    assert pp_invalid_raw("host\\path", 4100)
+    assert pp_invalid_raw("[bad]", 4100)
+    assert pp_invalid_raw("[zz::1]", 4100)
+    assert pp_invalid_raw("a:b", 4100)
+    assert pp_invalid_raw("fd7a:115c:a1e0::1::2", 4100)
+    assert pp_invalid_raw("1:2:3:4:5:6:7:8:9", 4100)
+    assert pp_invalid_raw("192.168.1.10", 0)
+    assert pp_invalid_raw("192.168.1.10", 65536)
+    for port in [1u64, 80, 4100, 65535] {
+        let url = port_panel_build_raw_tcp_url("192.168.1.10", port)?
+        assert url.starts_with("http://192.168.1.10:$port/")
+        assert !url.contains(" ")
+    }
+}
+
+test "port panel capability: browserForward version 1 is parsed independently" {
+    assert port_panel_browser_forward_capability("{\"browserForward\":{\"versions\":[1]}}") is .Some(true)
+    assert port_panel_browser_forward_capability("{\"browserForward\":{\"versions\":[2,1,3]}}") is .Some(true)
+    assert port_panel_browser_forward_capability("{\"browserForward\":{\"versions\":[2]}}") is .Some(false)
+    assert port_panel_browser_forward_capability("{}") is .None
+    assert port_panel_browser_forward_capability("{\"browserForward\":null}") is .None
+    assert port_panel_browser_forward_capability("not json") is .None
+    assert !port_panel_is_direct_endpoint("http://relay.example.test/s/desktop-1/")
+}
+
+test "port panel payloads: route bodies and result fixtures decode exactly" {
+    assert port_panel_forward_body(3000)? == "{\"targetPort\":3000}"
+    assert port_panel_forward_body(1)? == "{\"targetPort\":1}"
+    assert port_panel_forward_body(65535)? == "{\"targetPort\":65535}"
+    assert port_panel_id_body("forward-1")? == "{\"id\":\"forward-1\"}"
+    assert port_panel_id_body("a\"b")? == "{\"id\":\"a\\\"b\"}"
+    let bad_port: Option<str> = try port_panel_forward_body(0)
+    assert bad_port.is_none()
+    let bad_large: Option<str> = try port_panel_forward_body(65536)
+    assert bad_large.is_none()
+    let bad_id: Option<str> = try port_panel_id_body("")
+    assert bad_id.is_none()
+
+    let snapshot = port_panel_parse_snapshot(
+        "{\"detected\":[{\"port\":3000,\"protocol\":\"http\",\"label\":\"Vite\"},{\"port\":4100,\"protocol\":\"unknown\"}],\"forwards\":[{\"id\":\"forward-1\",\"targetPort\":3000,\"listenPort\":4100,\"createdAt\":1}]}"
+    )?
+    assert snapshot.detected.len() == 2
+    assert snapshot.detected[0].port == 3000 && snapshot.detected[0].protocol == "http"
+    assert snapshot.detected[0].label is .Some("Vite")
+    assert snapshot.detected[1].label is .None
+    assert snapshot.forwards.len() == 1 && snapshot.forwards[0].id == "forward-1"
+    assert snapshot.forwards[0].target_port == 3000 && snapshot.forwards[0].listen_port == 4100
+
+    let full = port_panel_parse_forward(
+        "{\"forward\":{\"id\":\"forward-1\",\"targetPort\":3000,\"listenPort\":4100,\"createdAt\":1},\"enterPath\":\"/forward/forward-1/enter?fwt=token\",\"connectTicket\":\"fixture-connect-ticket\"}"
+    )?
+    assert full.forward.id == "forward-1" && full.connect_ticket == "fixture-connect-ticket"
+    assert full.enter_path is .Some("/forward/forward-1/enter?fwt=token")
+    let bare = port_panel_parse_forward(
+        "{\"forward\":{\"id\":\"forward-1\",\"targetPort\":3000,\"listenPort\":4100,\"createdAt\":1},\"connectTicket\":\"fixture-connect-ticket\"}"
+    )?
+    assert bare.enter_path is .None
+    assert port_panel_parse_enter("{\"enterPath\":\"/forward/forward-1/enter?fwt=fresh\"}")? ==
+        "/forward/forward-1/enter?fwt=fresh"
+    assert port_panel_parse_unforward("{\"ok\":true}")?
+}
+
+test "port panel payloads: invalid listener, forward and local shapes are rejected" {
+    for raw in [
+        "{\"detected\":[{\"port\":0,\"protocol\":\"http\"}],\"forwards\":[]}"
+        "{\"detected\":[{\"port\":65536,\"protocol\":\"http\"}],\"forwards\":[]}"
+        "{\"detected\":[{\"port\":3000,\"protocol\":\"tcp\"}],\"forwards\":[]}"
+        "{\"detected\":[{\"port\":3000,\"protocol\":\"http\",\"label\":\"\"}],\"forwards\":[]}"
+        "{\"detected\":[{\"port\":3000,\"protocol\":\"http\"}],\"forwards\":[{\"id\":\"\",\"targetPort\":3000,\"listenPort\":4100,\"createdAt\":1}]}"
+        "{\"detected\":[{\"port\":3000,\"protocol\":\"http\"}],\"forwards\":[{\"id\":\"f\",\"targetPort\":3000,\"listenPort\":4100,\"createdAt\":1}]} trailing"
+        "{\"detected\":{},\"forwards\":[]}"
+        "[]"
+    ] {
+        let parsed: Option<PortPanelSnapshot> = try port_panel_parse_snapshot(raw)
+        assert parsed.is_none()
+    }
+    for raw in [
+        "{\"enterPath\":\"\"}"
+        "{\"enterPath\":1}"
+        "{}"
+    ] {
+        let parsed: Option<str> = try port_panel_parse_enter(raw)
+        assert parsed.is_none()
+    }
+    let missing_ticket: Option<PortPanelForwardReply> = try port_panel_parse_forward(
+        "{\"forward\":{\"id\":\"f\",\"targetPort\":3000,\"listenPort\":4100,\"createdAt\":1}}"
+    )
+    assert missing_ticket.is_none()
+    let empty_entry: Option<PortPanelForwardReply> = try port_panel_parse_forward(
+        "{\"forward\":{\"id\":\"f\",\"targetPort\":3000,\"listenPort\":4100,\"createdAt\":1},\"enterPath\":\"\",\"connectTicket\":\"t\"}"
+    )
+    assert empty_entry.is_none()
+    let bad_unforward: Option<bool> = try port_panel_parse_unforward("{\"ok\":false}")
+    assert bad_unforward.is_none()
+
+    let local = port_panel_parse_local_ports(
+        "{\"ports\":[{\"port\":45123,\"address\":\"127.0.0.1\",\"url\":\"http://127.0.0.1:45123\",\"pid\":12345,\"processName\":\"node\",\"processStartedAt\":\"started\",\"canClose\":true},{\"port\":8080,\"address\":\"::1\",\"url\":null,\"pid\":null,\"processName\":null,\"processStartedAt\":null,\"canClose\":false}]}"
+    )?
+    assert local.len() == 2
+    assert local[0].port == 45123 && local[0].address == "127.0.0.1"
+    assert local[0].url is .Some("http://127.0.0.1:45123")
+    assert local[0].pid is .Some(12345) && local[0].process_name is .Some("node")
+    assert local[0].process_started_at is .Some("started") && local[0].can_close
+    assert local[1].url is .None && local[1].pid is .None
+    assert local[1].process_name is .None && local[1].process_started_at is .None
+    assert !local[1].can_close
+    for raw in [
+        "{\"ports\":[{\"port\":45123,\"address\":\"127.0.0.1\",\"url\":\"http://127.0.0.1:45123\",\"pid\":12345,\"processName\":\"node\",\"processStartedAt\":\"started\",\"canClose\":\"yes\"}]}"
+        "{\"ports\":[{\"port\":45123,\"address\":\"\",\"url\":null,\"pid\":null,\"processName\":null,\"processStartedAt\":null,\"canClose\":true}]}"
+        "{\"ports\":[{\"port\":45123,\"address\":\"127.0.0.1\",\"url\":null,\"pid\":0,\"processName\":null,\"processStartedAt\":null,\"canClose\":false}]}"
+        "{\"ports\":[{\"port\":45123,\"address\":\"127.0.0.1\",\"url\":\"bad url\",\"pid\":null,\"processName\":null,\"processStartedAt\":null,\"canClose\":false}]}"
+        "{\"ports\":[{\"port\":45123,\"address\":\"127.0.0.1\",\"url\":\"not-a-url\",\"pid\":null,\"processName\":null,\"processStartedAt\":null,\"canClose\":false}]}"
+        "{\"ports\":{}}"
+    ] {
+        let rows: Option<Vec<PortPanelLocalPort>> = try port_panel_parse_local_ports(raw)
+        assert rows.is_none()
+    }
+}
+
+test "every entry token byte and the selected forward id are validated before navigation or copying" {
+    let endpoint="https://relay.example.test/s/sample"
+    for token in ["?text","#text","&text","%0a","/secret","=other","_invalid!","abc\r\n"] {
+        let path="/forward/current/enter?fwt=$token"
+        assert (try port_panel_bound_url(endpoint,"current",path)).is_err()
+    }
+    let link="/forward/current/enter?fwt=one-use"
+    assert (try port_panel_bound_url(endpoint,"other",link)).is_err()
+    assert port_panel_bound_url(endpoint,"current",link)?=="https://relay.example.test/s/sample/forward/current/enter?fwt=one-use"
+}
