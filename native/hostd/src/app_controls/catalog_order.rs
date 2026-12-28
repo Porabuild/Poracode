@@ -122,6 +122,10 @@ impl AppControlsMcpServer {
         if args["lastDraftConfig"].get("importedFrom").is_some() {
             return Err("lastDraftConfig cannot carry imported transcript fields.".to_owned());
         }
+        poracode_hostdb_writer::reader::validate_optional_thread_mode(
+            &args["lastDraftConfig"],
+            "lastDraftConfig.mode",
+        )?;
         let changed = self.catalog_intent(json!({
             "kind": "project-draft",
             "projectId": id,

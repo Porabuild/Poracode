@@ -50,6 +50,22 @@ export const threadConfigBaseSchema = z.object(threadConfigShape);
 export const threadConfigSchema = threadConfigBaseSchema;
 export type ThreadConfig = z.infer<typeof threadConfigSchema>;
 
+const VALID_THREAD_MODES: ReadonlySet<unknown> = new Set(threadModeSchema.options);
+
+/**
+ * Strip a legacy or unrecognized `mode` value (e.g. `"auto"` persisted by an
+ * older build) from a raw config object without touching `approvalPolicy` or
+ * any other key. Returns the original reference unchanged on the normal path.
+ */
+export function stripUnrecognizedThreadConfigMode(config: unknown): unknown {
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return config;
+  if (!Object.prototype.hasOwnProperty.call(config, "mode")) return config;
+  const record = config as Record<string, unknown>;
+  if (record.mode === undefined || VALID_THREAD_MODES.has(record.mode)) return config;
+  const { mode: _ignored, ...rest } = record;
+  return rest;
+}
+
 /** User-selected composer configuration, without imported transcript bookkeeping. */
 export const threadComposerConfigSchema = threadConfigSchema.omit({ importedFrom: true }).strict();
 

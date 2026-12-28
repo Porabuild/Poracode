@@ -334,3 +334,71 @@ fn a_prompt_sent_with_segments_reaches_the_runtime() {
         calls.lock().unwrap().clear();
     }
 }
+
+#[test]
+fn thread_config_mode_rejects_unrecognized_values_on_app_controls() {
+    let (_dir, mcp, _) = fake_mcp(|_, _| Ok(Value::Null));
+    seed_thread(&mcp, "t", json!({}));
+    let identity = caller("me");
+
+    for (tool, args) in [
+        (
+            "create_thread",
+            json!({
+                "projectId": "p",
+                "prompt": "hi",
+                "agentKind": "antigravity",
+                "config": { "model": "gemini-3.5-pro", "mode": "auto" }
+            }),
+        ),
+        (
+            "send_to_thread",
+            json!({
+                "threadId": "t",
+                "prompt": "hi",
+                "config": { "model": "m", "mode": "auto" }
+            }),
+        ),
+        (
+            "thread_follow_ups",
+            json!({
+                "threadId": "t",
+                "action": "enqueue",
+                "prompt": "hi",
+                "config": { "model": "m", "mode": "auto" }
+            }),
+        ),
+        (
+            "thread_transfer",
+            json!({
+                "threadId": "t",
+                "action": "move",
+                "destinationProjectId": "p2",
+                "operationKey": "transfer-mode-01",
+                "agent": { "kind": "antigravity", "config": { "model": "m", "mode": "auto" } }
+            }),
+        ),
+        (
+            "set_project_draft_config",
+            json!({
+                "projectId": "p",
+                "operationKey": "draft-mode-01",
+                "lastDraftConfig": { "agentKind": "antigravity", "model": "m", "mode": "auto" }
+            }),
+        ),
+        (
+            "set_project_draft_config",
+            json!({
+                "projectId": "p",
+                "operationKey": "draft-mode-02",
+                "lastDraftConfig": { "agentKind": "antigravity", "model": "m", "mode": null }
+            }),
+        ),
+    ] {
+        let error = call(&mcp, tool, args, &identity).unwrap_err();
+        assert!(
+            error.contains("mode") || error.contains("one of"),
+            "{tool}: {error}"
+        );
+    }
+}

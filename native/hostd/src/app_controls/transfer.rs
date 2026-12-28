@@ -40,11 +40,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         "required": ["kind", "config"],
         "properties": {
             "kind": text,
-            "config": {
-                "type": "object",
-                "required": ["model"],
-                "properties": { "model": { "type": "string" } },
-            },
+            "config": super::thread_launch::minimal_thread_config_schema(),
         },
     });
     let schema = json!({ "type": "object", "oneOf": [

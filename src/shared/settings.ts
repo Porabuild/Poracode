@@ -18,6 +18,7 @@ import {
   prAutomationModeSchema,
   prMergeMethodSchema,
   providerDraftConfigSchema,
+  stripUnrecognizedThreadConfigMode,
   terminalPositionSchema,
   themeModeSchema,
   threadPresentationModeSchema,
@@ -1371,6 +1372,24 @@ function normalizeSavedCrews(value: unknown): SavedCrew[] {
   return crews;
 }
 
+/**
+ * Per-entry tolerant parse of `providerConfigs`: strip a legacy/unrecognized
+ * `mode` value (without touching `approvalPolicy`) and drop only genuinely
+ * invalid entries instead of resetting every provider's saved draft config.
+ */
+function normalizeProviderConfigs(value: unknown): SharedSettings["providerConfigs"] {
+  const parsed = settingsUnknownRecordSchema.safeParse(value);
+  if (!parsed.success) return {};
+  const result: SharedSettings["providerConfigs"] = {};
+  for (const [key, entry] of Object.entries(parsed.data)) {
+    const parsedEntry = providerDraftConfigSchema.safeParse(
+      stripUnrecognizedThreadConfigMode(entry),
+    );
+    if (parsedEntry.success) result[key] = parsedEntry.data;
+  }
+  return result;
+}
+
 function normalizeSharedSettingsStateImpl(value: unknown): {
   settings: SharedSettings;
   acpAliasMigrated: boolean;
@@ -1386,6 +1405,7 @@ function normalizeSharedSettingsStateImpl(value: unknown): {
   return migrateSharedSettingsValues(
     {
       ...normalized,
+      providerConfigs: normalizeProviderConfigs(parsed.data.providerConfigs),
       machineSettings: normalizeMachineSettings(parsed.data.machineSettings),
       crews: normalizeSavedCrews(parsed.data.crews),
       wslCrews: Object.fromEntries(

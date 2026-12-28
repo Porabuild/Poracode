@@ -2135,6 +2135,7 @@ fn transferable_thread_config(cfg: &Value) -> Value {
     out.remove("executionEnvironment");
     out.remove("importedFrom");
     out.remove("selectionBinding");
+    poracode_hostdb_writer::reader::strip_unrecognized_thread_mode(&mut out);
     Value::Object(out)
 }
 

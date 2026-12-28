@@ -208,6 +208,193 @@ static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .collect()
 });
 
+/// Host-worded Git and worktree refusals that contain no host path or secret.
+const GIT_REFUSALS: [&str; 11] = [
+    GIT_MISSING,
+    "Cannot create a default worktree path without a branch name",
+    "Cannot remove the main worktree.",
+    "A worktree owner requires a frozen branch source",
+    "A frozen source branch requires createBranch to be true.",
+    "A frozen source branch requires a new branch name.",
+    "A frozen worktree source requires a full commit hash",
+    "An expected worktree owner requires a branch",
+    "The selected WSL project folder is unavailable.",
+    "The repository or folder name is not valid.",
+    "GitHub is not available.",
+];
+
+/// Why a Git or worktree operation failed, when the failure can be explained
+/// without echoing host paths or credentials. Returns `(http_status, message)`:
+/// `422` for definite pre-effect refusals, `500` for mid-operation, rollback,
+/// or timeout failures whose mutation outcome is uncertain (without marking the
+/// host transport offline as `502` would).
+pub(super) fn git_failure(detail: &str) -> Option<(u16, String)> {
+    // Compound partial-state warnings take precedence so an inner Git error
+    // never drops the host's stash/detached/rollback warning or downgrades an
+    // uncertain outcome to 422.
+    if detail.contains("Pull did not complete. Your local changes remain in a Poracode stash.") {
+        return Some((
+            500,
+            "Pull did not complete. Your local changes remain in a Poracode stash.".to_owned(),
+        ));
+    }
+    if detail.contains("The other worktree stays detached") {
+        return Some((
+            500,
+            "The Git operation failed, and the other worktree remains detached. Refresh the repository before retrying."
+                .to_owned(),
+        ));
+    }
+    if detail.contains("Rollback left ") {
+        return Some((
+            500,
+            "The Git operation failed and automatic rollback did not complete cleanly. Refresh and check for leftover branches or worktrees."
+                .to_owned(),
+        ));
+    }
+    if GIT_REFUSALS.contains(&detail) {
+        return Some((422, detail.to_owned()));
+    }
+    for (status, rule, sentence) in GIT_FAILURES.iter() {
+        if let Some(found) = rule.captures(detail) {
+            let captured = found.get(1).map_or("", |m| m.as_str());
+            if captured.len() > 200 || captured.starts_with('/') || captured.contains("..") {
+                continue;
+            }
+            return Some((*status, sentence.replace("{}", captured)));
+        }
+    }
+    None
+}
+
+static GIT_FAILURES: LazyLock<Vec<(u16, Regex, &'static str)>> = LazyLock::new(|| {
+    [
+        (
+            422,
+            r"(?i)fatal: invalid reference: HEAD(?:\s|$)|You do not have the initial commit yet|not a valid object name:?\s*(?:['\x22]HEAD['\x22]|HEAD(?:\s|$|\.))",
+            "This repository has no commits yet. Make an initial commit first.",
+        ),
+        (
+            422,
+            r"fatal: invalid reference: ([\w./@-]+)(?:\s|$)",
+            "Git could not find branch or commit \"{}\".",
+        ),
+        (
+            422,
+            r"(?i)fatal: invalid reference:",
+            "Git could not find the selected branch or commit.",
+        ),
+        (
+            422,
+            r"(?i)fatal: a branch named '([\w./@-]+)' already exists",
+            "A branch named \"{}\" already exists.",
+        ),
+        (
+            422,
+            r"(?i)fatal: '([\w./@-]+)' is already (?:used by worktree|checked out) at ",
+            "Branch \"{}\" is already checked out in another worktree.",
+        ),
+        (
+            422,
+            r"(?i)already registered worktree",
+            "A stale worktree is still registered at that path. Prune worktrees and try again.",
+        ),
+        (
+            422,
+            r"(?i)fatal: '[^'\r\n]+' already exists(?:\s|$|\.)",
+            "The target directory already exists.",
+        ),
+        (
+            500,
+            r"(?i)Filename too long|File name too long",
+            "A file path in this repository exceeds the system path length limit. Enable OS long paths or choose a shorter worktree location.",
+        ),
+        (
+            422,
+            r"(?i)detected dubious ownership in repository",
+            "Git refused to open this repository because of folder ownership (safe.directory).",
+        ),
+        (
+            422,
+            r"(?i)not a git repository",
+            "This folder is not a Git repository.",
+        ),
+        (
+            500,
+            r"(?i)Another git process seems to be running|Unable to create '[^'\r\n]*\.lock': File exists",
+            "Another Git process is holding a lock in this repository. Wait for it to finish or remove the stale lock file.",
+        ),
+        (
+            500,
+            r"(?i)cannot lock ref\b",
+            "Git could not update the branch reference because of a conflicting or locked ref.",
+        ),
+        (
+            500,
+            r"(?i)You need to resolve your current index first|unmerged files",
+            "Resolve uncommitted merge conflicts before continuing.",
+        ),
+        (
+            422,
+            r"(?i)is not a valid branch name|not a valid object name",
+            "The selected branch or commit name is not valid.",
+        ),
+        (
+            422,
+            r#"^Unable to resolve home directory for WSL distro "([^"\r\n/\\:]+)"$"#,
+            "Could not resolve the home directory for WSL distribution \"{}\".",
+        ),
+        (
+            422,
+            r"^WSL execution is only supported on Windows\b",
+            "WSL projects are only supported on Windows.",
+        ),
+        (
+            500,
+            r"(?i)No space left on device|There is not enough space on the disk",
+            "Not enough disk space to complete the Git operation.",
+        ),
+        (
+            422,
+            r"(?i)Permission denied \((?:publickey|password|keyboard-interactive|gssapi)|Could not read from remote repository",
+            "Git could not authenticate with the remote repository. Check your SSH key or credentials.",
+        ),
+        (
+            422,
+            r"^Failed to create worktree directory ",
+            "The worktree directory could not be created. Check your worktree location setting and permissions.",
+        ),
+        (
+            500,
+            r"(?i)Permission denied|Access is denied|os error 5\b",
+            "Permission denied while running Git. Check folder permissions or programs locking files in the checkout.",
+        ),
+        (
+            500,
+            r"(?i)Cannot save the current (?:index|worktree) state",
+            "Git could not save the current working tree state. Resolve uncommitted conflicts or check disk space and permissions.",
+        ),
+        (
+            500,
+            r"(?i)hook declined|post-checkout hook|pre-commit hook|commit-msg hook",
+            "A Git hook failed and stopped the operation.",
+        ),
+        (
+            500,
+            r"(?i)Could not reset index file to revision",
+            "Git could not check out all files. Check the host log for details.",
+        ),
+        (
+            500,
+            r"^Git ([a-z][a-z-]*) failed: (?:git|wsl\.exe) timed out after \d+ms$",
+            "Git {} timed out.",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(status, pattern, sentence)| Some((status, Regex::new(pattern).ok()?, sentence)))
+    .collect()
+});
+
 /// A project file action the host refused, in a sentence that holds nothing but
 /// its own words and a path inside the project.
 fn is_file_refusal(detail: &str) -> bool {

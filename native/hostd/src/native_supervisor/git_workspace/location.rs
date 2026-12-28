@@ -281,17 +281,26 @@ pub(super) fn worktree_repo_dir_name(location: &ProjectLocation) -> String {
     format!("{repo_name}-{hex}")
 }
 
-pub(super) fn home_directory() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-            return PathBuf::from(profile);
+pub(super) fn resolve_home_from_env(
+    is_windows: bool,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let non_empty = |key| get(key).filter(|v| !v.is_empty());
+    if is_windows {
+        if let Some(profile) = non_empty("USERPROFILE") {
+            return Some(PathBuf::from(profile));
+        }
+        if let (Some(mut drive), Some(path)) = (non_empty("HOMEDRIVE"), non_empty("HOMEPATH")) {
+            drive.push(path);
+            return Some(PathBuf::from(drive));
         }
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home);
-    }
-    PathBuf::from("/")
+    non_empty("HOME").map(PathBuf::from)
+}
+
+pub(super) fn home_directory() -> PathBuf {
+    resolve_home_from_env(cfg!(windows), |key| std::env::var_os(key))
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// Where worktrees go when no setting names a folder. A WSL project keeps them
@@ -301,7 +310,7 @@ pub(super) fn resolve_built_in_worktree_root(
     location: &ProjectLocation,
 ) -> Result<PathBuf, String> {
     if let ProjectLocation::Wsl { distro, .. } = location {
-        let home = crate::native_supervisor::mcp::resolve_wsl_home(distro).ok_or_else(|| {
+        let home = crate::native_supervisor::wsl::resolve_wsl_home(distro).ok_or_else(|| {
             format!("Unable to resolve home directory for WSL distro \"{distro}\"")
         })?;
         return Ok(PathBuf::from(format!(

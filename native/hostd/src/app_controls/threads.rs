@@ -838,11 +838,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "message": { "type": "string", "minLength": 1, "maxLength": 50_000 },
                     "segments": { "type": "array", "items": { "type": "object" } },
                     "questionAnswer": { "type": "object" },
-                    "config": {
-                        "type": "object",
-                        "required": ["model"],
-                        "properties": { "model": { "type": "string" } },
-                    },
+                    "config": super::thread_launch::minimal_thread_config_schema(),
                     "interruptFirst": { "type": "boolean" },
                 }),
             ),

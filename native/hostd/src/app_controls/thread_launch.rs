@@ -447,6 +447,27 @@ fn derived_title(
     }
 }
 
+/// JSON schema for the canonical thread mode enum (`agent | plan | autopilot`).
+pub(super) fn thread_mode_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": poracode_hostdb_writer::reader::VALID_THREAD_MODES,
+    })
+}
+
+/// Minimal composer config schema for tools that accept an arbitrary thread
+/// config object while still enforcing required `model` and canonical `mode`.
+pub(super) fn minimal_thread_config_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["model"],
+        "properties": {
+            "model": { "type": "string" },
+            "mode": thread_mode_schema(),
+        },
+    })
+}
+
 /// The composer's launch choices, as a tool argument.
 pub(super) fn composer_config_schema() -> Value {
     let boolean = || json!({ "type": "boolean" });
@@ -465,7 +486,7 @@ pub(super) fn composer_config_schema() -> Value {
             "workflows": boolean(),
             "selectionBinding": strings(),
             "crew": { "type": ["object", "null"] },
-            "mode": { "type": "string" },
+            "mode": thread_mode_schema(),
             "approvalPolicy": { "type": "string" },
             "approvalsReviewer": { "type": "string" },
             "sandboxMode": { "type": "string" },

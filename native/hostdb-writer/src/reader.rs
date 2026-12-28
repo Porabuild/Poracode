@@ -322,15 +322,55 @@ pub fn is_recognized_selection_binding(value: &Value) -> bool {
     })
 }
 
-/// `projectPersistedSelectionBinding`: remove only an unrecognized stamp.
-pub(crate) fn project_selection_binding(mut value: Value) -> Value {
+/// Canonical values accepted by `threadModeSchema` (`src/shared/contracts/common.ts`).
+pub const VALID_THREAD_MODES: [&str; 3] = ["agent", "plan", "autopilot"];
+
+/// Whether `value` is a recognized `threadModeSchema` mode.
+pub fn is_recognized_thread_mode(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|mode| VALID_THREAD_MODES.contains(&mode))
+}
+
+/// Remove an unrecognized `mode` key from a config map without touching
+/// `approvalPolicy` or any other field.
+pub fn strip_unrecognized_thread_mode(record: &mut Map<String, Value>) {
+    if record
+        .get("mode")
+        .is_some_and(|mode| !is_recognized_thread_mode(mode))
+    {
+        let _ = record.remove("mode");
+    }
+}
+
+/// Reject an explicit `mode` field on a config object when it is not one of
+/// `VALID_THREAD_MODES` (including explicit `null`). Omitted `mode` or a
+/// non-object `config` is accepted.
+pub fn validate_optional_thread_mode(config: &Value, field: &str) -> Result<(), String> {
+    if let Some(mode) = config.get("mode")
+        && !is_recognized_thread_mode(mode)
+    {
+        return Err(format!(
+            "Invalid {field}; expected {}.",
+            VALID_THREAD_MODES.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Project a persisted thread/draft/schedule config for read responses:
+/// removes unrecognized `selectionBinding` stamps and legacy/invalid `mode`
+/// values (treating them as unset without changing `approvalPolicy` or other
+/// keys) so older rows never fail client wire validation.
+pub(crate) fn project_persisted_config(mut value: Value) -> Value {
     if let Some(record) = value.as_object_mut() {
-        let unrecognized = record
+        let unrecognized_binding = record
             .get("selectionBinding")
             .is_some_and(|binding| !is_recognized_selection_binding(binding));
-        if unrecognized {
+        if unrecognized_binding {
             let _ = record.remove("selectionBinding");
         }
+        strip_unrecognized_thread_mode(record);
     }
     value
 }
@@ -684,7 +724,7 @@ pub(crate) fn project_value_with_icon_cache(
         ),
     );
     if let Some(value) = parse_json_column(row.last_draft_config, "projects.last_draft_config")? {
-        project.insert("lastDraftConfig".into(), project_selection_binding(value));
+        project.insert("lastDraftConfig".into(), project_persisted_config(value));
     }
     if let Some(value) = parse_json_column(row.scripts, "projects.scripts")? {
         project.insert("scripts".into(), value);
@@ -858,7 +898,7 @@ fn thread_value(row: ThreadRow) -> OpResult<Value> {
             "threads.additional_directories exceeds the entry limit",
         ));
     }
-    let config = project_selection_binding(required_json_column(&row.config, "threads.config")?);
+    let config = project_persisted_config(required_json_column(&row.config, "threads.config")?);
 
     let mut thread = Map::new();
     thread.insert("id".into(), Value::String(row.id));
@@ -1097,7 +1137,7 @@ fn read_schedule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
 
 fn schedule_value(row: ScheduleRow) -> OpResult<Value> {
     let config =
-        project_selection_binding(required_json_column(&row.config, "scheduled_tasks.config")?);
+        project_persisted_config(required_json_column(&row.config, "scheduled_tasks.config")?);
     let recurrence = normalize_schedule_recurrence(required_json_column(
         &row.recurrence,
         "scheduled_tasks.recurrence",
@@ -10870,6 +10910,135 @@ mod tests {
         )?;
         assert!(summaries[0].get("iconDataUrl").is_none());
         assert!(summaries[1].get("iconDataUrl").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_config_mode_is_omitted_without_touching_approval_policy() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        let legacy_project_draft = r#"{"agentKind":"antigravity","model":"gemini-3.5-pro","mode":"auto","approvalPolicy":"auto"}"#;
+        conn.execute(
+            "INSERT INTO projects (id, name, location_kind, location_path, last_draft_config, sort_order, created_at) \
+             VALUES ('p1', 'Proj', 'posix', '/tmp/p1', ?, 0, '2026-01-01T00:00:00.000Z')",
+            [legacy_project_draft],
+        )
+        .map_err(|e| e.to_string())?;
+        let legacy_thread_cfg =
+            r#"{"model":"gemini-3.5-pro","mode":"auto","approvalPolicy":"auto"}"#;
+        let normal_thread_cfg = r#"{"model":"sonnet","mode":"plan","approvalPolicy":"default"}"#;
+        conn.execute(
+            "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, \
+             archived, done, starred, presentation_mode, sort_order, created_at, updated_at) \
+             VALUES ('t-legacy', 'p1', 'Legacy AGY', 'antigravity', ?, 'idle', 'none', \
+             0, 0, 0, 'gui', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [legacy_thread_cfg],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, \
+             archived, done, starred, presentation_mode, sort_order, created_at, updated_at) \
+             VALUES ('t-normal', 'p1', 'Normal', 'claude', ?, 'idle', 'none', \
+             0, 0, 0, 'gui', 1, '2026-01-01T00:00:01.000Z', '2026-01-01T00:00:01.000Z')",
+            [normal_thread_cfg],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO scheduled_tasks (id, name, prompt, agent_kind, config, recurrence, \
+             enabled, iteration_count, created_at, updated_at) \
+             VALUES ('s1', 'Sched', 'run', 'antigravity', ?, \
+             '{\"kind\":\"interval\",\"interval\":1,\"unit\":\"hours\"}', 1, 0, \
+             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [legacy_thread_cfg],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let check_threads = |threads: &[Value]| -> Result<(), String> {
+            assert_eq!(threads.len(), 2);
+            let legacy = threads
+                .iter()
+                .find(|t| t["id"] == "t-legacy")
+                .ok_or("missing t-legacy")?;
+            assert!(legacy["config"].get("mode").is_none());
+            assert_eq!(legacy["config"]["approvalPolicy"], json!("auto"));
+            assert_eq!(legacy["config"]["model"], json!("gemini-3.5-pro"));
+            let normal = threads
+                .iter()
+                .find(|t| t["id"] == "t-normal")
+                .ok_or("missing t-normal")?;
+            assert_eq!(normal["config"]["mode"], json!("plan"));
+            assert_eq!(normal["config"]["approvalPolicy"], json!("default"));
+            Ok(())
+        };
+
+        let page = parse_body(&execute(
+            &conn,
+            "read_catalog_thread_page",
+            json!({
+                "projection": {},
+                "negotiation": {
+                    "declared": true,
+                    "mode": "page",
+                    "order": "manual",
+                    "limit": 10,
+                    "summaries": false,
+                    "caps": caps_value(),
+                }
+            }),
+        )?)?;
+        check_threads(page["threads"].as_array().ok_or("threads array")?)?;
+
+        let shell_body = execute(
+            &conn,
+            "read_catalog_shell",
+            json!({
+                "projection": { "seq": 1, "gitSummaries": {} },
+                "negotiation": {
+                    "declared": true,
+                    "mode": "page",
+                    "order": "manual",
+                    "limit": 10,
+                    "projectLimit": 10,
+                    "summaries": false,
+                    "caps": caps_value(),
+                }
+            }),
+        )?;
+        let prefix = shell_body["jsonPrefix"]
+            .as_str()
+            .ok_or("jsonPrefix missing")?;
+        let shell_json: Value = serde_json::from_str(&format!(
+            "{prefix},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}}\n"
+        ))
+        .map_err(|e| e.to_string())?;
+        check_threads(shell_json["threads"].as_array().ok_or("shell threads")?)?;
+        assert!(
+            shell_json["projects"][0]["lastDraftConfig"]
+                .get("mode")
+                .is_none()
+        );
+        assert_eq!(
+            shell_json["projects"][0]["lastDraftConfig"]["approvalPolicy"],
+            json!("auto")
+        );
+
+        let legacy_catalog = execute(
+            &conn,
+            "read_legacy_thread_catalog",
+            json!({"query": {"limit": 10}}),
+        )?;
+        check_threads(
+            legacy_catalog["threads"]
+                .as_array()
+                .ok_or("legacy threads")?,
+        )?;
+
+        let single = execute(&conn, "read_thread", json!({"id": "t-legacy"}))?;
+        assert!(single["config"].get("mode").is_none());
+        assert_eq!(single["config"]["approvalPolicy"], json!("auto"));
+
+        let schedules = execute(&conn, "read_schedules", json!({}))?;
+        assert!(schedules[0]["config"].get("mode").is_none());
+        assert_eq!(schedules[0]["config"]["approvalPolicy"], json!("auto"));
         Ok(())
     }
 }

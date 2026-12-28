@@ -564,6 +564,11 @@ fn forward_thread_post(
     if let Some(obj) = body.as_object_mut() {
         obj.insert("threadId".to_owned(), json!(thread_id));
     }
+    if supervisor_method == "setPendingSteer"
+        && let Err(resp) = super::require_config_model(&body, false)
+    {
+        return resp;
+    }
     match ctx.call_supervisor(supervisor_method, body) {
         Ok(_) => V3Response::json(200, json!({ "ok": true })),
         Err(resp) => resp,

@@ -121,6 +121,29 @@ pub(super) fn exec_args(
     args
 }
 
+/// Resolve the default user's Linux home directory inside `distro`.
+///
+/// Starts in `/` so a missing Windows cwd never breaks `wsl.exe`, and falls
+/// back to the passwd database when `HOME` is unset, empty, `/`, or carries a
+/// Windows path leaked through `WSLENV`.
+pub(super) fn resolve_wsl_home(distro: &str) -> Option<String> {
+    const SCRIPT: &str = r#"h="$HOME"; case "$h" in /*) [ "$h" != "/" ] && printf %s "$h" && exit 0 ;; esac; u="$(id -u 2>/dev/null)"; if [ -n "$u" ]; then p="$(getent passwd "$u" 2>/dev/null | cut -d: -f6)"; if [ -z "$p" ] && [ -r /etc/passwd ]; then p="$(awk -F: -v u="$u" '$3 == u { print $6; exit }' /etc/passwd 2>/dev/null)"; fi; printf %s "$p"; fi"#;
+    let out = super::binary_exec::hidden_command("wsl.exe")
+        .args(exec_args(distro, Some("/"), ["sh", "-c", SCRIPT]))
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_wsl_home_output(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_wsl_home_output(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    (trimmed.starts_with('/') && trimmed != "/" && !trimmed.contains(['\r', '\n']))
+        .then(|| trimmed.to_owned())
+}
+
 /// Parse a `\\wsl.localhost\<distro>\<rest>` or `\\wsl$\<distro>\<rest>` UNC path.
 pub fn parse_wsl_unc_path(unc_path: &str) -> Option<(String, String)> {
     if unc_path.contains('\0') {
@@ -1673,5 +1696,19 @@ nameserver 192.168.50.1
         assert_eq!(lines[6]["ip"], "172.20.144.1");
         assert_eq!(lines[7]["ok"], false);
         assert_eq!(lines[7]["id"], "8");
+    }
+
+    #[test]
+    fn parse_wsl_home_output_accepts_linux_home_and_rejects_root_or_multiline() {
+        assert_eq!(
+            parse_wsl_home_output("/home/alice\n").as_deref(),
+            Some("/home/alice")
+        );
+        assert_eq!(parse_wsl_home_output("  /root  ").as_deref(), Some("/root"));
+        assert_eq!(parse_wsl_home_output("/"), None);
+        assert_eq!(parse_wsl_home_output("/\n"), None);
+        assert_eq!(parse_wsl_home_output(""), None);
+        assert_eq!(parse_wsl_home_output(r"C:\Users\alice"), None);
+        assert_eq!(parse_wsl_home_output("/home/alice\n/extra"), None);
     }
 }
