@@ -64,7 +64,6 @@ priv const EAGAIN: i64 = -11
 priv const ENFILE: i64 = -23
 priv const EMFILE: i64 = -24
 priv const ENOSPC: i64 = -28
-priv const EPIPE: i64 = -32
 priv const SIGHUP: i32 = 1
 priv const SIGKILL: i32 = 9
 priv const SIGTERM: i32 = 15
@@ -110,10 +109,14 @@ priv fn drain(mut out: Outbox, step: u64) needs { Kernel } {
     if waiting(out) == 0 {
         if out.data.len() > 1048576 { out.data = std.bytes.Bytes.new() } else { out.data.clear() }
         out.at = 0
-    } else if out.at >= 1048576 && out.at >= out.data.len() / 2 {
-        out.data.consume(out.at)
-        out.at = 0
-    }
+    } else { drop_sent(mut out.data, mut out.at) }
+}
+
+// Forget what was written, in steps that cost no more than the writes did.
+priv fn drop_sent(mut data: std.bytes.Bytes, mut at: u64) {
+    if at < 1048576 || at < data.len() / 2 { return }
+    data.consume(at)
+    at = 0
 }
 
 // One writer for standard output. Without a private description, a write of

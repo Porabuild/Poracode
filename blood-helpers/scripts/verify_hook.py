@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import shutil
 import subprocess as sp
 import time
 
-from lab import NATIVE, NAMES, EXT, compact, identical, require, sandbox
+from lab import NATIVE, NAMES, EXT, compact, identical, invoke, require, sandbox
 from loopback import Peer, closed_port, status
 
 PROVIDERS = NATIVE.parent / "src/supervisor/agents"
@@ -23,11 +24,6 @@ def settings(**values):
         name = {"thread": "PORACODE_THREAD_ID", "agent": "PORACODE_AGENT_KIND"}.get(key)
         result[name or "PORACODE_HOOK_" + names[key]] = value
     return result
-
-
-def invoke(binary, args, payload, root, env, *, timeout=20):
-    p = sp.run([binary, *args], input=payload, capture_output=True, cwd=root, env=env, timeout=timeout)
-    return p.returncode, p.stdout, p.stderr
 
 
 def masked(requests, started):
@@ -137,6 +133,13 @@ def conditions(fixture):
         fixture.forward("conditions", spec, ["E"], compact(payload))
         if index % 12 == 0:
             fixture.forward("conditions", spec, ["E"], b"")
+    # Both sides of a comparison go through the same inexact conversion exactly once.
+    rng = random.Random(43)
+    for number in ["94338570904413.199071e-6", *(f"{rng.randrange(10 ** 14)}.{rng.randrange(10 ** 6):06}e{rng.randrange(-9, 9)}" for _ in range(24))]:
+        spec = (b'{"agentKind":"k","pluginVersion":"1","rules":[{"event":"E","intent":"same","when":{"path":"n","op":"equals","value":%s}},'
+                b'{"event":"E","intent":"listed","when":{"path":"n","op":"in","values":[%s]}},{"event":"E","intent":"other"}]}' % (number.encode(), number.encode()))
+        result = fixture.forward("conditions", spec, ["E"], b'{"n":' + number.encode() + b"}")
+        identical(f"{number} equals itself", "same", result[3][0][1]["intent"])
 
 
 def extraction(fixture):
@@ -236,6 +239,26 @@ def ingress(fixture):
     fixture.forward("url", spec, ["E"], b"{}", peer={}, url=None)
 
 
+def closed_report(fixture):
+    """With debug on, a provider that closed the error stream still gets its reply and its event."""
+    spec = dict(agentKind="k", pluginVersion="1", rules=[dict(event="E", intent="i")], stdout={"E": "{}"})
+    fixture.path.write_bytes(compact(spec))
+
+    def exercise(binary):
+        with Peer([]) as server:
+            env = fixture.env | settings(thread="t", secret="secret", debug="1", url=f"http://127.0.0.1:{server.port}/v1/agent-event")
+            reader, writer = os.pipe()
+            os.close(reader)
+            started = time.time()
+            try:
+                done = sp.run([binary, "E", "--config", str(fixture.path)], input=b"{}", stdout=sp.PIPE, stderr=writer, cwd=fixture.root, env=env, timeout=20)
+            finally:
+                os.close(writer)
+            return done.returncode, done.stdout, masked(server.requests, started)
+    result = fixture.pair.compare("closed-report", exercise)
+    identical("event and reply without a report", (0, b"{}", 1), (*result[:2], len(result[2])))
+
+
 def benchmark(binary, root, env):
     """Forward tool events from start to exit, as an agent waits for them."""
     events = 40
@@ -259,6 +282,7 @@ def run(pair):
         fixture = Fixture(pair, root, env)
         providers(fixture)
         conditions(fixture)
+        closed_report(fixture)
         extraction(fixture)
         mappings(fixture)
         stdin(fixture)

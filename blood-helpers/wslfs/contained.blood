@@ -128,7 +128,8 @@ priv fn open_root(path: str) -> Root needs { Handles } fails { Refusal } {
     Root { fd, prefixes }
 }
 
-priv struct Pinned { fd: i64, names: Vec<str> }
+// `meta` describes a file. A directory leaves it empty.
+priv struct Pinned { fd: i64, names: Vec<str>, meta: Metadata = Metadata {} }
 priv struct Walk { fds: Vec<i64> = [], names: Vec<str> = [] }
 
 priv fn release(mut walk: Walk) needs { Handles } {
@@ -200,8 +201,7 @@ priv fn open_followed(root: Root, start: Vec<str>, parts: Vec<str>, directory: b
     if direct == -38 { fail .Unsupported }
     if direct != -18 {
         let fd = opened(direct)?
-        if !directory { refuse_directory(fd)? }
-        return Pinned { fd, names: full }
+        return Pinned { fd, names: full, meta: if directory { Metadata {} } else { file_metadata(fd)? } }
     }
     full.reverse()
     let walk = Walk {}
@@ -213,8 +213,7 @@ priv fn open_followed(root: Root, start: Vec<str>, parts: Vec<str>, directory: b
         }
         if found is .Some(fd) {
             release(mut walk)
-            refuse_directory(fd)?
-            return Pinned { fd, names: [] }
+            return Pinned { fd, names: [], meta: file_metadata(fd)? }
         }
     }
     let names = walk.names.clone()
@@ -230,9 +229,11 @@ priv fn metadata(fd: i64) -> Metadata needs { Handles } fails { Refusal } {
     found
 }
 
-priv fn refuse_directory(fd: i64) needs { Handles } fails { Refusal } {
+// Closes the handle of anything that is not a file.
+priv fn file_metadata(fd: i64) -> Metadata needs { Handles } fails { Refusal } {
     let found = metadata(fd) catch { refusal => { Handles.close(fd); fail refusal } }
     if found.kind == 1 { Handles.close(fd); fail .WrongKind }
+    found
 }
 
 priv struct Item { name: str, kind: u8 }
@@ -253,8 +254,8 @@ priv fn list(fd: i64) -> Vec<Item> needs { Handles } fails { Refusal } {
 
 // Names that a request could not address are not reported.
 priv fn entries(fd: i64) -> Vec<Item> needs { Handles } fails { Refusal } {
-    let items: Vec<Item> = []
-    for item in list(fd)? { if valid_name(item.name) { items.push(Item { name: item.name.clone(), kind: item.kind }) } }
+    let items = list(fd)?
+    items.retain() { item => valid_name(item.name) }
     items
 }
 

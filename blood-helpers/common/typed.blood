@@ -8,14 +8,15 @@ pub fn at_position(bytes: [u8], reason: str, offset: u64) -> Invalid {
     Invalid { reason: describe(bytes, problem(reason, offset)) }
 }
 
-pub fn wrong_type(bytes: [u8], node: std.json.DocNode, expected: str, end: u64) -> Invalid {
-    let description = match node.kind() {
+priv fn described(node: std.json.DocNode, end: u64) -> str fails { Problem } {
+    match node.kind() {
         .Str => "string ${debug_text(node.as_str() ?? "")}", .Bool => "boolean ${quoted(node.encode())}", .Null => "null",
-        .Number => number_description(node.raw_bytes(), end) catch {
-            Problem { message, offset } => return at_position(bytes, message, offset)
-        },
-        .Array => "sequence", .Object => "map"
+        .Number => number_description(node.raw_bytes(), end)?, .Array => "sequence", .Object => "map"
     }
+}
+
+pub fn wrong_type(bytes: [u8], node: std.json.DocNode, expected: str, end: u64) -> Invalid {
+    let description = described(node, end) catch { Problem { message, offset } => return at_position(bytes, message, offset) }
     let pos = if node.is_object() || node.is_array() { end.saturating_sub(node.raw_bytes().len()) } else { end }
     at_position(bytes, "invalid type: $description, expected $expected", pos)
 }
@@ -206,15 +207,8 @@ pub fn typed_field(root: std.json.DocNode, rules: Vec<Rule>, name: str) -> Optio
 
 // The same checks for a value that was already parsed. There is no position,
 // and members are visited in key order.
-priv fn value_type(node: std.json.DocNode) -> str {
-    match node.kind() {
-        .Str => "string ${debug_text(node.as_str() ?? "")}", .Bool => "boolean ${quoted(node.encode())}", .Null => "null",
-        .Number => number_description(node.raw_bytes(), 0) ?? "number", .Array => "sequence", .Object => "map"
-    }
-}
-
 pub fn value_mismatch(node: std.json.DocNode, expected: str) -> Invalid {
-    Invalid { reason: "invalid type: ${value_type(node)}, expected $expected" }
+    Invalid { reason: "invalid type: ${described(node, 0) ?? "number"}, expected $expected" }
 }
 
 priv fn check_value(node: std.json.DocNode, rule: Rule) fails { Invalid } {

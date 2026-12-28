@@ -56,7 +56,7 @@ priv fn write_input(mut d: Daemon, i: u64) needs { Kernel } {
     while d.custody.running[i].input_at < size {
         let at = d.custody.running[i].input_at
         let n = Kernel.write(d.custody.running[i].master, d.custody.running[i].input.view_range(at, size))
-        if n == EAGAIN { return }
+        if n == EAGAIN { drop_sent(mut d.custody.running[i].input, mut d.custody.running[i].input_at); return }
         // A terminal that refuses input can still produce output.
         d.custody.running[i].input_at = if n <= 0 { size } else { at + n.to_u64() }
     }
@@ -173,8 +173,7 @@ priv fn read_front(mut d: Daemon) needs { Kernel, childio.Input, std.sys.Clock, 
 priv const FRONT_OPERATIONS: str = "spawn,input,resize,close,shutdown"
 
 priv fn front_request(mut d: Daemon, line: [u8]) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
-    let start = wire.token_at(line, 0)
-    let bytes = line[start..std.num.max(start, wire.previous_token(line, line.len()))]
+    let bytes = trimmed_frame(line)
     if bytes.is_empty() { return }
     let doc = wire.document(bytes, .LastWins) catch { bad => {
         log("unframed stdin data (${wire.describe(bytes, wire.syntax(bytes, bad))}); retiring every execution")
@@ -182,8 +181,7 @@ priv fn front_request(mut d: Daemon, line: [u8]) needs { Kernel, std.sys.Clock, 
         return
     } }
     let root = doc.root()
-    let found: Option<u64> = if root.is_object() && root.get("id") is .Some(node) { wire.unsigned(node) } else { .None }
-    let .Some(id) = found else {
+    let .Some(id) = frame_id(root) else {
         log("request without a numeric id; retiring every execution")
         stop(mut d, 1)
         return
@@ -345,7 +343,7 @@ priv fn drain_terminal(mut d: Daemon, serial: u64) needs { Kernel, childio.Input
     }
 }
 
-// True when the command left custody, with or without a proof.
+// Ends custody of the command, with or without a proof.
 priv fn retire(mut d: Daemon, serial: u64) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
     let .Some(first) = position(d.custody, serial) else { return }
     d.custody.running[first].retiring = true

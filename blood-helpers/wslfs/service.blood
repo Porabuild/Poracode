@@ -39,7 +39,7 @@ priv fn read_file(v: Verb) -> str needs { Handles } fails { VerbError } {
     try {
         let file = open_followed(v.root, [], components(path)?, false)?
         defer Handles.close(file.fd)
-        let meta = metadata(file.fd)?
+        let meta = file.meta
         let size = meta.size.to_u64()
         let limit = v.req.max_bytes ?? std.u64.MAX
         if size > limit { return "{${stamp(meta)},\"size\":$size,\"tooLarge\":true}" }
@@ -145,8 +145,7 @@ priv fn rename(v: Verb) -> str needs { Handles } fails { VerbError } {
 }
 
 priv fn stat_text(meta: Metadata, link: bool) -> str {
-    let kind = if meta.kind == 1 { "directory" } else if meta.kind == 2 { "symlink" } else if meta.kind == 0 { "file" } else { "other" }
-    "{\"exists\":true,\"isSymlink\":$link,\"kind\":\"$kind\",${stamp(meta)},\"size\":${meta.size}}"
+    "{\"exists\":true,\"isSymlink\":$link,\"kind\":\"${kind_name(meta.kind.to_u8())}\",${stamp(meta)},\"size\":${meta.size}}"
 }
 
 priv fn stat_fd(fd: i64) -> str needs { Handles } fails { Refusal } {
@@ -161,7 +160,7 @@ priv fn stat(v: Verb) -> str needs { Handles } fails { VerbError } {
         if path.is_empty() { return stat_text(metadata(v.root.fd)?, false) }
         let parts = components(path)?
         if follow {
-            if (try open_followed(v.root, [], parts, false)) is .Ok(file) { return stat_fd(file.fd)? }
+            if (try open_followed(v.root, [], parts, false)) is .Ok(file) { Handles.close(file.fd); return stat_text(file.meta, false) }
             return stat_fd(open_followed(v.root, [], parts, true)?.fd)?
         }
         let fd = io(in_parent(v.root, path) { parent, name => Handles.open(parent, name, 4) }?)?

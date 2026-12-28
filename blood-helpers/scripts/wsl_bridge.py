@@ -14,13 +14,12 @@ import random
 import re
 import socket
 import subprocess as sp
-import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 
-from lab import compact, digest, executable, identical, line, require, running, sandbox
+from lab import compact, executable, identical, join, line, require, running, sandbox
 
 SECRET = "synthetic-bridge-secret"
 TOKEN = "synthetic-upstream-token"
@@ -32,8 +31,8 @@ EVENT = dict(protocolVersion=1, agentKind="agent", pluginVersion="1", ts=1, inte
 class Upstream:
     """Answers each proxied request with the script its session id names."""
 
-    def __init__(self):
-        self.listener = socket.create_server(("127.0.0.1", 0), backlog=128)
+    def __init__(self, address="127.0.0.1"):
+        self.listener = socket.create_server((address, 0), backlog=128)
         self.port = self.listener.getsockname()[1]
         self.scripts, self.requests = {}, {}
         threading.Thread(target=self.accept, daemon=True).start()
@@ -520,16 +519,14 @@ def forwarded(pair, root, env):
 
 
 NAT = """
-import json, os, socket, subprocess, sys, threading, time
+import json, os, subprocess, sys, time
 sys.path.insert(0, os.environ["SCRIPTS"])
 import wsl_bridge as b
 binary, folder = sys.argv[1:]
 run = lambda *args: subprocess.run(args, check=True)
 run("ip", "link", "set", "lo", "up")
 run("ip", "addr", "add", "10.77.0.1/32", "dev", "lo")
-peer = b.Upstream.__new__(b.Upstream)
-peer.listener = socket.create_server(("0.0.0.0", 0)); peer.port = peer.listener.getsockname()[1]; peer.scripts, peer.requests = {}, {}
-threading.Thread(target=peer.accept, daemon=True).start()
+peer = b.Upstream("0.0.0.0")
 fake = {"/usr/bin/wslinfo", *(p for p in ("/usr/bin/ip", "/usr/sbin/ip") if os.path.exists(p))}
 results = []
 for mode, route in json.loads(os.environ["CASES"]):
@@ -596,6 +593,4 @@ def run(pair):
 
     with futures.ThreadPoolExecutor(4) as pool:
         jobs = [pool.submit(one, case) for case in cases]
-    failures = [job.exception() for job in jobs if job.exception()]
-    if failures:
-        raise ExceptionGroup("bridge checks failed", failures)
+    join("bridge", jobs)

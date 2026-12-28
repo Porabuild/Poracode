@@ -8,7 +8,7 @@ test "names of any bytes survive as text" (seed: u64) {
         bytes.push([65u8, 0x80, 0xc3, 0xa9, 0xf4, 0x8f, 0xbe, 0xbf, 0xff, 47][(state >> 16) % 10])
     }
     let text = name_text(bytes)
-    assert std.bytes.eq(name_bytes(text), bytes)
+    assert std.bytes.eq(raw_name(text), bytes)
     assert name_shown(text) == std.text.from_utf8_lossy(bytes)
 }
 
@@ -126,4 +126,16 @@ test "the array form of a request equals its usual form" {
         let bad = std.json.Doc.parse(text)?
         assert (try keyed_request(bad.root(), known)) is .Err(error) && error.reason == reason
     }
+}
+
+test "sent bytes are forgotten in large steps" {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(Vec.filled<u8>(3000000, 7))
+    data.push_byte(8)
+    let at: u64 = 1048575
+    drop_sent(mut data, mut at)
+    assert at == 1048575 && data.len() == 3000001
+    at = 2000000
+    drop_sent(mut data, mut at)
+    assert at == 0 && data.len() == 1000001 && data.byte(1000000) == 8
 }

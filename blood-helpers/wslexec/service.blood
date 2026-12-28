@@ -137,8 +137,9 @@ priv fn task_of(request: Request, serial: u64) -> Task fails { Rejected } {
     task
 }
 
+// A client that does not read its replies gets no further work done.
 priv fn begin_tasks(mut s: Commands) {
-    while s.tasks.len() < WORKERS {
+    while s.tasks.len() < WORKERS && waiting(s.output.out) <= MAX_REPLY {
         let .Some(request) = s.queue.pop_front() else { return }
         let task = task_of(request, s.next) catch { Rejected { message } => {
             send_reply(mut s, request.id, text_bytes(rejection(request.id, message)))
@@ -191,16 +192,21 @@ priv fn finish_login(mut s: Commands, ok: bool, stdout: str) {
 priv fn begin_runs(mut s: Commands) needs { Kernel, std.sys.Clock, std.sys.Fs } {
     for t in 0..s.tasks.len() {
         if s.tasks[t].work is .Environment {
-            if s.login_step == .Ready { s.tasks[t].done = .Some(plain_reply(s.tasks[t].id, forge_environment(s.login))) } else { begin_login(mut s) }
+            begin_login(mut s)
+            if s.login_step == .Ready { s.tasks[t].done = .Some(plain_reply(s.tasks[t].id, forge_environment(s.login))) }
             continue
         }
         while s.tasks[t].next < s.tasks[t].commands.len() && s.tasks[t].active < WORKERS {
             let slot = s.tasks[t].next
-            if s.tasks[t].commands[slot].login && s.login_step != .Ready { begin_login(mut s); break }
+            if s.tasks[t].commands[slot].login {
+                // Without a process to wait for, it is ready at once.
+                begin_login(mut s)
+                if s.login_step != .Ready { break }
+            }
             s.tasks[t].next += 1
             let started: Result<Run, Rejected> = try {
-                let base = if s.tasks[t].commands[slot].login { s.login.clone() } else { s.base.clone() }
-                let env = command_environment(base, s.tasks[t].commands[slot])?
+                let command = s.tasks[t].commands[slot]
+                let env = if command.login { command_environment(s.login, command)? } else { command_environment(s.base, command)? }
                 start_run(s.tasks[t].commands[slot], env, s.tasks[t].serial, slot)?
             }
             if started is .Err(error) {
@@ -257,8 +263,10 @@ priv fn complete_snapshot(mut s: Commands, t: u64, run: Run, error: Option<str>)
         else { plain_reply(id, "{\"commit\":${std.json.encode(checkpoint.commit)}}") })
 }
 
-priv fn send_done(mut s: Commands) {
-    let t = s.tasks.len()
+// True when any task was finished.
+priv fn send_done(mut s: Commands) -> bool {
+    let before = s.tasks.len()
+    let t = before
     while t > 0 {
         t -= 1
         if s.tasks[t].done.is_none() { continue }
@@ -266,6 +274,7 @@ priv fn send_done(mut s: Commands) {
         let Task { id, done, .. } = move task
         if (move done) is .Some(line) { send_reply(mut s, id, line) }
     }
+    s.tasks.len() < before
 }
 
 priv fn finish_run(mut s: Commands, move run: Run) needs { Kernel, std.sys.Clock, std.sys.Fs } {
@@ -291,12 +300,18 @@ priv fn advance_run(mut s: Commands, r: u64, now: u64) -> bool needs { Kernel, s
     capture(mut s.runs[r].out, mut budget, mut s.scratch)
     capture(mut s.runs[r].err, mut budget, mut s.scratch)
     if owner is .Some(t) { s.tasks[t].budget = budget }
-    if s.runs[r].status < 0 {
+    if s.runs[r].status < 0 && !s.runs[r].killed {
         feed(mut s.runs[r])
         if s.runs[r].out.exceeded || s.runs[r].err.exceeded { end_run(mut s.runs[r], .Overflow) }
         else if now >= s.runs[r].deadline { end_run(mut s.runs[r], .TimedOut) }
         else if Kernel.exited(s.runs[r].pid) != 0 { end_run(mut s.runs[r], .Natural) }
         else { return false }
+    }
+    if s.runs[r].status < 0 {
+        // A process in a stuck system call outlives even SIGKILL for a while.
+        // The other commands go on.
+        if Kernel.exited(s.runs[r].pid) == 0 { return false }
+        collect_run(mut s.runs[r])
         capture(mut s.runs[r].out, mut budget, mut s.scratch)
         capture(mut s.runs[r].err, mut budget, mut s.scratch)
         if owner is .Some(t) { s.tasks[t].budget = budget }
@@ -324,7 +339,7 @@ priv fn advance_runs(mut s: Commands) needs { Kernel, std.sys.Clock, std.sys.Fs 
 priv fn next_wait(s: Commands, now: u64) -> i32 {
     let until = now + 1000
     for run in s.runs {
-        let at = if run.sweep_until > 0 { now + 2 } else if run.status >= 0 { run.drain_until } else { run.deadline }
+        let at = if run.sweep_until > 0 { now + 2 } else if run.status >= 0 { run.drain_until } else if run.killed { until } else { run.deadline }
         until = std.num.min(until, at)
     }
     if s.runs.is_empty() { -1 } else { until.saturating_sub(now).to_i32() }
@@ -348,10 +363,12 @@ priv fn wait_commands(mut s: Commands) -> bool needs { Kernel, std.sys.Clock } {
 }
 
 priv fn cancel_commands(mut s: Commands) needs { Kernel, std.sys.Clock, std.sys.Fs } {
+    // Every command is told first, so none waits for another to end.
     for run in mut s.runs {
-        if run.status < 0 { end_run(mut run, .Cancelled) }
+        if run.status < 0 && !run.killed { end_run(mut run, .Cancelled) }
         close_run(mut run)
     }
+    for run in mut s.runs { if run.status < 0 { collect_run(mut run) } }
     let until = wire.milliseconds() + SWEEP_MS
     while sweep_orphans([]) && wire.milliseconds() < until { std.sys.Clock.sleep(std.time.millis(2)) }
     for task in s.tasks { if task.work is .Snapshot(checkpoint) && !checkpoint.index.is_empty() { clear_stale(checkpoint.index) } }
@@ -380,15 +397,13 @@ priv fn serve_commands() -> u8 needs { Kernel, childio.Input, std.sys.Clock, std
             }
         }
         advance_runs(mut s)
-        begin_tasks(mut s)
-        begin_runs(mut s)
-        send_done(mut s)
-        begin_tasks(mut s)
-        begin_runs(mut s)
-        if s.output.out.dead { cancel_commands(mut s); s.runs.clear(); s.tasks.clear(); s.queue.clear() }
-        if waiting(s.output.out) > 0 {
-            let step = s.output.step
-            drain(mut s.output.out, step)
+        // A task can finish without a process, and nothing would end the next
+        // wait for it. Its reply also makes room for the next request.
+        loop {
+            begin_tasks(mut s)
+            begin_runs(mut s)
+            if !send_done(mut s) { break }
         }
+        if s.output.out.dead { cancel_commands(mut s); s.runs.clear(); s.tasks.clear(); s.queue.clear() }
     }
 }

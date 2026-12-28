@@ -29,7 +29,7 @@ priv fn rpc_reply(status: u64, message: str) -> Reply {
     json_reply_plain(status, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"$message\"}}")
 }
 
-priv fn json_reply_plain(status: u64, body: str) -> Reply { Reply { status, headers: [header("content-type", "application/json")], body: bytes_of(body) } }
+priv fn json_reply_plain(status: u64, body: str) -> Reply { Reply { status, headers: [header("content-type", "application/json")], body: text_bytes(body) } }
 priv fn upstream_failure() -> Reply { rpc_reply(502, "browser MCP upstream request failed") }
 priv fn upstream_missing() -> Reply { rpc_reply(503, "browser MCP upstream unavailable") }
 
@@ -93,8 +93,8 @@ priv fn probed(mut visit: Visit, now: u64, mut scratch: Vec<u8>) -> Option<str> 
     capture(mut run.out, mut budget, mut scratch)
     capture(mut run.err, mut budget, mut scratch)
     if run.status < 0 {
-        if Kernel.exited(run.pid) != 0 { end_run(mut run, .Natural) }
-        else if now >= visit.deadline { end_run(mut run, .TimedOut) }
+        if Kernel.exited(run.pid) != 0 { stop_run(mut run, .Natural) }
+        else if now >= visit.deadline { stop_run(mut run, .TimedOut) }
         else { visit.proxy.run = .Some(run); fail Unfinished {} }
         capture(mut run.out, mut budget, mut scratch)
     }
@@ -117,20 +117,9 @@ priv fn private_address(text: str) -> bool {
     octets[0] == 10 || (octets[0] == 172 && octets[1] >= 16 && octets[1] < 32) || (octets[0] == 192 && octets[1] == 168)
 }
 
-priv fn words(line: str) -> Vec<str> {
-    let found: Vec<str> = []
-    let word = ""
-    for c in line.chars() {
-        if !std.text.is_whitespace(c) { word.push_char(c); continue }
-        if !word.is_empty() { found.push(word.clone()); word = "" }
-    }
-    if !word.is_empty() { found.push(word) }
-    found
-}
-
 priv fn gateway_of(text: str) -> Option<str> {
     for line in text.split("\n") {
-        let parts = words(line)
+        let parts = wire.words(line)
         if parts.len() > 2 && parts[0] == "default" && parts[1] == "via" && private_address(parts[2]) { return .Some(parts[2].clone()) }
     }
     .None
@@ -158,7 +147,7 @@ priv fn connect_upstream(mut visit: Visit, now: u64, mut scratch: Vec<u8>) needs
 
 priv fn close_proxy(mut proxy: Proxy) needs { Kernel, std.sys.Clock } {
     if std.mem.replace(mut proxy.run, Option<Run>.None) is .Some(run) {
-        if run.status < 0 { end_run(mut run, .Cancelled) }
+        if run.status < 0 { stop_run(mut run, .Cancelled) }
         close_run(mut run)
     }
     Kernel.close(proxy.feed.fd)

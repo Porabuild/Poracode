@@ -82,10 +82,6 @@ priv fn line_break(bytes: [u8], mut at: u64) fails { Stop } {
     line_end(bytes, mut at, first)?
 }
 
-priv fn name_byte(c: u8) -> bool {
-    std.text.is_ascii_alnum(c) || match c { 33 | 35 | 36 | 37 | 38 | 39 | 42 | 43 | 45 | 46 | 94 | 95 | 96 | 124 | 126 => true, _ => false }
-}
-
 priv fn value_byte(c: u8) -> bool { c == 9 || (c >= 32 && c != 127) }
 
 priv fn skip_empty_lines(bytes: [u8], mut at: u64) fails { Stop } {
@@ -106,9 +102,9 @@ priv fn protocol_minor(bytes: [u8], mut at: u64) -> u8 fails { Stop } {
 
 priv fn header_line(bytes: [u8], mut at: u64) -> Header fails { Stop } {
     let from = at
-    if !name_byte(next_byte(bytes, mut at)?) { fail Stop.Malformed }
+    if !wire.token_byte(next_byte(bytes, mut at)?) { fail Stop.Malformed }
     let c = next_byte(bytes, mut at)?
-    while name_byte(c) { c = next_byte(bytes, mut at)? }
+    while wire.token_byte(c) { c = next_byte(bytes, mut at)? }
     if c != 58 { fail Stop.Malformed }
     let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[from..at - 1]))
     c = next_byte(bytes, mut at)?
@@ -143,8 +139,8 @@ priv fn request_head(bytes: [u8]) -> Head fails { Stop } {
     skip_empty_lines(bytes, mut at)?
     let from = at
     let c = next_byte(bytes, mut at)?
-    if !name_byte(c) { fail Stop.Malformed }
-    while name_byte(c) { c = next_byte(bytes, mut at)? }
+    if !wire.token_byte(c) { fail Stop.Malformed }
+    while wire.token_byte(c) { c = next_byte(bytes, mut at)? }
     if c != 32 { fail Stop.Malformed }
     let method = std.text.from_utf8_lossy(bytes[from..at - 1])
     let start = at
@@ -321,16 +317,11 @@ priv fn next_piece(mut body: Body, mut feed: Feed, mut into: std.bytes.Bytes, mu
     }
 }
 
-priv fn hex_digit(c: u8) -> u64 {
-    let low = std.text.ascii_lower(c)
-    if low >= 48 && low <= 57 { (low - 48).to_u64() } else if low >= 97 && low <= 102 { (low - 87).to_u64() } else { 16 }
-}
-
 // The bytes around chunk data. False when they are not valid.
 priv fn chunk_byte(mut body: Body, c: u8) -> bool {
     match body.chunk {
         .Start | .Size => {
-            let digit = hex_digit(c)
+            let digit = (std.enc.hex_nibble(c) ?? 16).to_u64()
             if digit < 16 {
                 if body.left > std.u64.MAX / 16 { return false }
                 body.left = body.left * 16 + digit

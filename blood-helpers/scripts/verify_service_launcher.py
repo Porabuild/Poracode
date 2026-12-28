@@ -6,18 +6,16 @@ from __future__ import annotations
 
 import concurrent.futures as futures
 import contextlib
-import ctypes
 import json
 import os
 import shutil
 import subprocess as sp
 import sys
 import sysconfig
-import threading
 import time
 from pathlib import Path
 
-from lab import digest, identical, isolated, require, sandbox
+from lab import digest, identical, isolated, join, require, sandbox
 
 NONCE = "0123456789abcdef" * 3
 PROBE = r"""
@@ -130,7 +128,7 @@ def both(pair, root, name, prepare, act):
 NODE = [None]
 
 
-def node_cases(root, env):
+def node_cases(env):
     nothing = lambda arm: None
     run = lambda **values: lambda arm: arm.run(arm.v1(**{key: value(arm) if callable(value) else value for key, value in values.items()}), env=env)
 
@@ -181,7 +179,7 @@ def node_cases(root, env):
     return cases
 
 
-def native_cases(root, env):
+def native_cases(env):
     ready = lambda arm: arm.native()
     run = lambda **values: lambda arm: arm.run(arm.v2(**{key: value(arm) if callable(value) else value for key, value in values.items()}), "v2", env)
 
@@ -193,7 +191,7 @@ def native_cases(root, env):
             folder = arm.native().release / name
             folder.rename(folder.with_name("moved"))
             junction(folder, folder.with_name("moved"))
-        return change(lambda arm: None) if name is None else act
+        return act
 
     cases = {"native": (ready, run()), "native root with spaces": (ready, run(root="C:\\a b\\")), "native relative root": (ready, run(root="x")), "native empty root": (ready, run(root="")), "native profile": (ready, run(profile="\\\\server\\share\\pro file")), "native verbatim": (ready, run(prefix=lambda arm: "\\\\?\\" + str(arm.prefix))),
              "native upper case hashes": (ready, run(hashes=lambda arm: [(index, digest(path).upper()) for index, path in enumerate(arm.images)])), "native wrong image": (ready, lambda arm: arm.run(arm.v2(), "v1", env))}
@@ -252,8 +250,6 @@ def run(pair):
         plain = both(pair, root, "first", lambda arm: None, lambda arm: arm.run(arm.v1(), env=env))
         require(plain[0] == 0 and plain[3] and "probe output" in plain[4] and "host joined (exit 0)" in plain[4], f"the stand-in host did not run {plain}")
         with futures.ThreadPoolExecutor(4) as pool:
-            jobs = [pool.submit(both, pair, root, name, *case) for name, case in (node_cases(root, env) | native_cases(root, env)).items()]
+            jobs = [pool.submit(both, pair, root, name, *case) for name, case in (node_cases(env) | native_cases(env)).items()]
             jobs.append(pool.submit(holding, pair, root, env))
-        failures = [job.exception() for job in jobs if job.exception()]
-        if failures:
-            raise ExceptionGroup("launcher checks failed", failures[:12])
+        join("launcher", jobs)

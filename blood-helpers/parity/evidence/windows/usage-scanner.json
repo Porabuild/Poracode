@@ -62,9 +62,9 @@
     "hostd.refresh": 1,
     "upstream.scanner.cli_handshake_and_scan_round_trip": 1
   },
-  "source": "2be40fda535966bcf4b4b3af7c3d26798456f6be3fdc9d9a8420e073bf3b5d46",
-  "reference": "1dc81c775f596cfe3aebfc5d31c2bdcbf2a91506df4e87aecbe0795e755dcc34",
-  "rust": "5fa1f021d461d7f7e950a13305e51d2d744b77edcce5ad44264a8cabcf11380f",
-  "blood": "764a0ba9400bfa829a8d9009c390710c0bf0755646bf3097be572d553ea051b1",
-  "hostd": "e8b8f565465fcd4276fbc0f48c809c1b55365982174a2d0a39faccb01c2e891e"
+  "source": "4eec003ec0e46496ed4abe49d36ba2d6b081e9c4809c7db05f098b5a6814c595",
+  "reference": "7ccd2599280d1760be7c0f74dc4e64a66801c1104502220413ef6cf9787b4be7",
+  "rust": "f1ab19aa6d96c21667b055250430e04fff31ef4452d1cfd1f39d793d47e7a3b8",
+  "blood": "559386c9062418d11ec2e018caeb25ccd27edae500ea733ad33a8631fb36635b",
+  "hostd": "2ab37a38787ede72172fab0002256d45a8574fbc47c4e5b7db3438cc035c7a9b"
 }

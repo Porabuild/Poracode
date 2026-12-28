@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from lab import alive, compact, identical, line, require, running, sandbox
+from lab import alive, compact, identical, join, line, require, running, sandbox
 
 SPAWN = dict(op="spawn", executionId="e", command="/bin/sh", argv=["-c", "exit 0"], cwd="/", env={}, cols=80, rows=24)
 FOREIGN = {"pid", "emptySinceMs", "executorInstanceId", "streamGenerationId", "leaseRemainingMs", "leaseExpiresInMs"}
@@ -315,7 +315,6 @@ def daemon_refusals(pair, root, env):
     frames = [frame.replace(b'"e"', b'"e%d"' % index) for index, frame in enumerate(frames) if b'"shutdown"' not in frame and b"\n" not in frame]
 
     def outcome(binary, home, attached, frame, epoch):
-        done = b""
         with launcher(binary, root, env, home) as client:
             if attached:
                 attach(client, epoch)
@@ -436,6 +435,4 @@ def run(pair):
             with sandbox("custody") as (root, env):
                 group(pair, root, env)
         jobs = [pool.submit(one, group) for group in (pipe_refusals, file_output, pipe_runs, daemon_refusals, mixed)]
-    failures = [job.exception() for job in jobs if job.exception()]
-    if failures:
-        raise ExceptionGroup("custody checks failed", failures)
+    join("custody", jobs)

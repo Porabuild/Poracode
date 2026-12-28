@@ -36,11 +36,11 @@
     "upstream.host.returns_live_bridge_tokens_newest_first": 1,
     "upstream.host.withholds_bridges_from_other_origins_and_bad_requests": 1
   },
-  "source": "3252727232957f3ee8c36d6671a31c6e9220538ad9067b641b380488280a4d9c",
-  "reference": "ede27e9157a69280bcaf95a5af6e861d08150f73cd73d37105b3829d25f1a813",
+  "source": "0dae46f1f8e2bb2a9a7fb52ce7e2b260bae87cef28bf8b461b2ce28fdb27e750",
+  "reference": "df0c686d7a1085b05288fe785273373fbb3ce3b914669026689e1b13c98692bd",
   "rust": "59f3087184059bedcada36da0337e21cb7b0bc23a81ea234efccdf2887f80b37",
-  "blood": "6033334c559384675ca4e1f140c8b9e169a32c02c7ab83a346c469fa227fc27b",
-  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
+  "blood": "f3b7b5f6f1344dbc52220e7162cf767944833efd527c028d5157f8af8f1eb58b",
+  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
   "elf": {
     "arch": "arm64",
     "static": true

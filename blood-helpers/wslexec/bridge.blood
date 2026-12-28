@@ -33,13 +33,12 @@ priv struct Visit {
 
 priv struct Reply { status: u64, headers: Vec<Header> = [], body: std.bytes.Bytes = std.bytes.Bytes.new() }
 
-priv fn bytes_of(text: str) -> std.bytes.Bytes { text_bytes(text) }
-priv fn header(name: str, value: str) -> Header { Header { name: name.clone(), value: bytes_of(value) } }
+priv fn header(name: str, value: str) -> Header { Header { name: name.clone(), value: text_bytes(value) } }
 
 priv fn json_reply(status: u64, body: str) -> Reply {
-    let headers: Vec<Header> = [header("content-type", "application/json")]
-    if status == 413 { headers.push(header("connection", "close")) }
-    Reply { status, headers, body: bytes_of(body) }
+    let reply = json_reply_plain(status, body)
+    if status == 413 { reply.headers.push(header("connection", "close")) }
+    reply
 }
 
 priv fn error_reply(status: u64, code: str, message: str) -> Reply {

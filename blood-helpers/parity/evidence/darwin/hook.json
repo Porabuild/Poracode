@@ -15,7 +15,8 @@
     "arguments": 18,
     "default-spec": 1,
     "provider-specs": 192,
-    "conditions": 171,
+    "conditions": 196,
+    "closed-report": 1,
     "extra-fields": 90,
     "session-paths": 5,
     "event-source": 20,
@@ -35,9 +36,9 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "005db9018c7d028de8f9b97b0d2c56affccc4dc6d9badddbe42d2fa30377fa61",
-  "reference": "0793a4fd76ade2825db196d2aae242ed4b2ed99ce73d37f56d0802ec28e94ddd",
+  "source": "5aaa53ea84c507f22d368c4ab6170b1021046b0d934b34dc9ca7d4f2ddf7a68a",
+  "reference": "acf78fda2d14c9f6d51a54196181e1a983484653e61a8ff7aca3a301208eab93",
   "rust": "10e7c482a4f4c0017b87686837eb4d9b02d0202ef5291125a5348d54514e57f0",
-  "blood": "99f8c51941692889d50640c2c0d02cd958e1dc662d5c3df88a358c8bb9c8ffec",
-  "hostd": "5821fa2b932fb98d7ab2d7c147a44268a9fe32898fdc35592501fe427311fa82"
+  "blood": "7137af51555c089dc59edc716914c382d0422f95303714da4c6f072fd0c865c5",
+  "hostd": "4a58e767e8a795345f4df30b46006764259927b97c1218520d28f6faf5f0e536"
 }

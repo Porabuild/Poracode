@@ -179,11 +179,11 @@
     "upstream.sse.https_filter_upstream_is_accepted_by_config": 1,
     "upstream.sse.schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": 1
   },
-  "source": "2974a738a9ebd51d4ddf4a388cbbf717268f33d1fe98b721a7e0d802a0e465a3",
-  "reference": "ede27e9157a69280bcaf95a5af6e861d08150f73cd73d37105b3829d25f1a813",
+  "source": "26969f2e698a649b99a2da0a89949001f834121fb746d698acf2d6d52764a5e9",
+  "reference": "df0c686d7a1085b05288fe785273373fbb3ce3b914669026689e1b13c98692bd",
   "rust": "087077ccd69b0330c273718700c95d7c2800fc1479ee0034cd4b539682e3d44a",
-  "blood": "7b48bfed870a3118c6a623bdb51fda54e843cedd0f01ddf30634ce0184a8fa0f",
-  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
+  "blood": "95a978e90185ecd40e780bca75d93fa59aa2a7e58d1c93a465320948f6f9933e",
+  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
   "elf": {
     "arch": "arm64",
     "static": true

@@ -37,7 +37,8 @@ pub fn normalize(mut out: std.bytes.Bytes, node: std.json.DocNode, shape: Shape,
         .TextMap => text_map(node),
         _ => true
     }
-    if valid { put(mut out, node) }
+    // The reader of the new document compares and converts numbers itself.
+    if valid { put_ordered(mut out, node, .Exact) }
     valid
 }
 
@@ -66,11 +67,15 @@ priv fn record(mut out: std.bytes.Bytes, node: std.json.DocNode, members: Vec<Me
     let positional = node.is_array()
     if !positional && !node.is_object() { return false }
     if positional && node.len() > members.len() { return false }
+    if !positional {
+        let names: Vec<str> = []
+        for member in members { names.push(member.name.clone()) }
+        if !unique(node, names.slice(0, names.len())) { return false }
+    }
     out.push_byte(123)
     let first = true
     for i in 0..members.len() {
         let name = members[i].name.clone()
-        if !positional && !unique(node, [name.clone()]) { return false }
         let found = if positional { node.at(i) } else { node.get(name) }
         let .Some(value) = found else {
             if members[i].required { return false }

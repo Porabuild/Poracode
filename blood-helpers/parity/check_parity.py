@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
-from lab import (BIN, HELPERS, NAMES, NATIVE, RUST, STACK, SYSTEM, TARGETS, TMP, VERSIONED, crate, digest, executable,
+from lab import (BIN, HELPERS, NATIVE, RUST, STACK, SYSTEM, TARGETS, TMP, VERSIONED, crate, digest, executable,
                  sandbox, sources)
 from original_cases import executable_case
 

@@ -16,11 +16,4 @@
 
 // Each entry returns a negative errno on failure.
 static inline int64_t pc_result(int64_t value) { return value < 0 ? -(int64_t)errno : value; }
-
-typedef struct {
-    int32_t pid, parent, group, session;
-    uint64_t started;
-} pc_process;
-
-int pc_read_process(int32_t pid, pc_process *out);
 #endif

@@ -2343,7 +2343,8 @@
         "debug output is opt-in": ["debug-gate"],
         "Unicode case and path rules": ["conditions", "event-source"],
         "number and object fidelity": ["extra-fields"],
-        "deadline per attempt": ["timeout"]
+        "deadline per attempt": ["timeout"],
+        "closed error stream with debug output": ["closed-report"]
       },
       "platforms": {},
       "internalFlags": {},
@@ -2824,7 +2825,9 @@
         "overload": ["bridge.overload"],
         "one upstream request": ["bridge.upstream"],
         "output and log in one file": ["custody.file-output"],
-        "starts among exits of other commands": ["custody.together"]
+        "starts among exits of other commands": ["custody.together"],
+        "pipelined requests without a process": ["commands.pipelined"],
+        "a command that outlives its kill": ["commands.unkillable"]
       },
       "platforms": {},
       "internalFlags": {

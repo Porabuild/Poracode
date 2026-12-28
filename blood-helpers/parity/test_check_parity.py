@@ -118,6 +118,14 @@ class VerificationTests(unittest.TestCase):
         self.assertNotIn(ROOT / "scripts/verify_git_helper.py", mcp)
         self.assertNotIn(ROOT / "crypto/package.blood", mcp)
 
+    def test_every_declared_dependency_is_part_of_the_evidence(self):
+        from lab import HELPERS, ROOT, source_paths
+        self.assertIn(ROOT / "process/input.c", source_paths("pty-job-owner"))
+        for helper in HELPERS:
+            paths = source_paths(helper)
+            self.assertIn(ROOT / "fuzz" / (helper + ".blood"), paths)
+            self.assertIn(ROOT / "common/wire.blood", paths)
+
     def test_linux_cannot_stage_a_dynamic_portable_image(self):
         evidence = TMP if (TMP / "evidence").exists() else HERE
         receipt = read_json(evidence / "evidence/linux/credstore.json")

@@ -165,26 +165,26 @@
     "upstream.windows.wrong_live_lease_controls_are_scoped_and_do_not_retire_the_execution": 1,
     "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job": 1
   },
-  "source": "024e6b7da93d25edaaa33f19e472d112413e9bb1629d804e411b5c53c5c27dfd",
-  "reference": "7054f00c831ce0f98235eba4555c9d0a6be4ecf60092f59b1d7696633d1aa570",
-  "rust": "ec5c12bea49c702b209b01890d9af3ad92c358ea2030088d4a11d0670d84b7d0",
+  "source": "5cfa92a0cb16841bf3688130e0035f7e2d418dabdb0572999fb3d5964b7892c5",
+  "reference": "15dff489da071dca364b03e54658fe733b2adf7531f6aa861472ed12a8ad47ff",
+  "rust": "ebc44d332ac8f8ba167c70c35c24d3dbb44aa2f9bb28525985ae402c42d40f16",
   "blood": "cbe380142a8346b1bbf892d13af54c0b6bb9d51c54853f1eeefd2c9e924d5376",
-  "hostd": "e8b8f565465fcd4276fbc0f48c809c1b55365982174a2d0a39faccb01c2e891e",
+  "hostd": "2ab37a38787ede72172fab0002256d45a8574fbc47c4e5b7db3438cc035c7a9b",
   "stack": {
     "rust": {
-      "credstore": "f1bfa788dfde0a5254ff64e22321aa9810357a560eee70ba90d17cbe60e72309",
-      "usage-scanner": "5fa1f021d461d7f7e950a13305e51d2d744b77edcce5ad44264a8cabcf11380f",
-      "relay-server": "bc222c68bbf1bbaf9d770a825a8f866cefdb97f0cbbf00dd35b62706e92e5429",
-      "git-helper": "3cd53372d86a16d9d1087010d1de57199c65b2ba6f9b1e84ba76a7f9a99ec563",
-      "mcp-relay": "d4836d5431480594d96432428507c998fbc87ec225685744f4bb5217352b379b",
-      "execd": "ec5c12bea49c702b209b01890d9af3ad92c358ea2030088d4a11d0670d84b7d0"
+      "credstore": "b78e385fe0c9a10a7a5f2e5c356db9809fefba00defc17b4f43b04f576f04083",
+      "usage-scanner": "f1ab19aa6d96c21667b055250430e04fff31ef4452d1cfd1f39d793d47e7a3b8",
+      "relay-server": "3b10f55bce30d63c91a5eccae7301ecb8fcb4f7bfdcb5a8afff9848e9318b2d5",
+      "git-helper": "eea39a6be786e4c145a36599ba95b6d916879b369e311c54984f10cc1b8a4ecb",
+      "mcp-relay": "0bb7c0acac1a46259eacf601f772ed2e95fec79ade71f585e399c2b5a544514f",
+      "execd": "ebc44d332ac8f8ba167c70c35c24d3dbb44aa2f9bb28525985ae402c42d40f16"
     },
     "blood": {
       "credstore": "9a6c1d0867ae20cb457594a918a6b006a0a0783762f05c1235ba9c814bf4478d",
-      "usage-scanner": "764a0ba9400bfa829a8d9009c390710c0bf0755646bf3097be572d553ea051b1",
-      "relay-server": "a02c3b2dcf81119b8932dbb5f2295e59a4ab876ba85d3d9c71641382a5735033",
-      "git-helper": "2a465cf3a2f994ba497c289e32ea9100a0abe75113f8f61fc75c6f4d085e9dc1",
-      "mcp-relay": "3ad310a146ef04ba6abeff2f582bfb95babf1af9d1412fee4f4371b7bc0c48e4",
+      "usage-scanner": "559386c9062418d11ec2e018caeb25ccd27edae500ea733ad33a8631fb36635b",
+      "relay-server": "47074373ae7b46e0d964414e88aa333880486cdb10c33c88b753406dde9cc359",
+      "git-helper": "3b1967a1e358a38cf97917e78a85ec20daae9f57515f248f494b4831ff0233b5",
+      "mcp-relay": "adce4c666a6338c9306e9034ea0c4ebbe0f15efcef6fcf452f90498023e312ad",
       "execd": "cbe380142a8346b1bbf892d13af54c0b6bb9d51c54853f1eeefd2c9e924d5376"
     }
   },

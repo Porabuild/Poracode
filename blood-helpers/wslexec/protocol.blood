@@ -105,3 +105,12 @@ priv fn retired_event(id: str, proof: Proof) -> str {
 }
 
 priv fn unresolved_event(id: str, detail: str) -> str { event("retirement-unresolved", id, ",\"detail\":${std.json.encode(detail)}") }
+
+priv fn trimmed_frame(line: [u8]) -> [u8] from { line } {
+    let start = wire.token_at(line, 0)
+    line[start..std.num.max(start, wire.previous_token(line, line.len()))]
+}
+
+priv fn frame_id(root: std.json.DocNode) -> Option<u64> {
+    if root.is_object() && root.get("id") is .Some(node) { wire.unsigned(node) } else { .None }
+}

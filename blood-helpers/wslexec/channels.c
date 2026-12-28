@@ -148,7 +148,7 @@ int64_t pc_wx_connected(int64_t fd) {
     return -(int64_t)error;
 }
 
-// Create the private directory of the daemon, then hold its spawn lock.
+// Hold the spawn lock of the daemon.
 int64_t pc_wx_lock(const char *path) {
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) return -(int64_t)errno;

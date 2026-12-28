@@ -9,7 +9,7 @@ import struct
 import subprocess as sp
 import time
 
-from lab import WINDOWS, compact, identical, require, sandbox
+from lab import WINDOWS, compact, identical, invoke, require, sandbox
 
 ORIGIN = "chrome-extension://idhpcefbiobbcccipohielcldnhobcgm/"
 SECOND = "chrome-extension://nebjdbpljbmgchnecchddbiondbcdbbd/"
@@ -20,11 +20,6 @@ LIMIT = 65536
 
 def frame(body):
     return struct.pack("<I", len(body)) + body
-
-
-def invoke(binary, args, data, root, env):
-    p = sp.run([binary, *args], input=data, capture_output=True, cwd=root, env=env, timeout=10)
-    return p.returncode, p.stdout, p.stderr
 
 
 def decoded(result):

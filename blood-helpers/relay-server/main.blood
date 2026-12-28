@@ -54,7 +54,7 @@ priv fn config(args: Vec<str>) -> Config needs { std.sys.Env } fails { StartupEr
 priv fn run() -> u8 needs { Sockets, oscrypto.Native, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let args = std.os.args()
     if args.contains("--hello") {
-        return wire.emit("{\"helper\":\"poracode-relay\",\"helperVersion\":\"0.1.0\",\"protocolVersion\":3,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+        return wire.emit(wire.hello("poracode-relay", "0.1.0", 3))
     }
     if args.is_empty() || args[0] != "--serve" {
         std.sys.Stdio.eprintln(USAGE)

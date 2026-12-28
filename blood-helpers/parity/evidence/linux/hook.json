@@ -15,7 +15,8 @@
     "arguments": 18,
     "default-spec": 1,
     "provider-specs": 192,
-    "conditions": 171,
+    "conditions": 196,
+    "closed-report": 1,
     "extra-fields": 90,
     "session-paths": 5,
     "event-source": 20,
@@ -35,11 +36,11 @@
     "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
-  "source": "005db9018c7d028de8f9b97b0d2c56affccc4dc6d9badddbe42d2fa30377fa61",
-  "reference": "0793a4fd76ade2825db196d2aae242ed4b2ed99ce73d37f56d0802ec28e94ddd",
+  "source": "5aaa53ea84c507f22d368c4ab6170b1021046b0d934b34dc9ca7d4f2ddf7a68a",
+  "reference": "acf78fda2d14c9f6d51a54196181e1a983484653e61a8ff7aca3a301208eab93",
   "rust": "d00b440ed14bb3fba1339c71b84676efec4ef5767869480119b16ff7d9dbf11d",
-  "blood": "53492517effe04e750de0d4a3328a40235f01ff6eb0e0fc3d397e5a0ae2b476b",
-  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
+  "blood": "2343f5a41bb43f8564b00b720aa961b4e73656e729a19903c7d39f879e60716d",
+  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
   "elf": {
     "arch": "arm64",
     "static": true

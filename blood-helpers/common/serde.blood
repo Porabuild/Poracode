@@ -105,12 +105,13 @@ pub fn number_text(raw: str) -> str {
 
 // DocNode.get returns the last of any repeated keys. The host's grouped build
 // keeps members where they first appeared. A helper that is built on its own
-// uses serde_json's default map, which sorts them.
+// uses serde_json's default map, which sorts them. Exact also keeps the digits
+// of each number, for a document that is still to be read.
 @derive(Copy, Eq)
-pub enum Order { Written, Sorted }
+pub enum Order { Written, Sorted, Exact }
 
 pub fn put_ordered(mut out: std.bytes.Bytes, node: std.json.DocNode, order: Order) {
-    if node.is_number() {
+    if node.is_number() && order != .Exact {
         out.push_str(number_text(std.text.from_utf8_lossy(node.raw_bytes())))
     } else if node.is_str() {
         std.json.push_str(mut out, node.as_str() ?? "")
@@ -125,28 +126,28 @@ pub fn put_ordered(mut out: std.bytes.Bytes, node: std.json.DocNode, order: Orde
         }
         out.push_byte(93)
     } else if node.is_object() {
+        // Looking a key up in the node walks its members, so index them once.
+        let places: Map<str, u64> = Map.new()
+        let keys: Vec<str> = []
+        let values: Vec<std.json.DocNode> = []
+        let it = node.fields()
+        while it.next(node) is .Some(entry) {
+            let key = entry.key_str()
+            if places.lookup(key) is .Some(i) { values[i] = entry.value; continue }
+            places.insert(key.clone(), keys.len())
+            keys.push(key)
+            values.push(entry.value)
+        }
+        if order == .Sorted { keys.sort() }
         out.push_byte(123)
-        if order == .Sorted {
-            let first = true
-            for key in sorted_keys(node) { put_member(mut out, node, key, order, mut first) }
-        } else {
-            let seen: Set<str> = Set.new()
-            let first = true
-            let it = node.fields()
-            while it.next(node) is .Some(entry) {
-                if seen.insert(entry.key_str()) { put_member(mut out, node, entry.key_str(), order, mut first) }
-            }
+        for i in 0..keys.len() {
+            if i > 0 { out.push_byte(44) }
+            std.json.push_str(mut out, keys[i])
+            out.push_byte(58)
+            if places.lookup(keys[i]) is .Some(at) { put_ordered(mut out, values[at], order) }
         }
         out.push_byte(125)
     } else { out.push_bytes(node.raw_bytes()) }
-}
-
-priv fn put_member(mut out: std.bytes.Bytes, node: std.json.DocNode, key: str, order: Order, mut first: bool) {
-    if !first { out.push_byte(44) }
-    first = false
-    std.json.push_str(mut out, key)
-    out.push_byte(58)
-    if node.get(key) is .Some(value) { put_ordered(mut out, value, order) }
 }
 
 pub fn put(mut out: std.bytes.Bytes, node: std.json.DocNode) { put_ordered(mut out, node, .Written) }

@@ -33,7 +33,9 @@ priv struct Links {
     adopted: Set<str> = Set.new(),
     cursors: Map<str, u64> = Map.new(),
     finals: Vec<Final> = [],
-    held: u64 = 0
+    held: u64 = 0,
+    // The last connection could not be accepted.
+    refusing: bool = false
 }
 
 priv const OPERATIONS: str = "attach,spawn,input,resize,close,output-ack,readopt,collect-final,renew,shutdown"
@@ -115,10 +117,18 @@ priv fn serve_links(mut d: Daemon, items: Vec<Watch>, own: u64) needs { Kernel, 
     }
 }
 
-priv fn accept_links(mut d: Daemon) needs { Kernel } {
+priv fn accept_links(mut d: Daemon) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
     loop {
         let fd = Kernel.local_accept(d.links.listener)
-        if fd < 0 { return }
+        if fd == EAGAIN { return }
+        if fd < 0 {
+            // The connection stays in the queue, so the next poll returns at once.
+            if !d.links.refusing { log("cannot accept a v2 connection: ${os_error(fd)}") }
+            d.links.refusing = true
+            std.sys.Clock.sleep(std.time.millis(20))
+            return
+        }
+        d.links.refusing = false
         if fd == 0 { continue }
         let link = Link { id: d.links.next, out: Outbox { fd } }
         d.links.next += 1
@@ -196,16 +206,14 @@ priv fn fenced(links: Links) -> Failure {
 
 // False closes the connection.
 priv fn link_request(mut d: Daemon, k: u64, line: [u8]) -> bool needs { Kernel, std.sys.Clock, std.sys.Stdio } {
-    let start = wire.token_at(line, 0)
-    let bytes = line[start..std.num.max(start, wire.previous_token(line, line.len()))]
+    let bytes = trimmed_frame(line)
     if bytes.is_empty() { return true }
     let doc = wire.document(bytes, .LastWins) catch { bad => {
         answer(mut d, k, failed(0, invalid("invalid v2 request frame: ${wire.describe(bytes, wire.syntax(bytes, bad))}")))
         return true
     } }
     let root = doc.root()
-    let found: Option<u64> = if root.is_object() && root.get("id") is .Some(node) { wire.unsigned(node) } else { .None }
-    let .Some(id) = found else {
+    let .Some(id) = frame_id(root) else {
         log("v2 request without a numeric id; closing the connection")
         return false
     }

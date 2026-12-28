@@ -29,10 +29,6 @@ priv fn name_text(bytes: [u8]) -> str {
     std.text.from_utf8_lossy(out)
 }
 
-priv fn name_bytes(text: str) -> std.bytes.Bytes {
-    raw_name(text)
-}
-
 priv fn raw_name(bytes: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(bytes.len() + 1)
     let from: u64 = 0
@@ -50,13 +46,13 @@ priv fn raw_name(bytes: [u8]) -> std.bytes.Bytes {
 
 // The bytes a system call reads. No caller passes a name that holds a NUL.
 priv fn name_argument(text: str) -> std.bytes.Bytes {
-    let out = name_bytes(text)
+    let out = raw_name(text)
     out.push_byte(0)
     out
 }
 
 // What a client is told, with a replacement character for other bytes.
-priv fn name_shown(text: str) -> str { if plain(text) { text.clone() } else { std.text.from_utf8_lossy(name_bytes(text)) } }
+priv fn name_shown(text: str) -> str { if plain(text) { text.clone() } else { std.text.from_utf8_lossy(raw_name(text)) } }
 
 priv fn within(path: str, root: str) -> bool {
     root == "/" || path == root || (path.len() > root.len() && path.byte(root.len()) == 47 && path.starts_with(root))
@@ -94,13 +90,16 @@ priv fn small_file(path: str) -> Option<str> needs { Kernel } {
 }
 
 // None for a relative path, a NUL, or a step above the root.
-priv fn absolute(raw: str) -> Option<str> {
+priv fn absolute(raw: str) -> Option<str> { cleaned(raw, false) }
+
+// A step above the root stays there if `clamped`.
+priv fn cleaned(raw: str, clamped: bool) -> Option<str> {
     if !raw.starts_with("/") || raw.contains("\0") { return .None }
     let parts: Vec<str> = []
     for part in raw.split("/") {
         if part.is_empty() || part == "." { continue }
         if part == ".." {
-            if parts.is_empty() { return .None }
+            if parts.is_empty() { if clamped { continue }; return .None }
             parts.truncate(parts.len() - 1)
         } else { parts.push(part.clone()) }
     }

@@ -33,7 +33,7 @@ test "names of any bytes come back unchanged" (seed: u64, mut t: std.Tape) {
     let bytes: Vec<u8> = []
     let count = t.pick(24)
     for i in 0..count { bytes.push(pieces[t.pick(pieces.len())]) }
-    assert std.bytes.eq(name_bytes(name_text(bytes)), bytes)
+    assert std.bytes.eq(raw_name(name_text(bytes)), bytes)
 }
 
 test "accepted private addresses are never public" (seed: u64, mut t: std.Tape) {

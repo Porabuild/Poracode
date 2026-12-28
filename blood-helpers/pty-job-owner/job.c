@@ -76,6 +76,7 @@ int64_t pc_jo_write(const uint8_t *data, size_t size) {
     while (size) {
         DWORD count = 0;
         if (!WriteFile(out, data, (DWORD)size, &count, NULL)) return GetLastError() == ERROR_INVALID_HANDLE ? 0 : failure();
+        if (!count) return -(int64_t)ERROR_WRITE_FAULT;
         data += count;
         size -= count;
     }

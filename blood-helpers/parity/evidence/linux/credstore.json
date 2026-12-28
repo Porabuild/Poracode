@@ -38,11 +38,11 @@
     "upstream.cli.seal_rejects_keys_that_are_not_32_bytes": 1,
     "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
   },
-  "source": "c031c4bfab76bf890a0fc0f27ce622375d05c13c594c8676e6bb788dcdebe9bb",
-  "reference": "a0be72b1161bdb0a42a9e2993c100a98cf288b1814b0cee3b249d6f148a62ee1",
+  "source": "4a4ebb8179ecb46dc64356e13e23c207a14b88b315a86e14b524ed67c0aa8037",
+  "reference": "f655ff3a4d2c88ce3543f3651cdc970713b44115b03aac076b72a5104b29b47f",
   "rust": "555ae9d1f0407848c4a50903eae202ef569940b1531bf395453a484507cbacca",
   "blood": "65f8168b1c84acdf29f151c3169e535192b3a02b5a176394b175d38aba7866dc",
-  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
+  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
   "elf": {
     "arch": "arm64",
     "static": true

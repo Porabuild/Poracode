@@ -115,26 +115,26 @@
     "upstream.posix.serve_survives_client_disconnect_and_readopts_on_reconnect": 1,
     "upstream.posix.short_executor_reconnect_and_retirement": 1
   },
-  "source": "024e6b7da93d25edaaa33f19e472d112413e9bb1629d804e411b5c53c5c27dfd",
-  "reference": "7054f00c831ce0f98235eba4555c9d0a6be4ecf60092f59b1d7696633d1aa570",
+  "source": "5cfa92a0cb16841bf3688130e0035f7e2d418dabdb0572999fb3d5964b7892c5",
+  "reference": "15dff489da071dca364b03e54658fe733b2adf7531f6aa861472ed12a8ad47ff",
   "rust": "5a7a6cfec32eab789e33395c8a26d6442d1876ca6fe557ba63d0c1cc11f3e650",
   "blood": "e52e62f88a8c3e1e5ad6e2857c18573a7b76843df102cc6698f9c8777e53f552",
-  "hostd": "5821fa2b932fb98d7ab2d7c147a44268a9fe32898fdc35592501fe427311fa82",
+  "hostd": "4a58e767e8a795345f4df30b46006764259927b97c1218520d28f6faf5f0e536",
   "stack": {
     "rust": {
       "credstore": "d0a2464f8819d978ba4548bcefc162c298b6abeabd638f0bebe621cb92ae030c",
       "usage-scanner": "2a9530c37fb0cebbd8d1d5da2c38b094ce47fb1aa42ce20f44751143ea3a616f",
       "relay-server": "47e2e9b48c111597d25e9a7ca420eb3ae40b07ae46c6325115077f2ceabbe67c",
-      "git-helper": "63e79681f744589fdf5cdc36cf49b205904249a3d5ceea21f876c28fbe406cb3",
+      "git-helper": "78329064cf92af0715e7dc54457a0842dc0d997ec64e82878fbf9b26ad202efe",
       "mcp-relay": "75893088f87dbbabf6924e5eeb5dbe53678db9abc631b64a2fed6f11fdffa256",
       "execd": "5a7a6cfec32eab789e33395c8a26d6442d1876ca6fe557ba63d0c1cc11f3e650"
     },
     "blood": {
       "credstore": "56f36faf18e75b3c4f4be06734566a3122270a70ac9c65c1323ab8c904fe6bb1",
-      "usage-scanner": "573a78ac97a0eee597dbfa35a996057b99529db3ce239da24532ac2fdcd5df71",
-      "relay-server": "9641474f0932336f57a38f35b174e23969e1649ab4ba7b505891a62a3c120908",
-      "git-helper": "f25fa5eb21b7286b60b2d81882dbe52bf35381054b9d1173f23b4a1731b06b1a",
-      "mcp-relay": "d57e7013f9748c1bdcc2092907ead3a88c33d33e3750a49c3fdd2e8deeb80319",
+      "usage-scanner": "3cbae12ee831288b97e4731b4e27d74dd2e517e5dcf77ed14917285728252965",
+      "relay-server": "cb610a0248554623faed675ef0a80fbf3ce922671509e759555fe904510685fc",
+      "git-helper": "19e3f7f86c97615b2257cc98eeee06c870df953a8694df02a781594877f16032",
+      "mcp-relay": "c957d6c7dff082bbcd7d936f63a842898a8ca4eca001bf500876ca2d2fe9fd06",
       "execd": "e52e62f88a8c3e1e5ad6e2857c18573a7b76843df102cc6698f9c8777e53f552"
     }
   },

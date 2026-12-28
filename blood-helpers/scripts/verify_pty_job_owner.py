@@ -3,25 +3,19 @@ from __future__ import annotations
 
 import concurrent.futures as futures
 import contextlib
-import json
 import os
 import random
 import subprocess as sp
 import sys
 import time
 
-from lab import identical, require, sandbox
+from lab import identical, invoke, require, sandbox
 
 NONCE = "0123456789abcdef" * 3
 OTHER = "f" * 48
 SLEEP = [sys.executable, "-I", "-c", "import time; time.sleep(60)"]
 # A process with a child of its own. The first line names the child.
 FAMILY = [sys.executable, "-I", "-c", "import subprocess, sys, time; p = subprocess.Popen(sys.argv[1:]); print(p.pid, flush=True); time.sleep(60)", *SLEEP]
-
-
-def owned(binary, args, data, root, env):
-    done = sp.run([binary, *args], input=data, capture_output=True, cwd=root, env=env, timeout=20)
-    return done.returncode, done.stdout, done.stderr
 
 
 def session(*lines, nonce=NONCE):
@@ -44,10 +38,10 @@ def refusals(pair, root, env):
     selections += [["--pty-job-v1", nonce, own] for nonce in ("", NONCE[:-1], NONCE + "0", NONCE.upper(), "g" * 48, "é" * 24, " " + NONCE[1:])]
     selections += [["--pty-job-v1", NONCE, pid] for pid in ("", "0", "00", "-1", "+1", " 1", "1 ", "x", "4294967296", "4294967295", "99999999999999999999", "4", own.zfill(12))]
     for args in selections:
-        pair.compare("selection", lambda binary: owned(binary, args, session("close-v1 " + NONCE), root, env))
+        pair.compare("selection", lambda binary: invoke(binary, args, session("close-v1 " + NONCE), root, env))
     for data in (b"", b"\n", b"\r\n", b"bind-v1", f"bind-v1 {NONCE}".encode(), f"bind-v1 {NONCE}\r\n".encode(), f"bind-v1 {OTHER}\n".encode(), f"bind-v1  {NONCE}\n".encode(), f"Bind-v1 {NONCE}\n".encode(),
                  b"x" * 255 + b"\n", b"x" * 256 + b"\n", b"x" * 5000, "é\n".encode(), b"\0\n", f"close-v1 {NONCE}\n".encode()):
-        pair.compare("binding", lambda binary: owned(binary, good, data, root, env))
+        pair.compare("binding", lambda binary: invoke(binary, good, data, root, env))
 
 
 def requests(pair, root, env):
@@ -65,7 +59,7 @@ def requests(pair, root, env):
                    [f"prepare-v1 {n} 7 {pid}", "x" * 300]]
         for script in scripts:
             for end in (b"", b"partial"):
-                pair.compare("requests", lambda binary: owned(binary, args, session(*script) + end, root, env))
+                pair.compare("requests", lambda binary: invoke(binary, args, session(*script) + end, root, env))
         rng = random.Random(23)
         texts = [line for script in scripts for line in script if line.isascii()]
         cases = []
@@ -76,7 +70,7 @@ def requests(pair, root, env):
                 data[at:at + rng.randint(0, 2)] = rng.choice([b"", b" ", b"\n", b"\r", b"0", b"\0", b"-", n.encode()])
             cases.append(bytes(data))
         with futures.ThreadPoolExecutor(4) as pool:
-            work = [(data, pool.submit(owned, pair.rust, args, data, root, env), pool.submit(owned, pair.blood, args, data, root, env)) for data in cases]
+            work = [(data, pool.submit(invoke, pair.rust, args, data, root, env), pool.submit(invoke, pair.blood, args, data, root, env)) for data in cases]
             for data, left, right in work:
                 identical(f"job owner input {data[:300]!r}", left.result(), right.result())
                 pair.record("mutations")

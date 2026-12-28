@@ -38,18 +38,7 @@ priv fn address(url: str) -> Option<Address> {
 priv fn status_error(line: [u8]) -> Option<str> {
     let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => return .Some("hook response timeout") }
     if !text.ends_with("\n") { return .Some("missing or oversized hook response status") }
-    let parts: Vec<str> = []
-    let at: u64 = 0
-    while at < text.len() {
-        let part = ""
-        while at < text.len() {
-            let scalar = std.text.decode_char(text, at)
-            at += scalar.len
-            if std.text.is_whitespace(scalar.c) { break }
-            part.push_char(scalar.c)
-        }
-        if !part.is_empty() { parts.push(part) }
-    }
+    let parts = wire.words(text)
     if parts.is_empty() || (parts[0] != "HTTP/1.0" && parts[0] != "HTTP/1.1") { return .Some("hook response was not HTTP") }
     if parts.len() == 1 { return .Some("hook response was not HTTP") }
     let digits = if parts[1].starts_with("+") { parts[1][1..parts[1].len()].clone() } else { parts[1].clone() }

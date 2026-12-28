@@ -18,16 +18,6 @@ priv struct Checkpoint {
     commit: str = ""
 }
 
-priv fn normalized(raw: str) -> Option<str> {
-    if !raw.starts_with("/") || raw.contains("\0") { return .None }
-    let parts: Vec<str> = []
-    for part in raw.split("/") {
-        if part.is_empty() || part == "." { continue }
-        if part == ".." { if !parts.is_empty() { parts.truncate(parts.len() - 1) } } else { parts.push(part.clone()) }
-    }
-    .Some("/${std.text.join(parts, "/")}")
-}
-
 priv fn checkpoint_reference(value: str) -> bool {
     let prefix = "refs/poracode/checkpoints/"
     if !value.starts_with(prefix) { return false }
@@ -42,7 +32,7 @@ priv fn checkpoint_reference(value: str) -> bool {
 
 priv fn checkpoint_of(body: std.json.DocNode) -> Checkpoint fails { Rejected } {
     if !body.is_object() { fail reject("EINVAL: body object required") }
-    let .Some(root) = normalized(wire_text(body.get("projectRoot"))) else { fail reject("ESCAPE: projectRoot is invalid") }
+    let .Some(root) = cleaned(wire_text(body.get("projectRoot")), true) else { fail reject("ESCAPE: projectRoot is invalid") }
     let reference = wire_text(body.get("ref"))
     if !checkpoint_reference(reference) { fail reject("EINVAL: invalid checkpoint ref") }
     let .Some(metadata) = body.get("metadata") else { fail reject("EINVAL: metadata object required") }

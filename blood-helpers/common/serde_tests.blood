@@ -19,6 +19,13 @@ test "repeated members keep the first position and the last value" {
     assert unique(doc.root(), ["b", "c"])
 }
 
+test "a normalized record keeps the digits of its numbers" {
+    let records: Vec<Vec<Member>> = [[Member { name: "value", shape: .Any }, Member { name: "values", shape: .MaybeList }]]
+    let out = struct_json(r#"{"values":[1.50e1,{"a":2.0,"a":94338570904413.199071e-6}],"other":1,"value":94338570904413.199071e-6}"#, records)?
+    assert out.to_str()? == r#"{"value":94338570904413.199071e-6,"values":[1.50e1,{"a":94338570904413.199071e-6}]}"#
+    assert (try struct_json(r#"{"value":1,"value":1}"#, records)).is_err()
+}
+
 priv fn item(list: std.json.DocNode, i: u64) -> std.json.DocNode from { list } { list.at(i) ?? list }
 
 test "value equality follows number representation" {

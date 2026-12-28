@@ -5,8 +5,13 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 
+typedef struct {
+    int32_t pid, parent, group, session;
+    uint64_t started;
+} pc_process;
+
 // A comm can contain spaces and parentheses, so parse after the last one.
-int pc_read_process(int32_t pid, pc_process *out) {
+int32_t pc_wx_process(int32_t pid, pc_process *out) {
     char path[64], text[1024];
     snprintf(path, sizeof(path), "/proc/%d/stat", pid);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -24,8 +29,6 @@ int pc_read_process(int32_t pid, pc_process *out) {
     return 1;
 }
 
-int32_t pc_wx_process(int32_t pid, pc_process *out) { return pc_read_process(pid, out); }
-
 // Fill as many entries as fit and return the number of processes seen.
 int64_t pc_wx_table(pc_process *out, size_t cap) {
     DIR *dir = opendir("/proc");
@@ -36,7 +39,7 @@ int64_t pc_wx_table(pc_process *out, size_t cap) {
         long pid = strtol(entry->d_name, &end, 10);
         if (*end || pid <= 1 || pid > INT32_MAX) continue;
         pc_process item;
-        if (!pc_read_process((int32_t)pid, &item)) continue;
+        if (!pc_wx_process((int32_t)pid, &item)) continue;
         if (count < cap) out[count] = item;
         ++count;
     }
@@ -62,7 +65,7 @@ int64_t pc_wx_children(int32_t *out, size_t cap) {
         char *end;
         long pid = strtol(entry->d_name, &end, 10);
         pc_process item;
-        if (!*end && pid > 1 && pid <= INT32_MAX && pc_read_process((int32_t)pid, &item) && item.parent == getpid())
+        if (!*end && pid > 1 && pid <= INT32_MAX && pc_wx_process((int32_t)pid, &item) && item.parent == getpid())
             out[count++] = (int32_t)pid;
     }
     closedir(dir);
@@ -90,7 +93,7 @@ int64_t pc_wx_pidfd(int32_t pid) { return pc_result(syscall(SYS_pidfd_open, pid,
 int64_t pc_wx_signal(int64_t pidfd, int32_t pid, uint64_t started, int32_t number) {
     if (pidfd >= 0) return pc_result(syscall(SYS_pidfd_send_signal, (int)pidfd, number, NULL, 0));
     pc_process now;
-    if (!pc_read_process(pid, &now) || now.started != started) return -ESRCH;
+    if (!pc_wx_process(pid, &now) || now.started != started) return -ESRCH;
     return pc_result(kill(pid, number));
 }
 
@@ -98,7 +101,7 @@ int64_t pc_wx_signal(int64_t pidfd, int32_t pid, uint64_t started, int32_t numbe
 int64_t pc_wx_group(int32_t group, uint64_t started, int32_t number) {
     pc_process now;
     if (group <= 1 || group == getpgrp()) return -EPERM;
-    if (!pc_read_process(group, &now) || now.started != started) return -ESRCH;
+    if (!pc_wx_process(group, &now) || now.started != started) return -ESRCH;
     return pc_result(kill(-group, number));
 }
 
@@ -139,7 +142,7 @@ int32_t pc_wx_reap(int32_t *status) {
 // Kill and collect one adopted orphan. The caller proved it is not a command.
 int32_t pc_wx_discard(int32_t pid) {
     pc_process item;
-    if (pid <= 1 || !pc_read_process(pid, &item) || item.parent != getpid()) return 0;
+    if (pid <= 1 || !pc_wx_process(pid, &item) || item.parent != getpid()) return 0;
     kill(pid, SIGKILL);
     waitpid(pid, NULL, WNOHANG);
     return 1;

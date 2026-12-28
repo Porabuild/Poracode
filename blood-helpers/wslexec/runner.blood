@@ -21,6 +21,7 @@ priv struct Run {
     timeout: u64,
     deadline: u64,
     ending: Ending = .Natural,
+    killed: bool = false,
     status: i32 = -1,
     drain_until: u64 = 0,
     sweep_until: u64 = 0
@@ -110,12 +111,24 @@ priv fn capture(mut side: Capture, mut budget: u64, mut scratch: Vec<u8>) needs 
     }
 }
 
-priv fn end_run(mut run: Run, ending: Ending) needs { Kernel, std.sys.Clock } {
+priv fn end_run(mut run: Run, ending: Ending) needs { Kernel } {
     run.ending = ending
+    run.killed = true
+    Kernel.close(run.stdin)
+    run.stdin = -1
     // The leader stays unreaped until its whole group was signalled.
     Kernel.end_group(run.pid)
+}
+
+priv fn collect_run(mut run: Run) needs { Kernel, std.sys.Clock } {
     run.status = Kernel.wait(run.pid)
     run.drain_until = wire.milliseconds() + DRAIN_AFTER_EXIT_MS
+}
+
+// For a caller that waits for one short command.
+priv fn stop_run(mut run: Run, ending: Ending) needs { Kernel, std.sys.Clock } {
+    end_run(mut run, ending)
+    collect_run(mut run)
 }
 
 priv fn close_run(mut run: Run) needs { Kernel } {

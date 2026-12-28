@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import queue
+import re
 import shutil
 import signal
 import subprocess as sp
@@ -92,12 +93,26 @@ DRIVERS = {
     "hook": ("loopback.py",),
     "chrome-native-host": (),
     "wslfs": (),
-    "wslexec": ("loopback.py", "wsl_commands.py", "wsl_daemon.py", "wsl_watch.py", "wsl_bridge.py"),
+    "wslexec": ("wsl_commands.py", "wsl_daemon.py", "wsl_watch.py", "wsl_bridge.py"),
     "service-launcher": (),
     "pty-job-owner": (),
 }
 # Provider mappings are part of the forwarder's contract.
 HOOK_INPUTS = "src/supervisor/agents/*/plugin/hook-spec.json"
+
+
+def dependencies(folders):
+    """The folders of these packages and of every package they declare as a dependency."""
+    texts = {p.parent.name: p.read_text(encoding="utf-8") for p in ROOT.glob("*/package.blood")}
+    # The first name in a manifest is the package's own.
+    names = {re.search(r'name: "([^"]+)"', text)[1]: folder for folder, text in texts.items()}
+    found, pending = set(), list(folders)
+    while pending:
+        folder = pending.pop()
+        if folder not in found:
+            found.add(folder)
+            pending += [names[name] for name in re.findall(r'Dep \{ name: "([^"]+)"', texts[folder])]
+    return found
 
 
 def source_paths(helper, rust=False):
@@ -124,19 +139,9 @@ def source_paths(helper, rust=False):
     for item in helpers:
         scripts.add("verify_" + item.replace("-", "_") + ".py")
         scripts.update(DRIVERS[item])
-        if item not in VERSIONED:
-            paths.add(ROOT / "fuzz" / (item + ".blood"))
+        paths.add(ROOT / "fuzz" / (item + ".blood"))
     paths.update(ROOT / "scripts" / name for name in scripts)
-    # Follow the packages' actual declared dependencies. FFI grants do not
-    # imply a dependency on all other FFI users.
-    folders = set(helpers)
-    if helpers & {"execd", "relay-server", "service-launcher"}:
-        folders.add("crypto")
-    if helpers & {"execd", "mcp-relay", "git-helper", "hook", "chrome-native-host", "wslfs", "wslexec"}:
-        folders.add("process")
-    if "mcp-relay" in helpers:
-        folders.add("tls")
-    for folder in folders | {"common"}:
+    for folder in dependencies(helpers):
         paths.add(ROOT / folder / "package.blood")
         paths.update(p for p in (ROOT / folder).rglob("*") if "vendor" not in p.parts
                      and p.is_file() and p.suffix in {".c", ".h", ".blood"})
@@ -165,6 +170,18 @@ def identical(label, left, right):
 def require(ok, label):
     if not ok:
         raise AssertionError(label)
+
+
+def invoke(binary, args, data, root, env, *, timeout=20):
+    done = sp.run([binary, *args], input=data, capture_output=True, cwd=root, env=env, timeout=timeout)
+    return done.returncode, done.stdout, done.stderr
+
+
+def join(label, jobs):
+    """Wait for every job, then report all failures and not just the first."""
+    failures = [job.exception() for job in jobs if job.exception()]
+    if failures:
+        raise ExceptionGroup(label + " checks failed", failures[:12])
 
 
 def compact(value):

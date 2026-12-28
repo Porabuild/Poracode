@@ -84,7 +84,7 @@ priv fn serve(args: Vec<str>) -> u8 needs { Process, childio.Input, std.sys.Env,
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.contains("--hello") {
-        return wire.emit("{\"helper\":\"poracode-chrome-native-host\",\"helperVersion\":\"0.1.0\",\"protocolVersion\":$PROTOCOL,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+        return wire.emit(wire.hello("poracode-chrome-native-host", "0.1.0", PROTOCOL))
     }
     provide { Process, childio.Input } { serve(args) }
 }

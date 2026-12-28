@@ -111,6 +111,6 @@ priv fn find(v: Verb) -> str needs { Handles } fails { VerbError } {
 
 priv fn file_time(root: Root, path: str) -> Metadata needs { Handles } fails { Refusal } {
     let file = open_followed(root, [], components(path)?, false)?
-    defer Handles.close(file.fd)
-    metadata(file.fd)?
+    Handles.close(file.fd)
+    file.meta
 }

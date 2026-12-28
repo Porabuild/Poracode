@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess as sp
 import time
 from pathlib import Path
@@ -232,6 +233,55 @@ def custody(pair, root, env):
                 arm.send("/v1/process/exec", dict(command="sh", cwd="/", args=["-c", f"sleep 0.5; echo {i}"]))
             replies = sorted(line(arm.child.stdout) for _ in range(8))
             return replies, round((time.monotonic() - started) / 0.5)
+
+    def pipelined(binary):
+        """Requests that need no process finish at once. Their replies must not wait for other activity."""
+        with service(binary, root, env) as arm:
+            arm.ask("/v1/forge/environment", {})
+            replies = []
+            for op, body in (("/v1/forge/environment", {}), ("/v1/git/batch", dict(commands=[])), ("/v1/process/exec", dict(command="true", cwd="/", args=["a\0b"]))):
+                first = arm.count + 1
+                arm.count += 12
+                arm.write(b"".join(compact(dict(id=f"r{first + i}", op=op, body=body)) + b"\n" for i in range(12)))
+                replies.append(sorted(line(arm.child.stdout, 3) for _ in range(12)))
+            return replies
+    pair.compare("commands.pipelined", pipelined)
+
+    # sudo itself keeps the real user, which may still kill it. This copy
+    # becomes root and then runs the command in the same process. Only this
+    # user can reach it, and it goes away with the fixture.
+    become = root / "become"
+    sp.run(["sudo", "-n", "install", "-m", "4750", "-g", str(os.getgid()), shutil.which("setpriv"), become], check=True)
+
+    def unkillable(binary):
+        """A process that outlives its kill, here one of another user, holds up neither other replies nor other kills."""
+        stuck = dict(command=str(become), cwd="/", args=["--reuid=0", "--regid=0", "--clear-groups", "sleep", "4"], timeoutMs=1000)
+        with service(binary, root, env) as arm:
+            started = time.monotonic()
+            arm.send("/v1/process/exec", stuck)
+            arm.send("/v1/process/exec", dict(command="sh", cwd="/", args=["-c", "sleep 1.2; echo free"]))
+            replies = [line(arm.child.stdout, 10)]
+            require(time.monotonic() - started < 3, "one stuck command held up another")
+            replies.append(line(arm.child.stdout, 10))
+            require(b'"timedOut":true' in replies[1] and time.monotonic() - started > 3.5, "the command could be killed")
+        with service(binary, root, env) as arm:
+            pid = root / "sibling"
+            pid.unlink(missing_ok=True)
+            arm.send("/v1/process/exec", stuck | dict(timeoutMs=9000))
+            arm.send("/v1/process/exec", dict(command="sh", cwd="/", args=["-c", f"echo $$ > '{pid}.new'; mv '{pid}.new' '{pid}'; exec sleep 30"]))
+            deadline = time.monotonic() + 10
+            while not pid.exists():
+                require(time.monotonic() < deadline, "the sibling did not start")
+                time.sleep(0.01)
+            arm.child.stdin.close()
+            time.sleep(1)
+            # An ended process that nobody has collected yet has no command line.
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                require(not Path(f"/proc/{int(pid.read_text())}/cmdline").read_bytes(), "one stuck command held up the end of another")
+            require(arm.child.poll() is None, "the command could be killed")
+        return replies
+    pair.compare("commands.unkillable", unkillable)
+    become.unlink()
     identical("two rounds of four", 2, pair.compare("commands.parallel", parallel)[1])
 
 

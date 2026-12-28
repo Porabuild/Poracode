@@ -53,6 +53,12 @@ priv fn credential() -> Option<str> needs { std.sys.Env } {
     if secret.is_some() { secret } else { setting("PORACODE_HOOK_NONCE") }
 }
 
+// A provider can close this pipe. Reporting must never end the process before
+// the event and the reply are out.
+priv fn note(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch { std.sys.IoError { .. } => return }
+}
+
 priv fn debug_enabled() -> bool needs { std.sys.Env } {
     let value = setting("PORACODE_HOOK_DEBUG") ?? "0"
     value != "0" && value != "false"
@@ -106,8 +112,8 @@ priv fn deliver(event: Event, debug: bool) needs { Loopback, std.sys.Env, std.sy
     let .Some(secret) = credential() else { return }
     let failure = post(url, secret, envelope(event))
     if !debug { return }
-    if failure is .Some(reason) { std.sys.Stdio.eprintln("[poracode-status] forward failed: $reason") }
-    else { std.sys.Stdio.eprintln("[poracode-hook] posted intent=${event.intent} for ${event.name}") }
+    if failure is .Some(reason) { note("[poracode-status] forward failed: $reason") }
+    else { note("[poracode-hook] posted intent=${event.intent} for ${event.name}") }
 }
 
 priv fn forward(opts: Options, name: str) needs { Loopback, childio.Input, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
@@ -117,7 +123,7 @@ priv fn forward(opts: Options, name: str) needs { Loopback, childio.Input, std.s
     let payload: Option<std.json.DocNode> = if parsed.is_empty() { .None } else { .Some(parsed.root()) }
     let raw = std.sys.Fs.read(spec_path(opts.config) ?? "") catch { std.sys.IoError { .. } => [] }
     let json = mapping(raw) catch { std.json.Bad { .. } => {
-        if debug { std.sys.Stdio.eprintln("[poracode-hook] skip: hook spec not found or invalid") }
+        if debug { note("[poracode-hook] skip: hook spec not found or invalid") }
         return
     } }
     let doc = std.json.Doc.parse_bytes(json) ?? std.json.Doc.new()
@@ -127,10 +133,10 @@ priv fn forward(opts: Options, name: str) needs { Loopback, childio.Input, std.s
     let session_id = session(spec, payload)
     let thread = setting("PORACODE_THREAD_ID")
     if debug {
-        std.sys.Stdio.eprintln("[poracode-hook] $kind $name threadId=${thread ?? "-"} sessionId=${session_id ?? "-"} mappedIntent=${selected ?? "-"}")
-        std.sys.Stdio.eprintln("[poracode-hook] payload ${summary(payload)}")
+        note("[poracode-hook] $kind $name threadId=${thread ?? "-"} sessionId=${session_id ?? "-"} mappedIntent=${selected ?? "-"}")
+        note("[poracode-hook] payload ${summary(payload)}")
         if setting("PORACODE_HOOK_URL").is_none() || credential().is_none() {
-            std.sys.Stdio.eprintln("[poracode-hook] skip POST: missing PORACODE_HOOK_URL or PORACODE_HOOK_SECRET")
+            note("[poracode-hook] skip POST: missing PORACODE_HOOK_URL or PORACODE_HOOK_SECRET")
         }
     }
     if selected is .Some(mapped) {
@@ -145,7 +151,7 @@ priv fn forward(opts: Options, name: str) needs { Loopback, childio.Input, std.s
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let opts = options(std.os.args())
     if opts.hello {
-        let _ = wire.emit("{\"helper\":\"poracode-hook\",\"helperVersion\":\"0.1.0\",\"protocolVersion\":$PROTOCOL,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+        let _ = wire.emit(wire.hello("poracode-hook", "0.1.0", PROTOCOL))
         return 0
     }
     if opts.event is .Some(name) { provide { Loopback, childio.Input } { forward(opts, name) } }
