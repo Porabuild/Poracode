@@ -153,7 +153,12 @@ priv fn qd_project_by_id(projects: Vec<Project>, id: str) -> Option<Project> {
     .None
 }
 
-priv fn qd_project_usable(project: Project, home_scope_enabled: bool) -> bool {
+/// Read Home visibility only from the selected host's shared settings.
+pub fn Connection.quick_home_enabled(c:Connection) -> bool {
+    std.json.Cursor.new(c.settings).bool_or("homeScopeEnabled",true) ?? true
+}
+
+pub fn quick_project_usable(project: Project, home_scope_enabled: bool) -> bool {
     if quick_draft_project_is_home(project) { home_scope_enabled } else { !quick_draft_project_disabled(project) }
 }
 
@@ -165,29 +170,29 @@ pub fn quick_draft_resolve_project(projects: Vec<Project>, threads: Vec<Thread>,
     home_scope_enabled: bool, selected_project_id: Option<str>) -> Option<Project> {
     if selected_project_id is .Some(id) {
         let found = qd_project_by_id(projects, id)
-        if found is .Some(project) && qd_project_usable(project, home_scope_enabled) {
+        if found is .Some(project) && quick_project_usable(project, home_scope_enabled) {
             return .Some(project)
         }
     }
     let viewed = quick_draft_view_project_id(view, threads)
     let viewed_project = qd_project_by_id(projects, viewed)
-    if viewed_project is .Some(project) && qd_project_usable(project, home_scope_enabled) {
+    if viewed_project is .Some(project) && quick_project_usable(project, home_scope_enabled) {
         return .Some(project)
     }
     for thread in threads {
         if thread.archived { continue }
         let recent = qd_project_by_id(projects, thread.project)
-        if recent is .Some(project) && qd_project_usable(project, home_scope_enabled) {
+        if recent is .Some(project) && quick_project_usable(project, home_scope_enabled) {
             return .Some(project)
         }
         break
     }
     let home = qd_project_by_id(projects, protocol.QUICK_DRAFT_HOME_ID)
-    if home is .Some(project) && qd_project_usable(project, home_scope_enabled) {
+    if home is .Some(project) && quick_project_usable(project, home_scope_enabled) {
         return .Some(project)
     }
     for project in projects {
-        if qd_project_usable(project, home_scope_enabled) { return .Some(project.clone()) }
+        if quick_project_usable(project, home_scope_enabled) { return .Some(project.clone()) }
     }
     .None
 }

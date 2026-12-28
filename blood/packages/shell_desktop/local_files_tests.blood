@@ -10,7 +10,13 @@ test "private file leases validate ranges, release promptly and never grant a ch
         defer {close_files(move store)}
         let path=area.join("picked Ω.bin")?
         std.sys.Fs.write_atomic(path,"abcde")?
-        let item=admit_file(store,path)?
+        let item=admit_file(store,path,false)?
+        let second=admit_file(store,path,true)?
+        assert second.handle!=item.handle
+        release_file(store,item.handle,true)
+        release_file(store,0,true)
+        assert !ready_file(store,second.handle) && ready_file(store,item.handle)
+        let retained=admit_file(store,path,true)?
         assert item.handle!=0 && item.name=="picked Ω.bin" && item.size==5
         let part=protocol.UploadRange {handle:item.handle,offset:1,count:3,total:5}
         let .Some(bytes)=read_file(store,part) else {assert false;return}
@@ -26,10 +32,10 @@ test "private file leases validate ranges, release promptly and never grant a ch
         assert !file_allowed(store,item.handle,1) && !file_allowed(store,item.handle,2)
         dispatch_upload(store,item.handle,4)
         assert !file_allowed(store,item.handle,2) && file_allowed(store,item.handle,4)
-        release_file(store,item.handle)
+        release_file(store,item.handle,false)
         assert !file_allowed(store,item.handle,4)
         assert !ready_file(store,item.handle) && read_file(store,part).is_none()
-        let next=admit_file(store,path)?
+        let next=admit_file(store,path,false)?
         assert next.handle!=item.handle
         let changed=try std.sys.Fs.write_atomic(path,"other")
         if changed.is_ok() {
@@ -37,13 +43,15 @@ test "private file leases validate ranges, release promptly and never grant a ch
                 assert std.text.from_utf8(original)?=="bcd"
             }
         }
-        release_file(store,0)
-        assert !ready_file(store,next.handle)
+        release_file(store,0,false)
+        assert !ready_file(store,next.handle) && ready_file(store,retained.handle)
+        release_file(store,retained.handle,true)
+        assert !ready_file(store,retained.handle)
         let empty=area.join("empty.txt")?
         std.sys.Fs.write_atomic(empty,"")?
-        let denied:Option<state.LocalFile> = try admit_file(store,empty)
+        let denied:Option<state.LocalFile> = try admit_file(store,empty,false)
         assert denied.is_none()
-        let directory:Option<state.LocalFile> = try admit_file(store,area.path())
+        let directory:Option<state.LocalFile> = try admit_file(store,area.path(),false)
         assert directory.is_none()
     }
 }
@@ -59,11 +67,11 @@ test "image thumbnails are decoded only while their selected file is still owned
         let file=area.join("Preview.PNG")?
         let bytes=std.enc.base64_decode_vec("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",.Standard)?
         std.sys.Fs.write_atomic(file,bytes.view_of())?
-        let item=admit_file(store,file)?
+        let item=admit_file(store,file,false)?
         assert item.image()
         let .Some(pic)=render_file(store,item.handle,item.size) else {assert false;return}
         assert pic.w==1 && pic.h==1 && pic.pixels.len()==4
-        release_file(store,item.handle)
+        release_file(store,item.handle,false)
         assert render_file(store,item.handle,item.size).is_none()
     }
 }

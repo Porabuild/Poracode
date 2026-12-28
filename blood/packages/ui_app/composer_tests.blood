@@ -5,7 +5,8 @@ priv fn ready_model(surface: Surface) -> Model needs { std.sys.Fs }
     prepared_composer_model(surface,false)?
 }
 
-priv fn prepared_composer_model(surface:Surface,install:bool) -> Model needs { std.sys.Fs }
+/// Shared fixture for guarded scenes and the opt-in native window test.
+pub fn prepared_composer_model(surface:Surface,install:bool) -> Model needs { std.sys.Fs }
     fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
     let m = new(surface, true)
     if install { assert m.connection.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?) }

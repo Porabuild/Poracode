@@ -16,8 +16,8 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      196 of 813 |     132 |     485 |
-| Reference suites                       |    157 of 1,510 |      99 |   1,254 |
+| Feature inventory                      |      196 of 813 |     137 |     480 |
+| Reference suites                       |    157 of 1,510 |     101 |   1,252 |
 | Individual test declarations           | 1,815 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
@@ -47,9 +47,19 @@ The names below are approved for future extraction to `Porabuild/<name>`. No pac
 
 Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard chord matching in `protocol/shortcuts`, contrast logic in `protocol/theme_color` and JSONC or JSON5 support beyond the standard parser. These have no independent package assignment yet. Use a short description until a general capability warrants extraction.
 
+## Compiler qualification
+
+The production workspace remains on Blood 0.0.23 and BloodHeroUI 0.1.6. Both [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and [0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) refused the unmodified dependency graph. After updating the lock, both needed a HeroUI replacement for the removed placement and palette APIs and a migration from `ui.motion` to `motion`.
+
+The isolated migration trials passed `blood check --all-errors`, `blood lint`, 110 guarded tests, `blood build shell_desktop.main` and `blood build app_web --target wasm32-unknown-unknown --emit cdylib` on both toolchains. The arm64 binaries were 18,424,645 and 18,391,621 bytes respectively. Both Wasm files were 13,744,775 bytes and had the same SHA-256 digest. These are compiler checks on a candidate snapshot. The application still needs the released compatible HeroUI dependencies, ownership migrations and a fresh platform run.
+
+The separate Charts candidate at BloodHeroUI `23227ca` passed 18 focused and all 217 guarded tests on 0.0.25, including 22 placements in both writing directions, and built the native and Web galleries. The candidate patch, without any release or repository changes upstream, is `tmp/blood/compiler-review/bloodheroui-charts-025.patch`. The client logs are `tmp/blood/compiler-review/{clean,native-web}-{24,25}.log` and the gallery record is `tmp/blood/herotrial-gallery.log`.
+
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- Quick Composer now uses one native floating window and shares the current host connection while isolating text, attachments and window textures. A lost response triggers an owner read for the exact submitted thread and project. Only a confirmed refusal permits another launch. The macOS run passed 77 guarded tests, 54 reference tests, 29 Node and browser tests and 2 native tests against a private window and an isolated mock host. The last two used `node blood/tests/quick-owner.mjs`. Reproduce the other checks with `cd blood && blood check --all-errors && blood lint && blood test --guard packages/ui_app/{quick,composer,composer_add,shortcuts,frame,commit_panel,effort_indicator}_tests.blood packages/state/{quick_draft_refresh,selection,chat,quick_panel,quick_draft_session,quick_draft_lifecycle}_tests.blood packages/shell_desktop/{shortcuts,quick_window,local_files}_tests.blood`, `bun run vitest run --maxWorkers=3 --retry=0 src/main/{quickComposerShortcut,window/createQuickComposerWindow,window/quickComposerLifecycle}.test.ts src/renderer/views/QuickComposerOverlay/{QuickComposerOverlay.pending,QuickComposerOverlay}.test.tsx src/renderer/windowApps/useQuickComposerHydration.test.tsx` and `node --test --test-concurrency=1 --test-reporter=spec blood/tests/{composer,composer-servers,composer-tools,editor-browser,field-hit,shortcuts,ui-diff,visual-controls}.test.mjs`. The resulting macOS executable was 18,852,677 bytes and Wasm was 13,428,089 bytes. `python3 blood/scripts/visual_parity.py --scene quick-composer --theme dark light` exited 2. See `tmp/pr-shots/blood-quick/{comparison-dark.png,comparison-light.png,review.md}` for both views and every outstanding control. Native microphone access, the separate permission control, a light card shadow and Linux global shortcut registration remain open. Linux supports the focused shortcut.
 
 - `cd blood && blood test --guard packages/{protocol,state}/login_session*_tests.blood` passed 40 of 40. The sign-in reducer selects host-declared methods and the correct project environment. It rejects malformed, insecure and credential-bearing browser links. The login window, installer policy and credential effects remain unwired. Tests assert the requested effects without running provider commands or storing a credential.
 
@@ -124,4 +134,4 @@ The initial 200 forced redraws on the pairing screen at 1280 × 800 and 1× meas
 
 ## Resume
 
-Stay on the assigned branch. Inspect the worktree and the latest ledgers first. The local session environment is in `tmp/blood/client-env.sh` while the external build directory exists. Use an external `BLOOD_DB` and package cache. Use disposable profile roots under `tmp/`, with telemetry and tracking off. Run checks sequentially and use the repository heavy-run gate for browser, native and VM verification. Rebuild with `python3 blood/scripts/build.py` and inspect the actual clients before expanding the evidence file. The isolated renderer code block correction is commit `b1bc6c367f8`.
+Stay on the assigned branch. Inspect the worktree and the latest ledgers first. While the current external build directory exists, `tmp/blood/run blood check` launches the pinned toolchain with the worktree environment. Use `tmp/blood/run` followed by a command to run other client scripts from the repository root. Use an external `BLOOD_DB` and package cache. Use disposable profile roots under `tmp/`, with telemetry and tracking off. Run checks sequentially and use the repository heavy-run gate for browser, native and VM verification. Rebuild with `python3 blood/scripts/build.py` and inspect the actual clients before expanding the evidence file. The isolated renderer code block correction is commit `b1bc6c367f8`.

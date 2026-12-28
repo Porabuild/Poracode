@@ -1,0 +1,216 @@
+namespace state
+
+/// The panel keeps a form until the same owner acknowledges it. A native
+/// show while acknowledgement is pending cannot start a second request.
+pub struct QuickPanel {
+    pub session:QuickDraftSession = QuickDraftSession {}
+    pub host:str = ""
+    pub endpoint:str = ""
+    pub client:str = ""
+    pub epoch:u64 = 0
+    pub visible:bool = false
+    pub focus:bool = false
+    pub refresh:bool = false
+    pub discovery:QuickDraftHostRefresh = QuickDraftHostRefresh {}
+    pub reveal:bool = false
+    pub opening:u64 = 0
+    pub closing:u64 = 0
+    pub clearing:u64 = 0
+    pub receipt:u64 = 0
+    pub submitted:str = ""
+    pub accepted:str = ""
+    pub refused:bool = false
+    pub uncertain:bool = false
+    pub verify_failed:bool = false
+    priv verification:u64 = 0
+}
+
+pub fn QuickPanel.new() -> QuickPanel {QuickPanel {}}
+
+pub fn QuickPanel.owns(p:QuickPanel,c:Connection) -> bool {
+    p.host == c.host_id && p.client == c.nonce && p.endpoint == c.endpoint
+}
+
+pub fn QuickPanel.open(mut p:QuickPanel,c:Connection,now:u64) {
+    if !p.session.mounted || !p.owns(c) {
+        p = QuickPanel {host:c.host_id.clone(),client:c.nonce.clone(),endpoint:c.endpoint.clone(),epoch:c.epoch}
+    }
+    if !p.session.mounted {
+        let _ = quick_draft_session_mount(mut p.session)
+    } else {
+        let _ = quick_draft_session_shown(mut p.session)
+    }
+    p.visible=true
+    p.focus=true
+    p.refresh=true
+    p.verify_failed=false
+    p.reveal=false
+    p.opening=now.saturating_add(p.session.open_timer_ms)
+    p.closing=0
+    p.session.effects.clear()
+}
+
+pub fn QuickPanel.dismiss(mut p:QuickPanel,now:u64,reveal:bool) {
+    if p.session.pending_form.is_some() && !p.verify_failed {return}
+    if p.verify_failed && p.session.phase==.Sending {p.session.phase=.Idle}
+    if p.visible && quick_draft_session_dismiss(mut p.session,reveal) {
+        p.closing=now.saturating_add(p.session.close_timer_ms)
+        p.opening=0
+        p.focus=false
+    }
+}
+
+pub fn QuickPanel.deadline(p:QuickPanel) -> u64 {
+    let next=0u64
+    for value in [p.opening,p.closing,p.clearing] {
+        if value>0 && (next==0 || value<next) {next=value}
+    }
+    next
+}
+
+/// Project, model, tools and file authorizations are snapshotted from the
+/// exact command the connection will send. The main subscription is left
+/// alone until the new thread is accepted.
+pub fn QuickPanel.submit(mut p:QuickPanel,mut c:Connection,draft:Draft) -> bool {
+    if !p.visible || !p.owns(c) || p.session.pending_form.is_some() || p.receipt!=0 ||
+        p.session.phase==.Closing || p.uncertain || c.socket==0 {return false}
+    let .Some(index)=c.workspace.projects.find_index {row=>row.id==draft.project} else {return false}
+    let project=c.workspace.projects[index]
+    if !quick_project_usable(project,c.quick_home_enabled()) {return false}
+    let .Some(plan)=prepare_thread_start(c,draft) else {return false}
+    let root=std.json.Cursor.new(plan.command.body)
+    let .Ok(config)=try protocol.field_json(root,"config") else {return false}
+    let .Ok(segments)=try protocol.field_json(root,"segments") else {return false}
+    let parsed: Option<Vec<protocol.PromptSegment>> = try protocol.parse_prompt_segments(segments)
+    let .Some(parts)=parsed else {return false}
+    let input=protocol.QuickDraftInput {
+        agent_kind:draft.provider.clone(),config:move config,prompt:draft.prompt.clone()
+        presentation_mode:draft.presentation.clone(),segments:move parts
+        thread_id:plan.thread.clone(),client_submission_id:plan.command.id.clone()
+    }
+    if !quick_draft_session_submit(mut p.session,project,c.providers,input) {return false}
+    let seq=p.session.pending_seq
+    let token:Option<u64> =try c.request_json(plan.operation,plan.command)
+    let .Some(value)=token else {
+        let _=quick_draft_session_handoff_failed(mut p.session,seq,"rejected")
+        p.session.effects.clear()
+        return false
+    }
+    p.receipt=value
+    p.submitted=plan.thread.clone()
+    p.epoch=c.epoch
+    p.opening=0
+    p.refused=false
+    p.verify_failed=false
+    let _=quick_draft_session_handoff_resolved(mut p.session,seq)
+    p.session.effects.clear()
+    true
+}
+
+priv fn quick_panel_settle(mut p:QuickPanel,now:u64,accepted:bool,error:str) {
+    let seq=p.session.pending_seq
+    p.uncertain=false
+    p.verify_failed=false
+    p.refused=!accepted
+    let _=quick_draft_session_client_settled(mut p.session,seq,accepted,error)
+    p.session.effects.clear()
+    if accepted {
+        p.accepted=p.submitted.clone()
+        p.clearing=now.saturating_add(p.session.submit_timer_ms)
+        p.reveal=true
+    } else {p.focus=true}
+}
+
+priv fn quick_panel_receive(mut p:QuickPanel,mut c:Connection,now:u64) {
+    if p.receipt!=0 && p.epoch!=c.epoch {
+        c.retire_epoch(p.receipt,p.epoch)
+        p.receipt=0
+        p.uncertain=true
+    }
+    if p.receipt!=0 && c.receipt(p.receipt) is .Some(reply) {
+        p.receipt=0
+        if !reply.possibly_applied() {
+            let accepted=reply.ok() && (std.json.Cursor.new(reply.data).bool_or("ok",false) ?? false)
+            quick_panel_settle(mut p,now,accepted,reply.error)
+            return
+        }
+        p.uncertain=true
+    }
+    if p.uncertain {p.verify_start(mut c,now)}
+}
+
+/// Reconcile an ambiguous launch by its exact thread and project on this
+/// owner. A bounded workspace can omit a new row. Only a scoped history
+/// read can prove absence. A failed read never retries the mutation.
+priv fn QuickPanel.verify_start(mut p:QuickPanel,mut c:Connection,now:u64) {
+    if p.epoch!=c.epoch {
+        c.retire_epoch(p.verification,p.epoch)
+        p.verification=0
+        p.verify_failed=false
+        p.epoch=c.epoch
+    }
+    if c.phase!=.Live {return}
+    let .Some(form)=p.session.pending_form else {return}
+    if (c.workspace.threads.any {row=>row.id==p.submitted && row.project==form.project.id}) {
+        if p.verification!=0 {let _=c.retract(p.verification);p.verification=0}
+        quick_panel_settle(mut p,now,true,"")
+        return
+    }
+    if p.verification!=0 {
+        let .Some(answer)=c.receipt(p.verification) else {return}
+        p.verification=0
+        if answer.code==404 && answer.error=="thread_not_found" {
+            quick_panel_settle(mut p,now,false,answer.error)
+            return
+        }
+        if answer.ok() && (try std.json.Cursor.new(answer.data).field("thread")) is .Ok(row)
+            && (row.str_or("id","") ?? "")==p.submitted && (row.str_or("projectId","") ?? "")==form.project.id {
+            quick_panel_settle(mut p,now,true,"")
+            return
+        }
+        p.verify_failed=true
+    }
+    if p.verify_failed {return}
+    let path=history_path(c,p.submitted)
+    let request:Option<u64> =try c.request_json("thread-history",Command {path:move path})
+    p.verification=request ?? 0
+    p.verify_failed=p.verification==0
+}
+
+/// Consume one owner reply and advance only armed deadlines. The return
+/// value authorizes clearing the exact submitted revision in the UI.
+pub fn QuickPanel.advance(mut p:QuickPanel,mut c:Connection,now:u64) -> bool {
+    if !p.session.mounted {return false}
+    if !p.owns(c) {
+        p=QuickPanel {}
+        return false
+    }
+    quick_panel_receive(mut p,mut c,now)
+    if p.opening!=0 && now>=p.opening {
+        let token=p.session.open_token
+        p.opening=0
+        let _=quick_draft_session_open_elapsed(mut p.session,token)
+    }
+    if p.closing!=0 && now>=p.closing {
+        let token=p.session.close_token
+        p.closing=0
+        if quick_draft_session_close_elapsed(mut p.session,token) {
+            if p.session.reveal_pending {
+                let generation=p.session.reveal_generation
+                p.reveal=true
+                let _=quick_draft_session_reveal_complete(mut p.session,generation)
+            }
+            p.visible=false
+        }
+        p.session.effects.clear()
+    }
+    if p.clearing!=0 && now>=p.clearing {
+        let seq=p.session.submit_timer_seq
+        p.clearing=0
+        let cleared=quick_draft_session_submit_complete(mut p.session,seq)
+        if (p.session.effects.any {effect=>effect.kind==.DismissOverlay}) {p.visible=false}
+        p.session.effects.clear()
+        return cleared
+    }
+    false
+}

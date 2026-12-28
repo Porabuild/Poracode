@@ -122,7 +122,8 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 updates.push(agent(item)?)
             }
             replace_agents(mut s, move updates, kind == "wsl-agent-statuses")
-            if kind == "wsl-agent-statuses" { s.wsl_loaded = true } else { s.native_loaded = true }
+            if kind == "wsl-agent-statuses" { s.wsl_loaded = true; s.wsl_agents_seq=seq }
+            else { s.native_loaded = true; s.windows_agents_seq=seq }
             s.agent_seq = seq
             s.refresh_picker()?
         }

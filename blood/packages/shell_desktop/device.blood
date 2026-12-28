@@ -5,7 +5,7 @@ priv enum DeviceJob {
     Fonts {request:u64}
     ReadMarker { value:str }
     Preference { revision:u64,change:str }
-    Preview {id:u32,size:u64}
+    Preview {id:u32,size:u64,quick:bool}
     ToolAccess {job:state.ToolAccessJob}
     ReadServers {ticket:u64,path:str}
     WriteServers {ticket:u64,path:str,data:str}
@@ -63,11 +63,11 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             .WriteTheme {ticket,path,data}=>{
                 let _=emit(window,out,store_theme(path,ticket,data))
             }
-            .Preview {id,size}=>{
+            .Preview {id,size,quick}=>{
                 if jobs.is_closed() {continue}
                 let picture=render_file(files,id,size)
                 if picture.is_some() {
-                    let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,picture:move picture})
+                    let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,quick_picture:quick,picture:move picture})
                 }
             }
             .WslSources {id,epoch}=>{

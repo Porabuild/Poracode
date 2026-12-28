@@ -168,3 +168,56 @@ pub fn quick_draft_host_refresh_update(mut r: QuickDraftHostRefresh, mut c: Conn
     r.snapshot_revision = c.revision
     true
 }
+
+priv fn quick_live_agents(c:Connection) -> QuickDraftHostAgents {
+    let source=QuickDraftHostAgents {
+        windows_loaded:c.native_loaded,wsl_loaded:c.wsl_loaded,
+        native_revision:c.windows_agents_seq,wsl_revision:c.wsl_agents_seq
+    }
+    for row in c.providers {
+        if row.environment=="wsl" {source.wsl.push(row.clone())}
+        else {source.windows.push(row.clone())}
+    }
+    move source
+}
+
+/// A secondary window owns its discovery receipt, never a second registry.
+/// A refused or stale read cannot disconnect the workspace. Publish a
+/// complete candidate only when its picker is valid for current settings.
+pub fn QuickPanel.refresh_agents(mut p:QuickPanel,mut c:Connection) {
+    if !p.owns(c) || !p.visible || p.session.phase==.Closing {
+        quick_draft_host_refresh_cancel(mut p.discovery,mut c)
+        return
+    }
+    if p.discovery.token!=0 && p.discovery.epoch!=c.epoch {
+        quick_draft_host_refresh_cancel(mut p.discovery,mut c)
+        p.refresh=true
+    }
+    if c.phase!=.Live || !c.permits("agent-statuses") {return}
+    if p.refresh {
+        p.refresh=false
+        let initial=quick_live_agents(c)
+        let _=quick_draft_host_refresh_request(mut p.discovery,mut c,initial)
+        return
+    }
+    if p.discovery.token==0 || !(c.jobs.any {r=>r.token==p.discovery.token && r.completed}) {return}
+    let agents=quick_live_agents(c)
+    let accepted=quick_draft_host_refresh_update(mut p.discovery,mut c,mut agents)
+    p.discovery.before=QuickDraftHostAgents {}
+    if !accepted {return}
+    if agents.windows.len()+agents.wsl.len()>2048 {
+        p.discovery.failed=true
+        p.discovery.last_error="over-budget"
+        return
+    }
+    let previous=std.mem.replace(mut c.providers,move agents.windows)
+    for row in agents.wsl {c.providers.push(row.clone())}
+    if (try c.refresh_picker()).is_err() {
+        c.providers=move previous
+        p.discovery.failed=true
+        p.discovery.last_error="invalid-response"
+        return
+    }
+    c.native_loaded=agents.windows_loaded
+    c.wsl_loaded=agents.wsl_loaded
+}

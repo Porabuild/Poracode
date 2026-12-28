@@ -14009,5 +14009,145 @@
       "packages/state/login_session_usage_tests.blood#usage remote scope: hides login and sign-out controls while preserving local state",
       "packages/state/login_session_usage_tests.blood#usage refresh: stale authority, permission denial and retry keep host data isolated"
     ]
+  },
+  "desktop-quick-composer": {
+    "complete": false,
+    "features": [
+      "view:QuickComposerOverlay",
+      "component:composer",
+      "shell:src/main/desktopAppWindows.ts",
+      "shell:src/main/window/quickComposerLifecycle.ts"
+    ],
+    "implementation": [
+      "packages/protocol/quick_draft_model.blood",
+      "packages/shell_desktop/quick_keys.blood",
+      "packages/shell_desktop/quick_window.blood",
+      "packages/state/quick_draft_hydration.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood",
+      "packages/state/quick_draft_session.blood",
+      "packages/state/quick_panel.blood",
+      "packages/ui_app/quick.blood",
+      "packages/ui_app/quick_view.blood",
+      "packages/ui_app/inline_edit.blood",
+      "packages/ui_app/controls.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/state/chat.blood",
+      "packages/state/connection.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/local_files.blood"
+    ],
+    "checks": [
+      "packages/state/quick_panel_tests.blood#quick panel preserves the active thread and commits a single start only on the matching receipt",
+      "packages/state/quick_panel_tests.blood#quick panel keeps a rejected input editable, refuses an empty model, and fences a replacement owner",
+      "packages/state/quick_panel_tests.blood#quick panel guards reopen during submission and refuses a late close",
+      "packages/state/quick_panel_tests.blood#a dropped launch reply asks the owner for the exact thread before permitting a retry",
+      "packages/state/quick_panel_tests.blood#history reconciles an acknowledged start without replay or selecting a foreign project",
+      "packages/state/quick_panel_tests.blood#a recovered owner can confirm a launch from the live workspace and a replacement cancels every timer",
+      "packages/state/quick_panel_tests.blood#panel discovery failures and a late replacement never disconnect or rewind the primary picker",
+      "packages/state/quick_panel_tests.blood#the selected host controls canonical and mirrored Home admission even after a project switch",
+      "packages/shell_desktop/quick_window_tests.blood#composer bounds keep the Electron bottom gap in top-left and bottom-left coordinates",
+      "packages/shell_desktop/quick_window_tests.blood#composer keeps a dragged position with a fifty point grip and recenters only outside that boundary",
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcuts resolve the native key code and OS modifiers",
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcut overrides discard duplicates, allow removal and reject invalid keys",
+      "packages/shell_desktop/quick_window_tests.blood#desktop shortcut replacement is idempotent and reports the primary binding until disposed",
+      "packages/shell_desktop/quick_window_tests.blood#unavailable global shortcut rolls back the full partial batch, reporting only restored keys",
+      "tests/quick_window_native.blood#the real shortcut inbox opens a second native surface",
+      "tests/quick_window_owner.blood#the Quick Composer uses the paired host session",
+      "packages/shell_desktop/local_files_tests.blood#private file leases validate ranges",
+      "packages/ui_app/quick_tests.blood#quick compose reuses the active host while its draft stays separate from the main window",
+      "packages/ui_app/quick_tests.blood#quick compose never exposes a global panel to either web layout",
+      "packages/ui_app/quick_tests.blood#quick panel no project, detecting, unavailable and offline states do not launch",
+      "packages/ui_app/quick_tests.blood#the primary window toggles Quick Composer through the configured shortcut and a registered OS event",
+      "packages/ui_app/quick_tests.blood#Control is the primary native shortcut on Windows and Linux including when the panel has focus",
+      "packages/ui_app/quick_tests.blood#noninteractive frame space drags the utility window and never consumes a composer press"
+    ]
+  },
+  "desktop-quick-panel": {
+    "complete": false,
+    "features": ["shell:src/main/window/createQuickComposerWindow.ts"],
+    "implementation": [
+      "packages/protocol/quick_draft_model.blood",
+      "packages/shell_desktop/quick_keys.blood",
+      "packages/shell_desktop/quick_window.blood",
+      "packages/state/quick_draft_hydration.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood",
+      "packages/state/quick_draft_session.blood",
+      "packages/state/quick_panel.blood",
+      "packages/ui_app/quick.blood",
+      "packages/ui_app/quick_view.blood",
+      "packages/ui_app/inline_edit.blood",
+      "packages/ui_app/controls.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/repository.blood",
+      "packages/state/chat.blood",
+      "packages/state/connection.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/local_files.blood"
+    ],
+    "checks": [
+      "packages/state/quick_panel_tests.blood#quick panel preserves the active thread and commits a single start only on the matching receipt",
+      "packages/state/quick_panel_tests.blood#quick panel keeps a rejected input editable, refuses an empty model, and fences a replacement owner",
+      "packages/state/quick_panel_tests.blood#quick panel guards reopen during submission and refuses a late close",
+      "packages/state/quick_panel_tests.blood#a dropped launch reply asks the owner for the exact thread before permitting a retry",
+      "packages/state/quick_panel_tests.blood#history reconciles an acknowledged start without replay or selecting a foreign project",
+      "packages/state/quick_panel_tests.blood#a recovered owner can confirm a launch from the live workspace and a replacement cancels every timer",
+      "packages/state/quick_panel_tests.blood#panel discovery failures and a late replacement never disconnect or rewind the primary picker",
+      "packages/state/quick_panel_tests.blood#the selected host controls canonical and mirrored Home admission even after a project switch",
+      "packages/shell_desktop/quick_window_tests.blood#composer bounds keep the Electron bottom gap in top-left and bottom-left coordinates",
+      "packages/shell_desktop/quick_window_tests.blood#composer keeps a dragged position with a fifty point grip and recenters only outside that boundary",
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcuts resolve the native key code and OS modifiers",
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcut overrides discard duplicates, allow removal and reject invalid keys",
+      "packages/shell_desktop/quick_window_tests.blood#desktop shortcut replacement is idempotent and reports the primary binding until disposed",
+      "packages/shell_desktop/quick_window_tests.blood#unavailable global shortcut rolls back the full partial batch, reporting only restored keys",
+      "tests/quick_window_native.blood#the real shortcut inbox opens a second native surface",
+      "tests/quick_window_owner.blood#the Quick Composer uses the paired host session",
+      "packages/shell_desktop/local_files_tests.blood#private file leases validate ranges",
+      "packages/ui_app/quick_tests.blood#quick compose reuses the active host while its draft stays separate from the main window",
+      "packages/ui_app/quick_tests.blood#quick compose never exposes a global panel to either web layout",
+      "packages/ui_app/quick_tests.blood#quick panel no project, detecting, unavailable and offline states do not launch",
+      "packages/ui_app/quick_tests.blood#the primary window toggles Quick Composer through the configured shortcut and a registered OS event",
+      "packages/ui_app/quick_tests.blood#Control is the primary native shortcut on Windows and Linux including when the panel has focus",
+      "packages/ui_app/quick_tests.blood#noninteractive frame space drags the utility window and never consumes a composer press"
+    ],
+    "suites": {
+      "src/main/window/createQuickComposerWindow.test.ts": {
+        "digest": "2a8b7d1939145edd8ee624a89bf3c9fa88054f1c11414ead374e3e5a38f43193",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "desktop-quick-shortcut": {
+    "complete": false,
+    "features": ["shortcut:quick-composer.toggle", "shell:src/main/quickComposerShortcut.ts"],
+    "implementation": [
+      "packages/shell_desktop/quick_keys.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/quick_window.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/quick_window_tests.blood#composer bounds keep the Electron bottom gap in top-left and bottom-left coordinates",
+      "packages/shell_desktop/quick_window_tests.blood#composer keeps a dragged position with a fifty point grip and recenters only outside that boundary",
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcuts resolve the native key code and OS modifiers",
+      "packages/shell_desktop/quick_window_tests.blood#global composer shortcut overrides discard duplicates, allow removal and reject invalid keys",
+      "packages/shell_desktop/quick_window_tests.blood#desktop shortcut replacement is idempotent and reports the primary binding until disposed",
+      "packages/shell_desktop/quick_window_tests.blood#unavailable global shortcut rolls back the full partial batch, reporting only restored keys",
+      "tests/quick_window_native.blood#the real shortcut inbox opens a second native surface"
+    ],
+    "suites": {
+      "src/main/quickComposerShortcut.test.ts": {
+        "digest": "74e7d98d98a2a40333706980516d6bda7ab26aefbca25fcfc34e2e8af9461d81",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
   }
 }

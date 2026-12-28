@@ -28,6 +28,17 @@ pub struct Repository {
     priv bound: u64 = 0
 }
 
+/// Drop a projection without cancelling a command that the user already
+/// submitted. Old reads must not keep a receipt or repaint the new project.
+pub fn Repository.detach(mut repo:Repository,mut s:Connection) {
+    if repo.active!=0 && repo.host==s.host_id {
+        if repo.journal_epoch!=s.epoch {s.retire_epoch(repo.active,repo.journal_epoch)}
+        else if repo.refreshing {let _=s.retract(repo.active)}
+        else {s.release_read(repo.active)}
+    }
+    repo=Repository {}
+}
+
 pub fn Repository.target(mut repo: Repository, host: str, project: Project, worktree: str)
     fails { std.json.Bad, protocol.Rejection } {
     if project.id.is_empty() || host.is_empty() { fail .Invalid }

@@ -26,10 +26,15 @@ pub fn Connection.follow(mut s: Connection, id: str) fails { protocol.Rejection 
     s.send_frame("{\"type\":\"thread-item-interests\",\"threadIds\":$ids}")?
 }
 
-pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
-    if id.is_empty() || s.socket == 0 { fail .Invalid }
+fn history_path(s:Connection,id:str) -> str {
     let path = "/api/threads/${protocol.encode_param(id)}/history?runtimePage=1"
     if s.descriptor is .Some(host) && host.runtime_notices { path.push("&notices=v1") }
+    move path
+}
+
+pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
+    if id.is_empty() || s.socket == 0 { fail .Invalid }
+    let path=history_path(s,id)
     s.enqueue("thread-history", Command { path: move path })?
     s.history_read = s.next_id
     if s.timeline.thread != id { s.timeline = Timeline.new(id, s.nonce) }
@@ -142,8 +147,16 @@ priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {p
     "{\"kind\":\"start\",\"projectId\":$project,\"agentKind\":$provider,\"config\":$config,\"prompt\":$prompt,\"segments\":$segments,\"presentationMode\":\"${d.presentation}\",\"userMessageItemId\":$message}"
 }
 
-pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
-    if s.phase != .Live || s.sending || s.nonce.is_empty() || !s.permits("thread-command") { return false }
+/// A validated start can be followed immediately by the main window,
+/// or submitted from an auxiliary composer with an independent receipt.
+struct ThreadLaunchRequest {
+    thread:str
+    operation:str
+    command:Command
+}
+
+fn prepare_thread_start(s:Connection, draft:Draft) -> Option<ThreadLaunchRequest> {
+    if s.phase != .Live || s.sending || s.nonce.is_empty() || !s.permits("thread-command") { return .None }
     let capabilities=""
     let installed = for agent in s.providers {
         if agent.kind != draft.provider || (!draft.environment.is_empty() && agent.environment != draft.environment) || agent.distro != draft.distro { continue }
@@ -156,23 +169,31 @@ pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
         } else { false }
         if available { break true }
     } else { false }
-    if !installed { return false }
+    if !installed { return .None }
     if !draft.thread_id.is_empty() && (!draft.thread_id.starts_with("thread-${s.nonce}-${s.epoch}-") ||
-        draft.thread_id.contains("/") || draft.attachments.is_empty()) {return false}
+        draft.thread_id.contains("/") || draft.attachments.is_empty()) {return .None}
     let id = if draft.thread_id.is_empty() {s.identity("thread")} else {draft.thread_id.clone()}
     let message = s.identity("message")
     let saved:Option<str> = try tools_for(s,draft,capabilities)
-    let .Some(config)=saved else {return false}
+    let .Some(config)=saved else {return .None}
     let request: Option<str> = try start_with_preferences(draft,message,config)
-    let .Some(encoded) = request else { return false }
+    let .Some(encoded) = request else { return .None }
     let explicit = explicit_runtime(encoded)
-    if explicit && !s.supports_runtime() { return false }
+    if explicit && !s.supports_runtime() { return .None }
     let operation = if explicit { "thread-runtime-command" } else { "thread-command" }
-    let .Some(route) = protocol.route(operation) else { return false }
+    let .Some(route) = protocol.route(operation) else { return .None }
     let body = Command {
         path: route.path.replace("{threadId}",protocol.encode_param(id))
         id: "thread-start:$id", body: move encoded
     }
+    .Some(ThreadLaunchRequest {thread:id,operation:operation.clone(),command:move body})
+}
+
+pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
+    let .Some(plan)=prepare_thread_start(s,draft) else {return false}
+    let id=plan.thread
+    let operation=plan.operation
+    let body=plan.command
     // Reserve both effects transactionally. A refused start must not
     // redirect the previous thread's subscription.
     if s.socket == 0 { return false }

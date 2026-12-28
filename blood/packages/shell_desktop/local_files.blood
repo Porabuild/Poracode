@@ -4,6 +4,7 @@ namespace shell_desktop
 /// eligible for upload. A path replacement cannot retarget an open grant.
 priv linear struct FileLease {
     id:u32
+    quick:bool
     fd:std.os.Fd
     snapshot:std.sys.Stat
     cancelled:u64=0
@@ -29,11 +30,11 @@ priv fn close_files(move store:std.sync.Mutex<LocalFiles>) needs {std.sys.Fs} {
     leases.drain_with {move entry=>drop_file(move entry)}
 }
 
-priv fn release_file(store:std.sync.Mutex<LocalFiles>,id:u32) needs {std.sys.Fs} {
+priv fn release_file(store:std.sync.Mutex<LocalFiles>,id:u32,quick:bool) needs {std.sys.Fs} {
     store.with {mut files=>
         let i=0u64
         while i<files.leases.len() {
-            if id==0 || files.leases[i].id==id {
+            if files.leases[i].quick==quick && (id==0 || files.leases[i].id==id) {
                 match files.leases.try_remove(i) {
                     .Some(found)=>drop_file(move found)
                     .None=>break
@@ -98,7 +99,7 @@ priv fn guessed_type(name:str) -> str {
     "application/octet-stream"
 }
 
-priv fn admit_file(store:std.sync.Mutex<LocalFiles>,path:str) -> state.LocalFile
+priv fn admit_file(store:std.sync.Mutex<LocalFiles>,path:str,quick:bool) -> state.LocalFile
     needs {std.sys.Fs} fails {Startup,std.sys.IoError} {
     let name=std.path.file_name_in(std.path.host_flavor(),path)??""
     if !protocol.safe_file_name(name) {fail .Profile}
@@ -113,7 +114,7 @@ priv fn admit_file(store:std.sync.Mutex<LocalFiles>,path:str) -> state.LocalFile
     let info=std.sys.Fs.stat_fd(fd)?
     if info.kind!=.File || info.len==0 || info.len>protocol.MAX_UPLOAD {fail .Profile}
     let metadata=state.LocalFile {handle:id,name:name.clone(),size:info.len,mime:guessed_type(name)}
-    store.with {mut files=>files.leases.push_linear(FileLease {id,fd:move fd,snapshot:info})}
+    store.with {mut files=>files.leases.push_linear(FileLease {id,quick,fd:move fd,snapshot:info})}
     move metadata
 }
 
@@ -164,13 +165,13 @@ priv fn pick_into(mut model:ui_app.Model,store:std.sync.Mutex<LocalFiles>,grant:
         if paths[i]!=0 {continue}
         let path=std.text.from_utf8_slice(paths[start..i])??""
         start=i+1
-        let admitted:Option<state.LocalFile> = try admit_file(store,path)
+        let admitted:Option<state.LocalFile> = try admit_file(store,path,model.quick_drawing)
         let .Some(metadata)=admitted else {model.composer.current.files.failed=true;continue}
         let id=metadata.handle
         let size=metadata.size
         let preview=metadata.image()
-        if !model.attach(grant,move metadata) {release_file(store,id)}
-        else if preview {let _=jobs.try_send(.Preview {id,size})}
+        if !model.attach(grant,move metadata) {release_file(store,id,model.quick_drawing)}
+        else if preview {let _=jobs.try_send(.Preview {id,size,quick:model.quick_drawing})}
     }
 }
 
@@ -184,12 +185,12 @@ priv fn file_actions(mut model:ui_app.Model,mut window:ui.Window,store:std.sync.
         match cmd%8 {
             1=>{pick_into(mut model,store,id,jobs);changed=true}
             2=>{
-                release_file(store,id)
+                release_file(store,id,model.quick_drawing)
                 if model.pictures.remove(id) is .Some(pic) {window.release_image(pic.image)}
             }
             3=>stop_upload(store,id)
             4=>{
-                release_file(store,0)
+                release_file(store,0,model.quick_drawing)
                 for key in model.pictures.keys() {
                     if model.pictures.remove(key) is .Some(pic) {window.release_image(pic.image)}
                 }

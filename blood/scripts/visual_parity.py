@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
-SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
+SCENES = ("quick-composer", "draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 
@@ -42,6 +42,26 @@ def compare(args, env, session):
             Path(data["baseDir"]).resolve().parent != session.parent or
             "tmp" not in session.parent.parts):
         raise ValueError("A managed, isolated mock session from this worktree is required")
+    # A separate native window retains the same dimensions across parent
+    # widths. It is not a desktop PWA or mobile PWA page.
+    quick_failed = False
+    if "quick-composer" in args.scene:
+        try:
+            run(["node","blood/tests/quick-capture.mjs",str(session),",".join(args.theme)],
+                env=env,label="capture")
+        except SystemExit as error:
+            if error.code != 2:
+                raise
+            quick_failed = True
+        path = TMP / "visual-capture.log"
+        (TMP / "visual-quick.log").write_text(path.read_text())
+        if not quick_failed:
+            print(path.read_text().strip())
+        if len(args.scene)==1:
+            if quick_failed:
+                raise SystemExit(2)
+            return
+    regular=[scene for scene in args.scene if scene!="quick-composer"]
     # A previous build can outlive a renderer fix in the same worktree.
     # Never use the stale client as the visual reference after a style change.
     index = TMP / "pwa/index.html"
@@ -53,9 +73,11 @@ def compare(args, env, session):
     ):
         run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(TMP / "pwa")],
             env={**env, "PORACODE_BUILD_TARGET": "web"}, label="reference-web")
-    run(["node", "blood/tests/visual.mjs", str(session), ",".join(args.scene),
+    run(["node", "blood/tests/visual.mjs", str(session), ",".join(regular),
          ",".join(args.size), ",".join(args.theme)], env=env, label="capture")
     print((TMP / "visual-capture.log").read_text().strip())
+    if quick_failed:
+        raise SystemExit(2)
 
 
 def main():

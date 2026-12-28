@@ -1,0 +1,78 @@
+namespace ui_app
+
+/// The platform field owns native marked text. Use HeroUI's document,
+/// UTF-8 selection and revision for committed edits and history commands.
+fn inline_edit(doc:hero.TextAreaState,move event:ui.InputEvent,rtl:bool) -> Option<ui.FieldChange> {
+    let range=doc.range()
+    let change=ui.FieldChange {selection:range,operation:.Select,time_ns:event.time_ns,basis:.Some(doc.revision())}
+    match move event.kind {
+        .Text(text)=>{change.operation=.Commit;change.text=move text}
+        .Key {key,..}=>{
+            if event.mods.cmd || event.mods.ctrl {
+                if key==.Char(97) {change.selection=ui.FieldSelection {anchor:0,caret:doc.value().len()}}
+                else if key==.Char(122) || key==.Char(90) {change.operation=if event.mods.shift {.Redo} else {.Undo}}
+                else if key==.Char(121) {change.operation=.Redo}
+                else {return .None}
+            } else {
+                match key {
+                    .Enter=>{change.operation=.Type;change.text="\n"}
+                    .Space=>{change.operation=.Type;change.text=" "}
+                    .Backspace=>change.operation=.Backspace
+                    .Delete=>change.operation=.ForwardDelete
+                    .Left | .Right | .Home | .End | .Up | .Down=>{
+                        let direction=if rtl && key==.Left {ui.KeyIn.Right} else if rtl && key==.Right {ui.KeyIn.Left} else {key}
+                        let to=inline_cursor(doc.value(),range.caret,direction)
+                        change.selection=ui.FieldSelection {anchor:if event.mods.shift {range.anchor} else {to},caret:to}
+                    }
+                    _=>return .None
+                }
+            }
+        }
+        _=>return .None
+    }
+    .Some(move change)
+}
+
+priv fn inline_cursor(text:str,caret:u64,key:ui.KeyIn) -> u64 {
+    let pos=std.num.min(caret,text.len())
+    if key==.Left {return if pos==0 {0u64} else {std.text.prev_grapheme(text,pos)}}
+    if key==.Right {return if pos==text.len() {pos} else {std.text.next_grapheme(text,pos)}}
+    let start=pos
+    while start>0 && text.byte(start-1)!=10 {start-=1}
+    let end=text.find_from("\n",pos)??text.len()
+    if key==.Home {return start}
+    if key==.End {return end}
+    let target=end
+    if key==.Up {
+        if start==0 {return 0}
+        target=start-1
+        while target>0 && text.byte(target-1)!=10 {target-=1}
+    } else {
+        if end==text.len() {return end}
+        target=end+1
+    }
+    let limit=text.find_from("\n",target)??text.len()
+    while start<pos && target<limit {
+        start=std.text.next_grapheme(text,start)
+        target=std.text.next_grapheme(text,target)
+    }
+    target
+}
+
+fn inline_prompt(mut v:ui.View<Msg>,hint:str,doc:hero.TextAreaState,height:f32,t:hero.theme.Theme,
+    disabled:bool,generation:u64) {
+    let text=doc.value()
+    let style=ui.Style {
+        font:ui.Font {size_pt:14.0,face:ui.FACE_MEDIUM,line_height:20.0}
+        color:.Some(hero.ink(if text.is_empty() {t.field_placeholder} else {t.field_foreground}))
+        bg:.Some(ui.Color.clear()),caret_ink:.Some(hero.ink(t.accent)),clip_children:true,pad:ui.Insets.xy(12.0,9.0)
+    }
+    v.platform_field_with_hint("prompt",hint,hint,text,doc.range(),doc.revision(),true,
+        ui.FieldSpec {w:.Fill,h:.Fixed(height),style:v.style(style)})
+    if disabled {v.describe(ui.DISABLED,text);return}
+    let rtl=v.rtl()
+    v.on_input {move event=>
+        let .Some(change)=inline_edit(doc,move event,rtl) else {return .Pass}
+        .Send(.Edit {generation,change:move change})
+    }
+}

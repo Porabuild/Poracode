@@ -1999,9 +1999,16 @@
         "restores the previous shortcut when the replacement is unavailable",
         "allows the shortcut to be unassigned"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-quick-shortcut"],
+        "2": ["desktop-quick-shortcut"],
+        "3": ["desktop-quick-shortcut"],
+        "4": ["desktop-quick-shortcut"],
+        "5": ["desktop-quick-shortcut"],
+        "6": ["desktop-quick-shortcut"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/remote/loopbackCertificatePin.test.ts",
@@ -2418,9 +2425,15 @@
         "publishes a confirmed hidden-to-visible transition without relying on an Electron event",
         "creates a frameless transparent window that remains natively draggable"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["desktop-quick-panel"],
+        "2": ["desktop-quick-panel"],
+        "3": ["desktop-quick-panel"],
+        "4": ["desktop-quick-panel"],
+        "5": ["desktop-quick-panel"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/main/window/deferredDevTools.test.ts",

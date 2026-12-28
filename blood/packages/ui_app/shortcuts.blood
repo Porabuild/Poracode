@@ -37,7 +37,16 @@ priv fn main_key(key: str) -> Option<ui.KeyIn> {
     }
 }
 
-priv fn bind_chord(chord: str, index: u64) -> Option<Registration> {
+/// The platform window host labels the primary modifier Cmd on every OS.
+/// Keep user keymaps in their original notation until binding native events.
+pub fn desktop_modifiers(platform:str,logical:ui.Mods) -> ui.Mods {
+    if platform=="win32" || platform=="linux" {
+        return ui.Mods {cmd:logical.ctrl,ctrl:logical.cmd,..logical}
+    }
+    logical
+}
+
+priv fn bind_chord(chord: str, index: u64, platform:str) -> Option<Registration> {
     let mods = ui.Mods {}
     let key: Option<ui.KeyIn> = .None
     for part in chord.split("+") {
@@ -52,7 +61,7 @@ priv fn bind_chord(chord: str, index: u64) -> Option<Registration> {
         }
     }
     let .Some(k) = key else { return .None }
-    .Some(Registration { index, key: k, mods })
+    .Some(Registration { index, key: k, mods:desktop_modifiers(platform,mods) })
 }
 
 pub fn ShortcutMap.compile(platform: str, move file: Vec<protocol.Shortcut>) -> ShortcutMap {
@@ -60,7 +69,7 @@ pub fn ShortcutMap.compile(platform: str, move file: Vec<protocol.Shortcut>) -> 
     let seen = Set.new<str>()
     for i in 0..map.file.len() {
         let chord = protocol.canonical_shortcut(map.file[i].binding(platform), platform)
-        if !chord.is_empty() && seen.insert(chord.clone()) && bind_chord(chord, i) is .Some(entry) {
+        if !chord.is_empty() && seen.insert(chord.clone()) && bind_chord(chord, i,platform) is .Some(entry) {
             map.registrations.push(entry)
         }
         map.chords.push(move chord)
@@ -73,8 +82,22 @@ pub fn ShortcutMap.defaults(platform: str) -> ShortcutMap {
     ShortcutMap.compile(platform, file ?? [])
 }
 
+/// Limit secondary windows to the utility shortcut. Main-window commands
+/// must not navigate the workspace while the secondary form owns focus.
+fn install_quick_keys(s:Model,mut v:ui.View<Msg>) {
+    if s.surface!=.Desktop || s.keys.capturing {return}
+    for item in s.keys.registrations {
+        if s.keys.file[item.index].command=="quick-composer.toggle" {
+            v.key(item.key,item.mods,.Quick(.Toggle))
+        }
+    }
+}
+
 pub fn install_keys(s: Model, mut v: ui.View<Msg>) {
     if s.surface != .Desktop || s.keys.capturing { return }
+    for index in 0..s.quick_hotkeys.to_u64() {
+        v.key(.Hotkey {id:QUICK_TOGGLE+index.to_u32()},ui.Mods {},.Quick(.Toggle))
+    }
     for item in s.keys.registrations { v.key(item.key, item.mods, .Shortcut(item.index)) }
     if s.explorer.session.active() && !editor_prompt_open(s) && s.git.dialog==.Closed && s.explorer.dialog==.Closed {
         for mods in [ui.Mods {ctrl:true},ui.Mods {cmd:true}] {
@@ -124,6 +147,7 @@ priv fn next_thread(s: Model, forward: bool) -> Option<Msg> {
 }
 
 priv fn command(s: Model, name: str) -> Option<Msg> {
+    if name=="quick-composer.toggle" && s.surface==.Desktop {return .Some(.Quick(.Toggle))}
     let repo = s.project_index().is_some()
     let editor = s.explorer.session.active()
     if editor {

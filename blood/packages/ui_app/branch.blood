@@ -6,15 +6,15 @@ pub fn branch_strip(s: Model, mut v: ui.View<Msg>, width: f32) {
     if !snapshot.status.repo { return }
     let natural = v.measure_text(snapshot.status.branch, ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }) + 34.0
     v.row("branch", ui.Box { w: .Fixed(width), h: .Fixed(26.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-        let entry = ActionStyle { height: 26.0, center: true, glyph: 12.0 }
+        let entry = ActionStyle { height: 26.0, center: true, glyph: 12.0, gap:4.0, inset:5.0, muted_icon:true }
         action(mut v, "where", s.catalog.text("Worktree mode"), s.catalog.text("Branch"), t,
-            ActionStyle { width: 76.0, icon: .Some(.GitBranch), ..entry }, .Git(.Show(.Worktrees)))
+            ActionStyle { width: 72.0, icon: .Some(.GitBranch), ..entry }, .Git(.Show(.Worktrees)))
         action(mut v, "select", s.catalog.text("Select branch"), snapshot.status.branch, t, ActionStyle {
-            width: std.f32.clamp(natural, 76.0, std.f32.max(76.0, width - 122.0))
+            width: std.f32.clamp(natural, 72.0, std.f32.max(72.0, width - 122.0))
             trailing: .Some(.ChevronDown), ..entry
         }, .Git(.Show(.Branch)))
         v.spacer("gap", .Fill, .Hug)
-        if width >= 216.0 {
+        if !s.quick_drawing && width >= 216.0 {
             compact_action(mut v, "diff", s.catalog.text("Review changes"), .GitCommitHorizontal, t, 24.0, .Git(.OpenReview))
         }
     }

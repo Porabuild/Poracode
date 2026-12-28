@@ -129,13 +129,20 @@ pub fn Model.refresh_repository(mut s: Model) {
     let .Some(index) = s.project_index() else { return }
     let project = s.connection.workspace.projects[index]
     let tree = s.git_key().to_owned()
+    if s.quick_drawing && !state.quick_draft_should_refresh_git(project) {
+        if !s.git.repo.project.is_empty() {
+            s.git.repo.detach(mut s.connection)
+            s.git=GitPanel {}
+        }
+        return
+    }
     if project.id == "__lightcode_home__" && !s.git.visible { return }
     if project.location.is_empty() || project.location == "null" { return }
     if project.id != s.git.repo.project || s.git.repo.worktree != tree || s.git.repo.host != s.connection.host_id {
         s.git.end_note()
         s.git.origin=composer_id(s.composer.current.key).to_owned()
         save_message(mut s.git)
-        if !s.git.repo.project.is_empty() && s.git.repo.project != project.id {
+        if !s.quick_drawing && !s.git.repo.project.is_empty() && s.git.repo.project != project.id {
             let old = s.git.repo.project.clone()
             let _ = s.connection.watch_git(old, .None)
         }
@@ -152,7 +159,7 @@ pub fn Model.refresh_repository(mut s: Model) {
         let paths: Vec<str> = []
         if !tree.is_empty() { paths.push(tree.clone()) }
         let id = s.git.repo.project.clone()
-        let _ = s.connection.watch_git(id, .Some(move paths))
+        if !s.quick_drawing {let _ = s.connection.watch_git(id, .Some(move paths))}
     }
     let source = s.connection.workspace.git
     if source.revision > s.git.observed {

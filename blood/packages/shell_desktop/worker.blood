@@ -25,6 +25,7 @@ priv struct Delivery {
     theme_import:bool=false
     theme_export:bool=false
     picture:Option<image.Image> = .None
+    quick_picture:bool=false
     data: str = ""
     pin: str = ""
 }
@@ -128,10 +129,16 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     model.native_material=model.platform=="darwin" || model.platform=="win32"
     let style=WindowStyle {}
+    let hotkeys=quick_keys_register(mut sh,model.keys)
+    defer { quick_keys_release(mut sh,mut hotkeys) }
+    model.quick_hotkeys=hotkeys.active.len().to_u32()
+    let quick=quick_window()
+    defer { quick_window_close(mut quick) }
     let armed = false
     let reading_notes=false
     let font_request=0u64
     while sh.is_open() {
+        let changed=out.len()>0
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
             if reply.wsls {
@@ -173,6 +180,16 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             if reply.picture is .Some(pixels) {
                 let key=reply.serial.to_u32()
                 if ready_file(files,key) {
+                    if reply.quick_picture {
+                        if quick.window.is_open() {
+                            let texture=quick.window.upload_image(pixels.pixels.view_of(),pixels.w.to_u64(),pixels.h.to_u64())
+                            if !texture.is_none() {
+                                quick.buffer.pictures.insert(key,ui_app.Texture {image:texture,width:pixels.w.to_f32(),height:pixels.h.to_f32()})
+                                quick.scene.invalidate()
+                            }
+                        }
+                        continue
+                    }
                     let id=sh.upload_image(pixels.pixels.view_of(),pixels.w.to_u64(),pixels.h.to_u64())
                     if !id.is_none() {
                         model.pictures.insert(key,ui_app.Texture {image:id,width:pixels.w.to_f32(),height:pixels.h.to_f32()})
@@ -297,6 +314,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         let copy_due=model.profile.copied_until
         model.tick_reads(std.sys.Clock.now()/1000000)
         if pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
+        if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
         model.track_controls(scene)
@@ -311,7 +329,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             let _ = sh.present(mut scene, frame, active)
             armed = active
         }
-        let due = model.deadline()
+        let due = quick_wait(model.deadline(),quick_deadline(quick,model))
         let wait = if out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
             else { due.saturating_sub(std.sys.Clock.now()/1000000) }
         if !sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {}) { break }

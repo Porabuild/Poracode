@@ -1,0 +1,133 @@
+namespace shell_desktop
+
+priv struct QuickKey {
+    chord:str
+    code:u32
+    mods:ui.Mods
+}
+
+// WindowHost expects Carbon virtual key codes on macOS and virtual keys
+// on Windows. Do not send text scalars as physical macOS key codes.
+priv fn quick_code(part:str,platform:str) -> Option<u32> {
+    let mac=platform=="darwin"
+    let letters="abcdefghijklmnopqrstuvwxyz0123456789"
+    let i=letters.find(part) ?? letters.len()
+    if part.len()==1 && i<letters.len() {
+        if mac {
+            let code=[0u32,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,
+                29,18,19,20,21,23,22,26,28,25]
+            return .Some(code[i])
+        }
+        let ch=part.byte(0).to_u32()
+        return .Some(if platform=="win32" && ch>=97 {ch-32} else {ch})
+    }
+    if part.starts_with("f") && part.len()>=2 {
+        let n=std.num.parse_u64(part[1..part.len()]) ?? 0u64
+        if n==0 || n>24 {return .None}
+        if mac {
+            let code=[122u32,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+            if n>code.len() {return .None}
+            return .Some(code[n-1])
+        }
+        return .Some(if platform=="win32" {111u32+n.to_u32()} else {0xffbdu32+n.to_u32()})
+    }
+    for (name,apple,win,x11) in [
+        ("space",49u32,32u32,32u32),("enter",36,13,0xff0d),("tab",48,9,0xff09),
+        ("esc",53,27,0xff1b),("pageup",116,33,0xff55),("pagedown",121,34,0xff56),
+        ("left",123,37,0xff51),("right",124,39,0xff53),("up",126,38,0xff52),("down",125,40,0xff54),
+        ("-",27,189,45),("=",24,187,61),("[",33,219,91),("]",30,221,93),
+        (";",41,186,59),("'",39,222,39),("\\",42,220,92),(",",43,188,44),
+        (".",47,190,46),("/",44,191,47),("`",50,192,96)
+    ] {
+        if part==name {return .Some(if mac {apple} else if platform=="win32" {win} else {x11})}
+    }
+    .None
+}
+
+priv fn quick_bindings(keys:ui_app.ShortcutMap) -> Option<Vec<QuickKey>> {
+    let out:Vec<QuickKey> =[]
+    let seen=Set.new<str>()
+    for binding in keys.file {
+        if binding.command!="quick-composer.toggle" {continue}
+        let raw=binding.binding(keys.platform)
+        if raw.is_empty() {continue}
+        let chord=protocol.canonical_shortcut(raw,keys.platform)
+        if chord.is_empty() {return .None}
+        if !seen.insert(chord.clone()) {continue}
+        let mods=ui.Mods {}
+        let code:Option<u32> =.None
+        for part in chord.split("+") {
+            match part {
+                "meta"=>mods.cmd=true
+                "ctrl"=>mods.ctrl=true
+                "alt"=>mods.opt=true
+                "shift"=>mods.shift=true
+                _=>{
+                    if code.is_some() {return .None}
+                    code=quick_code(part,keys.platform)
+                    if code.is_none() {return .None}
+                }
+            }
+        }
+        let .Some(key)=code else {return .None}
+        if out.len()>=32 {return .None}
+        out.push(QuickKey {chord,code:key,mods:ui_app.desktop_modifiers(keys.platform,mods)})
+    }
+    .Some(move out)
+}
+
+priv struct QuickKeys {
+    active:Vec<QuickKey> = []
+    accelerator:str=""
+    failed:str=""
+}
+
+priv fn QuickKeys.release(mut current:QuickKeys,change:(bool,u32,QuickKey)->bool) {
+    for i in 0..current.active.len() {
+        let _=change(false,ui_app.QUICK_TOGGLE+i.to_u32(),current.active[i])
+    }
+    current.active.clear()
+    current.accelerator=""
+}
+
+priv fn QuickKeys.bind(mut current:QuickKeys,key:QuickKey,platform:str,change:(bool,u32,QuickKey)->bool) -> bool {
+    if !change(true,ui_app.QUICK_TOGGLE+current.active.len().to_u32(),key) {return false}
+    if current.active.is_empty() {current.accelerator=protocol.display_shortcut(key.chord,platform)}
+    current.active.push(key.clone())
+    true
+}
+
+/// Resolve first. A failed replacement leaves no partially registered
+/// shortcuts and reports only the bindings the OS could actually restore.
+priv fn apply_quick_keys(mut current:QuickKeys,keys:ui_app.ShortcutMap,change:(bool,u32,QuickKey)->bool)->bool {
+    current.failed=""
+    let .Some(wanted)=quick_bindings(keys) else {current.failed="invalid";return false}
+    if wanted.len()==current.active.len() {
+        let same=for i in 0..wanted.len() {
+            if wanted[i].chord!=current.active[i].chord {break false}
+        } else {true}
+        if same {return true}
+    }
+    let previous=current.active.clone()
+    current.release(change)
+    for key in wanted {
+        if current.bind(key,keys.platform,change) {continue}
+        current.failed=key.chord.clone()
+        current.release(change)
+        for old in previous {let _=current.bind(old,keys.platform,change)}
+        return false
+    }
+    true
+}
+
+priv fn quick_keys_register(mut sh:ui.Window,keys:ui_app.ShortcutMap)->QuickKeys needs {ui.WindowHost} {
+    let registry=QuickKeys {}
+    let _=apply_quick_keys(mut registry,keys) {add,id,key=>
+        if add {sh.register_hotkey(id,key.code,key.mods)} else {sh.unregister_hotkey(id)}
+    }
+    move registry
+}
+
+priv fn quick_keys_release(mut sh:ui.Window,mut registry:QuickKeys) needs {ui.WindowHost} {
+    registry.release {_add,id,_key=>sh.unregister_hotkey(id)}
+}

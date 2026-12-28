@@ -4,6 +4,8 @@ namespace ui_app
 pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
+    Quick {action:QuickAction}
+    QuickMove {x:f32,y:f32}
     EditLink { value: str }
     Connect
     Manual
@@ -52,6 +54,7 @@ pub enum Msg {
     Search { filter: str }
     Choose { slot: state.Slot }
     ChatMode { chat: bool }
+    PresentationTab
     Effort { index: u64 }
     Mode { index: u64 }
     Retry
@@ -167,6 +170,11 @@ pub struct Model {
     pub phases:WorkflowTabs = WorkflowTabs {}
     pub error_expanded: bool = false
     pub add_project: bool = false
+    pub quick:state.QuickPanel=state.QuickPanel.new()
+    pub quick_requested:bool=false
+    pub quick_motion:Option<(f32,f32)> = .None
+    pub quick_hotkeys:u32=0
+    pub quick_drawing:bool=false
     pub composer: Composer = Composer {}
     pub selected_project: str = ""
     pub preferences: str = ""
@@ -192,6 +200,7 @@ pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && wi
 
 impl ui.App<Msg> for Model {
     fn draw(s: Model, mut v: ui.View<Msg>) {
+        if s.quick_drawing {quick_view(s,mut v);return}
         if s.connection.phase == .Live || s.connection.revision > 0 {
             v.stack("surface", ui.Box { h: .Fill }) { mut v => workspace(s, mut v) }
             if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}
@@ -235,6 +244,8 @@ impl ui.App<Msg> for Model {
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
+            && !(msg is .Quick {..}) {return}
         if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal) {
             s.editor_action(.Back {small:false})
             if s.explorer.session.active() {return}
@@ -247,6 +258,10 @@ impl ui.App<Msg> for Model {
             s.workflow_action(.Close)
         }
         match msg {
+            .Quick(action) => s.quick_action(action)
+            .QuickMove {x,y}=>if s.quick_drawing && s.quick.visible && s.quick.owns(s.connection) {
+                s.quick_motion=.Some((x,y))
+            }
             .Shortcut(index) => s.shortcut(index, mut cmds)
             .CycleOption(kind) => s.cycle(kind)
             .ToggleFiles => {
@@ -398,6 +413,14 @@ impl ui.App<Msg> for Model {
                     s.composer.hint = ""
                     if s.page == .Conversation { s.update_hint() }
                     s.composer.menu = .Closed
+                }
+            }
+            .PresentationTab=>{
+                let chat=s.composer.current.selection.presentation!="gui"
+                let target=if chat {"gui"} else {"terminal"}
+                if (s.connection.picker.any {slot=>s.connection.providers[slot.provider].surfaces[slot.surface].presentation==target}) {
+                    cmds.send(.ChatMode(chat))
+                    cmds.focus(presentation_tab_id(chat))
                 }
             }
             .ChatMode(chat) => {

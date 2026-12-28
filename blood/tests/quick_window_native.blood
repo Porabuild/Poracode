@@ -1,0 +1,69 @@
+namespace shell_desktop
+
+/// Only messages addressed to the two private window handles are injected.
+/// No keyboard event reaches the frontmost application.
+test "the real shortcut inbox opens a second native surface and retains the private prompt on Escape" {
+    provide {std.sys.Host,Installation,ui.WindowHost} {
+        provide {std.sys.Clock.Test} {
+            let model=ui_app.prepared_composer_model(.Desktop,true)?
+            model.composer.current.doc=hero.TextAreaState.new("primary")
+            let main=ui.Window.open(1280.0,800.0,"Test workspace",.Dark,.Standard {start_hidden:true})
+            assert main.is_open()
+            defer {main.close()}
+            let scene=ui.Scene.open<ui_app.Msg>(1024,1280.0,800.0)
+            defer {scene.close()}
+            hero.scene.reserve_motion(mut scene)
+            let q=quick_window()
+            defer {quick_window_close(mut q)}
+            let store=file_store()
+            defer {close_files(move store)}
+            let jobs=std.sync.Channel.new<DeviceJob>(16)
+            defer {std.sync.Channel.release(move jobs)}
+            let events=[ui.engine.HostEvent {kind:0,mods:0,a:0,b:0,t_ns:0};64]
+            let platform=match std.os.target() {.MacOs=>"darwin",.Windows=>"win32",_=>"linux"}
+            let binding=if platform=="linux" {"Ctrl+Shift+Space"} else {"Ctrl+Alt+Shift+F19"}
+            model.keys=ui_app.ShortcutMap.compile(platform,[protocol.Shortcut {command:"quick-composer.toggle",key:binding}])
+            let registry=quick_keys_register(mut main,model.keys)
+            let registered=registry.active.len().to_u32()
+            defer {quick_keys_release(mut main,mut registry)}
+            // The Linux window backend has no global hotkey service. Exercise
+            // the focused-window shortcut through the same native inbox.
+            if platform=="linux" {assert registered==0} else {assert registered==1}
+            let kind=if platform=="linux" {ui.engine.EV_KEY} else {ui.engine.EV_HOTKEY}
+            let mods=if platform=="linux" {ui.engine.mac_mod_bits(ui.Mods {cmd:true,shift:true})} else {0u32}
+            let code=if platform=="linux" {32i32} else {ui_app.QUICK_TOGGLE.to_i32()}
+            model.quick_hotkeys=registered
+            let _=scene.step_host(model,mut main)
+            assert main.post_event(kind,mods,code,0)
+            assert main.poll_inputs(0,mut events,mut scene,mut model,ui.OutlineText {})
+            assert model.quick_requested
+            let _=quick_window_pump(mut q,mut main,mut model,false,store,jobs)
+            assert q.displayed && q.window.is_open() && model.quick.visible
+            assert main.host_handle()!=q.window.host_handle()
+            assert q.scene.rect_of(hero.scene.id("surface/workspace/body/stage/compose/card/entry/#1/prompt")).is_some()
+            assert !model.quick.focus
+            let id=q.window.host_handle()
+            let generation=model.quick.session.show_generation
+            assert generation==0 && model.quick.session.open_token==1 && q.window.mode is .FloatingPanel
+            assert quick_window_show(mut q,main,mut model,20)
+            assert q.window.host_handle()==id && model.quick.session.show_generation==generation
+            assert q.window.post_event(ui.engine.EV_TEXT,0,0,81)
+            assert q.window.post_event(ui.engine.EV_TEXT,0,0,24744)
+            let _=quick_window_pump(mut q,mut main,mut model,false,store,jobs)
+            assert q.buffer.composer.current.doc.value()=="Q您"
+            assert model.composer.current.doc.value()=="primary"
+            assert q.window.post_event(ui.engine.EV_KEY,0,27,0)
+            let _=quick_window_pump(mut q,mut main,mut model,false,store,jobs)
+            assert model.quick.session.phase==.Closing
+            std.sys.Clock.Test.advance(std.time.millis(180))
+            let _=quick_window_pump(mut q,mut main,mut model,false,store,jobs)
+            assert !q.displayed && !model.quick.visible && model.quick.deadline()==0
+            assert main.is_open() && main.post_event(kind,mods,code,0)
+            assert main.poll_inputs(0,mut events,mut scene,mut model,ui.OutlineText {})
+            let _=quick_window_pump(mut q,mut main,mut model,false,store,jobs)
+            assert q.displayed && q.window.host_handle()==id && model.quick.visible
+            assert model.quick.session.show_generation==generation+1
+            assert q.buffer.composer.current.doc.value()=="Q您" && model.composer.current.doc.value()=="primary"
+        }
+    }
+}

@@ -60,7 +60,15 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
         let end = first + (if tab || option { node.value_len.to_u64() } else { node.label_len.to_u64() })
         if end > bytes.len() { continue }
         let label = std.text.from_utf8_slice(bytes[first..end]) ?? ""
-        list.push(Control { role, label:move label, x:at.x, y:at.y, w:at.w, h:at.h })
+        // Preserve the displayed button value separately from its accessible
+        // label. Never export private field contents, toggle state or hints.
+        let text=""
+        if node.role is .Button && node.value_len>0 && (tab || (node.flags&ui.SELECTABLE)==0) {
+            let begin=node.value_at.to_u64()
+            let stop=begin+node.value_len.to_u64()
+            if stop<=bytes.len() {text=std.text.from_utf8_slice(bytes[begin..stop]) ?? ""}
+        }
+        list.push(Control { role, label:move label, text:move text, x:at.x, y:at.y, w:at.w, h:at.h })
     }
     move list
 }

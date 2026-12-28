@@ -198,6 +198,7 @@
       "proofs": [
         "composer-server-scope",
         "composer-tool-workflows",
+        "desktop-quick-composer",
         "dictation",
         "pending-quick-draft",
         "ui-chat"
@@ -4380,8 +4381,8 @@
         "syncRendererWindowPresence",
         "toggleQuickComposerWindow"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-quick-composer"]
     },
     {
       "id": "shell:src/main/desktopCliRegistration.ts",
@@ -4648,8 +4649,8 @@
         "QuickComposerShortcutUnavailableError",
         "resolveQuickComposerAccelerators"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-quick-shortcut"]
     },
     {
       "id": "shell:src/main/remote/loopbackCertificatePin.ts",
@@ -4966,8 +4967,8 @@
         "resolveQuickComposerBounds",
         "showQuickComposerWindow"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-quick-panel"]
     },
     {
       "id": "shell:src/main/window/deferredDevTools.ts",
@@ -5022,8 +5023,8 @@
         "QUICK_COMPOSER_SUBMIT_DISMISS_DELAY_MS",
         "QuickComposerLifecycle"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-quick-composer"]
     },
     {
       "id": "shell:src/main/window/quitUiConceal.ts",
@@ -5313,8 +5314,8 @@
     },
     {
       "id": "shortcut:quick-composer.toggle",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["desktop-quick-shortcut"]
     },
     {
       "id": "shortcut:script.${action.id}.run",
@@ -5508,7 +5509,7 @@
       "id": "view:QuickComposerOverlay",
       "source": "src/renderer/views/QuickComposerOverlay",
       "status": "partial",
-      "proofs": ["pending-quick-draft"]
+      "proofs": ["desktop-quick-composer", "pending-quick-draft"]
     },
     {
       "id": "view:SettingsOverlay",

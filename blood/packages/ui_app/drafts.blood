@@ -84,6 +84,7 @@ pub fn Model.update_hint(mut s: Model) {
 }
 
 pub fn Model.draft(mut s: Model, project: str) {
+    if s.quick_drawing {s.quick_project(project,true);return}
     s.connection.focus_git("")
     s.terminal_open = false
     s.page = .Draft
@@ -136,13 +137,18 @@ pub fn Model.working(s: Model) -> bool {
 }
 
 pub fn Model.can_edit(s: Model) -> bool {
+    if s.quick_drawing {
+        return s.quick.visible && s.quick.owns(s.connection) && s.quick.session.phase!=.Closing &&
+            s.quick.session.pending_form.is_none() && !s.media.transfer.busy() &&
+            !s.media.menu && s.media.preview==0 && s.git.dialog==.Closed && s.composer.menu==.Closed
+    }
     (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
         !s.explorer.session.active() && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
         !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
 pub fn Model.can_submit(s: Model) -> bool {
-    if !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
+    if (s.quick_drawing && s.quick.uncertain) || !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
         (s.composer.current.doc.value().trim_view().is_empty() && s.composer.current.files.empty() && !s.voice_owner()) { return false }
     if s.page == .Conversation { return s.connection.permits("thread-send") && !s.connection.timeline.loading }
     s.connection.permits("thread-command") && s.project_index().is_some() &&
@@ -177,14 +183,14 @@ pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str
         launch.thread_id=thread.clone()
         agent=launch.provider.clone()
         names=s.servers.launch(s.connection,s.selected_project,launch.saved)
-        s.connection.start_thread(launch)
+        if s.quick_drawing {s.quick.submit(mut s.connection,launch)} else {s.connection.start_thread(launch)}
     } else { s.connection.send_files(text, s.composer.current.selection,files,notes) }
     s.composer.current.invalid = !sent
     if sent {
         s.composer.pending = .Some(Submission {
             agent:move agent,launched:move names
             owner: s.composer.current.key.clone(), revision: s.composer.current.doc.revision()
-            thread: s.connection.sending_to.clone(), title: protocol.review_prompt(text,notes), start,file_revision:s.composer.current.files.revision
+            thread: if s.quick_drawing {s.quick.submitted.clone()} else {s.connection.sending_to.clone()}, title: protocol.review_prompt(text,notes), start,file_revision:s.composer.current.files.revision
         })
     }
 }

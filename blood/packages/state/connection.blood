@@ -67,6 +67,8 @@ pub struct Connection {
     priv retry:Vec<protocol.Request> = []
     priv active_seq: u64 = 0
     priv agent_seq: u64 = 0
+    priv windows_agents_seq:u64=0
+    priv wsl_agents_seq:u64=0
     priv project_seq: u64 = 0
     priv schedules_seq:u64=0
     priv schedule_notice:Option<str> = .None
@@ -342,6 +344,8 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.project_seq = s.cursor
             s.thread_seq = s.cursor
             s.agent_seq = 0
+            s.windows_agents_seq=0
+            s.wsl_agents_seq=0
             s.revision += 1
             s.phase = .Synchronizing
             s.enqueue("websocket-ticket", Command {})?

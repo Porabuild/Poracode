@@ -104,6 +104,12 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                         (shot.scene=="pr-changes" && (review.tab!=.Changes || review.patch.doc.lines.is_empty())) ||
                         (shot.scene=="pr-timeline" && (review.tab!=.Timeline || copy.pr_events.rows.is_empty())) {fail .Bootstrap}
                 }
+                "quick-composer"=>{
+                    let buffer=ui_app.QuickBuffer {}
+                    buffer.show(mut copy,0)
+                    buffer.exchange(mut copy)
+                    if !copy.quick_drawing || !copy.quick.visible || copy.selected_project.is_empty() {fail .Bootstrap}
+                }
                 "automations"=>if !copy.automations.open {fail .Bootstrap}
                 "thread" | "thread-open" | "tools" | "tools-add" | "tools-servers" | "workflow"=>()
                 _=>{

@@ -1,0 +1,72 @@
+namespace ui_app
+
+priv fn quick_message(s:Model,mut v:ui.View<Msg>,message:str,empty:bool) {
+    let t=s.theme
+    v.row("status",ui.Box {min_h:92.0,align:.Center,justify:.Center,gap:12.0,pad:ui.Insets.all(18.0)}) {mut v=>
+        hero.text(mut v,"message",s.catalog.text(message),t,hero.Text {size:14.0,muted:true,width:.Fill})
+        if empty {
+            hero.button(mut v,"project",s.catalog.text("Add a project"),t,hero.Button {size:.Sm,variant:.Tertiary},.Quick(.AddProject))
+        }
+    }
+}
+
+/// A quick composition is still desktop at 560 points. It shares the
+/// composer fields, menu anchors and branch controls with a normal draft.
+fn quick_view(s:Model,mut v:ui.View<Msg>) {
+    let t=s.theme
+    let clear=ui.Color.clear()
+    let inset=std.f32.min(32.0,std.f32.max(0.0,(v.width()-300.0)*0.5))
+    let outer=v.width()-2.0*inset
+    let width=std.f32.max(1.0,outer-18.0)
+    v.stack("surface",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+        install_quick_keys(s,mut v)
+        let backdrop=ui.Style {bg:.Some(clear),hover_bg:.Some(clear),pressed_bg:.Some(clear),
+            color:.Some(clear),pad:ui.Insets.zero()}
+        v.button_box("close",s.catalog.text("Close"),.Fill,.Fill,v.style(backdrop),Msg.Quick(.Dismiss))
+        if s.composer.menu==.Closed && s.git.dialog==.Closed && !s.media.menu && s.media.preview==0 {
+            v.key(.Escape,ui.Mods {},.Quick(.Dismiss))
+        }
+        v.col("workspace",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.End,pad:ui.Insets {bottom:inset}}) {mut v=>
+            let surface=ui.Style {bg:.Some(hero.ink(t.surface)),radius:30.4,
+                border:.Some(hero.ink(surface_edge(s,t.surface,t.foreground,true))),border_w:1.0}
+            v.stack("body",ui.Box {w:.Fixed(outer),style:v.style(surface)}) {mut v=>
+                // Native frame drag. Interactive descendants keep their
+                // own pointer and text-selection handling.
+                v.rect("grip",ui.Box {w:.Fill,h:.Fill})
+                v.on_drag {e=>
+                    if e.kind==.Move || e.kind==.End {
+                        return .Some(.QuickMove {x:e.x-e.start_x,y:e.y-e.start_y})
+                    }
+                    .None
+                }
+                v.decorative()
+                v.col("stage",ui.Box {w:.Fixed(outer),pad:ui.Insets.all(9.0),gap:4.0}) {mut v=>
+                    let pending=s.quick.session.pending_form.is_some()
+                    if s.selected_project.is_empty() {
+                        quick_message(s,mut v,"Add a project to start",true)
+                    } else if !pending && s.connection.phase!=.Live {
+                        project_choice(s,mut v,false)
+                        quick_message(s,mut v,state.QUICK_DRAFT_OFFLINE_MESSAGE,false)
+                    } else if !pending && s.connection.picker.is_empty() {
+                        project_choice(s,mut v,false)
+                        quick_message(s,mut v,if s.connection.native_loaded {"No supported agents detected"} else {"Detecting agents…"},false)
+                    } else {
+                        if s.quick.verify_failed {
+                            v.row("verification",ui.Box {align:.Center,gap:12.0}) {mut v=>
+                                hero.field_error(mut v,"error",s.catalog.text("Connection failed."),t)
+                                hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {
+                                    size:.Sm,variant:.Tertiary
+                                },.Quick(.CheckLaunch))
+                            }
+                        }
+                        composer(s,mut v,width,true)
+                        branch_strip(s,mut v,width)
+                    }
+                }
+            }
+        }
+        if s.media.menu || s.media.preview!=0 {attachment_menu(s,mut v)}
+        else if s.git.dialog!=.Closed {git_dialog(s,mut v)}
+        else {choose_menu(s,mut v)}
+    }
+}
