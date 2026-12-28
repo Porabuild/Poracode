@@ -28,10 +28,11 @@ enum Script {
 type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
 struct Fixture {
-    _dir: TempDir,
     service: HostAdminService,
     project_id: String,
     calls: Calls,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    _dir: TempDir,
 }
 
 fn read_frame(stream: &mut TcpStream) -> Option<Value> {

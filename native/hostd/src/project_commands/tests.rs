@@ -6,10 +6,11 @@ use std::cell::RefCell;
 use super::*;
 
 struct Host {
-    dir: tempfile::TempDir,
     db: EmbeddedDb,
     events: EventBus,
     calls: RefCell<Vec<(String, Value)>>,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    dir: tempfile::TempDir,
 }
 
 impl Host {

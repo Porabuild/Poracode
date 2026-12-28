@@ -106,6 +106,12 @@ and all CoW-shared registry crates (`PORACODE_NATIVE_PRUNE=0` disables pruning).
 Final binaries still follow `CARGO_TARGET_DIR`; leave it unset when several
 worktrees build at once. The same file holds the 7-day dependency cooldown.
 
+On Windows, `check:changed` gives each `cargo test` run a private temporary
+folder and deletes it afterwards (`scripts/lib/test-temp.mjs`). Set
+`PORACODE_TEST_TEMP_DIR` to choose its parent, outside any Git checkout. In test
+fixtures, declare the `TempDir` after everything that keeps a file open in it:
+struct fields drop in order, and Windows cannot delete a folder with open files.
+
 Local `dev` and `ci-release` helper builds are incremental and skip the
 per-helper clean.
 Set `PORACODE_NATIVE_SKIP_CLEAN=0` to force one, for example after restoring

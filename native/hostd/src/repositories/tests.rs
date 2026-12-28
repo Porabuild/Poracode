@@ -38,10 +38,11 @@ pub(crate) fn seed_project(db: &EmbeddedDb, id: &str, path: &Path) {
 }
 
 struct Host {
-    dir: tempfile::TempDir,
     db: Arc<EmbeddedDb>,
     events: Arc<EventBus>,
     repositories: Repositories,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    dir: tempfile::TempDir,
 }
 
 impl Host {

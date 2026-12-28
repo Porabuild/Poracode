@@ -1876,11 +1876,12 @@ fn media_of_a_linked_wsl_project_is_resolved_by_the_distribution() {
 
 /// A host with one registered WSL project and an operator's session.
 struct WslProject {
-    _state: tempfile::TempDir,
     db: EmbeddedDb,
     auth: AuthStore,
     events: EventBus,
     token: String,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    _state: tempfile::TempDir,
 }
 
 fn register_wsl_project(location: &Value) -> WslProject {

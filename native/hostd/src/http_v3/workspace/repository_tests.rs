@@ -17,11 +17,12 @@ use crate::repositories::tests::{folder, git, make_repository, seed_project};
 use crate::repositories::worktree_set::ConfirmedWork;
 
 pub(super) struct Host {
-    pub(super) dir: tempfile::TempDir,
     pub(super) db: Arc<EmbeddedDb>,
     pub(super) events: Arc<EventBus>,
     auth: AuthStore,
     pub(super) supervisor: NativeSupervisor,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    pub(super) dir: tempfile::TempDir,
 }
 
 impl Host {

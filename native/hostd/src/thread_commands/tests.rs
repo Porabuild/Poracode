@@ -10,12 +10,13 @@ use crate::repositories::worktree_set::ConfirmedWork;
 const NOW: &str = "2026-01-01T00:00:00.000Z";
 
 struct Host {
-    dir: tempfile::TempDir,
     db: EmbeddedDb,
     events: EventBus,
     calls: RefCell<Vec<(String, Value)>>,
     trees: RefCell<Vec<Value>>,
     scripts: RefCell<Vec<(Value, String)>>,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    dir: tempfile::TempDir,
 }
 
 impl Host {

@@ -72,9 +72,10 @@ static ABSENT: ServerSpec = ServerSpec {
 };
 
 struct Fixture {
-    project: tempfile::TempDir,
     servers: LanguageServers,
     events: Receiver<BusMessage>,
+    // Dropped last: Windows cannot delete a folder with open files in it.
+    project: tempfile::TempDir,
 }
 
 impl Fixture {
