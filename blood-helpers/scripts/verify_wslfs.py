@@ -309,6 +309,23 @@ def lifecycle(pair):
     pair.compare("concurrent-frames", concurrent)
 
 
+def hidden_names(pair):
+    """A NUL byte ends a path for the kernel. Such a name must never mean the project itself."""
+    kinds = ("rm", "write", "writeNew", "mkdir", "read", "stat", "readdir", "find", "rename", "moveNoReplace")
+
+    def outcome(binary):
+        with sandbox("nul") as (root, env):
+            project = root / "project"
+            (project / "folder").mkdir(parents=True)
+            (project / "folder/file").write_bytes(b"kept")
+            with session(binary, project, env, root, False) as peer:
+                replies = [peer.ask(kind, path, recursive=True, force=True, contentBase64="eA==", **{"from": path, "to": path})
+                           for kind in kinds for path in ("x\0", "\0", "folder/\0", "folder\0/file")]
+            identical("files after refused names", [b"kept"], [path.read_bytes() for path in project.rglob("*") if path.is_file()])
+            return replies
+    pair.compare("hidden-names", outcome)
+
+
 def storm(pair):
     """A folder that keeps turning into a link must never lead a request outside."""
     def outcome(binary):
@@ -376,6 +393,7 @@ def benchmark(binary, root, env):
 
 def run(pair):
     lifecycle(pair)
+    hidden_names(pair)
     storm(pair)
     with twins(pair) as twin:
         protocol(twin)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import subprocess as sp
 import sys
@@ -335,6 +336,22 @@ def console(binary):
         rows, _ = batch(binary, "--exec-v1", root, env, [exec_cmd(1, env, sys.executable, "-c", source)])
         require(rows[0]["stdout"].strip() == "False", f"a child opened a console window: {rows}")
         return rows
+
+
+def deep_search(pair):
+    """Git on Windows leaves out folders beyond MAX_PATH unless long paths are on."""
+    with repo() as (root, env, path):
+        # Only the extended form of a path can create and remove such a tree.
+        top = "\\\\?\\" + str(path / "deep")
+        folder = "\\".join([top, *["folder-" + "x" * 40] * 6])
+        os.makedirs(folder)
+        try:
+            Path(folder, "needle.txt").write_bytes(b"found")
+            rows = [req(kind, i, rootPath=str(path), query="needle") for i, kind in enumerate(("searchFiles", "searchTree"))]
+            result, _ = pair.compare("deep-search", lambda b: batch(b, "--serve-v3", root, env, rows))
+            require(len(result[0]["fileEntries"]) == 1 and result[1]["treeEntries"], f"a deep file is missing: {result}")
+        finally:
+            shutil.rmtree(top)
 
 
 def home_fallback(pair):
@@ -773,6 +790,7 @@ def run(pair):
         pair.compare(check.__name__, check)
     if WINDOWS:
         pair.compare("console", console)
+        deep_search(pair)
     for group in (status_suite, home_fallback, submodules, conflicts, checkpoint, trees, search, watch, idle, cache_pressure):
         group(pair)
     pair.compare("inherited-upstream", inherited_tracking)

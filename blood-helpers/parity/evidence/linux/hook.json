@@ -36,10 +36,10 @@
     "upstream.forwarder.binary_retries_and_survives_failures": 1
   },
   "source": "005db9018c7d028de8f9b97b0d2c56affccc4dc6d9badddbe42d2fa30377fa61",
-  "reference": "f9c48c0bb7ae53668d79b4e60bc712cfd2c1d0196c14ec3a593ceec4cb3f5ea4",
+  "reference": "0793a4fd76ade2825db196d2aae242ed4b2ed99ce73d37f56d0802ec28e94ddd",
   "rust": "d00b440ed14bb3fba1339c71b84676efec4ef5767869480119b16ff7d9dbf11d",
   "blood": "53492517effe04e750de0d4a3328a40235f01ff6eb0e0fc3d397e5a0ae2b476b",
-  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
   "elf": {
     "arch": "arm64",
     "static": true

@@ -1,6 +1,6 @@
 # Blood native helper handover
 
-**1,172/1,172 mapped obligations passed in 17,882 paired comparisons.** The [ledger](parity/ledger.json) includes all 680 discovered Rust tests. The counts apply to the measured contracts and platforms. [Four Rust bugs](#upstream-rust-bugs-for-separate-fixes-on-master) and the additional hardening cases explain intentional differences.
+**1,181/1,181 mapped obligations passed in 17,971 paired comparisons.** The [ledger](parity/ledger.json) includes all 686 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
 
 The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 Pro on ARM64, which ran these executables under x64 emulation. Native x86-64 Windows hardware and an x86-64 Windows kernel were unavailable on this Apple Silicon host. The WSL pipe tests ran under WSL 1 in an isolated copy. The macOS host and Ubuntu VM ran native arm64 executables. The Intel macOS slices were exercised under Rosetta.
 
@@ -11,16 +11,16 @@ The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 P
 | credstore          | 1               | 0.1.0          |         13 |     29 |   108 |    109 |     107 |
 | usage-scanner      | 2, cache 3      | 0.1.0          |         36 |     66 |   679 |    679 |     677 |
 | relay-server       | 3               | 0.1.0          |         67 |    115 |    36 |     36 |      36 |
-| git-helper         | 6               | 0.8.7          |         94 |    150 |   204 |    204 |     202 |
+| git-helper         | 6               | 0.8.7          |         95 |    152 |   204 |    204 |     204 |
 | mcp-relay          | 2025-11-25      | 0.4.0          |        117 |    186 |   269 |    269 |     273 |
 | execd              | 5, inventory 6  | 0.5.0          |        177 |    286 |   136 |    136 |     185 |
 | hook               | 1               | 0.1.0          |         26 |     47 |   647 |    647 |     647 |
 | chrome-native-host | 1               | 0.1.0          |         18 |     34 |    75 |     75 |      75 |
-| wslfs              | 2               | 0.1.0          |         25 |     52 |     - |  2,904 |       - |
-| wslexec            | 1, continuity 2 | 0.1.0          |        107 |    171 |     - |  7,958 |       - |
+| wslfs              | 2               | 0.1.0          |         27 |     55 |     - |  2,905 |       - |
+| wslexec            | 1, continuity 2 | 0.1.0          |        110 |    175 |     - |  8,044 |       - |
 | service-launcher   | 1 and 2         | 1.0.0          |          0 |     12 |     - |      - |     225 |
 | pty-job-owner      | 1               | 1.0.0          |          0 |     24 |     - |      - |     284 |
-| **Total**          |                 |                |        680 |  1,172 | 2,154 | 13,017 |   2,711 |
+| **Total**          |                 |                |        686 |  1,181 | 2,154 | 13,104 |   2,713 |
 
 The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
 
@@ -41,7 +41,7 @@ The hashes below identify the qualified release executables before application s
 | macOS x64       | usage-scanner      | `d4e5cef70e4870548828b1ca6edfc43a1377e2085ae6f2a0295f4bdf57fa23a9` |
 | macOS universal | usage-scanner      | `228af6a5e8c8566e3850e8b54685387cbfdcb83295ecf8df5aeee07776008595` |
 | macOS arm64     | relay-server       | `9641474f0932336f57a38f35b174e23969e1649ab4ba7b505891a62a3c120908` |
-| Linux arm64     | relay-server       | `093f79da036eb6392f51e69c78583e142a9708d3ed3579492620552ca7f75e75` |
+| Linux arm64     | relay-server       | `0c286b5eda80ed063b38900793dc0e32da80ad2a02d25f5d7bb368cf2e2fc745` |
 | Windows x64     | relay-server       | `a02c3b2dcf81119b8932dbb5f2295e59a4ab876ba85d3d9c71641382a5735033` |
 | macOS x64       | relay-server       | `ee73c6d09b201243df399490d48ad5c1c1b9bfdaf4fcc9a28201833fd8949f2e` |
 | macOS universal | relay-server       | `b8fd8010b93a72e3b9b972ba74d3e5bd2a5b798218535ed90e4b93e8fd4467a9` |
@@ -51,7 +51,7 @@ The hashes below identify the qualified release executables before application s
 | macOS x64       | git-helper         | `96ef402ed373e360d01e230bb5d69ebbda42943adaf5ed1229cfcd40ef588a17` |
 | macOS universal | git-helper         | `bafd76c302a69de38b3ee91c139c5a7c66fcb59d092ca3476bc51f3c3c32265a` |
 | macOS arm64     | mcp-relay          | `d57e7013f9748c1bdcc2092907ead3a88c33d33e3750a49c3fdd2e8deeb80319` |
-| Linux arm64     | mcp-relay          | `efe8b368f44fb5cb9faf700c0fd3cc1f4aa65b6e8aba630642109f046913826e` |
+| Linux arm64     | mcp-relay          | `7b48bfed870a3118c6a623bdb51fda54e843cedd0f01ddf30634ce0184a8fa0f` |
 | Windows x64     | mcp-relay          | `3ad310a146ef04ba6abeff2f582bfb95babf1af9d1412fee4f4371b7bc0c48e4` |
 | macOS x64       | mcp-relay          | `4da79a7b640b021dad06e9b7d9a3eae0492a574c412aca7f74369d2a4e5c0b6e` |
 | macOS universal | mcp-relay          | `71e689dc9d5932dee8f2cd1980c7b4bb29a14565955e51993719d3951b274ebe` |
@@ -75,29 +75,14 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |
 | Windows x64     | pty-job-owner      | `15249470283c6281500536ab2b1de530f04356d01969a066e540ab14b5b76745` |
 
-## Upstream Rust bugs for separate fixes on master
+## Rust bugs found by the comparison and fixed
 
-The relay's foreign channel close and the macOS executor's descriptor 65,536, reported with the first six helpers, were fixed in Rust by #1906. Both are now ordinary paired comparisons. The ports below do not reproduce these four open bugs. This branch leaves the Rust sources of the helpers unchanged.
+The relay's foreign channel close and the macOS executor's descriptor 65,536, reported with the first six helpers, were fixed by #1906. The four bugs below were fixed in Rust together with the ports. Each has a Rust regression test that failed before the fix, and all are ordinary paired comparisons now.
 
-### `poracode-wslfs` can remove the whole project
-
-A name that contains a NUL byte resolves to the project root. `rm` with `recursive: true` and a path such as `"x\u0000"` deletes the project and then answers `EINVAL`. `read`, `write` and `find` reach the root in the same way. The cause is [`join_components`](../native/crates/poracode-paths/src/unix_impl.rs), which maps a failed `CString` conversion to `"."`. The Rust host has no caller for this protocol today, so the bug is latent.
-
-Blood refuses such a name with `EINVAL` before it opens anything. The `hidden_names` check in [hardening.py](scripts/hardening.py) sends every operation with NUL bytes in four positions and compares the tree afterwards.
-
-### `poracode-wslexec` can kill an unrelated live command
-
-The service scans `/proc` for escaped descendants while it starts commands. A scan that runs between the fork and the registration of a new command sees its leader as an unowned child. It either kills it at once or files it under older commands and kills it when the last of them retires (`scan_descendants` and `kill_shared_owned` in [daemon.rs](../native/wslexec/src/daemon.rs)).
-
-With 16 commands started together, Rust ended 6 of them with an unexpected SIGKILL in 60 rounds on an idle guest, and 5 in 120 rounds under load. Blood ended none in 240 rounds. The Rust host uses only the watch mode of this helper today. The `together` check in [wsl_daemon.py](scripts/wsl_daemon.py) repeats the case for Blood.
-
-### `poracode-wslexec` kills every program it runs on WSL 1
-
-`observe_exit` in [process.rs](../native/wslexec/src/commands/process.rs) passes an uninitialized `siginfo_t` to `waitid` with `WNOHANG`. WSL 1 leaves the struct untouched while the program is still running, so the service reads a random process ID as an exit and kills the group. In a WSL 1 distribution each request to `--commands-v1` came back as `SIGKILL` without output. Clearing the struct first is enough, and Blood does so. Only the command mode is affected. The Rust host does not use it yet.
-
-### `poracode-git-helper` search omits deep folders on Windows
-
-The helper runs its own `git ls-files` without `core.longpaths`. Git then skips folders beyond `MAX_PATH` and still exits with success, so file search misses untracked files in deep worktrees. The fix for #1903 covers the Git commands of the host only. Blood passes the option. The `deep_search` check in hardening.py prints how many files each program found: Rust 0, Blood 1.
+- **`poracode-wslfs` could remove the whole project.** A name with a NUL byte resolved to the project root, so a recursive `rm` of `"x\u0000"` deleted the project. [Component validation](../native/crates/poracode-paths/src/lib.rs) refuses such a name with `EINVAL`, and joining components no longer has a substitute path. The `hidden-names` case compares ten operations with four names each.
+- **`poracode-wslexec` could kill a command that was just starting.** A scan for orphans took its list of commands before it read the process table. A leader that started in between looked like an orphan of older commands and was killed when they retired. Both protocol versions now read the table first. The registry is locked from the fork until the registration, so every leader in the table is known. In 200 rounds the old code killed 7 commands in version 1 and 6 in version 2. The new code killed none in 3,200.
+- **`poracode-wslexec` killed every program in command mode on WSL 1.** `waitid` leaves its record untouched there while the program still runs, and the service read an uninitialized one. The record is now cleared first. In a WSL 1 distribution the old build answered `SIGKILL` for every program, and the fixed build matches Blood byte for byte.
+- **`poracode-git-helper` search omitted deep folders on Windows.** Its own `git ls-files` ran without `core.longpaths`, and Git skips folders beyond `MAX_PATH` without an error. The `deep-search` case covers both kinds of search.
 
 ## Additional fail-closed behavior
 
@@ -117,7 +102,7 @@ Run `python3 scripts/hardening.py` for the extra candidate-only checks. They do 
 
 ## Qualification results
 
-These results cover the helper sources and test drivers in this commit. The receipts bind the source fingerprints to the executable hashes above. Staging records the checkout’s `gitSha` in each standard helper manifest and the executor’s source digest in its manifest. Application defaults, the Rust helpers and the shared wire contracts remain unchanged. The host, the desktop and the packaging scripts only learned to find and verify the six new programs.
+These results cover the helper sources and test drivers in this commit. The receipts bind the source fingerprints to the executable hashes above. Staging records the checkout’s `gitSha` in each standard helper manifest and the executor’s source digest in its manifest. Application defaults and the shared wire contracts remain unchanged. The Rust helpers changed only for the four fixes above. The host, the desktop and the packaging scripts only learned to find and verify the six new programs.
 
 | Platform                   | Executables                                           | Credential store                                                         | Crypto and HTTPS                            | Staged host workflow                                                                  |
 | -------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -126,15 +111,15 @@ These results cover the helper sources and test drivers in this commit. The rece
 | Windows 11 Pro ARM64 guest | Static MSVC x64 PE32+ under emulation                 | DPAPI                                                                    | BCrypt and static Schannel libcurl          | Passed with `execd-v1.exe`. Real WSL 1 stdin and retirement tests passed              |
 
 - The build driver ran Blood 0.0.23 on each system. Each workspace passed `blood check` and `blood lint` with zero findings. The guarded tests numbered 69 on macOS, 89 on Linux and 77 on Windows, with 18, 20 and 20 seeded properties at 150 seeds each. The fuzz drivers of every applicable helper ran 250 cases per test. All release binaries built on every system.
-- The [parity checker](parity/check_parity.py) verified **1,172 of 1,172** obligations across all applicable platforms. The per-system totals were 811 on macOS, 1,034 on Linux and 932 on Windows. The 28 [receipts](parity/evidence/) identify matching release files, the Rust owner, input fingerprints and every paired case. Live checks compared every hello frame or version line byte for byte, including the executor's inventory handshake.
+- The [parity checker](parity/check_parity.py) verified **1,181 of 1,181** obligations across all applicable platforms. The per-system totals were 811 on macOS, 1,041 on Linux and 934 on Windows. The 28 [receipts](parity/evidence/) identify matching release files, the Rust owner, input fingerprints and every paired case. Live checks compared every hello frame or version line byte for byte, including the executor's inventory handshake.
 - `python3 scripts/differential_verify.py` selected real release binaries. The checker binds the executable hashes of the six programs that a host starts itself to the run that started them together.
 - The original Rust executable tests ran unchanged against each implementation. The macOS, Linux and Windows counts are the `upstream.` cases in the receipts. The relay's Rust loopback tests call its library directly. Its paired driver instead uses the release programs and dedicated release builds for the short-deadline fixtures. The service launcher and the job owner have no Rust tests of their own. Their obligations come from their command lines, replies and environment rules.
 - Under Rosetta, the Intel slices of `hook` and `chrome-native-host` passed 643 and 66 comparisons with Intel Rust builds. `otool -L` shows only `libSystem.B.dylib` for both architectures of both programs.
-- In a WSL 1 distribution, fixed request scripts compared the Linux arm64 images of `hook`, `wslfs` and `wslexec` with Rust. The only differences are the two described above: the `read` error code and the Rust command mode.
+- In a WSL 1 distribution, fixed request scripts compared the Linux arm64 images of `hook`, `wslfs` and `wslexec` with Rust. The only difference is the `read` error code described above.
 - `poracode-hostd --helper-plan-v1` accepted the staged packages of macOS and Windows. A missing or changed file of each new program, and a program that never answers, selected Rust for the whole set.
-- `python3 scripts/hardening.py` passed five checks on macOS, seven on Linux and seven on Windows. Schannel accepted the valid loopback certificate and rejected a second certificate on the same issuer’s signed revocation list. No HTTP request reached the revoked endpoint. The Windows test harness builds a separate fault-injected image to stall a single job. It verifies a second terminal can renew its lease and exchange input, pending bytes remain collectible, and an unconfirmed worker prevents clean shutdown. The kernel probes also exercise interrupted Linux process queries, a cancelled named-pipe accept and delayed or unavailable Windows job evidence.
+- `python3 scripts/hardening.py` passed five checks on macOS, six on Linux and six on Windows. Schannel accepted the valid loopback certificate and rejected a second certificate on the same issuer’s signed revocation list. No HTTP request reached the revoked endpoint. The Windows test harness builds a separate fault-injected image to stall a single job. It verifies a second terminal can renew its lease and exchange input, pending bytes remain collectible, and an unconfirmed worker prevents clean shutdown. The kernel probes also exercise interrupted Linux process queries, a cancelled named-pipe accept and delayed or unavailable Windows job evidence.
 - `python3 scripts/host_stack.py --stage "$stage"` passed on every system. The Linux and Windows guests verified the SHA-256 of every staged executable against their own receipts. `python3 parity/test_check_parity.py` passed 17 tests. `python3 parity/test_packaging.py` passed five tests on each system.
-  - From the repository root, `bun run check:changed` passed format, lint, typecheck, the provider audit, `rust-review`, Clippy, 103 Vitest tests, the packaging and workflow tests, and 3,825 Rust tests of the host, the CLI and `poracode-hello`. In the Windows guest, Clippy and the 112 CLI library tests passed, including the choice of the service launcher. The browser extension completed its handshake through both Chrome hosts.
+  - From the repository root, `bun run check:changed` passed format, lint, typecheck, the provider audit, `rust-review`, Clippy, 103 Vitest tests, the packaging and workflow tests, and 3,952 Rust tests of the host, the CLI, `git-helper`, `poracode-hello` and `poracode-paths`. In the Linux guest, Clippy and all tests of `wslexec`, `wslfs`, `git-helper` and `poracode-paths` passed. In the Windows guest, Clippy and the 112 CLI library tests passed, including the choice of the service launcher. The browser extension completed its handshake through both Chrome hosts.
 
 ### Regression coverage added during review
 
@@ -145,7 +130,7 @@ These results cover the helper sources and test drivers in this commit. The rece
 - MCP client tests cover TLS trust, keep-alive, session resumption and certificate changes in probe, relay, filter and schema modes. They exercise fragmented final headers after a 103 response, the probe's own TLS deadline, aggregate SSE limits, repeated endpoint negotiation and recovery from a transient discovery error.
 - Executor regressions cover fragmented bootstrap, orphan retirement with an active successor, split multibyte output, replay ordering, durable final dispositions and job ownership. On Windows, both replay and ordinary output leave eight slots available for control traffic. The original deferred launch and close test caught a regression in the first revision. It passed unchanged in isolation and in the full suite after the reserve was restored.
 
-- Coverage for the six leaf helpers: signals reach parents before children, so a shell cannot report the kill of its own job. Events and log lines that share one file keep one position. Git on Windows finds the home folder through `HOMEDRIVE` and `HOMEPATH`, uses long paths in search, and starts its children without a console window. The storm test exchanges a folder with a link throughout 3,000 requests.
+- Coverage for the six leaf helpers: signals reach parents before children, so a shell cannot report the kill of its own job. Events and log lines that share one file keep one position. Git on Windows finds the home folder through `HOMEDRIVE` and `HOMEPATH`, uses long paths in search, and starts its children without a console window. The storm test exchanges a folder with a link throughout 3,000 requests. Watch and custody scripts create their folders and children before the step that is compared, so load on the machine cannot change the result.
 
 ### Teardown
 
@@ -155,14 +140,14 @@ All owner launches used a private `PORACODE_BASE_DIR`, HOME and disposable data.
 
 The tables show **Rust / Blood** medians on an 18-core Apple M5 Pro with 48 GiB of RAM, using rustc 1.101.0, Blood 0.0.23 and Python 3.15.3. Lower is better for time, memory and size. Higher is better for operations, frames and MiB per second. The benchmark alternates the order of the executables and uses seven measured samples of each workload and build per helper. Raw observations and the matching SHA-256 digests are in [benchmarks.json](parity/benchmarks.json).
 
-Compared with Rust, JSONL throughput rose 117.3%, Git throughput 13.2% and PTY throughput 3.9%. Vault throughput was level. WebSocket forwarding fell 4.3% and HTTP MCP probe latency rose 19.7%. Stripped, five of the eight macOS executables were smaller than their Rust counterparts. The scanner was 34.6% larger, `hook` 37.5% and `chrome-native-host` 10.3%.
+Compared with Rust, JSONL throughput rose 117.3%, Git throughput 13.4% and PTY throughput 3.9%. Vault throughput was level. WebSocket forwarding fell 4.3% and HTTP MCP probe latency rose 19.7%. Stripped, five of the eight macOS executables were smaller than their Rust counterparts. The scanner was 34.6% larger, `hook` 37.5% and `chrome-native-host` 10.3%.
 
 | Helper             |      Unstripped bytes |        Stripped bytes |    Hello ms | Hello peak MiB | Workload peak MiB |                          Workload |
 | ------------------ | --------------------: | --------------------: | ----------: | -------------: | ----------------: | --------------------------------: |
 | credstore          |     681,648 / 574,938 |     492,984 / 485,626 | 6.33 / 6.32 |    6.05 / 6.11 |       6.11 / 6.22 |       112.11 / 112.32 vault ops/s |
 | usage-scanner      | 1,153,240 / 1,383,818 |   828,808 / 1,115,818 | 5.41 / 4.99 |    2.16 / 2.42 |     15.59 / 14.80 |     514.21 / 1,117.53 MiB/s JSONL |
 | relay-server       |   1,097,760 / 831,658 |     780,696 / 700,186 | 4.19 / 3.65 |    2.19 / 2.20 |       2.53 / 2.58 | 16,709.59 / 15,991.80 WS frames/s |
-| git-helper         | 3,259,424 / 2,614,954 | 2,500,952 / 2,189,194 | 7.75 / 7.33 |    6.75 / 6.44 |       9.88 / 9.61 |         119.03 / 134.77 Git ops/s |
+| git-helper         | 3,259,504 / 2,614,954 | 2,500,968 / 2,189,194 | 8.07 / 7.71 |    6.72 / 6.44 |       9.78 / 9.59 |         118.48 / 134.39 Git ops/s |
 | mcp-relay          | 4,826,928 / 1,387,450 | 3,601,192 / 1,118,202 | 6.38 / 6.95 |    6.36 / 6.31 |       7.45 / 8.64 |            10.97 / 13.13 ms/probe |
 | execd              | 5,147,008 / 3,414,442 | 4,108,696 / 3,062,810 | 4.70 / 4.17 |    2.36 / 2.56 |     16.88 / 16.89 |         117.43 / 122.05 MiB/s PTY |
 | hook               |     801,008 / 957,770 |     570,504 / 784,346 | 3.78 / 4.08 |    2.16 / 2.28 |       2.28 / 2.72 |              5.53 / 5.25 ms/event |
@@ -173,18 +158,20 @@ Compared with Rust, JSONL throughput rose 117.3%, Git throughput 13.2% and PTY t
 | credstore          |  3.14 / 3.25 |   94.98 / 96.28 |       155.20 / 30.11 | 134.99 / 25.68 |   3.36 / 2.33 |   9.32 / 6.13 |
 | usage-scanner      |  1.70 / 1.79 |  100.31 / 34.47 |       142.39 / 30.22 | 125.57 / 26.41 |   4.43 / 2.06 | 11.99 / 11.04 |
 | relay-server       |  1.74 / 1.67 |     6.13 / 5.80 |       134.87 / 30.07 | 120.51 / 26.15 |   3.28 / 2.04 |   8.91 / 7.06 |
-| git-helper         |  3.74 / 3.69 | 124.09 / 116.02 |       162.30 / 33.20 | 144.55 / 29.31 |  18.02 / 2.55 | 61.42 / 14.16 |
+| git-helper         |  3.88 / 3.79 | 132.19 / 123.55 |       185.82 / 36.38 | 161.90 / 31.90 |  23.09 / 3.39 | 76.41 / 15.52 |
 | mcp-relay          |  3.38 / 3.31 |     4.49 / 5.52 |       154.69 / 33.52 | 137.09 / 29.69 |  17.42 / 2.71 | 56.13 / 10.85 |
 | execd              |  1.76 / 1.81 | 144.43 / 100.41 |       147.83 / 37.04 | 131.17 / 32.76 |  17.58 / 2.86 | 43.27 / 12.11 |
 | hook               |  1.59 / 1.59 |   87.97 / 92.77 |       139.90 / 28.22 | 121.14 / 24.61 |   4.07 / 1.97 |  10.19 / 7.98 |
 | chrome-native-host |  1.60 / 1.46 | 154.49 / 169.14 |       146.14 / 28.00 | 127.13 / 24.01 |   4.14 / 2.08 |  10.23 / 6.08 |
 
+`git-helper`, `wslfs` and `wslexec` were measured again after their Rust fixes. The other binaries are the same, so their results were kept.
+
 `wslfs` and `wslexec` run only on Linux and were measured in the arm64 guest with nine samples and no builds. Peak memory is missing there, because Linux counts the memory of the measuring process until the new program starts. Rust checks every 10 ms whether a program has ended and Blood waits for the event. That explains the difference for `wslexec`.
 
 | Helper (Linux) |        Stripped bytes |    Hello ms | Hello CPU ms | Workload CPU ms |                   Workload |
 | -------------- | --------------------: | ----------: | -----------: | --------------: | -------------------------: |
-| wslfs          |     643,408 / 901,504 | 0.25 / 0.30 |  0.19 / 0.21 | 385.44 / 390.38 | 134.27 / 134.22 file ops/s |
-| wslexec        | 2,171,584 / 1,315,696 | 0.33 / 0.39 |  0.25 / 0.28 | 289.41 / 178.74 |  47.09 / 652.84 programs/s |
+| wslfs          |     642,992 / 901,504 | 0.40 / 0.37 |  0.25 / 0.29 | 320.26 / 324.77 | 128.83 / 129.82 file ops/s |
+| wslexec        | 2,171,864 / 1,315,696 | 0.41 / 0.39 |  0.33 / 0.32 | 333.55 / 170.03 |  45.61 / 644.61 programs/s |
 
 - Startup runs a new process with `--hello` and measures spawn through exit. No file-system cache is flushed. `wait4` records the child's CPU and peak RSS. Workloads run under a separate fresh Python collector per sample. The OS reports cumulative child CPU and the maximum child RSS for that workload, including waited-for descendants where the OS accounts for them. The reported peak is a per-process high-water mark. The driver's own CPU and RSS are excluded.
 - Workloads include 24 vault create/read/delete operations, an uncached 50,000-record JSONL scan, 256 one-KiB binary WebSocket forwards on loopback, 30 status/search/diff requests over warm Git daemons, one local HTTP MCP probe through discovery and session deletion, an 11 MiB PTY stream with a checked SHA-256 digest, 40 hook events forwarded to a loopback host, and 40 Chrome requests of 64 KiB answered from 40 bridge entries. On Linux, 600 file operations with 64 KiB of data and 150 programs with 64 KiB of input.
@@ -473,7 +460,7 @@ For the Rust executor's own POSIX tests, remove an inherited `PORACODE_EXECD_BIN
 
 ## Reference checks
 
-The reference used the native tree of this commit, based on `2da688cf48b6299086b6925f75d583d0e63d22bc`. Only `hostd`, `poracode-hello` and the CLI differ from that base. The macOS reference binaries used an external Cargo target. Each guest used a private copy of the native tree. The build group included every applicable helper, `poracode-hostd` and `poracode-hostdb-writer`.
+The reference used the native tree of this commit, based on `e4b31b8d58d` with the four fixes above. The macOS reference binaries used an external Cargo target. Each guest used a private copy of the native tree. The build group included every applicable helper, `poracode-hostd` and `poracode-hostdb-writer`.
 
 The following commands reproduce the initial crate-level macOS runs from `native/` with the isolated Cargo environment above. Keep the final reference build grouped so Cargo resolves the same shared dependency features.
 

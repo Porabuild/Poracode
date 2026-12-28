@@ -165,19 +165,19 @@
     "upstream.windows.wrong_live_lease_controls_are_scoped_and_do_not_retire_the_execution": 1,
     "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job": 1
   },
-  "source": "b0e5a66b68b624d9cb33c0ac3ef49b6521a939f65c57256e3964f5cf56410f9d",
-  "reference": "0e7aab8365bca34a2e067e6b02474541f344569c4f3570e150691e423d87904d",
-  "rust": "d32db21b128c0fb2784c15414aad25cfa4b58c9600a61faf37d0df709a7add13",
+  "source": "024e6b7da93d25edaaa33f19e472d112413e9bb1629d804e411b5c53c5c27dfd",
+  "reference": "7054f00c831ce0f98235eba4555c9d0a6be4ecf60092f59b1d7696633d1aa570",
+  "rust": "ec5c12bea49c702b209b01890d9af3ad92c358ea2030088d4a11d0670d84b7d0",
   "blood": "cbe380142a8346b1bbf892d13af54c0b6bb9d51c54853f1eeefd2c9e924d5376",
-  "hostd": "0ba9669118095c5a8aafc6310b567ac6885e331e5f50ec72b835c30efcc01b36",
+  "hostd": "e8b8f565465fcd4276fbc0f48c809c1b55365982174a2d0a39faccb01c2e891e",
   "stack": {
     "rust": {
-      "credstore": "a9d8df23fc46a42d6d83f453167fe750c23fab0875d8f485c62fdf2253c8f37c",
-      "usage-scanner": "15e61df35e45b5d1d62f90bbab4d19083383a37fcecec8576dea505a76ff5ba8",
-      "relay-server": "483b33dd9cc980ffbe4436245186174836fb12b161bdeea3ae7846785ce999a0",
-      "git-helper": "e65ef90b869297d4326e0a198a5edabb0fd3146c910a8003b93057c19049838c",
-      "mcp-relay": "2c77f2473610bc8f5d4faa0ee601847e3a6f49f3b259398e55db5c1e524e3764",
-      "execd": "d32db21b128c0fb2784c15414aad25cfa4b58c9600a61faf37d0df709a7add13"
+      "credstore": "f1bfa788dfde0a5254ff64e22321aa9810357a560eee70ba90d17cbe60e72309",
+      "usage-scanner": "5fa1f021d461d7f7e950a13305e51d2d744b77edcce5ad44264a8cabcf11380f",
+      "relay-server": "bc222c68bbf1bbaf9d770a825a8f866cefdb97f0cbbf00dd35b62706e92e5429",
+      "git-helper": "3cd53372d86a16d9d1087010d1de57199c65b2ba6f9b1e84ba76a7f9a99ec563",
+      "mcp-relay": "d4836d5431480594d96432428507c998fbc87ec225685744f4bb5217352b379b",
+      "execd": "ec5c12bea49c702b209b01890d9af3ad92c358ea2030088d4a11d0670d84b7d0"
     },
     "blood": {
       "credstore": "9a6c1d0867ae20cb457594a918a6b006a0a0783762f05c1235ba9c814bf4478d",

@@ -413,6 +413,9 @@
         "tests/relay_loopback.rs::websocket_channels_forward_text_and_binary_both_ways": [
           "websocket"
         ],
+        "tests/relay_loopback.rs::websocket_close_only_removes_the_sending_hosts_channel": [
+          "foreign_close"
+        ],
         "tests/relay_loopback.rs::visitor_websocket_close_notifies_the_host": ["websocket"],
         "tests/relay_loopback.rs::host_disconnect_fails_pending_requests": ["disconnect"],
         "tests/relay_loopback.rs::visitor_disconnect_cancels_the_host_request_before_the_deadline": [
@@ -433,9 +436,6 @@
         "tests/relay_loopback.rs::shutdown_stops_listening_and_closes_clients": ["shutdown"],
         "tests/relay_loopback.rs::only_thread_removal_outlasts_the_request_deadline": [
           "binding-expiry"
-        ],
-        "tests/relay_loopback.rs::websocket_close_only_removes_the_sending_hosts_channel": [
-          "foreign_close"
         ]
       },
       "protocol": 3,
@@ -532,7 +532,8 @@
         "commit and branch lifecycle": ["workflow"],
         "linked worktree lifecycle": ["workflow"],
         "children without a console window": ["console"],
-        "home folder order without HOME": ["home-fallback"]
+        "home folder order without HOME": ["home-fallback"],
+        "search beyond MAX_PATH": ["deep-search"]
       },
       "platforms": {
         "links": ["darwin", "linux"],
@@ -545,7 +546,9 @@
         "console": ["windows"],
         "upstream.daemon_integration.windows_binary_uses_gui_subsystem_to_avoid_conhost": [
           "windows"
-        ]
+        ],
+        "deep-search": ["windows"],
+        "upstream.daemon_integration.search_finds_untracked_files_beyond_max_path": ["windows"]
       },
       "internalFlags": {
         "--cached": "argument to git ls-files",
@@ -683,6 +686,10 @@
           "hello",
           "upstream.daemon_integration.hello_handshake_reports_protocol_v5"
         ],
+        "tests/daemon_integration.rs::windows_binary_uses_gui_subsystem_to_avoid_conhost": [
+          "console",
+          "upstream.daemon_integration.windows_binary_uses_gui_subsystem_to_avoid_conhost"
+        ],
         "tests/daemon_integration.rs::unknown_flag_and_protocol_mismatch_fail_closed": [
           "usage",
           "serve-version",
@@ -715,6 +722,10 @@
           "search-ranking",
           "upstream.daemon_integration.walk_lists_symlinks_as_files_without_traversing_targets",
           "search-links"
+        ],
+        "tests/daemon_integration.rs::search_finds_untracked_files_beyond_max_path": [
+          "deep-search",
+          "upstream.daemon_integration.search_finds_untracked_files_beyond_max_path"
         ],
         "tests/daemon_integration.rs::serves_parallel_worktree_batches_and_search_indexes": [
           "batch",
@@ -796,10 +807,6 @@
           "watch-version",
           "watch-path",
           "upstream.watch_integration.rejects_previous_protocol_and_invalid_watch_paths"
-        ],
-        "tests/daemon_integration.rs::windows_binary_uses_gui_subsystem_to_avoid_conhost": [
-          "console",
-          "upstream.daemon_integration.windows_binary_uses_gui_subsystem_to_avoid_conhost"
         ]
       },
       "protocol": 6,
@@ -1783,6 +1790,9 @@
         "src/main.rs::binary_framing_is_an_opt_in_flag": ["cli", "auth.v5.flag"],
         "src/posix_runtime.rs::hmac_matches_an_independent_sha256_vector": ["auth.v5.ndjson"],
         "src/posix_runtime.rs::only_a_recorded_refusal_claims_non_admission": ["store.saturation"],
+        "src/posix_runtime.rs::cancelled_launch_gate_prevents_pty_and_pipe_exec": [
+          "store.abort-insert"
+        ],
         "src/posix_runtime.rs::spawn_echoes_on_a_pty_and_resizes": ["pty.natural"],
         "src/posix_runtime.rs::live_pty_output_extracts_osc_title_cwd_and_program_status": [
           "terminal.ndjson"
@@ -2100,6 +2110,10 @@
         "tests/posix.rs::pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss": [
           "upstream.posix.pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss"
         ],
+        "tests/posix.rs::pty_bridge_closes_sparse_inherited_descriptors": [
+          "posix.descriptors",
+          "upstream.posix.pty_bridge_closes_sparse_inherited_descriptors"
+        ],
         "tests/posix.rs::pty_bridge_spawns_streams_resizes_kills_and_reports_exit": [
           "upstream.posix.pty_bridge_spawns_streams_resizes_kills_and_reports_exit"
         ],
@@ -2286,13 +2300,6 @@
         ],
         "tests/windows.rs::pipe_tail_retires_while_a_descendant_holds_stderr": [
           "upstream.windows.pipe_tail_retires_while_a_descendant_holds_stderr"
-        ],
-        "src/posix_runtime.rs::cancelled_launch_gate_prevents_pty_and_pipe_exec": [
-          "store.abort-insert"
-        ],
-        "tests/posix.rs::pty_bridge_closes_sparse_inherited_descriptors": [
-          "posix.descriptors",
-          "upstream.posix.pty_bridge_closes_sparse_inherited_descriptors"
         ]
       },
       "minimumComparisons": {
@@ -2566,12 +2573,14 @@
         "line limit": ["line-limit"],
         "lines without a reply": ["silent-lines"],
         "accepted requests outlive the input": ["drain-after-eof"],
-        "containment under renames": ["rename-storm"]
+        "containment under renames": ["rename-storm"],
+        "names with a NUL byte": ["hidden-names"]
       },
       "platforms": {},
       "internalFlags": {},
       "rustTests": {
         "src/service.rs::map_error_distinguishes_enotempty_from_eloop": ["rm", "legacy-rm"],
+        "src/service.rs::a_nul_byte_in_a_path_cannot_remove_the_project": ["hidden-names"],
         "src/service.rs::exclusive_directory_move_and_bounded_scan": [
           "moveNoReplace",
           "legacy-moveNoReplace",
@@ -2654,6 +2663,9 @@
         "crates/poracode-paths/tests/linux_mutations.rs::remove_dir_all_refuses_symlink_target": [
           "rm",
           "legacy-rm"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::a_nul_byte_never_names_the_root": [
+          "hidden-names"
         ],
         "crates/poracode-paths/tests/linux_mutations.rs::rename_within_and_across_directories": [
           "rename",
@@ -2811,7 +2823,8 @@
         "deadlines": ["bridge.deadlines"],
         "overload": ["bridge.overload"],
         "one upstream request": ["bridge.upstream"],
-        "output and log in one file": ["custody.file-output"]
+        "output and log in one file": ["custody.file-output"],
+        "starts among exits of other commands": ["custody.together"]
       },
       "platforms": {},
       "internalFlags": {
@@ -2865,6 +2878,9 @@
         "src/commands/env.rs::parses_shell_noise_and_nul_separated_entries": ["commands.login"],
         "src/commands/env.rs::sanitizes_poracode_and_git_environment_overrides": [
           "commands.login",
+          "commands.process"
+        ],
+        "src/commands/process.rs::a_running_child_that_leaves_the_exit_record_untouched_has_not_exited": [
           "commands.process"
         ],
         "src/commands/process.rs::executes_without_a_shell_and_closes_stdin": ["commands.process"],
@@ -3012,6 +3028,14 @@
           "custody.scripts",
           "daemon.continuity",
           "upstream.linux.retiring_another_execution_does_not_kill_an_escapee"
+        ],
+        "tests/linux.rs::a_starting_command_is_never_taken_for_an_orphan": [
+          "upstream.linux.a_starting_command_is_never_taken_for_an_orphan",
+          "custody.together"
+        ],
+        "tests/linux.rs::v2_a_starting_command_is_never_taken_for_an_orphan": [
+          "upstream.linux.v2_a_starting_command_is_never_taken_for_an_orphan",
+          "custody.together"
         ],
         "tests/linux.rs::retired_execution_is_dropped_and_answers_enoexecution": [
           "custody.scripts",
@@ -3204,7 +3228,8 @@
         "bridge.mutations": 2100,
         "bridge.modes": 14,
         "bridge.environment": 77,
-        "bridge.hooks": 24
+        "bridge.hooks": 24,
+        "custody.together": 80
       },
       "protocol": 1
     },

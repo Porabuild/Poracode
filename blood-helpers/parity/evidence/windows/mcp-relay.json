@@ -181,8 +181,8 @@
     "upstream.sse.schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": 1
   },
   "source": "2974a738a9ebd51d4ddf4a388cbbf717268f33d1fe98b721a7e0d802a0e465a3",
-  "reference": "c121c2fa636c73ba0529db924d456d3627b879a5eef9de18af0f8993a9bf3579",
-  "rust": "2c77f2473610bc8f5d4faa0ee601847e3a6f49f3b259398e55db5c1e524e3764",
+  "reference": "ede27e9157a69280bcaf95a5af6e861d08150f73cd73d37105b3829d25f1a813",
+  "rust": "d4836d5431480594d96432428507c998fbc87ec225685744f4bb5217352b379b",
   "blood": "3ad310a146ef04ba6abeff2f582bfb95babf1af9d1412fee4f4371b7bc0c48e4",
-  "hostd": "0ba9669118095c5a8aafc6310b567ac6885e331e5f50ec72b835c30efcc01b36"
+  "hostd": "e8b8f565465fcd4276fbc0f48c809c1b55365982174a2d0a39faccb01c2e891e"
 }

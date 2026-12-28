@@ -8,14 +8,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
 import subprocess as sp
 from pathlib import Path
 import socket
 import tempfile
 
 from executor import local_endpoint, provision
-from lab import BIN, ROOT, RUST, SYSTEM, WINDOWS, compact, disposable, executable, identical, require, running, sandbox
+from lab import BIN, ROOT, SYSTEM, WINDOWS, compact, disposable, executable, identical, require, running, sandbox
 from verify_credstore import DELETE, GET, KEY, OTHER, SEAL, VAULT, invoke
 from verify_mcp_relay import ask, finish, message, proxy, proxy_config, send, stdio
 from verify_relay_server import relay, response
@@ -76,23 +75,6 @@ def relay_boundaries():
         require(data.startswith(b"HTTP/1.1 204 ") and b"unsafe" not in data, "invalid response not refused")
 
 
-def hidden_names():
-    """Rust maps a name with a NUL to the project root, and so removes the project."""
-    with sandbox("nul") as (root, env):
-        project = root / "project"
-        (project / "folder").mkdir(parents=True)
-        (project / "folder/file").write_bytes(b"kept")
-        before = sorted(str(path) for path in project.rglob("*"))
-        frames = [dict(protocolVersion=2, id=index, kind=kind, projectRoot=str(project), path=path, recursive=True, force=True, contentBase64="eA==", **{"from": path, "to": path})
-                  for index, (kind, path) in enumerate((kind, path) for kind in ("rm", "write", "writeNew", "mkdir", "read", "stat", "readdir", "find", "rename", "moveNoReplace") for path in ("x\0", "\0", "folder/\0", "folder\0/file"))]
-        done = sp.run([executable(BIN, "wslfs"), "--serve-v2"], input=b"\n".join(map(compact, frames)) + b"\n", capture_output=True, cwd=root, env=env, timeout=20)
-        replies = [json.loads(line) for line in done.stdout.splitlines()]
-        require(len(replies) == len(frames) and all("error" in reply or reply["result"].get("exists") is False or reply["result"].get("entries") == [] for reply in replies),
-            f"a hidden name was accepted {replies}")
-        identical("project after refused names", before, sorted(str(path) for path in project.rglob("*")))
-        identical("file after refused names", b"kept", (project / "folder/file").read_bytes())
-
-
 def occupied_endpoint():
     with local_endpoint() as short, sandbox("occupied") as (root, env):
         cfg = provision(short)
@@ -145,27 +127,6 @@ def schannel_revocation():
                     require(result["status"] == "unavailable" and not mock.calls, "revoked endpoint accepted")
 
 
-def deep_search():
-    """Git on Windows leaves out folders beyond MAX_PATH unless long paths are on."""
-    from verify_git_helper import batch, repo, req
-    with repo() as (root, env, path):
-        # Only the extended form of a path can create and remove such a tree.
-        top = "\\\\?\\" + str(path / "deep")
-        folder = "\\".join([top, *["folder-" + "x" * 40] * 6])
-        try:
-            os.makedirs(folder)
-            Path(folder, "needle.txt").write_bytes(b"found")
-            found = []
-            for folder_of in (RUST, BIN):
-                rows, _ = batch(executable(folder_of, "git-helper"), "--serve-v3", root, env,
-                                [req("searchFiles", rootPath=str(path), query="needle")])
-                found.append([entry for entry in rows[0].get("fileEntries", [])])
-            require(len(found[1]) == 1, f"a file beyond MAX_PATH is missing: {found}")
-            print(f"deep search: Rust found {len(found[0])}, Blood found {len(found[1])}")
-        finally:
-            shutil.rmtree(top)
-
-
 def custody_faults():
     # Keep fault injection out of the shipped code and differential receipts.
     from lab import TMP, isolated
@@ -186,9 +147,7 @@ if __name__ == "__main__":
         checks.extend([linked_record, occupied_endpoint])
     if WINDOWS:
         from executor_faults import windows_drain
-        checks.extend([windows_drain, schannel_revocation, deep_search])
-    if SYSTEM == "linux":
-        checks.append(hidden_names)
+        checks.extend([windows_drain, schannel_revocation])
     if SYSTEM in ("windows", "linux"):
         checks.append(custody_faults)
     for check in checks:

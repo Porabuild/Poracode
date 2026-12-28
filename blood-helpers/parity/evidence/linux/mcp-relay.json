@@ -180,10 +180,10 @@
     "upstream.sse.schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": 1
   },
   "source": "2974a738a9ebd51d4ddf4a388cbbf717268f33d1fe98b721a7e0d802a0e465a3",
-  "reference": "c121c2fa636c73ba0529db924d456d3627b879a5eef9de18af0f8993a9bf3579",
+  "reference": "ede27e9157a69280bcaf95a5af6e861d08150f73cd73d37105b3829d25f1a813",
   "rust": "087077ccd69b0330c273718700c95d7c2800fc1479ee0034cd4b539682e3d44a",
-  "blood": "efe8b368f44fb5cb9faf700c0fd3cc1f4aa65b6e8aba630642109f046913826e",
-  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "blood": "7b48bfed870a3118c6a623bdb51fda54e843cedd0f01ddf30634ce0184a8fa0f",
+  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
   "elf": {
     "arch": "arm64",
     "static": true

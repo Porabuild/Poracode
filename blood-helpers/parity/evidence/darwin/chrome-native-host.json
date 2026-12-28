@@ -37,8 +37,8 @@
     "upstream.host.withholds_bridges_from_other_origins_and_bad_requests": 1
   },
   "source": "3252727232957f3ee8c36d6671a31c6e9220538ad9067b641b380488280a4d9c",
-  "reference": "c121c2fa636c73ba0529db924d456d3627b879a5eef9de18af0f8993a9bf3579",
+  "reference": "ede27e9157a69280bcaf95a5af6e861d08150f73cd73d37105b3829d25f1a813",
   "rust": "1ca28dc7751d03c91e4526a141682bb45ce7d5d309c7b28763fc9aff9172cb19",
   "blood": "fe6ed174560e75ed23b002ffd6dbc644199a6d5e39faeef0a11d9f231f75b1e7",
-  "hostd": "da23a233a49cc9eaf6e31a17e3a457d79b7731396f3366dc408901e1c12e7cc0"
+  "hostd": "5821fa2b932fb98d7ab2d7c147a44268a9fe32898fdc35592501fe427311fa82"
 }

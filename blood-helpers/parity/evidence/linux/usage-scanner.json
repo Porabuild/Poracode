@@ -64,10 +64,10 @@
     "upstream.scanner.cli_handshake_and_scan_round_trip": 1
   },
   "source": "2be40fda535966bcf4b4b3af7c3d26798456f6be3fdc9d9a8420e073bf3b5d46",
-  "reference": "1748b53cd89e3dce263c295b5b3dfa402fa9e6e3643df4311a3a069cd898aed0",
+  "reference": "1dc81c775f596cfe3aebfc5d31c2bdcbf2a91506df4e87aecbe0795e755dcc34",
   "rust": "8773c13eb7f95547b4f94d45dd05d0620d03f04a0171407eaaacab364dd47dc4",
   "blood": "1c5cddfbe33f7c8651a402a521c990519d0b9fa0899b9167ff5801eae8c425bc",
-  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
   "elf": {
     "arch": "arm64",
     "static": true

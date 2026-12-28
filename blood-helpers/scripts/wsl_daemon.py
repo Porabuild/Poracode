@@ -216,15 +216,11 @@ def pipe_runs(pair, root, env):
                 result[1][name]["events"][-1]["proof"].pop("reapedCount")
             return result
 
-    def together(known):
-        """Side by side in one Blood service, each script ends as it does alone.
-
-        Rust cannot be the reference. It sometimes files a process that is not
-        yet registered as an orphan of older executions, and kills it when the
-        last of them retires.
-        """
+    def together(work):
+        """Side by side in one service, each script ends as it does alone."""
+        binary, known = work
         for _ in range(5):
-            with connected([pair.blood, "--serve-v1"], root, env) as client:
+            with connected([binary, "--serve-v1"], root, env) as client:
                 for name in SCRIPTS:
                     client.send(scripted(name))
                 for name in SCRIPTS:
@@ -240,7 +236,9 @@ def pipe_runs(pair, root, env):
     for name, left, right in zip(SCRIPTS, results[::2], results[1::2]):
         identical(f"custody script alone {name}", left, right)
         pair.record("custody.scripts")
-    together(results[1::2])
+    with futures.ThreadPoolExecutor(2) as pool:
+        list(pool.map(together, ((pair.rust, results[::2]), (pair.blood, results[1::2]))))
+    pair.record("custody.together", 5 * len(SCRIPTS))
 
     def outcome(binary):
         with connected([binary, "--serve-v1"], root, env) as client:
@@ -257,7 +255,7 @@ def pipe_runs(pair, root, env):
             client.event("retired", "cat")
             for request in (dict(op="close", executionId="cat", mode="force"), dict(op="input", executionId="cat", dataBase64=""), dict(op="resize", executionId="cat", cols=1, rows=1)):
                 client.ask(**request)
-            client.ask(**SPAWN | dict(executionId="stubborn", argv=["-c", "trap '' HUP TERM INT; echo up; while :; do sleep 1; done"]))
+            client.ask(**SPAWN | dict(executionId="stubborn", argv=["-c", "trap '' HUP TERM INT; sleep 30 & echo up; while :; do wait; done"]))
             client.output("stubborn", 4)
             client.ask(op="close", executionId="stubborn", mode="polite")
             client.ask(op="close", executionId="stubborn", mode="force")
@@ -268,8 +266,8 @@ def pipe_runs(pair, root, env):
             client.event("retired", name)
             second, runs = client.take()
             events = {name: (run["output"], [event | {"executionId": "x"} for event in run["events"]]) for name, run in runs.items()}
-            client.ask(**SPAWN | dict(executionId="last", argv=["-c", "setsid sleep 30 & sleep 30"]))
-            pid = client.taken[-1]["result"]["pid"]
+            pid = client.ask(**SPAWN | dict(executionId="last", argv=["-c", "setsid sleep 30 & sleep 30 & echo up; wait"]))["result"]["pid"]
+            client.output("last", 4)
             client.send(dict(op="shutdown"))
             client.drain()
             code = client.child.wait(timeout=10)

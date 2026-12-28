@@ -63,8 +63,8 @@
     "upstream.scanner.cli_handshake_and_scan_round_trip": 1
   },
   "source": "2be40fda535966bcf4b4b3af7c3d26798456f6be3fdc9d9a8420e073bf3b5d46",
-  "reference": "1748b53cd89e3dce263c295b5b3dfa402fa9e6e3643df4311a3a069cd898aed0",
-  "rust": "15e61df35e45b5d1d62f90bbab4d19083383a37fcecec8576dea505a76ff5ba8",
+  "reference": "1dc81c775f596cfe3aebfc5d31c2bdcbf2a91506df4e87aecbe0795e755dcc34",
+  "rust": "5fa1f021d461d7f7e950a13305e51d2d744b77edcce5ad44264a8cabcf11380f",
   "blood": "764a0ba9400bfa829a8d9009c390710c0bf0755646bf3097be572d553ea051b1",
-  "hostd": "0ba9669118095c5a8aafc6310b567ac6885e331e5f50ec72b835c30efcc01b36"
+  "hostd": "e8b8f565465fcd4276fbc0f48c809c1b55365982174a2d0a39faccb01c2e891e"
 }

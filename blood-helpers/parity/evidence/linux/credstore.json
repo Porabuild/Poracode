@@ -39,10 +39,10 @@
     "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
   },
   "source": "c031c4bfab76bf890a0fc0f27ce622375d05c13c594c8676e6bb788dcdebe9bb",
-  "reference": "7b1bf1c68e795342cbc41f3b88e7825fbbfd407c472db77214e32edc91fbea2e",
+  "reference": "a0be72b1161bdb0a42a9e2993c100a98cf288b1814b0cee3b249d6f148a62ee1",
   "rust": "555ae9d1f0407848c4a50903eae202ef569940b1531bf395453a484507cbacca",
   "blood": "65f8168b1c84acdf29f151c3169e535192b3a02b5a176394b175d38aba7866dc",
-  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
   "elf": {
     "arch": "arm64",
     "static": true

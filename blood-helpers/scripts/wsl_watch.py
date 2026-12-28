@@ -273,9 +273,12 @@ def worktree_steps(root, env):
         ("unreadable folder", lambda: (make(root / "locked/in"), (root / "locked").chmod(0))), ("readable again", lambda: (root / "locked").chmod(0o700)),
         ("special file", lambda: os.mkfifo(root / "pipe")), ("remove tree", remove("src")), ("swap", folders("s1/a", "s2/b")),
         ("swap folders", lambda: ((root / "s1").rename(root / "t"), (root / "s2").rename(root / "s1"), (root / "t").rename(root / "s2"))), ("after swap", write("s1/b/f")),
+        # Git fills new folders at once, and a watcher sees only what follows its own watch on them.
+        ("git folders", folders(*(".git/" + name for name in ("refs/heads", "refs/tags", "objects/info", "objects/pack", "info", "hooks", "branches", "logs/refs/heads")))),
         ("git init", lambda: git(root, env, "init", "-q")), ("commit", lambda: (git(root, env, "add", "hard"), git(root, env, "commit", "-qm", "one"))),
         ("git file", write(".git/custom")), ("git noise", write(".git/index.lock")), ("git logs", write(".git/logs/x")), ("git objects", write(".git/objects/zz")),
         ("ref", lambda: git(root, env, "branch", "topic")), ("gate", write(".git/poracode-heavy-gate/slot-0/heartbeat")),
+        ("worktree folders", folders(".poracode/worktrees/one", ".git/worktrees")),
         ("worktree", lambda: git(root, env, "worktree", "add", "-q", str(root / ".poracode/worktrees/one"), "topic")), ("worktree file", write(".poracode/worktrees/one/f")),
         ("worktree metadata", write(".git/worktrees/one/custom")), ("worktree removal", lambda: git(root, env, "worktree", "remove", "--force", str(root / ".poracode/worktrees/one"))),
     ]

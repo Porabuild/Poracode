@@ -16,6 +16,7 @@
     "drain-after-eof": 1,
     "line-limit": 2,
     "concurrent-frames": 1,
+    "hidden-names": 1,
     "rename-storm": 1,
     "home": 1,
     "unknown-verb": 4,
@@ -61,11 +62,11 @@
     "legacy-moveNoReplace": 26,
     "legacy-rm": 221
   },
-  "source": "508950aabedc9b418a0ddbe53553d69e06c66a38f32361a038348ed941fd7368",
-  "reference": "1ad52b6e7e12525bba582deab0b2b25a6d4b06d88570db4446f4d40e35dd3aee",
-  "rust": "df853451777c8dd92b85ef312fb9c2e9d5fe705cc139519032bc88fb04c96fcb",
+  "source": "ad8420793a4d250e7238420aea502a1faa20d1e5ec423154625780de4645ffe4",
+  "reference": "c13b2369ce71f249bd207a7f2190ef1170dd5b32d8a7b47189178b42c570011f",
+  "rust": "b48844ae4469dbb4df30374a5ff74dd74b58fd9803872ebb0d834e9993f9467d",
   "blood": "cf1012a40f0690d8b189913957871c30781c4c77c09d1df573bbd9c9f0a1a875",
-  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
   "elf": {
     "arch": "arm64",
     "static": true

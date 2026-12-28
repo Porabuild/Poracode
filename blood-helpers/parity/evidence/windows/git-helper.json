@@ -35,6 +35,7 @@
     "long_lines": 1,
     "workflow": 1,
     "console": 1,
+    "deep-search": 1,
     "batch": 1,
     "changes": 1,
     "untracked-hidden": 1,
@@ -81,6 +82,7 @@
     "upstream.daemon_integration.lists_directories_without_git_and_refuses_traversal": 1,
     "upstream.daemon_integration.native_status_succeeds_without_git_in_path": 1,
     "upstream.daemon_integration.previous_protocol_cannot_accept_list_tree": 1,
+    "upstream.daemon_integration.search_finds_untracked_files_beyond_max_path": 1,
     "upstream.daemon_integration.serves_parallel_worktree_batches_and_search_indexes": 1,
     "upstream.daemon_integration.unknown_flag_and_protocol_mismatch_fail_closed": 1,
     "upstream.daemon_integration.walk_lists_symlinks_as_files_without_traversing_targets": 1,
@@ -96,9 +98,9 @@
     "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": 1,
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
-  "source": "e13d51f676bb3544bed72ce51e282bd9cc81347b7d33a91825b00cea40efa67d",
-  "reference": "4da1d7e58f992283e0aec31edc28d7070ed106d1b848e35c02d9f97b3d295e80",
-  "rust": "e65ef90b869297d4326e0a198a5edabb0fd3146c910a8003b93057c19049838c",
+  "source": "591dcc81d494c563c7090e072f1a38f10a8fbe47b38fbb60afbf2e5311b59cfb",
+  "reference": "3353388eda22a289c0f5647e48f2d7e710fb42632dbe4182b55025298134c6d0",
+  "rust": "3cd53372d86a16d9d1087010d1de57199c65b2ba6f9b1e84ba76a7f9a99ec563",
   "blood": "2a465cf3a2f994ba497c289e32ea9100a0abe75113f8f61fc75c6f4d085e9dc1",
-  "hostd": "0ba9669118095c5a8aafc6310b567ac6885e331e5f50ec72b835c30efcc01b36"
+  "hostd": "e8b8f565465fcd4276fbc0f48c809c1b55365982174a2d0a39faccb01c2e891e"
 }

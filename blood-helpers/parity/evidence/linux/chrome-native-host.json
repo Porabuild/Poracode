@@ -37,10 +37,10 @@
     "upstream.host.withholds_bridges_from_other_origins_and_bad_requests": 1
   },
   "source": "3252727232957f3ee8c36d6671a31c6e9220538ad9067b641b380488280a4d9c",
-  "reference": "c121c2fa636c73ba0529db924d456d3627b879a5eef9de18af0f8993a9bf3579",
+  "reference": "ede27e9157a69280bcaf95a5af6e861d08150f73cd73d37105b3829d25f1a813",
   "rust": "59f3087184059bedcada36da0337e21cb7b0bc23a81ea234efccdf2887f80b37",
   "blood": "6033334c559384675ca4e1f140c8b9e169a32c02c7ab83a346c469fa227fc27b",
-  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
   "elf": {
     "arch": "arm64",
     "static": true

@@ -35,10 +35,10 @@
     "binding-forever": 1
   },
   "source": "7074e801b0dd9c9defad9db56e8cb0581b30dc91a4296ea7716e9ab38774a8aa",
-  "reference": "17023771807205d97c6825b0c6ef04adfb55bb1ff405b4aefc7541feaf1d4cab",
+  "reference": "886645aeb5201084d044125984422594bdc5b3b1f2269c2a2592c35851b0172a",
   "rust": "ea02a0d7be5ff70b5c22a3f81628bd2888aa6d7712d4c8496911fdc54b5f4f45",
-  "blood": "093f79da036eb6392f51e69c78583e142a9708d3ed3579492620552ca7f75e75",
-  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "blood": "0c286b5eda80ed063b38900793dc0e32da80ad2a02d25f5d7bb368cf2e2fc745",
+  "hostd": "9fce508592686f7e28f653a0e57fd7f9bc6c6a88393caffb16a51ae4a0be7345",
   "elf": {
     "arch": "arm64",
     "static": true
