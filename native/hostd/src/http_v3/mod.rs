@@ -616,14 +616,20 @@ fn map_supervisor_reply_error(method: &str, msg: &str) -> V3Response {
             return V3Response::error(status, code, shown);
         }
     }
-    if (method.starts_with("gh") || method.starts_with("forge"))
-        && let Some(reason) = public_errors::github_failure(msg)
-    {
+    let mapped = if method.starts_with("gh") || method.starts_with("forge") {
+        public_errors::github_failure(msg).map(|reason| (502, "github_request_failed", reason))
+    } else if crate::native_supervisor::git_workspace::is_git_operation_method(method) {
+        public_errors::git_failure(msg)
+            .map(|(status, reason)| (status, "git_request_failed", reason))
+    } else {
+        None
+    };
+    if let Some((status, code, reason)) = mapped {
         eprintln!(
             "[poracode-hostd] {method} failed: {}",
             public_errors::loggable(msg)
         );
-        return V3Response::error(502, "github_request_failed", &reason);
+        return V3Response::error(status, code, &reason);
     }
     V3Response::error(502, "supervisor_bridge_error", msg)
 }

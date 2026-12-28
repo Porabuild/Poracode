@@ -173,6 +173,61 @@ const HANDLED_METHODS: &[&str] = &[
     "deleteProjectEntry",
 ];
 
+/// Supervisor methods whose errors come from Git, worktree, experiment, or
+/// clone/relocate operations (Groups 1–2 of `HANDLED_METHODS`, excluding
+/// filesystem watchers, checkpoints, transfer packaging, and project file I/O).
+pub(crate) fn is_git_operation_method(method: &str) -> bool {
+    matches!(
+        method,
+        "getGitStatus"
+            | "getGitDiff"
+            | "getGitDiffBatch"
+            | "getGitFileContent"
+            | "gitStage"
+            | "gitStagePaths"
+            | "gitUnstage"
+            | "gitRevert"
+            | "gitStageAll"
+            | "gitUnstageAll"
+            | "gitRevertAll"
+            | "gitCommit"
+            | "gitInit"
+            | "gitAddRemote"
+            | "gitGetRangeDiff"
+            | "gitGetLog"
+            | "gitListBranches"
+            | "gitFetch"
+            | "gitReconcileTrackingRef"
+            | "gitDeleteBranch"
+            | "gitSwitchBranch"
+            | "gitPull"
+            | "gitPullRebase"
+            | "gitPush"
+            | "gitSync"
+            | "gitSyncRebase"
+            | "gitMergeToSource"
+            | "gitPullFromSource"
+            | "gitAbortMerge"
+            | "gitFinishMerge"
+            | "gitListWorktrees"
+            | "gitAddWorktree"
+            | "gitRemoveWorktree"
+            | "gitPruneWorktrees"
+            | "gitGetWorktreeSourceBranch"
+            | "gitWorktreeSourceBranchBatch"
+            | "gitGetWorktreeOwner"
+            | "gitProjectSnapshot"
+            | "gitWorktreeStatusBatch"
+            | "createExperimentWorktrees"
+            | "removeExperimentWorktrees"
+            | "captureExperimentSnapshot"
+            | "getExperimentCandidateStats"
+            | "resolveWslProjectParent"
+            | "cloneRepo"
+            | "relocateProject"
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Project Location & Path Helpers
 // ---------------------------------------------------------------------------

@@ -1449,6 +1449,235 @@ fn github_failures_reach_the_client_as_a_reason_without_other_detail() {
 }
 
 #[test]
+fn git_worktree_failures_reach_the_client_without_host_paths_or_secrets() {
+    let shown = |method: &str, detail: &str| {
+        let response = public_errors::withhold_internal_detail(
+            "git-call",
+            map_supervisor_reply_error(method, detail),
+        );
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        let code = body["error"]["code"].as_str().expect("code").to_owned();
+        let message = response.error_message().expect("message");
+        (response.status, code, message)
+    };
+    let token = format!("ghp_{}", "a".repeat(36));
+    for (method, detail, expected_status, expected_message) in [
+        (
+            "gitAddWorktree",
+            "Cannot remove the main worktree.",
+            422,
+            "Cannot remove the main worktree.",
+        ),
+        (
+            "gitAddWorktree",
+            "Git worktree failed: fatal: invalid reference: HEAD",
+            422,
+            "This repository has no commits yet. Make an initial commit first.",
+        ),
+        (
+            "gitSwitchBranch",
+            "Git checkout failed: fatal: Not a valid object name: 'HEAD'.",
+            422,
+            "This repository has no commits yet. Make an initial commit first.",
+        ),
+        (
+            "gitUnstageAll",
+            "Git reset failed: fatal: Not a valid object name HEAD~999",
+            422,
+            "The selected branch or commit name is not valid.",
+        ),
+        (
+            "gitGetRangeDiff",
+            "Git diff failed: fatal: Not a valid object name 'HEAD^2'",
+            422,
+            "The selected branch or commit name is not valid.",
+        ),
+        (
+            "gitAddWorktree",
+            "Git worktree failed: fatal: invalid reference: origin/missing-branch",
+            422,
+            "Git could not find branch or commit \"origin/missing-branch\".",
+        ),
+        (
+            "gitAddWorktree",
+            "Git worktree failed: fatal: invalid reference: /Users/someone/private",
+            422,
+            "Git could not find the selected branch or commit.",
+        ),
+        (
+            "gitAddWorktree",
+            "Git worktree failed: fatal: invalid reference: ../etc/passwd",
+            422,
+            "Git could not find the selected branch or commit.",
+        ),
+        (
+            "gitAddWorktree",
+            "Git worktree failed: fatal: a branch named 'poracode/swift-fox' already exists",
+            422,
+            "A branch named \"poracode/swift-fox\" already exists.",
+        ),
+        (
+            "gitAddWorktree",
+            r"Git worktree failed: fatal: 'feature/x' is already used by worktree at 'C:\Users\someone\.poracode\worktrees\repo\x'",
+            422,
+            "Branch \"feature/x\" is already checked out in another worktree.",
+        ),
+        (
+            "gitAddWorktree",
+            r"Git worktree failed: fatal: 'C:\Users\someone\.poracode\worktrees\repo\x' already exists",
+            422,
+            "The target directory already exists.",
+        ),
+        (
+            "gitAddWorktree",
+            r"Git worktree failed: error: unable to create file C:\Users\someone\very\long\path: Filename too long
+fatal: Could not reset index file to revision 'HEAD'.",
+            500,
+            "A file path in this repository exceeds the system path length limit. Enable OS long paths or choose a shorter worktree location.",
+        ),
+        (
+            "gitSwitchBranch",
+            "Git checkout failed: fatal: Could not reset index file to revision 'HEAD'.",
+            500,
+            "Git could not check out all files. Check the host log for details.",
+        ),
+        (
+            "gitAddWorktree",
+            r"Git worktree failed: fatal: detected dubious ownership in repository at 'C:/Users/someone/repo'",
+            422,
+            "Git refused to open this repository because of folder ownership (safe.directory).",
+        ),
+        (
+            "gitAddWorktree",
+            r"Git worktree failed: fatal: Unable to create 'C:/Users/someone/repo/.git/index.lock': File exists.",
+            500,
+            "Another Git process is holding a lock in this repository. Wait for it to finish or remove the stale lock file.",
+        ),
+        (
+            "gitPush",
+            "Git push failed: git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+            422,
+            "Git could not authenticate with the remote repository. Check your SSH key or credentials.",
+        ),
+        (
+            "cloneRepo",
+            "Git clone failed: fatal: Could not read from remote repository.",
+            422,
+            "Git could not authenticate with the remote repository. Check your SSH key or credentials.",
+        ),
+        (
+            "resolveWslProjectParent",
+            r#"Unable to resolve home directory for WSL distro "Ubuntu-24.04""#,
+            422,
+            r#"Could not resolve the home directory for WSL distribution "Ubuntu-24.04"."#,
+        ),
+        (
+            "relocateProject",
+            "WSL execution is only supported on Windows hosts",
+            422,
+            "WSL projects are only supported on Windows.",
+        ),
+        (
+            "gitAddWorktree",
+            r"Failed to create worktree directory C:\Users\someone\.poracode\worktrees: Access is denied. (os error 5)",
+            422,
+            "The worktree directory could not be created. Check your worktree location setting and permissions.",
+        ),
+        (
+            "gitAddWorktree",
+            r"Failed to create worktree directory /Volumes/ReadOnly/.poracode/worktrees: Read-only file system",
+            422,
+            "The worktree directory could not be created. Check your worktree location setting and permissions.",
+        ),
+        (
+            "gitCommit",
+            r"Git commit failed: error: open('C:\Users\someone\repo\file.txt'): Permission denied",
+            500,
+            "Permission denied while running Git. Check folder permissions or programs locking files in the checkout.",
+        ),
+        (
+            "gitAddWorktree",
+            "Git stash failed: No space left on device\nCannot save the current worktree state",
+            500,
+            "Not enough disk space to complete the Git operation.",
+        ),
+        (
+            "createExperimentWorktrees",
+            "Git worktree failed: post-checkout hook failed with exit code 1",
+            500,
+            "A Git hook failed and stopped the operation.",
+        ),
+        (
+            "gitAddWorktree",
+            "Git worktree failed: git timed out after 240000ms",
+            500,
+            "Git worktree timed out.",
+        ),
+        (
+            "gitAddWorktree",
+            "Git worktree failed: wsl.exe timed out after 240000ms",
+            500,
+            "Git worktree timed out.",
+        ),
+        (
+            "gitAddWorktree",
+            r"Failed to record frozen source metadata: Permission denied. Rollback left worktree at C:\Users\someone\wt: Access is denied",
+            500,
+            "The Git operation failed and automatic rollback did not complete cleanly. Refresh and check for leftover branches or worktrees.",
+        ),
+        (
+            "gitPull",
+            "Git pull failed: No space left on device\nPull did not complete. Your local changes remain in a Poracode stash.",
+            500,
+            "Pull did not complete. Your local changes remain in a Poracode stash.",
+        ),
+        (
+            "gitSwitchBranch",
+            r"Git checkout failed: Permission denied\nThe other worktree stays detached: C:\Users\someone\wt",
+            500,
+            "The Git operation failed, and the other worktree remains detached. Refresh the repository before retrying.",
+        ),
+    ] {
+        let (status, code, message) = shown(method, detail);
+        assert_eq!(status, expected_status, "{method}: {detail}");
+        assert_eq!(code, "git_request_failed", "{method}: {detail}");
+        assert_eq!(message, expected_message, "{method}: {detail}");
+        assert!(!message.contains("someone"), "{message}");
+
+        // Extra path / credential noise never leaks through rebuilt sentences.
+        let noisy = format!("{detail}\nC:\\Users\\someone\\secret {token}");
+        let (_, _, noisy_message) = shown(method, &noisy);
+        assert!(!noisy_message.contains("someone"), "{noisy_message}");
+        assert!(!noisy_message.contains(&token), "{noisy_message}");
+    }
+
+    // Unrecognized supervisor errors still stay withheld without leaking paths or secrets.
+    let (status, code, hidden) = shown(
+        "gitAddWorktree",
+        &format!(r"C:\Users\someone\private unexpected error {token}"),
+    );
+    assert_eq!(status, 502);
+    assert_eq!(code, "supervisor_bridge_error");
+    assert_eq!(hidden, "The supervisor request failed.");
+
+    // Non-Git methods and filesystem watchers do not expose Git failure patterns.
+    for method in [
+        "sendThreadInput",
+        "gitWatchProject",
+        "gitWatchWorktrees",
+        "gitUnwatchProject",
+    ] {
+        let (status, code, other) = shown(
+            method,
+            "Git worktree failed: fatal: invalid reference: HEAD",
+        );
+        assert_eq!(status, 502, "{method}");
+        assert_eq!(code, "supervisor_bridge_error", "{method}");
+        assert_eq!(other, "The supervisor request failed.", "{method}");
+    }
+}
+
+#[test]
 fn database_text_is_withheld_and_tool_output_loses_its_credentials() {
     let shown = |code: &str, message: &str| {
         public_errors::withhold_internal_detail("test", V3Response::error(409, code, message))
