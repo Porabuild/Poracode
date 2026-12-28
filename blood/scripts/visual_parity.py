@@ -20,6 +20,8 @@ CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
 SCENES = ("request-approval", "request-questions", "request-form", "request-plan", "request-review", "ports", "ports-actions", "quick-composer", "notification-prompt", "project-add", "project-new", "project-clone", "draft", "news-line", "settings-general", "model-picker", "effort", "permissions", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-usage", "settings-notifications", "settings-crews", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
+KIT_SCENES = ("kit-tokens",)
+KIT_SURFACES = ("electron", "desktop-pwa", "mobile-pwa")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 
@@ -86,11 +88,30 @@ def compare(args, env, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path)
-    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS), nargs="+", default=SIZES)
+    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS), nargs="+")
+    parser.add_argument("--kit", action="store_true", help="compare every isolated kit fixture")
+    parser.add_argument("--surface", choices=KIT_SURFACES, nargs="+")
+    parser.add_argument("--backend", choices=("webgpu", "canvas"), nargs="+")
+    parser.add_argument("--guard-kit", action="store_true", help="lint and run the fixture guards before capture")
     parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
-    parser.add_argument("--scene", choices=SCENES, nargs="+", default=SCENES)
+    parser.add_argument("--scene", choices=(*SCENES, *KIT_SCENES), nargs="+")
     parser.add_argument("--verify-fork", action="store_true", help="exercise the last tools capture against a disposable owner")
     args = parser.parse_args()
+    args.scene = args.scene or (KIT_SCENES if args.kit else SCENES)
+    if args.kit or any(name in KIT_SCENES for name in args.scene):
+        if args.session or args.verify_fork or any(name not in KIT_SCENES for name in args.scene):
+            parser.error("Kit scenes run separately without a live host session")
+        import kit_build
+        kit_build.ensure(guard=args.guard_kit)
+        request = dict(scenes=args.scene, themes=args.theme, sizes=args.size,
+                       surfaces=args.surface or KIT_SURFACES,
+                       backends=args.backend or ["webgpu", "canvas"])
+        env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1")
+        proc = subprocess.run(["node", "blood/tests/kit/run.mjs", json.dumps(request)], cwd=REPO, env=env)
+        raise SystemExit(proc.returncode)
+    if args.surface or args.backend or args.guard_kit:
+        parser.error("--surface, --backend and --guard-kit apply to isolated kit scenes")
+    args.size = args.size or SIZES
     if args.verify_fork and (args.session or args.scene[-1] != "tools"):
         parser.error("--verify-fork requires a new disposable owner and tools as the final scene")
     TMP.mkdir(exist_ok=True, parents=True)

@@ -1,0 +1,13 @@
+namespace app_web
+
+/// This entry point exists only in the temporary fixture module.
+@export("poracode_kit")
+pub fn open_kit(handle:u64,width:f32,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let .Ok(input)=try std.text.from_utf8_slice(bytes) else {return false}
+    let .Ok(request)=try std.json.decode<ui_app.KitSpec>(input) else {return false}
+    if !s.model.kit_open(move request,width) {return false}
+    invalidate_frame(mut s)
+    true
+}

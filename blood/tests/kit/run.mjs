@@ -1,0 +1,108 @@
+// Called by visual_parity.py under the shared browser/build gate.
+import { strict as assert } from "node:assert";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { shots, buildDir, serve } from "./server.mjs";
+import { browserFor, kitPage, mount, native, screenshot, urlFor, windowFor } from "./capture.mjs";
+import { compare } from "./compare.mjs";
+
+const requested = JSON.parse(process.argv[2]);
+const cases = {
+  "kit-tokens": ["main"],
+};
+function scenarios() {
+  const casesToRun = [];
+  for (const scene of requested.scenes) {
+    assert.ok(Object.hasOwn(cases, scene), "No kit scenario " + scene);
+    for (const variant of cases[scene])
+      for (const theme of requested.themes)
+        for (const surface of requested.surfaces) {
+          const desktop = surface === "electron";
+          const small = surface === "mobile-pwa";
+          const sizes = requested.sizes ?? [small ? "390x844" : "1280x800"];
+          for (const size of sizes) {
+            const [width, height] = size.split("x").map(Number);
+            if (!desktop && width < 768 !== small) continue;
+            for (const backend of desktop ? ["metal"] : requested.backends) {
+              const dpr = small ? 3 : 2;
+              const dir = join(shots, scene, variant, surface, theme, size, backend);
+              casesToRun.push({
+                scene,
+                variant,
+                theme,
+                width,
+                height,
+                dpr,
+                dir,
+                surface,
+                backend,
+                ref: join(dir, "reference.png"),
+                after: join(dir, "blood.png"),
+              });
+            }
+          }
+        }
+  }
+  assert.ok(casesToRun.length > 0, "No matching fixture surfaces");
+  return casesToRun;
+}
+
+async function live(jobs, temp) {
+  const http = await serve();
+  try {
+    for (const job of jobs) await mkdir(job.dir, { recursive: true });
+    const mac = jobs.filter((j) => j.surface === "electron");
+    if (mac.length) {
+      await native(mac, join(temp, "native"));
+      for (const size of new Set(mac.map((j) => j.width + "x" + j.height))) {
+        const row = mac.filter((j) => j.width + "x" + j.height === size);
+        const electron = await windowFor(
+          row[0],
+          urlFor(http.url, row[0], "electron"),
+          join(temp, "electron-" + size),
+        );
+        try {
+          for (const job of row) {
+            await mount(electron.page, http.url, job, "electron");
+            await screenshot(electron.page, job.ref, true);
+          }
+        } finally {
+          await electron.close();
+        }
+      }
+    }
+    const web = jobs.filter((j) => j.surface !== "electron");
+    for (const backend of new Set(web.map((j) => j.backend))) {
+      const browser = await browserFor(backend);
+      try {
+        for (const job of web.filter((j) => j.backend === backend)) {
+          const page = await kitPage(browser, job);
+          try {
+            await mount(page, http.url, job, "react");
+            await screenshot(page, job.ref, true);
+            await mount(page, http.url, job, "wasm");
+            await screenshot(page, job.after, false);
+          } finally {
+            await page.close();
+          }
+        }
+      } finally {
+        await browser.close();
+      }
+    }
+  } finally {
+    await http.close();
+  }
+}
+
+const jobs = scenarios();
+const temp = await mkdtemp(join(buildDir, "run-"));
+try {
+  await live(jobs, temp);
+  const results = [];
+  for (const job of jobs) results.push(await compare(job));
+  await writeFile(join(buildDir, "latest.json"), JSON.stringify(results, null, 2) + "\n");
+  if (results.some((row) => row.visualExit !== 0)) process.exitCode = 2;
+} finally {
+  await rm(temp, { recursive: true, force: true });
+}

@@ -1,0 +1,151 @@
+import { strict as assert } from "node:assert";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { join } from "node:path";
+import sharp from "sharp";
+import { inspectCapture } from "../ui-diff.mjs";
+
+async function preserve(source, dest) {
+  try {
+    await copyFile(source, dest, constants.COPYFILE_EXCL);
+    return false;
+  } catch (error) {
+    if (error.code === "EEXIST") return true;
+    throw error;
+  }
+}
+
+function title(width, name, subtitle) {
+  return Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+      width +
+      '" height="120">' +
+      '<g fill="white" font-family="Helvetica, sans-serif"><text x="32" y="52" font-weight="bold" font-size="32">' +
+      name +
+      '</text><text x="32" y="93" fill="lightgray" font-size="25">' +
+      subtitle +
+      "</text></g></svg>",
+  );
+}
+
+// UIDiff's quantized palette intentionally ignores low-coverage colors.
+// For the identity chart, independently sample the middle of every CSS
+// swatch and require the actual composited bytes to agree within one step.
+async function swatches(job) {
+  const tiles = JSON.parse(await readFile(join(job.dir, "swatches.json"), "utf8"));
+  assert.equal(tiles.length, 36);
+  assert.equal(new Set(tiles.map((t) => t.name)).size, 36);
+  const bytes = [];
+  for (const image of [job.ref, job.after])
+    bytes.push(await sharp(image).removeAlpha().raw().toBuffer());
+  const measurements = [];
+  for (const { x, y, name } of tiles) {
+    const offset = 3 * (Math.floor(y * job.dpr) * job.width * job.dpr + Math.floor(x * job.dpr));
+    const [reference, candidate] = bytes.map((data) => [...data.subarray(offset, offset + 3)]);
+    assert.equal(reference.length, 3);
+    const delta = Math.max(...reference.map((v, i) => Math.abs(v - candidate[i])));
+    measurements.push({ name, reference, candidate, delta });
+  }
+  await writeFile(
+    join(job.dir, "swatch-report.json"),
+    JSON.stringify(measurements, null, 2) + "\n",
+  );
+  return Math.max(...measurements.map((s) => s.delta));
+}
+
+export async function compare(job) {
+  const { scene, variant, ref, after, dir, width, height, dpr, surface, theme, backend } = job;
+  const native = surface === "electron";
+  const label = native
+    ? "Electron"
+    : surface === "mobile-pwa"
+      ? "React PWA mobile"
+      : "React PWA desktop";
+  const target = native ? "Blood Desktop" : "Blood Wasm";
+  const before = join(dir, "before.png");
+  const panels = [{ name: label, input: ref }];
+  if (await preserve(after, before)) panels.push({ name: target + " before", input: before });
+  panels.push({ name: target + (panels.length === 1 ? " initial" : " after"), input: after });
+  const x = width * dpr,
+    y = height * dpr;
+  const parts = [];
+  for (const [idx, panel] of panels.entries()) {
+    const data = await sharp(panel.input).metadata();
+    assert.equal(data.width, x);
+    assert.equal(data.height, y);
+    const left = idx * (x + 16);
+    const subtitle = [
+      scene,
+      variant === "main" ? "" : variant,
+      theme,
+      width + "×" + height,
+      dpr + "×",
+      idx ? backend : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    parts.push(
+      { input: title(x, panel.name, subtitle), left, top: 0 },
+      { input: panel.input, left, top: 120 },
+    );
+  }
+  await sharp({
+    create: {
+      width: x * panels.length + 16 * (panels.length - 1),
+      height: y + 120,
+      channels: 3,
+      background: "#15151c",
+    },
+  })
+    .composite(parts)
+    .png()
+    .toFile(join(dir, "comparison.png"));
+  const out = join(dir, "uidiff");
+  await mkdir(out, { recursive: true });
+  const report = await inspectCapture([ref, after], out, dpr);
+  const summary = report.perceptual.summary;
+  const maxSwatchDelta = scene === "kit-tokens" ? await swatches(job) : null;
+  const exit = maxSwatchDelta !== null && maxSwatchDelta > 1 ? 2 : report.status;
+  const result = {
+    scene,
+    variant,
+    theme,
+    surface,
+    width,
+    height,
+    backend,
+    dpr,
+    visualExit: exit,
+    maxSwatchDelta,
+    colorExit: report.colors.colorExit,
+    contrastExit: report.colors.contrastExit,
+    strictExit: report.perceptualExit,
+    iou: summary.fg_iou,
+    counts: Object.fromEntries(Object.entries(summary).filter(([k]) => k.endsWith("_count"))),
+    colorCounts: report.colors.counts,
+    map: report.colors.tokens.color_map,
+  };
+  await writeFile(join(dir, "gate.json"), JSON.stringify(result, null, 2) + "\n");
+  console.log(
+    [
+      scene,
+      variant,
+      surface,
+      backend,
+      theme,
+      exit === 0 ? "PASS" : "FAIL",
+      "IoU=" + summary.fg_iou,
+      "strict=" + report.perceptualExit,
+      "colors=" + report.colors.colorExit,
+      "missing=" + summary.missing_count,
+      "extra=" + summary.extra_count,
+      "shifted=" + summary.shifted_count,
+      "controls=" +
+        (summary.missing_ctrl_count +
+          summary.extra_ctrl_count +
+          summary.bbox_shift_count +
+          summary.text_mismatch_count),
+    ].join(" "),
+  );
+  return result;
+}

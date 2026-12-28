@@ -1,0 +1,71 @@
+namespace ui_app
+
+/// Linked only into the isolated kit build. No host session or command queue.
+@derive(std.Json)
+pub struct KitSpec {
+    scene:str=""
+    variant:str="main"
+    dark:bool=true
+    disabled:bool=false
+}
+
+pub struct KitState {
+    spec:KitSpec=KitSpec {}
+    activations:u64=0
+    selected:bool=false
+    dismissed:bool=false
+    value:str=""
+    area:hero.TextAreaState=hero.TextAreaState.new("")
+    picker:hero.PickerState=hero.PickerState.new([hero.Item {key:"a",label:"Default"}])
+}
+
+pub enum KitAction {
+    Activate
+    Toggle
+    Dismiss
+    Type {value:str}
+    Edit {value:ui.FieldChange}
+    Pick {event:hero.PickerEvent}
+}
+
+pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
+    if spec.scene!="kit-tokens" {return false}
+    s.appearance.mode=if spec.dark {"dark"} else {"light"}
+    s.appearance_ui.system_dark=spec.dark
+    s.appearance_ui.phone=compact(s.surface,width)
+    s.kit=KitState {spec:move spec}
+    s.apply_theme()
+    true
+}
+
+fn Model.kit_on(mut s:Model,action:KitAction,mut cmds:ui.Cmds<Msg>) {
+    if s.kit.spec.disabled {return}
+    match action {
+        .Activate=>s.kit.activations+=1
+        .Toggle=>s.kit.selected=!s.kit.selected
+        .Dismiss=>s.kit.dismissed=true
+        .Type(value)=>s.kit.value=value.clone()
+        .Edit(value)=>{let _=s.kit.area.apply(value)}
+        .Pick(event)=>{let _=s.kit.picker.apply(event,mut cmds)}
+    }
+}
+
+fn kit_draw(s:Model,mut v:ui.View<Msg>) {
+    let t=page_theme(s)
+    v.stack("kit",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.background))})}) {mut v=>
+        match s.kit.spec.scene {
+            "kit-tokens"=>kit_tokens(s,mut v,t)
+            _=>()
+        }
+    }
+}
+
+test "isolated kit cannot open an unknown scene or replace a desktop with the compact layout" {
+    let model=new(.Desktop,true)
+    assert !model.kit_open(KitSpec {scene:"unknown"},390.0)
+    assert model.kit_open(KitSpec {scene:"kit-tokens",dark:false},390.0)
+    assert !model.appearance_ui.phone && !model.theme.is_dark()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.find("kit/tokens").is_some()
+}

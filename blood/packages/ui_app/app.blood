@@ -231,13 +231,13 @@ pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && wi
 
 impl ui.App<Msg> for Model {
     fn draw(s: Model, mut v: ui.View<Msg>) {
+        defer {if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}}
         if s.quick_drawing {quick_view(s,mut v);return}
         if s.connection.phase == .Live || s.connection.revision > 0 {
             v.stack("surface", ui.Box { h: .Fill }) { mut v =>
                 workspace(s, mut v)
                 if s.surface==.Browser && s.push.visible {notification_prompt(s,mut v)}
             }
-            if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}
             return
         }
         let t = s.theme

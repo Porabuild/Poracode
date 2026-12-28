@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 import catalogs
+import desktop_fonts
 import hero_runtime
 import web_controls
 import usage_inventory
@@ -167,6 +168,7 @@ def desktop():
     dest.mkdir(parents=True, exist_ok=True)
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
     blood("build", "shell_desktop.main", "-o", str(output))
+    desktop_fonts.stage(dest)
     stage_helpers(dest)
     stage_speech(dest)
     hero_runtime.notices(CACHE, dest)

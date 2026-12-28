@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Build a test-only client pair using the production UI and platform renderers.
+
+The disposable workspace supplies the root model's fixture, two entry points
+and a local browser port. No test route, bypass or alternate host is compiled
+into the shipped app. Store binaries in the ignored kit output between runs.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+import build
+import desktop_fonts
+
+ROOT, REPO = build.ROOT, build.REPO
+KIT = ROOT / "tests/kit"
+DEST = REPO / "tmp/blood/kit"
+BROWSER = ROOT / "packages/app_web/browser"
+
+
+def inputs():
+    for tree in (ROOT / "packages", ROOT / "libs", ROOT / "tests/live", KIT):
+        for path in sorted(tree.rglob("*")):
+            if path.is_symlink():
+                raise RuntimeError(f"Unexpected symlink in {path}")
+            if path.is_file() and (tree != KIT or path.relative_to(tree).parts[0] in ("web", "ui_app", "desktop")):
+                yield path
+    for name in ("upstream/bloodheroui/010-capture-fonts.patch", "scripts/desktop_fonts.py",
+                 "package.lock", "workspace.blood", "scripts/kit_build.py", "scripts/build.py",
+                 "scripts/hero_runtime.py", "scripts/web_controls.py", "scripts/blood-cc"):
+        yield ROOT / name
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    for path in inputs():
+        digest.update(path.relative_to(ROOT).as_posix().encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+# UPSTREAM(bloodheroui/capture-fonts): capture_fonts adds window face registration to an isolated capture build only.
+def capture_fonts(root):
+    """Apply the proposed optional font binding only to a private fixture."""
+    # Blood owns the whole hero.* namespace at one source origin. Use one
+    # disposable, lock-pinned source family rather than mixing origins.
+    for name in ("hero", "hero.core", "hero.theme", "hero.scene", "hero.capture"):
+        module = build.package(name)
+        target = root / "packages" / ("headless" if name == "hero.capture" else name)
+        shutil.copytree(module, target, copy_function=shutil.copyfile)
+    source = ROOT / "upstream/bloodheroui/010-capture-fonts.patch"
+    subprocess.run(["git", "apply", "--whitespace=error", "--directory", str(root.relative_to(REPO)),
+                    str(source)], cwd=REPO, check=True)
+    for manifest in root.rglob("package.blood"):
+        data = manifest.read_text()
+        local = re.sub(r'(Dep \{ name: "hero(?:\.\w+)?"), source: \.Git \{[^}]*\}', r'\1', data)
+        if local != data:
+            manifest.write_text(local)
+    lock = root / "package.lock"
+    raw = lock.read_text()
+    local, count = re.subn(r'    LockedDep \{\n      name: "hero(?:\.\w+)?"\n[^}]+    \}\n', "", raw)
+    if count != 5:
+        raise RuntimeError("Review updated HeroUI package membership")
+    lock.write_text(local)
+    shell = root / "packages/shell_desktop"
+    controls = shell / "control_tree.blood"
+    content = build.replace(controls.read_text(), "needs { ui.WindowHost, std.sys.Fs } fails",
+                            "needs { ui.WindowHost, Installation, std.sys.Fs } fails")
+    controls.write_text(build.replace(content, "    defer platform.close()", """    defer platform.close()
+    model.appearance_ui.faces=install_families(mut platform,model.appearance,install_dir()?)
+    if model.appearance_ui.faces!=127u8 {fail .Install}"""))
+    capture = shell / "capture.blood"
+    capture.write_text(build.replace(capture.read_text(), "needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }",
+                                    "needs { ui.WindowHost, Installation, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }"))
+
+
+def fixture(root):
+    for name in ("package.lock", "workspace.blood"):
+        shutil.copyfile(ROOT / name, root / name)
+    for name in ("packages", "libs", "tests/live"):
+        shutil.copytree(ROOT / name, root / name)
+    capture_fonts(root)
+    ui = root / "packages/ui_app"
+    for src in (KIT / "ui_app").glob("*.blood"):
+        shutil.copyfile(src, ui / ("kit_" + src.name))
+    # Add the fixture dispatch at the root. All actual component render and
+    # input paths, metrics, GPU code, semantic tree and retained frame stay intact.
+    app = ui / "app.blood"
+    source = build.replace(app.read_text(), "pub struct Model {", "pub struct Model {\n    pub kit:KitState=KitState {}")
+    source = build.replace(source, "pub enum Msg {", "pub enum Msg {\n    Kit {action:KitAction}")
+    marker = "        defer {if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}}"
+    source = build.replace(source, marker,
+                           marker + "\n        if !s.kit.spec.scene.is_empty() {kit_draw(s,mut v);return}")
+    source = build.replace(source, "            .Runtime(event)=>s.request_event(event,mut cmds)",
+                           "            .Kit(action)=>s.kit_on(action,mut cmds)\n            .Runtime(event)=>s.request_event(event,mut cmds)")
+    app.write_text(source)
+    shutil.copyfile(KIT / "desktop/main.blood", root / "packages/shell_desktop/kit_entry.blood")
+    entry = root / "packages/shell_desktop/main.blood"
+    entry.write_text(build.replace(entry.read_text(), "        launch() catch {",
+                                   '        if !std.os.args().contains("--desktop") {return kit_main()}\n        launch() catch {'))
+    shutil.copyfile(KIT / "web/kit.blood", root / "packages/app_web/kit.blood")
+
+
+def web(stage):
+    build.hero_runtime.assets(build.CACHE, stage)
+    for file in BROWSER.iterdir():
+        if file.suffix in (".js", ".css"):
+            shutil.copyfile(file, stage / file.name)
+    for name in ("abi.js", "editor.js", "host.js", "render.js", "trap.js", "window.js"):
+        (stage / name).write_text(build.runtime(name))
+    for font in ("Geist", "GeistMono"):
+        name = f"{font}-Variable.woff2"
+        shutil.copyfile(REPO / "src/renderer/fonts" / name, stage / name)
+    shutil.copyfile(build.package("ui") / "linux/shaders.wgsl.inc", stage / "ui.wgsl")
+    (stage / "app.css").write_text((BROWSER / "theme-defaults.css").read_text() + (BROWSER / "app.css").read_text())
+    transport = (BROWSER / "transport.js").read_text().split("export async function transport(", 1)[0]
+    # The test port keeps the production bridge and local font measurement.
+    # No release, host, speech or credential subsystem runs in this window.
+    transport = 'import { applyTheme } from "./themes.js";\n' + transport[transport.index("const limit = "):]
+    transport = build.replace(transport, "    configure(dark, seed) {", """    kit(spec, width) {
+      return transfer(encoder.encode(JSON.stringify(spec)), (ptr, n) =>
+        exports.poracode_kit(handle, width, ptr, n));
+    },
+    configure(dark, seed) {""")
+    (stage / "transport.js").write_text(transport + (KIT / "web/transport.mjs").read_text())
+    shutil.copyfile(KIT / "web/app.mjs", stage / "app.js")
+    template = (BROWSER / "index.html").read_text().replace("./assets/__HASH__/", "./")
+    template = "\n".join(line for line in template.splitlines()
+                         if "icons/icon" not in line and "manifest.webmanifest" not in line and "__BOOT_COLOR__" not in line)
+    (stage / "index.html").write_text(template)
+
+
+def ensure(target="all", guard=False):
+    DEST.mkdir(parents=True, exist_ok=True)
+    tag = fingerprint()
+    native = DEST / "native"
+    wasm = DEST / "web/surface.wasm"
+    stamp = DEST / "source.sha256"
+    if not guard and stamp.is_file() and stamp.read_text() == tag and native.is_file() and wasm.is_file():
+        return
+    stamp.unlink(missing_ok=True)
+    env = {**os.environ, "BLOOD_JOBS": "3", "BLOOD_THREADS": "3", "BLOOD_CC": str(ROOT / "scripts/blood-cc")}
+    with tempfile.TemporaryDirectory(prefix="kit-input-", dir=DEST.parent) as temp, \
+            tempfile.TemporaryDirectory(prefix="kit-db-") as db:
+        root = Path(temp)
+        store = Path(env.get("BLOOD_DB", db)).resolve()
+        if store.is_relative_to(REPO):
+            raise RuntimeError("The compiler database must be outside the checkout")
+        env["BLOOD_DB"] = str(store.parent / (store.name + "-kit")) if "BLOOD_DB" in os.environ else db
+        fixture(root)
+
+        def blood(*args):
+            subprocess.run(["blood", *args], env=env, cwd=root, check=True)
+
+        blood("pkg", "fetch", "--offline", "--frozen")
+        blood("load", ".", "--all-errors")
+        blood("check", "--all-errors")
+        if guard:
+            blood("lint")
+            blood("test", "--guard", "-k", "isolated kit")
+        if target in ("native", "all"):
+            desktop_fonts.stage(DEST)
+            blood("build", "shell_desktop.main", "-o", str(native))
+        if target in ("web", "all"):
+            wasm.parent.mkdir(parents=True, exist_ok=True)
+            blood("build", "app_web", "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", str(wasm))
+            web(wasm.parent)
+        if fingerprint() != tag:
+            raise RuntimeError("Kit sources changed during compilation")
+        if target == "all":
+            stamp.write_text(tag)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", choices=("all", "native", "web", "check"), default="all")
+    parser.add_argument("--guard", action="store_true")
+    args = parser.parse_args()
+    ensure(args.target, args.guard)
