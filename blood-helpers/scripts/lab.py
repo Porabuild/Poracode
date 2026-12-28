@@ -130,7 +130,7 @@ def source_paths(helper, rust=False):
                          p.suffix in {".rs", ".toml", ".c", ".h", ".sh", ".json", ".ico", ".mjs"})
         return paths
     paths = {ROOT / "package.lock", ROOT / "workspace.blood"}
-    scripts = {"lab.py", "hostd.py", "differential_verify.py", "build.py", "windows_release.py", "rust_contracts.py",
+    scripts = {"lab.py", "hostd.py", "differential_verify.py", "build.py", "windows_release.py", "windows_clang.c", "rust_contracts.py",
                "linux_release.py", "libraries.py", "git_deps.py", "curl_deps.py"}
     if helper not in ("relay-server", *VERSIONED):
         scripts.add("original_cases.py")

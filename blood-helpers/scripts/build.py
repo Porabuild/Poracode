@@ -23,7 +23,7 @@ def compiler_env(scratch, *, fresh=True):
         require(not Path(env[key]).resolve().is_relative_to(ROOT.parent), f"{key} must be outside the checkout")
     if WINDOWS:
         import windows_release
-        windows_release.configure(env)
+        windows_release.configure(env, scratch)
     return env
 
 

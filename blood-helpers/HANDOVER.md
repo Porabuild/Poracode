@@ -20,6 +20,7 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 
 - `EPERM` is now `IoKind.NotPermitted`. It was `Denied`, and a `_` arm hid the change. `poracode-git-helper` lost the `EACCES` code of a refused program and reported "Invalid argument" for a folder that the macOS privacy settings protect. `poracode-wslexec` had the same gap. Both now return the texts of Rust. The `exec-refused` case covers four requests. The `wslexec` test ran on macOS with its other system calls stubbed.
 - On macOS, `poracode-git-helper` reported `EACCES` for a missing program when `PATH` contained a folder that it cannot search. Rust reports `ENOENT`. The `exec-closed-path` case covers it. Blood 0.0.23 had the same difference.
+- Windows builds select the static runtime through a compiler driver, because Blood 0.0.25 removes `CCC_OVERRIDE_OPTIONS`. See [the note](upstream/blood/004-static-msvc-crt.md).
 - The ownership check refused a correct indexed store in `common/serde.blood`. See [the note](upstream/blood/001-view-escapes-indexed-store.md).
 
 **Blood 0.0.23 against 0.0.25.** The programs of the previous commit and of this one ran in alternating order on an 18-core Apple M5 Pro while other work was running.
@@ -390,7 +391,7 @@ if ($LASTEXITCODE) { throw 'Incomplete evidence' }
 python scripts/hardening.py
 ```
 
-Blood 0.0.25 normally passes DLL runtime arguments to Clang. The build driver selects the [static runtime](https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library?view=msvc-170) through Clang's process-local `CCC_OVERRIDE_OPTIONS` for exactly those flags. The affected C adapters undefine `_DLL` before including the CRT headers. That aligns their import declarations with the static libraries and resolves linker warning LNK4217. The build uses a separate object cache, verifies x64 PE headers and inspects every final import table with `dumpbin /DEPENDENTS`. Build libgit2, zlib, SQLite and cURL with the same static runtime. An archive compiled for the DLL runtime can retain unresolved `dllimport` references.
+Blood 0.0.25 normally passes DLL runtime arguments to Clang. The build driver selects the [static runtime](https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library?view=msvc-170) through a [small compiler driver](scripts/windows_clang.c), which sets `CCC_OVERRIDE_OPTIONS` for exactly those flags. Blood 0.0.25 removes that variable when it is set outside the driver. The affected C adapters undefine `_DLL` before including the CRT headers. That aligns their import declarations with the static libraries and resolves linker warning LNK4217. The build uses a separate object cache, verifies x64 PE headers and inspects every final import table with `dumpbin /DEPENDENTS`. Build libgit2, zlib, SQLite and cURL with the same static runtime. An archive compiled for the DLL runtime can retain unresolved `dllimport` references.
 
 A separate Ubuntu test distribution was imported as WSL 1 according to [Microsoft's WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) in a disposable copy of the QA VM. The WSL installer passed its Microsoft Authenticode signature and release SHA-256 checks. The Ubuntu base archive passed the signed Ubuntu checksum checks. The original QA guest's optional features were left unchanged.
 
