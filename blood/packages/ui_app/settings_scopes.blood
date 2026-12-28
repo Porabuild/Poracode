@@ -44,7 +44,7 @@ priv fn scoped_hairline(s: Model, t: hero.theme.Theme, strong: bool) -> ui.Style
 }
 
 priv fn scoped_badge(s: Model, mut v: ui.View<Msg>, text: str) {
-    let t = s.theme
+    let t = page_theme(s)
     let font = ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true }
     let w = std.f32.max(20.0, v.measure_text(text, font) + 16.0)
     v.row("badge", ui.Box {
@@ -67,7 +67,7 @@ priv fn scoped_section_head(s: Model, mut v: ui.View<Msg>, key: str, scope: Sett
     let device = scope is .Device
     let label = if device { "This device" } else { "Host" }
     let description = if device { "Applies only to this device." } else { "Shared across sessions on this host." }
-    let t = s.theme
+    let t = page_theme(s)
     v.col(key, ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
         v.row("title-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             hero.text(mut v, "title", std.text.upper(s.catalog.text(label).to_owned()), t, hero.Text {
@@ -103,7 +103,7 @@ priv fn scoped_setting_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, 
 /// A short value never replaces the accessible name of the setting.
 priv fn scoped_choice(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,disabled:bool,phone:bool,
     width:f32,move pick:Msg) {
-    let t=s.theme
+    let t=page_theme(s)
     let fill=settings_field_fill(t)
     let choice=hero.theme.Theme {default:fill,..t}
     action(mut v,key,label,value,choice,ActionStyle {

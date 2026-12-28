@@ -87,7 +87,7 @@ pub fn Model.usage_rail_action(mut s:Model,event:UsageRailAction) {
 }
 
 priv fn rail_circle(s:Model,mut v:ui.View<Msg>,position:u64,count:u64,column:bool) {
-    let t=s.theme
+    let t=page_theme(s)
     let generation=s.usage_rail.generation
     let index=s.usage_rail.indices[position]
     let item=s.usage_rail.all[index]
@@ -129,7 +129,7 @@ priv fn rail_circle(s:Model,mut v:ui.View<Msg>,position:u64,count:u64,column:boo
 }
 
 priv fn rail_more(s:Model,mut v:ui.View<Msg>,label:str,count:u64) {
-    let t=s.theme
+    let t=page_theme(s)
     let clear=ui.Color.clear()
     let style=ui.Style {
         color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),radius:14.0,pad:ui.Insets.zero(),

@@ -1,7 +1,7 @@
 namespace protocol
 
-/// Renderer theme tokens mix in encoded sRGB and use linearized luminance
-/// only for the contrast ratio. Keep rounding and search order identical.
+/// Match colorMath.ts for authored hex anchors and contrast floors.
+/// CSS two-color mixtures use the UI adapter's OKLab implementation.
 @derive(Copy,Eq)
 pub struct Rgb {pub r:u8,pub g:u8,pub b:u8}
 
@@ -117,4 +117,21 @@ pub fn text_contrast(row:std.json.Cursor,dark:bool) -> Vec<(str,Option<f64>)> {
         ("sidebarRowActive",ratio(fg,row.str_or("sidebarRowActive","")??""))
         ("accent",ratio(row.str_or("accentFg","")??"",row.str_or("accent","")??""))
     ]
+}
+
+pub fn from_packed(value:u32) -> Rgb {
+    Rgb {r:(value>>24).to_u8(),g:((value>>16)&255u32).to_u8(),b:((value>>8)&255u32).to_u8()}
+}
+
+/// A missing or unreadable local catalog still uses the renderer's default
+/// theme. This fallback never overrides a valid authored document.
+fn generated_anchors(dark:bool) -> Palette {
+    let p=theme_paint(.Electron,dark)
+    Palette {
+        bg:from_packed(p.background).hex(),content:from_packed(p.content_background).hex()
+        surface:from_packed(p.surface).hex(),fg:from_packed(p.foreground).hex()
+        accent:from_packed(p.accent).hex(),accent_fg:from_packed(p.accent_foreground).hex()
+        border:from_packed(p.border).hex(),sidebar:from_packed(p.sidebar_background).hex()
+        composer:from_packed(p.composer_surface).hex()
+    }
 }

@@ -216,7 +216,7 @@ priv fn add_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLay
 
 pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
     let small=compact(s.surface,v.width())
-    let t=s.theme
+    let t=page_theme(s)
     let pane=s.additions.pane
     let viewport=ui.Size {w:v.width(),h:v.height()}
     let root=hero.Popover {

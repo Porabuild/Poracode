@@ -1,0 +1,135 @@
+namespace ui_app
+
+/// OKLab uses unit coordinates. Compare squared distance in the 0..100
+/// scale used by uidiff and check opacity independently from hue.
+priv fn css_matches(actual:hero.core.RgbaColor,reference:u32) -> bool {
+    let a=actual.oklab()
+    let b=hero.core.rgba32(reference).oklab()
+    let l=a.l-b.l
+    let x=a.a-b.a
+    let y=a.b-b.b
+    let de2=(l*l+x*x+y*y)*10000.0
+    de2<=0.25 && (actual.packed()&255u32)==(reference&255u32)
+}
+
+test "CSS foundation resolves every semantic paint for each renderer and scheme within 0.5 OKLab" {
+    for surface in [protocol.ThemeSurface.Electron,protocol.ThemeSurface.DesktopPwa,protocol.ThemeSurface.MobilePwa] {
+        let compact_view=surface==.MobilePwa
+        for dark in [true,false] {
+            let model=new(if surface==.Electron {.Desktop} else {.Browser},dark)
+            let _=model.theme_viewport(if compact_view {390.0} else {1280.0})
+            model.apply_theme()
+            let t=model.theme
+            let p=protocol.theme_paint(surface,dark)
+            assert std.json.encode(model.appearance_ui.css.paint)==std.json.encode(p)
+            assert t.is_dark()==dark
+            assert css_matches(t.background,p.background)
+            assert css_matches(t.surface,p.surface)
+            assert css_matches(t.surface_secondary,p.surface_secondary)
+            assert css_matches(t.surface_tertiary,p.surface_tertiary)
+            assert css_matches(t.overlay,p.overlay)
+            assert css_matches(t.overlay_foreground,p.overlay_foreground)
+            assert css_matches(t.foreground,p.foreground)
+            assert css_matches(t.muted,p.muted)
+            assert css_matches(t.accent,p.accent)
+            assert css_matches(t.accent_foreground,p.accent_foreground)
+            assert css_matches(t.success,p.success)
+            assert css_matches(t.danger,p.danger)
+            assert css_matches(t.warning,p.warning)
+            assert css_matches(t.default,p.default)
+            assert css_matches(t.field,p.field_background)
+            assert css_matches(t.field_border,p.field_border)
+            assert css_matches(t.field_placeholder,p.field_placeholder)
+            assert css_matches(t.field_foreground,p.field_foreground)
+            assert css_matches(t.focus,p.focus_ring)
+            assert css_matches(t.border,p.border)
+            assert css_matches(t.separator,p.separator)
+            assert css_matches(t.backdrop,p.backdrop_scrim)
+            assert css_matches(dialog_theme(model,t).backdrop,p.modal_backdrop)
+            assert css_matches(drawer_theme(model).backdrop,p.drawer_scrim)
+            assert css_matches(dialog_theme(model,t).muted,p.modal_muted)
+            assert css_matches(app_composer_color(model),p.composer_surface)
+            assert css_matches(page_theme(model).background,p.content_background)
+            assert css_matches(page_theme(model).surface,p.content_surface_fill)
+            assert css_matches(right_panel_theme(model).overlay,p.right_panel)
+            assert css_matches(switch_theme(model,t).default,p.switch_track)
+            assert p.surface!=p.content_surface_fill && p.overlay!=p.right_panel
+            let metrics=model.appearance_ui.css.metrics
+            assert metrics.card_radius==8.0 && metrics.switch_width==40.0 && metrics.switch_height==20.0
+            assert (metrics.modal_radius==0.0)==compact_view
+            assert t.font_xs==metrics.text_xs.size && t.font_sm==metrics.text_sm.size
+            assert t.font_md==metrics.text_base.size && t.font_lg==metrics.text_lg.size
+            assert t.field_radius==metrics.field_radius && t.radius==metrics.radius
+        }
+    }
+}
+
+test "CSS foundation keeps native narrow, mobile, desktop web and custom surfaces independent on resize" {
+    for dark in [true,false] {
+        let desk=new(.Desktop,dark)
+        assert !desk.theme_viewport(390.0)
+        assert css_matches(desk.theme.background,protocol.theme_paint(.Electron,dark).background)
+        let web=new(.Browser,dark)
+        assert !web.theme_viewport(768.0)
+        let initial=web.theme.background
+        assert web.theme_viewport(767.5)
+        assert css_matches(web.theme.background,protocol.theme_paint(.MobilePwa,dark).background)
+        assert !web.theme_viewport(390.0)
+        assert web.theme_viewport(768.0)
+        assert web.theme.background==initial && web.theme.is_dark()==dark
+        let mode=if dark {"dark"} else {"light"}
+        web.appearance.sync("{\"themePreset\":\"monokai\",\"themeMode\":\"$mode\"}","example",1)
+        assert web.appearance.preset=="monokai"
+        web.apply_theme()
+        let custom=web.theme.background
+        assert custom!=initial && custom==rgb_color(protocol.rgb(web.appearance.current_palette(dark).bg))
+        assert web.theme_viewport(390.0) && web.theme.background==custom
+        assert web.theme_viewport(1280.0) && web.theme.background==custom
+    }
+}
+
+test "CSS foundation density and all 61 interface contrast steps select exact generated washes" {
+    for surface in [protocol.ThemeSurface.Electron,protocol.ThemeSurface.DesktopPwa,protocol.ThemeSurface.MobilePwa] {
+        for density in ["compact","comfortable","spacious"] {
+            let metrics=protocol.theme_metrics(surface,density)
+            assert metrics.settings_row_px>0.0 && metrics.settings_row_py>0.0
+            assert metrics.settings_section_gap==if density=="compact" {14.0} else if density=="spacious" {28.0} else {20.0}
+            for contrast in 80..141 {
+                let css=protocol.theme_defaults(surface,false,density,contrast)
+                let (soft,regular,strong)=css.lines
+                assert soft<regular && regular<strong
+                let p=css.paint
+                assert (p.hairline_soft&255u32)==(soft*2.55+0.50001).to_u32()
+                assert (p.hairline&255u32)==(regular*2.55+0.50001).to_u32()
+                assert (p.hairline_strong&255u32)==(strong*2.55+0.50001).to_u32()
+                assert (p.hairline>>8)==(p.foreground>>8)
+                assert css.metrics.settings_row_px==metrics.settings_row_px
+            }
+        }
+    }
+}
+
+test "CSS foundation applies one dimming wash over the whole scene while preserving remote authority" {
+    for dark in [true,false] {
+        let model=for_platform(.Desktop,dark,"darwin")
+        model.native_material=true
+        model.remote_session=true
+        assert !glass_enabled(model)
+        model.appearance_ui.capture_material=true
+        assert glass_enabled(model) && appearance_remote(model) && model.remote_session
+        let t=page_theme(model)
+        let scrim=dialog_theme(model,t).backdrop
+        let gpu=hero.for_blend(scrim,t.background)
+        assert gpu.a>0.0 && gpu.a<1.0 && scrim.a>0.0
+        let dimmed=hero.core.RgbaColor {
+            r:t.background.r*(1.0-gpu.a)+gpu.r*gpu.a
+            g:t.background.g*(1.0-gpu.a)+gpu.g*gpu.a
+            b:t.background.b*(1.0-gpu.a)+gpu.b*gpu.a
+        }
+        let expected=css_over(t.background,scrim)
+        assert css_matches(dimmed,expected.packed())
+        assert dimmed.r<t.background.r && dimmed.g<t.background.g && dimmed.b<t.background.b
+        model.appearance_ui.capture_material=false
+        assert !glass_enabled(model) && appearance_remote(model)
+    }
+}

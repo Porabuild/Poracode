@@ -6,7 +6,7 @@ fn port_message(s:Model,operation:state.PortOperation,index:u64=0) -> Msg {
 
 fn ports_tab(s:Model,mut v:ui.View<Msg>,side:f32) {
     if !s.ports_available() {return}
-    let t=s.theme
+    let t=page_theme(s)
     let selected=s.ports.open
     let colors=hero.theme.Theme {default:hero.core.with_alpha(t.foreground,0.16),..t}
     action(mut v,"ports",s.catalog.text("Ports"),"",colors,ActionStyle {
@@ -205,7 +205,7 @@ priv fn local_ports(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 
 pub fn ports_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     let small=compact(s.surface,v.width())
-    let t=if small {mobile_theme(s.theme)} else {s.theme}
+    let t=if small {phone_theme(s)} else {right_panel_theme(s)}
     let style=ui.Style {bg:.Some(hero.ink(t.background))}
     v.col("ports",ui.Box {w:.Fixed(width),h:.Fill,style:v.style(style),
         pad:if small {ui.Insets.zero()} else {ui.Insets {left:8.0,right:8.0,bottom:8.0}}}) {mut v=>
@@ -237,8 +237,7 @@ pub fn ports_content(s:Model,mut v:ui.View<Msg>,width:f32) {
 
 pub fn ports_drawer(s:Model,mut v:ui.View<Msg>) {
     let width=std.f32.clamp(v.width()-32.0,1.0,480.0)
-    let t=hero.theme.Theme {overlay:s.theme.background,radius:0.0,..s.theme}
-    hero.drawer(mut v,"ports-drawer","",.Right,t,hero.Panel {
+    app_drawer(s,mut v,"ports-drawer",.Right,hero.Panel {
         width,padding:0.0,gap:0.0,close_button:false
     },Msg.Ports(.Close)) {mut v=>ports_content(s,mut v,width)}
 }

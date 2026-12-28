@@ -199,7 +199,7 @@ priv fn exclude_setting_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
 /// through `ExcludeBodyAction` (including reset for project overrides).
 pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBodyProps, send: (move ExcludeBodyAction) -> Msg) {
     let phone = compact(s.surface, v.width())
-    let t = if phone { mobile_theme(s.theme) } else { s.theme }
+    let t = if phone { phone_theme(s) } else { page_theme(s) }
     let rows = protocol.search_exclude_rows(props.baseline, props.value)
     let control_width = 40.0 + (if props.reset_ignore_files { 36.0 } else { 0.0 })
     let stacked = phone && settings_stack(s, width, control_width, phone)
@@ -430,7 +430,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
 /// baseline and dedicated host write lifecycle.
 pub fn exclude_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
     let phone = compact(s.surface, v.width())
-    let t = if phone { mobile_theme(s.theme) } else { s.theme }
+    let t = if phone { phone_theme(s) } else { page_theme(s) }
     let view = s.exclude_prefs.view()
     v.col("search", ui.Box { gap: 0.0 }) { mut v =>
         if !phone {

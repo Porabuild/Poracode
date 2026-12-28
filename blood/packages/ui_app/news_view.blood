@@ -141,7 +141,7 @@ priv fn news_buttons(s:Model,mut v:ui.View<Msg>,theme:hero.theme.Theme) {
 
 /// Occupy the lower half of the flexible slack without moving the editor.
 fn news_line(s:Model,mut v:ui.View<Msg>,width:f32) {
-    let t=s.theme
+    let t=page_theme(s)
     v.stack("news",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {top:6.0},
         style:v.style(ui.Style {clip_children:true})}) {mut v=>
         if width<190.0 || !s.news.view.has_item {return}
@@ -162,7 +162,7 @@ fn news_line(s:Model,mut v:ui.View<Msg>,width:f32) {
 
 priv fn news_note(s:Model,mut v:ui.View<Msg>,width:f32) {
     let .Some(card)=s.news.view.card else {return}
-    let t=s.theme
+    let t=page_theme(s)
     // Release details stay in the slack below their trigger. A long note
     // scrolls independently instead of covering the composer.
     v.scroll("note",ui.Box {max_h:std.f32.max(70.0,v.height()*0.5-168.0),pad:ui.Insets {top:4.0}}) {mut v=>

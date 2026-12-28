@@ -12,14 +12,13 @@ pub fn git_overlay(s: Model, mut v: ui.View<Msg>) {
     // Use the drawer's effective width for every child, so a narrow
     // desktop retains a reachable left edge and complete controls.
     let width=std.f32.clamp(v.width()-32.0,1.0,480.0)
-    let t = hero.theme.Theme { overlay: s.theme.background, radius: 0.0, ..s.theme }
-    hero.drawer(mut v, "review-panel", "", .Right, t, hero.Panel {
+    app_drawer(s, mut v, "review-panel", .Right, hero.Panel {
         width, padding: 0.0, gap: 0.0, close_button: false
     }, Msg.Git(.Hide)) { mut v => git_panel(s, mut v, width) }
 }
 
 pub fn patch_lines(s: Model, mut v: ui.View<Msg>, width:f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let clipped = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0, clip_children: true }
     v.col("patch", ui.Box { style: v.style(clipped) }) { mut v =>
         git_patch_body(s,mut v,t,width,false)
@@ -27,7 +26,7 @@ pub fn patch_lines(s: Model, mut v: ui.View<Msg>, width:f32) {
 }
 
 priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot: FileSlot, width:f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let diff = s.git.repo.patch
     let open = diff.path == file.path && diff.staged == file.staged
     let blocked = s.git.repo.loading
@@ -55,7 +54,7 @@ priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot:
 priv fn file_group(s: Model, mut v: ui.View<Msg>, staged: bool, files: Vec<protocol.FileChange>,width:f32) {
     let repo = s.git.repo
     if files.is_empty() { return }
-    let t = s.theme
+    let t = page_theme(s)
     let key = if staged { "staged" } else { "changes" }
     v.col(key, ui.Box { gap: 2.0 }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(26.0), align: .Center, gap: 4.0 }) { mut v =>
@@ -82,7 +81,7 @@ pub fn repo_title(s: Model) -> view str from { s } {
 
 pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
     if s.git.files { desktop_files(s, mut v, width); return }
-    let t = s.theme
+    let t = right_panel_theme(s)
     let git = s.git
     let repo = git.repo
     let status = repo.snapshot.status

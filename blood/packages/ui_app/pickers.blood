@@ -58,7 +58,7 @@ priv fn settings_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero
 
 priv fn settings_select_sheet(s:Model,mut v:ui.View<Msg>,label:view str,picker:hero.PickerState,send:(move hero.PickerEvent)->Msg) {
     if !picker.overlay.open || !compact(s.surface,v.width()) {return}
-    let t=s.theme
+    let t=page_theme(s)
     modal(s,mut v,"settings-select",label,t,hero.Panel {},send(.Close)) {mut v=>
         v.scroll("choices",ui.Box {h:.Fill,gap:4.0}) {mut v=>
             for i in 0..picker.data.len() {

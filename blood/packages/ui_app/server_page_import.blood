@@ -3,7 +3,7 @@ namespace ui_app
 priv fn server_page_import_modal(s: Model, mut v: ui.View<Msg>) {
     let p = s.server_page
     let imp = p.import
-    let t = s.theme
+    let t = page_theme(s)
     let width=std.f32.min(672.0,std.f32.max(1.0,v.width()-40.0))
     let body_height=std.f32.max(56.0,std.f32.min(288.0,v.height()-(if width<544.0 {288.0} else {222.0})))
     modal(s, mut v, "server-page-import", "", t,
@@ -105,7 +105,7 @@ pub fn server_callback_field(id:u64) -> bool {
 
 priv fn server_page_oauth_modal(s: Model, mut v: ui.View<Msg>) {
     let p = s.server_page
-    let t = s.theme
+    let t = page_theme(s)
     let flow = p.oauth_flow
     let title = s.catalog.text("Sign in to {0}").to_owned().replace("{0}", flow.server_name)
     modal(s, mut v, "server-page-oauth", title, t, hero.Panel { width: 448.0, padding: 20.0, gap: 12.0, close_button:!flow.pending, dismiss_outside:!flow.pending }, .ServerPage(.OAuthClose)) { mut v =>

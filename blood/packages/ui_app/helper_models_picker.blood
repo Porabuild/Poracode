@@ -9,7 +9,7 @@ pub fn helper_models_modals(s: Model, mut v: ui.View<Msg>) {
     let picker = s.helper_models.picker
     if !picker.open { return }
     if s.page != .Settings || s.directory.active != "ai" || s.directory.suspended { return }
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     let wsl = picker.wsl
     let domain = picker.domain.clone()

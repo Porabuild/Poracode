@@ -36,7 +36,7 @@ priv fn font_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.Pic
 }
 
 pub fn typography_section(s:Model,mut v:ui.View<Msg>,width:f32) {
-    let t=s.theme
+    let t=page_theme(s)
     let busy=appearance_busy(s)
     let narrow=width<520.0
     let phone=compact(s.surface,v.width())

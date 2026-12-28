@@ -6,7 +6,7 @@ priv fn up_host_status(s: Model, mut v: ui.View<Msg>, configured: bool, data: st
     let read_only = usage_ui_host_read_only(s, configured, can_read, can_refresh)
     let empty = usage_ui_host_empty(s, configured, data, status, can_read)
     if message.is_empty() && !read_only && !empty { return }
-    let t = s.theme
+    let t = page_theme(s)
     v.col("status", ui.Box { gap: 4.0 }) { mut v =>
         if !message.is_empty() {
             hero.text(mut v, "message", message, t, hero.Text {
@@ -26,7 +26,7 @@ priv fn up_host_status(s: Model, mut v: ui.View<Msg>, configured: bool, data: st
 
 priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.UsageProviderCardData,
     host: state.UsageHost, width: f32, phone: bool, display: state.UsageDisplayPrefs) {
-    let t = s.theme
+    let t = page_theme(s)
     let primary = state.usage_snapshot_find(host.data.snapshots, card.source_id)
     let snapshot: Option<state.UsageSnapshotData> = if primary is .Some(value) { .Some(value.clone()) }
         else { state.usage_snapshot_find(host.data.snapshots, card.id) }
@@ -169,7 +169,7 @@ priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.Usag
 }
 
 pub fn usage_prefs_host_body(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let display = usage_ui_display(s)
     if phone && !usage_remote_client(s) && (!s.usage_prefs.hosts.is_empty() || s.usage_prefs.scope is .Some(_)) {
         usage_prefs_host_selector_row(s, mut v, width, phone)

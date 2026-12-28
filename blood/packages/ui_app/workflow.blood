@@ -116,7 +116,7 @@ priv fn flow_agents(s:Model,mut v:ui.View<Msg>,items:Vec<protocol.WorkflowAgent>
         let agent=items[i]
         let active = agent.id==s.workflow.agent
         v.col_ix(i,ui.Box {}) { mut v =>
-            let t=s.theme
+            let t=page_theme(s)
             let side:f32=if small { 40.0 } else { 28.0 }
             v.stack("agent",ui.Box {h:.Fixed(side)}) { mut v =>
                 let style = ui.Style {
@@ -140,7 +140,7 @@ priv fn flow_agents(s:Model,mut v:ui.View<Msg>,items:Vec<protocol.WorkflowAgent>
 
 priv fn flow_detail(s:Model,mut v:ui.View<Msg>,small:bool) {
     let f = s.workflow
-    let t = s.theme
+    let t = page_theme(s)
     let .Some(agent) = f.selected() else {
         if !small {
             hero.text(mut v,"empty",s.catalog.text("Select an agent to see its prompt and outcome."),t,
@@ -189,7 +189,7 @@ priv fn flow_detail(s:Model,mut v:ui.View<Msg>,small:bool) {
 }
 
 priv fn agent_list(s:Model,mut v:ui.View<Msg>,small:bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let index = s.phases.index
     if s.workflow.run is .Some(run) {
         if index < run.phases.len() {
@@ -217,7 +217,7 @@ priv fn agent_list(s:Model,mut v:ui.View<Msg>,small:bool) {
 pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
     let f=s.workflow
     let small=compact(s.surface,v.width())
-    let t=if small { mobile_theme(s.theme) } else {s.theme}
+    let t=if small { phone_theme(s) } else {page_theme(s)}
     let two=v.width()>=640.0
     let tabs=s.phases
     let revision=f.revision

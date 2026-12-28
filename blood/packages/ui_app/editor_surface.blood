@@ -282,7 +282,7 @@ priv fn editor_page(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,w:f32,h:f32,sm
 
 pub fn editor_surface(s:Model,mut v:ui.View<Msg>) {
     let small=compact(s.surface,v.width())
-    let t=if small {mobile_theme(s.theme)} else {s.theme}
+    let t=if small {phone_theme(s)} else {page_theme(s)}
     let w=v.width()
     let h=v.height()
     if !editor_prompt_open(s) {

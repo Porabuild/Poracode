@@ -6,7 +6,7 @@ priv fn sk_count(s:Model,value:u64) -> str {
 
 priv fn sk_select(s:Model, mut v:ui.View<Msg>, key:str, name:str, value:str, t:hero.theme.Theme,
     width:f32, height:f32, move msg:Msg) {
-    let bg = if t.is_dark() { hero.core.rgba32(0x232328FF) } else { hero.core.rgba32(0xF4F4F5FF) }
+    let bg = css_over(t.background,t.field)
     let edge = t.border
     let style = ui.Style {
         bg:.Some(hero.ink(bg)), hover_bg:.Some(hero.ink(t.default)), pressed_bg:.Some(hero.ink(t.default))

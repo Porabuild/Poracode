@@ -46,7 +46,7 @@ priv fn folder_search(s:Model,mut v:ui.View<Msg>,value:str,t:hero.theme.Theme,pr
 }
 
 fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view str,project:bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let phone = compact(s.surface, v.width())
     let btn = if phone { 44.0 } else { 32.0 }
     let row_h = if phone { 44.0 } else { 28.0 }

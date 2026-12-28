@@ -33,7 +33,7 @@ pub fn presentation_tab(id:ui.Id) -> bool {
 }
 
 priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let chat=s.connection.draft_chat(s.composer.current.selection)
     let revision=s.connection.model_revision
     v.row("target", ui.Box { h: .Fixed(if small {44.0} else {26.0}), align: .Center, gap: 1.0, pad:ui.Insets {right:2.0} }) { mut v =>
@@ -81,7 +81,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
 }
 
 priv fn failure_bar(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let error = s.connection.timeline.last_error
     let end = error.find(":") ?? error.len()
     let lead = if end > 0 && end <= 72 { end } else { 0u64 }
@@ -128,9 +128,8 @@ priv fn prompt_hint(s: Model, draft: bool, small: bool) -> view str from { s } {
 
 pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     let small = compact(s.surface, v.width())
-    let t = s.theme
-    let fill = if small && draft { hero.core.rgba32(if t.is_dark() {0x2A2A2FFF} else {0xE9E9EAFF}) }
-        else if small { mobile_theme(t).default } else { t.surface }
+    let t = page_theme(s)
+    let fill = if small && !draft { phone_theme(s).default } else { app_composer_color(s) }
     // The floating composer has an elevated inner card. Preserve the
     // normal flat content surface on all other hosts and widths.
     let shadow=if s.quick_drawing {hero.theme.Elevation {y:2.0,blur:6.0,opacity:0.14}} else {hero.theme.Elevation {}}

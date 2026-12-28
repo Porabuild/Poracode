@@ -168,7 +168,7 @@ pub fn gh_actions_view(s: Model, mut v: ui.View<Msg>) {
         let back=if small && a.compact_page!=.Workflows {GitHubActionsAction.Back} else {GitHubActionsAction.Close}
         v.key(.Escape,ui.Mods {},Msg.GitHubActions(move back))
     }
-    let t = if small { mobile_theme(s.theme) } else { s.theme }
+    let t = if small { phone_theme(s) } else { page_theme(s) }
     v.stack("gh-actions", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
         if small { gh_ui_mobile(s, mut v, t) } else { gh_ui_desktop(s, mut v, t) }
         gh_ui_dialogs(s, mut v, t, small)

@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn tp_device_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let header_gap: f32 = if phone { 10.0 } else { 12.0 }
     let body_gap: f32 = if phone { 12.0 } else { 16.0 }
     let busy = s.prefs.pending
@@ -47,7 +47,7 @@ priv fn tp_device_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
 }
 
 priv fn tp_host_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let view = state.ThreadPrefs.projection(s.thread_prefs)
     let header_gap: f32 = if phone { 10.0 } else { 12.0 }
     let body_gap: f32 = if phone { 12.0 } else { 16.0 }
@@ -131,7 +131,7 @@ priv fn tp_host_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) 
 }
 
 pub fn thread_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let phone = compact(s.surface, v.width())
     v.col("threads", ui.Box { gap: 0.0 }) { mut v =>
         if !phone {
@@ -165,7 +165,7 @@ pub fn thread_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
 
 priv fn tp_choice_option(s: Model, mut v: ui.View<Msg>, field: str, index: u64,
     id: str, label: str, selected: bool, revision: u64) {
-    let t = s.theme
+    let t = page_theme(s)
     let phone = compact(s.surface, v.width())
     v.col_at("option", index, ui.Box {}) { mut v =>
         action(mut v, "pick", label, label, t, ActionStyle {
@@ -178,7 +178,7 @@ priv fn tp_choice_option(s: Model, mut v: ui.View<Msg>, field: str, index: u64,
 pub fn thread_prefs_dialogs(s: Model, mut v: ui.View<Msg>) {
     let choice = s.thread_prefs.choice.clone()
     if choice.is_empty() { return }
-    let t = s.theme
+    let t = page_theme(s)
     let follow_up = state.thread_prefs_follow_up(s.prefs.local)
     let removal = state.thread_prefs_remove_action(s.prefs.local)
     let title = if choice == "follow-up" { s.catalog.text("Follow-up behavior").to_owned() }

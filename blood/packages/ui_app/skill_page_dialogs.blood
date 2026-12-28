@@ -16,7 +16,7 @@ priv fn sk_picker_option(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, index:
 priv fn sk_picker_dialog(s:Model, mut v:ui.View<Msg>) {
     let p = s.skill_page
     let .Some(pick) = p.picker else { return }
-    let t = s.theme
+    let t = page_theme(s)
     let workspace = s.connection.workspace
     let destinations = state.skill_destinations(workspace, p.discovered)
     let close = Msg.SkillPage(.Picker { pick:.None })
@@ -87,7 +87,7 @@ priv fn sk_picker_dialog(s:Model, mut v:ui.View<Msg>) {
 priv fn sk_delete_dialog(s:Model, mut v:ui.View<Msg>) {
     let p = s.skill_page
     let .Some(skill) = p.confirm_delete else { return }
-    let t = s.theme
+    let t = page_theme(s)
     let body = if skill.linked {
         s.catalog.text("Remove the linked skill “{0}”? Its source folder will not be deleted.").to_owned().replace("{0}", skill.name)
     } else if skill.origin == "external" {
@@ -109,7 +109,7 @@ priv fn sk_delete_dialog(s:Model, mut v:ui.View<Msg>) {
 priv fn sk_view_dialog(s:Model, mut v:ui.View<Msg>) {
     let p = s.skill_page
     let .Some(view) = p.view else { return }
-    let t = s.theme
+    let t = page_theme(s)
     let height = std.f32.max(240.0, std.f32.min(v.height() * 0.7, 576.0))
     let panel = hero.Panel { width:720.0, padding:24.0, gap:12.0, close_button:true }
     sk_modal(s, mut v, "skill-view", view.display_name, t, panel, .SkillPage(.ViewClose)) { mut v =>

@@ -17,7 +17,7 @@ pub fn Model.release_action(mut s:Model, event:ReleaseAction) {
 }
 
 pub fn release_link(s:Model, mut v:ui.View<Msg>, compact_row:bool) {
-    let t=s.theme
+    let t=page_theme(s)
     if !s.releases.visible() { return }
     let label=s.catalog.text("What's New")
     let width:ui.Sizing=if compact_row { .Fixed(32.0) } else { .Fill }
@@ -43,7 +43,7 @@ priv fn release_block(s:Model,mut v:ui.View<Msg>,index:u64) {
     if index>=log.releases.len() || index>=log.notes.len() { return }
     let release=log.releases[index]
     let notes=log.notes[index]
-    let t=s.theme
+    let t=page_theme(s)
     let small=compact(s.surface,v.width())
     v.col_at("entry",index,ui.Box { gap:12.0 }) { mut v =>
         if small {
@@ -90,7 +90,7 @@ pub fn release_history(s:Model,mut v:ui.View<Msg>) {
 }
 
 pub fn whats_new(s:Model,mut v:ui.View<Msg>) {
-    let t=s.theme
+    let t=page_theme(s)
     let spec=hero.Panel { header_icon:.Some(.Sparkles),width:512.0 }
     let small=compact(s.surface,v.width())
     let height=std.f32.max(64.0,std.f32.min(v.height()*0.6,v.height()-174.0))

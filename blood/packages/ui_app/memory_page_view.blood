@@ -22,7 +22,7 @@ priv fn mp_section(mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Them
 
 priv fn mp_row_frame(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str,
     disabled: bool, compact: bool, stack_control: bool, body: (mut ui.View<Msg>) -> ()) {
-    let t = s.theme
+    let t = page_theme(s)
     let pad = if compact {
         ui.Insets { left: 14.0, right: 14.0, top: 11.0, bottom: 11.0 }
     } else {
@@ -58,7 +58,7 @@ priv fn mp_row_frame(s: Model, mut v: ui.View<Msg>, key: str, title: str, descri
 
 priv fn mp_toggle_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str,
     checked: bool, disabled: bool, change: MemoryPageAction) {
-    let t = s.theme
+    let t = page_theme(s)
     let toggle_msg = Msg.MemoryPage(change.clone())
     mp_row_frame(s, mut v, key, title, description, disabled, false, false) { mut v =>
         app_switch(s, mut v, "toggle", title, checked, t, hero.Choice { compact: true, disabled },
@@ -68,7 +68,7 @@ priv fn mp_toggle_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, descr
 
 priv fn mp_option_button(s: Model, mut v: ui.View<Msg>, key: str, title: str, value: str,
     width: f32, disabled: bool, change: MemoryPageAction) {
-    let t = s.theme
+    let t = page_theme(s)
     action(mut v, key, title, value, t, ActionStyle {
         width, height: 36.0, size: 13.0, active: true, disabled, trailing: .Some(.ChevronDown)
     }, Msg.MemoryPage(change.clone()))
@@ -76,7 +76,7 @@ priv fn mp_option_button(s: Model, mut v: ui.View<Msg>, key: str, title: str, va
 
 priv fn mp_model_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, description: str,
     view: state.MemoryModelPickerView, capture: bool, disabled: bool, compact: bool, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let picker_title = title
     let reset_msg = MemoryPageAction.ResetModel { capture }
     let picker_msg = MemoryPageAction.OpenPicker { kind: if capture { "capture-model" } else { "dream-model" } }
@@ -114,7 +114,7 @@ priv fn mp_model_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, descri
 }
 
 priv fn mp_general(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.memory_page.state
     let locked = st.settings_disabled(s.connection, s.prefs)
     let child = locked || !st.settings.enabled
@@ -141,7 +141,7 @@ priv fn mp_general(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn mp_capture(s: Model, mut v: ui.View<Msg>, width: f32, compact: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.memory_page.state
     let locked = st.settings_disabled(s.connection, s.prefs)
     let child = locked || !st.settings.enabled
@@ -216,7 +216,7 @@ priv fn mp_capture(s: Model, mut v: ui.View<Msg>, width: f32, compact: bool) {
 }
 
 priv fn mp_catalog(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.memory_page.state
     mp_section(mut v, "catalog", s.catalog.text("Catalog"), t) { mut v =>
         if !st.can_manage {
@@ -291,7 +291,7 @@ priv fn mp_catalog(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 pub fn memory_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.memory_page.state
     let compact_mode = compact(s.surface, v.width())
     v.col("memory", ui.Box { gap: 0.0 }) { mut v =>

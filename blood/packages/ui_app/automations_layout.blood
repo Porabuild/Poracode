@@ -19,7 +19,6 @@ fn automation_section_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let small=compact(s.surface,v.width())
     let theme=hero.theme.Theme {
         default:if small {t.field} else {t.surface}
-        segment:hero.core.rgba32(if t.is_dark() {0x303034FF} else {0xFFFFFFFF})
         segment_foreground:t.foreground,font_xs:if small {14.0} else {12.0},..t
     }
     hero.tabs(mut v,"sections",rows.view_of(),selected,theme,hero.Tabs {size:.Sm}) {target=>
@@ -64,7 +63,7 @@ fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sm
 
 fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let data = s.automations.data
-    let bg=if s.surface==.Browser {hero.core.rgba32(if t.is_dark() {0x0D0D14FF} else {0xEDEDF1FF})} else {t.background}
+    let bg=sidebar_color(s)
     v.col("sidebar",ui.Box {h:.Fill,gap:0.0,pad:ui.Insets {left:8.0,right:9.0,bottom:8.0},style:v.style(ui.Style {bg:.Some(hero.ink(bg))})}) {mut v=>
         v.row("head",ui.Box {h:.Fixed(28.0),align:.Center,pad:ui.Insets {
             left:if s.surface==.Desktop {78.0} else {0.0},top:if s.surface==.Desktop {9.0} else {4.0}
@@ -173,7 +172,7 @@ pub fn automations_view(s: Model, mut v: ui.View<Msg>) {
     let data = s.automations.data
     let small = compact(s.surface, v.width())
     let collapsed = if v.width() < 890.0 { !s.automations.sidebar_open } else { s.automations.sidebar_hidden }
-    let t = if small { mobile_theme(s.theme) } else { s.theme }
+    let t = if small { phone_theme(s) } else { page_theme(s) }
     let bg = v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
     v.col("automations", ui.Box { h: .Fill, style: bg }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Automations(.Back))

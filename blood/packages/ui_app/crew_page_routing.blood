@@ -44,7 +44,7 @@ priv fn crp_notice_text(s: Model) -> str {
 
 priv fn crp_small_icon_action(s: Model, mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName,
     danger: bool, disabled: bool, move msg: Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let tint = if danger { t.danger } else { hero.core.mix_oklab(t.surface, t.muted, 0.7) }
     let hover = if danger { hero.core.with_alpha(t.danger, 0.10) } else { crp_row_hover(t) }
     let clear = ui.Color.clear()
@@ -317,7 +317,7 @@ priv fn crp_learned_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
 
 priv fn crp_filter_row(s: Model, mut v: ui.View<Msg>, key: str, label: str, state_value: str, paused_or_hidden: bool,
     disabled: bool, is_provider: bool, kind: str, move msg: Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let height: f32 = if is_provider { 32.0 } else { 28.0 }
     let state_label = if state_value == "all" { s.catalog.text("Checked") } else if state_value == "some" { s.catalog.text("Partially checked") } else { s.catalog.text("Unchecked") }
     let clear = ui.Color.clear()
@@ -458,7 +458,7 @@ priv fn crp_filter_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, wid
 priv fn disabled_flag_color(locked: bool) -> bool { locked }
 
 pub fn crew_page_routing_content(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let routing = s.crew_page.routing
     let providers = state.crew_routing_filter_providers(routing, s.connection)
     let (visible, total) = state.crew_routing_filter_counts(providers)
@@ -525,7 +525,7 @@ pub fn crew_page_routing_content(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 pub fn crew_page_routing_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     let title = s.catalog.text("Crossagents")
     modal(s, mut v, "crew-page-routing", title, t, hero.Panel {

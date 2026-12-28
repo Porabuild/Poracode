@@ -1,18 +1,5 @@
 namespace ui_app
 
-pub fn mobile_theme(t: hero.theme.Theme) -> hero.theme.Theme {
-    let dark = t.is_dark()
-    hero.theme.Theme {
-        background: hero.core.rgba32(if dark { 0x000000FF } else { 0xF6F6F9FF })
-        surface: hero.core.rgba32(if dark { 0x1B1B20FF } else { 0xE7E7E9FF })
-        muted: hero.core.rgba32(if dark { 0x9A9FA5FF } else { 0x64686FFF })
-        default: hero.core.rgba32(if dark { 0x19191AFF } else { 0xF9F9FAFF })
-        border: hero.core.rgba32(if dark { 0x303033FF } else { 0xDDDFE3FF })
-        field: hero.core.rgba32(if dark { 0x101010FF } else { 0xF4F4F5FF })
-        field_border_width: 0.0, field_radius: 4.0, ..t
-    }
-}
-
 pub fn workspace_id() -> ui.Id {
     ui.Id.root().child("surface").child("workspace-page")
 }
@@ -97,7 +84,7 @@ priv fn workspace_tabs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 /// The browser uses its own full viewport route below the breakpoint. The
 /// desktop column, panel toolbar and titlebar never participate in its layout.
 pub fn mobile_workspace(s: Model, mut v: ui.View<Msg>) {
-    let t = mobile_theme(s.theme)
+    let t = phone_theme(s)
     v.col("workspace-page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
         workspace_header(s, mut v, t)
         if s.git.files { file_browser(s, mut v, t) }

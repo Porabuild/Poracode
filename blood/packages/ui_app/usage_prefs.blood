@@ -163,7 +163,7 @@ pub fn usage_ui_section_heading(s: Model, mut v: ui.View<Msg>, key: str, label: 
 }
 
 pub fn usage_ui_count_badge(s: Model, mut v: ui.View<Msg>, key: str, text: str) {
-    let t = s.theme
+    let t = page_theme(s)
     let font = ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true }
     let width = std.f32.max(20.0, v.measure_text(text, font) + 12.0)
     v.row(key, ui.Box {
@@ -181,7 +181,7 @@ pub fn usage_ui_count_badge(s: Model, mut v: ui.View<Msg>, key: str, text: str) 
 
 pub fn usage_ui_search_field(s: Model, mut v: ui.View<Msg>, key: str, label: str,
     value: str, width: f32, send: (move str) -> Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let phone = compact(s.surface, v.width())
     let height: f32 = if phone { 40.0 } else { 30.0 }
     let size: f32 = if phone { 15.0 } else { 13.0 }

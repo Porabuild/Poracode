@@ -104,15 +104,15 @@ priv fn crp_tone_colors(t: hero.theme.Theme, role_id: str, is_lead: bool) -> (he
     }
     let tone = protocol.crew_policy_role_tone(role_id, false)
     if tone == "builder" {
-        let color = hero.core.oklch(if t.is_dark() { 0.75 } else { 0.53 }, 0.11, 195.0)
+        let color = hero.core.rgba32(css_swatch(t).project_icon_teal)
         return (color, hero.core.with_alpha(color, 0.13))
     }
     if tone == "reviewer" {
-        let color = hero.core.oklch(if t.is_dark() { 0.74 } else { 0.56 }, 0.19, 345.0)
+        let color = hero.core.rgba32(css_swatch(t).project_icon_pink)
         return (color, hero.core.with_alpha(color, 0.13))
     }
     if tone == "scout" {
-        let color = hero.core.oklch(if t.is_dark() { 0.8 } else { 0.6 }, 0.13, 85.0)
+        let color = hero.core.rgba32(css_swatch(t).project_icon_amber)
         return (color, hero.core.with_alpha(color, 0.13))
     }
     (t.muted, t.overlay)
@@ -137,7 +137,7 @@ priv fn crp_role_pill(mut v: ui.View<Msg>, key: str, text: str, t: hero.theme.Th
 
 priv fn crp_row_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName,
     danger: bool, disabled: bool, move msg: Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let tint = if danger { t.danger } else { hero.core.mix_oklab(t.surface, t.muted, 0.7) }
     let hover = if danger { hero.core.with_alpha(t.danger, 0.10) } else { crp_row_hover(t) }
     let clear = ui.Color.clear()
@@ -182,7 +182,7 @@ priv fn crp_selection_copy(value: protocol.CrewPolicySelection) -> protocol.Crew
 }
 
 priv fn crp_member_summary(s: Model, mut v: ui.View<Msg>, crew: protocol.CrewPolicySaved, index: u64) {
-    let t = s.theme
+    let t = page_theme(s)
     let lead = crew.lead
     let entries = crew.roles.len() + 1
     for j in 0..entries {
@@ -304,7 +304,7 @@ priv fn crp_new_crew_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
 
 pub fn crew_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
     let small = compact(s.surface, v.width())
-    let t = if small { mobile_theme(s.theme) } else { s.theme }
+    let t = if small { phone_theme(s) } else { page_theme(s) }
     let inner_width = std.f32.min(width, 920.0)
     v.col("crew-page", ui.Box { w: .Fill, align: .Center }) { mut v =>
         v.col("inner", ui.Box { w: .Fixed(inner_width), gap: 0.0 }) { mut v =>
@@ -346,7 +346,7 @@ pub fn crew_page_modals(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn crp_delete_dialog(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let id = s.crew_page.state.delete_id.clone()
     let mut_name = ""
     for crew in s.crew_page.state.crews {
@@ -382,7 +382,7 @@ priv fn crp_editor_tabs(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
 }
 
 priv fn crp_model_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, value: str, disabled: bool, move msg: Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let face = ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
     let natural = v.measure_text(value, face)
     let width = std.f32.min(std.f32.max(24.0, std.f32.ceil(natural) + 9.0), 360.0)
@@ -405,7 +405,7 @@ priv fn crp_model_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, val
 }
 
 priv fn crp_effort_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, value: str, disabled: bool, move msg: Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let face = ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true }
     let natural = v.measure_text(value, face)
     let width = std.f32.ceil(natural) + 8.0
@@ -428,7 +428,7 @@ priv fn crp_effort_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, va
 }
 
 priv fn crp_fast_toggle(s: Model, mut v: ui.View<Msg>, key: str, name: str, selected: bool, available: bool, move msg: Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let disabled = !available
     let tint = if selected && available { t.foreground } else { t.muted }
     let hover = hero.core.mix_oklab(t.surface, t.foreground, 0.05)
@@ -451,7 +451,7 @@ priv fn crp_fast_toggle(s: Model, mut v: ui.View<Msg>, key: str, name: str, sele
 
 priv fn crp_editor_member_controls(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, selection: protocol.CrewPolicySelection,
     role: Option<protocol.CrewPolicyRole>, is_lead: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let member_label = if is_lead { s.catalog.text("Lead").to_owned() } else if role is .Some(value) { value.label.clone() } else { "" }
     let provider_opt = if is_lead {
         state.crew_page_find_provider(state.crew_page_lead_providers(s.connection, .Some(editor.draft.lead.clone())), selection.agent_kind, if selection.runtime_variant is .Some(variant) { variant } else { "" })
@@ -510,7 +510,7 @@ priv fn crp_editor_member_controls(s: Model, mut v: ui.View<Msg>, editor: state.
 
 priv fn crp_editor_member_row(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, selection: protocol.CrewPolicySelection,
     role: Option<protocol.CrewPolicyRole>, is_lead: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let member_label = if is_lead { s.catalog.text("Lead").to_owned() } else if role is .Some(value) { value.label.clone() } else { "" }
     let model_label = state.crew_policy_model_label(s.connection.providers, selection)
     let model_name = s.catalog.text("Model for {memberLabel}").to_owned().replace("{memberLabel}", member_label)
@@ -567,7 +567,7 @@ priv fn crp_editor_member_row(s: Model, mut v: ui.View<Msg>, editor: state.CrewP
 }
 
 priv fn crp_fallback_row(s: Model, mut v: ui.View<Msg>, role: protocol.CrewPolicyRole, index: u64, fallback: protocol.CrewPolicySelection, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let model_label = state.crew_policy_model_label(s.connection.providers, fallback)
     v.row_at("fallback", index, ui.Box { h: .Fixed(28.0), gap: 4.0, align: .Center, w: .Fill }) { mut v =>
         let btn_w = std.f32.max(80.0, width - 28.0 - 4.0)
@@ -582,7 +582,7 @@ priv fn crp_fallback_row(s: Model, mut v: ui.View<Msg>, role: protocol.CrewPolic
 }
 
 priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, role: protocol.CrewPolicyRole, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let role_id = role.id.clone()
     let templates = state.crew_policy_ready_role_templates(s.catalog)
     let mut_available_templates = 0u64
@@ -671,7 +671,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
 }
 
 priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, compact_mode: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.crew_page.state
     let waiting = st.waiting_for_host(s.connection)
     let valid = st.editor_valid()
@@ -772,7 +772,7 @@ priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
 }
 
 priv fn crp_editor_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.crew_page.state
     let .Some(editor) = st.editor.clone() else { return }
     let compact_mode = compact(s.surface, v.width())
@@ -834,7 +834,7 @@ priv fn crp_picker_providers(s: Model, editor: state.CrewPageEditor) -> Vec<stat
 }
 
 priv fn crp_picker_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.crew_page.state
     let .Some(editor) = st.editor.clone() else { return }
     let kind = st.picker.clone()
@@ -964,7 +964,7 @@ priv fn crp_picker_modal(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn crp_role_template_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let .Some(editor) = s.crew_page.state.editor.clone() else { return }
     let role_id = s.crew_page.state.template_role_id.clone()
     let templates = state.crew_policy_ready_role_templates(s.catalog)

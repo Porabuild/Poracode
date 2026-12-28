@@ -2,7 +2,7 @@ namespace ui_app
 
 pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
     if index>=s.form.rows.len() {return}
-    let t=s.theme
+    let t=page_theme(s)
     let field=s.form.rows[index]
     let small=compact(s.surface,v.width())
     let max_height=std.f32.max(64.0,v.height()-132.0)
@@ -22,7 +22,7 @@ pub fn choice_dialog(s:Model,mut v:ui.View<Msg>,index:u64) {
 }
 
 priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
-    let t=s.theme
+    let t=page_theme(s)
     let field=s.form.rows[index]
     let label=s.catalog.text(field.label)
     let disabled=s.prefs.pending || field.read_only
@@ -58,7 +58,7 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
 priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
     if index>=s.connection.providers.len() {return}
     let agent=s.connection.providers[index]
-    let t=s.theme
+    let t=page_theme(s)
     v.row("identity",ui.Box {gap:8.0,align:.Center}) {mut v=>
         agent_mark(s,mut v,"icon",agent.kind,20.0,t.foreground)
         hero.text(mut v,"label",agent.name,t,hero.Text {size:16.0,face:ui.FACE_SEMIBOLD})
@@ -79,7 +79,7 @@ priv fn agent_options(s:Model,mut v:ui.View<Msg>,index:u64) {
 
 pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     let d=s.directory
-    let t=s.theme
+    let t=page_theme(s)
     if s.prefs.failed {
         hero.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
@@ -131,7 +131,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
 
 priv fn news_preferences(s:Model,mut v:ui.View<Msg>) {
     let phone=compact(s.surface,v.width())
-    let t=s.theme
+    let t=page_theme(s)
     let revision=s.form.revision
     v.col("news-preferences",ui.Box {gap:1.0,style:v.style(scoped_surface(s,t))}) {mut v=>
         for i in 0..s.form.rows.len() {

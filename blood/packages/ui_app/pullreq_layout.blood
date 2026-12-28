@@ -68,7 +68,7 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 }
 
 priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
-    let bg=if s.surface==.Browser {hero.core.rgba32(if t.is_dark() {0x0D0D14FF} else {0xEDEDF1FF})} else {t.background}
+    let bg=sidebar_color(s)
     v.col("sidebar",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {bottom:8.0},
         style:v.style(ui.Style {bg:.Some(hero.ink(bg))})}) {mut v=>
         list_panel(s,mut v,t,false,false)
@@ -85,7 +85,7 @@ priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
 
 pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
     let small = compact(s.surface, v.width())
-    let t = if small { mobile_theme(s.theme) } else { s.theme }
+    let t = if small { phone_theme(s) } else { page_theme(s) }
     let p = s.pullreq
     let width = v.width()
     let height = v.height()

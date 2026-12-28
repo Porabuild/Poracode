@@ -110,7 +110,13 @@ function background(value) {
 export function paintBoot(dark) {
   try {
     const color = JSON.parse(localStorage.getItem(boot));
-    if (color?.dark === dark && /^#[a-f0-9]{6}$/u.test(color.bg)) background(color.bg);
+    // A cached desktop tint must never flash across the OLED layout.
+    if (
+      color?.dark === dark &&
+      color.compact === matchMedia("(width < 768px)").matches &&
+      /^#[a-f0-9]{6}$/u.test(color.bg)
+    )
+      background(color.bg);
   } catch {
     /* malformed or unavailable cache, wait for the real theme */
   }
@@ -125,7 +131,10 @@ export function applyTheme(port, ink, measures) {
   const fg = "#" + (resolved.foreground >>> 8).toString(16).padStart(6, "0");
   background(bg);
   try {
-    localStorage.setItem(boot, JSON.stringify({ dark: resolved.dark, bg }));
+    localStorage.setItem(
+      boot,
+      JSON.stringify({ dark: resolved.dark, compact: resolved.compact, bg }),
+    );
   } catch {
     /* optional cold launch cache */
   }
@@ -138,6 +147,15 @@ export function applyTheme(port, ink, measures) {
     if (value) root.style.setProperty(name, value);
     else root.style.removeProperty(name);
   };
+  // Only the generated color structure crosses the bridge. No authored
+  // style text or token names are taken from the host or a stored document.
+  for (const [name, packed] of Object.entries(resolved.paint)) {
+    const key = "--" + name.replaceAll("_", "-");
+    if (key === "--foreground" || key.startsWith("--hairline")) continue;
+    root.style.setProperty(key, "#" + (packed >>> 0).toString(16).padStart(8, "0"));
+  }
+  root.style.setProperty("--right-panel-sheet-bg", "var(--right-panel)");
+  root.style.setProperty("--backdrop", "var(--backdrop-scrim)");
   const full = resolved.width === "full",
     wide = resolved.width === "wide";
   optional("--poracode-chat-max-width", full ? "100%" : wide ? "1160px" : "");

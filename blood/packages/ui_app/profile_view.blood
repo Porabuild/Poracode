@@ -35,41 +35,15 @@ priv fn pv_clear_style(t: hero.theme.Theme, r:f32) -> ui.Style {
 }
 
 priv fn pv_avatar_ink(color:str, fallback: hero.core.RgbaColor) -> hero.core.RgbaColor {
-    match color {
-        "oklch(0.62 0.11 245)" => hero.core.oklch(0.62,0.11,245.0)
-        "oklch(0.6 0.14 295)" => hero.core.oklch(0.6,0.14,295.0)
-        "oklch(0.58 0.15 25)" => hero.core.oklch(0.58,0.15,25.0)
-        "oklch(0.6 0.13 150)" => hero.core.oklch(0.6,0.13,150.0)
-        "oklch(0.66 0.13 78)" => hero.core.oklch(0.66,0.13,78.0)
-        "oklch(0.6 0.12 200)" => hero.core.oklch(0.6,0.12,200.0)
-        _ => {
-            if color.starts_with("#") && (color.len() == 4u64 || color.len() == 7u64) {
-                let rgb = protocol.rgb(color)
-                hero.core.rgba32((rgb.r.to_u32() << 24u32) | (rgb.g.to_u32() << 16u32) | (rgb.b.to_u32() << 8u32) | 255u32)
-            } else { fallback }
-        }
-    }
+    if protocol.avatar_ink(color) is .Some(ink) {return hero.core.rgba32(ink)}
+    if protocol.hex_color(color) {rgb_color(protocol.rgb(color))} else {fallback}
 }
 
 priv fn pv_provider_ink(key:str, t:hero.theme.Theme) -> hero.core.RgbaColor {
-    let index = state.profile_provider_color_index(key)
-    match index {
-        0u64 => hero.core.rgba32(0xD97757FF)
-        1u64 => hero.core.rgba32(0x60A5FAFF)
-        2u64 => hero.core.rgba32(0x4D9F8AFF)
-        3u64 => hero.core.rgba32(0xA78BFAFF)
-        4u64 => hero.core.rgba32(0xF59E0BFF)
-        5u64 => hero.core.rgba32(0x34D399FF)
-        6u64 => hero.core.rgba32(0xF472B6FF)
-        7u64 => hero.core.rgba32(0x38BDF8FF)
-        8u64 => hero.core.rgba32(0xFB923CFF)
-        9u64 => hero.core.rgba32(0x818CF8FF)
-        10u64 => hero.core.rgba32(0x2DD4BFFF)
-        11u64 => hero.core.rgba32(0xE879F9FF)
-        12u64 => hero.core.rgba32(0xA3E635FF)
-        13u64 => hero.core.rgba32(0xFB7185FF)
-        _ => t.accent
+    if protocol.series_ink(state.profile_provider_color_index(key)) is .Some(ink) {
+        return hero.core.rgba32(ink)
     }
+    t.accent
 }
 
 priv fn pv_insight_icon(kind:str) -> hero.theme.IconName {
@@ -140,7 +114,7 @@ pub fn profile_overlay(s:Model) -> bool {
 }
 
 fn profile_view(s: Model, mut v: ui.View<Msg>, width:f32) {
-    let t = if compact(s.surface,v.width()) { mobile_theme(s.theme) } else { s.theme }
+    let t = if compact(s.surface,v.width()) { phone_theme(s) } else { page_theme(s) }
     let narrow=width<700.0
     v.col("profile",ui.Box {gap:24.0}) {mut v=>
         pv_toolbar(s,mut v,t,width,narrow)
@@ -149,7 +123,7 @@ fn profile_view(s: Model, mut v: ui.View<Msg>, width:f32) {
 }
 
 fn profile_modals(s: Model, mut v:ui.View<Msg>) {
-    let t = if compact(s.surface,v.width()) { mobile_theme(s.theme) } else { s.theme }
+    let t = if compact(s.surface,v.width()) { phone_theme(s) } else { page_theme(s) }
     if s.profile.dimension_open {pv_breakdown_picker(s,mut v,t);return}
     if s.profile.share_open {profile_share_modal(s,mut v,t);return}
     if s.profile.device_open { pv_device_popover(s, mut v, t, s.profile.device_anchor) }

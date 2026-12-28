@@ -63,7 +63,7 @@ struct CrewMenuTip {
 }
 
 priv fn crew_template_choices(s:Model,mut v:ui.View<Msg>,max_h:f32,phone:bool) {
-    let t=s.theme
+    let t=page_theme(s)
     let list=s.crew_page.templates
     let count=list.len()
     let hit=ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero(),

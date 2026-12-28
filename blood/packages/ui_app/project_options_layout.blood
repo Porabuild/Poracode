@@ -37,24 +37,20 @@ pub fn po_section_list(s: Model) -> Vec<state.ProjectOptionsSection> {
     move items
 }
 
-pub fn po_ink(t: hero.theme.Theme, dark: u32, light: u32) -> hero.core.RgbaColor {
-    hero.core.rgba32(if t.is_dark() { dark } else { light })
-}
-
 pub fn po_page_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
     t.background
 }
 
 pub fn po_compact_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    po_ink(t, 0x000000FF, 0xF1F1F4FF)
+    t.background
 }
 
 pub fn po_border(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    po_ink(t, 0x2D2D31FF, 0xCACACEB3)
+    t.border
 }
 
 priv fn po_sidebar_row_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    po_ink(t,0x1D1D23FF,0xE7E7EBFF)
+    hero.core.rgba32(css_swatch(t).sidebar_row_active)
 }
 
 priv fn po_sidebar_hover(t: hero.theme.Theme) -> hero.core.RgbaColor {
@@ -63,7 +59,7 @@ priv fn po_sidebar_hover(t: hero.theme.Theme) -> hero.core.RgbaColor {
 
 priv fn po_sidebar_nav(s: Model, mut v: ui.View<Msg>, index: u64, section: state.ProjectOptionsSection, active: bool, t: hero.theme.Theme, height: f32, icon_side: f32) {
     let label = project_options_section_label(s, section)
-    let bg = if active { po_sidebar_row_bg(t) } else { hero.core.rgba32(0x00000000) }
+    let bg = if active { po_sidebar_row_bg(t) } else { hero.core.with_alpha(t.foreground,0.0) }
     let ink = if active { t.foreground } else { t.muted }
     v.stack_at("row", index, ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
         let style = ui.Style {
@@ -100,7 +96,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
                     let active = p.section == section
                     let label = project_options_section_label(s, section)
                     v.stack_at("item", idx, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
-                        let bg = if active { po_sidebar_row_bg(t) } else { hero.core.rgba32(0x00000000) }
+                        let bg = if active { po_sidebar_row_bg(t) } else { hero.core.with_alpha(t.foreground,0.0) }
                         let style = ui.Style {
                             bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(po_sidebar_hover(t)))
                             pressed_bg: .Some(hero.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear())
@@ -155,7 +151,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
 }
 
 pub fn po_hairline(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    if t.is_dark() { hero.core.rgba32(0xFFFFFF14) } else { hero.core.rgba32(0x18181B14) }
+    hero.core.with_alpha(t.foreground,hero.core.rgba32(css_swatch(t).hairline_soft).a)
 }
 
 priv fn po_sidebar_footer_nav(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
@@ -187,7 +183,7 @@ priv fn po_sidebar_footer_nav(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
 priv fn po_compact_header(_s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, title: str, back_label: str, back: Msg) {
     v.row("compact-header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 } }) { mut v =>
         v.stack("back", ui.Box { w: .Hug, h: .Fixed(44.0) }) { mut v =>
-            let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(hero.core.rgba32(0x18181B0F))), pad: ui.Insets.zero(), radius: 22.0 }
+            let style = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(po_sidebar_hover(t))), pad: ui.Insets.zero(), radius: 22.0 }
             v.button_box("action", back_label, .Fill, .Fill, v.style(style), back.clone())
             v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 10.0 } }) { mut v =>
                 v.decorative()
@@ -209,7 +205,7 @@ priv fn po_compact_index(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 let section = items[idx]
                 let label = project_options_section_label(s, section)
                 v.stack_at("row", idx, ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
-                    let bg = if t.is_dark() { hero.core.rgba32(0x1B1B20FF) } else { hero.core.rgba32(0xE7E7E9FF) }
+                    let bg = t.surface
                     let style = ui.Style { bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(bg)), pressed_bg: .Some(hero.ink(po_sidebar_hover(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 8.0 }
                     v.button_box("action", label, .Fill, .Fill, v.style(style), .ProjectOptions(.Section { section }))
                     v.row("content", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
@@ -280,9 +276,9 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
         !options.relocate_open && !(options.repos.any {row=>row.confirm_remove}) {
         v.key(.Escape,ui.Mods {},if small && options.compact_section {Msg.ProjectOptions(.Back)} else {Msg.ProjectOptions(.Close)})
     }
-    let base = s.theme
+    let base = page_theme(s)
     if small {
-        let t = mobile_theme(base)
+        let t = phone_theme(s)
         v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_compact_bg(t))) }) }) { mut v =>
             if s.project_options.compact_section { po_compact_section(s, mut v, t) }
             else { po_compact_index(s, mut v, t) }

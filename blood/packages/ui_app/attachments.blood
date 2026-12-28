@@ -182,7 +182,7 @@ pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) 
 }
 
 pub fn attachment_menu(s:Model,mut v:ui.View<Msg>) {
-    let t=s.theme
+    let t=page_theme(s)
     if s.media.preview!=0 {
         modal(s,mut v,"preview",s.catalog.text("Preview"),t,hero.Panel {width:840.0},.Media(.Close)) {mut v=>
             let height=std.f32.max(96.0,v.height()-156.0)

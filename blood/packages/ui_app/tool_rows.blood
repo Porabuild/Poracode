@@ -38,7 +38,7 @@ priv fn more(s: Model, mut v: ui.View<Msg>, index: u64) {
 }
 
 priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.ToolView, body: protocol.DisplayBody) {
-    let t = s.theme
+    let t = page_theme(s)
     for i in 0..body.blocks.len() {
         let block = body.blocks[i]
         v.col_at("result", i, ui.Box { gap: 5.0 }) { mut v =>
@@ -78,7 +78,7 @@ priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.To
 }
 
 priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
-    let t = s.theme
+    let t = page_theme(s)
     if tool.plan is .Some(plan) {
         full_text(mut v, "plan", plan.markdown, false,t)
         full_text(mut v, "other", plan.extra, true,t)
@@ -119,7 +119,7 @@ priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Ite
 }
 
 pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     if tool.workflow() is .Some(advice) && advice.workflow is .Some(plan) {
         let label = if plan.description.is_empty() { "Workflow" } else { plan.description }

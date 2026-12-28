@@ -57,6 +57,9 @@ def find_commands():
 def domains():
     for script in ("defaults.mjs", "zone-data.mjs", "case-ranges.mjs"):
         subprocess.run(["node", str(ROOT / "scripts" / script)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["node", str(ROOT / "scripts/extract-theme-tokens.mjs"), "--check"],
+                   cwd=REPO, check=True)
+    subprocess.run([sys.executable, str(ROOT / "upstream/check.py")], cwd=REPO, check=True)
     return json.loads(subprocess.check_output(
         ["node", str(ROOT / "scripts/reference.mjs")], cwd=REPO, text=True))
 
@@ -110,6 +113,21 @@ def sources(reference, translations):
     return ir, entries
 
 
+THEME_LITERAL = re.compile(
+    r"(?i)\b0x[\da-f_]{6,8}(?:u32)?\b|#[\da-f]{3,8}\b|\boklcha?\s*\("
+    r"|\b(?:ui\.Color\.srgb|hero\.core\.rgba32|protocol\.rgb)\s*\(\s*\d"
+)
+HERO_ADAPTERS = {"controls.blood", "dialog_controls.blood", "panels.blood", "appearance_theme.blood"}
+
+
+def audit_ui_tokens(name, code, label):
+    for line, text in enumerate(code.splitlines(), 1):
+        if THEME_LITERAL.search(text.partition("//")[0]):
+            yield f"hand-set theme color in {label}:{line}, use the generated CSS role"
+        if re.search(r"UPSTREAM\(bloodheroui/", text) and name not in HERO_ADAPTERS:
+            yield f"move the HeroUI workaround at {label}:{line} to a shared adapter"
+
+
 def audit_packages(providers):
     findings = libraries.audit(ROOT)
     literals = "|".join(re.escape(name) for name in sorted(providers, key=len, reverse=True))
@@ -130,6 +148,8 @@ def audit_packages(providers):
                 findings.append(f"portable package must declare caps: [] in {label}")
             if re.search(r"\b(?:extern\s+service|std\.(?:os|sys|ffi|Unsafe)\b|shell_desktop|transport_native)", code):
                 findings.append(f"OS dependency in portable code: {label}")
+        if pkg == "ui_app" and not path.name.endswith("_tests.blood"):
+            findings.extend(audit_ui_tokens(path.name, code, label))
         for n, line in enumerate(code.splitlines(), 1):
             # The cursor key is the protocol's paging and terminal position.
             clean = re.sub(r'(\b(?:field|opt_field|opt_u64|u64_or|get_view|str_or)\()"cursor"', r'\1""', line)

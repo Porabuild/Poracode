@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn terminal_reset_button(s:Model,mut v:ui.View<Msg>,key:str,name:str,text:str,disabled:bool,move msg:Msg) {
-    let t=s.theme
+    let t=page_theme(s)
     let face=ui.Font {size_pt:t.font_xs,face:ui.FACE_MEDIUM,explicit_face:true}
     let w=std.f32.ceil(advance(s,mut v,text,face))+24.0
     let style=ui.Style {
@@ -94,7 +94,7 @@ priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:
 }
 
 priv fn terminal_font_row(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
-    let t=s.theme
+    let t=page_theme(s)
     let prefs=s.terminal_prefs
     let picker=prefs.picker
     let disabled=s.prefs.pending
@@ -142,7 +142,7 @@ pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
     if compact(s.surface,v.width()) && terminal_choice_sheet(s,mut v) {return}
     let picker=s.terminal_prefs.picker
     if !picker.open {return}
-    let t=s.theme
+    let t=page_theme(s)
     let default_label=s.catalog.text("Default").to_owned()
     let family=s.terminal_prefs.values.font_family.clone()
     let options=s.terminal_prefs.fonts.filtered(family,default_label,picker.filter)

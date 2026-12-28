@@ -40,6 +40,11 @@ pub enum AppearanceAction {
 }
 
 pub struct AppearanceUi {
+    pub phone:bool=false
+    /// The offscreen native renderer can project the desktop owner's
+    /// material without acquiring its session or local privileges.
+    pub capture_material:bool=false
+    pub css:protocol.ThemeDefaults=protocol.theme_defaults(.Electron,true,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)
     pub editor_trigger:ui.Id=ui.Id.none()
     pub faces:u8=0
     pub sidebar_color:Option<hero.core.RgbaColor> = .None

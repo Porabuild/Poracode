@@ -133,7 +133,7 @@ priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, comp
 }
 
 pub fn po_row_surface(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    if t.is_dark() { hero.core.rgba32(0x1B1B20FF) } else { hero.core.rgba32(0xE7E7E9FF) }
+    t.surface
 }
 
 priv fn po_repo_field(mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {

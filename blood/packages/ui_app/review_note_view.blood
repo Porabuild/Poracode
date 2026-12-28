@@ -55,10 +55,10 @@ priv fn note_editor(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     if !matches_note(editor,s.git.repo) {return}
     let generation=editor.generation
     let disabled=s.connection.phase!=.Live || s.git.repo.loading || s.git.repo.dirty || editor.doc.value().trim_view().is_empty()
-    let field=hero.theme.Theme {background:s.theme.background,surface:s.theme.surface,default:s.theme.default,..t}
+    let field=hero.theme.Theme {background:page_theme(s).background,surface:page_theme(s).surface,default:s.theme.default,..t}
     let height=note_editor_height(compact(s.surface,v.width()))
     v.col_at("annotation",generation,ui.Box {h:.Fixed(height),gap:13.0,pad:ui.Insets {left:12.0,right:12.0,top:10.0,bottom:9.0},
-        style:v.style(ui.Style {bg:.Some(hero.ink(s.theme.background))})}) {mut v=>
+        style:v.style(ui.Style {bg:.Some(hero.ink(page_theme(s).background))})}) {mut v=>
         v.col("field",ui.Box {h:.Fixed(80.0)}) {mut v=>
             secondary_area(mut v,"comment",s.catalog.text("Review comment"),s.catalog.text("Leave a comment"),editor.doc,80.0,field) {move change=>
                 .ReviewNote(.Edit {generation,change:move change})

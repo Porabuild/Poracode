@@ -64,7 +64,7 @@ fn tree_fit_head(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> s
 
 priv fn tree_choose_button(s: Model, mut v: ui.View<Msg>, value: str, disabled: bool, phone: bool,
     h: f32, text_w: f32, field_w: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let dark = t.is_dark()
     let fill = settings_field_fill(t)
     let hover = control_tint(t.surface, t.foreground, 0.09)
@@ -118,13 +118,11 @@ priv fn tree_choose_button(s: Model, mut v: ui.View<Msg>, value: str, disabled: 
 }
 
 priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f32, move msg: Msg) {
-    let t = s.theme
-    let fill = if t.is_dark() { control_tint(t.surface, t.foreground, 0.12) }
-        else { control_tint(t.surface, hero.core.rgba32(0x000000FF), 0.11) }
-    let hover = if t.is_dark() { control_tint(t.surface, t.foreground, 0.17) }
-        else { control_tint(t.surface, hero.core.rgba32(0x000000FF), 0.16) }
-    let pressed = if t.is_dark() { control_tint(t.surface, t.foreground, 0.20) }
-        else { control_tint(t.surface, hero.core.rgba32(0x000000FF), 0.20) }
+    let t = page_theme(s)
+    let p = s.appearance_ui.css.paint
+    let fill = css_over(t.surface, hero.core.rgba32(p.button_bg))
+    let hover = css_over(t.surface, hero.core.rgba32(p.button_bg_hover))
+    let pressed = css_over(t.surface, hero.core.rgba32(p.button_bg_pressed))
     let style = ui.Style {
         bg: .Some(hero.ink(fill))
         hover_bg: .Some(hero.ink(if disabled { fill } else { hover }))
@@ -147,7 +145,7 @@ priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f3
 }
 
 priv fn tree_wsl_input(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f32, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let fill = settings_field_fill(t)
     let draft = s.tree_prefs.wsl_draft.clone()
     let label = s.catalog.text("Worktree base folder")
@@ -206,7 +204,7 @@ priv fn tree_base_folder_field(s: Model, mut v: ui.View<Msg>, is_wsl: bool, valu
 }
 
 pub fn tree_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let phone = compact(s.surface, v.width())
     let view = s.tree_prefs.view()
     let pad_x = row_padding(s, phone).left

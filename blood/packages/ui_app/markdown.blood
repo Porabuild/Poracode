@@ -11,16 +11,16 @@ priv fn rich_revision(s:Model,item:u64) -> u64 {
 }
 
 priv fn code_ink(t: hero.theme.Theme, tone: state.Highlight) -> hero.core.RgbaColor {
-    let dark = t.is_dark()
+    let p=css_swatch(t)
     match tone {
-        .Keyword => hero.core.rgba32(if dark { 0xFF7B72FF } else { 0xCF222EFF })
-        .Type | .Call => hero.core.rgba32(if dark { 0xD2A8FFFF } else { 0x6639BAFF })
-        .Name | .Number => hero.core.rgba32(if dark { 0x79C0FFFF } else { 0x0550AEFF })
-        .Quoted => hero.core.rgba32(if dark { 0xA5D6FFFF } else { 0x0A3069FF })
-        .Property => hero.core.rgba32(if dark { 0xFFA657FF } else { 0x953800FF })
-        .Muted => t.muted
+        .Keyword => hero.core.rgba32(p.syntax_keyword)
+        .Type | .Call => hero.core.rgba32(p.syntax_entity)
+        .Name | .Number => hero.core.rgba32(p.syntax_constant)
+        .Quoted => hero.core.rgba32(p.syntax_string)
+        .Property => hero.core.rgba32(p.syntax_variable)
+        .Muted => hero.core.rgba32(p.syntax_comment)
         .Added => t.success, .Removed => t.danger
-        _ => hero.core.rgba32(if dark { 0xE6EDF3FF } else { 0x1F2328FF })
+        _ => hero.core.rgba32(p.syntax_text)
     }
 }
 
@@ -173,7 +173,7 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
 }
 
 priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.RichBlock, item: u64, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     let side: f32 = if small || (s.surface != .Desktop && s.coarse_pointer) { 44.0 } else { 24.0 }
     let size = markdown_base(s,item) * 0.875
@@ -256,7 +256,7 @@ priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, 
     let rows = block.lines.len() / block.columns
     let w = std.f32.max(1.0,width / block.columns.to_f32() - 12.0)
     for r in 0..rows {
-        let bg = if r == 0 { s.theme.default } else if r % 2 == 0 { s.theme.background } else { s.theme.surface }
+        let bg = if r == 0 { s.theme.default } else if r % 2 == 0 { page_theme(s).background } else { page_theme(s).surface }
         v.row_ix(r,ui.Box { style:v.style(ui.Style { bg:.Some(hero.ink(bg)),clip_children:true }) }) { mut v =>
             for col in 0..block.columns {
                 let line = r * block.columns + col

@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.memory_page.state
     let .Some(editor) = st.editor.clone() else { return }
     let compact_mode = compact(s.surface, v.width())
@@ -68,7 +68,7 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn mp_picker_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.memory_page.state
     let kind = st.picker.clone()
     let compact_mode = compact(s.surface, v.width())

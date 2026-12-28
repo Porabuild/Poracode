@@ -76,7 +76,7 @@ priv fn link_key(w:state.SidebarLinks,i:u64,move e:ui.InputEvent) -> ui.Reply<Ms
 }
 
 priv fn pin_row(s:Model,mut v:ui.View<Msg>,i:u64) {
-    let t=s.theme
+    let t=page_theme(s)
     let row=s.links.all[i]
     let clear=ui.Color.clear()
     let style=v.style(ui.Style {
@@ -120,7 +120,7 @@ priv fn pin_row(s:Model,mut v:ui.View<Msg>,i:u64) {
 }
 
 pub fn sidebar_selector(s:Model,mut v:ui.View<Msg>) {
-    let t=s.theme
+    let t=page_theme(s)
     let limit=std.f32.min(384.0,v.height()*0.55)
     hero.popover(mut v,"sidebar-links",popover_theme(s,t),hero.Popover {
         width:288.0,height:limit+92.0,padding:6.0,anchor:s.pin_selector.anchor,placement:.BottomEnd,offset:6.0

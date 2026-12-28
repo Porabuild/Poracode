@@ -16,10 +16,10 @@
 }
 html,
 body {
-  background: #09090b;
-  color: #fafafa;
+  background: var(--blood-window, var(--content-background));
+  color: var(--blood-ink, var(--foreground));
   font:
-    14px Geist,
+    var(--text-sm) Geist,
     system-ui,
     sans-serif;
   margin: 0;
@@ -38,22 +38,13 @@ body {
     16px Geist,
     system-ui,
     sans-serif;
+  color: var(--field-foreground, var(--foreground));
   padding-inline: 12px;
 }
 #error {
   position: fixed;
   inset: 20%;
   white-space: pre-wrap;
-}
-html.light {
-  &,
-  & body {
-    background: white;
-    color: #09090b;
-  }
-  #surface input {
-    color: #09090b;
-  }
 }
 #surface textarea {
   position: absolute;
@@ -77,8 +68,9 @@ html.light {
   outline: none;
   scrollbar-width: thin;
 }
+#surface input::placeholder,
 #surface textarea::placeholder {
-  color: color-mix(in oklab, currentColor 65%, transparent);
+  color: var(--field-placeholder);
 }
 @media (width < 768px) {
   #surface textarea {
@@ -111,7 +103,7 @@ html.light {
 #surface textarea[data-commit] {
   padding: 8px 12px;
   font:
-    16px/24px Geist,
+    var(--text-base) / var(--text-base--line-height) Geist,
     system-ui,
     sans-serif;
   scrollbar-width: none;
@@ -124,16 +116,11 @@ html.light {
     monospace;
   font-variant-ligatures: none;
   tab-size: 4;
-  color: #d4d4d4;
-}
-html.light {
-  #surface textarea[data-editor] {
-    color: #242424;
-  }
+  color: var(--syntax-text);
 }
 :root:not([data-compact-layout]) #surface textarea[data-commit] {
   font:
-    14px/20px Geist,
+    var(--text-sm) / var(--text-sm--line-height) Geist,
     system-ui,
     sans-serif;
   padding: 10px 12px;
@@ -157,14 +144,6 @@ html.light {
   display: block;
   pointer-events: none;
   object-fit: contain;
-}
-
-html,
-html body,
-html.light,
-html.light body {
-  background: var(--blood-window, #09090b);
-  color: var(--blood-ink, #fafafa);
 }
 #surface input,
 #surface textarea {

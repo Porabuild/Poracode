@@ -109,6 +109,17 @@ def web():
         for asset in (ROOT / "packages/app_web/browser").iterdir():
             if asset.is_file():
                 shutil.copyfile(asset, stage / asset.name)
+        # Keep the startup palette in the existing hashed stylesheet. The manifest
+        # and HTML use the same fallback before JS can choose a system theme.
+        colors = stage / "theme-defaults.css"
+        defaults = colors.read_text()
+        startup = re.search(r"--content-background: (#[a-f0-9]{6});", defaults)[1]
+        colors.unlink()
+        style = stage / "app.css"
+        style.write_text(defaults + style.read_text())
+        for name in ("index.html", "manifest.webmanifest"):
+            template = stage / name
+            template.write_text(template.read_text().replace("__BOOT_COLOR__", startup))
         version = json.loads((REPO / "protocol/remote/v3/generated/inventory.json").read_text())["protocolVersion"]
         app = stage / "app.js"
         target = "extension" if os.environ.get("PORACODE_BUILD_TARGET") == "extension" else "web"

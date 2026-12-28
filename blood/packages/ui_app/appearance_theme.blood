@@ -10,10 +10,22 @@ priv fn packed_channels(color:hero.core.RgbaColor) -> protocol.Rgb {
     protocol.Rgb {r:(n>>24).to_u8(),g:((n>>16)&255u32).to_u8(),b:((n>>8)&255u32).to_u8()}
 }
 
-/// CSS neutral controls use the foreground over the containing surface.
-/// Resolve against the actual parent in sRGB before the linear GPU pass.
+/// CSS color-mix with transparent retains the ink's hue in OKLab. The
+/// browser then composites that result over the actual parent in display
+/// sRGB. Supply the precomposited swatch to the linear GPU and Canvas paths.
 pub fn control_tint(base:hero.core.RgbaColor,ink:hero.core.RgbaColor,amount:f64) -> hero.core.RgbaColor {
-    rgb_color(protocol.mix_rgb(packed_channels(ink),packed_channels(base),amount))
+    let source=hero.core.mix_oklab(hero.core.with_alpha(ink,0.0),ink,amount.to_f32())
+    css_over(base,source)
+}
+
+fn css_over(base:hero.core.RgbaColor,ink:hero.core.RgbaColor) -> hero.core.RgbaColor {
+    if ink.a<=0.0 {return base}
+    if ink.a>=1.0 {return ink}
+    rgb_color(protocol.mix_rgb(packed_channels(ink),packed_channels(base),ink.a.to_f64()))
+}
+
+fn css_swatch(t:hero.theme.Theme) -> protocol.ThemePaint {
+    default_paint(t.is_dark())
 }
 
 /// CSS hairlines blend in sRGB. Resolve the color on the known parent
@@ -28,6 +40,77 @@ priv fn rgb_alpha(c:protocol.Rgb,a:u8) -> hero.core.RgbaColor {
     hero.core.rgba32((c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|a.to_u32())
 }
 
+/// Keep renderer roles distinct. A page, an elevated card and a detached
+/// overlay never share an implicit fill just because their neutrals are close.
+pub fn theme_surface(surface:Surface,compact_layout:bool) -> protocol.ThemeSurface {
+    if surface==.Desktop {.Electron} else if surface==.Browser && compact_layout {.MobilePwa} else {.DesktopPwa}
+}
+
+fn default_paint(dark:bool) -> protocol.ThemePaint {
+    protocol.theme_paint(.Electron,dark)
+}
+
+pub fn palette(dark:bool,context:protocol.ThemeSurface=protocol.ThemeSurface.Electron,
+    density:str="comfortable",contrast:u64=100) -> hero.theme.Theme {
+    let source=protocol.theme_defaults(context,dark,density,contrast)
+    resolved_palette(source,dark,contrast)
+}
+
+priv fn resolved_palette(source:protocol.ThemeDefaults,dark:bool,contrast:u64) -> hero.theme.Theme {
+    let t=if dark {hero.theme.Theme.dark()} else {hero.theme.Theme.light()}
+    let p=source.paint
+    let m=source.metrics
+    t.background=hero.core.rgba32(p.background)
+    t.foreground=hero.core.rgba32(p.foreground)
+    t.muted=hero.core.rgba32(p.muted)
+    t.scrollbar=hero.core.rgba32(p.scrollbar)
+    t.surface=hero.core.rgba32(p.surface)
+    t.surface_foreground=t.foreground
+    t.surface_secondary=hero.core.rgba32(p.surface_secondary)
+    t.surface_tertiary=hero.core.rgba32(p.surface_tertiary)
+    t.overlay=hero.core.rgba32(p.overlay)
+    t.overlay_foreground=hero.core.rgba32(p.overlay_foreground)
+    t.overlay_hairline=t.overlay
+    t.segment=hero.core.rgba32(p.segment)
+    t.segment_foreground=t.foreground
+    t.default=hero.core.rgba32(p.default)
+    t.default_foreground=hero.core.rgba32(p.default_foreground)
+    t.default_hover=.Some(hero.core.rgba32(p.default_hover))
+    t.fill=t.default
+    t.fill_hover=hero.core.rgba32(p.default_hover)
+    t.accent=hero.core.rgba32(p.accent)
+    t.accent_foreground=hero.core.rgba32(p.accent_foreground)
+    t.success=hero.core.rgba32(p.success)
+    t.success_foreground=hero.core.rgba32(p.success_foreground)
+    t.warning=hero.core.rgba32(p.warning)
+    t.warning_foreground=hero.core.rgba32(p.warning_foreground)
+    t.danger=hero.core.rgba32(p.danger)
+    t.danger_foreground=hero.core.rgba32(p.danger_foreground)
+    t.field=hero.core.rgba32(p.field_background)
+    t.field_foreground=hero.core.rgba32(p.field_foreground)
+    t.field_placeholder=hero.core.rgba32(p.field_placeholder)
+    t.field_border=hero.core.rgba32(p.field_border)
+    t.border=hero.core.rgba32(p.border)
+    t.separator=hero.core.rgba32(p.separator)
+    t.focus=hero.core.rgba32(p.focus_ring)
+    t.link=hero.core.rgba32(p.link)
+    t.backdrop=hero.core.rgba32(p.backdrop_scrim)
+    t.font_xs=m.text_xs.size
+    t.font_sm=m.text_sm.size
+    t.font_md=m.text_base.size
+    t.font_lg=m.text_lg.size
+    t.radius=m.radius
+    t.field_radius=m.field_radius
+    t.border_width=m.card_border
+    t.field_border_width=m.card_border
+    t.spacing=m.unit
+    if contrast!=protocol.INTERFACE_CONTRAST_DEFAULT {
+        let (_,alpha,_)=source.lines
+        t.border=control_tint(hero.core.rgba32(p.content_background),t.foreground,alpha/100.0)
+    }
+    t
+}
+
 pub fn appearance_dark(s:Model) -> bool {
     protocol.resolve_theme_dark(s.appearance.mode,s.appearance_ui.system_dark)
 }
@@ -36,66 +119,150 @@ pub fn appearance_remote(s:Model) -> bool {
     s.surface!=.Desktop || s.remote_session
 }
 
+/// Settings density changes row padding. Normalize its relative step for
+/// controls using the HeroUI spacing scale, keeping CSS typography fixed.
 pub fn appearance_spacing(density:str) -> f32 {
-    match density {
-        "compact"=>3.4, "spacious"=>4.8, _=>4.0
+    let base=protocol.theme_metrics(.Electron,"comfortable")
+    let chosen=protocol.theme_metrics(.Electron,density)
+    base.unit*chosen.settings_row_px/base.settings_row_px
+}
+
+/// Authored themes share colorMath.ts's encoded RGB contrast derivations.
+/// CSS two-color mixtures use OKLab. Alpha washes are composited separately.
+priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bool) {
+    let tokens=protocol.theme_tokens(source,dark)
+    let fg=rgb_color(tokens.foreground)
+    let base=rgb_color(tokens.surface)
+    p.background=tokens.background.rgba()
+    p.content_background=tokens.content.rgba()
+    p.foreground=tokens.foreground.rgba()
+    p.surface=tokens.surface.rgba()
+    p.content_surface_fill=tokens.panel.rgba()
+    p.composer_surface=tokens.composer.rgba()
+    p.surface_secondary=hero.core.mix_oklab(base,fg,0.08).packed()
+    p.surface_tertiary=hero.core.mix_oklab(base,fg,0.15).packed()
+    let overlay=hero.core.mix_oklab(base,fg,if dark {0.02} else {0.07})
+    p.overlay=overlay.packed()
+    p.overlay_foreground=p.foreground
+    p.popover_surface=hero.core.with_alpha(overlay,hero.core.rgba32(p.popover_surface).a).packed()
+    p.muted=tokens.muted.rgba()
+    p.overlay_muted=protocol.mix_rgb(tokens.muted,tokens.foreground,0.75).rgba()
+    p.modal_muted=p.overlay_muted
+    p.scrollbar=hero.core.with_alpha(rgb_color(tokens.muted),0.60).packed()
+    p.default=hero.core.mix_oklab(base,fg,if dark {0.14} else {0.18}).packed()
+    p.default_hover=hero.core.mix_oklab(hero.core.rgba32(p.default),fg,0.04).packed()
+    p.default_foreground=p.foreground
+    p.accent=tokens.accent.rgba()
+    p.accent_foreground=tokens.accent_foreground.rgba()
+    p.info=p.accent
+    p.link=p.accent
+    p.field_background=hero.core.with_alpha(fg,hero.core.rgba32(p.field_background).a).packed()
+    p.field_foreground=p.foreground
+    p.field_placeholder=tokens.field_placeholder.rgba()
+    p.field_border=rgb_alpha(tokens.border,179).packed()
+    p.segment=p.surface
+    p.border=tokens.border.rgba()
+    p.separator=rgb_alpha(tokens.border,191).packed()
+    p.sidebar_background=tokens.sidebar.rgba()
+    p.sidebar_bg=p.sidebar_background
+    p.window_header_background=p.sidebar_bg
+    p.sidebar_panel_background=tokens.sidebar_base.rgba()
+    p.sidebar_row_active=tokens.active.rgba()
+    p.right_panel=if dark {hero.core.mix_oklab(rgb_color(tokens.sidebar),rgb_color(tokens.panel),0.32).packed()} else {p.sidebar_bg}
+    p.focus_ring=hero.core.with_alpha(fg,hero.core.rgba32(p.focus_ring).a).packed()
+    p.row_hover=hero.core.with_alpha(fg,hero.core.rgba32(p.row_hover).a).packed()
+    p.row_active=hero.core.with_alpha(fg,hero.core.rgba32(p.row_active).a).packed()
+    p.sidebar_row_hover=hero.core.with_alpha(fg,hero.core.rgba32(p.sidebar_row_hover).a).packed()
+    p.switch_track=if dark {hero.core.mix_oklab(base,fg,0.30).packed()}
+        else {protocol.mix_rgb(tokens.surface,tokens.foreground,0.40).rgba()}
+    p.dialog_icon_default_bg=p.default
+    p.dialog_icon_default_fg=p.foreground
+    p.dialog_icon_accent_bg=hero.core.with_alpha(hero.core.rgba32(p.accent),hero.core.rgba32(p.dialog_icon_accent_bg).a).packed()
+    p.dialog_icon_accent_fg=hero.core.mix_oklab(hero.core.rgba32(p.accent),fg,0.35).packed()
+    p.button_fg=p.foreground
+    if dark {
+        p.button_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.button_bg).a).packed()
+        p.button_bg_hover=hero.core.with_alpha(fg,hero.core.rgba32(p.button_bg_hover).a).packed()
+        p.button_bg_pressed=hero.core.with_alpha(fg,hero.core.rgba32(p.button_bg_pressed).a).packed()
+    }
+    p.inline_alert_danger_fg=hero.core.mix_oklab(hero.core.rgba32(p.danger),fg,0.30).packed()
+    p.inline_alert_success_fg=hero.core.mix_oklab(hero.core.rgba32(p.success),fg,0.30).packed()
+    p.inline_alert_warning_fg=hero.core.mix_oklab(hero.core.rgba32(p.warning),fg,0.30).packed()
+    let info=hero.core.rgba32(p.info)
+    p.inline_alert_info_fg=hero.core.mix_oklab(info,fg,0.45).packed()
+    p.inline_alert_info_bg=hero.core.with_alpha(info,hero.core.rgba32(p.inline_alert_info_bg).a).packed()
+    p.inline_alert_info_border=hero.core.with_alpha(info,hero.core.rgba32(p.inline_alert_info_border).a).packed()
+}
+
+pub fn appearance_theme(s:Model) -> protocol.ThemeDefaults {
+    let dark=appearance_dark(s)
+    let source=protocol.theme_defaults(theme_surface(s.surface,s.appearance_ui.phone),dark,s.appearance.density,s.appearance.contrast)
+    if s.appearance.preset!=protocol.DEFAULT_THEME_ID {
+        let active=s.appearance.current_theme()
+        if active.id!=protocol.DEFAULT_THEME_ID {
+            if dark {authored_paint(mut source.paint,active.dark,true)}
+            else {authored_paint(mut source.paint,active.light,false)}
+            source.paint.apply_hairlines(source.lines)
+        }
+    }
+    move source
+}
+
+pub fn Model.theme_viewport(mut s:Model,width:f32) -> bool {
+    let small=compact(s.surface,width)
+    if small==s.appearance_ui.phone {return false}
+    s.appearance_ui.phone=small
+    s.apply_theme()
+    true
+}
+
+pub fn Model.apply_theme(mut s:Model) {
+    let source=appearance_theme(s)
+    let t=resolved_palette(source,appearance_dark(s),s.appearance.contrast)
+    t.spacing=appearance_spacing(s.appearance.density)
+    s.theme=t
+    s.appearance_ui.css=move source
+    s.appearance_ui.sidebar_color=.None
+    if s.appearance.preset!=protocol.DEFAULT_THEME_ID {
+        s.appearance_ui.sidebar_color=.Some(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_panel_background))
     }
 }
 
-pub fn appearance_theme(s:Model) -> hero.theme.Theme {
-    let dark=appearance_dark(s)
-    let base=palette(dark)
-    let active=s.appearance.current_theme()
-    let density=s.appearance.density
-    let contrast=s.appearance.contrast
-    let spacing=appearance_spacing(density)
-    let t=base
-    t.spacing=spacing
-    if active.id==protocol.DEFAULT_THEME_ID {
-        if contrast!=100 {
-            let value=contrast.to_i64()
-            let weight: f32 = if value>100 {(value-100).to_f64().to_f32()/40.0*0.5} else {(100-value).to_f64().to_f32()/20.0*0.4}
-            let target=if value>100 {base.foreground} else {base.background}
-            t.border=hero.core.mix_oklab(base.border,target,weight)
-            t.separator=hero.core.mix_oklab(base.separator,target,weight)
-            t.field_border=hero.core.mix_oklab(base.field_border,target,weight)
-            t.overlay_hairline=hero.core.mix_oklab(base.overlay_hairline,target,weight)
-        }
-        return t
-    }
-    let p=if dark {active.dark} else {active.light}
-    let tokens=protocol.theme_tokens(p,dark)
-    let border=protocol.contrast_border(tokens.border,tokens.foreground,tokens.background,contrast)
-    let fg=rgb_color(tokens.foreground)
-    let accent=rgb_color(tokens.accent)
-    let surface=rgb_color(tokens.surface)
-    t.background=rgb_color(tokens.background)
-    t.foreground=fg
-    t.muted=rgb_color(tokens.muted)
-    t.scrollbar=hero.core.with_alpha(t.muted,0.6)
-    t.surface=surface
-    t.surface_foreground=fg
-    t.surface_secondary=rgb_color(tokens.surface_secondary)
-    t.surface_tertiary=rgb_color(tokens.surface_tertiary)
-    t.overlay=rgb_color(tokens.overlay)
-    t.overlay_foreground=fg
-    t.overlay_hairline=rgb_alpha(border,191)
-    t.segment=surface
-    t.segment_foreground=fg
-    t.default=rgb_color(tokens.default)
-    t.default_foreground=fg
-    t.accent=accent
-    t.accent_foreground=rgb_color(tokens.accent_foreground)
-    t.field=hero.core.with_alpha(fg,if dark {0.065} else {0.075})
-    t.field_foreground=fg
-    t.field_placeholder=rgb_color(tokens.field_placeholder)
-    t.field_border=rgb_alpha(border,179)
-    t.border=rgb_color(border)
-    t.separator=rgb_alpha(border,191)
-    t.focus=accent
-    t.link=accent
-    t
+/// Most application views paint over the content canvas using an elevated
+/// content-surface card. Fields and switches still have access to raw surface.
+pub fn page_theme(s:Model) -> hero.theme.Theme {
+    let p=s.appearance_ui.css.paint
+    hero.theme.Theme {background:hero.core.rgba32(p.content_background),surface:hero.core.rgba32(p.content_surface_fill),..s.theme}
 }
+
+/// This projection also works in previews rendered before the first resize.
+fn phone_theme(s:Model) -> hero.theme.Theme {
+    let p=if s.appearance_ui.phone || s.appearance.preset!=protocol.DEFAULT_THEME_ID {
+        s.appearance_ui.css.paint.clone()
+    } else {protocol.theme_paint(.MobilePwa,s.theme.is_dark())}
+    let page=hero.core.rgba32(p.content_background)
+    let glass=css_over(page,hero.core.rgba32(p.m_glass_surface))
+    hero.theme.Theme {
+        background:page,surface:hero.core.rgba32(p.m_list_row_surface),default:glass
+        border:css_over(glass,hero.core.rgba32(p.m_glass_border)),..s.theme
+    }
+}
+
+fn drawer_theme(s:Model) -> hero.theme.Theme {
+    let t=page_theme(s)
+    hero.theme.Theme {overlay:t.background,backdrop:hero.core.rgba32(s.appearance_ui.css.paint.drawer_scrim),radius:0.0,..t}
+}
+
+fn right_panel_theme(s:Model) -> hero.theme.Theme {
+    let panel=hero.core.rgba32(s.appearance_ui.css.paint.right_panel)
+    hero.theme.Theme {overlay:panel,..page_theme(s)}
+}
+
+pub fn app_composer_color(s:Model) -> hero.core.RgbaColor {
+    hero.core.rgba32(s.appearance_ui.css.paint.composer_surface)
+}
+
+fn settings_controls(s:Model) -> hero.theme.Theme {page_theme(s)}
 
 pub fn ui_font_stack(s:Model) -> str {
     protocol.resolve_ui_font_stack(s.appearance.ui_font)
@@ -129,38 +296,20 @@ fn badge_style(seed:str,t:hero.theme.Theme,side:f32,colorful:bool) -> ui.Style {
         radius:if side>10.0 {4.0} else {3.0}}
 }
 
-pub fn Model.apply_theme(mut s:Model) {
-    s.theme=appearance_theme(s)
-    s.appearance_ui.sidebar_color=.None
-    if s.appearance.preset!=protocol.DEFAULT_THEME_ID {
-        let dark=appearance_dark(s)
-        let palette=s.appearance.current_palette(dark)
-        s.appearance_ui.sidebar_color=.Some(rgb_color(protocol.inks(palette,dark).sidebar_base))
-    }
-}
-
-/// HeroUI secondary controls sit on the shared settings background in light mode.
-fn settings_controls(s:Model) -> hero.theme.Theme {
-    let t=s.theme
-    if !t.is_dark() && s.appearance.preset==protocol.DEFAULT_THEME_ID {
-        return hero.theme.Theme {default:hero.core.rgba32(0xDBDBDEFF),..t}
-    }
-    t
-}
-
 pub fn glass_enabled(s:Model) -> bool {
-    s.surface==.Desktop && s.native_material && !s.remote_session && s.appearance.translucent
+    s.surface==.Desktop && s.native_material && s.appearance.translucent &&
+        (!s.remote_session || s.appearance_ui.capture_material)
 }
 
 fn sidebar_color(s:Model) -> hero.core.RgbaColor {
     let t=s.theme
-    let base=s.appearance_ui.sidebar_color??t.background
+    let base=s.appearance_ui.sidebar_color??hero.core.rgba32(s.appearance_ui.css.paint.sidebar_panel_background)
     if glass_enabled(s) {
         let amount=s.appearance.effective_tint(t.is_dark(),s.platform)
         return hero.core.with_alpha(base,amount.to_f32()/100.0)
     }
     if s.surface!=.Desktop && s.appearance.translucent && s.appearance_ui.sidebar_color.is_none() {
-        return hero.core.rgba32(if t.is_dark() {0x0D0D14FF} else {0xEDEDF1FF})
+        return hero.core.rgba32(s.appearance_ui.css.paint.sidebar_background)
     }
     base
 }

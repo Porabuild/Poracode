@@ -1,7 +1,7 @@
 namespace ui_app
 
 pub fn server_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     let local = !appearance_remote(s)
     let gap_title:f32=if small {10.0} else {20.0}
@@ -19,7 +19,7 @@ pub fn server_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 priv fn server_page_project_group(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let projects = state.ServerPage.project_rows(s.connection)
     let px: f32 = if small { 14.0 } else { 16.0 }
     let py: f32 = if small { 11.0 } else { 12.0 }
@@ -42,7 +42,7 @@ priv fn server_page_project_group(s: Model, mut v: ui.View<Msg>, width: f32, sma
 
 priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bool, local: bool) {
     let p = s.server_page
-    let t = s.theme
+    let t = page_theme(s)
     let load_error = p.load_error()
     if !load_error.is_empty() {
         let message = p.error_message(s.catalog, load_error)
@@ -139,7 +139,7 @@ priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bo
 }
 
 priv fn server_page_empty_box(s: Model, mut v: ui.View<Msg>, small: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     v.col("empty", ui.Box {
         gap: 4.0, align: .Center, pad: ui.Insets { left: 16.0, right: 16.0, top: 28.0, bottom: 28.0 }
         style: v.style(ui.Style {
@@ -156,7 +156,7 @@ priv fn server_page_empty_box(s: Model, mut v: ui.View<Msg>, small: bool) {
 
 priv fn server_page_configured_row(s: Model, mut v: ui.View<Msg>, index: u64, scope: str, server: protocol.McpServer, width: f32, small: bool) {
     let p = s.server_page
-    let t = s.theme
+    let t = page_theme(s)
     let enabled = p.display_enabled(scope, server)
     let name = server.name.clone()
     let fold=width<460.0
@@ -187,7 +187,7 @@ priv fn server_page_configured_row(s: Model, mut v: ui.View<Msg>, index: u64, sc
 
 priv fn server_page_configured_controls(s: Model, mut v: ui.View<Msg>, scope: str, server: protocol.McpServer, enabled: bool, small: bool) {
     let p = s.server_page
-    let t = s.theme
+    let t = page_theme(s)
     let name = server.name.clone()
     let status = p.probe_status(scope, server)
     let authenticated = p.oauth_authenticated(scope, server.id)

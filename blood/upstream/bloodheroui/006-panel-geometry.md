@@ -24,8 +24,7 @@ Expose a header slot, explicit body extent, safe-area policy, sheet grip and ful
 
 - [`packages/ui_app/dialog_controls.blood`](../../packages/ui_app/dialog_controls.blood) — dialog_heading aligns the custom title row by correcting the panel padding.
 - [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — compact_panel implements the common compact dialog, media and bottom-sheet policies.
-- [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — cover_modal fixes the measured body height for large reviews and editors.
-- [`packages/ui_app/project_form_view.blood`](../../packages/ui_app/project_form_view.blood) — project_dialog fits the clone body to the available viewport.
+- [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — fit_dialog_height reserves a stable body for scrolling editors, reviews and clone progress.
 
 <!-- /sites -->
 

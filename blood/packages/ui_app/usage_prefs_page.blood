@@ -1,7 +1,7 @@
 namespace ui_app
 
 pub fn usage_prefs_header(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let selected = usage_ui_scope(s) is .Some(_)
     let title = s.catalog.text("Provider Usage")
     let description = if selected {
@@ -89,7 +89,7 @@ pub fn usage_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
 }
 
 pub fn usage_prefs_modals(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let phone = compact(s.surface, v.width())
     if s.usage_prefs_ui.visibility_open {
         usage_prefs_visibility_overlay(s, mut v)

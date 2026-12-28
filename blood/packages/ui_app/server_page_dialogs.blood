@@ -20,7 +20,7 @@ pub fn server_page_modals(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn server_page_project_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     modal(s, mut v, "server-page-projects", s.catalog.text("Projects").to_owned(), t,
         hero.Panel { width: 420.0, padding: 20.0, gap: 10.0 }, .ServerPage(.ToggleProjectMenu)) { mut v =>
             let projects = state.ServerPage.project_rows(s.connection)
@@ -42,7 +42,7 @@ priv fn server_page_project_modal(s: Model, mut v: ui.View<Msg>) {
 
 priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
     let p = s.server_page
-    let t = s.theme
+    let t = page_theme(s)
     let editor = p.editor
     let small = compact(s.surface, v.width())
     let title = if editor.original.is_some() { s.catalog.text("Edit MCP server").to_owned() } else { s.catalog.text("New MCP server").to_owned() }
@@ -158,7 +158,7 @@ priv fn server_page_editor_form(s: Model, mut v: ui.View<Msg>, t: hero.theme.The
 
 priv fn server_page_builtin_tools_modal(s: Model, mut v: ui.View<Msg>) {
     let p = s.server_page
-    let t = s.theme
+    let t = page_theme(s)
     let id = p.builtin_modal.clone()
     let .Some(builtin) = p.builtin_value(id) else { return }
     let title = s.catalog.text(builtin.label.clone()).to_owned()
@@ -183,7 +183,7 @@ priv fn server_page_builtin_tools_modal(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn server_page_crossagent_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     modal(s, mut v, "server-page-crossagent", s.catalog.text("Crossagents").to_owned(), t,
         hero.Panel { width: 640.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
@@ -201,7 +201,7 @@ priv fn server_page_crossagent_modal(s: Model, mut v: ui.View<Msg>) {
 
 priv fn server_page_tools_modal(s: Model, mut v: ui.View<Msg>) {
     let p = s.server_page
-    let t = s.theme
+    let t = page_theme(s)
     let scope = p.tools_modal_scope.clone()
     let server_id = p.tools_modal_server.clone()
     let .Some(server) = p.server_by_id(s.connection, scope, server_id) else { return }

@@ -37,10 +37,10 @@ pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: hero.theme
 }
 
 priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let row = s.connection.workspace.threads[i]
     let active = s.page == .Conversation && s.connection.timeline.thread == row.id
-    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(if t.is_dark() { t.default } else { hero.core.rgba32(0xD6D6D9FF) }) } else { ui.Color.clear() }
+    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_row_active)) } else { ui.Color.clear() }
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.default))
         pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: if small { 8.0 } else { 6.0 }
@@ -80,7 +80,7 @@ priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
 }
 
 pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let threads = s.connection.workspace.threads
     let search = s.navigation.menu == .Search
     let count = 0u64
@@ -107,7 +107,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 }
 
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let side = 32.0
     v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}), pad: ui.Insets { top: if s.surface == .Desktop { 32.0 } else { 8.0 }, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         compact_action(mut v, "home", s.catalog.text("Home"), .House, t, side, .Home)
@@ -175,7 +175,7 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
 /// Both desktop widths use the same commands and project rows when the
 /// sidebar is expanded. The overlay has a separate dismiss action.
 fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let fill=sidebar_color(s)
     v.col("sidebar", ui.Box {
         w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg:.Some(hero.ink(fill)) }), gap: 4.0, pad: ui.Insets { top: 3.0, left: 8.0, right: 9.0, bottom: 8.0 }

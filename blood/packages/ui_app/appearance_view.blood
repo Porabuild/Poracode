@@ -19,7 +19,7 @@ priv fn rgb_ink(c:protocol.Rgb) -> hero.core.RgbaColor {
 
 pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
     v.col("theme",ui.Box {gap:9.0}) { mut v =>
-        let t=s.theme
+        let t=page_theme(s)
         let busy=appearance_busy(s)
         section_heading(s,mut v,"heading","Theme")
         let all:Vec<protocol.ThemeFile>=[]
@@ -77,7 +77,7 @@ pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
         if !split {v.spacer("space",.Fill,.Hug)}
         let style=ActionStyle {height,active:true,disabled:busy,size:12.0,radius:5.0,inset:10.0,center:true}
         v.row("custom",ui.Box {w:.Hug,gap:8.0}) {mut v=>
-            let scheme=if phone {hero.theme.Theme {default:hero.core.rgba32(if t.is_dark() {0x1E1E1EFF} else {0xE7E7E9FF}),..t}} else {settings_controls(s)}
+            let scheme=if phone {phone_theme(s)} else {settings_controls(s)}
             let label=s.catalog.text("Create custom theme")
             let name=s.catalog.text("Import theme")
             let font=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM}
@@ -102,7 +102,7 @@ pub fn theme_section(s:Model,mut v:ui.View<Msg>,width:f32) {
 }
 
 pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
-    let t=s.theme
+    let t=page_theme(s)
     let busy=appearance_busy(s)
     let remote=appearance_remote(s)
     let dark=appearance_dark(s)
@@ -244,7 +244,7 @@ priv fn frosting_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool
 }
 
 pub fn appearance_content(s:Model,mut v:ui.View<Msg>,width:f32) {
-    let t=s.theme
+    let t=page_theme(s)
     let remote=appearance_remote(s)
     let busy=appearance_busy(s)
     let phone=compact(s.surface,v.width())

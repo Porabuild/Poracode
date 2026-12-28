@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool, show_host_note: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let display = usage_ui_display(s)
     let device_disabled = !usage_ui_device_writable(s)
     let providers = usage_ui_providers(s)
@@ -58,7 +58,7 @@ priv fn usage_prefs_display_section(s: Model, mut v: ui.View<Msg>, width: f32, p
 }
 
 priv fn up_popover_text_button(s: Model, mut v: ui.View<Msg>, key: str, label: str, disabled: bool, move msg: Msg) {
-    let t = s.theme
+    let t = page_theme(s)
     let font = ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true }
     let width = std.f32.max(28.0, v.measure_text(label, font) + 10.0)
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(22.0) }) { mut v =>
@@ -79,7 +79,7 @@ priv fn up_popover_text_button(s: Model, mut v: ui.View<Msg>, key: str, label: s
 }
 
 priv fn up_check_box(s: Model, mut v: ui.View<Msg>, selected: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let border = if selected { t.foreground } else { hero.core.mix_oklab(t.surface, t.foreground, 0.32) }
     v.row("check", ui.Box {
         w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center
@@ -102,7 +102,7 @@ priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phon
     let visible_count = state.usage_display_visible_count(providers, hidden)
     let show_in_sidebar = usage_ui_display(s).show_in_sidebar
     // The body uses the committed display state, so toggles revert on receipt failure.
-    let t = s.theme
+    let t = page_theme(s)
     let show_search = total > state.USAGE_VISIBILITY_SEARCH_THRESHOLD
     let query = s.usage_prefs_ui.visibility_query.clone()
     v.col("body", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
@@ -181,7 +181,7 @@ priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phon
 }
 
 pub fn usage_prefs_visibility_overlay(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let phone = compact(s.surface, v.width())
     if phone {
         let sheet_h = std.f32.min(v.height() - 12.0, std.f32.min(v.height() * 0.82, 620.0))

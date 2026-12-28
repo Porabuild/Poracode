@@ -7,7 +7,7 @@ pub fn Model.close_navigation(mut s: Model) {
 }
 
 priv fn filter_body(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     v.row("status", ui.Box { gap: 6.0 }) { mut v =>
         let entry = ActionStyle { center: true }
         action(mut v, "active", s.catalog.text("Active"), s.catalog.text("Active"), t,
@@ -30,10 +30,10 @@ priv fn filter_body(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     if s.navigation.expanded_overlay {
         let width=std.f32.min(350.0,std.f32.max(1.0,v.width()-32.0))
-        hero.drawer(mut v,"rail","",.Left,t,
+        app_drawer(s,mut v,"rail",.Left,
             hero.Panel {width,close_button:false,padding:0.0,gap:0.0},Msg.Dismiss) {mut v=>
             expanded_sidebar(s,mut v,width,true)
         }
@@ -84,12 +84,11 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn circle(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, move event: Msg) {
-    let phone=mobile_theme(t)
-    utility_circle(mut v,key,name,icon,phone,utility_glass(phone),false,move event)
+    utility_circle(mut v,key,name,icon,t,utility_glass(t),false,move event)
 }
 
 pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = phone_theme(s)
     v.row("heading", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
         v.spacer("balance", .Fixed(44.0), .Hug)
         v.spacer("start", .Fill, .Hug)
@@ -111,7 +110,7 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
     }
     if s.page == .Draft {
         let w = std.f32.max(1.0, v.width() - 74.0)
-        let fill=if t.is_dark() {mobile_theme(t).surface} else {hero.core.rgba32(0xFAFAFBFF)}
+        let fill=css_over(t.background,hero.core.rgba32(s.appearance_ui.css.paint.m_glass_card_surface))
         let style=ui.Style {bg:.Some(hero.ink(fill)),radius:16.0,border:.Some(hero.ink(t.border)),border_w:1.0,
             shadow_dy:4.0,shadow_blur:14.0,shadow_alpha:if t.is_dark() {0.0} else {0.10}}
         v.col("stage", ui.Box { pad: ui.Insets { left: 11.0, right: 11.0, bottom: 12.0 } }) { mut v =>

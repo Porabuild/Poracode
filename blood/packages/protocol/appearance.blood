@@ -80,12 +80,7 @@ pub fn normalize_contrast(value:i64) -> u64 {
 }
 
 pub fn contrast_percentages(contrast:u64) -> (f64,f64,f64) {
-    let value=std.num.clamp(contrast.to_i64(),80i64,140i64).to_f64()
-    let delta=value-100.0
-    let soft=std.f64.max(1.0,std.f64.round((3.0+delta*0.1)*10.0)/10.0)
-    let base=std.f64.max(3.0,std.f64.round((9.0+delta*0.2)*10.0)/10.0)
-    let strong=std.f64.max(6.0,std.f64.round((15.0+delta*0.3)*10.0)/10.0)
-    (soft,base,strong)
+    css_hairlines(contrast)
 }
 
 pub fn palette_valid(p:Palette) -> bool {
@@ -136,8 +131,7 @@ pub fn resolve_theme_file(presets:Vec<ThemeFile>, custom:Vec<ThemeFile>, id:str)
     if !presets.is_empty() {return presets[0].clone()}
     ThemeFile {
         id:DEFAULT_THEME_ID, name:"Poracode"
-        light:Palette { bg:"#f1f1f4",surface:"#fafafb",fg:"#18181b",accent:"#5f6cd9",accent_fg:"#ffffff",border:"#cacace" }
-        dark:Palette { bg:"#070709",surface:"#0e0e14",fg:"#fafafa",accent:"#8892ef",accent_fg:"#0a0a12",border:"#24242e" }
+        light:generated_anchors(false),dark:generated_anchors(true)
     }
 }
 
@@ -172,10 +166,6 @@ pub struct ThemeTokens {
     pub foreground:Rgb
     pub muted:Rgb
     pub surface:Rgb
-    pub surface_secondary:Rgb
-    pub surface_tertiary:Rgb
-    pub overlay:Rgb
-    pub default:Rgb
     pub accent:Rgb
     pub accent_foreground:Rgb
     pub border:Rgb
@@ -206,14 +196,10 @@ priv fn derive_placeholder(fg:Rgb,surface:Rgb,content:Rgb,panel:Rgb,composer:Rgb
 
 pub fn theme_tokens(p:Palette,dark:bool) -> ThemeTokens {
     let ink=inks(p,dark)
-    let surface_secondary=mix_rgb(ink.surface,ink.foreground,0.92)
-    let surface_tertiary=mix_rgb(ink.surface,ink.foreground,0.85)
-    let overlay=mix_rgb(ink.surface,ink.foreground,if dark {0.98} else {0.93})
-    let neutral=mix_rgb(ink.surface,ink.foreground,if dark {0.86} else {0.82})
     let placeholder=derive_placeholder(ink.foreground,ink.surface,ink.content,ink.panel,ink.composer,dark)
     ThemeTokens {
         background:ink.background,foreground:ink.foreground,muted:ink.muted
-        surface:ink.surface,surface_secondary,surface_tertiary,overlay,default:neutral
+        surface:ink.surface
         accent:ink.accent,accent_foreground:ink.accent_fg,border:ink.border
         field_placeholder:placeholder,panel:ink.panel,sidebar:ink.sidebar,sidebar_base:ink.sidebar_base
         active:ink.active,content:ink.content,composer:ink.composer

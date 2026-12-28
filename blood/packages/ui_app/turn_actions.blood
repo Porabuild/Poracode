@@ -26,7 +26,7 @@ pub fn Model.fork_action(mut s: Model, action: ForkAction) {
 }
 
 pub fn fork_dialog(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let fork = s.fork
     let busy = fork.busy()
     let close = Msg.Fork(.Dismiss)
@@ -63,7 +63,7 @@ pub struct TurnContext {
 }
 
 pub fn turn_actions(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, context: TurnContext) {
-    let t = s.theme
+    let t = page_theme(s)
     let data = s.connection.timeline
     let small = compact(s.surface, v.width())
     if !item.parent.is_empty() { return }

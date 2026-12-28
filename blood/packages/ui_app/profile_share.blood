@@ -43,7 +43,7 @@ priv fn share_stat(mut v:ui.View<Msg>,key:str,t:hero.theme.Theme,label:str,value
 pub fn profile_share_card(s:Model,mut v:ui.View<Msg>,width:f32) {
     let .Some(core)=s.profile.data.core else {return}
     let tokens=s.profile.data.tokens
-    let t=s.theme
+    let t=page_theme(s)
     let who=core.identity
     let narrow=width<500.0
     let pad:f32=if narrow {12.0} else {24.0}
@@ -85,8 +85,7 @@ pub fn profile_share_card(s:Model,mut v:ui.View<Msg>,width:f32) {
 fn profile_share_modal(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let width=std.f32.min(600.0,std.f32.max(200.0,v.width()-88.0))
     let copied=s.profile.copied_until!=0
-    let panel=hero.theme.Theme {backdrop:hero.core.rgba32(0x000000A6),..t}
-    modal(s,mut v,"profile-share",s.catalog.text("Share your activity"),panel,
+    modal(s,mut v,"profile-share",s.catalog.text("Share your activity"),t,
         hero.Panel {width:width+48.0,padding:24.0,gap:16.0},.Profile(.CloseShare)) {mut v=>
         profile_share_card(s,mut v,width)
         v.row("footer",ui.Box {justify:.Center}) {mut v=>

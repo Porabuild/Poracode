@@ -1,30 +1,33 @@
 namespace ui_app
 
-/// Detached menus, hover cards and dialogs share the renderer's overlay
-/// color. Embedded panels and compact sheets have a separate surface.
-priv fn overlay_color(s:Model,t:hero.theme.Theme) -> hero.core.RgbaColor {
-    if s.appearance.preset!=protocol.DEFAULT_THEME_ID {return t.overlay}
-    hero.core.rgba32(if t.is_dark() {0x121216FF} else {0xFBFCFDFF})
-}
-
+/// Detached menus and dialogs use the renderer overlay, even above a sheet.
 @budget(max_heap_allocs:0)
 fn popover_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
-    let overlay=overlay_color(s,t)
+    let overlay=s.theme.overlay
     hero.theme.Theme {radius:3.2,overlay,overlay_hairline:overlay,..t}
 }
 
-/// Shared renderer dialog tokens. A dialog has its own surface and muted
-/// text even when the page beneath it uses the compact black background.
 fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
-    let builtin=s.appearance.preset==protocol.DEFAULT_THEME_ID
-    let dark=t.is_dark()
-    let overlay=overlay_color(s,t)
-    let muted=if builtin {hero.core.rgba32(if dark {0xB2B6BAFF} else {0x54545AFF})}
-        else {control_tint(t.muted,t.foreground,0.25)}
+    let p=s.appearance_ui.css.paint
+    let overlay=s.theme.overlay
+    let muted=hero.core.rgba32(p.modal_muted)
     hero.theme.Theme {
         overlay,overlay_hairline:overlay,muted,default_foreground:muted
-        default:control_tint(overlay,t.foreground,0.12),..t
+        backdrop:hero.core.rgba32(p.modal_backdrop)
+        default:css_over(overlay,hero.core.rgba32(p.button_bg)),..t
     }
+}
+
+fn dialog_icon(s:Model,tone:hero.core.Color) -> (hero.core.RgbaColor,hero.core.RgbaColor) {
+    let p=s.appearance_ui.css.paint
+    let (bg,fg)=match tone {
+        .Default=>(p.dialog_icon_default_bg,p.dialog_icon_default_fg)
+        .Accent=>(p.dialog_icon_accent_bg,p.dialog_icon_accent_fg)
+        .Danger=>(p.dialog_icon_danger_bg,p.dialog_icon_danger_fg)
+        .Warning=>(p.dialog_icon_warning_bg,p.dialog_icon_warning_fg)
+        .Success=>(p.dialog_icon_success_bg,p.dialog_icon_success_fg)
+    }
+    (css_over(s.theme.overlay,hero.core.rgba32(bg)),hero.core.rgba32(fg))
 }
 
 // UPSTREAM(bloodheroui/panel-geometry): dialog_heading aligns the custom title row by correcting the panel padding.
@@ -45,11 +48,7 @@ fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
     let width=if phone {0.0} else {std.f32.max(0.0,std.f32.min(spec.width,v.width()-32.0)-2.0*padding+lift)}
     v.row("title",ui.Box {min_w:width,min_h:height+lift,gap:12.0,align:.Start}) {mut v=>
         if spec.header_icon is .Some(icon) {
-            let accent=tone==.Accent && s.appearance.preset==protocol.DEFAULT_THEME_ID
-            let fill=if accent {hero.core.rgba32(if t.is_dark() {0x202130FF} else {0xE3E6F7FF})}
-                else if tone==.Default {t.default} else {control_tint(t.overlay,t.role(tone).color,0.14)}
-            let ink=if accent {hero.core.rgba32(if t.is_dark() {0xA5AFF4FF} else {0x48529BFF})}
-                else if tone==.Default {t.foreground} else {t.soft_foreground(tone)}
+            let (fill,ink)=dialog_icon(s,tone)
             v.col("leading",ui.Box {w:.Fixed(40.0),pad:ui.Insets {top:lift}}) {mut v=>
                 v.row("icon",ui.Box {w:.Fixed(40.0),h:.Fixed(40.0),justify:.Center,align:.Center,
                     style:v.style(ui.Style {bg:.Some(hero.ink(fill)),radius:8.0})}) {mut v=>

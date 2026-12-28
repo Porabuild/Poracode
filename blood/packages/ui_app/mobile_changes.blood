@@ -19,7 +19,7 @@ priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: pr
             v.on_key(.Enter, ui.Mods { shift: true }, .Git(.FileActions(slot)))
             v.row("label", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 v.decorative()
-                hero.hero_icon(mut v, "icon", .FileText, 16.0, hero.core.rgba32(0x33B2FFFF), "")
+                hero.hero_icon(mut v, "icon", .FileText, 16.0, hero.core.rgba32(s.appearance_ui.css.paint.icon_file), "")
                 let font = ui.Font { size_pt: 14.0, face: ui.FACE_MEDIUM, explicit_face: true }
                 v.text_box("path", file.path, .Fill, .Fixed(20.0), v.style(ui.Style { color: .Some(hero.ink(t.foreground)), font }))
                 hero.text(mut v, "stats", file.counts, t, hero.Text {

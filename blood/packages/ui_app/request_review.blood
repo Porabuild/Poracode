@@ -201,11 +201,11 @@ priv fn review_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 }
 
 fn plan_review(s:Model,mut v:ui.View<Msg>) {
-    let t=s.theme
+    let t=page_theme(s)
     let p=s.requests.panel.plan
     let small=compact(s.surface,v.width())
     let wide=v.width()>=1024.0
-    let inside=hero.theme.Theme {overlay:if small {mobile_theme(t).background} else {t.background},..t}
+    let inside=hero.theme.Theme {overlay:if small {phone_theme(s).background} else {t.background},..t}
     cover_modal(s,mut v,"plan-review",s.catalog.text("Review plan"),inside,request_msg(s,.Close)) {mut v=>
         let hint=s.catalog.text("Click a line to comment on it. Drag across line numbers or Shift-click to select a range.")
         if v.height()>420.0 {

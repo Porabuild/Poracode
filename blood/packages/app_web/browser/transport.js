@@ -275,7 +275,7 @@ export function bridge(exports, handle, guard, reserve) {
       return readText(exports.poracode_theme_export, capacity);
     },
     theme() {
-      const text = readText(exports.poracode_theme, 8192);
+      const text = readText(exports.poracode_theme, 16384);
       return text ? JSON.parse(text) : null;
     },
     terminalMetric(agent, panel, a, p) {
@@ -799,6 +799,8 @@ export async function transport(port, redraw, options) {
     redraw,
     "poracode-mcp-servers.json",
   );
+  const layout = matchMedia("(width < 768px)");
+  let compact = layout.matches;
   const pointer = matchMedia("(pointer: coarse)");
   const hover = matchMedia("(hover: hover)");
   function appearance() {
@@ -940,6 +942,12 @@ export async function transport(port, redraw, options) {
   return {
     frame(frame) {
       if (closed) return;
+      // Run after the shared surface consumed EV_RESIZE so CSS overlays
+      // switch in the same frame and an idle viewport never polls Wasm.
+      if (compact !== layout.matches) {
+        compact = layout.matches;
+        applyTheme(port, ink, measures);
+      }
       if (!watchFonts) {
         watchFonts = true;
         document.fonts?.addEventListener?.("loadingdone", remeasure);

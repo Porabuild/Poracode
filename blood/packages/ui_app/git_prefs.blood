@@ -104,7 +104,7 @@ priv fn git_label_style(active: bool, t: hero.theme.Theme) -> ui.Style {
 }
 
 priv fn git_automation_control(s: Model, mut v: ui.View<Msg>, value: str, draft: Option<f32>, disabled: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let slider_value = draft ?? state.git_slider_value(value, true)
     let active = state.git_automation_from_number(slider_value, true)
     v.col("control", ui.Box {
@@ -122,7 +122,7 @@ priv fn git_automation_control(s: Model, mut v: ui.View<Msg>, value: str, draft:
 }
 
 pub fn git_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let compact_layout = compact(s.surface,v.width())
     let remote = git_prefs_remote(s)
     let project = state.git_prefs_project(s.prefs.local, s.connection.settings, remote)

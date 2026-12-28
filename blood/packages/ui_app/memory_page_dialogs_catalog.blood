@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn mp_catalog_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let compact_mode = compact(s.surface, v.width())
     let dialog_width = v.width()
     let viewport_height = v.height()
@@ -86,7 +86,7 @@ priv fn mp_catalog_modal(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn mp_delete_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     modal(s, mut v, "memory-delete", s.catalog.text("Delete memory?"), t,
         hero.Panel { width: 400.0, padding: 20.0, gap: 14.0 }, .MemoryPage(.CatalogDeleteCancel)) { mut v =>
         hero.text(mut v, "detail", s.catalog.text("This memory will be permanently removed."), t,
@@ -101,7 +101,7 @@ priv fn mp_delete_modal(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn mp_search_sheet(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     compact_layer(s, mut v, "memory-search", s.catalog.text("Search memories"), t,
         hero.Panel { height: 172.0, gap: 10.0 }, true, .MemoryPage(.CatalogToggleSearch { open: false })) { mut v =>
         v.col("content", ui.Box { pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 8.0 } }) { mut v =>
@@ -120,7 +120,7 @@ priv fn mp_find_entry(s: Model, id: str) -> Option<protocol.MemoryEntry> {
 }
 
 priv fn mp_actions_sheet(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let st = s.memory_page.state
     let id = st.mobile_actions_id.clone()
     let .Some(entry) = mp_find_entry(s, id) else { return }

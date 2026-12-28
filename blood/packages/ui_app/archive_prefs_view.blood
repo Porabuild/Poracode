@@ -2,7 +2,7 @@ namespace ui_app
 
 priv fn archive_error_banner(s: Model, mut v: ui.View<Msg>) {
     if !s.archive_actions.failed { return }
-    let t = s.theme
+    let t = page_theme(s)
     v.col("action-error", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
         hero.field_error(mut v, "message",
             s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."), t)
@@ -16,7 +16,7 @@ priv fn archive_error_banner(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn archive_unavailable_alert(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     v.col("unavailable", ui.Box {
         pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 10.0 }
         style: v.style(ui.Style {
@@ -74,7 +74,7 @@ priv fn archive_dashed_border(mut ctx: ui.canvas.Ctx, w: f32, h: f32, tint: hero
 }
 
 priv fn archive_empty_state(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
-    let t = if phone { mobile_theme(s.theme) } else { s.theme }
+    let t = if phone { phone_theme(s) } else { page_theme(s) }
     let height = 116.0f32
     let border = archive_srgb_mix(t.background, t.foreground, 0.09)
     v.stack("empty", ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
@@ -103,7 +103,7 @@ priv fn archive_clear_all_button(s: Model, mut v: ui.View<Msg>, view: state.Arch
 }
 
 priv fn archive_machine_picker(s: Model, mut v: ui.View<Msg>, view: state.ArchiveView, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let label = archive_selected_label(s, view)
     let accessible = "${s.catalog.text("Machine")}: $label"
     let height: f32 = if phone { 44.0 } else { 36.0 }
@@ -138,7 +138,7 @@ priv fn archive_machine_picker(s: Model, mut v: ui.View<Msg>, view: state.Archiv
 
 priv fn archive_group_clear_day(s: Model, mut v: ui.View<Msg>, group: state.ArchiveDayGroup,
     view: state.ArchiveView) {
-    let t = s.theme
+    let t = page_theme(s)
     let label = s.catalog.text("Clear day")
     let accessible = s.catalog.text("Clear archived threads from {dateLabel}")
         .to_owned().replace("{dateLabel}", group.day_label)
@@ -151,13 +151,13 @@ priv fn archive_group_clear_day(s: Model, mut v: ui.View<Msg>, group: state.Arch
 }
 
 priv fn archive_row_provider(s: Model, mut v: ui.View<Msg>, row: state.ArchiveThread) {
-    let t = s.theme
+    let t = page_theme(s)
     agent_mark(s, mut v, "provider", row.provider, 16.0, t.muted)
 }
 
 priv fn archive_row_actions(s: Model, mut v: ui.View<Msg>, row: state.ArchiveThread,
     view: state.ArchiveView) {
-    let t = s.theme
+    let t = page_theme(s)
     let disabled = !view.can_operate
     let side = small_action_size(s.surface, v.width())
     v.row("actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
@@ -204,7 +204,7 @@ pub fn archive_prefs_page(s:Model,mut v:ui.View<Msg>,width:f32,side:f32,top:f32)
 }
 
 priv fn archive_prefs_content(s: Model, mut v: ui.View<Msg>, width:f32,view:state.ArchiveView,phone:bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let viewport_width=v.width()
     v.col("archived", ui.Box { gap: 0.0 }) { mut v =>
         if phone {

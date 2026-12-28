@@ -1,7 +1,7 @@
 namespace ui_app
 
 fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let selection = s.composer.current.selection
     let slot = s.connection.resolve(selection)
     let phone=compact(s.surface,v.width())

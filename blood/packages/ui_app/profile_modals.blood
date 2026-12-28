@@ -66,7 +66,7 @@ priv fn pv_avatar_badge(mut v: ui.View<Msg>, key:str, t:hero.theme.Theme, name:s
         let initials = state.profile_initials(name)
         let font = ui.Font { size_pt: if side >= 36.0 {14.0} else {10.0}, face:ui.FACE_SEMIBOLD, explicit_face:true, align:.Center }
         v.text_box("initials", initials, .Fill, .Fill, v.style(ui.Style {
-            font, color:.Some(ui.Color.srgb(255, 255, 255, 1.0)), text_align:.Some(.Center), text_trim:.Cap
+            font, color:.Some(hero.ink(hero.core.rgba32(css_swatch(t).white))), text_align:.Some(.Center), text_trim:.Cap
         }))
     }
 }
@@ -111,7 +111,7 @@ priv fn pv_edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                             bg:.Some(hero.ink(ink_color)), corners:.Circle, border_w: if selected { 2.0 } else { 0.0 }
                             border:.Some(hero.ink(t.foreground))
                         }) }) { mut v =>
-                            if selected { hero.hero_icon(mut v, "check", .Check, 14.0, hero.core.rgba32(0xFFFFFFFF), "") }
+                            if selected { hero.hero_icon(mut v, "check", .Check, 14.0, hero.core.rgba32(css_swatch(t).white), "") }
                         }
                     }
                 }

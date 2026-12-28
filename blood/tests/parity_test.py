@@ -16,6 +16,16 @@ class InventoryTest(unittest.TestCase):
         cls.suites = {row["source"]:row for row in cls.tests["suites"]}
         cls.inventory = {row["id"]:row for row in cls.features["features"]}
 
+    def test_css_token_boundary(self):
+        for literal in ["hero.core.rgba32(0x121217FF)", "0xFFFFFF00u32", '"#abcdef"',
+                        "hero.core.oklch(0.6,0.2,45.0)", "ui.Color.srgb(42,43,44,1.0)"]:
+            for name in ["controls.blood", "view.blood"]:
+                self.assertEqual(len(list(parity.audit_ui_tokens(name, literal, name))), 1)
+        self.assertEqual(list(parity.audit_ui_tokens("controls.blood", "hero.core.rgba32(p.surface)", "controls")), [])
+        marked = "// UPSTREAM" + "(bloodheroui/panel-geometry): keep it shared"
+        self.assertEqual(list(parity.audit_ui_tokens("panels.blood", marked, "panels")), [])
+        self.assertEqual(len(list(parity.audit_ui_tokens("page.blood", marked, "page"))), 1)
+
     def test_inventory(self):
         self.assertEqual(self.findings, [])
         self.assertEqual(parity.read(parity.FEATURES), self.features)

@@ -57,7 +57,8 @@ for (const theme of ["light", "dark"])
           });
           assert.deepEqual(
             colors.base,
-            theme === "light" ? [246, 246, 248, 255] : [11, 11, 18, 255],
+            // The CSS --content-background is distinct from the host window.
+            theme === "light" ? [246, 246, 249, 255] : [11, 11, 17, 255],
           );
           assert.ok(colors.overlay.slice(0, 3).every((n) => n <= 1));
           assert.ok(Math.abs(colors.overlay[3] - 128) <= 1, JSON.stringify(colors));

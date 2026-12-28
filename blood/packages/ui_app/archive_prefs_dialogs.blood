@@ -2,7 +2,7 @@ namespace ui_app
 
 pub fn archive_prefs_dialogs(s: Model, mut v: ui.View<Msg>) {
     if !archive_prefs_dialog_open(s) {return}
-    let t = s.theme
+    let t = page_theme(s)
     let machines = archive_pref_machines(s)
     let view = archive_view_for(s, machines)
     if s.archive_ui.picker_open && view.show_picker {

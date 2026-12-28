@@ -5,12 +5,16 @@ pub fn editor_id(generation: u64) -> ui.Id {
 }
 
 priv fn file_icon(t: hero.theme.Theme, entry: protocol.FileEntry) -> (hero.theme.IconName, hero.core.RgbaColor) {
-    if entry.folder { return (.Folder, hero.core.rgba32(0xFF6754FF)) }
-    if entry.path.ends_with(".md") { return (.Info, hero.core.rgba32(0x36ADFFFF)) }
+    let p=css_swatch(t)
+    if entry.folder { return (.Folder, hero.core.rgba32(p.icon_folder)) }
+    if entry.path.ends_with(".md") { return (.Info, hero.core.rgba32(p.icon_markdown)) }
     if entry.path.ends_with(".js") || entry.path.ends_with(".mjs") || entry.path.ends_with(".json") {
-        return (.FileCode, hero.core.rgba32(if t.is_dark() { 0xFFD23CFF } else { 0xA66400FF }))
+        return (.FileCode, hero.core.rgba32(p.icon_javascript))
     }
-    (.FileText, hero.core.rgba32(0x38A9FFFF))
+    if entry.path.ends_with(".ts") || entry.path.ends_with(".tsx") {
+        return (.FileCode, hero.core.rgba32(p.icon_typescript))
+    }
+    (.FileText, hero.core.rgba32(p.icon_file))
 }
 
 pub fn file_browser(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
@@ -65,7 +69,7 @@ pub fn file_browser(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 }
 
 pub fn file_dialog(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let e = s.explorer
     let title = match e.dialog {
         .Closed => return
@@ -105,7 +109,7 @@ pub fn file_dialog(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn desktop_files(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = right_panel_theme(s)
     v.col("files-panel", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets.all(8.0), gap: 6.0 }) { mut v =>
         v.row("tools", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
             compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, 28.0, .Git(.ChangeTab(false)))

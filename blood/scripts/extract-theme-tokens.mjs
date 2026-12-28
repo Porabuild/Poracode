@@ -1,0 +1,681 @@
+// Read the real renderer cascade with the same Tailwind import order. All
+// rendering and measurement is local. No app, profile or host is involved.
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildSync } from "esbuild";
+import { chromium } from "playwright";
+import postcss from "postcss";
+
+const bloodRoot = fileURLToPath(new URL("../", import.meta.url));
+const repo = dirname(resolve(bloodRoot));
+const renderer = join(repo, "src", "renderer");
+const target = join(bloodRoot, "packages", "protocol", "theme_defaults_generated.blood");
+const modes = ["dark", "light"];
+const displays = ["Electron", "DesktopPwa", "MobilePwa"];
+const densities = ["compact", "default", "spacious"];
+
+export async function rendererStyles() {
+  process.env.RAYON_NUM_THREADS ??= "2";
+  const { default: tailwind } = await import("@tailwindcss/postcss");
+  const from = join(renderer, "tailwind.css");
+  const input = await readFile(from, "utf8");
+  const { css } = await postcss([
+    tailwind({ base: repo, optimize: { minify: true }, transformAssetUrls: false }),
+  ]).process(input, { from });
+  for (const name of [
+    "--content-surface-fill",
+    "--settings-row-py",
+    "--right-panel-sheet-bg",
+    "--hairline-soft",
+    "--backdrop",
+    "--inline-alert-border",
+  ]) {
+    assert.ok(css.includes(name), "Missing renderer CSS source for " + name);
+  }
+  return css;
+}
+
+// Use the same function that writes --hairline-*, density and font stacks
+// in the renderer. The settings import in that module is type-only.
+function preferencesScript() {
+  return buildSync({
+    entryPoints: [join(renderer, "theme", "applyAppearancePrefs.ts")],
+    bundle: true,
+    platform: "browser",
+    format: "iife",
+    globalName: "rendererAppearance",
+    write: false,
+  }).outputFiles[0].text;
+}
+
+async function setup(page, css) {
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== "https://theme.test") return route.abort();
+    const file = basename(url.pathname);
+    if (file === "index.html")
+      return route.fulfill({
+        contentType: "text/html",
+        body: "<!doctype html><html lang='en'><head><meta charset='utf-8' /></head><body></body></html>",
+      });
+    if (file === "Geist-Variable.woff2" || file === "GeistMono-Variable.woff2") {
+      return route.fulfill({ path: join(renderer, "fonts", file), contentType: "font/woff2" });
+    }
+    return route.abort();
+  });
+  await page.goto("https://theme.test/index.html");
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: preferencesScript() });
+  await page.evaluate(async () => {
+    await document.fonts.load('14px "Geist"');
+    await document.fonts.ready;
+    if (!document.fonts.check('14px "Geist"')) throw Error("Missing renderer typeface");
+  });
+}
+
+function extract({ display, theme, densities: steps, assets }) {
+  const root = document.documentElement;
+  const compact = display === "MobilePwa";
+  const native = display === "Electron";
+  root.className = theme;
+  root.dataset.theme = theme;
+  root.dataset.themePreset = "default";
+  root.dataset.windowKind = "main";
+  root.dataset.clientHost = native ? "electron" : "browser";
+  root.dataset.platform = native ? "darwin" : "unknown";
+  root.dataset.mobilePlatform = compact ? "ios" : "macos";
+  root.toggleAttribute("data-compact-layout", compact);
+  root.toggleAttribute("data-coarse-input", compact);
+  root.removeAttribute("data-keyboard-navigation");
+  root.removeAttribute("style");
+  document.body.replaceChildren();
+  const element = (name, classes = "", owner = document.body) => {
+    const node = document.createElement(name);
+    node.className = classes;
+    owner.append(node);
+    return node;
+  };
+  const measure = element("span");
+  const style = getComputedStyle(root);
+  const cssVar = (name, owner = root) => {
+    const val = getComputedStyle(owner)
+      .getPropertyValue("--" + name)
+      .trim();
+    if (!val) throw Error(display + "/" + theme + " missing --" + name);
+    return val;
+  };
+  // Resolve alpha separately. Premultiplication in an 8-bit canvas would
+  // otherwise lose most of the RGB information in a 3% hairline.
+  function rgb(value) {
+    measure.style.color = "";
+    measure.style.color = "color(from " + value + " srgb r g b / alpha)";
+    if (!measure.style.color) throw Error("Cannot resolve " + value);
+    const resolved = getComputedStyle(measure).color;
+    const match = /^color\(srgb ([\d.\se+-]+)(?: \/ ([\d.e+-]+))?\)$/u.exec(resolved);
+    if (!match) throw Error("Unexpected sRGB value " + resolved + " for " + value);
+    const numbers = match[1].trim().split(/\s+/u).map(Number);
+    const alpha = Number(match[2] ?? 1);
+    if (numbers.length !== 3 || !numbers.every(Number.isFinite) || !Number.isFinite(alpha))
+      throw Error("Invalid channel");
+    const color = [...numbers, alpha]
+      .map((x) => Math.max(0, Math.min(255, Math.round(255 * x))))
+      .map((x) => x.toString(16).padStart(2, "0"))
+      .join("");
+    return { color, alpha };
+  }
+  const paint = (value) => rgb(value).color;
+  const token = (name, owner) => paint(cssVar(name, owner));
+  const names = [
+    "background",
+    "content-background",
+    "sidebar-background",
+    "sidebar-panel-background",
+    "sidebar-glass-tint",
+    "window-header-background",
+    "surface",
+    "surface-secondary",
+    "surface-tertiary",
+    "content-surface-fill",
+    "overlay",
+    "overlay-foreground",
+    "popover-surface",
+    "composer-surface",
+    "foreground",
+    "muted",
+    "overlay-muted",
+    "accent",
+    "accent-foreground",
+    "danger",
+    "danger-foreground",
+    "warning",
+    "warning-foreground",
+    "success",
+    "success-foreground",
+    "default",
+    "default-foreground",
+    "default-hover",
+    "segment",
+    "row-hover",
+    "row-active",
+    "sidebar-row-hover",
+    "sidebar-row-active",
+    "field-background",
+    "field-foreground",
+    "field-border",
+    "field-placeholder",
+    "scrollbar",
+    "link",
+    "border",
+    "separator",
+    "hairline-soft",
+    "hairline",
+    "hairline-strong",
+    "working-tone",
+    "finished-tone",
+    "git-branch-tone",
+    "pr-merged",
+    "dock-settled-title",
+    "dock-settled-meta",
+    "dock-settled-glyph",
+    "dock-settled-glyph-soft",
+    "prompt-chip-fill",
+    "prompt-chip-tint",
+    "prompt-chip-hover",
+    "prompt-chip-active",
+    "snow",
+    "eclipse",
+    ...["red", "orange", "amber", "green", "teal", "blue", "violet", "pink"].map(
+      (x) => "project-icon-" + x,
+    ),
+  ];
+  const color = {};
+  const applied = (density, contrast) =>
+    window.rendererAppearance.applyAppearancePreferences(root, {
+      uiDensity: density === "default" ? "comfortable" : density,
+      interfaceContrast: contrast,
+    });
+  applied("default", 100);
+  for (const name of names) color[name] = token(name);
+  // InlineAlert uses accent for the informational tone where the base
+  // palette has no independent info token.
+  color.info = style.getPropertyValue("--info").trim() ? token("info") : color.accent;
+  color["backdrop-scrim"] = token("backdrop");
+  color["sidebar-bg"] = color["sidebar-background"];
+  color["drawer-scrim"] = paint(getComputedStyle(element("div", "bg-black/50")).backgroundColor);
+  for (const [name, fallback] of [
+    ["m-glass-surface", "composer-surface"],
+    ["m-glass-card-surface", "content-surface-fill"],
+    ["m-glass-border", "hairline"],
+    ["m-sheet-surface", "overlay"],
+    ["m-list-row-surface", "content-surface-fill"],
+  ])
+    color[name] = style.getPropertyValue("--" + name).trim() ? token(name) : color[fallback];
+  color["focus-pointer"] = token("focus");
+  root.setAttribute("data-keyboard-navigation", "");
+  color["focus-ring"] = token("focus");
+  root.removeAttribute("data-keyboard-navigation");
+  const right = element("section", "poracode-right-panel-sheet");
+  color["right-panel"] = token("right-panel-sheet-bg", right);
+  color["right-panel-border"] = paint(getComputedStyle(right).borderLeftColor);
+  const shade = element("div", "modal__backdrop modal__backdrop--opaque");
+  color["modal-backdrop"] = paint(getComputedStyle(shade).backgroundColor);
+  const container = element("div", "modal__container", shade);
+  const modal = element("div", "modal__dialog", container);
+  color["modal-muted"] = token("muted", modal);
+  for (const tone of ["default", "accent", "danger", "warning", "success"]) {
+    const icon = element("span", "alert-dialog__icon alert-dialog__icon--" + tone, modal);
+    const computed = getComputedStyle(icon);
+    color["dialog-icon-" + tone + "-bg"] = paint(computed.backgroundColor);
+    color["dialog-icon-" + tone + "-fg"] = paint(computed.color);
+  }
+  for (const tone of ["danger", "warning", "success", "info"]) {
+    const sample = element("div", "inline-alert inline-alert--" + tone);
+    for (const name of ["bg", "fg", "border"])
+      color["inline-alert-" + tone + "-" + name] = token("inline-alert-" + name, sample);
+  }
+  const px = (value) => {
+    if (!value.endsWith("px")) throw Error("Expected pixel dimension, got " + value);
+    return Number.parseFloat(value);
+  };
+  function length(name) {
+    measure.style.fontSize = cssVar(name);
+    return px(getComputedStyle(measure).fontSize);
+  }
+  const settings = element("div", compact ? "m-settings__body" : "");
+  const group = element("div", "settings-group content-surface-group", settings);
+  const row = element("div", "settings-row flex items-center justify-between gap-4", group);
+  const text = element("div", "settings-row__text", row);
+  const label = element("p", "settings-row__title text-sm font-medium", text);
+  const desc = element("p", "settings-row__description mt-0.5 text-xs text-muted", text);
+  const sidebar = element("div", "poracode-sidebar-aside");
+  const section = element(
+    "p",
+    "px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70",
+    sidebar,
+  );
+  const dialogTitle = element("div", "text-lg font-semibold", modal);
+  const heading = element(
+    "h2",
+    "mb-3 text-xs font-semibold uppercase tracking-[0.12em] text-muted",
+  );
+  const button = (size) => element("button", "button button--primary button--" + size);
+  const controls = [button("sm"), button("md"), button("lg")];
+  const type = (node) => {
+    node.textContent = "Ab";
+    const computed = getComputedStyle(node);
+    const line =
+      computed.lineHeight === "normal"
+        ? node.getBoundingClientRect().height
+        : px(computed.lineHeight);
+    return {
+      size: px(computed.fontSize),
+      line_height: line,
+      tracking: computed.letterSpacing === "normal" ? 0 : px(computed.letterSpacing),
+      weight: Number(computed.fontWeight),
+    };
+  };
+  const textSamples = { label, description: desc, section, heading, dialog_title: dialogTitle };
+  for (const size of ["xs", "sm", "base", "lg", "xl", "2xl"])
+    textSamples["text_" + size] = element("p", "text-" + size);
+  const switchNode = element("label", "switch switch--md");
+  const track = element("span", "switch__control", switchNode);
+  const thumb = element("span", "switch__thumb", track);
+  const settingsSection = element("div", "flex flex-col gap-[var(--settings-section-gap,1.25rem)]");
+  const ghost = element("button", "button button--ghost");
+  color["switch-track"] = token("switch-control-bg", switchNode);
+  color["switch-track-hover"] = token("switch-control-bg-hover", switchNode);
+  color["switch-thumb"] = paint(getComputedStyle(thumb).backgroundColor);
+  const picker = element("button", "button button--tertiary form-field");
+  const danger = element("button", "button button--danger");
+  for (const key of ["button-bg", "button-bg-hover", "button-bg-pressed", "button-fg"]) {
+    color["picker-" + key] = token(key, picker);
+    color["danger-" + key] = token(key, danger);
+  }
+  color["section-label"] = paint(getComputedStyle(section).color);
+  for (const key of ["button-bg", "button-bg-hover", "button-bg-pressed", "button-fg"])
+    color[key] = token(key, controls[0]);
+  for (const key of ["button-bg-hover", "button-bg-pressed"])
+    color["ghost-" + key] = token(key, ghost);
+  color.white = paint("white");
+  color.black = paint("black");
+  for (const [idx, part] of ["tile", "ink", "dot"].entries())
+    color["brand-" + part] = paint(assets.fills[idx]);
+  for (const [name, value] of Object.entries({ ...assets.marker, ...assets.syntax[theme] }))
+    color[name] = paint(value);
+  const avatars = assets.avatars.map((value) => [value, paint(value)]);
+  const series = assets.series.map(paint);
+  const containers = {};
+  for (const density of steps) {
+    applied(density, 100);
+    const item = getComputedStyle(row);
+    const metrics = {
+      switch_width: track.getBoundingClientRect().width,
+      switch_height: track.getBoundingClientRect().height,
+      settings_section_gap: px(getComputedStyle(settingsSection).rowGap),
+      settings_row_px: px(item.paddingLeft),
+      settings_row_py: px(item.paddingTop),
+      settings_row_gap: px(item.columnGap),
+      card_radius: px(getComputedStyle(group).borderTopLeftRadius),
+      card_border: px(getComputedStyle(group).borderTopWidth),
+      modal_radius: px(getComputedStyle(modal).borderTopLeftRadius),
+      modal_radius_base: length("poracode-modal-radius"),
+      unit: length("spacing"),
+      radius: length("radius"),
+      field_radius: length("field-radius"),
+    };
+    for (const [index, name] of ["sm", "md", "lg"].entries()) {
+      const control = controls[index];
+      control.textContent = "Action";
+      const values = getComputedStyle(control);
+      metrics["button_" + name + "_height"] = control.getBoundingClientRect().height;
+      metrics["button_" + name + "_inset"] = px(values.paddingLeft);
+      metrics["button_" + name + "_gap"] = values.columnGap === "normal" ? 0 : px(values.columnGap);
+    }
+    const types = Object.fromEntries(
+      Object.entries(textSamples).map(([name, node]) => [name, type(node)]),
+    );
+    containers[density] = { metrics, types };
+  }
+  const contrast = [];
+  for (let n = 80; n <= 140; n++) {
+    applied("default", n);
+    contrast.push(
+      ["hairline-soft", "hairline", "hairline-strong"].map((key) =>
+        Math.round(rgb(cssVar(key)).alpha * 1000),
+      ),
+    );
+  }
+  return { color, containers, contrast, avatars, series };
+}
+
+export async function collectRendererTokens() {
+  const css = await rendererStyles();
+  const assets = await authoredPaint();
+  const browser = await chromium.launch({ args: ["--force-color-profile=srgb"] });
+  try {
+    const page = await browser.newPage({ reducedMotion: "reduce", serviceWorkers: "block" });
+    await setup(page, css);
+    const rows = [];
+    for (const display of displays) {
+      await page.setViewportSize(
+        display === "MobilePwa" ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+      );
+      for (const theme of modes) {
+        await page.emulateMedia({ colorScheme: theme });
+        const data = await page.evaluate(extract, { display, theme, densities, assets });
+        assert.deepEqual(data.contrast[20], [30, 90, 150]);
+        assert.equal(data.containers.default.metrics.card_radius, 8);
+        const metrics = data.containers.default.metrics;
+        assert.equal(metrics.modal_radius, display === "MobilePwa" ? 0 : metrics.modal_radius_base);
+        assert.equal(metrics.switch_width, 40);
+        assert.equal(metrics.switch_height, 20);
+        for (const role of ["background", "surface", "overlay", "content-surface-fill"])
+          assert.ok(data.color[role].endsWith("ff"), display + " unexpected alpha on " + role);
+        assert.ok(!data.color["drawer-scrim"].endsWith("00"));
+        if (display === "MobilePwa") assert.equal(data.color["modal-backdrop"], data.color.overlay);
+        rows.push({ display, theme, ...data });
+      }
+    }
+    return rows;
+  } finally {
+    await browser.close();
+  }
+}
+
+// The chart and avatar swatches are source data, distinct from UI colors.
+// Read the renderer arrays rather than maintaining a second list of values.
+async function authoredPaint() {
+  async function palette(file, name) {
+    const text = await readFile(join(renderer, "views/ProfileOverlay/parts", file), "utf8");
+    const start = text.indexOf("const " + name + " = [");
+    assert.ok(start >= 0, "Missing renderer palette " + name);
+    const list = text.slice(start, text.indexOf("]", start));
+    const values = [...list.matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
+    assert.ok(values.length);
+    return values;
+  }
+  const avatars = await palette("EditProfileDialog.tsx", "AVATAR_PALETTE");
+  const series = await palette("costBreakdown.ts", "SERIES_PALETTE");
+  const svg = await readFile(join(repo, "branding/assets/poracode-icon.svg"), "utf8");
+  const fills = [...svg.matchAll(/fill="(#[0-9a-f]{6})"/giu)].map((m) => m[1]);
+  assert.equal(fills.length, 3);
+  const marker = {};
+  for (const name of ["folder", "markdown", "javascript", "typescript", "file"]) {
+    const data = await readFile(
+      join(repo, "node_modules/material-icon-theme/icons", name + ".svg"),
+      "utf8",
+    );
+    marker["icon-" + name] = data.match(/#[0-9a-f]{6}/iu)[0];
+  }
+  const syntax = {};
+  for (const mode of modes) {
+    const { default: scheme } = await import("@shikijs/themes/github-" + mode);
+    const scopes = ["keyword", "entity", "constant", "string", "variable", "comment"];
+    syntax[mode] = { "syntax-text": scheme.colors["editor.foreground"] };
+    for (const scope of scopes) {
+      const def = scheme.tokenColors.find((item) => [item.scope].flat().includes(scope));
+      syntax[mode]["syntax-" + scope] = def.settings.foreground;
+    }
+  }
+  return { avatars, series, fills, marker, syntax };
+}
+
+const ident = (name) => name.replaceAll("-", "_");
+function float(n) {
+  assert.ok(Number.isFinite(n), "Missing CSS measure");
+  const value = Number(n.toFixed(5));
+  return Number.isInteger(value) ? value + ".0" : String(value);
+}
+function packed(hex) {
+  assert.match(hex, /^[0-9a-f]{8}$/u);
+  return "0x" + hex.toUpperCase() + "u32";
+}
+function unique(items) {
+  const values = [];
+  const index = items.map((item) => {
+    const value = JSON.stringify(item);
+    const i = values.indexOf(value);
+    if (i !== -1) return i;
+    values.push(value);
+    return values.length - 1;
+  });
+  return { index, items: values.map((value) => JSON.parse(value)) };
+}
+
+export function bloodSource(rows) {
+  const palette = unique(rows.map((r) => r.color));
+  const geometry = unique(rows.flatMap((r) => densities.map((k) => r.containers[k])));
+  const { metrics, types } = geometry.items[0];
+  for (const row of rows)
+    assert.deepEqual(row.contrast, rows[0].contrast, "Contrast curves diverged between contexts");
+  const lines = [
+    "/// Generated by node blood/scripts/extract-theme-tokens.mjs --write",
+    "/// The renderer CSS cascade is authoritative. Packed colors are straight sRGB RGBA.",
+    "namespace protocol",
+    "",
+    "@derive(Copy, Eq)",
+    "pub enum ThemeSurface { Electron, DesktopPwa, MobilePwa }",
+    "",
+    "@derive(std.Json)",
+    "pub struct ThemePaint {",
+    ...Object.keys(palette.items[0]).map((k) => "    pub " + ident(k) + ":u32"),
+    "}",
+    "",
+    "@derive(Copy)",
+    "pub struct ThemeType {",
+    "    pub size:f32",
+    "    pub line_height:f32",
+    "    pub tracking:f32",
+    "    pub weight:u64",
+    "}",
+    "",
+    "pub struct ThemeMetrics {",
+    ...Object.keys(metrics).map((k) => "    pub " + k + ":f32"),
+    ...Object.keys(types).map((k) => "    pub " + k + ":ThemeType"),
+    "}",
+    "",
+    "pub struct ThemeDefaults {",
+    "    pub paint:ThemePaint",
+    "    pub metrics:ThemeMetrics",
+    "    pub lines:(f64,f64,f64)",
+    "}",
+    "",
+  ];
+  for (const [index, entry] of palette.items.entries()) {
+    assert.deepEqual(Object.keys(entry), Object.keys(palette.items[0]));
+    lines.push("priv fn css_paint_" + index + "() -> ThemePaint {", "    ThemePaint {");
+    for (const [k, v] of Object.entries(entry)) lines.push("        " + ident(k) + ":" + packed(v));
+    lines.push("    }", "}", "");
+  }
+  for (const [index, entry] of geometry.items.entries()) {
+    lines.push("priv fn css_metrics_" + index + "() -> ThemeMetrics {", "    ThemeMetrics {");
+    for (const [k, v] of Object.entries(entry.metrics)) lines.push("        " + k + ":" + float(v));
+    for (const [k, v] of Object.entries(entry.types))
+      lines.push(
+        "        " +
+          k +
+          ":ThemeType {size:" +
+          float(v.size) +
+          ",line_height:" +
+          float(v.line_height) +
+          ",tracking:" +
+          float(v.tracking) +
+          ",weight:" +
+          v.weight +
+          "}",
+      );
+    lines.push("    }", "}", "");
+  }
+  lines.push(
+    "/// Resolve a real target. Only compact web uses the mobile CSS cascade.",
+    "pub fn theme_paint(surface:ThemeSurface,dark:bool) -> ThemePaint {",
+    "    match surface {",
+  );
+  for (const [idx, display] of displays.entries()) {
+    const [dark, light] = palette.index.slice(idx * 2, idx * 2 + 2);
+    lines.push(
+      "        ." +
+        display +
+        "=>if dark {css_paint_" +
+        dark +
+        "()} else {css_paint_" +
+        light +
+        "()}",
+    );
+  }
+  lines.push(
+    "    }",
+    "}",
+    "",
+    "/// Geometry is independent of the color scheme.",
+    "pub fn theme_metrics(surface:ThemeSurface,density:str) -> ThemeMetrics {",
+    "    match surface {",
+  );
+  for (const [idx, display] of displays.entries()) {
+    const [sm, md, lg] = geometry.index.slice(idx * 6, idx * 6 + 3);
+    assert.deepEqual([sm, md, lg], geometry.index.slice(idx * 6 + 3, idx * 6 + 6));
+    if (sm === md && md === lg) lines.push("        ." + display + "=>css_metrics_" + md + "()");
+    else
+      lines.push(
+        "        ." + display + "=>match density {",
+        '            "compact"=>css_metrics_' +
+          sm +
+          '(), "spacious"=>css_metrics_' +
+          lg +
+          "(), _=>css_metrics_" +
+          md +
+          "()",
+        "        }",
+      );
+  }
+  lines.push(
+    "    }",
+    "}",
+    "",
+    "/// Soft, regular and strong hairline percentages from applyAppearancePreferences.",
+    "pub fn css_hairlines(contrast:u64) -> (f64,f64,f64) {",
+    "    match std.num.clamp(contrast,80u64,140u64) {",
+  );
+  for (const [index, row] of rows[0].contrast.entries()) {
+    lines.push(
+      "        " +
+        (index === 60 ? "_" : index + 80) +
+        "=>(" +
+        row.map((n) => float(n / 10)).join(",") +
+        ")",
+    );
+  }
+  lines.push(
+    "    }",
+    "}",
+    "",
+    "/// Resolve the entire CSS context without parsing documents on a frame.",
+    "pub fn theme_defaults(surface:ThemeSurface,dark:bool,density:str,contrast:u64) -> ThemeDefaults {",
+    "    let paint=theme_paint(surface,dark)",
+    "    let lines=css_hairlines(contrast)",
+    "    paint.apply_hairlines(lines)",
+    "    ThemeDefaults {paint:move paint,metrics:theme_metrics(surface,density),lines}",
+    "}",
+    "",
+    "pub fn ThemePaint.apply_hairlines(mut p:ThemePaint,lines:(f64,f64,f64)) {",
+    "    let (soft,regular,strong)=lines",
+    "    let ink=(p.foreground>>8)<<8",
+    "    p.hairline_soft=ink|((soft*255.0/100.0)+0.5).to_u32()",
+    "    p.hairline=ink|((regular*255.0/100.0)+0.5).to_u32()",
+    "    p.hairline_strong=ink|((strong*255.0/100.0)+0.5).to_u32()",
+    "}",
+    "",
+  );
+  const { avatars, series } = rows[0];
+  lines.push(
+    "pub fn profile_avatar_palette() -> Vec<str> {",
+    "    [" + avatars.map(([key]) => JSON.stringify(key)).join(",") + "]",
+    "}",
+    "",
+    "pub fn avatar_ink(key:str) -> Option<u32> {",
+    "    match key {",
+    ...avatars.map(([key, v]) => "        " + JSON.stringify(key) + "=>.Some(" + packed(v) + ")"),
+    "        _=>.None",
+    "    }",
+    "}",
+    "",
+    "pub fn series_ink(index:u64) -> Option<u32> {",
+    "    match index {",
+    ...series.map((v, i) => "        " + i + "=>.Some(" + packed(v) + ")"),
+    "        _=>.None",
+    "    }",
+    "}",
+    "",
+  );
+  return lines.join("\n");
+}
+
+// The boot document cannot call Wasm until the module has loaded. Generate
+// its small initial palette from the same capture, including browser width.
+export function bootStyles(rows) {
+  const lines = ["/* Generated by extract-theme-tokens.mjs. Do not edit by hand. */"];
+  for (const { display, theme, color, contrast, containers } of rows) {
+    if (display === "Electron") continue;
+    const compact = display === "MobilePwa";
+    const indent = compact ? "  " : "";
+    if (compact) lines.push("@media (width < 768px) {");
+    lines.push(indent + (theme === "dark" ? ":root" : ":root.light") + " {");
+    for (const key of ["content-background", "foreground", "field-placeholder", "syntax-text"]) {
+      lines.push(indent + "  --" + key + ": #" + color[key].slice(0, 6) + ";");
+    }
+    const names = ["hairline-soft", "hairline", "hairline-strong"];
+    for (const [i, alpha] of contrast[20].entries()) {
+      lines.push(
+        indent +
+          "  --" +
+          names[i] +
+          ": color-mix(in oklab, var(--foreground) " +
+          alpha / 10 +
+          "%, transparent);",
+      );
+    }
+    const type = containers.default.types;
+    for (const key of ["text_xs", "text_sm", "text_base"]) {
+      const prefix = indent + "  --" + ident(key).replaceAll("_", "-");
+      lines.push(prefix + ": " + type[key].size + "px;");
+      lines.push(prefix + "--line-height: " + type[key].line_height + "px;");
+    }
+    lines.push(indent + "}");
+    if (compact) lines.push("}");
+  }
+  return lines.join("\n") + "\n";
+}
+
+async function main(mode) {
+  assert.ok(["--write", "--check"].includes(mode), "Expected --write or --check");
+  const rows = await collectRendererTokens();
+  const web = join(bloodRoot, "packages", "app_web", "browser", "theme-defaults.css");
+  for (const [path, next] of [
+    [target, bloodSource(rows)],
+    [web, bootStyles(rows)],
+  ]) {
+    if (mode === "--write") await writeFile(path, next);
+    else if ((await readFile(path, "utf8")) !== next)
+      throw Error(
+        "Stale CSS tokens in " +
+          path +
+          ". Run node blood/scripts/extract-theme-tokens.mjs --write.",
+      );
+  }
+  console.log(
+    "Theme tokens",
+    mode,
+    rows.length,
+    "contexts,",
+    densities.length,
+    "densities,",
+    rows[0].contrast.length,
+    "contrast steps,",
+    Object.keys(rows[0].color).length,
+    "colors",
+  );
+}
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]))
+  await main(process.argv[2] ?? "--check");

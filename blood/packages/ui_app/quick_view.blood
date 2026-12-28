@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn quick_message(s:Model,mut v:ui.View<Msg>,message:str,empty:bool) {
-    let t=s.theme
+    let t=page_theme(s)
     v.row("status",ui.Box {min_h:92.0,align:.Center,justify:.Center,gap:12.0,pad:ui.Insets.all(18.0)}) {mut v=>
         hero.text(mut v,"message",s.catalog.text(message),t,hero.Text {size:14.0,muted:true,width:.Fill})
         if empty {
@@ -13,7 +13,7 @@ priv fn quick_message(s:Model,mut v:ui.View<Msg>,message:str,empty:bool) {
 /// A quick composition is still desktop at 560 points. It shares the
 /// composer fields, menu anchors and branch controls with a normal draft.
 fn quick_view(s:Model,mut v:ui.View<Msg>) {
-    let t=s.theme
+    let t=page_theme(s)
     let clear=ui.Color.clear()
     let inset=std.f32.min(32.0,std.f32.max(0.0,(v.width()-300.0)*0.5))
     let outer=v.width()-2.0*inset

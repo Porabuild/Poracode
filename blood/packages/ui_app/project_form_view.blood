@@ -5,7 +5,7 @@ namespace ui_app
 fn project_dialog(s:Model,mut v:ui.View<Msg>) {
     let form=s.project_form
     let busy=form.submitted
-    let t=s.theme
+    let t=page_theme(s)
     if form.page==.Closed {return}
     if form.page==.Menu {
         let local=form.local
@@ -45,10 +45,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
     modal(s,mut v,"project-dialog",s.catalog.text(title),t,panel,.ProjectForm(.Abort)) {mut v=>
         // An asynchronous source or error may change how much content
         // scrolls. It must not move the checkout fields or footer.
-        if cloning && !small && v.decl.find(v.scope_id()) is .Some(container) {
-            // UPSTREAM(bloodheroui/panel-geometry): project_dialog fits the clone body to the available viewport.
-            v.decl.h[container.to_u64()]=.Fixed(clone_h)
-        }
+        if cloning && !small {fit_dialog_height(mut v,clone_h)}
         if form.page==.Existing {
             if form.controller.error.is_empty() {hero.description(mut v,"pending",s.catalog.text("Loading…"),t)}
             else {hero.field_error(mut v,"error",s.catalog.text(form.controller.error),t)}

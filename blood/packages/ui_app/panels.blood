@@ -1,5 +1,26 @@
 namespace ui_app
 
+/// A browser paints its overlay plane over the finished page in display
+/// sRGB. Preserve the authored alpha, including when a DOM editor splits
+/// the planes. Native panels composite in linear light inside the window.
+// UPSTREAM(bloodheroui/canvas-scrim): browser_backdrop preserves CSS opacity until the overlay target is selected.
+fn browser_backdrop(s:Model,mut v:ui.View<Msg>,key:str,t:hero.theme.Theme,spec:hero.Panel) -> hero.Panel {
+    if s.surface!=.Browser || spec.backdrop!=.Opaque {return spec}
+    let shade=ui.Style {
+        overlay:true,blocks_input:false,bg:.Some(hero.ink(t.backdrop))
+        fade_enter:true,fade_exit:true,transition:.Curve(motion.GLIDE.enter)
+    }
+    v.stack_at(key,2,ui.Box {w:.Fill,h:.Fill,style:v.style(shade)}) {mut v=>v.decorative()}
+    hero.Panel {backdrop:.Transparent,..spec}
+}
+
+fn app_drawer(s:Model,mut v:ui.View<Msg>,key:str,side:hero.DrawerSide,
+    spec:hero.Panel,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let t=drawer_theme(s)
+    let panel=browser_backdrop(s,mut v,key,t,spec)
+    hero.drawer(mut v,key,"",side,t,panel,move dismiss,body)
+}
+
 /// Desktop controls retain HeroUI dialog geometry. Compact dialogs own the
 /// viewport. A picker has a dismissible 12 pt inset and a drag handle.
 pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: hero.theme.Theme,
@@ -13,8 +34,9 @@ fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.The
     if !compact(s.surface,v.width()) {
         // HeroUI owns the focus barrier, dismissal, motion, and placement.
         // Supply the same localized heading as compact web in the body slot.
-        let chrome=hero.theme.Theme {radius:11.2/3.0,..colors}
-        let panel=hero.Panel {header_icon:.None,close_button:false,..spec}
+        let chrome=hero.theme.Theme {radius:s.appearance_ui.css.metrics.modal_radius_base/3.0,..colors}
+        let outer=browser_backdrop(s,mut v,key,colors,spec)
+        let panel=hero.Panel {header_icon:.None,close_button:false,..outer}
         hero.modal(mut v,key,"",chrome,panel,dismiss.clone()) {mut v=>
             dialog_heading(s,mut v,title,colors,spec,tone,dismiss.clone())
             body(mut v)
@@ -24,18 +46,22 @@ fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.The
     compact_panel(s,mut v,key,title,colors,spec,false,tone,move dismiss,body)
 }
 
+// UPSTREAM(bloodheroui/panel-geometry): fit_dialog_height reserves a stable body for scrolling editors, reviews and clone progress.
+fn fit_dialog_height(mut v:ui.View<Msg>,height:f32) {
+    if v.decl.find(v.scope_id()) is .Some(i) {
+        v.decl.h[i.to_u64()]=.Fixed(std.f32.max(1.0,height))
+    }
+}
+
 /// Large review and editor windows use explicit desktop cover dimensions.
 /// Compact browser dialogs continue to own the full viewport.
-// UPSTREAM(bloodheroui/panel-geometry): cover_modal fixes the measured body height for large reviews and editors.
 fn cover_modal(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
     move close:Msg,body:(mut ui.View<Msg>)->()) {
     let width=std.f32.min(1280.0,v.width()*0.96)
     let height=if v.width()<640.0 {v.height()-32.0} else {std.f32.min(v.height()*0.92,1000.0)}
     let panel=hero.Panel {width,height,gap:4.0,padding:24.0}
     modal(s,mut v,key,title,t,panel,move close) {mut v=>
-        if !compact(s.surface,v.width()) && v.decl.find(v.scope_id()) is .Some(i) {
-            v.decl.h[i.to_u64()]=.Fixed(std.f32.max(1.0,height))
-        }
+        if !compact(s.surface,v.width()) {fit_dialog_height(mut v,height)}
         body(mut v)
     }
 }

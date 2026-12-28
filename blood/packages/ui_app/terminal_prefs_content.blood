@@ -1,7 +1,7 @@
 namespace ui_app
 
 priv fn terminal_section(s:Model,mut v:ui.View<Msg>,key:str,title:str,body:(mut ui.View<Msg>)->()) {
-    let t=s.theme
+    let t=page_theme(s)
     v.col(key,ui.Box {gap:8.0}) { mut v =>
         section_heading(s,mut v,"heading",title)
         v.col("rows",ui.Box {gap:0.0,style:v.style(scoped_surface(s,t))}) { mut v => body(mut v) }
@@ -9,7 +9,7 @@ priv fn terminal_section(s:Model,mut v:ui.View<Msg>,key:str,title:str,body:(mut 
 }
 
 priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
-    let t=s.theme
+    let t=page_theme(s)
     let busy=s.prefs.pending
     v.col("client",ui.Box {gap:16.0}) { mut v =>
         terminal_section(s,mut v,"panel","Panel & behavior") { mut v =>
@@ -71,7 +71,7 @@ priv fn terminal_client_sections(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool
 }
 
 pub fn terminal_prefs_content(s:Model,mut v:ui.View<Msg>,width:f32) {
-    let t=s.theme
+    let t=page_theme(s)
     let phone=compact(s.surface,v.width())
     let windows=s.terminal_prefs_windows()
     v.col("terminal",ui.Box {gap:0.0}) { mut v =>

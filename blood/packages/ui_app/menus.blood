@@ -89,12 +89,12 @@ pub fn composer_query_id()->ui.Id {
 /// All compact choice lists use the same contained selection against
 /// the overlay surface, independent of the page behind the sheet.
 priv fn choice_theme(s:Model,small:bool)->hero.theme.Theme {
-    let t=s.theme
+    let t=page_theme(s)
     if !small {
         let surface=popover_theme(s,t)
         return hero.theme.Theme {default:control_tint(surface.overlay,t.foreground,0.06),..surface}
     }
-    hero.theme.Theme {default:hero.core.rgba32(if t.is_dark() {0x26262BFF} else {0xDDDDE0FF}),..t}
+    hero.theme.Theme {default:css_over(t.overlay,hero.core.rgba32(s.appearance_ui.css.paint.row_active)),..t}
 }
 
 /// Selected model rows use the stronger foreground wash on the parent

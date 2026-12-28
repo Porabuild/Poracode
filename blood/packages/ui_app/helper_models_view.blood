@@ -336,7 +336,7 @@ priv fn hm_section(s: Model, mut v: ui.View<Msg>, width: f32, domain: str, small
 }
 
 pub fn helper_models_content(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     let has_wsl = state.helper_models_has_wsl(s.connection.providers)
     v.col("ai", ui.Box { gap: if small { 12.0 } else { 16.0 }, w: .Fill }) { mut v =>

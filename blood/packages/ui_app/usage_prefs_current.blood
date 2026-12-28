@@ -20,7 +20,7 @@ priv fn up_window_tone(t: hero.theme.Theme, used: f64) -> hero.core.RgbaColor {
 }
 
 priv fn up_window_bar(s: Model, mut v: ui.View<Msg>, key: str, window: state.UsageWindowData, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let remaining = s.usage_remaining
     let used = std.f64.clamp(window.used_percent, 0.0, 100.0)
     let shown = if remaining { 100.0 - used } else { used }
@@ -49,7 +49,7 @@ priv fn up_window_bar(s: Model, mut v: ui.View<Msg>, key: str, window: state.Usa
 
 pub fn usage_ui_window_bars(s: Model, mut v: ui.View<Msg>, snapshots_key: str, window: state.UsageWindowData,
     width: f32, now_wall: u64, path_key: str) {
-    let t = s.theme
+    let t = page_theme(s)
     let mode = if s.usage_remaining { "remaining" } else { "used" }
     let label = state.usage_window_label(window, s.catalog)
     let reset = state.usage_reset_countdown(window.resets_at, now_wall)
@@ -74,7 +74,7 @@ pub fn usage_ui_window_bars(s: Model, mut v: ui.View<Msg>, snapshots_key: str, w
 
 pub fn usage_prefs_window_chips(s: Model, mut v: ui.View<Msg>, key: str, windows: Vec<state.UsageWindowData>,
     credits: Option<state.UsageCreditsData>) {
-    let t = s.theme
+    let t = page_theme(s)
     let mode = if s.usage_remaining { "remaining" } else { "used" }
     v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
         for j in 0..windows.len() {
@@ -125,7 +125,7 @@ pub fn usage_ui_cost_line(s: Model, snapshot: state.UsageSnapshotData, locale: s
 }
 
 pub fn usage_ui_credits_rows(s: Model, mut v: ui.View<Msg>, snapshot: state.UsageSnapshotData) {
-    let t = s.theme
+    let t = page_theme(s)
     let .Some(credits) = snapshot.credits else { return }
     let count = 1u64 + credits.additional.len()
     v.col("credits", ui.Box { gap: 4.0 }) { mut v =>
@@ -151,12 +151,12 @@ pub fn usage_ui_summary(snapshot: Option<state.UsageSnapshotData>, show_estimate
 }
 
 priv fn up_refresh_warning(s: Model, mut v: ui.View<Msg>, key: str) {
-    let t = s.theme
+    let t = page_theme(s)
     hero.hero_icon(mut v, key, .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
 }
 
 priv fn up_usage_circle(s: Model, mut v: ui.View<Msg>, id: str, windows: Vec<state.UsageWindowData>, side: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let outer = if windows.is_empty() { -1.0f32 } else {
         let best = 0u64
         for i in 1..windows.len() { if windows[i].used_percent > windows[best].used_percent { best = i } }
@@ -177,7 +177,7 @@ priv fn up_usage_circle(s: Model, mut v: ui.View<Msg>, id: str, windows: Vec<sta
 }
 
 pub fn usage_ui_cadence(s: Model, mut v: ui.View<Msg>, id: str, label: str) {
-    let t = s.theme
+    let t = page_theme(s)
     let policy = usage_ui_policy(s)
     let writable = usage_ui_host_writable(s)
     let editing = s.usage_prefs_ui.cadence_id == id
@@ -225,7 +225,7 @@ pub fn usage_ui_cadence(s: Model, mut v: ui.View<Msg>, id: str, label: str) {
 priv fn up_current_provider_actions(s: Model, mut v: ui.View<Msg>, item: state.UsageIdentity, label: str,
     snapshot: Option<state.UsageSnapshotData>, has_usage: bool, expanded: bool, expanded_supported: bool,
     phone: bool, width: f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let refreshing = s.usage_prefs.current.refreshing
     let can_refresh = state.usage_connection_can_refresh(s.connection) && !refreshing
     let side: f32 = if phone { 44.0 } else if width < 500.0 { 36.0 } else { 32.0 }
@@ -265,7 +265,7 @@ priv fn up_current_provider_actions(s: Model, mut v: ui.View<Msg>, item: state.U
 }
 
 priv fn up_current_provider_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.UsageIdentity, width: f32, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let display = usage_ui_display(s)
     let snapshot = state.usage_snapshot_find(s.usage_prefs.current.snapshots, item.id)
     let has_usage = usage_ui_summary(snapshot, display.show_estimated_cost)
@@ -360,7 +360,7 @@ priv fn up_current_provider_row(s: Model, mut v: ui.View<Msg>, index: u64, item:
 
 priv fn up_more_providers(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool,
     untracked: Vec<state.UsageIdentity>) {
-    let t = s.theme
+    let t = page_theme(s)
     let expanded = s.usage_prefs_ui.more_expanded
     let count_text = "${untracked.len()}"
     let label = s.catalog.text("More providers")
@@ -444,7 +444,7 @@ priv fn up_more_providers(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
 
 priv fn up_current_issue(s: Model, mut v: ui.View<Msg>) {
     let data = s.usage_prefs.current
-    let t = s.theme
+    let t = page_theme(s)
     if data.update_required {
         hero.text(mut v, "issue",
             s.catalog.text("Update this host to refresh usage remotely. Cached usage can still be read."),
@@ -456,7 +456,7 @@ priv fn up_current_issue(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn usage_prefs_current_body(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
-    let t = s.theme
+    let t = page_theme(s)
     let display = usage_ui_display(s)
     let policy = usage_ui_policy(s)
     let writable = usage_ui_host_writable(s)

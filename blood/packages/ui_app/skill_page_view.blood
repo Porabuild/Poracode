@@ -142,7 +142,7 @@ priv fn sk_row(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, gi:u64, ri:u64, 
 }
 
 pub fn skill_page_content(s:Model, mut v:ui.View<Msg>, width:f32) {
-    let t = s.theme
+    let t = page_theme(s)
     let small = compact(s.surface, v.width())
     let p = s.skill_page
     // The compact shell already owns the page title; desktop Settings renders it above.

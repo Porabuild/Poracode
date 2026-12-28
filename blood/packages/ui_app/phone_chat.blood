@@ -23,13 +23,13 @@ pub fn project_tile(mut v: ui.View<Msg>, p: state.Project, t:hero.theme.Theme, s
     v.col("avatar",ui.Box { w:.Fixed(side),h:.Fixed(side),align:.Center,justify:.Center,style:v.style(style) }) { mut v =>
         let font = ui.Font { size_pt:if side > 10.0 {10.0} else {7.0},align:.Center,explicit_face:true,face:ui.FACE_SEMIBOLD }
         v.text_box("letter",p.initial,.Fill,.Fill,v.style(ui.Style {
-            font,color:.Some(hero.ink(if colorful {hero.core.rgba32(0xFFFFFFFF)} else {t.foreground})),text_align:.Some(.Center)
+            font,color:.Some(hero.ink(if colorful {hero.core.rgba32(css_swatch(t).white)} else {t.foreground})),text_align:.Some(.Center)
         }))
     }
 }
 
 pub fn phone_header(s: Model, mut v: ui.View<Msg>) {
-    let t = mobile_theme(s.theme)
+    let t = phone_theme(s)
     v.row("top", ui.Box { h:.Fixed(48.0), align:.Center, pad:ui.Insets { left:3.2, right:11.2 } }) { mut v =>
         let button = ActionStyle { width:44.0, height:44.0, label:false, center:true, glyph:20.0 }
         action(mut v, "menu", s.catalog.text("Return to app"), "", t,
@@ -67,7 +67,7 @@ pub fn phone_header(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn chip(s: Model, mut v: ui.View<Msg>, key: str, text: str, small: bool, error: bool) {
-    let t = mobile_theme(s.theme)
+    let t = phone_theme(s)
     let w = if error { 34.0 } else { std.f32.max(22.0, v.measure_text(text, ui.Font { size_pt: 11.0 })) + (if small { 29.0 } else { 18.0 }) }
     let color = if error { hero.ink(hero.core.with_alpha(t.danger,0.42)) } else { hero.ink(t.border) }
     let bg = ui.Style {
@@ -112,7 +112,7 @@ pub fn change_dock(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
         if error { chip(s, mut v, "problems", "", true, true) }
         if small {
             v.spacer("space",.Fill,.Hug)
-            usage_button(s,mut v,mobile_theme(s.theme))
+            usage_button(s,mut v,phone_theme(s))
         }
     }
 }
@@ -174,7 +174,7 @@ fn Model.phone_has_submit(s:Model) -> bool {
 }
 
 pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = mobile_theme(s.theme)
+    let t = phone_theme(s)
     let dock = std.f32.max(1.0, width - 6.4)
     runtime_panel(s,mut v,dock)
     change_dock(s, mut v, dock, true)

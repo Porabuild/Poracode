@@ -146,7 +146,7 @@ pub fn windows(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,account:str,width:f
 }
 
 pub fn quota_preview(s:Model,mut v:ui.View<Msg>,width:f32) {
-    let t = mobile_theme(s.theme)
+    let t = phone_theme(s)
     v.col("quota",ui.Box {
         w:.Fixed(width),gap:6.0,pad:ui.Insets.xy(12.0,8.0)
         style:v.style(ui.Style { bg:.Some(hero.ink(t.default)),radius:16.0 })

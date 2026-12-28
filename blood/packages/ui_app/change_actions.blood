@@ -1,7 +1,7 @@
 namespace ui_app
 
 pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
+    let t = page_theme(s)
     let dialog = s.git.dialog
     if dialog == .RevertFile || dialog == .RevertGroup {
         let title = s.catalog.text(if dialog == .RevertFile { "Revert changes" } else { "Revert all changes" })

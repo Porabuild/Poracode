@@ -221,7 +221,10 @@ pub fn new(surface: Surface, dark: bool) -> Model {
 pub fn for_platform(surface: Surface, dark: bool, platform: str) -> Model {
     let appearance_ui=AppearanceUi.new()
     appearance_ui.system_dark=dark
-    Model {surface,theme:palette(dark),keys:ShortcutMap.defaults(platform),platform:platform.clone(),appearance_ui}
+    let context=theme_surface(surface,false)
+    appearance_ui.css=protocol.theme_defaults(context,dark,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)
+    Model {surface,theme:palette(dark,context),appearance:state.Appearance {mode:if dark {"dark"} else {"light"}},
+        keys:ShortcutMap.defaults(platform),platform:platform.clone(),appearance_ui}
 }
 
 pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }

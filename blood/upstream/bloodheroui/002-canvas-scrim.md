@@ -2,13 +2,13 @@
 
 [Porabuild/BloodHeroUI](https://github.com/Porabuild/BloodHeroUI/tree/9ba142db506c52d034abbe92f3d2b79d4418cfe3) · `UPSTREAM(bloodheroui/canvas-scrim)`
 
-Version `0.2.0` · Platforms Wasm Canvas 2D · Status Confirmed gap
+Version `0.2.0` · Platforms Wasm Canvas 2D and WebGPU · Status Reproduced
 
 [`scripts/build_wasm.py`](https://github.com/Porabuild/BloodHeroUI/blob/9ba142db506c52d034abbe92f3d2b79d4418cfe3/scripts/build_wasm.py#L1507)
 
 ## Root cause
 
-The gallery overlay code compensates for linear-to-display conversion only if all three premultiplied components are exactly zero. A black CSS wash that the GPU has already resolved against a tinted opaque background can have nonzero components. A second canvas then composites it in display sRGB.
+The panel calls `for_blend` before the browser chooses an output plane. A separate overlay canvas composites over the document in display sRGB. Reversing the GPU transform from its final RGB values loses precision because `ui.Color.over_srgb` rounds to whole bytes. The exact-black branch misses tinted grounds entirely. In the dark drawer probe the ground was [11,11,17] and the rounded output [5,5,8]. Inferring the wash from the brightest channel gave 135/255 opacity instead of 128/255.
 
 ## Minimal repro
 
@@ -16,17 +16,17 @@ Paint a tinted opaque page, a 50% black full-screen scrim and an opaque foregrou
 
 ## Proposed fix
 
-Pass a typed backdrop role and the intended display-space opacity through the render ABI. Until then, limit the correction to a viewport-sized wash, recover attenuation over the opaque window and verify all three channels within half-float tolerance. Leave arbitrary translucent fills unchanged.
+Allow the panel to retain its authored display-space opacity when a browser renderer owns an overlay plane. Split dialogs onto that plane even without an underlying editor. Paint the supplied RGBA unchanged on Canvas. Keep the existing linear compositing path for native single-target rendering.
 
 ## Poracode workarounds
 
 <!-- sites -->
 
-- [`packages/app_web/browser/backdrop.js`](../../packages/app_web/browser/backdrop.js) — blackBackdrop recovers display-space opacity from the linear wash.
-- [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — render replaces the exact-black branch for the Canvas backdrop.
+- [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — browser_backdrop preserves CSS opacity until the overlay target is selected.
+- [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — render preserves the authored alpha on separate WebGPU and Canvas overlay planes.
 
 <!-- /sites -->
 
 ## Cleanup and verification
 
-Remove the replacement around the zero-RGB test and the helper. Require [backdrop tests](../../tests/backdrop.test.mjs) and [GPU rendering](../../tests/hero-gpu.mjs) to agree in light and dark across a drawer and a modal.
+Remove the split-plane replacements and the shared browser backdrop helper. Require [Canvas tests](../../tests/backdrop.test.mjs) and [GPU rendering](../../tests/backdrop-gpu.mjs) to agree in light and dark across a drawer and a modal. The browser frame signals a dialog through `frame.modal`. Its controls contain only interactive leaves.

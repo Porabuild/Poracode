@@ -91,7 +91,7 @@ priv fn port_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 
 pub fn ports_layers(s:Model,mut v:ui.View<Msg>) {
     let p=s.ports
-    let t=s.theme
+    let t=page_theme(s)
     if p.local_view.confirm_open {port_confirm(s,mut v,t)}
     else if p.remote_view.manual.open {port_manual(s,mut v,t)}
     else if p.modal() {port_menu(s,mut v,t)}

@@ -3,7 +3,7 @@ namespace ui_app
 priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
     let p = s.skill_page
     if !p.import_open { return }
-    let t = s.theme
+    let t = page_theme(s)
     let workspace = s.connection.workspace
     let destination = p.import_target(workspace)
     let destination_label = if destination.scope == "project" { destination.project_name.clone() }

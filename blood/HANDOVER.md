@@ -10,6 +10,16 @@ The installed `uidiff` 1.0.4 was identified by SHA-256 `005412394c33e5bfd1302c65
 
 The visual wrapper suite `node --test --test-concurrency=1 blood/tests/{ui-diff,visual-theme,visual-controls}.test.mjs` passed 27/27. The gate preserves strict RGB, strict-ui at OKLab 2.5 and render-tolerant reports, including separate histories. Pairwise color status and absolute single-image contrast remain distinct. Identical images can share a contrast risk. The full capture audit reports both and fails on either. Each control state check requires rest, hover, pressed, keyboard focus, pointer click-after and both disabled samples.
 
+### Stage 0 CSS foundation
+
+The six contexts use the built renderer cascade in headless Chromium. Regenerate with `node blood/scripts/extract-theme-tokens.mjs --write` after source changes. The paired `--check` command passed for 138 colors, three densities and every contrast step from 80 through 140. This includes the generated cold-start stylesheet. The role order follows `src/renderer/tailwind.css`, `src/renderer/theme/` and the common compact modal rules. A desktop window stays on the Electron theme even at 390px. Only the browser switches to the mobile palette below 768px.
+
+`cd blood && blood load . --all-errors && blood check --all-errors && blood lint` passed with zero findings. Guarded runs for the CSS foundation, appearance, switches, detached menus, themes and steady-state tests passed 41/41. The CSS foundation, drawer, modal, dialog and steady-state run passed 51/51. The two selections overlap. The new guards compare OKLab distances at 0.5 or below, check alpha separately and compare the entire serialized palette to the generated reference. Logs are `tmp/blood/stage0-verify{1,2}.log`. The first run exposed a dark Canvas wash error after the guards had passed.
+
+`python3 blood/scripts/build.py all` produced a 20,313,685-byte macOS executable and a 16,014,206-byte Wasm module. The WebGPU adapter then switched to the browser's modal flag. `python3 blood/scripts/build.py web`, `node --test --test-concurrency=1 blood/tests/backdrop-gpu.mjs`, `node blood/tests/hero-gpu.mjs` and `node --test --test-concurrency=1 blood/tests/{theme-defaults,appearance,backdrop}.test.mjs` passed. The separate browser plane retains the original CSS alpha. The two GPU probes, four browser tests and the atlas resize passed with no GPU warnings. `python3 blood/tests/hero_runtime_test.py` passed 5/5, and `python3 blood/tests/parity_test.py` passed 6/6. See `tmp/blood/stage0-webgpu3.log`.
+
+`python3 blood/scripts/check_parity.py` validates CSS regeneration and upstream markers before checking completeness. It exited 1 solely for incomplete features and suites, with counts below. No evidence was promoted on the strength of generated colors alone. The isolated kit is the next visual gate. Native pixel and frame measurements from earlier checkpoints cannot qualify this change.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.

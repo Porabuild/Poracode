@@ -205,7 +205,7 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
 }
 
 priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
-    let t=s.theme
+    let t=page_theme(s)
     let close=if small { Msg.Options(.Back) } else { Msg.Options(.Close) }
     if small {
         let title=if !root {option_title(s)} else if s.directory.paired {s.catalog.text("Desktop Settings")} else {s.catalog.text("Settings")}
@@ -231,7 +231,7 @@ priv fn options_header(s:Model,mut v:ui.View<Msg>,small:bool,root:bool) {
 
 pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let small=compact(s.surface,v.width())
-    let t=if small {mobile_theme(s.theme)} else {s.theme}
+    let t=if small {phone_theme(s)} else {page_theme(s)}
     let root=!s.directory.detail
     let sidebar=if small {v.width()} else if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {48.0f32} else {350.0f32}
     let view_width=std.f32.max(1.0,if small {v.width()} else {v.width()-sidebar})
