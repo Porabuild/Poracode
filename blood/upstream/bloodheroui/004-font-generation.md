@@ -18,6 +18,10 @@ Paint the same short text twice at the same rectangle and face id, switching its
 
 Make the font resolver and its generation explicit inputs to both painters. Invalidate retained glyphs and measurements once per family or font-readiness change, including the terminal slot. Preserve idle reuse.
 
+## Patch exercise
+
+The [patch](004-font-generation.patch) exposes `withFonts(runs, resolve, generation)`. Resolve the CSS font for each face on the records passed to both painters. Increment the generation on readiness changes even when the name stays the same. In [the atlas repro](atlas-repro.mjs), repaint with unchanged geometry at generation 1, change only the family and then increment the generation to 2. Layout must invalidate exactly once on each change. Repeat with the same inputs to verify cache reuse. Run `node blood/upstream/bloodheroui/atlas-repro.mjs <patched-checkout>` after applying patches 003 and 004.
+
 ## Poracode workarounds
 
 <!-- sites -->

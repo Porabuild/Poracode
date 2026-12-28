@@ -16,9 +16,22 @@ Create a small button and a medium switch next to a label. Request a 44pt touch 
 
 ## Proposed fix
 
-The proposed button change adds an optional finite minimum and retains density-based type. Add equivalent field sizing and separate switch track and outer hit-box dimensions. Check group corners, focus rings, pending state and intrinsic width.
+Apply an optional finite minimum to the button, field and switch owner. Preserve the density-based type scale and allow a separate painted track height. Check group corners, focus rings, pending state and intrinsic width.
 
 [Proposed patch](005-control-sizing.patch)
+
+## Patch exercise
+
+The [patch](005-control-sizing.patch) separates the switch track and the outer button and field heights. Exercise the following in a 390px fixture. The button and field must remain small type, and all three focus owners must be at least 44px tall. The switch's `indicator/track` must remain 40×20 before and after the toggle.
+
+```blood
+hero.button(mut v,"add","Add",t,hero.Button {size:.Sm,min_height:44.0},.Add)
+hero.switch(mut v,"choice","Enabled",enabled,t,
+    hero.Choice {size:.Md,compact:true,min_height:44.0,track_height:20.0},.Toggle)
+hero.input(mut v,"name","Name",name,t,hero.Input {size:.Sm,min_height:44.0}) {move value=>.Name(move value)}
+```
+
+Apply patches 002 through 007 together on a disposable v0.2.0 checkout. Copy [the guarded geometry repro](geometry-repro.blood) to `packages/components/geometry_repro_tests.blood` and run `blood load . && blood test --guard -k "adapter proposal"`.
 
 ## Poracode workarounds
 

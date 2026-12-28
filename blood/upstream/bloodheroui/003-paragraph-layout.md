@@ -18,6 +18,10 @@ Constrain `one\ntwo`, `東京東京東京` and a long unbroken family emoji sequ
 
 Supply shaped line breaks, baseline and overflow policy from the frame, or expose a shared paragraph painter. Use grapheme boundaries for elision, honor explicit newlines and cap trimming, and keep measured advances independent of the destination width.
 
+## Patch exercise
+
+The [patch](003-paragraph-layout.patch) uses the declared line height and whole graphemes for both horizontal and scaled painters. In [the atlas repro](atlas-repro.mjs), call `paintLines` at a 24px midpoint with a 20px line height, a 48px box and a forced newline. Verify baselines at 14 and 34. A three-cluster box with seven family emoji must show two lines, with the final emoji replaced by an ellipsis. Use `node blood/upstream/bloodheroui/atlas-repro.mjs <patched-checkout>` with patches 003 and 004 applied together.
+
 ## Poracode workarounds
 
 <!-- sites -->

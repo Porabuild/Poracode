@@ -1,22 +1,85 @@
 --- a/packages/components/buttons/button.blood
 +++ b/packages/components/buttons/button.blood
-@@ -18,6 +18,9 @@
-     pub color: hero.core.Color = .Accent
-     /// Control density, default Md.
+@@ -20,2 +20,4 @@
      pub size: hero.core.Size = .Md
-+    /// Optional minimum hit height in logical points. Type and icon sizing
-+    /// still follow size, including while the action is pending.
++    /// Optional minimum hit height. Density still controls typography.
 +    pub min_height: f32 = 0.0
      /// Corner treatment, default Full.
-     pub radius: hero.core.Radius = .Full
-     /// Disable input and dim the action. Default false.
-@@ -120,7 +123,8 @@
-     let (raw_fill, raw_fg, hover, down) = action_colors(t, spec)
-     let light_disabled = spec.disabled && !t.is_dark()
+@@ -122,3 +124,4 @@
      let (fill, fg, border_color) = if light_disabled { light_disabled_colors(t, spec) } else { (raw_fill, raw_fg, t.border) }
 -    let h = control_height(spec.size)
 +    let standard = control_height(spec.size)
 +    let h = if spec.min_height.is_finite() { std.f32.max(standard, spec.min_height) } else { standard }
      let size = control_font(t, spec.size)
-     let side: f32 = if spec.size == .Lg { 18.0 } else { 16.0 }
-     let has_icon = spec.pending || spec.icon.is_some()
+--- a/packages/components/forms/choice.blood
++++ b/packages/components/forms/choice.blood
+@@ -11,4 +11,8 @@
+     /// Control density, default Md.
+     pub size: hero.core.Size = .Md
++    /// Optional minimum hit height for the focus owner, independent of the indicator.
++    pub min_height: f32 = 0.0
++    /// Override switch track height without resizing the thumb. Width follows size.
++    pub track_height: f32 = 0.0
+     /// Keep the label accessible but suppress interaction. Default false.
+     pub disabled: bool = false
+@@ -94,6 +98,11 @@
+ priv fn choice<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, t: hero.theme.Theme, spec: Choice, kind: ChoiceKind, move change: Msg, bind: (mut ui.View<Msg>) -> ()) {
+     let switch = kind == .Switch
+-    let (w, h) = choice_size(kind, spec.size)
+-    let height = std.f32.max(h, 24.0)
++    let (w, default_h) = choice_size(kind, spec.size)
++    let (_, thumb) = switch_thumb_size(spec.size)
++    let h = if switch && spec.track_height.is_finite() && spec.track_height >= thumb {
++        std.f32.min(w, spec.track_height)
++    } else { default_h }
++    let minimum = if spec.min_height.is_finite() { std.f32.max(24.0, spec.min_height) } else { 24.0 }
++    let height = std.f32.max(h, minimum)
+     let face = font(control_font(t, spec.size), ui.FACE_MEDIUM)
+     let extra = if spec.compact { 0.0 } else { measure_ui_text(mut v, label, face) + 12.0 }
+--- a/packages/components/forms/field.blood
++++ b/packages/components/forms/field.blood
+@@ -18,4 +18,6 @@
+     /// Density, default Md.
+     pub size: hero.core.Size = .Md
++    /// Minimum control height in points. Also applies to the actual field leaf.
++    pub min_height: f32 = 0.0
+     /// Disable all editing and input. Default false.
+     pub disabled: bool = false
+@@ -78,4 +80,9 @@
+     }
+     v.describe(0, name)
++}
++
++priv fn input_height(spec: Input) -> f32 {
++    let standard = control_height(spec.size)
++    if spec.min_height.is_finite() { std.f32.max(standard, spec.min_height) } else { standard }
+ }
+
+@@ -118,5 +125,5 @@
+
+ priv fn field_leaf_ex<Msg>(mut v: ui.View<Msg>, key: str, hint: str, value: str, style: ui.Style, spec: Input, _focus_for: ui.Id, placeholder: ui.Color, send: (move str) -> Msg) {
+-    let h = control_height(spec.size)
++    let h = input_height(spec)
+     let control = ui.Style { focus_for: ui.Id.none(), color: if value.is_empty() { .Some(placeholder) } else { style.color }, ..style }
+     v.field(key, hint, value, ui.FieldSpec { w: spec.width, h: .Fixed(h), style: v.style(control) }, send)
+@@ -143,5 +150,5 @@
+ /// Native text input with IME, undo, selection and clipboard support from ui.View.field.
+ pub fn input<Msg>(mut v: ui.View<Msg>, key: str, hint: str, value: str, t: hero.theme.Theme, spec: Input, send: (move str) -> Msg) {
+-    let h = control_height(spec.size)
++    let h = input_height(spec)
+     let show_clear = spec.clearable && !spec.disabled && !value.is_empty()
+     let base = input_style(t, spec)
+@@ -202,5 +209,5 @@
+     let base = input_style(t, spec)
+     let frame = ui.Style { pad: ui.Insets.all(0.0), ..base }
+-    v.row(key, ui.Box { w: spec.width, h: .Fixed(control_height(spec.size)), align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 4.0, style: v.style(frame) }) { mut v =>
++    v.row(key, ui.Box { w: spec.width, h: .Fixed(input_height(spec)), align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 4.0, style: v.style(frame) }) { mut v =>
+         if !affixes.prefix.is_empty() { caption(mut v, "prefix", affixes.prefix, t.muted, t.font_sm, ui.FACE_REGULAR) }
+         let style = ui.Style { color: .Some(ink(t.field_foreground)), caret_ink: base.caret_ink, font: base.font, bg: .Some(ui.Color.clear()), hover_bg: base.hover_bg, pad: ui.Insets.all(0.0) }
+@@ -216,5 +223,5 @@
+     let seps = if step > 0 { (count - 1) / step } else { 0u64 }
+     let w = 38.0 * count.to_f32() + 8.0 * (count - 1).to_f32() + 14.0 * seps.to_f32()
+-    let h = control_height(spec.size) + 4.0
++    let h = input_height(spec) + 4.0
+     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+         let hidden = ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()), caret_ink: .Some(ui.Color.clear()), pad: ui.Insets.all(0.0), direction: .LeftToRight }

@@ -20,6 +20,12 @@ The six contexts use the built renderer cascade in headless Chromium. Regenerate
 
 `python3 blood/scripts/check_parity.py` validates CSS regeneration and upstream markers before checking completeness. It exited 1 solely for incomplete features and suites, with counts below. No evidence was promoted on the strength of generated colors alone. The isolated kit is the next visual gate. Native pixel and frame measurements from earlier checkpoints cannot qualify this change.
 
+### Stage 1 upstream proposals
+
+Stage 0 landed in `fc598b5934c`. The repository gate `bun run check:changed --format` passed formatting, lint, cached typechecking, provider isolation, protocol regeneration checks and 12/12 focused reference tests. The final cross-backend selection in `tmp/blood/stage0-final.log` passed 6/6.
+
+The six local [HeroUI proposals](upstream/INDEX.md) for issues 002–007 applied independently and together to a disposable archive of `9ba142db506c52d034abbe92f3d2b79d4418cfe3`. The upstream checkout and shipping dependencies remain unchanged. After copying [the geometry repro](upstream/bloodheroui/geometry-repro.blood) to `packages/components/geometry_repro_tests.blood`, `blood pkg fetch --offline --frozen && blood load . --all-errors && blood check --all-errors && blood lint` reported 23 verified dependencies and zero findings. The guarded selection `blood test --guard -k "adapter proposal" -k switch -k button -k dialog -k modal -k "text area" -k "combo box" -k field` passed 38/38. The [atlas repro](upstream/bloodheroui/atlas-repro.mjs) passed line height, grapheme and cache invalidation checks. Log in `tmp/blood/stage1-proposals5.log`. These proposals still need upstream review and release before any adapters can be removed.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.

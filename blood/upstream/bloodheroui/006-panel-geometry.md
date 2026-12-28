@@ -18,6 +18,18 @@ Render a modal with a header icon, two-line title and close button, then change 
 
 Expose a header slot, explicit body extent, safe-area policy, sheet grip and full-viewport variant. Preserve the same modal barrier, focus restoration, dismissal and accessibility title for every variant.
 
+## Patch exercise
+
+The [patch](006-panel-geometry.patch) keeps the common barrier, readout, Escape route and focus owner. `custom_header` supplies an application header as the first body slot. The existing bottom drawer supplies the grip. Use a central dialog with a 480px height at 1280×800. At 390×844 the full-viewport variant must occupy [0,0,390,844] with no radius and with content above the safe area.
+
+```blood
+let spec=hero.Panel {exact_height:.Some(480.0),full_viewport:compact,
+    safe_area:ui.Insets {bottom:34.0},header_gap:12.0,header_icon:.Some(.Settings)}
+hero.modal(mut v,"prefs","Settings",t,spec,.Close) {mut v=>body(mut v)}
+```
+
+Apply patches 002 through 007 together on a disposable v0.2.0 checkout. Copy [the guarded geometry repro](geometry-repro.blood) to `packages/components/geometry_repro_tests.blood` and run `blood load . && blood test --guard -k "adapter proposal"`.
+
 ## Poracode workarounds
 
 <!-- sites -->

@@ -1,0 +1,36 @@
+--- a/packages/components/overlays/layer.blood
++++ b/packages/components/overlays/layer.blood
+@@ -45,4 +45,7 @@
+ @derive(Copy)
+ pub struct Panel {
++    /// Keep a DOM overlay's display-space alpha instead of compensating
++    /// for a linear single-target GPU blend. Enable only on split surfaces.
++    pub display_scrim: bool = false
+     /// Background dimming, default Opaque.
+     pub backdrop: Backdrop = .Opaque
+@@ -146,5 +149,5 @@
+     v.stack_at(key, 1, ui.Box { h: .Fill, style: v.style(barrier) }) { _ => () }
+     let scrim = ui.Style {
+-        overlay: true, blocks_input: false, bg: .Some(ink(for_blend(paint, t.background)))
++        overlay: true, blocks_input: false, bg: .Some(ink(if spec.display_scrim { paint } else { for_blend(paint, t.background) }))
+         frost: if spec.backdrop == .Blur { 1.0 } else { 0.0 }
+         fade_enter: true, fade_exit: true, transition: .Curve(motion.GLIDE.enter)
+--- a/scripts/build_wasm.py
++++ b/scripts/build_wasm.py
+@@ -1354,5 +1354,5 @@
+         const hasOv = ovLayer.qTotal + ovLayer.sTotal > 0 || text.plan.max[1] >= 0
+         const wantSplit = !!overlay && hasOv && (
+-          frame.controls.some(c => c.role === ROLE.textField && !c.overlay) ||
++          frame.displayScrim || frame.controls.some(c => c.role === ROLE.textField && !c.overlay) ||
+           frame.surfaces.some(s => s.visible && !s.overlay))
+         const activeOvGpu = wantSplit ? ensureOverlayGpu() : overlayGpu
+@@ -1506,5 +1506,8 @@
+             Math.abs(w * scale - ctx.canvas.width) <= 2 && Math.abs(h * scale - ctx.canvas.height) <= 2 &&
+             half(fill) === 0 && half(fill + 2) === 0 && half(fill + 4) === 0) {
+-          ctx.fillStyle = 'rgba(0,0,0,' + (1 - linToSrgbByte(1 - fillA)/255) + ')'
++          // Consumers opting into Panel.display_scrim mark the web frame
++          // before dispatch. Preserve legacy compensation for other frames.
++          ctx.fillStyle = frame.displayScrim ? color(fill)
++            : 'rgba(0,0,0,' + (1 - linToSrgbByte(1 - fillA)/255) + ')'
+         } else if (kind === QUAD_KIND.rect && fillA > 0 && fillA < 0.999 && ground) {
+           ctx.fillStyle = solveLinearOver(fill, ground)

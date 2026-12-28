@@ -18,6 +18,10 @@ Paint a tinted opaque page, a 50% black full-screen scrim and an opaque foregrou
 
 Allow the panel to retain its authored display-space opacity when a browser renderer owns an overlay plane. Split dialogs onto that plane even without an underlying editor. Paint the supplied RGBA unchanged on Canvas. Keep the existing linear compositing path for native single-target rendering.
 
+## Patch exercise
+
+The [patch](002-canvas-scrim.patch) adds `Panel.display_scrim`. Set it for the renderer that owns the browser overlay, set `frame.displayScrim = frame.modal` on the corresponding browser frame and let the browser composite the supplied alpha. Keep both options off on single-target native frames. In a split viewport, set the ground to [11,11,17] and a black wash to 128/255. The isolated overlay must contain [0,0,0,128]. Open a dialog without an editor underneath it on [236,236,239]. Check the backdrop near [118,118,119] rather than a linear-light [173,173,175].
+
 ## Poracode workarounds
 
 <!-- sites -->
