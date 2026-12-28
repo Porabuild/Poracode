@@ -74,7 +74,7 @@ priv fn tree_choose_button(s: Model, mut v: ui.View<Msg>, value: str, disabled: 
         hover_bg: .Some(hero.ink(if disabled { fill } else { hover }))
         pressed_bg: .Some(hero.ink(if disabled { fill } else { pressed }))
         color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
-        transition: .Curve(ui.motion.SNAP.enter)
+        transition: .Curve(motion.SNAP.enter)
     }
     let label = s.catalog.text("Choose worktree base folder")
     let shown = protocol.worktree_path_display(value)
@@ -130,7 +130,7 @@ priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f3
         hover_bg: .Some(hero.ink(if disabled { fill } else { hover }))
         pressed_bg: .Some(hero.ink(if disabled { fill } else { pressed }))
         color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
-        transition: .Curve(ui.motion.SNAP.enter)
+        transition: .Curve(motion.SNAP.enter)
     }
     let label = s.catalog.text("Restore default worktree base folder")
     v.stack("restore", ui.Box {
@@ -303,7 +303,7 @@ priv fn tree_search_field(s: Model, mut v: ui.View<Msg>, value: str, t: hero.the
         pad: ui.Insets { left: 36.0, right: 12.0 }
         radius: t.field_radius
         shadow_alpha: drop.opacity, shadow_blur: drop.blur, shadow_dy: drop.y
-        transition: .Curve(ui.motion.SNAP.enter)
+        transition: .Curve(motion.SNAP.enter)
     }
     let hint = s.catalog.text("Search this folder")
     v.stack("input", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>

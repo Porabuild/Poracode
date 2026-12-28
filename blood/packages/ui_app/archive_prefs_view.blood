@@ -114,7 +114,7 @@ priv fn archive_machine_picker(s: Model, mut v: ui.View<Msg>, view: state.Archiv
         hover_bg: .Some(hero.ink(control_tint(fill, t.foreground, 0.06)))
         pressed_bg: .Some(hero.ink(t.default))
         radius: 18.0
-        transition: .Curve(ui.motion.SNAP.enter)
+        transition: .Curve(motion.SNAP.enter)
     }
     v.stack("machine", ui.Box { w: .Fixed(224.0), h: .Fixed(height) }) { mut v =>
         v.button_box("action", accessible, .Fill, .Fill, v.style(style), .ArchivePrefs(.OpenMachine))

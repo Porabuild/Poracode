@@ -80,7 +80,7 @@ priv fn server_page_pill_button(mut v: ui.View<Msg>, key:str,name:str,label:str,
         color: .Some(ui.Color.clear()), bg: .Some(hero.ink(bg)), pad:ui.Insets.zero(),radius:5.0
         hover_bg: .Some(hero.ink(if disabled { bg } else { t.hover(.Default) }))
         pressed_bg: .Some(hero.ink(if disabled { bg } else { t.pressed(.Default) }))
-        transition: .Curve(ui.motion.SNAP.enter)
+        transition: .Curve(motion.SNAP.enter)
     }
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         v.button_box("action", name, .Fill, .Fill, v.style(style), move msg)
@@ -104,7 +104,7 @@ priv fn server_page_ghost_icon(mut v: ui.View<Msg>, key: str, label: str, icon: 
         color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 16.0
         hover_bg: .Some(hero.ink(if disabled { hero.core.rgba32(0x00000000) } else { t.default }))
         pressed_bg: .Some(hero.ink(if disabled { hero.core.rgba32(0x00000000) } else { t.default }))
-        focus_for: owner, transition: .Curve(ui.motion.SNAP.enter)
+        focus_for: owner, transition: .Curve(motion.SNAP.enter)
     }
     v.stack(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
         v.button_box("action", label, .Fill, .Fill, v.style(style), move msg)

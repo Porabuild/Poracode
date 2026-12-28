@@ -100,7 +100,7 @@ pub fn Model.usage_prefs_action(mut s: Model, action: UsagePrefsAction, mut cmds
             let display = usage_ui_display(s)
             let cards = state.usage_host_providers(host.data.snapshots, display.provider_order, labels, s.usage_prefs.aliases)
             let providers: Vec<state.UsageIdentity> = []
-            for card in cards { providers.push(state.UsageIdentity { id: card.id, label: card.label }) }
+            for card in cards { providers.push(state.UsageIdentity { id: card.id.clone(), label: card.label.clone() }) }
             let all_collapsed = !providers.is_empty() && (providers.all { item => display.collapsed_providers.contains(item.id) })
             display.collapsed_providers = state.usage_display_collapse_all(display.collapsed_providers, providers, !all_collapsed)
             let _ = usage_prefs_save_display(mut s, display)

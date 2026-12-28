@@ -24,6 +24,12 @@ class RuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Wasm adapter changed"):
                 hero.adapter(Path("untrusted"))
 
+    def test_untrusted_triangle_adapter_is_rejected_before_it_can_run(self):
+        main = hero.read(build.CACHE, "scripts/build_wasm.py")
+        with patch.object(hero, "read", side_effect=[main, b"raise AssertionError()"]):
+            with self.assertRaisesRegex(ValueError, "triangle adapter changed"):
+                hero.adapter(Path("malformed-triangles"))
+
     def test_frame_uses_the_matching_hero_adapter_exactly_once(self):
         hero.verify_frame(build.CACHE)
         frame = hero.FRAME_PATH.read_text()
@@ -44,7 +50,7 @@ class RuntimeTest(unittest.TestCase):
             for name in ("NOTICE", "LICENSE"):
                 self.assertEqual((stage / f"BLOODHEROUI-{name}.txt").read_bytes(),
                                  hero.read(build.CACHE, name))
-        for filename in ("frost.js", "atlas.js"):
+        for filename in ("frost.js", "atlas.js", "triangles.js"):
             self.assertEqual((web / filename).read_bytes(),
                              hero.read(build.CACHE, f"gallery/browser/{filename}"))
         for filename in ("host.js", "window.js", "render.js"):
@@ -68,6 +74,10 @@ class RuntimeTest(unittest.TestCase):
         self.assertNotIn("capCanvas",host)
         self.assertNotIn("create2d", host)
         render = (web / "render.js").read_text()
+        self.assertIn("paintTriangles", render)
+        self.assertIn("tri_vs", render)
+        self.assertIn("paintFieldInk(frame)", host)
+        self.assertIn("const mods = e.altKey ? 4 : 0", host)
         self.assertIn("trimCap: (rawAlign & 4)", render)
         self.assertIn("paintParagraph(ink, r, tx, by, scale)", render)
         self.assertNotIn("ink.textBaseline = 'middle'", render)

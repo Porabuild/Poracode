@@ -74,8 +74,8 @@ pub fn shortcut_file(bindings: Vec<Shortcut>) -> str {
         if i > 0 { result.push(",") }
         let entry = "{"
         append_pair(mut entry, "command", std.json.encode(binding.command))
-        for (name, value) in [("key", binding.key), ("mac", binding.mac), ("windows", binding.windows),
-            ("linux", binding.linux), ("when", binding.condition)] {
+        for (name, value) in [("key", binding.key.clone()), ("mac", binding.mac.clone()), ("windows", binding.windows.clone()),
+            ("linux", binding.linux.clone()), ("when", binding.condition.clone())] {
             if !value.is_empty() { append_pair(mut entry, name, std.json.encode(value)) }
         }
         if !binding.arguments.is_empty() { append_pair(mut entry, "args", binding.arguments) }

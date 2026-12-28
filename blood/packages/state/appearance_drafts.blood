@@ -83,7 +83,7 @@ pub fn Appearance.save_editor(mut a:Appearance, mut p:Preferences, mut c:Connect
     if !protocol.theme_draft_valid(editor.id,editor.name,editor.light,editor.dark) {return false}
     let candidate=protocol.ThemeFile {id:editor.id.clone(),name:protocol.trim_js(editor.name),light:editor.light.clone(),dark:editor.dark.clone()}
     let .Some(next)=protocol.updated_custom_themes(a.custom,candidate) else {
-        a.editor=.Some(ThemeEditor {id:editor.id,name:editor.name,light:editor.light,dark:editor.dark,mode:editor.mode,save_error:true})
+        a.editor=.Some(ThemeEditor {save_error:true,..editor.clone()})
         return false
     }
     let encoded=protocol.serialize_themes(next)

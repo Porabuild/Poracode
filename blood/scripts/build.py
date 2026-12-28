@@ -59,7 +59,7 @@ def runtime(name):
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
         # No-change frames reuse the rendering and accessible tree. The
         # transport must still drain due reads and pending input.
-        src = replace(src, "      updateCursor(frame)\n      opts.onFrame", "      remote?.frame(frame)\n      updateCursor(frame)\n      opts.onFrame")
+        src = replace(src, "      updateCursor(frame)\n      paintFieldInk(frame)\n      opts.onFrame", "      remote?.frame(frame)\n      updateCursor(frame)\n      paintFieldInk(frame)\n      opts.onFrame")
         # Fonts and storage can finish during async contract/catalog loading.
         # Apply their model changes immediately. The host's initial resize
         # paints them once the semantic synchronizer exists.

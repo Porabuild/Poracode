@@ -47,7 +47,7 @@ priv fn gr_refresh_start_worktrees(mut g: GitRefresh, token: u64, project: GitRe
     let branched: Vec<GrSourceItem> = []
     for tree in active_child {
         if !tree.branch.is_empty() {
-            branched.push(GrSourceItem { path: tree.path, branch: tree.branch })
+            branched.push(GrSourceItem { path: tree.path.clone(), branch: tree.branch.clone() })
         }
     }
     next.source_items = branched.clone()
@@ -131,7 +131,7 @@ priv fn gr_refresh_start_pr(mut g: GitRefresh, token: u64, world: GitRefreshWorl
         for thread in world.threads {
             if thread.project != next.project || thread.worktree_path.is_empty() ||
                 thread.worktree_branch.is_empty() || !active.contains(thread.worktree_path) { continue }
-            wt.push(GrWtThread { thread: thread.id, path: thread.worktree_path, branch: thread.worktree_branch })
+            wt.push(GrWtThread { thread: thread.id.clone(), path: thread.worktree_path.clone(), branch: thread.worktree_branch.clone() })
         }
     }
     next.wt_threads = wt.clone()

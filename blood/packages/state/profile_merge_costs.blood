@@ -94,7 +94,7 @@ priv fn merge_cost_stats(cost_stats:[protocol.ProfileCostStats]) -> protocol.Pro
         for day_entry in cost.days {
             let found = days.find_index { item => item.day == day_entry.day }
             if found is .Some(index) { add_cost_totals(mut days[index].totals, day_entry.totals)}
-            else { days.push(protocol.ProfileCostDay { day:day_entry.day.clone(), totals:day_entry.totals }) }
+            else { days.push(protocol.ProfileCostDay { day:day_entry.day.clone(), totals:day_entry.totals.clone() }) }
         }
         if cost.day_providers is .Some(entries) {
             has_any_day_providers = true

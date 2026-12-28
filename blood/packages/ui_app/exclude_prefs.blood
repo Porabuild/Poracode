@@ -332,7 +332,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                                         pressed_bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.14)))
                                         color: .Some(clear), pad: ui.Insets.zero(), radius: 12.0
                                         opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
-                                        transition: .Curve(ui.motion.SNAP.enter)
+                                        transition: .Curve(motion.SNAP.enter)
                                     }
                                     v.button_box("action", remove_label, .Fill, .Fill, v.style(style),
                                         send(.RemovePattern { pattern: row.pattern.clone() }))
@@ -410,7 +410,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                         pressed_bg: .Some(hero.ink(button_down))
                         color: .Some(clear), pad: ui.Insets.zero(), radius: 6.0
                         opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
-                        transition: .Curve(ui.motion.SNAP.enter)
+                        transition: .Curve(motion.SNAP.enter)
                     }
                     v.button_box("action", add_label, .Fill, .Fill, v.style(style), send(.AddPattern))
                     if props.disabled { v.describe(ui.DISABLED, "") }

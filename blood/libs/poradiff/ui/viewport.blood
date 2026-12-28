@@ -78,44 +78,27 @@ priv fn wheel<Msg>(move input:ui.InputEvent,frame:Viewport,window:poradiff.Windo
     .Send(send(.Scroll {top,column}))
 }
 
-priv fn interactive_row<Msg>(mut v:ui.View<Msg>,key:str,file:poradiff.CodeItem,line:poradiff.Line,
-    revision:u64,move slot:Slot,side:Option<poradiff.Side>,width:f32,frame:Viewport,window:poradiff.Window,
-    t:hero.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
+priv fn interactive_row<Msg>(mut v:ui.View<Msg>,file:poradiff.CodeItem,line:poradiff.Line,
+    revision:u64,slot:Slot,side:Option<poradiff.Side>,width:f32,frame:Viewport,window:poradiff.Window,
+    t:hero.theme.Theme,send:(Action)->Msg) {
     let m=frame.metrics.for_file(file.file)
     let position=slot.position
     let metrics=if file.plain {Metrics {compact:true,indicators:false,..m}} else {m}
-    v.stack(key,ui.Box {w:.Fixed(width),h:.Fixed(m.height),style:v.style(ui.Style {clip_children:true})}) {mut v=>
-        if position is .Some(pos) {
-            let style=v.style(ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero()})
-            let pick=Action.Select {revision,item:slot.item,position:pos,extend:false}
-            let extend=Action.Select {revision,item:slot.item,position:pos,extend:true}
-            v.button_box("select",line.text,.Fill,.Fill,style,send(pick))
-            let number=if pos.side==.Deletions {line.before} else {line.after}
-            v.describe(ui.SELECTABLE | (if slot.selected {ui.SELECTED} else {0u8}),number)
-            v.on_key(.Enter,ui.Mods {shift:true},send(extend))
-            v.on_input {move e=>
-                if e.kind is .Down {..} && e.mods.shift {return .Send(send(extend))}
-                wheel(move e,frame,window,send)
-            }
+    if position is .Some(pos) {
+        let style=v.style(ui.Style {color:.Some(ui.Color.clear()),bg:.Some(ui.Color.clear()),pad:ui.Insets.zero()})
+        let pick=Action.Select {revision,item:slot.item,position:pos,extend:false}
+        let extend=Action.Select {revision,item:slot.item,position:pos,extend:true}
+        v.button_box("select",line.text,.Fill,.Fill,style,send(pick))
+        let number=if pos.side==.Deletions {line.before} else {line.after}
+        v.describe(ui.SELECTABLE | (if slot.selected {ui.SELECTED} else {0u8}),number)
+        v.on_key(.Enter,ui.Mods {shift:true},send(extend))
+        v.on_input {move e=>
+            if e.kind is .Down {..} && e.mods.shift {return .Send(send(extend))}
+            wheel(move e,frame,window,send)
         }
-        code_line(mut v,"line",line,t,metrics,width,side,slot.selected)
-        if position.is_some() {v.decorative()}
-        extras(mut v,slot)
     }
-}
-
-priv fn paint_side<Msg>(mut v:ui.View<Msg>,view:poradiff.CodeView,address:poradiff.Address,
-   file:poradiff.CodeItem,key:str,index:Option<u64>,side:Option<poradiff.Side>,width:f32,
-   frame:Viewport,window:poradiff.Window,t:hero.theme.Theme,send:(Action)->Msg,extras:(mut ui.View<Msg>,move Slot)->()) {
-    let .Some(i)=index else {v.spacer(key,.Fixed(width),.Fill);return}
-    let row=file.file.lines[i]
-    let base=side??(if row.kind==.Delete {poradiff.Side.Deletions} else {poradiff.Side.Additions})
-    let pos:Option<poradiff.Position>=if row.number(base) is .Some(n) {
-        .Some(poradiff.Position {side:base,line:n})
-    } else {.None}
-    let selected=pos is .Some(n) && range_hit(view.selection,file.key,n)
-    let slot=Slot {item:address.item,row:address.row,position:pos,selected}
-    interactive_row(mut v,key,file,row,view.revision,move slot,side,width,frame,window,t,send,extras)
+    code_line(mut v,"line",line,t,metrics,width,side,slot.selected)
+    if position.is_some() {v.decorative()}
 }
 
 /// Render only the visible rows of a mixed list with a keyed header for
@@ -131,37 +114,53 @@ pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Vi
     let at=ui.ListAt {
         first:window.first,end:window.end,anchor:window.first,top:window.top,sticky:.None,count:window.count
     }
-    v.list(key,ui.Box {h:.Fixed(frame.height),w:.Fixed(w),style:v.style(ui.Style {
+    let list=v.open_list(key,ui.Box {h:.Fixed(frame.height),w:.Fixed(w),style:v.style(ui.Style {
         bg:.Some(hero.ink(t.surface)),clip_children:true,snap_children:true
-    })},at) {mut v=>
-        for i in window.first..window.end {
-            let .Some(address)=view.address(i) else {continue}
-            let .Some(item)=view.item(address.item) else {continue}
-            v.row_ix(i,ui.Box {h:.Fixed(pitch),align:.Center}) {mut v=>
-                let .Some(n)=address.row else {
-                    hero.text(mut v,"file",item.file.name,t,hero.Text {size:frame.metrics.font,face:ui.FACE_MEDIUM,width:.Fill})
-                    extras(mut v,Slot {item:address.item,row:.None,position:.None,selected:false})
-                    return
-                }
-                let .Some(row)=item.file.view.row(view.layout,n) else {return}
-                if row.gap is .Some(gap) {
-                    let style=ui.Style {
-                        color:.Some(hero.ink(t.muted)),bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default))
-                        pad:ui.Insets.zero(),font:ui.Font {size_pt:frame.metrics.font}
-                    }
-                    v.button_box("expand",labels.expand,.Fill,.Fill,v.style(style),
-                        send(.Expand {revision:view.revision,item:address.item,gap:.Some(gap)}))
-                    v.on_input {move e=>wheel(move e,frame,window,send)}
-                } else if view.layout==.Split && !item.plain {
-                    paint_side(mut v,view,address,item,"left",row.left,.Some(.Deletions),w/2.0,frame,window,t,send,extras)
-                    paint_side(mut v,view,address,item,"right",row.right,.Some(.Additions),w/2.0,frame,window,t,send,extras)
-                } else {
-                    let active=if row.right.is_some() {row.right} else {row.left}
-                    paint_side(mut v,view,address,item,"single",active,.None,w,frame,window,t,send,extras)
-                }
+    })},at)
+    for i in window.first..window.end {
+        let .Some(address)=view.address(i) else {continue}
+        let group=v.open_row_ix(i,ui.Box {h:.Fixed(pitch),align:.Center})
+        defer v.end(move group)
+        let .Some(item)=view.item(address.item) else {continue}
+        let .Some(n)=address.row else {
+            hero.text(mut v,"file",item.file.name,t,hero.Text {size:frame.metrics.font,face:ui.FACE_MEDIUM,width:.Fill})
+            extras(mut v,Slot {item:address.item,row:.None,position:.None,selected:false})
+            continue
+        }
+        let .Some(row)=item.file.view.row(view.layout,n) else {continue}
+        if row.gap is .Some(gap) {
+            let style=ui.Style {
+                color:.Some(hero.ink(t.muted)),bg:.Some(hero.ink(t.surface)),hover_bg:.Some(hero.ink(t.default))
+                pad:ui.Insets.zero(),font:ui.Font {size_pt:frame.metrics.font}
             }
+            v.button_box("expand",labels.expand,.Fill,.Fill,v.style(style),
+                send(.Expand {revision:view.revision,item:address.item,gap:.Some(gap)}))
+            v.on_input {move e=>wheel(move e,frame,window,send)}
+            continue
+        }
+        let split=view.layout==.Split && !item.plain
+        let width=if split {w/2.0} else {w}
+        let sides=if split {2u64} else {1u64}
+        for column in 0..sides {
+            let cell_name=if !split {"single"} else if column==0 {"left"} else {"right"}
+            let side:Option<poradiff.Side>=if !split {.None} else if column==0 {.Some(.Deletions)} else {.Some(.Additions)}
+            let index=if split && column==0 {row.left} else if split || row.right.is_some() {row.right} else {row.left}
+            let .Some(at_line)=index else {v.spacer(cell_name,.Fixed(width),.Fill);continue}
+            let line=item.file.lines[at_line]
+            let primary=side??(if line.kind==.Delete {poradiff.Side.Deletions} else {poradiff.Side.Additions})
+            let pos:Option<poradiff.Position>=if line.number(primary) is .Some(number) {
+                .Some(poradiff.Position {side:primary,line:number})
+            } else {.None}
+            let selected=pos is .Some(mark) && range_hit(view.selection,item.key,mark)
+            let slot=Slot {item:address.item,row:address.row,position:pos,selected}
+            let style=v.style(ui.Style {clip_children:true})
+            let cell=v.open_stack(cell_name,ui.Box {w:.Fixed(width),h:.Fixed(pitch),style})
+            interactive_row(mut v,item,line,view.revision,slot,side,width,frame,window,t,send)
+            extras(mut v,slot)
+            v.end(move cell)
         }
     }
+    v.end(move list)
     // Headers, gaps and the blank side of an unpaired row also scroll.
     v.on_input {move input=>wheel(move input,frame,window,send)}
 }

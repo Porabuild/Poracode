@@ -79,7 +79,7 @@ pub fn Model.pick_profile_tab(mut s:Model,group:ProfileGroup,nav:hero.Navigation
 /// remains at full width. Reduced motion resolves directly to the target.
 fn profile_slide(mut v:ui.View<Msg>,key:str,page:u64,width:f32,animate:bool) -> ui.Box {
     let target=page.to_f32()
-    let x=v.spring(key,target,ui.motion.GLIDE)
+    let x=v.spring(key,target,motion.GLIDE)
     let fraction=if animate {std.f32.clamp(target-x,-1.0,1.0)} else {0.0}
     let dx=10.0*fraction
     ui.Box {w:.Fixed(width),align:if dx<0.0 {.End} else {.Start},

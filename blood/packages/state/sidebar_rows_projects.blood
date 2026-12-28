@@ -205,7 +205,7 @@ pub fn sidebar_rows_project_groups(
     for oi in order {
         let builder = builders[oi]
         let anchor = builder.members[0].id.clone()
-        let group = SidebarRowsProjectGroup { id: anchor, members: builder.members }
+        let group = SidebarRowsProjectGroup { id: anchor, members: std.mem.replace(mut builders[oi].members,[]) }
         let group_index = index.groups.len()
         for member in group.members { index.memberships.insert(member.id.clone(), group_index) }
         index.groups.push(move group)

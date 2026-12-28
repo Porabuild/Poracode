@@ -144,7 +144,7 @@ pub fn UsagePrefs.set_hosts(mut p: UsagePrefs, incoming: Vec<UsageHost>) {
         if existing is .Some(index) {
             let previous = p.hosts[index]
             let changed = usage_host_metadata_changed(previous, host)
-            host.data = previous.data
+            host.data = previous.data.clone()
             if changed {
                 if host.data.pending || host.data.refreshing {
                     host.data.pending = false

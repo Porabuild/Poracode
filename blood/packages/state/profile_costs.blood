@@ -214,7 +214,7 @@ pub fn profile_cost_rows(stats:protocol.ProfileCostStats, breakdown:str, basis:P
         else { stats.accounts.clone() }
     let sorted = cost_sort_breakdowns(source, basis)
     for entry in sorted {
-        out.push(ProfileCostRow { key:entry.key.clone(), label:entry.label.clone(), totals:entry.totals })
+        out.push(ProfileCostRow { key:entry.key.clone(), label:entry.label.clone(), totals:entry.totals.clone() })
     }
     move out
 }

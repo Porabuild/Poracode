@@ -64,7 +64,7 @@ pub fn CatalogWalk.begin_attempt(mut w: CatalogWalk, key: str) {
         last_removal_at: conn.last_removal_at, online: conn.online, connection_seq: conn.connection_seq,
         applied_thread_seq: conn.applied_thread_seq.clone(), protected_thread_ids: conn.protected_thread_ids.clone(),
         last_preserve_ids: conn.last_preserve_ids.clone(), last_served_ids: conn.last_served_ids.clone(),
-        last_commit_kind: conn.last_commit_kind, status: conn.status, message: conn.message.clone(),
+        last_commit_kind: conn.last_commit_kind, status: conn.status.clone(), message: conn.message.clone(),
         status_history: conn.status_history.clone(), agent_status_error: conn.agent_status_error.clone(),
         legacy: conn.legacy, threads_paint_running: conn.threads_paint_running,
         projects_paint_running: conn.projects_paint_running, threads_running: conn.threads_running,

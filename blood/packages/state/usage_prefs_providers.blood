@@ -55,7 +55,7 @@ pub fn usage_provider_alias_label(id: str, aliases: Vec<UsageAccountAlias>) -> s
 
 priv fn usage_label_lookup(list: Vec<UsageIdentity>, id: str) -> Option<str> {
     for item in list {
-        if item.id == id { return .Some(item.label) }
+        if item.id == id { return .Some(item.label.clone()) }
     }
     .None
 }
@@ -232,7 +232,7 @@ pub fn usage_host_providers(snapshots: Vec<UsageSnapshotData>, provider_order: V
                 else if !alias_group_label.is_empty() { alias_group_label }
                 else if id.is_empty() { snapshot.provider_id.clone() }
                 else { id.clone() })
-        let card = UsageProviderCardData { id: id.clone(), label, source_id: snapshot.provider_id }
+        let card = UsageProviderCardData { id: id.clone(), label, source_id: snapshot.provider_id.clone() }
         if existing is .Some(index) {
             selected[index] = card
             priorities[index] = priority

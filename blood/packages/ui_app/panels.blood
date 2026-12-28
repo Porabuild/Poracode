@@ -31,7 +31,7 @@ pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: her
     let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(hero.ink(t.backdrop)) }
     let motion = ui.Style {
         overlay: true, fade_enter: true, fade_exit: true, enter_dy: if sheet { 24.0 } else { 8.0 }
-        transition: .Curve(ui.motion.MORPH.enter)
+        transition: .Curve(motion.MORPH.enter)
     }
     let box = ui.Style {
         overlay: true, blocks_input: true, clip_children: true

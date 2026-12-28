@@ -287,7 +287,7 @@ priv fn gh_ui_notice(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let a = s.gh_actions
     if a.notice.is_empty() { return }
     let toast = hero.Toast {
-        key: "notice-${a.notice_id}", title: a.notice
+        key: "notice-${a.notice_id}", title: a.notice.clone()
         color: if a.notice_error { hero.core.Color.Danger } else { hero.core.Color.Success }
     }
     hero.toast_region(mut v, "gh-toast", [toast], t) { key => Msg.GitHubActions(.DismissNotice { key: key.clone() }) }

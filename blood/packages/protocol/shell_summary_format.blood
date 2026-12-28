@@ -86,7 +86,7 @@ pub fn shell_summary_format_intent(
         .Some(prefix) => match path {
             .Some(found) => .Some(ShellSummaryParts {
                 prefix,
-                path: found.path,
+                path: found.path.clone(),
                 file_path: found.file_path
             }),
             .None => .None

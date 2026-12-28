@@ -37,7 +37,7 @@ pub fn pane_focus_pane_render_plan(layout: protocol.PaneFocusLayout, rect: proto
     let entries: Vec<PaneFocusRenderedPane> = []
     for pane in computed.panes {
         let dom_key = pane_focus_dom_key_for(layout, modes, pane.pane_id)
-        entries.push(PaneFocusRenderedPane { pane_id: pane.pane_id, dom_key, rect: pane.rect, hidden: false })
+        entries.push(PaneFocusRenderedPane { pane_id: pane.pane_id.clone(), dom_key, rect: pane.rect, hidden: false })
     }
     for pane_id in hidden_pane_ids {
         let dom_key = pane_focus_dom_key_for(layout, modes, pane_id)

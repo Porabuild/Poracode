@@ -8,8 +8,8 @@ priv fn ProjectOptions.apply_repositories(mut s: ProjectOptions, move parsed: pr
     let list = parsed.repositories
     for repo in list {
         let row = ProjectOptionsRepo {
-            id: repo.id.clone(), name: repo.name.clone(), path: repo.location.display(), source: repo.source
-            state: repo.state, submodule: repo.submodule, location_json: repo.location.raw.clone()
+            id: repo.id.clone(), name: repo.name.clone(), path: repo.location.display(), source: repo.source.clone()
+            state: repo.state.clone(), submodule: repo.submodule, location_json: repo.location.raw.clone()
             description: repo.description.clone(), description_draft: repo.description.clone()
             base_branch: repo.base_branch.clone(), current_branch: repo.current_branch.clone()
             hidden: repo.hidden, setup_script: repo.setup_script.clone(), setup_draft: repo.setup_script.clone()
