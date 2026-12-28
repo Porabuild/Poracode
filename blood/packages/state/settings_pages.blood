@@ -13,6 +13,8 @@ pub struct Destination {
 
 pub struct Directory {
     pub pages:Vec<Destination> = []
+    /// Preserve the user's edit separately from the normalized match key.
+    pub filter_text:str = ""
     pub query:str = ""
     pub host:str = ""
     pub revision:u64 = 0
@@ -139,6 +141,7 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool)
 
 pub fn Directory.select(mut d:Directory,id:str,direct:bool) -> bool {
     if d.index(id).is_none() {return false}
+    d.filter_text=""
     d.query=""
     d.active=id.clone()
     d.detail=true
@@ -149,5 +152,6 @@ pub fn Directory.select(mut d:Directory,id:str,direct:bool) -> bool {
 }
 
 pub fn Directory.filter(mut d:Directory, query:str) {
+    d.filter_text=query.clone()
     d.query=std.text.lower(protocol.trim_js(query))
 }

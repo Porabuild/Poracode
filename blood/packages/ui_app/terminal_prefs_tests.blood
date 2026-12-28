@@ -920,3 +920,53 @@ test "remote terminal settings hide Windows shells off Windows, defer probes and
     assert oh.find("$page/scopes/host/shells").is_none() && oh.model.connection.take().is_none()
     let _=h
 }
+
+test "Escape in a terminal selection sheet closes only the picker and leaves the next field usable" {
+    let source=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    let model=provide {std.sys.Host} {tp_model(.Browser,"darwin",true,"darwin",source)?}
+    let h=tp_open_terminal(move model,390.0,844.0)
+    let base="surface/settings/detail/page/terminal/client"
+    for row in ["panel/rows/cli-target","display/rows/agent-size","display/rows/panel-size","display/rows/scroll-speed"] {
+        let path="$base/$row/select/field/control/action"
+        assert !terminal_picker_active(h.model)
+        assert h.click(path)
+        h.redraw()
+        assert terminal_picker_active(h.model)
+        let revision=h.model.terminal_prefs.shells.revision
+        for _ in 0..3 {
+            h.model.terminal_prefs_update()
+            h.redraw()
+            assert h.model.terminal_prefs.shells.revision==revision
+            assert terminal_picker_active(h.model)
+            assert h.find("surface/settings-select/place/panel").is_some()
+        }
+        h.key(.Escape)
+        h.redraw()
+        assert !terminal_picker_active(h.model)
+        assert h.model.directory.active=="terminal" && h.model.directory.detail && h.model.page==.Settings
+        assert h.find(path).is_some() && !h.model.prefs.pending
+    }
+}
+
+test "terminal device picker survives a late Windows shell inventory without hiding host updates" {
+    let source=provide {std.sys.Host} {tp_settings_response("auto","auto","")?}
+    let model=provide {std.sys.Host} {tp_model(.Browser,"darwin",true,"win32",source)?}
+    let h=tp_open_terminal(move model,390.0,844.0)
+    let .Some(probe)=h.model.connection.take() else {assert false;return}
+    assert protocol.call_name(probe.body)?=="getAvailableWindowsShells"
+    let page="surface/settings/detail/page/terminal"
+    let picker="$page/scopes/device/client/panel/rows/cli-target/select/field/control/action"
+    assert h.click(picker)
+    h.redraw()
+    assert h.model.terminal_ui.cli.overlay.open
+    let reply=tp_remote_shells()
+    assert h.model.connection.accept(probe,200,"{\"result\":$reply}","")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.terminal_prefs.shells.loaded && h.model.terminal_ui.shell.data.len()==2
+    assert h.model.terminal_ui.cli.overlay.open && terminal_picker_active(h.model)
+    h.key(.Escape)
+    h.redraw()
+    assert h.find(picker).is_some() && !terminal_picker_active(h.model)
+    assert h.model.directory.active=="terminal" && h.model.directory.detail && h.model.page==.Settings
+}

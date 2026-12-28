@@ -32,13 +32,15 @@ pub fn TerminalPrefs.release(mut t:TerminalPrefs,mut c:Connection) {
 /// Local desktop and paired clients ask the selected supervisor for its
 /// available shells. A change of owner cannot cancel a reused receipt ID.
 pub fn TerminalPrefs.sync_shells(mut t:TerminalPrefs,mut c:Connection,should_probe:bool,remote_mode:str,scope:str) {
-    let owned=t.shells.has_authority && terminal_authority_matches(t.shells.authority,c)
-    if t.shells.scope!=scope || (t.shells.has_authority && !owned) {
-        t.shells.detach(mut c)
-    }
+    // A client that cannot query a shell inventory has no scope to
+    // detach. Bumping the revision on each unrelated host message would
+    // tear down an open device picker while the user is choosing a value.
     if !should_probe {
-        if t.shells.loaded || t.shells.loading {t.shells.detach(mut c)}
+        if t.shells.has_authority {t.shells.detach(mut c)}
         return
+    }
+    if t.shells.has_authority && (t.shells.scope!=scope || !terminal_authority_matches(t.shells.authority,c)) {
+        t.shells.detach(mut c)
     }
     if t.shells.token!=0 {
         let .Some(reply)=c.receipt(t.shells.token) else {return}

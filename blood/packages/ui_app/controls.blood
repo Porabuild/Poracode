@@ -525,6 +525,8 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:hero.theme.Theme,sp
     style.shadow_blur=0.0
     style.shadow_dy=0.0
     style.pad=inset
+    // UPSTREAM(bloodheroui/field-origin): field_material moves clearable input bounds and padding together.
+    if spec.clearable {style.transition=.Snap}
     if !spec.invalid {
         let fill=if spec.secondary {css_over(t.surface,t.fill)} else {t.field}
         style.bg=.Some(hero.ink(fill))
@@ -575,6 +577,19 @@ pub struct SearchChange {
 
 fn SearchChange.focus(change:SearchChange,mut cmds:ui.Cmds<Msg>) {
     if !change.restore.is_none() {cmds.focus(change.restore)}
+}
+
+/// Sidebar filters focus on the whole empty row, including its magnifier.
+/// HeroUI moves padding into a leading slot when the clear action appears.
+/// A clear returns focus to the same edit leaf, including on the web.
+fn sidebar_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,
+    send:(move SearchChange)->Msg) {
+    let owner=v.scope_id().child(key).child("edit")
+    let field=hero.Input {size:.Sm,icon:.Some(.Search),clearable:true}
+    app_input(s,mut v,key,label,value,t,field) {move next=>
+        let restore=if next.is_empty() {owner} else {ui.Id.none()}
+        send(SearchChange {value:move next,restore})
+    }
 }
 
 /// The magnifier and clear button live outside the editor hit box. Keep

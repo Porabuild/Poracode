@@ -799,3 +799,36 @@ test "leaving the appearance section clears drafts, color popovers and pending i
     h.redraw()
     assert h.model.appearance.editor.is_none()
 }
+
+test "settings sidebar filter keeps the caret origin and clear target separate on both desktop layouts" {
+    for surface in [Surface.Desktop,.Browser] {
+        let h=provide {std.sys.Host} {appearance_model(surface,1280.0,800.0)?}
+        let root="surface/settings/sidebar/search"
+        let path="$root/edit"
+        let button="$root/trailing/clear/action"
+        let owner=hero.scene.id(path)
+        let .Some(empty)=h.find(path) else {assert false;return}
+        let .Some(index)=h.scene.slab.v.decl.find(owner) else {assert false;return}
+        let start=empty.x+h.scene.slab.v.decl.pad[index.to_u64()].left
+        assert h.find(button).is_none() && start==empty.x+36.0
+        h.input(.Focus(owner))
+        h.input(.Commit {text:"Appear"})
+        h.redraw()
+        assert h.model.directory.filter_text=="Appear" && h.model.directory.query=="appear"
+        let .Some(filled)=h.find(path) else {assert false;return}
+        let .Some(clear)=h.find(button) else {assert false;return}
+        assert filled.x==start && clear.w>0.0 && clear.h>0.0
+        assert filled.x+filled.w<=clear.x && clear.x+clear.w<=empty.x+empty.w
+        assert h.click(button)
+        h.redraw()
+        assert h.model.directory.query.is_empty() && h.scene.focused()==owner
+        let .Some(restored)=h.find(path) else {assert false;return}
+        assert restored.x==empty.x && restored.w==empty.w && h.find(button).is_none()
+        h.input(.Commit {text:" SeaRch "})
+        h.redraw()
+        assert h.model.directory.filter_text==" SeaRch " && h.model.directory.query=="search"
+        h.key(.Escape)
+        h.redraw()
+        assert h.model.directory.query.is_empty() && h.model.page==.Settings
+    }
+}

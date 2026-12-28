@@ -243,3 +243,26 @@ test "a normalized single-line paste cannot turn an invalid family into a saved 
     picker.validate_insert("Valid Name")
     assert !picker.invalid && picker.commit_draft()==.Some("Valid Name")
 }
+
+test "terminal shell probe stays inert while unavailable and releases an old read exactly once" {
+    let c=tp_connection()
+    let prefs=TerminalPrefs {}
+    for scope in ["local:darwin","remote:first","remote:second"] {
+        prefs.sync_shells(mut c,false,"remote",scope)
+        assert !prefs.shells.has_authority && prefs.shells.revision==0 && c.take().is_none()
+    }
+    prefs.sync_shells(mut c,true,"remote","remote:host-a")
+    let .Some(req)=c.take() else {assert false;return}
+    assert prefs.shells.loading && prefs.shells.has_authority
+    let rev=prefs.shells.revision
+    prefs.sync_shells(mut c,false,"remote","remote:host-a")
+    assert prefs.shells.revision==rev+1 && !prefs.shells.has_authority && !prefs.shells.loading
+    assert c.accept(req,200,"{\"result\":[]}","")
+    assert c.jobs.is_empty() && c.retained==0
+    prefs.sync_shells(mut c,false,"remote","remote:host-b")
+    assert prefs.shells.revision==rev+1 && !prefs.shells.loaded && c.take().is_none()
+    prefs.sync_shells(mut c,true,"remote","remote:host-b")
+    let .Some(next)=c.take() else {assert false;return}
+    assert next.serial!=req.serial && prefs.shells.loading && prefs.shells.scope=="remote:host-b"
+    prefs.release(mut c)
+}

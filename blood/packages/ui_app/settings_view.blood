@@ -169,9 +169,9 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
     if expanded {
         let field=if s.surface==.Desktop {hero.theme.Theme {field:hero.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,..t}}
             else {hero.theme.Theme {field:hero.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,..t}}
-        app_search(s,mut v,"search",s.catalog.text("Search settings"),d.query,field,hero.Input {
-            size:if small {.Lg} else {.Sm}
-        },"") {move edit=>.QueryField {field:.Options,edit:move edit}}
+        sidebar_search(s,mut v,"search",s.catalog.text("Search settings"),d.filter_text,field) {move edit=>
+            .QueryField {field:.Options,edit:move edit}
+        }
     }
     v.scroll("sections",ui.Box { h:.Fill,gap:2.0 }) { mut v =>
         let shown=0u64
@@ -238,7 +238,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let glass=glass_enabled(s)
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
-        let terminal_picker_open=s.directory.active=="terminal" && s.terminal_prefs.picker.open
+        let terminal_picker_open=terminal_picker_active(s)
         if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,

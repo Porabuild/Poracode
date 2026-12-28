@@ -98,6 +98,16 @@ pub fn terminal_prefs_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     }
 }
 
+/// Only the top picker may consume Escape. A compact sheet and the
+/// terminal font suggestions have independent owners.
+fn terminal_picker_active(s:Model) -> bool {
+    if s.directory.active!="terminal" {return false}
+    let fields=s.terminal_ui
+    s.terminal_prefs.picker.open || fields.position.overlay.open || fields.cli.overlay.open ||
+        fields.agent_size.overlay.open || fields.panel_size.overlay.open || fields.scroll.overlay.open ||
+        fields.shell.overlay.open || fields.internal_shell.overlay.open
+}
+
 priv fn terminal_choice_sheet(s:Model,mut v:ui.View<Msg>) -> bool {
     let fields=s.terminal_ui
     for (field,title) in [

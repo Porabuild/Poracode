@@ -311,12 +311,12 @@ impl ui.App<Msg> for Model {
             .HoldButton {..} | .LockedDialog=>()
             .QueryField {field,edit}=>{
                 edit.focus(mut cmds)
-                cmds.send(match field {
-                    .Options=>Msg.Options(.Search(edit.value.clone()))
-                    .PullRequests=>.PullRequests(.Query {value:edit.value.clone()})
-                    .Skills=>.SkillPage(.Search {value:edit.value.clone()})
-                    .Marketplace=>.SkillPage(.MarketQuery {value:edit.value.clone()})
-                })
+                match field {
+                    .Options=>s.options_action(.Search(edit.value.clone()))
+                    .PullRequests=>cmds.send(.PullRequests(.Query {value:edit.value.clone()}))
+                    .Skills=>cmds.send(.SkillPage(.Search {value:edit.value.clone()}))
+                    .Marketplace=>cmds.send(.SkillPage(.MarketQuery {value:edit.value.clone()}))
+                }
             }
             .CommitArea(owner)=>s.commit_project_area(owner)
             .ScriptEdit {id,change}=>{let _=s.edit_project_area(id,change)}

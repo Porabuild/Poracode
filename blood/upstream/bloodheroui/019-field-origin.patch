@@ -1,0 +1,12 @@
+diff --git a/packages/components/forms/field.blood b/packages/components/forms/field.blood
+--- a/packages/components/forms/field.blood
++++ b/packages/components/forms/field.blood
+@@ -108,5 +108,7 @@ priv fn input_style(t: hero.theme.Theme, spec: Input) -> ui.Style {
+         radius: t.field_radius, opacity: opacity(t, spec.disabled)
+         shadow_alpha: drop.opacity, shadow_blur: drop.blur, shadow_dy: drop.y
+-        transition: .Curve(motion.SNAP.enter)
++        // A clearable field exchanges its insets for separate icon and
++        // button slots. Animate neither half of that layout change alone.
++        transition: if spec.clearable { .Snap } else { .Curve(motion.SNAP.enter) }
+     }
+ }

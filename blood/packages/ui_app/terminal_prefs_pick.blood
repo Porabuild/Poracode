@@ -88,16 +88,20 @@ pub fn Model.terminal_prefs_sync_pickers(mut s:Model) {
         s.terminal_ui.shell_revision==prefs.shells.revision &&
         s.terminal_ui.locale==s.catalog.locale {return}
     let values=prefs.values
-    let position_items=terminal_picker_items(s,"position")
-    s.terminal_ui.position=make_picker(move position_items,values.position)
-    let cli_items=terminal_picker_items(s,"cli")
-    s.terminal_ui.cli=make_picker(move cli_items,values.cli_picker_target)
-    let agent_items=terminal_picker_items(s,"agent_size")
-    s.terminal_ui.agent_size=make_picker(move agent_items,"${values.agent_font_size}")
-    let panel_items=terminal_picker_items(s,"panel_size")
-    s.terminal_ui.panel_size=make_picker(move panel_items,"${values.panel_font_size}")
-    let scroll_items=terminal_picker_items(s,"scroll")
-    s.terminal_ui.scroll=make_picker(move scroll_items,"${values.scroll_speed}")
+    // A late Windows inventory affects only the two shell menus.
+    if !s.terminal_ui.synced || s.terminal_ui.values_revision!=prefs.values_revision ||
+        s.terminal_ui.locale!=s.catalog.locale {
+        let position_items=terminal_picker_items(s,"position")
+        s.terminal_ui.position=make_picker(move position_items,values.position)
+        let cli_items=terminal_picker_items(s,"cli")
+        s.terminal_ui.cli=make_picker(move cli_items,values.cli_picker_target)
+        let agent_items=terminal_picker_items(s,"agent_size")
+        s.terminal_ui.agent_size=make_picker(move agent_items,"${values.agent_font_size}")
+        let panel_items=terminal_picker_items(s,"panel_size")
+        s.terminal_ui.panel_size=make_picker(move panel_items,"${values.panel_font_size}")
+        let scroll_items=terminal_picker_items(s,"scroll")
+        s.terminal_ui.scroll=make_picker(move scroll_items,"${values.scroll_speed}")
+    }
     let shell_control=prefs.shell_control("panel")
     let shell_items=terminal_picker_items(s,"shell")
     s.terminal_ui.shell=make_picker(move shell_items,shell_control.selected_id)
