@@ -309,8 +309,8 @@ test "notification browser permission distinguishes blocked, unsupported, undeci
     let h = provide { std.sys.Host } { np_open(.Browser, true, 390.0, 844.0, false, "denied")? }
     // Unsupported.
     assert h.find("$root/body/permission-group").is_none()
-    assert h.find("$root/body/unsupported-alert/message").is_some()
-    assert h.speak("$root/body/unsupported-alert/message").contains("System notifications aren't supported in this browser; in-app toasts still work.")
+    assert h.find("$root/body/unsupported-alert/status-copy").is_some()
+    assert h.speak("$root/body/unsupported-alert/status-copy").contains("System notifications aren't supported in this browser; in-app toasts still work.")
     assert h.click("$root/body/group/enable/toggle/action")
     h.redraw()
     let raw = np_commit(mut h, "{}")?

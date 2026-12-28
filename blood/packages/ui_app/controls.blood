@@ -33,15 +33,64 @@ fn small_action_size(surface: Surface, viewport: f32) -> f32 {
     if !small && viewport<768.0 {m.narrow_button_sm_height} else {m.button_sm_height}
 }
 
+@derive(Copy, Eq)
+pub enum IconSize { Xs, Sm, Md }
+
+@derive(Copy, Eq)
+pub enum IconTone { Subtle, Muted, Inherit }
+
+/// An isolated icon has a smaller footprint than a text action. Raw
+/// inline controls retain their small hit area inside a bounded field.
+@derive(Copy, Eq)
+pub struct IconOptions {
+    pub size:IconSize=.Sm
+    pub tone:IconTone=.Subtle
+    pub hover_wash:bool=true
+    pub compact:bool=false
+}
+
+@derive(Copy)
+pub struct IconMaterial {
+    pub side:f32
+    pub radius:f32
+    pub ink:hero.core.RgbaColor
+    pub hover:Option<hero.core.RgbaColor>
+    pub pressed:Option<hero.core.RgbaColor>
+}
+
+fn icon_material(s:Model,t:hero.theme.Theme,options:IconOptions,raw:bool) -> IconMaterial {
+    let source=s.appearance_ui.css.paint
+    let m=s.appearance_ui.css.metrics
+    let side=if raw {
+        match options.size {.Xs=>m.raw_icon_xs,.Sm=>m.raw_icon_sm,.Md=>m.raw_icon_md}
+    } else if options.compact {m.icon_touch}
+    else {match options.size {.Xs=>m.tool_icon_xs,.Sm=>m.tool_icon_sm,.Md=>m.tool_icon_md}}
+    let ink=match options.tone {
+        .Subtle=>hero.core.with_alpha(t.muted,hero.core.rgba32(source.icon_button_subtle).a)
+        .Muted=>t.muted
+        .Inherit=>t.foreground
+    }
+    IconMaterial {
+        side,radius:m.button_radius,ink
+        hover:if options.hover_wash {.Some(hero.core.rgba32(source.row_hover))} else {.None}
+        pressed:if options.hover_wash {.Some(hero.core.rgba32(source.ghost_button_bg_pressed))} else {.None}
+    }
+}
+
+/// A button inside a field inherits its compact footprint from the host.
+fn raw_icon_material(s:Model,t:hero.theme.Theme,options:IconOptions=IconOptions {tone:.Muted}) -> IconMaterial {
+    icon_material(s,t,options,true)
+}
+
 /// Layout and material options shared by the toolbar, form pickers and
 /// regular text actions. The renderer applies one neutral primary scale.
 @derive(Copy, Eq)
-pub enum ButtonUse { Standard, Tight, Toolbar, Field, Composer, Circle }
+pub enum ButtonUse { Standard, Tight, Icon {options:IconOptions}, Field, Composer, Circle }
 
 /// Resolve the actual container. The same CSS wash can occur on a page,
 /// a card and a dialog in one frame. Do not mix in overlays from siblings.
 @budget(max_heap_allocs:0)
-fn button_ground(mut v:ui.View<Msg>,fallback:hero.core.RgbaColor) -> hero.core.RgbaColor {
+fn control_ground(mut v:ui.View<Msg>,fallback:hero.core.RgbaColor) -> hero.core.RgbaColor {
     let count=v.open.len()
     while count>0 {
         count-=1
@@ -82,9 +131,16 @@ priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
         ink=t.field_foreground
     } else if spec.variant==.Ghost || spec.variant==.Outline {
         fill=hero.core.with_alpha(t.foreground,0.0)
-        hover=hero.core.rgba32(if usage==.Toolbar {p.row_hover} else {p.ghost_button_bg_hover})
-        down=hero.core.rgba32(p.ghost_button_bg_pressed)
-        ink=if usage==.Toolbar {t.muted} else {hero.core.rgba32(p.ghost_button_fg)}
+        if usage is .Icon(options) {
+            let item=icon_material(s,t,options,false)
+            hover=item.hover??fill
+            down=item.pressed??fill
+            ink=css_over(base,item.ink)
+        } else {
+            hover=hero.core.rgba32(p.ghost_button_bg_hover)
+            down=hero.core.rgba32(p.ghost_button_bg_pressed)
+            ink=hero.core.rgba32(p.ghost_button_fg)
+        }
     } else if spec.variant==.Danger {
         fill=t.danger
         hover=hero.core.rgba32(p.danger_button_bg_hover)
@@ -115,8 +171,12 @@ priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
 pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
     spec:hero.Button,move click:Msg,usage:ButtonUse=ButtonUse.Standard) {
     let m=control_metrics(s,v.width())
-    let base=button_ground(mut v,t.background)
+    let base=control_ground(mut v,t.background)
     let paint=button_paint(s,t,base,spec,usage)
+    let hover_owner=v.scope_id().child(key).child("action")
+    if usage is .Icon(options) && options.tone!=.Inherit && !spec.disabled && v.is_hovered(hover_owner) {
+        paint.ink=t.foreground
+    }
     let theme=hero.theme.Theme {
         radius:m.button_radius,foreground:paint.ink,default_foreground:paint.ink,default:paint.bg
         surface:base,default_hover:.Some(paint.hover),disabled_opacity:1.0,..t
@@ -141,7 +201,7 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Them
     }
     let .Some(owner)=v.decl.find(id.child("action")) else {return}
     let leaf=owner.to_u64()
-    let h=if usage==.Toolbar {m.toolbar_width}
+    let h=if usage is .Icon(options) {icon_material(s,t,options,false).side}
         else if usage==.Composer && compact(s.surface,v.width()) {m.composer_control_height}
         else {shared_button_height(s,v.width(),spec.size)}
     let (inset,gap,glyph,margin)=match spec.size {

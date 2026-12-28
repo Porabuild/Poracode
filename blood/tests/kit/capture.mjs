@@ -138,6 +138,16 @@ export async function mount(page, host, job, source) {
       const gpu = await page.evaluate(() => !!document.getElementById("back").getContext("webgpu"));
       assert.equal(gpu, job.backend === "webgpu", "Unexpected Wasm backend");
     }
+    if (job.scene === "kit-surfaces" && job.variant === "main") {
+      const expected = {
+        alert: ["Unable to connect"],
+        status: ["Review required", "Changes saved", "Sync enabled"],
+      };
+      for (const [role, texts] of Object.entries(expected)) {
+        const labels = await page.getByRole(role).allTextContents();
+        assert.deepEqual(labels, texts, source + " " + role + " live regions");
+      }
+    }
     assert.deepEqual(errors, []);
   } catch (error) {
     const feedback = await page

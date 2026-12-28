@@ -226,7 +226,7 @@ test "archived threads disable archive mutations for an unavailable remote machi
     let root = "surface/settings/detail/scoped/page/archived"
     apu_press(mut h, "surface/settings/detail/scoped/machine-picker/row/machine/action")
     apu_press(mut h, "surface/archive-machine/place/panel/body/options/#1/pick/action")
-    assert h.speak("$root/unavailable/message").contains("The selected machine is unavailable. Reconnect it to manage archived threads.")
+    assert h.speak("$root/unavailable/status-copy").contains("The selected machine is unavailable. Reconnect it to manage archived threads.")
     assert (apu_flags(h, "$root/header/actions/clear-all/action") & ui.DISABLED) != 0u8
     let restore = "$root/groups/#0/group/#0/actions/restore/action"
     let delete = "$root/groups/#0/group/#0/actions/delete/action"

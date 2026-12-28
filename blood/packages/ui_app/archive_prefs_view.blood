@@ -16,83 +16,14 @@ priv fn archive_error_banner(s: Model, mut v: ui.View<Msg>) {
 }
 
 priv fn archive_unavailable_alert(s: Model, mut v: ui.View<Msg>) {
-    let t = page_theme(s)
-    v.col("unavailable", ui.Box {
-        pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 10.0 }
-        style: v.style(ui.Style {
-            bg: .Some(hero.ink(hero.core.with_alpha(t.warning, 0.08)))
-            border: .Some(hero.ink(hero.core.with_alpha(t.warning, 0.28)))
-            border_w: 1.0, radius: 8.0
-        })
-    }) { mut v =>
-        hero.text(mut v, "message",
-            s.catalog.text("The selected machine is unavailable. Reconnect it to manage archived threads."),
-            t, hero.Text {
-                size: 12.0, line_height: 20.0, width: .Fill,
-                color: .Some(hero.core.mix_oklab(t.warning, t.foreground, 0.30))
-            })
-    }
-    v.spacer("unavailable-gap", .Hug, .Fixed(20.0))
+    inline_alert(s,mut v,"unavailable",InlineAlert {tone:.Warning},ui.Box {w:.Fill},
+        s.catalog.text("The selected machine is unavailable. Reconnect it to manage archived threads."))
+    v.spacer("unavailable-gap",.Hug,.Fixed(s.appearance_ui.css.metrics.settings_section_gap))
 }
 
-priv fn archive_rgb8(c: hero.core.RgbaColor) -> protocol.Rgb {
-    let packed = c.packed()
-    protocol.Rgb {
-        r: ((packed >> 24u32) & 255u32).to_u8(),
-        g: ((packed >> 16u32) & 255u32).to_u8(),
-        b: ((packed >> 8u32) & 255u32).to_u8()
-    }
-}
-
-priv fn archive_srgb_mix(a: hero.core.RgbaColor, b: hero.core.RgbaColor, fraction: f64) -> hero.core.RgbaColor {
-    let mixed = protocol.mix_rgb(archive_rgb8(a), archive_rgb8(b), 1.0 - fraction)
-    hero.core.rgba32(mixed.rgba())
-}
-
-priv fn archive_dashed_border(mut ctx: ui.canvas.Ctx, w: f32, h: f32, tint: hero.core.RgbaColor) {
-    let pen = ui.canvas.StrokeStyle {
-        width: 1.0, ink: hero.ink(tint), dash_period: 5.0, dash_duty: 0.66, caps: ui.CAP_DASH
-    }
-    let x0 = 0.5
-    let y0 = 0.5
-    let x1 = std.f32.max(x0 + 16.0, w - 0.5)
-    let y1 = std.f32.max(y0 + 16.0, h - 0.5)
-    let r = 8.0
-    let k = r * 0.4477
-    ctx.line(ui.canvas.Pt.new(x0 + r, y0), ui.canvas.Pt.new(x1 - r, y0), pen)
-    ctx.cubic_bezier(ui.canvas.Pt.new(x1 - r, y0), ui.canvas.Pt.new(x1 - k, y0),
-        ui.canvas.Pt.new(x1, y0 + k), ui.canvas.Pt.new(x1, y0 + r), pen)
-    ctx.line(ui.canvas.Pt.new(x1, y0 + r), ui.canvas.Pt.new(x1, y1 - r), pen)
-    ctx.cubic_bezier(ui.canvas.Pt.new(x1, y1 - r), ui.canvas.Pt.new(x1, y1 - k),
-        ui.canvas.Pt.new(x1 - k, y1), ui.canvas.Pt.new(x1 - r, y1), pen)
-    ctx.line(ui.canvas.Pt.new(x1 - r, y1), ui.canvas.Pt.new(x0 + r, y1), pen)
-    ctx.cubic_bezier(ui.canvas.Pt.new(x0 + r, y1), ui.canvas.Pt.new(x0 + k, y1),
-        ui.canvas.Pt.new(x0, y1 - k), ui.canvas.Pt.new(x0, y1 - r), pen)
-    ctx.line(ui.canvas.Pt.new(x0, y1 - r), ui.canvas.Pt.new(x0, y0 + r), pen)
-    ctx.cubic_bezier(ui.canvas.Pt.new(x0, y0 + r), ui.canvas.Pt.new(x0, y0 + k),
-        ui.canvas.Pt.new(x0 + k, y0), ui.canvas.Pt.new(x0 + r, y0), pen)
-}
-
-priv fn archive_empty_state(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
-    let t = if phone { phone_theme(s) } else { page_theme(s) }
-    let height = 116.0f32
-    let border = archive_srgb_mix(t.background, t.foreground, 0.09)
-    v.stack("empty", ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
-        v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
-            archive_dashed_border(mut ctx, width, height, border)
-        }
-        v.col("content", ui.Box {
-            h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, top: 32.0, bottom: 32.0 }
-            gap: 6.0, align: .Center, justify: .Center
-        }) { mut v =>
-            v.row("icon", ui.Box { h: .Fixed(24.0), w: .Fixed(20.0), align: .Start, justify: .Center }) { mut v =>
-                v.decorative()
-                hero.hero_icon(mut v, "glyph", .Archive, 20.0, t.muted, "")
-            }
-            hero.text(mut v, "title", s.catalog.text("No archived threads."), t,
-                hero.Text { size: 14.0, line_height: 20.0, muted: true, width: .Fill, align: .Center })
-        }
-    }
+priv fn archive_empty_state(s: Model, mut v: ui.View<Msg>, width: f32) {
+    empty_state(s,mut v,"empty",EmptyState {icon:.Some(.Archive),framed:true,body:true},
+        width,s.catalog.text("No archived threads."))
 }
 
 priv fn archive_clear_all_button(s: Model, mut v: ui.View<Msg>, view: state.ArchiveView) {
@@ -233,7 +164,7 @@ priv fn archive_prefs_content(s: Model, mut v: ui.View<Msg>, width:f32,view:stat
         archive_error_banner(s, mut v)
         if view.unavailable { archive_unavailable_alert(s, mut v) }
         if view.total == 0 {
-            archive_empty_state(s, mut v, width, phone)
+            archive_empty_state(s, mut v, width)
             return
         }
         v.col("groups", ui.Box { gap: 20.0 }) { mut v =>

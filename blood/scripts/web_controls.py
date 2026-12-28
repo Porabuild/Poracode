@@ -25,6 +25,8 @@ def window(source, replace):
         requestInput: field && !!(reserved & 8192),
         privateAnswer: field && (reserved & 12288) === 12288,
         callbackInput: field && !!(reserved & 16384),
+        noticeRole: !field && (reserved & 2) ? reserved & 1024 ? 'alert' : reserved & 4096 ? 'status' : '' : '',
+        noticeOwner: !field && (reserved & 2) && (reserved & 5120) ? d.getBigUint64(A11Y.parent, true) : null,
         heading: !field && !!(reserved & 2) && !!(reserved & 512),
         progressImage: !field && !!(reserved & 2) && !!(reserved & 16384),
         menuCommand: !field && !!(reserved & 32768),
@@ -206,6 +208,7 @@ def host(source, replace):
     choiceList.className='semantic-text'
     surface.append(choiceList)
     const progressImages=[]
+    const notices=new Map()
     let lastHeadingPositions = null
     const projectMenu=document.createElement('div')
     projectMenu.setAttribute('role','menu')
@@ -264,9 +267,36 @@ def host(source, replace):
         }
         progressImages[index].ariaLabel=indicator.name || indicator.value
       }
+      // Keep one live region per owner. The title and message arrive
+      // as separate text nodes, and hover frames must never reannounce.
+      const currentNotices=new Map()
+      for(const label of frame.labels){
+        if(!label.noticeRole || label.invalid)continue
+        const part=label.name || label.value
+        const old=currentNotices.get(label.noticeOwner)
+        if(old)old.text+='\\n'+part
+        else currentNotices.set(label.noticeOwner,{role:label.noticeRole,text:part})
+      }
+      for(const [owner,node] of notices)if(!currentNotices.has(owner)){
+        node.remove()
+        notices.delete(owner)
+      }
+      for(const [owner,{role,text}] of currentNotices){
+        let node=notices.get(owner)
+        if(!node || node.getAttribute('role')!==role){
+          node?.remove()
+          node=document.createElement('span')
+          node.className='semantic-text'
+          node.setAttribute('role',role)
+          node.setAttribute('aria-atomic','true')
+          surface.append(node)
+          notices.set(owner,node)
+        }
+        if(node.textContent!==text)node.textContent=text
+      }
       // Preserve text order and the actual heading roles exported by ui.
       // Keep stable nodes while the view is painting the same labels.
-      const labels = frame.labels.filter(label => !label.invalid && !label.progressImage)
+      const labels = frame.labels.filter(label => !label.invalid && !label.progressImage && !label.noticeRole)
       const content = labels.map(label => label.name || label.value).join('\\n')
       const positions = labels.flatMap((label,i)=>label.heading ? [i] : []).join(',')
       if(content !== names.textContent || lastHeadingPositions !== positions) {

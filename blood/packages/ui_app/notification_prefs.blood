@@ -114,18 +114,9 @@ pub fn Model.notification_prefs_action(mut s: Model, action: NotificationPrefsAc
 /// Browser-only inline info callout matching the renderer InlineAlert tone
 /// without adding an icon the reference does not show.
 priv fn np_info_alert(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, text: str) {
-    let fill = hero.core.with_alpha(t.accent, 0.08)
-    let border = hero.core.with_alpha(t.accent, 0.28)
-    let ink = hero.core.mix_oklab(t.foreground, t.accent, 0.55)
-    v.row("unsupported-alert", ui.Box {
-        pad: ui.Insets.xy(12.0, 10.0)
-        style: v.style(ui.Style { bg: .Some(hero.ink(fill)), border: .Some(hero.ink(border)), border_w: 1.0, radius: 8.0 })
-    }) { mut v =>
-        v.describe(ui.READ_ONLY, text)
-        hero.text(mut v, "message", text, t, hero.Text {
-            size: 12.0, line_height: 20.0, width: .Fill, color: .Some(ink)
-        })
-    }
+    inline_alert(s,mut v,"unsupported-alert",InlineAlert {
+        tone:.Info,ground:.Some(t.background)
+    },ui.Box {w:.Fill},text)
 }
 
 priv fn np_permission_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, phone: bool,

@@ -188,8 +188,8 @@
     {
       "id": "component:common",
       "source": "src/renderer/components/common",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["shared-feedback-controls"]
     },
     {
       "id": "component:composer",

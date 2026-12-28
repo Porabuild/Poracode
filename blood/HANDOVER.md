@@ -30,7 +30,7 @@ The six local [HeroUI proposals](upstream/INDEX.md) for issues 002–007 applied
 
 ### Stage 2 shared kit
 
-The first two of six scenes passed. Keep the composed page wave paused. Run `python3 blood/scripts/visual_parity.py --scene kit-tokens --guard-kit` under the shared gate. Fixture modules are linked only into a disposable workspace. A local copy of the exact pinned capture package gets [the face registration proposal](upstream/bloodheroui/010-capture-fonts.md). All normal packages and compiler caches remain untouched. System settings stay unchanged. Desktop packaging instantiates Geist and Geist Mono from the renderer WOFF2 sources at build time with pinned FontTools and Brotli through `uv` or compatible Python packages. Native windows register only the trusted installation files and installed user-selected families. The first generation needs the two Python dependencies available locally or through uv.
+Three of six scenes passed. Keep the composed page wave paused. Run `python3 blood/scripts/visual_parity.py --scene kit-tokens --guard-kit` under the shared gate. Fixture modules are linked only into a disposable workspace. A local copy of the exact pinned capture package gets [the face registration proposal](upstream/bloodheroui/010-capture-fonts.md). All normal packages and compiler caches remain untouched. System settings stay unchanged. Desktop packaging instantiates Geist and Geist Mono from the renderer WOFF2 sources at build time with pinned FontTools and Brotli through `uv` or compatible Python packages. Native windows register only the trusted installation files and installed user-selected families. The first generation needs the two Python dependencies available locally or through uv.
 
 For `kit-tokens` the real Electron renderer at 1280×800 and the React PWA at 1280×800 and 390×844 ran in both themes. The Retina Metal, WebGPU and Canvas 2D comparisons passed 10/10 with minimum foreground IoU 0.99036. Each had zero missing, extra or shifted regions and zero paired color findings. The center of every swatch matched within one RGB step, 360 samples total. This static chart has no interactive controls. The separate low-contrast audit reports neutral fills, washes and hairlines on their own canvas. These are comparison swatches, not foreground text. The 30 sets of boxes and crops showed residual glyph rasterization and corner antialiasing. See `tmp/blood/kit-tokens07.log` and `tmp/pr-shots/blood-kit/kit-tokens/main/<surface>/<theme>/<size>/<backend>/{comparison.png,swatch-report.json,gate.json,uidiff/}`. Each comparison preserves the first candidate. The original harness had a wrong font URL. All qualifying captures assert the actual loaded font, viewport and DPR.
 
@@ -48,6 +48,16 @@ The two-scene pass `python3 blood/scripts/visual_parity.py --scene kit-tokens ki
 
 A full `--kit` run requires all six scenes, both themes and independent state coverage. Only that run can publish `parity/kit-results.json`. Partial captures cannot satisfy the whole-kit gate.
 
+### Surfaces and feedback
+
+`python3 blood/scripts/visual_parity.py --scene kit-surfaces --guard-kit` and `python3 blood/scripts/kit_gate.py kit-surfaces` passed 10/10 with minimum foreground IoU 0.99653. All paired color, missing, extra, shift and control counters were zero. Full-resolution comparisons live under `tmp/pr-shots/blood-kit/kit-surfaces/main/<surface>/<theme>/<size>/<backend>/comparison.png`. Inspect the neighboring `uidiff/` folder for the raw, strict and tolerant boxes and crops. The separate single-image contrast diagnostic still flags design hairlines. It is independent of the paired color gate.
+
+The frame uses eight continuous strokes at any width. Chromium samples at 2× and 3× exposed how gaps change with the rounded perimeter. A regression test covers 344 to 3,840 logical pixels. Guarded tests caught a per-frame localization copy and a mismatch between the measured and rendered empty-state widths. Both were fixed before the passing captures. Live-region checks exercise one alert and three status messages against the actual React and Wasm trees. Native dispatch and duplicate suppression have guarded coverage. The hardware screen-reader announcement has no listener in the kit.
+
+`node blood/scripts/extract-theme-tokens.mjs --check` passed for 140 paints, six contexts, three densities and 61 contrast steps. `blood load . --all-errors`, `blood check --all-errors` and `blood lint` passed with zero findings. The focused run in `tmp/blood/kit-feedback03.log` passed 22/22 production guards and 3/3 isolated fixture guards. `python3 blood/tests/parity_test.py` passed 6/6. The [HeroUI feedback proposal](upstream/bloodheroui/011-content-surfaces.md) passed 3/3 guards and clean lint in a disposable copy. The three newly mapped renderer suites cover nine declarations. The common component domain stays partial.
+
+Continue with input controls, overlays and chrome. The input review exposed a hidden native checkbox omitted by the reference control collector. Preserve the raw box and measure its associated visible label. The overlay review found missing CSS shadows and sheet backdrop roles. Recheck all six kit scenes together before moving to composed pages.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.
@@ -62,13 +72,13 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      227 of 813 |     147 |     439 |
-| Reference suites                       |    190 of 1,510 |     119 |   1,201 |
-| Individual test declarations           | 2,226 of 14,739 |         |         |
+| Feature inventory                      |      227 of 813 |     148 |     438 |
+| Reference suites                       |    193 of 1,510 |     119 |   1,198 |
+| Individual test declarations           | 2,235 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
-The request lists 78 JSON fixtures. This branch contains 77. All 13 renderer catalogs have 5,490 keys. `python3 blood/scripts/check_parity.py` is intentionally strict and exits 1 for incomplete features and suites. Do not mark a surface complete based on a screenshot or reference file count alone.
+The request lists 78 JSON fixtures. This branch contains 77. All 13 renderer catalogs have 5,490 keys. `python3 blood/scripts/check_parity.py` is intentionally strict and exits 1 for the incomplete visual kit, features and suites. Do not mark a surface complete based on a screenshot or reference file count alone.
 
 ## Extractable OSS Packages
 

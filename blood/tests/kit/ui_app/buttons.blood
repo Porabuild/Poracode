@@ -33,7 +33,7 @@ fn kit_buttons(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
             sample_action(s,mut v,"search","Search",t,hero.Button {size:.Sm,variant:.Ghost,icon:.Some(.Search),icon_only:true,disabled})
             app_button(s,mut v,"new","New item",t,hero.Button {
                 size:.Sm,variant:.Ghost,icon:.Some(.Plus),icon_only:true,disabled
-            },.Kit(.Activate),.Toolbar)
+            },.Kit(.Activate),.Icon(IconOptions {size:.Md,tone:.Muted,compact:phone}))
         }
         v.row("split",ui.Box {w:.Hug,align:.Center}) {mut v=>
             hero.button_group(mut v,"commit",.Horizontal) {mut v=>

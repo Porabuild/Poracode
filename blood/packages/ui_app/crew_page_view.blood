@@ -12,76 +12,9 @@ priv fn crp_row_hover(t: hero.theme.Theme) -> hero.core.RgbaColor {
     hero.core.mix_oklab(t.surface, t.foreground, 0.06)
 }
 
-priv fn crp_rgb8(c: hero.core.RgbaColor) -> protocol.Rgb {
-    let packed = c.packed()
-    protocol.Rgb {
-        r: ((packed >> 24u32) & 255u32).to_u8(),
-        g: ((packed >> 16u32) & 255u32).to_u8(),
-        b: ((packed >> 8u32) & 255u32).to_u8()
-    }
-}
-
-priv fn crp_srgb_mix(a: hero.core.RgbaColor, b: hero.core.RgbaColor, fraction: f64) -> hero.core.RgbaColor {
-    let mixed = protocol.mix_rgb(crp_rgb8(a), crp_rgb8(b), 1.0 - fraction)
-    hero.core.rgba32(mixed.rgba())
-}
-
-priv fn crp_dashed_border(mut ctx: ui.canvas.Ctx, w: f32, h: f32, tint: hero.core.RgbaColor) {
-    let pen = ui.canvas.StrokeStyle { width: 1.0, ink: hero.ink(tint), dash_period: 5.0, dash_duty: 0.66, caps: ui.CAP_DASH }
-    let x0 = 0.5
-    let y0 = 0.5
-    let x1 = std.f32.max(x0 + 16.0, w - 0.5)
-    let y1 = std.f32.max(y0 + 16.0, h - 0.5)
-    let r = 8.0
-    let k = r * 0.4477
-    ctx.line(crp_pt(x0 + r, y0, 1.0), crp_pt(x1 - r, y0, 1.0), pen)
-    ctx.cubic_bezier(crp_pt(x1 - r, y0, 1.0), crp_pt(x1 - k, y0, 1.0), crp_pt(x1, y0 + k, 1.0), crp_pt(x1, y0 + r, 1.0), pen)
-    ctx.line(crp_pt(x1, y0 + r, 1.0), crp_pt(x1, y1 - r, 1.0), pen)
-    ctx.cubic_bezier(crp_pt(x1, y1 - r, 1.0), crp_pt(x1, y1 - k, 1.0), crp_pt(x1 - k, y1, 1.0), crp_pt(x1 - r, y1, 1.0), pen)
-    ctx.line(crp_pt(x1 - r, y1, 1.0), crp_pt(x0 + r, y1, 1.0), pen)
-    ctx.cubic_bezier(crp_pt(x0 + r, y1, 1.0), crp_pt(x0 + k, y1, 1.0), crp_pt(x0, y1 - k, 1.0), crp_pt(x0, y1 - r, 1.0), pen)
-    ctx.line(crp_pt(x0, y1 - r, 1.0), crp_pt(x0, y0 + r, 1.0), pen)
-    ctx.cubic_bezier(crp_pt(x0, y0 + r, 1.0), crp_pt(x0, y0 + k, 1.0), crp_pt(x0 + k, y0, 1.0), crp_pt(x0 + r, y0, 1.0), pen)
-}
-
-priv fn crp_text_lines(mut v: ui.View<Msg>, text: str, face: ui.Font, avail: f32) -> u64 {
-    if avail <= 1.0 || text.is_empty() { return 1u64 }
-    let natural = protocol.utf16_len(text).to_f32() * face.size_pt * 0.41
-    if natural <= avail { return 1u64 }
-    let count = std.f32.ceil(natural / avail).to_u64()
-    if count < 1u64 { 1u64 } else { count }
-}
-
-priv fn crp_empty_state(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32, small: bool) {
-    let title_size: f32 = if small { 13.0 } else { 14.0 }
-    let title_lh: f32 = if small { 16.25 } else { 20.0 }
-    let desc_size: f32 = if small { 11.0 } else { 12.0 }
-    let desc_lh: f32 = if small { 14.85 } else { 16.0 }
-    let desc = s.catalog.text("Create one from a template to use it in the model picker.")
-    let title = s.catalog.text("No crews yet")
-    let desc_face = ui.Font { size_pt: desc_size, face: ui.FACE_REGULAR, explicit_face: true, line_height: desc_lh }
-    let avail = std.f32.max(40.0, std.f32.min(width - 32.0, 448.0))
-    let lines = crp_text_lines(mut v, desc, desc_face, avail)
-    let card_h = 2.0 + 64.0 + 20.0 + 4.0 + 6.0 + title_lh + 6.0 + desc_lh * lines.to_f32()
-    let content_top: f32 = if small { 32.6667 } else { 32.0 }
-    let border = crp_srgb_mix(t.background, t.foreground, 0.09)
-    v.stack("empty", ui.Box { w: .Fill, h: .Fixed(card_h) }) { mut v =>
-        v.canvas_static("frame", ui.Size { w: width, h: card_h }) { mut ctx =>
-            crp_dashed_border(mut ctx, width, card_h, border)
-        }
-        v.col("content", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: ui.Insets { left: 16.0, right: 16.0, top: content_top, bottom: 32.0 } }) { mut v =>
-            v.row("icon", ui.Box { h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
-                v.decorative()
-                hero.hero_icon(mut v, "glyph", .Users, 20.0, t.muted, "")
-            }
-            v.spacer("icon-gap", .Hug, .Fixed(10.0))
-            hero.text(mut v, "title", title, t,
-                hero.Text { size: title_size, face: ui.FACE_MEDIUM, line_height: title_lh, align: .Center, width: .Fill })
-            v.spacer("text-gap", .Hug, .Fixed(6.0))
-            hero.text(mut v, "detail", desc, t,
-                hero.Text { size: desc_size, line_height: desc_lh, muted: true, align: .Center, width: .Fill })
-        }
-    }
+priv fn crp_empty_state(s: Model, mut v: ui.View<Msg>, width: f32) {
+    empty_state(s,mut v,"empty",EmptyState {icon:.Some(.Users),framed:true},width,
+        s.catalog.text("No crews yet"),s.catalog.text("Create one from a template to use it in the model picker."))
 }
 
 priv fn crp_pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * k, y * k) }
@@ -264,7 +197,7 @@ priv fn crp_crew_list(s: Model, mut v: ui.View<Msg>, inner_width: f32, t: hero.t
     let crews = s.crew_page.state.crews
     v.col("crews.list", ui.Box { w: .Fill }) { mut v =>
         if crews.is_empty() {
-            crp_empty_state(s, mut v, t, inner_width, small)
+            crp_empty_state(s, mut v, inner_width)
             return
         }
         let card = ui.Style {
@@ -287,11 +220,11 @@ priv fn crp_new_crew_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
     let face = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
     let width = std.f32.ceil(v.measure_text(label, face)) + 68.0
     let disabled = !s.crew_page.state.add_allowed
-    let fill = crp_srgb_mix(t.background, t.foreground, if disabled { 0.06f64 } else { 0.12f64 })
+    let fill = control_tint(t.background, t.foreground, if disabled { 0.06f64 } else { 0.12f64 })
     let button = hero.theme.Theme {
-        default_hover: .Some(crp_srgb_mix(t.background, t.foreground, 0.17f64))
-        default: fill, surface_secondary: crp_srgb_mix(t.background, t.foreground, 0.20f64)
-        muted: if disabled { crp_srgb_mix(t.background, t.foreground, 0.86f64) } else { t.muted }
+        default_hover: .Some(control_tint(t.background, t.foreground, 0.17f64))
+        default: fill, surface_secondary: control_tint(t.background, t.foreground, 0.20f64)
+        muted: if disabled { control_tint(t.background, t.foreground, 0.86f64) } else { t.muted }
         ..t
     }
     let height = small_action_size(s.surface, v.width())

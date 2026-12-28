@@ -705,7 +705,7 @@ test "memory settings unavailable without operate scope shows the alert and issu
     let page = "surface/settings/detail/page/memory"
     assert h.model.memory_page.state.active && !h.model.memory_page.state.can_manage
     assert h.model.connection.take().is_none()
-    assert h.speak("$page/catalog/unavailable/content/title").contains("Memory catalog management is unavailable on this connection.")
+    assert h.speak("$page/catalog/unavailable/content/status-title").contains("Memory catalog management is unavailable on this connection.")
     assert h.find("$page/catalog/card/actions/manage/action").is_none()
     // Settings writes also require the operate scope.
     assert h.click("$page/general/rows/enabled/toggle/action")

@@ -42,7 +42,7 @@ pub fn typography_section(s:Model,mut v:ui.View<Msg>,width:f32) {
     let phone=compact(s.surface,v.width())
     v.col("typography",ui.Box {gap:8.0}) { mut v =>
         section_heading(s,mut v,"heading","Typography")
-        v.col("rows",ui.Box {gap:0.0,style:v.style(setting_surface(s.theme))}) { mut v =>
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) { mut v =>
             v.col("ui-font",ui.Box {pad:ui.Insets.xy(16.0,14.0),gap:10.0}) { mut v =>
                 let font_w=if narrow {std.f32.max(120.0,width-44.0)} else {240.0}
                 let size_w=if narrow {120.0} else {100.0}

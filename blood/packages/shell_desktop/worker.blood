@@ -142,6 +142,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
     model.quick_hotkeys=hotkeys.active.len().to_u32()
     let quick=quick_window()
     defer { quick_window_close(mut quick) }
+    let notices=NoticeReader {}
     let armed = false
     let reading_notes=false
     let font_request=0u64
@@ -375,6 +376,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
         if speech_reconcile(mut model,mut quick,source,speech,recorder) {scene.invalidate()}
         let frame = scene.step_host(model, mut sh)
+        announce_notices(mut notices,sh,scene.a11y)
         model.fit_terminal(scene)
         let painted_news=model.news.revision
         model.track_controls(scene)

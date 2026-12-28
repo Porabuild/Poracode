@@ -100,7 +100,7 @@ function extract({ display, theme, densities: steps, assets }) {
     return node;
   };
   const measure = element("span");
-  const style = getComputedStyle(root);
+  const rootStyle = getComputedStyle(root);
   const cssVar = (name, owner = root) => {
     const val = getComputedStyle(owner)
       .getPropertyValue("--" + name)
@@ -202,7 +202,7 @@ function extract({ display, theme, densities: steps, assets }) {
   for (const name of names) color[name] = token(name);
   // InlineAlert uses accent for the informational tone where the base
   // palette has no independent info token.
-  color.info = style.getPropertyValue("--info").trim() ? token("info") : color.accent;
+  color.info = rootStyle.getPropertyValue("--info").trim() ? token("info") : color.accent;
   color["backdrop-scrim"] = token("backdrop");
   color["sidebar-bg"] = color["sidebar-background"];
   color["drawer-scrim"] = paint(getComputedStyle(element("div", "bg-black/50")).backgroundColor);
@@ -213,7 +213,7 @@ function extract({ display, theme, densities: steps, assets }) {
     ["m-sheet-surface", "overlay"],
     ["m-list-row-surface", "content-surface-fill"],
   ])
-    color[name] = style.getPropertyValue("--" + name).trim() ? token(name) : color[fallback];
+    color[name] = rootStyle.getPropertyValue("--" + name).trim() ? token(name) : color[fallback];
   color["focus-pointer"] = token("focus");
   root.setAttribute("data-keyboard-navigation", "");
   color["focus-ring"] = token("focus");
@@ -293,6 +293,7 @@ function extract({ display, theme, densities: steps, assets }) {
   for (const key of ["button-bg", "button-bg-hover", "button-bg-pressed", "button-fg"])
     color[key] = token(key, controls[0]);
   color["ghost-button-fg"] = paint(getComputedStyle(ghost).color);
+  color["icon-button-subtle"] = paint(getComputedStyle(live.iconProbes[1]).color);
   for (const key of ["button-bg-hover", "button-bg-pressed"])
     color["ghost-" + key] = token(key, ghost);
   color.white = paint("white");
@@ -350,6 +351,39 @@ function extract({ display, theme, densities: steps, assets }) {
       textSamples["button_" + name] = control;
       metrics["button_" + name + "_gap"] = values.columnGap === "normal" ? 0 : px(values.columnGap);
     }
+    metrics.icon_touch = live.touch.getBoundingClientRect().width;
+    for (const [index, name] of ["xs", "sm", "md"].entries()) {
+      metrics["tool_icon_" + name] = live.iconProbes[index].getBoundingClientRect().width;
+      metrics["raw_icon_" + name] = live.rawProbes[index].getBoundingClientRect().width;
+    }
+    for (const [i, name] of ["default", "compact"].entries()) {
+      const alert = live.alerts[i];
+      const style = getComputedStyle(alert);
+      metrics["alert_" + name + "_px"] = px(style.paddingLeft);
+      metrics["alert_" + name + "_py"] = px(style.paddingTop);
+      textSamples["alert_" + name] = alert.querySelector("p");
+    }
+    const callout = live.alerts[0];
+    metrics.alert_gap = px(getComputedStyle(callout).columnGap);
+    metrics.alert_icon_margin = px(getComputedStyle(callout.querySelector("span")).marginTop);
+    metrics.alert_action_margin = px(getComputedStyle(callout.querySelector("div.mt-2")).marginTop);
+    metrics.alert_icon_size = px(getComputedStyle(callout.querySelector("svg")).width);
+    metrics.group_divider = px(getComputedStyle(live.groupRow).borderBottomWidth);
+    for (const [i, name] of ["compact", "default", "spacious"].entries()) {
+      const style = getComputedStyle(live.empties[i]);
+      metrics["empty_" + name + "_px"] = px(style.paddingLeft);
+      metrics["empty_" + name + "_py"] = px(style.paddingTop);
+    }
+    const empty = live.empties[1];
+    const emptyStyle = getComputedStyle(empty);
+    textSamples.empty_title = empty.querySelector("p");
+    textSamples.empty_description = empty.querySelector("p.max-w-md");
+    metrics.empty_gap = px(emptyStyle.rowGap);
+    metrics.empty_border = px(emptyStyle.borderTopWidth);
+    metrics.empty_icon_margin = px(getComputedStyle(empty.querySelector("div.mb-1")).marginBottom);
+    metrics.empty_icon_size = px(getComputedStyle(empty.querySelector("svg")).width);
+    metrics.empty_action_margin = px(getComputedStyle(empty.querySelector("div.mt-2")).marginTop);
+    metrics.empty_description_limit = px(getComputedStyle(textSamples.empty_description).maxWidth);
     const types = Object.fromEntries(
       Object.entries(textSamples).map(([name, node]) => [name, type(node)]),
     );
@@ -387,6 +421,8 @@ export async function collectRendererTokens() {
         assert.equal(data.containers.default.metrics.card_radius, 8);
         const metrics = data.containers.default.metrics;
         assert.equal(metrics.modal_radius, display === "MobilePwa" ? 0 : metrics.modal_radius_base);
+        assert.equal(metrics.group_divider, metrics.card_border);
+        assert.equal(metrics.empty_border, metrics.card_border);
         assert.equal(metrics.switch_width, 40);
         assert.equal(metrics.switch_height, 20);
         if (display === "MobilePwa") assert.equal(metrics.composer_control_height, 32);

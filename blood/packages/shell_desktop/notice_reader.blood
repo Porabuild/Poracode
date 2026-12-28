@@ -1,0 +1,42 @@
+namespace shell_desktop
+
+/// Only binding identity and the accessible text hash survive a frame.
+/// Position and layout changes must not repeat spoken feedback.
+@derive(Copy)
+priv struct SpokenLine {id:ui.Id, label:u64}
+
+priv struct NoticeReader {lines:Vec<SpokenLine>=[]}
+
+priv fn changed_notice(mut reader:NoticeReader,id:ui.Id,hash:u64) -> bool {
+    for i in 0..reader.lines.len() {
+        if reader.lines[i].id!=id {continue}
+        if reader.lines[i].label==hash {return false}
+        reader.lines[i].label=hash
+        return true
+    }
+    reader.lines.push(SpokenLine {id,label:hash})
+    true
+}
+
+priv fn forget_notices(mut reader:NoticeReader,removed:[ui.Id]) {
+    if reader.lines.is_empty() || removed.is_empty() {return}
+    reader.lines.retain {line=>
+        for id in removed {if line.id==id {break false}} else {true}
+    }
+}
+
+// UPSTREAM(blood/web-semantic-roles): announce only authored live labels until Access provides native status and alert announcements.
+priv fn announce_notices(mut reader:NoticeReader,window:ui.Window,access:ui.engine.Access) needs {ui.WindowHost} {
+    if !window.caps.has(ui.CAP_A11Y) || access.update.is_empty() {return}
+    forget_notices(mut reader,access.update.removed.view_of())
+    let bytes=access.curr.name_bytes()
+    for node in access.update.nodes {
+        if node.role!=.Label || node.label_len==0 || node.bounds.w<=0.0 || node.bounds.h<=0.0 {continue}
+        let role=ui_app.notice_role(node.parent,node.id)
+        if !(role is .Status | .Alert) {continue}
+        let start=node.label_at.to_u64()
+        let end=start+node.label_len.to_u64()
+        if end>bytes.len() || !changed_notice(mut reader,node.id,node.label) {continue}
+        let _=window.a11y_announce_bytes(bytes[start..end],role==.Status)
+    }
+}

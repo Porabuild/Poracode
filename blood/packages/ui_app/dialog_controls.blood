@@ -35,7 +35,8 @@ fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
     spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg) {
     if title.is_empty() && spec.header_icon.is_none() && !spec.close_button {return}
     let phone=compact(s.surface,v.width())
-    let side:f32=if phone {36.0} else {28.0}
+    let close=raw_icon_material(s,t,IconOptions {size:.Md,tone:.Muted})
+    let side:f32=if phone {36.0} else {close.side}
     let height:f32=if spec.header_icon.is_some() {40.0} else if phone {36.0} else {28.0}
     // Place the close control at the dialog inset. The heading and body
     // retain the content inset and reserve one column for that control.

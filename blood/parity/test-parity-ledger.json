@@ -5125,9 +5125,12 @@
         "renders centered muted copy with default, compact, and spacious densities",
         "supports framed Soft hairline dashed borders, icon, title, description, and action"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["empty-surface-content"],
+        "2": ["empty-surface-content"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/FeedbackDialog.test.tsx",
@@ -5176,9 +5179,13 @@
         "supports xs/md sizes, compact touch targets, transparent hover, and non-ghost variants",
         "builds standard raw icon button classes via iconButtonClass"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["icon-button-material"],
+        "2": ["icon-button-material"],
+        "3": ["icon-button-material"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/InlineAlert.chromium.test.tsx",
@@ -5201,9 +5208,14 @@
         "renders optional icon, title, body, action, and compact density",
         "renders iconless content directly without an extra flex wrapper"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["inline-feedback-roles"],
+        "2": ["inline-feedback-roles"],
+        "3": ["inline-feedback-roles"],
+        "4": ["inline-feedback-roles"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/MenuFocus.chromium.test.tsx",

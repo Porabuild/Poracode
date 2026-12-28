@@ -16639,5 +16639,89 @@
       "packages/state/crew_page_tests.blood#crew mutations cannot steal",
       "packages/state/crew_page_tests.blood#leaving the crew editor"
     ]
+  },
+  "icon-button-material": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/controls.blood",
+      "packages/ui_app/workspace.blood",
+      "scripts/extract-theme-tokens.mjs",
+      "scripts/theme-controls.jsx"
+    ],
+    "checks": [
+      "packages/ui_app/icon_control_tests.blood#icon control default is a 24px rounded ghost with one row wash and subtle glyph",
+      "packages/ui_app/icon_control_tests.blood#icon control supports compact targets, inherited warnings, muted dense and tertiary variants",
+      "packages/ui_app/icon_control_tests.blood#raw icon material shares the regular 24px geometry and removes hover when explicitly disabled"
+    ],
+    "suites": {
+      "src/renderer/components/common/IconButton.test.tsx": {
+        "digest": "3841acb9f3d67abe148cd352a066d1899b03c425ff00e181604597de455e8f07",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "empty-surface-content": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/panels.blood",
+      "scripts/extract-theme-tokens.mjs",
+      "scripts/theme-controls.jsx",
+      "packages/ui_app/crew_page_view.blood",
+      "packages/ui_app/archive_prefs_view.blood"
+    ],
+    "checks": [
+      "packages/ui_app/feedback_tests.blood#empty state centers muted copy for default, compact and spacious densities",
+      "packages/ui_app/feedback_tests.blood#empty state framed variant includes its icon, heading, description and Browse action"
+    ],
+    "suites": {
+      "src/renderer/components/common/EmptyState.test.tsx": {
+        "digest": "8c3bddb3d828d4d9aabe67f0a805f5dbb800bf0148467807f3a603621ed1e221",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "inline-feedback-roles": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/panels.blood",
+      "scripts/extract-theme-tokens.mjs",
+      "scripts/theme-controls.jsx",
+      "packages/ui_app/notification_prefs.blood",
+      "packages/app_web/edit.blood",
+      "scripts/web_controls.py",
+      "packages/shell_desktop/notice_reader.blood"
+    ],
+    "checks": [
+      "packages/ui_app/feedback_tests.blood#inline alerts default to urgent danger and polite warning, success and information",
+      "packages/ui_app/feedback_tests.blood#inline alerts honor explicit silent, status and alert overrides without a text heuristic",
+      "packages/ui_app/feedback_tests.blood#inline alerts with compact icon, title, copy and retry keep the action below its message",
+      "packages/ui_app/feedback_tests.blood#inline alerts without an icon or title put the message directly inside the surface",
+      "tests/kit/capture.mjs#live regions",
+      "packages/shell_desktop/notice_reader_tests.blood#inline alerts announce changed text once and forget removed owners"
+    ],
+    "suites": {
+      "src/renderer/components/common/InlineAlert.test.tsx": {
+        "digest": "43d74ef6f08b8f889a0f9c14b51a30a2e7ed4eec0840c05d81fa4153f9e3174c",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "shared-feedback-controls": {
+    "complete": false,
+    "features": ["component:common"],
+    "implementation": [
+      "packages/ui_app/panels.blood",
+      "scripts/extract-theme-tokens.mjs",
+      "scripts/theme-controls.jsx",
+      "packages/ui_app/controls.blood"
+    ],
+    "checks": [
+      "packages/ui_app/feedback_tests.blood#empty state measures explicit newlines and graphemes",
+      "tests/kit/ui_app/surfaces.blood#isolated kit surfaces render",
+      "tests/kit/ui_app/buttons.blood#isolated kit"
+    ]
   }
 }

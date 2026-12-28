@@ -110,7 +110,7 @@ pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
     let stack_rows=width<560.0
     v.col("interface",ui.Box {gap:8.0,pad:ui.Insets {top:8.0}}) { mut v =>
         section_heading(s,mut v,"heading","Interface")
-        v.col("rows",ui.Box {gap:0.0,style:v.style(setting_surface(s.theme))}) { mut v =>
+        content_group(s,mut v,"rows",ui.Box {w:.Fill}) { mut v =>
             let vals:[str;3]=["standard","wide","full"]
             let labels:[str;3]=[s.catalog.text("Standard").to_owned(),s.catalog.text("Wide").to_owned(),s.catalog.text("Full").to_owned()]
             if stack_rows {

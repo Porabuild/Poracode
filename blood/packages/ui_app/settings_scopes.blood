@@ -1,18 +1,16 @@
 namespace ui_app
 
-// SettingsForm and the compact settings stylesheet share one set of
-// type metrics and density insets. Compact text uses 1.25 and 1.35 em.
+// The compact settings body has its own responsive type and inset rules.
 priv fn row_padding(s:Model,phone:bool) -> ui.Insets {
-    if phone {return ui.Insets.xy(14.0,11.0)}
-    let x:f32=if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {18.0} else {16.0}
-    let y:f32=if s.appearance.density=="compact" {9.0} else if s.appearance.density=="spacious" {15.0} else {12.0}
-    ui.Insets.xy(x,y)
+    let m=protocol.theme_metrics(theme_surface(s.surface,phone),s.appearance.density)
+    ui.Insets.xy(m.settings_row_px,m.settings_row_py)
 }
 
 priv fn settings_row_font(phone:bool,title:bool) -> ui.Font {
+    let m=protocol.theme_metrics(if phone {.MobilePwa} else {.Electron},"comfortable")
+    let metrics=if title {m.label} else {m.description}
     ui.Font {
-        size_pt: if title {if phone {13.0} else {14.0}} else if phone {11.0} else {12.0}
-        line_height: if title {if phone {16.25} else {20.0}} else if phone {14.85} else {16.0}
+        size_pt:metrics.size,line_height:metrics.line_height,letter_spacing:metrics.tracking
         face:if title {ui.FACE_MEDIUM} else {ui.FACE_REGULAR},explicit_face:true,trim_line_height:false
     }
 }
@@ -27,15 +25,8 @@ priv fn row_desc(s:Model,mut v:ui.View<Msg>,key:str,value:str,phone:bool) {
     hero.text(mut v,key,value,s.theme,hero.Text {size:font.size_pt,muted:true,width:.Fill,line_height:font.line_height})
 }
 
-priv fn setting_surface(t:hero.theme.Theme) -> ui.Style {
-    ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0}
-}
-
-priv fn scoped_surface(s: Model, t: hero.theme.Theme) -> ui.Style {
-    ui.Style {
-        border: .Some(hero.ink(surface_edge(s, t.surface, t.foreground, true))), border_w: 1.0
-        ..setting_surface(t)
-    }
+priv fn scoped_surface(s: Model, _t: hero.theme.Theme) -> ui.Style {
+    content_surface_style(s,ui.Style {})
 }
 
 priv fn scoped_hairline(s: Model, t: hero.theme.Theme, strong: bool) -> ui.Style {

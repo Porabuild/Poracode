@@ -7,6 +7,7 @@ priv struct QuickWindow {
     scene:ui.Scene<ui_app.Msg>
     buffer:ui_app.QuickBuffer = ui_app.QuickBuffer {}
     style:WindowStyle = WindowStyle {}
+    notices:NoticeReader=NoticeReader {}
     displayed:bool=false
     focused:bool=false
     armed:bool=false
@@ -132,6 +133,7 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
     if model.quick.visible {
         if sync_window_style(mut q.style,mut q.window,mut model) {q.scene.invalidate()}
         let frame=q.scene.step_host(model,mut q.window)
+        announce_notices(mut q.notices,q.window,q.scene.a11y)
         model.track_controls(q.scene)
         if model.quick.focus && model.can_edit() && q.scene.rect_of(model.prompt_id()).is_some() {
             let input=model.prompt_id()
@@ -144,6 +146,7 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
             q.armed=active
         }
     } else {
+        q.notices.lines.clear()
         q.window.set_visible(false)
         q.displayed=false
         q.focused=false

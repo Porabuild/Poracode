@@ -310,6 +310,16 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
         let label = item.to_abi(item.label_at, item.value_at)
         label.reserved = if spinner {2u16|16384u16} else {2u16}
         if item.role==.Heading {label.reserved=label.reserved|512u16}
+        if item.role==.Label && tree.parent[i].to_u64()<i {
+            // Include the local grouping id even if the native tree
+            // elides an unnamed container above these labels.
+            let parent=tree.id[tree.parent[i].to_u64()]
+            let live=ui_app.notice_role(parent,item.id)
+            if live is .Alert | .Status {
+                label.parent=parent.bits
+                label.reserved=label.reserved | (if live==.Alert {1024u16} else {4096u16})
+            }
+        }
         if i < overlay { label.flags = label.flags | 128u8 }
         s.surface.controls.push(label)
     }

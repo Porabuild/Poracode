@@ -29,7 +29,7 @@ pub enum KitAction {
 }
 
 pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
-    if spec.scene!="kit-buttons" && spec.scene!="kit-tokens" {return false}
+    if spec.scene!="kit-buttons" && spec.scene!="kit-surfaces" && spec.scene!="kit-tokens" {return false}
     s.appearance.mode=if spec.dark {"dark"} else {"light"}
     s.appearance_ui.system_dark=spec.dark
     s.appearance_ui.phone=compact(s.surface,width)
@@ -55,6 +55,7 @@ fn kit_draw(s:Model,mut v:ui.View<Msg>) {
     v.stack("kit",ui.Box {w:.Fill,h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.background))})}) {mut v=>
         match s.kit.spec.scene {
             "kit-tokens"=>kit_tokens(s,mut v,t)
+            "kit-surfaces"=>kit_surfaces(s,mut v,t)
             "kit-buttons"=>kit_buttons(s,mut v,t)
             _=>()
         }

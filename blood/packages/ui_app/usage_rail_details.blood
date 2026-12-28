@@ -3,7 +3,7 @@ namespace ui_app
 priv fn usage_card(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
     let t=s.theme
     let row=s.usage_rail.all[index]
-    v.col_ix(index,ui.Box {gap:10.0,pad:ui.Insets.all(12.0),style:v.style(setting_surface(t))}) {mut v=>
+    v.col_ix(index,ui.Box {gap:10.0,pad:ui.Insets.all(12.0),style:v.style(content_surface_style(s,ui.Style {}))}) {mut v=>
         v.row("identity",ui.Box {gap:8.0,align:.Center}) {mut v=>
             agent_mark(s,mut v,"icon",row.id,16.0,t.foreground)
             hero.text(mut v,"name",row.label,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill})

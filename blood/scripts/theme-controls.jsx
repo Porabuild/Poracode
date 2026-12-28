@@ -4,7 +4,10 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Button } from "../../src/renderer/components/common/Button";
 import { Plus } from "lucide-react";
-import { IconButton } from "../../src/renderer/components/common/IconButton";
+import { IconButton, iconButtonClass } from "../../src/renderer/components/common/IconButton";
+import { ContentSurface } from "../../src/renderer/components/common/ContentSurface";
+import { InlineAlert } from "../../src/renderer/components/common/InlineAlert";
+import { EmptyState } from "../../src/renderer/components/common/EmptyState";
 import { Input } from "../../src/renderer/components/common/Input";
 import { ToggleSwitch } from "../../src/renderer/components/common/ToggleSwitch";
 export { applyAppearancePreferences } from "../../src/renderer/theme/applyAppearancePrefs";
@@ -33,6 +36,19 @@ export function mountControls(element) {
           <Plus />
           Add
         </Button>
+        {["xs", "sm", "md"].map((size) => (
+          <div key={size} data-icon-probe={size}>
+            <IconButton aria-label="Action" iconSize={size}>
+              <Plus size={16} />
+            </IconButton>
+            <button type="button" className={iconButtonClass({ iconSize: size })}>
+              +
+            </button>
+          </div>
+        ))}
+        <IconButton aria-label="Touch" compact>
+          <Plus size={16} />
+        </IconButton>
         <IconButton aria-label="New item" iconSize="md" tone="muted">
           <Plus size={16} />
         </IconButton>
@@ -50,6 +66,35 @@ export function mountControls(element) {
             </Button>
           </div>
         </div>
+        <ContentSurface variant="group" data-common="rows">
+          <div>First</div>
+          <div>Last</div>
+        </ContentSurface>
+        {["default", "compact"].map((density) => (
+          <InlineAlert
+            key={density}
+            tone="info"
+            density={density}
+            data-callout={density}
+            icon={<Plus size={16} />}
+            title="Status"
+            action="Dismiss"
+          >
+            Message
+          </InlineAlert>
+        ))}
+        {["compact", "default", "spacious"].map((density) => (
+          <EmptyState
+            key={density}
+            density={density}
+            framed
+            data-empty={density}
+            title="Empty"
+            description="No results"
+            icon={<Plus size={20} />}
+            action="Retry"
+          />
+        ))}
         <ToggleSwitch aria-label="Toggle" />
       </>,
     ),
@@ -72,6 +117,14 @@ export function mountControls(element) {
       get('[data-density="' + size + '"] > .button--tertiary svg'),
     ),
     inputs: ["sm", "md", "lg"].map((size) => get('[data-density="' + size + '"] > .input')),
+    iconProbes: ["xs", "sm", "md"].map((size) => get('[data-icon-probe="' + size + '"] > .button')),
+    rawProbes: ["xs", "sm", "md"].map((size) =>
+      get('[data-icon-probe="' + size + '"] > button:last-child'),
+    ),
+    touch: get('[aria-label="Touch"]'),
+    groupRow: get('[data-common="rows"] > div:first-child'),
+    alerts: ["default", "compact"].map((name) => get('[data-callout="' + name + '"]')),
+    empties: ["compact", "default", "spacious"].map((name) => get('[data-empty="' + name + '"]')),
     composer: get(".poracode-composer-send"),
     disabled: get(".button--primary[data-disabled]"),
     track: get(".switch__control"),

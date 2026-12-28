@@ -220,10 +220,8 @@ priv fn mp_catalog(s: Model, mut v: ui.View<Msg>, width: f32) {
     let st = s.memory_page.state
     mp_section(mut v, "catalog", s.catalog.text("Catalog"), t) { mut v =>
         if !st.can_manage {
-            hero.alert(mut v, "unavailable", t, hero.Alert {
-                title: s.catalog.text("Memory catalog management is unavailable on this connection.").to_owned()
-                color: .Default, icon: .Some(.Info), radius: .Some(8.0)
-            }, .None)
+            inline_alert(s,mut v,"unavailable",InlineAlert {tone:.Info},ui.Box {w:.Fill},
+                "",s.catalog.text("Memory catalog management is unavailable on this connection."))
             return
         }
         let card_style = mp_card_style(mut v, t)

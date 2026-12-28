@@ -18,5 +18,8 @@
       "Commit",
       "Commit options"
     ]
+  },
+  "kit-surfaces": {
+    "main": []
   }
 }

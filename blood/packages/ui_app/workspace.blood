@@ -4,9 +4,9 @@ namespace ui_app
 pub enum Page { Start, Home, Draft, Conversation, Settings }
 
 pub fn icon_button(s:Model,mut v: ui.View<Msg>, key: str, label: str, icon: hero.theme.IconName,
-    t: hero.theme.Theme, move event: Msg) {
+    t: hero.theme.Theme, move event: Msg, options:IconOptions=IconOptions {}, variant:hero.core.Variant=hero.core.Variant.Ghost) {
     app_button(s,mut v, key, label, t,
-        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(icon) }, move event,.Toolbar)
+        hero.Button {variant,size:.Sm,icon_only:true,icon:.Some(icon)},move event,.Icon(options))
 }
 
 priv fn welcome(s: Model, mut v: ui.View<Msg>) {
