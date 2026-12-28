@@ -147,8 +147,31 @@ await test("compact settings drill in and back, and the release dialog acknowled
     await press("Return to app");
     await target("Appearance Theme and chat font size").waitFor();
     await press("Desktop Settings Agents, skills, MCP, plugins, usage, and more");
+    // The row description is painted text. The picker has a separate
+    // accessible name and its current value is the button description.
+    await page.evaluate(() => {
+      const context = document.getElementById("labels").getContext("2d");
+      const paint = context.fillText;
+      context.fillText = function (text, ...args) {
+        const result = paint.call(this, text, ...args);
+        if (text === "Display quotas as amount used or remaining." && this.globalAlpha > 0) {
+          this.canvas.dataset.quotaDescription = text;
+          this.fillText = paint;
+        }
+        return result;
+      };
+    });
     await press("Provider Usage Tracking and display");
-    await target("Display quotas as amount used or remaining.").waitFor();
+    const picker = target("Quota display");
+    await picker.waitFor();
+    assert.equal(await picker.getAttribute("aria-description"), "Used");
+    await page
+      .locator('#labels[data-quota-description="Display quotas as amount used or remaining."]')
+      .waitFor();
+    await press("Quota display");
+    await target("Remaining").waitFor();
+    await press("Used");
+    await picker.waitFor();
     await press("Return to app");
     await target("Profile Identity and usage stats").waitFor();
     await press("Return to app");

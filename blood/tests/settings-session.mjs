@@ -36,13 +36,13 @@ export async function session(run, { seedUsage = false } = {}) {
           });
           await route.fulfill({ json: packaged, headers: { "access-control-allow-origin": "*" } });
         });
-        const target = (name, role = "button") =>
-          page.getByRole(role, { name, exact: true }).first();
-        const press = async (name, role) => {
-          const element = target(name, role);
+        const target = (name, role = "button", scope = page) =>
+          scope.getByRole(role, { name, exact: true }).first();
+        const press = async (name, role, scope) => {
+          const element = target(name, role, scope);
           await element.waitFor();
           const box = await element.boundingBox();
-          assert.ok(box);
+          assert.ok(box && box.width > 0 && box.height > 0, name);
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
         };
         const stored = () => page.evaluate((k) => JSON.parse(localStorage.getItem(k)), key);

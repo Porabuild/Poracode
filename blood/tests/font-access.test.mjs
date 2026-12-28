@@ -105,11 +105,14 @@ await test("Wasm loads installed fonts by gesture, supports retry and keeps the 
       Object.defineProperty(window, "queryLocalFonts", {
         value: async () => {
           if (++window.fontRequests === 1) throw new DOMException("Denied", "NotAllowedError");
-          return [
-            { family: "OnlyInInventory" },
-            { family: "Garden Mono" },
-            { family: "Garden Mono" },
-          ];
+          return new Promise((resolve) => {
+            window.finishFontQuery = () =>
+              resolve([
+                { family: "OnlyInInventory" },
+                { family: "Garden Mono" },
+                { family: "Garden Mono" },
+              ]);
+          });
         },
       });
     });
@@ -125,10 +128,20 @@ await test("Wasm loads installed fonts by gesture, supports retry and keeps the 
     await page.waitForFunction(() => window.fontRequests === 1);
     await target("Load installed fonts").waitFor();
     await press("Load installed fonts");
+    // The trigger also disappears while a device query is pending. Hold
+    // that transition explicitly and verify the inventory after it resolves.
+    await target("Loading fonts…").waitFor();
+    assert.equal(await page.evaluate(() => window.fontRequests), 2);
+    await page.evaluate(() => window.finishFontQuery());
+    await target("Loading fonts…").waitFor({ state: "hidden" });
     await target("Load installed fonts").waitFor({ state: "hidden" });
     await press("Show font suggestions");
-    assert.equal(await target("Garden Mono", "option").count(), 1);
-    assert.equal(await target("OnlyInInventory", "option").count(), 1);
+    const garden = page.getByRole("option", { name: "Garden Mono", exact: true });
+    const privateFamily = page.getByRole("option", { name: "OnlyInInventory", exact: true });
+    await garden.waitFor();
+    await privateFamily.waitFor();
+    assert.equal(await garden.count(), 1);
+    assert.equal(await privateFamily.count(), 1);
     await press("Garden Mono", "option");
     await page.waitForFunction(
       (k) => JSON.parse(localStorage.getItem(k) || "{}").terminalFontFamily === "Garden Mono",

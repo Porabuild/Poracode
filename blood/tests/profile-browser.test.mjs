@@ -60,8 +60,16 @@ await test("profile range and metric tabs keep distinct names, selection and dis
     assert.equal(await target("Costs", "tab").getAttribute("aria-selected"), "true");
     assert.equal(await target("Prompts", "tab").count(), 0);
     await press("Activity", "tab");
+    assert.equal(await target("Activity", "tab").getAttribute("aria-selected"), "true");
+    // The trigger and its option share a name. Opening the popover
+    // removes the trigger from the accessibility tree.
+    const menu = page.locator("#access-overlay");
+    const dismiss = target("Dismiss popover", "button", menu);
     await press("All devices");
-    await press("All devices");
+    await dismiss.waitFor();
+    await press("All devices", "button", menu);
+    await dismiss.waitFor({ state: "detached" });
+    await target("All devices", "button", page.locator("#access")).waitFor();
     await press("General");
     await target("Language").waitFor();
     assert.equal(await target("Costs", "tab").count(), 0);
