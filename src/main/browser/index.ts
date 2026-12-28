@@ -9,7 +9,4 @@ export {
   type ChromeMcpIngressInfo,
 } from "@/main/browser-host/external/ChromeMcpIngress";
 export type { ExternalChromeConnection } from "@/main/browser-host/external/ExternalChromeConnection";
-export {
-  installPickerProtocolHandler,
-  registerPickerProtocolScheme,
-} from "./picker/pickerProtocol";
+export { installPickerProtocolHandler, PICKER_PRIVILEGED_SCHEME } from "./picker/pickerProtocol";

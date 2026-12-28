@@ -35,16 +35,47 @@ const mocks = vi.hoisted(() => ({
     win.focus?.();
   }),
   startDesktopApp: vi.fn<() => Promise<void>>(),
+  registerSchemesAsPrivileged: vi.fn<(schemes: Electron.CustomScheme[]) => void>(),
 }));
 
-vi.mock("electron", () => ({ app: mocks.app, dialog: mocks.dialog }));
+vi.mock("electron", () => ({
+  app: mocks.app,
+  dialog: mocks.dialog,
+  protocol: { registerSchemesAsPrivileged: mocks.registerSchemesAsPrivileged },
+}));
 vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
   startNodePerformanceDiagnostics: () => null,
 }));
 vi.mock("@/shared/host/poracodeData", () => ({}));
-vi.mock("./attachments/localFiles", () => ({ registerLocalFileProtocolScheme: () => undefined }));
+vi.mock("./attachments/localFiles", () => ({
+  LOCAL_FILE_PRIVILEGED_SCHEMES: [
+    {
+      scheme: "poracode-local",
+      privileges: {
+        standard: true,
+        secure: true,
+        corsEnabled: true,
+        supportFetchAPI: true,
+        stream: true,
+      },
+    },
+    {
+      scheme: "lightcode-local",
+      privileges: {
+        standard: true,
+        secure: true,
+        corsEnabled: true,
+        supportFetchAPI: true,
+        stream: true,
+      },
+    },
+  ],
+}));
 vi.mock("./browser/picker/pickerProtocol", () => ({
-  registerPickerProtocolScheme: () => undefined,
+  PICKER_PRIVILEGED_SCHEME: {
+    scheme: "poracode-picker",
+    privileges: { standard: false, secure: true, supportFetchAPI: true },
+  },
 }));
 vi.mock("./window/showAndFocusWindow", () => ({
   showAndFocusWindow: mocks.showAndFocusWindow,
@@ -192,4 +223,24 @@ describe("desktop single-instance launch", () => {
       expect(mocks.dialog.showErrorBox).not.toHaveBeenCalled();
     },
   );
+
+  it("registers all privileged custom schemes in one registerSchemesAsPrivileged call", async () => {
+    mocks.app.requestSingleInstanceLock.mockReturnValue(true);
+    await import("./main");
+
+    expect(mocks.registerSchemesAsPrivileged).toHaveBeenCalledOnce();
+    const [schemes] = mocks.registerSchemesAsPrivileged.mock.calls[0]!;
+    expect(schemes.map((entry) => entry.scheme)).toEqual([
+      "poracode-local",
+      "lightcode-local",
+      "poracode-picker",
+    ]);
+    expect(schemes[0]?.privileges).toMatchObject({
+      standard: true,
+      secure: true,
+      corsEnabled: true,
+      supportFetchAPI: true,
+      stream: true,
+    });
+  });
 });

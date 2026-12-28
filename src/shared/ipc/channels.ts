@@ -66,6 +66,8 @@ export const IPC_WINDOW_CHANNELS = {
    * managed-local path. Same-build only; never persisted.
    */
   standaloneAttachInfo: createChannel("standaloneAttachInfo"),
+  /** Per-launch capability token authorizing streaming `poracode-local://` draft imports. */
+  clientDraftImportToken: createChannel("clientDraftImportToken"),
   quickComposerSubmit: createChannel("quickComposerWindowSubmit"),
   quickComposerDismiss: createChannel("quickComposerWindowDismiss"),
   quickComposerPickFiles: createChannel("quickComposerWindowPickFiles"),

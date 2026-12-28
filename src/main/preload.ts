@@ -262,6 +262,9 @@ const bridge: ElectronHostBridge = {
   cancelRemoteHttpBridge(request) {
     return ipcRenderer.invoke(IPC_WINDOW_CHANNELS.remoteHttpBridgeCancel, request) as Promise<void>;
   },
+  getClientDraftImportToken() {
+    return ipcRenderer.invoke(IPC_WINDOW_CHANNELS.clientDraftImportToken) as Promise<string>;
+  },
   async getStandaloneAttachInfo() {
     const info: unknown = await ipcRenderer.invoke(IPC_WINDOW_CHANNELS.standaloneAttachInfo);
     // Fail closed: only an explicit null selects managed-local. A present

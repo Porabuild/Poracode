@@ -1,6 +1,9 @@
 import { storableAttachments } from "@/renderer/components/composer/useAttachments";
 import { readDraftAsset } from "@/renderer/state/composerDrafts/readDraftAsset";
-import { clientDraftPersistenceError } from "@/renderer/state/composerDrafts/persistenceError";
+import {
+  clientDraftPersistenceError,
+  isClientDraftAttachmentTooLarge,
+} from "@/renderer/state/composerDrafts/persistenceError";
 import { getRemoteBridgeClient } from "@/renderer/browser/remoteBridge";
 import { admitUploadedTargetLocalImage } from "@/renderer/components/thread/threadImageReadiness";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
@@ -259,6 +262,7 @@ async function importLegacyAttachments(
           // Unsaved or interrupted imports fall back to the full resume read.
           if (!(await hasStoredClientDraftAsset(attachment.path).catch(() => false)))
             await readDraftAsset(attachment).catch((error: unknown) => {
+              if (isClientDraftAttachmentTooLarge(error)) throw error;
               throw storageError(error);
             });
           return {
@@ -420,6 +424,7 @@ export async function preserveDraftSubmission(input: {
         ),
         { cause: error },
       );
+    if (isClientDraftAttachmentTooLarge(error)) throw error;
     console.error("[poracode] draft submission persistence failed", error);
     throw storageError(error);
   }
