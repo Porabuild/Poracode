@@ -34,9 +34,9 @@
     "binding-expiry": 1,
     "binding-forever": 1
   },
-  "source": "3a10229249f9309938f5cc40fb3902d7bba24b2b3e9ed44f047dc657a0d2865f",
+  "source": "0dd9d1079afdb7cce41a625f4c8bc2f8a78769602dcca99b9822ad572f5115bb",
   "reference": "b204903a2d293883afbb2d32563eef0c8f2e36e3f7dc3528c9953e1bf6fcdcb8",
-  "rust": "c79154c68f0aabcc91d5ceca7d5bacd8a652b316cc503f4d3c2d0a2b736be597",
+  "rust": "937267a2c3a502ff1b698538f791eaac2cebe1d06ca4d224800bbafd6f28f349",
   "blood": "b2c84d59bf462b76aa323d1d0efcb47a31e7726ef509748de32b5cfbaaa9ade9",
-  "hostd": "6d1db63dbd06afb7a9885ac10efbefc37b46f486ffa7b6e53563662f07ae54fe"
+  "hostd": "6863e85b3d5488dfbac77a58aaef5b3974c53b296693371d6a69310ee5e31d2f"
 }

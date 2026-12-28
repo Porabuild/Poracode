@@ -1,6 +1,6 @@
 # Blood native helper handover
 
-**With Blood 0.0.25, all 814 obligations that apply to macOS passed in 2,182 paired comparisons.** The Linux and Windows results below are from Blood 0.0.23 and [must be repeated](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 686 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
+**With Blood 0.0.25, all 1,086 obligations that apply to macOS passed in 4,927 paired comparisons.** The Linux and Windows results below are from Blood 0.0.23 and [must be repeated](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 858 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
 
 The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 Pro on ARM64, which ran these executables under x64 emulation. Native x86-64 Windows hardware and an x86-64 Windows kernel were unavailable on this Apple Silicon host. The WSL pipe tests ran under WSL 1 in an isolated copy. The macOS host and Ubuntu VM ran native arm64 executables. The Intel macOS slices were exercised under Rosetta.
 
@@ -10,11 +10,11 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 
 **What was measured.** The macOS results, digests and [receipts](parity/evidence/darwin/) in this document are from Blood 0.0.25 on macOS 27.2 arm64:
 
-- `scripts/build.py --verify` passed: check, zero lint findings, 71 guarded tests, 18 seeded properties at 150 seeds, and 14 fuzz tests at 250 cases.
-- `scripts/differential_verify.py` passed 2,182 paired comparisons. `check_parity.py --platform darwin` verified 814 of 814 obligations.
+- `scripts/build.py --verify` passed: check, zero lint findings, 128 guarded tests, 19 seeded properties at 150 seeds, and 19 fuzz tests at 250 cases.
+- `scripts/differential_verify.py` passed 4,927 paired comparisons. `check_parity.py --platform darwin` verified 1,086 of 1,086 obligations.
 - `scripts/macos_universal.py`, `scripts/hardening.py`, `scripts/host_stack.py --stage` and the packaging path of `scripts/build-blood-helpers.py` passed for both architectures.
 
-**What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and two tests of `test_check_parity.py` report them as stale. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons there.
+**What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and two tests of `test_check_parity.py` report them as stale. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. Only `poracode-cli` also runs its guarded tests and paired comparisons there.
 
 **What changed in the sources.**
 
@@ -41,6 +41,62 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 
 The size of a single program changed between 0% and -3.2%. "Level" means that the ranges of the samples overlap. The comparison with Rust [below](#macos-arm64-release-benchmarks) was not repeated and still describes Blood 0.0.23.
 
+## Wave 2B: `poracode-cli`
+
+[`poracode-cli/`](poracode-cli/) is a complete port of the [Rust CLI](../native/poracode-cli/). Nightly packages carry it as `blood-helpers/cli/<target>/poracode-cli`, next to the Rust program. **Nothing starts it yet.** Installers, services and the `poracode` command still use `resources/cli`.
+
+| Part                                                       | Modules                                                                                                            |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Command line and text                                      | `args`, `usage`, `json`, `paths`, `urls`, `idna`, `idna_data`, `versions`                                          |
+| Reading a profile                                          | `status`, `logs`, `backup`, `doctor`, `settings`, `server_config`                                                  |
+| Starting other programs                                    | `resolve`, `backend`, `serve_options`, `delegate`, `server_cli`, `children`                                        |
+| `up`                                                       | `up`, `reachability`                                                                                               |
+| Upgrades and updates                                       | `prefix_lock`, `journal`, `release`, `archive`, `candidate`, `recovery`, `upgrade`, `owner`, `update`, `uninstall` |
+| Services                                                   | `service`, `service_files`, `launchd_job`, `launchd`, `launchd_agent`, `systemd`, `scheduler`, `windows_*`         |
+| System boundary, returns the error numbers that Rust shows | `system`, `system.h`, `files_*.c`, `children_*.c`, `native_*.c`, `leftovers.c`                                     |
+
+**How it was compared.** [verify_poracode_cli.py](scripts/verify_poracode_cli.py) runs every command of both programs at the same paths and compares output, exit code, files, permissions and the arguments of each started program. A small fixture host answers for `poracode-hostd`. The systemd and launchd modules of both programs also run against a scripted service manager. Behavior that no command shows, such as a failure between two writes, is covered by pairs: the unmodified Rust unit test and the Blood test of the same scenario must both pass.
+
+| System      | Contract suite, both arms | Comparisons | Where                                                                              |
+| ----------- | ------------------------: | ----------: | ---------------------------------------------------------------------------------- |
+| macOS arm64 |                        36 |       2,745 | Archived [receipt](parity/evidence/darwin/poracode-cli.json), with a release build |
+| macOS arm64 |                        36 |       2,709 | CI                                                                                 |
+| Linux x64   |                        36 |       2,705 | CI, against the musl build that ships                                              |
+| Linux arm64 |                        36 |       2,705 | CI, against the musl build that ships                                              |
+| Windows x64 |                        21 |       1,978 | CI. The other 15 tests of the suite are for POSIX                                  |
+
+`python scripts/build-blood-helpers.py --verify-cli` builds the Rust reference and runs the suite and the comparison. The Blood workflow does this on all four targets for every pull request that changes these files.
+
+**What was not tested.**
+
+- No test installs a login agent, a systemd unit or a scheduled task on a real service manager. `up` with a service runs against a stand-in, and no test starts `pairings create --qr`. The Windows tests use a scripted task scheduler.
+- On Windows, the comparison leaves out the cases that need a shell script as a helper: signals and exit codes of a child, the choice of the backend, `server-cli` and `up` with questions. `check_parity.py` lists the flags and commands without a comparison.
+- `update` never downloaded from GitHub. A fixture host answers in place of its download client.
+
+**Domain names.** A relay host follows the rules of the `idna` crate, with tables that [idna_tables.py](scripts/idna_tables.py) takes from the Unicode crates in `native/Cargo.lock`. The comparison covers every character in six positions and more than 20,000 other names, and fails when a new crate version needs new tables. The tables add 82 KB.
+
+**Known differences.**
+
+- Both programs end with code 101 for an argument that is not valid UTF-8. Blood names the reason in one line. A command that uses such a `HOME` or another path variable is refused as well, while Rust goes on with it.
+- When nobody reads the messages any more, both programs end with code 101 and remove their work folder and their lock. Blood prints no panic message.
+- On Windows a child gets only its three standard streams, never another inheritable handle.
+- While it waits for a host, Blood also looks four times a second, for file systems without notifications.
+
+**Benchmarks.** Medians of seven alternating samples on the machine [below](#macos-arm64-release-benchmarks), with Blood 0.0.25. The workload is a status, the last 500 lines of a log with 100,000 lines and a backup of 8 MiB with digests.
+
+| Measurement                      |      Rust |     Blood | Change |
+| -------------------------------- | --------: | --------: | -----: |
+| Stripped size, bytes             | 1,892,264 | 1,399,064 |   -26% |
+| Start with `--hello`, ms         |      5.67 |      3.38 |   -40% |
+| Peak memory of `--hello`, MiB    |      6.19 |      2.53 |   -59% |
+| Commands per second              |     122.6 |     162.3 |   +32% |
+| CPU time of the workload, ms     |     188.9 |     135.2 |   -28% |
+| Peak memory of the workload, MiB |      6.44 |      3.02 |   -53% |
+| Clean release build, s           |      8.77 |      2.08 |   -76% |
+| Repeated check, ms               |     148.1 |      48.0 |   -68% |
+
+The raw samples are in [benchmarks.json](parity/benchmarks.json).
+
 ## Verified ledger and paired comparisons
 
 | Helper             | Protocol        | Helper version | Rust tests | Mapped | macOS |  Linux | Windows |
@@ -57,9 +113,10 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 | wslexec            | 1, continuity 2 | 0.1.0          |        110 |    177 |     - |  8,046 |       - |
 | service-launcher   | 2               | 1.0.0          |          0 |     12 |     - |      - |     225 |
 | pty-job-owner      |                 | 1.0.0          |          0 |     24 |     - |      - |     284 |
-| **Total**          |                 |                |        686 |  1,186 | 2,182 | 13,132 |   2,739 |
+| poracode-cli       | 1               | 0.1.0          |        172 |    288 | 2,745 |      - |       - |
+| **Total**          |                 |                |        858 |  1,474 | 4,927 | 13,132 |   2,739 |
 
-The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
+The Linux and Windows comparisons of `poracode-cli` run [in CI](#wave-2b-poracode-cli) and leave no receipt. The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
 
 ### Release SHA-256 digests
 
@@ -82,11 +139,11 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | relay-server       | `47074373ae7b46e0d964414e88aa333880486cdb10c33c88b753406dde9cc359` |
 | macOS x64       | relay-server       | `f66fa9957983ff210d00cad24b6b6a6638a8c9c85a311b15b57ae832eb546bed` |
 | macOS universal | relay-server       | `ae5b9866fe87f4bd72fcc1f986b0b94f9f3a734d7b0308b858f4ec79588048f9` |
-| macOS arm64     | git-helper         | `f2356884f64c9fe2990735a8c36c446f1ae74bd5b87daf3f2961ff96de12e11b` |
+| macOS arm64     | git-helper         | `f6cb266d12acfa7b0ab10deb3bf0ebccfabdcea44c8ebdc264baa66b7dafe206` |
 | Linux arm64     | git-helper         | `7d212e1f2906efdaf28abc742259a98d4ecfd69dccd081eec087d2505b9ef403` |
 | Windows x64     | git-helper         | `3b1967a1e358a38cf97917e78a85ec20daae9f57515f248f494b4831ff0233b5` |
-| macOS x64       | git-helper         | `d602cb7edb933f09c4ae6de888a8136b06ccea75b85dbcd72314cc4918aba8d6` |
-| macOS universal | git-helper         | `3d31262db6ab5c9f146563143adfbd3b42a46de304514974e3bc35192fe56a5b` |
+| macOS x64       | git-helper         | `c1d35e81381db586a495d4bcfeb89b033e745d63cda4c12a282923c06c0ada5f` |
+| macOS universal | git-helper         | `770c8a08549c929c737d8671e4ae849acf96b479d473d5cc08e43440c8234704` |
 | macOS arm64     | mcp-relay          | `d15e45b2bbfd2924687cb3512294e0be587c016687a636fa3fe7f8229550a941` |
 | Linux arm64     | mcp-relay          | `95a978e90185ecd40e780bca75d93fa59aa2a7e58d1c93a465320948f6f9933e` |
 | Windows x64     | mcp-relay          | `adce4c666a6338c9306e9034ea0c4ebbe0f15efcef6fcf452f90498023e312ad` |
@@ -107,6 +164,9 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
+| macOS arm64     | poracode-cli       | `73daca6cb000bbbd5571a32911aa6619fd73b77cd2eadb57073aa2baca4553cb` |
+| macOS x64       | poracode-cli       | `f55cffca5d95c45589c99b522701a2a25edb4c8a93091a4edd571dae396298af` |
+| macOS universal | poracode-cli       | `89395b26bb0678b476c2b131877d424bb8304a3981a91e4cc46dcb7b2db7f5a2` |
 | Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
 | Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |
@@ -270,7 +330,7 @@ if [ "$(uname -s)" = Darwin ]; then export MACOSX_DEPLOYMENT_TARGET=15.0; fi
   node ../scripts/heavy-run-gate.mjs -- cargo build --locked --release \
     -p poracode-credstore -p poracode-usage-scanner -p poracode-relay \
     -p poracode-git-helper -p poracode-mcp-relay -p poracode-execd \
-    -p poracode-hook -p poracode-chrome-native-host \
+    -p poracode-hook -p poracode-chrome-native-host -p poracode-cli \
     -p poracode-hostd -p poracode-hostdb-writer
 )
 export RUST_BIN_DIR="$CARGO_TARGET_DIR/release"
@@ -289,7 +349,7 @@ The build driver runs `blood check`, `blood lint`, `blood test --guard`, `blood 
 
 ### Linux static helpers and GNU executor
 
-Poracode ships nine static musl helpers. The executor uses the GNU/Linux target. The Rust references of `wslfs` and `wslexec` are built for the musl target as well, the way they are released: `cargo build --locked --release --target "$triple" -p poracode-wslfs -p poracode-wslexec`, copied next to the other references. Run the initial Cargo build above first for the GNU executables and SQLite. Use `--linux-musl-prefix` for the portable releases. The staging gate inspects the ELF headers, checks the architecture against the live handshake, and rejects an interpreter or dynamic segment in any portable helper.
+Poracode ships ten static musl helpers. The executor uses the GNU/Linux target. The Rust references of `wslfs` and `wslexec` are built for the musl target as well, the way they are released: `cargo build --locked --release --target "$triple" -p poracode-wslfs -p poracode-wslexec`, copied next to the other references. Run the initial Cargo build above first for the GNU executables and SQLite. Use `--linux-musl-prefix` for the portable releases. The staging gate inspects the ELF headers, checks the architecture against the live handshake, and rejects an interpreter or dynamic segment in any portable helper.
 
 The Ubuntu arm64 run used `musl-gcc`, the installed kernel headers, a temporary Rust 1.101.0 toolchain with the matching musl target and a private copy of Clang 18. The compiler wrapper selected that toolchain's `ld.lld`. If the native compiler wrapper injects GNU library directories, set `BLOOD_MUSL_CC` to a separate Clang driver with no such overrides. The Blood build passes the musl prefix explicitly for header scans, compilation and linking.
 
@@ -409,12 +469,13 @@ Run from `blood-helpers/` unless a command explicitly changes directory. The def
 | `poracode-execd`              | `--execd PATH` and `PORACODE_EXECD_PATH=PATH` or `PORACODE_EXECD_BIN=PATH`                                                                               | `execd/<target>/execd-v1`                                   |
 | `poracode-hook`               | The active backend, for each launch and for the copies that user hook files run                                                                          | `wsl-helpers/hook/<target>/poracode-hook`                   |
 | `poracode-chrome-native-host` | The desktop registers the active program with Chromium browsers at startup. `PORACODE_CHROME_NATIVE_HOST_BIN=PATH` for a Rust host                       | `chrome-native-host/<target>/poracode-chrome-native-host`   |
+| `poracode-cli`                | Nothing selects it yet. Start it by its path                                                                                                             | `cli/<target>/poracode-cli`                                 |
 | `poracode-wslexec`            | The active backend, for the file watch and the Git commands of a Windows host in a WSL distribution                                                      | `wsl-helpers/wslexec/<target>/poracode-wslexec`             |
 | `poracode-wslfs`              | No caller in the Rust host yet                                                                                                                           | `wsl-helpers/wslfs/<target>/poracode-wslfs`                 |
 | `poracode-service-launcher`   | A new installation of the Windows service. An installed service keeps the launcher recorded in its registration                                          | `service-launcher/<target>/service-launcher-v1.exe`         |
 | `poracode-pty-job-owner`      | The desktop, before each assignment. A failure before the assignment returns to Rust                                                                     | `pty-job-owner/<target>/poracode-pty-job-owner.exe`         |
 
-A set is used only as a whole. macOS needs 8 programs in 9 files, Linux 10, and Windows 10. A Windows package also carries the Linux images of `hook`, `wslfs` and `wslexec` for both WSL architectures. They are verified by digest, because Windows cannot run them. If any file is missing, damaged or silent, the host starts every Rust helper instead.
+A set is used only as a whole. The package also has to contain `poracode-cli`, but a host does not start it and the counts below leave it out. macOS needs 8 programs in 9 files, Linux 10, and Windows 10. A Windows package also carries the Linux images of `hook`, `wslfs` and `wslexec` for both WSL architectures. They are verified by digest, because Windows cannot run them. If any file is missing, damaged or silent, the host starts every Rust helper instead.
 
 If the desktop falls back after Chrome registration, it registers the Rust program at once.
 
@@ -430,7 +491,7 @@ On a Windows computer without a network connection, Defender can hold the first 
 
 ## Staging a drop-in candidate
 
-The checked-in Rust build scripts still own the default resources. Use the paths above for a runtime swap. To assemble candidates before application signing, first build and run the differential suite separately on each target. Keep the eight local arm64 images directly in `bin/`. Copy the matching Linux and Windows images into `bin/linux-arm64/` and `bin/win32-x64/`. Copy fresh per-platform JSON receipts into `tmp/evidence/<platform>/` only after successful runs. Do not mix receipts from different source trees.
+The checked-in Rust build scripts still own the default resources. Use the paths above for a runtime swap. To assemble candidates before application signing, first build and run the differential suite separately on each target. Keep the nine local arm64 images directly in `bin/`. Copy the matching Linux and Windows images into `bin/linux-arm64/` and `bin/win32-x64/`. Copy fresh per-platform JSON receipts into `tmp/evidence/<platform>/` only after successful runs. Do not mix receipts from different source trees.
 
 For macOS, use the same deployment target and x86-64 SDK, compiler target and Rust standard library as the reference programs. Run from `blood-helpers/` after the arm64 build above.
 
@@ -442,7 +503,7 @@ For macOS, use the same deployment target and x86-64 SDK, compiler target and Ru
   node ../scripts/heavy-run-gate.mjs -- cargo build --locked --release \
     --target x86_64-apple-darwin -p poracode-credstore -p poracode-usage-scanner \
     -p poracode-relay -p poracode-git-helper -p poracode-mcp-relay -p poracode-execd \
-    -p poracode-hook -p poracode-chrome-native-host
+    -p poracode-hook -p poracode-chrome-native-host -p poracode-cli
 )
 node ../scripts/heavy-run-gate.mjs -- python3 scripts/macos_universal.py \
   "$scratch/portable-x64/x86_64-apple-darwin/release"
@@ -450,7 +511,7 @@ stage="$(bun scripts/stage.mjs)"
 node ../scripts/heavy-run-gate.mjs -- python3 scripts/host_stack.py --stage "$stage"
 ```
 
-The staging command prints a fresh directory under `bin/`. It also accepts `darwin`, `linux` or `windows` to stage one platform. It checks the source-bound results and the executable hashes, builds the manifests from the same layout as the Nightly packages (`build/blood-helpers.cjs`) and applies the same final check (`checkBlood`). A macOS candidate has universal binaries for seven helpers, with separate `darwin-arm64` and `darwin-x64` executors. The Intel executor must match both hello versions.
+The staging command prints a fresh directory under `bin/`. It also accepts `darwin`, `linux` or `windows` to stage one platform. It checks the source-bound results and the executable hashes, builds the manifests from the same layout as the Nightly packages (`build/blood-helpers.cjs`) and applies the same final check (`checkBlood`). A macOS candidate has universal binaries for eight helpers, with separate `darwin-arm64` and `darwin-x64` executors. The Intel executor must match both hello versions.
 
 Each target contains `resources/relay/manifest.json` and a standalone relay beside `resources/`. The staged host test starts the resource copy and checks that its digest matches the standalone copy.
 
