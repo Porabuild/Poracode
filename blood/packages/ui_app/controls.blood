@@ -10,6 +10,7 @@ pub struct ActionStyle {
     pub size: f32 = 12.0
     pub glyph: f32 = 15.0
     pub trailing_size:f32=12.0
+    pub stroke_width:f32=2.0
     pub inset: f32 = 8.0
     pub gap: f32 = 6.0
     pub radius:f32=6.0
@@ -104,6 +105,74 @@ fn control_ground(mut v:ui.View<Msg>,fallback:hero.core.RgbaColor) -> hero.core.
     fallback
 }
 
+/// A muted glyph uses one CSS opacity for its whole stroke group.
+/// Checking that a backdrop is opaque is important for glass and images.
+// UPSTREAM(blood/canvas-groups): Resolve uniform icon backgrounds once until the canvas supports isolated groups.
+// UPSTREAM(bloodheroui/icon-opacity): grouped_ink composites the authored icon tint once on the current solid surface.
+@budget(max_heap_allocs:0)
+fn grouped_ink(tint:hero.core.RgbaColor,base:hero.core.RgbaColor) -> hero.core.RgbaColor {
+    if tint.a<=0.0 || tint.a>=1.0 || base.a<1.0 {return tint}
+    css_over(base,tint)
+}
+
+/// Use the built-in renderer whenever its geometry and stroke match the
+/// installed renderer. The same color and label policy applies to both.
+// UPSTREAM(bloodheroui/icon-strokes): draw_lucide accepts the renderer stroke scale on native and Wasm.
+pub fn draw_lucide(mut v:ui.View<Msg>,key:str,mark:Lucide,side:f32,tint:hero.core.RgbaColor,
+    label:str="",stroke_width:f32=2.0,degrees:f32=0.0) {
+    let size=if side.is_finite() {std.f32.clamp(side,1.0,2048.0)} else {16.0}
+    let color=if tint.a>0.0 && tint.a<1.0 {
+        grouped_ink(tint,control_ground(mut v,hero.core.with_alpha(tint,0.0)))
+    } else {tint}
+    if stroke_width==2.0 && mark is .Builtin(icon) {
+        if degrees==0.0 {hero.hero_icon(mut v,key,icon,size,color,label)}
+        else {hero.hero_icon_rotated(mut v,key,icon,size,color,degrees,label)}
+        return
+    }
+    let area=ui.Size {w:size,h:size}
+    if label.is_empty() {
+        v.canvas_static(key,area) {mut ctx=>paint_lucide(mut ctx,mark,size,color,stroke_width,degrees)}
+    } else {
+        v.stack(key,ui.Box {w:.Fixed(size),h:.Fixed(size)}) {mut v=>
+            v.canvas_static("vector",area) {mut ctx=>paint_lucide(mut ctx,mark,size,color,stroke_width,degrees)}
+        }
+        v.describe(ui.READ_ONLY,label)
+    }
+}
+
+/// Preserve HeroUI names at call sites while honoring renderer geometry updates.
+pub fn draw_icon(mut v:ui.View<Msg>,key:str,icon:hero.theme.IconName,side:f32,tint:hero.core.RgbaColor,
+    label:str="",stroke_width:f32=2.0,degrees:f32=0.0) {
+    let mark:Lucide=if glyph_update(icon) is .Some(updated) {.Extra(updated)} else {.Builtin(icon)}
+    draw_lucide(mut v,key,mark,side,tint,label,stroke_width,degrees)
+}
+
+/// The 0.2.0 button emits an intrinsic 16pt or 18pt canvas. A changed
+/// layout box alone leaves every vector in the old coordinate space.
+// UPSTREAM(bloodheroui/composite-labels): fit_button_glyph scales the button's own stroke geometry to its measured CSS icon size.
+@budget(max_heap_allocs:0)
+priv fn fit_button_glyph(mut v:ui.View<Msg>,id:ui.Id,side:f32,stroke:f32) {
+    if !side.is_finite() || side<=0.0 || v.decl.canvases.is_empty() {return}
+    let rec=v.decl.canvases[v.decl.canvases.len()-1]
+    let i=rec.node.to_u64()
+    if i>=v.decl.len() || v.decl.id[i]!=id || rec.to.to_u64()>v.decl.strokes.len() {return}
+    let .Fixed(original)=v.decl.w[i] else {return}
+    if (original==side && stroke==2.0) || original<=0.0 || !stroke.is_finite() || stroke<=0.0 {return}
+    let scale=side/original
+    v.decl.w[i]=.Fixed(side)
+    v.decl.h[i]=.Fixed(side)
+    for j in rec.from.to_u64()..rec.to.to_u64() {
+        let st=v.decl.strokes[j]
+        let a=std.simd.f32x4.to_array(st.ctrl)
+        let b=std.simd.f32x4.to_array(st.end_w)
+        // The last two arc control lanes store angles in radians.
+        let k=if std.simd.u32x4.to_array(st.meta)[3]==ui.engine.STROKE_ARC {1.0} else {scale}
+        st.ctrl=std.simd.f32x4.from_array([a[0]*scale,a[1]*scale,a[2]*k,a[3]*k])
+        st.end_w=std.simd.f32x4.from_array([b[0]*scale,b[1]*scale,b[2]*scale*(stroke/2.0),b[3]*scale])
+        v.decl.strokes[j]=st
+    }
+}
+
 @derive(Copy)
 priv struct ButtonPaint {
     bg:hero.core.RgbaColor
@@ -169,7 +238,7 @@ priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
 /// HeroUI owns the event receiver, semantic state, icon, pending indicator
 /// and grouping. Adapt the child style once before layout and hit testing.
 pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
-    spec:hero.Button,move click:Msg,usage:ButtonUse=ButtonUse.Standard) {
+    spec:hero.Button,move click:Msg,usage:ButtonUse=ButtonUse.Standard,stroke_width:f32=2.0) {
     let m=control_metrics(s,v.width())
     let base=control_ground(mut v,t.background)
     let paint=button_paint(s,t,base,spec,usage)
@@ -256,15 +325,14 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Them
     let at=v.decl.intern_style(owner,style)
     v.decl.style[leaf]=at
     // UPSTREAM(bloodheroui/composite-labels): app_button centers the leading icon and its label together with the CSS gap.
+    if spec.icon.is_some() && !spec.pending && (!only || stroke_width!=2.0) {
+        fit_button_glyph(mut v,id.child("mark").child("icon"),glyph,stroke_width)
+    }
     if with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
         let n=mark.to_u64()
         let face=v.decl.font[leaf]
         let extent=advance(s,mut v,label,face)+separation
         v.decl.justify[n]=.Center
-        if usage==.Field && v.decl.find(id.child("mark").child("icon")) is .Some(icon) {
-            v.decl.w[icon.to_u64()]=.Fixed(glyph)
-            v.decl.h[icon.to_u64()]=.Fixed(glyph)
-        }
         v.decl.pad[n]=if spec.trailing {ui.Insets {left:extent}} else {ui.Insets {right:extent}}
     }
 }
@@ -350,8 +418,8 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
         }) { mut v =>
             v.decorative()
             leading(mut v)
-            if spec.extra is .Some(symbol) { glyph(mut v,"icon",symbol,spec.glyph,icon_ink) }
-            else if spec.icon is .Some(icon) { hero.hero_icon(mut v, "icon", icon, spec.glyph, icon_ink, "") }
+            if spec.extra is .Some(symbol) { glyph(mut v,"icon",symbol,spec.glyph,icon_ink,spec.stroke_width) }
+            else if spec.icon is .Some(icon) { draw_icon(mut v, "icon", icon, spec.glyph, icon_ink, "",spec.stroke_width) }
             if spec.label {
                 let style = ui.Style {
                     font: ui.Font { size_pt: spec.size, face: spec.face, explicit_face: true }
@@ -359,7 +427,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
                 }
                 v.text_box("value", value, if spec.center { .Hug } else { .Fill }, .Fixed(spec.size + 5.0), v.style(style))
             }
-            if spec.trailing is .Some(mark) { hero.hero_icon(mut v, "end", mark, spec.trailing_size, t.muted, "") }
+            if spec.trailing is .Some(mark) { draw_icon(mut v, "end", mark, spec.trailing_size, t.muted, "") }
         }
     }
 }
@@ -513,7 +581,7 @@ pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.
         v.row("leading",ui.Box {w:.Fixed(m.search_leading),h:.Fill,align:.Center,justify:.End,
             pad:ui.Insets {left:m.search_icon_start}}) {mut v=>
             v.decorative()
-            hero.hero_icon(mut v,"icon",.Search,m.search_icon_side,hero.core.rgba32(p.search_glyph),"")
+            draw_icon(mut v,"icon",.Search,m.search_icon_side,hero.core.rgba32(p.search_glyph),"")
         }
         let editor=hero.theme.Theme {field_placeholder:placeholder,field_radius:0.0,..ft}
         let config=hero.Input {width:.Fill,icon:.None,clearable:false,..spec}

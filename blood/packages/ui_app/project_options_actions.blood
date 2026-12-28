@@ -23,7 +23,7 @@ pub fn po_action_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str,
             .ProjectOptions(.OpenActionIcon { new, index }))
         v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", icon, 16.0, t.muted, "")
+            draw_icon(mut v, "icon", icon, 16.0, t.muted, "")
         }
     }
 }
@@ -53,7 +53,7 @@ priv fn po_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
                     v.button_box("action", remove, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 16.0 }), .ProjectOptions(.RemoveAction { index: i }))
                     v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        hero.hero_icon(mut v, "icon", .Trash2, 14.0, t.danger, "")
+                        draw_icon(mut v, "icon", .Trash2, 14.0, t.danger, "")
                     }
                 }
             }

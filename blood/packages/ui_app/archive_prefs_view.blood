@@ -53,16 +53,16 @@ priv fn archive_machine_picker(s: Model, mut v: ui.View<Msg>, view: state.Archiv
             h: .Fill, gap: 8.0, pad: ui.Insets { left: 12.0, right: 10.0 }, align: .Center
         }) { mut v =>
             if view.selected_local {
-                hero.hero_icon(mut v, "icon", .Monitor, 16.0, t.foreground, "")
+                draw_icon(mut v, "icon", .Monitor, 16.0, t.foreground, "")
             } else {
                 let tint = if view.selected_status == "error" { t.danger } else { t.muted }
-                hero.hero_icon(mut v, "icon", .Server, 16.0, tint, "")
+                draw_icon(mut v, "icon", .Server, 16.0, tint, "")
             }
             hero.text(mut v, "value", label, t, hero.Text {
                 size: if phone { 14.0 } else { 13.0 }, line_height: 20.0,
                 face: ui.FACE_MEDIUM, width: .Fill
             })
-            hero.hero_icon(mut v, "trailing", .ChevronDown, 16.0, t.muted, "")
+            draw_icon(mut v, "trailing", .ChevronDown, 16.0, t.muted, "")
         }
     }
 }
@@ -104,7 +104,7 @@ priv fn archive_row_actions(s: Model, mut v: ui.View<Msg>, row: state.ArchiveThr
             disabled, radius: 16.0
         }, .ArchivePrefs(.DeleteThread { id: row.id.clone() })) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .Trash2, 16.0, if disabled { t.muted } else { t.danger }, "")
+            draw_icon(mut v, "icon", .Trash2, 16.0, if disabled { t.muted } else { t.danger }, "")
         }
     }
 }

@@ -60,7 +60,7 @@ fn automation_run_icon(s: Model, mut v: ui.View<Msg>, key: str, status: str, t: 
         "failed" => (hero.theme.IconName.CircleX, t.danger)
         _ => (hero.theme.IconName.CircleMinus, t.muted)
     }
-    hero.hero_icon(mut v, key, icon, 14.0, ink, automation_run_label(s, status))
+    draw_icon(mut v, key, icon, 14.0, ink, automation_run_label(s, status))
 }
 
 fn automation_errors(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {

@@ -71,7 +71,7 @@ priv fn notice_area(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let p = s.pullreq
     if !p.action_error.is_empty() {
         v.row("error", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 4.0 } }) { mut v =>
-            hero.hero_icon(mut v, "icon", .CircleAlert, 14.0, t.danger, "")
+            draw_icon(mut v, "icon", .CircleAlert, 14.0, t.danger, "")
             hero.text(mut v, "text", review_message(s,p.action_error), t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
             if p.retry_admin {
                 app_button(s,mut v, "retry-admin", s.catalog.text("Retry with admin"), t,

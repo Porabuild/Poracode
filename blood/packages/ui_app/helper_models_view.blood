@@ -150,7 +150,7 @@ priv fn hm_windows_icon(s: Model, mut v: ui.View<Msg>, env: str, selected: bool,
                     color: .Some(fg)
                 })
             } else {
-                hero.hero_icon(mut v, "monitor", .Monitor, 14.0, fg, "")
+                draw_icon(mut v, "monitor", .Monitor, 14.0, fg, "")
             }
         }
     }
@@ -209,7 +209,7 @@ priv fn hm_model_trigger(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
                     })
                 }
             }
-            hero.hero_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
+            draw_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
         }
     }
 }
@@ -243,12 +243,12 @@ priv fn hm_effort_trigger(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
         }) { mut v =>
             v.decorative()
             if !view.effort_options.is_empty() {effort_icon(mut v,"icon",view.effort_scale,16.0,fg)}
-            else {hero.hero_icon(mut v,"icon",.SlidersHorizontal,16.0,fg,"")}
+            else {draw_icon(mut v,"icon",.SlidersHorizontal,16.0,fg,"")}
             hero.text(mut v, "label", label, t, hero.Text {
                 size: 12.0, line_height: 15.0, face: ui.FACE_MEDIUM,
                 color: .Some(fg), width: .Fixed(text_w)
             })
-            hero.hero_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
+            draw_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
         }
     }
 }
@@ -280,7 +280,7 @@ priv fn hm_fast_toggle(s: Model, mut v: ui.View<Msg>, domain: str, wsl: bool,
             style: v.style(ui.Style { opacity: if disabled || gated { 0.5 } else { 1.0 } })
         }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .Zap, 14.0, fg, "")
+            draw_icon(mut v, "icon", .Zap, 14.0, fg, "")
         }
     }
 }

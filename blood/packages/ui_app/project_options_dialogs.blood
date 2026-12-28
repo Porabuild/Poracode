@@ -7,7 +7,7 @@ priv fn po_dialog_row(mut v: ui.View<Msg>, index: u64, label: str, active: bool,
         v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             v.decorative()
             hero.text(mut v, "label", label, t, hero.Text { size: 13.0, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, width: .Fill })
-            if active { hero.hero_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
+            if active { draw_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
         }
     }
 }
@@ -52,7 +52,7 @@ priv fn po_icon_catalog(mut v: ui.View<Msg>, key: str, query: str, t: hero.theme
                     }), .ProjectOptions(.PickIcon { value: move value, clear: false }))
                     v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        hero.hero_icon(mut v, "icon", .Box, 16.0, t.muted, "")
+                        draw_icon(mut v, "icon", .Box, 16.0, t.muted, "")
                     }
                 }
             }

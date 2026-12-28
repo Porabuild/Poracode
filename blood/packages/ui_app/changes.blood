@@ -58,7 +58,7 @@ priv fn file_group(s: Model, mut v: ui.View<Msg>, staged: bool, files: Vec<proto
     let key = if staged { "staged" } else { "changes" }
     v.col(key, ui.Box { gap: 2.0 }) { mut v =>
         v.row("header", ui.Box { h: .Fixed(26.0), align: .Center, gap: 4.0 }) { mut v =>
-            hero.hero_icon(mut v, "expand", .ChevronDown, 12.0, t.muted, "")
+            draw_icon(mut v, "expand", .ChevronDown, 12.0, t.muted, "")
             let title = s.catalog.text(if staged { "Staged" } else { "Changes" })
             hero.text(mut v, "label", title, t, hero.Text { muted: true, size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })
             let name = s.catalog.text(if staged { "Unstage all" } else { "Stage all" })

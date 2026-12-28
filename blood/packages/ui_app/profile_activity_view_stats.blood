@@ -92,7 +92,7 @@ priv fn pv_insight_card(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, card:
         w:.Fixed(width), gap:4.0, pad:ui.Insets.xy(10.0, 9.0), style:v.style(pv_surface(t,8.0))
     }) { mut v =>
         v.row("line", ui.Box { align:.Start, gap:8.0 }) { mut v =>
-            hero.hero_icon(mut v, "icon", pv_insight_icon(card.kind.clone()), 14.0, ink_color, "")
+            draw_icon(mut v, "icon", pv_insight_icon(card.kind.clone()), 14.0, ink_color, "")
             hero.text(mut v, "text", card.text.clone(), t, hero.Text { size:12.0, muted:true, width:.Fill, line_height:18.0 })
             if !card.badge.is_empty() {
                 pv_badge(mut v, "badge", card.badge.clone(), t, card.tone.clone())

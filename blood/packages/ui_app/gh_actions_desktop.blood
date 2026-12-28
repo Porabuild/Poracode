@@ -69,7 +69,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 v.col("filters",ui.Box {gap:4.0}) {mut v=>
                     if a.effective_account() is .Some(account) {
                         v.row("account", ui.Box { h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                            hero.hero_icon(mut v, "icon", .User, 14.0, t.muted, "")
+                            draw_icon(mut v, "icon", .User, 14.0, t.muted, "")
                             hero.text(mut v, "login", account.login, t, hero.Text { size: 12.0, muted: true })
                             if a.account_host_ambiguous() {
                                 hero.text(mut v, "host", account.host, t, hero.Text { size: 11.0, muted: true })
@@ -219,7 +219,7 @@ priv fn gh_ui_workflow_page(s: Model, mut v: ui.View<Msg>, workflow: protocol.Wo
                 v.col("title", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
                     if !small { hero.heading(mut v, "name", workflow.name, t, .H4) }
                     v.row("meta", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                        hero.hero_icon(mut v, "icon", .FileCode, 14.0, t.muted, "")
+                        draw_icon(mut v, "icon", .FileCode, 14.0, t.muted, "")
                         hero.text(mut v, "path", workflow.path, t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
                         if a.selected_definition() is .Some(def) {
                             for i in 0..def.triggers.len() {
@@ -397,11 +397,11 @@ priv fn gh_ui_run_row(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero.
                     }
                     v.row("meta", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                         if !run.head_branch.is_empty() {
-                            hero.hero_icon(mut v, "branch-icon", .GitBranch, 11.0, t.muted, "")
+                            draw_icon(mut v, "branch-icon", .GitBranch, 11.0, t.muted, "")
                             hero.text(mut v, "branch", run.head_branch, t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
                         }
                         if !small && !run.head_sha.is_empty() {
-                            hero.hero_icon(mut v, "commit-icon", .GitCommitHorizontal, 11.0, t.muted, "")
+                            draw_icon(mut v, "commit-icon", .GitCommitHorizontal, 11.0, t.muted, "")
                             hero.text(mut v, "sha", gh_ui_short_sha(run.head_sha), t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
                         }
                         if !run.event.is_empty() {
@@ -409,7 +409,7 @@ priv fn gh_ui_run_row(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero.
                         }
                         if !duration.is_empty() {
                             if !small { v.spacer("air", .Fill, .Hug) }
-                            hero.hero_icon(mut v, "clock", .Clock, 11.0, t.muted, "")
+                            draw_icon(mut v, "clock", .Clock, 11.0, t.muted, "")
                             hero.text(mut v, "duration", duration, t, hero.Text { size: 11.0, muted: true })
                         }
                         if !relative.is_empty() {

@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
+import { inspectIconInk } from "./icon-ink.mjs";
 import { inspectCapture } from "../ui-diff.mjs";
 
 async function preserve(source, dest) {
@@ -105,7 +106,10 @@ export async function compare(job) {
   const report = await inspectCapture([ref, after], out, dpr);
   const summary = report.perceptual.summary;
   const maxSwatchDelta = scene === "kit-tokens" ? await swatches(job) : null;
-  const exit = maxSwatchDelta !== null && maxSwatchDelta > 1 ? 2 : report.status;
+  const ink = scene === "kit-chrome" && variant === "icons" ? await inspectIconInk(job) : null;
+  const inkFailure =
+    ink && (!ink.equalInk || !ink.distinct || ink.colorDelta > 1 || ink.maxWidthError > 0.5);
+  const exit = inkFailure || (maxSwatchDelta !== null && maxSwatchDelta > 1) ? 2 : report.status;
   const states = job.states;
   assert.ok(Array.isArray(states));
   const candidates = states.filter((row) => row.source === "blood");

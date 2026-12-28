@@ -51,11 +51,11 @@ pub fn pin_trigger(s:Model,mut v:ui.View<Msg>) {
 pub fn rail_icon(d:state.Directory,mut v:ui.View<Msg>,entry:state.SidebarLink,t:hero.theme.Theme,side:f32) {
     if entry.id=="schedules" {glyph(mut v,"mark",.CalendarClock,side,t.muted)}
     else if entry.id=="githubActions" {glyph(mut v,"mark",.Workflow,side,t.muted)}
-    else if entry.id=="pullRequests" {hero.hero_icon(mut v,"mark",.GitPullRequest,side,t.muted,"")}
+    else if entry.id=="pullRequests" {draw_icon(mut v,"mark",.GitPullRequest,side,t.muted,"")}
     else if entry.key>=3 && entry.key-3<d.pages.len() {
         let id=d.pages[entry.key-3].id
         if option_symbol(id) is .Some(icon) {glyph(mut v,"mark",icon,side,t.muted)}
-        else {hero.hero_icon(mut v,"mark",option_icon(id),side,t.muted,"")}
+        else {draw_icon(mut v,"mark",option_icon(id),side,t.muted,"")}
     }
 }
 
@@ -106,13 +106,13 @@ priv fn pin_row(s:Model,mut v:ui.View<Msg>,i:u64) {
             }
             v.row("handle",ui.Box {align:.Center,justify:.Center,h:.Fill}) {mut v=>
                 v.decorative()
-                hero.hero_icon(mut v,"mark",.GripVertical,14.0,t.muted,"")
+                draw_icon(mut v,"mark",.GripVertical,14.0,t.muted,"")
             }
         }
         v.row("icons",ui.Box {w:.Fixed(52.0),h:.Fixed(32.0),align:.Center,gap:6.0,pad:ui.Insets {left:8.0},
             style:v.style(ui.Style {overlay:true})}) {mut v=>
             v.decorative()
-            if row.shown {hero.hero_icon(mut v,"selected",.Check,12.0,t.foreground,"")}
+            if row.shown {draw_icon(mut v,"selected",.Check,12.0,t.foreground,"")}
             else {v.spacer("empty",.Fixed(12.0),.Hug)}
             rail_icon(s.directory,mut v,row,t,14.0)
         }

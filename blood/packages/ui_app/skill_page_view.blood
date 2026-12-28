@@ -6,7 +6,7 @@ priv fn sk_alert_box(mut v:ui.View<Msg>, key:str, t:hero.theme.Theme, tone:hero.
     let fill = hero.core.with_alpha(role_color, 0.08)
     let style = ui.Style { bg:.Some(hero.ink(fill)), border:.Some(hero.ink(edge)), border_w:1.0, radius:8.0, pad:ui.Insets.xy(12.0,10.0) }
     v.row(key, ui.Box { gap:8.0, align:.Start, style:v.style(style), w:.Fill }) { mut v =>
-        hero.hero_icon(mut v,"icon",if tone == .Warning {.TriangleAlert} else {.CircleAlert},16.0,role_color,"")
+        draw_icon(mut v,"icon",if tone == .Warning {.TriangleAlert} else {.CircleAlert},16.0,role_color,"")
         v.col("body", ui.Box { gap:4.0, w:.Fill }) { mut v => body(mut v) }
     }
 }
@@ -92,7 +92,7 @@ priv fn sk_row(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, gi:u64, ri:u64, 
         // Leading icon tile
         let tile = ui.Style { bg:.Some(hero.ink(t.surface_secondary)), radius:8.0, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.09))), border_w:1.0 }
         v.row("tile", ui.Box { w:.Fixed(32.0), h:.Fixed(32.0), align:.Center, justify:.Center, style:v.style(tile) }) { mut v =>
-            hero.hero_icon(mut v,"icon",.Box,16.0,t.muted,"")
+            draw_icon(mut v,"icon",.Box,16.0,t.muted,"")
         }
         v.col("info", ui.Box {h:.Hug,gap:2.0,w:.Fill,justify:.Center}) { mut v =>
             v.row("line", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
@@ -168,7 +168,7 @@ pub fn skill_page_content(s:Model, mut v:ui.View<Msg>, width:f32) {
         sk_alerts(s, mut v, t)
         if p.loading && p.scan.is_none() {
             v.row("loading", ui.Box { align:.Center, justify:.Center, gap:8.0, w:.Fill, pad:ui.Insets.xy(0.0,40.0) }) { mut v =>
-                hero.hero_icon(mut v,"icon",.RefreshCw,14.0,t.muted,"")
+                draw_icon(mut v,"icon",.RefreshCw,14.0,t.muted,"")
                 hero.text(mut v,"text",s.catalog.text("Loading skills…"),t,hero.Text { size:lead_size, line_height:lead_pitch, muted:true })
             }
         }
@@ -197,7 +197,7 @@ pub fn skill_page_content(s:Model, mut v:ui.View<Msg>, width:f32) {
             let frame = ui.Style { radius:8.0, border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.09))), border_w:1.0 }
             v.col("empty", ui.Box { align:.Center, justify:.Center, gap:6.0, pad:ui.Insets.xy(16.0,32.0), style:v.style(frame), w:.Fill }) { mut v =>
                 v.row("visual", ui.Box {align:.Center,justify:.Center,pad:ui.Insets {bottom:4.0}}) { mut v =>
-                    hero.hero_icon(mut v,"icon",.Box,24.0,t.muted,"")
+                    draw_icon(mut v,"icon",.Box,24.0,t.muted,"")
                 }
                 hero.text(mut v,"title",s.catalog.text("No skills found"),t,hero.Text { size:lead_size, line_height:lead_pitch, face:ui.FACE_MEDIUM, align:.Center })
                 hero.text(mut v,"hint",s.catalog.text("Add a skill to .agents/skills or .poracode/skills, or import one from another provider."),t,

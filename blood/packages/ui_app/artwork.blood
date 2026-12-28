@@ -39,7 +39,7 @@ pub fn agent_mark(s:Model,mut v:ui.View<Msg>, key:str, kind:str, side:f32, color
 fn artwork_mark(s:Model,mut v:ui.View<Msg>,key:str,kind:str,fallback:hero.theme.IconName,
     side:f32,color:hero.core.RgbaColor) {
     let .Some(spans) = s.artwork.icon(kind) else {
-        hero.hero_icon(mut v,key,fallback,side,color,"")
+        draw_icon(mut v,key,fallback,side,color,"")
         return
     }
     v.canvas_static(key,ui.Size { w:side, h:side }) { mut ctx =>

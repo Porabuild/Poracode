@@ -18,7 +18,7 @@ priv fn mobile_option(s:Model,mut v:ui.View<Msg>,row:state.PhonePage,i:u64,t:her
             v.row("symbol",ui.Box {w:.Fixed(28.0),h:.Fixed(28.0),align:.Center,justify:.Center,
                 style:v.style(ui.Style {border_w:1.0,border:.Some(hero.ink(t.border)),radius:8.0})}) {mut v=>
                 if option_symbol(row.id) is .Some(icon) { glyph(mut v,"icon",icon,16.0,t.muted) }
-                else {hero.hero_icon(mut v,"icon",option_icon(row.id),16.0,t.muted,"")}
+                else {draw_icon(mut v,"icon",option_icon(row.id),16.0,t.muted,"")}
             }
             v.col("labels",ui.Box {}) {mut v=>
                 hero.text(mut v,"name",row.title,t,hero.Text {size:13.0,line_height:18.57,face:ui.FACE_MEDIUM,width:.Fill})
@@ -30,7 +30,7 @@ priv fn mobile_option(s:Model,mut v:ui.View<Msg>,row:state.PhonePage,i:u64,t:her
                     v.text_box("hint",row.hint,.Fill,.Fixed(15.71),v.style(style))
                 }
             }
-            hero.hero_icon(mut v,"next",.ChevronRight,16.0,t.muted,"")
+            draw_icon(mut v,"next",.ChevronRight,16.0,t.muted,"")
         }
     }
 }

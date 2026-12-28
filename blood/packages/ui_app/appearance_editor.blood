@@ -85,7 +85,7 @@ priv fn contrast_cell(s:Model,mut v:ui.View<Msg>,key:str,value:Option<f64>) {
     let tint=if !present {t.muted} else if good {t.success} else {t.warning}
     v.row(key,ui.Box {w:.Fixed(66.0),justify:.End,align:.Center,gap:3.0}) { mut v =>
         if present {
-            hero.hero_icon(mut v,"mark",if good {.Check} else {.TriangleAlert},12.0,tint,"")
+            draw_icon(mut v,"mark",if good {.Check} else {.TriangleAlert},12.0,tint,"")
         }
         hero.text(mut v,"value",ratio_text(value),t,hero.Text {size:12.0,color:.Some(tint),align:.Right})
         if present {
@@ -119,7 +119,7 @@ priv fn color_field_block(s:Model,mut v:ui.View<Msg>,index:u64,key:str,raw:str,c
                     if valid {
                         let dot=ui.Style {bg:.Some(hero.ink(rgb_color(protocol.rgb(raw)))),radius:8.0}
                         v.rect("dot",ui.Box {w:.Fixed(16.0),h:.Fixed(16.0),style:v.style(dot)})
-                    } else {hero.hero_icon(mut v,"icon",.Pipette,16.0,t.muted,"")}
+                    } else {draw_icon(mut v,"icon",.Pipette,16.0,t.muted,"")}
                 }
             }
         }
@@ -218,10 +218,10 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
                 v.row("line",ui.Box {h:.Fill,align:.Center,gap:6.0}) { mut v =>
                     hero.text(mut v,"text",title,t,hero.Text {size:12.0,face:ui.FACE_SEMIBOLD,width:.Fill})
                     if has_low {
-                        hero.hero_icon(mut v,"warn",.TriangleAlert,12.0,t.warning,"")
+                        draw_icon(mut v,"warn",.TriangleAlert,12.0,t.warning,"")
                         hero.text(mut v,"warning",s.catalog.text("Low contrast"),t,hero.Text {size:12.0,color:.Some(t.warning)})
                     }
-                    hero.hero_icon(mut v,"chevron",if s.appearance.contrast_open {.ChevronUp} else {.ChevronDown},14.0,t.muted,"")
+                    draw_icon(mut v,"chevron",if s.appearance.contrast_open {.ChevronUp} else {.ChevronDown},14.0,t.muted,"")
                 }
             }
             if s.appearance.contrast_open {

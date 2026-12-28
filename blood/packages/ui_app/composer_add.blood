@@ -64,7 +64,7 @@ priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.The
         // the name and the empty space before its visual indicator.
         v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(row.inset,0.0)}) {mut v=>
             v.decorative()
-            if row.icon is .Some(icon) {hero.hero_icon(mut v,"icon",icon,row.glyph,t.muted,"")}
+            if row.icon is .Some(icon) {draw_icon(mut v,"icon",icon,row.glyph,t.muted,"")}
             hero.text(mut v,"title",title,t,hero.Text {size:row.size,width:.Fill,face:row.face})
             app_switch(s, mut v,"switch",title,on,t,hero.Choice {
                 size:.Sm,color:.Success,compact:true,disabled:row.disabled

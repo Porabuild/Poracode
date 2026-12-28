@@ -42,7 +42,7 @@ priv fn server_page_circle(mut v: ui.View<Msg>, key: str, icon: hero.theme.IconN
         if id == "chrome" {
             server_page_chrome_glyph(mut v, "icon", 16.0, t.muted)
         } else {
-            hero.hero_icon(mut v, "icon", icon, 16.0, t.muted, "")
+            draw_icon(mut v, "icon", icon, 16.0, t.muted, "")
         }
     }
 }
@@ -93,7 +93,7 @@ priv fn server_page_pill_button(mut v: ui.View<Msg>, key:str,name:str,label:str,
             v.text_box("value",label,.Fill,.Fixed(16.0), v.style(ui.Style {
                 font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
             }))
-            hero.hero_icon(mut v, "end", .ChevronDown, 14.0, t.muted, "")
+            draw_icon(mut v, "end", .ChevronDown, 14.0, t.muted, "")
         }
     }
 }
@@ -111,7 +111,7 @@ priv fn server_page_ghost_icon(mut v: ui.View<Msg>, key: str, label: str, icon: 
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
         v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if disabled { 0.58 } else { 1.0 } }) }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", icon, 14.0, tint, "")
+            draw_icon(mut v, "icon", icon, 14.0, tint, "")
         }
     }
 }

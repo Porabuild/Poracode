@@ -24,7 +24,7 @@ priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, detai
                 v.button_box("action",s.catalog.text("Return to app"),.Fill,.Fill,v.style(style),.PullRequests(.Close))
                 v.describe(0,title)
                 v.row("content",ui.Box {h:.Fill,gap:8.0,align:.Center,pad:ui.Insets {left:12.0,top:2.0}}) {mut v=>
-                    hero.hero_icon(mut v,"chevron",.ChevronLeft,20.0,t.foreground,"")
+                    draw_icon(mut v,"chevron",.ChevronLeft,20.0,t.foreground,"")
                     hero.text(mut v,"title",title,t,hero.Text {size:14.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:20.0})
                 }
             }

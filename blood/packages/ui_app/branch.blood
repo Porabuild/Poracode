@@ -52,7 +52,7 @@ priv fn tree_list(s: Model, mut v: ui.View<Msg>) {
         for i in 0..repo.snapshot.worktrees.len() {
             let item = repo.snapshot.worktrees[i]
             v.row_ix(i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                hero.hero_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "")
+                draw_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "")
                 v.col("name", ui.Box { gap: 2.0 }) { mut v =>
                     hero.text(mut v, "branch", item.name, t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM, width: .Fill })
                     hero.text(mut v, "path", item.path, t, hero.Text { size: 11.0, muted: true, width: .Fill })

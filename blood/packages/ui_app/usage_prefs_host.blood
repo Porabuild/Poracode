@@ -94,7 +94,7 @@ priv fn up_host_card(s: Model, mut v: ui.View<Msg>, index: u64, card: state.Usag
                     let refresh_failed = snap.status == "error" || snap.status == "rate-limited" ||
                         (snap.status == "auth-missing" && has_usage)
                     if refresh_failed {
-                        hero.hero_icon(mut v, "warning", .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
+                        draw_icon(mut v, "warning", .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
                     }
                 }
                 action(mut v, "refresh", refresh_name, "", t, ActionStyle {

@@ -16,7 +16,7 @@ pub fn thread_changes(s: Model, id: str) -> view str from { s } {
 
 pub fn project_tile(mut v: ui.View<Msg>, p: state.Project, t:hero.theme.Theme, side:f32,colorful:bool) {
     if p.id == "__lightcode_home__" {
-        hero.hero_icon(mut v,"home",.House,side,t.muted,"")
+        draw_icon(mut v,"home",.House,side,t.muted,"")
         return
     }
     let style=badge_style(p.id,t,side,colorful)
@@ -49,7 +49,7 @@ pub fn phone_header(s: Model, mut v: ui.View<Msg>) {
                 }
                 let secondary = hero.core.with_alpha(t.muted,0.6)
                 v.canvas_static("server",ui.Size { w:10.0,h:10.0 }) { mut ctx =>
-                    hero.paint_icon(mut ctx,.Server,10.0,secondary)
+                    paint_lucide(mut ctx,.Builtin(.Server),10.0,secondary)
                     let center = ui.canvas.Pt.new(8.0,8.0)
                     ctx.arc(center,1.5,0.0,std.f32.TAU,ui.canvas.StrokeStyle { width:3.0, ink:hero.ink(t.background) })
                     ctx.arc(center,1.0,0.0,std.f32.TAU,ui.canvas.StrokeStyle {
@@ -85,9 +85,9 @@ priv fn chip(s: Model, mut v: ui.View<Msg>, key: str, text: str, small: bool, er
         v.row("item", ui.Box { h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             if error {
-                hero.hero_icon(mut v, "warning", .TriangleAlert, 14.0, t.danger, "")
+                draw_icon(mut v, "warning", .TriangleAlert, 14.0, t.danger, "")
             } else {
-                if small { hero.hero_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "") }
+                if small { draw_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "") }
                 if !text.is_empty() {
                     hero.text(mut v, "count", text, t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
                 }
@@ -152,7 +152,7 @@ priv fn compact_summary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             hero.Text { size:12.0,face:ui.FACE_MEDIUM,muted:true,width:.Fixed(48.0) })
     }
     if c.selection.fast == .Some(true) && selected is .Some(key) && caps.choices[key.choice].fast {
-        hero.hero_icon(mut v,"fast",.Zap,14.0,t.foreground,"")
+        draw_icon(mut v,"fast",.Zap,14.0,t.foreground,"")
     }
     if !caps.modes.is_empty() {
         if c.selection.mode == "plan" { glyph(mut v,"mode",.ClipboardList,14.0,t.foreground) }

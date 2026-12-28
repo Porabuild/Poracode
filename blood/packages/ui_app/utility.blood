@@ -15,7 +15,7 @@ fn utility_host(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,move event:Msg) {
                     v.text_box("label",label,.Fill,.Fixed(20.0),v.style(ui.Style {
                         font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(hero.ink(t.foreground)),text_trim:.Cap
                     }))
-                    hero.hero_icon(mut v, "end", .ChevronUp, 12.0, t.muted, "")
+                    draw_icon(mut v, "end", .ChevronUp, 12.0, t.muted, "")
                 }
             }
         }
@@ -37,14 +37,14 @@ priv fn utility_circle(mut v:ui.View<Msg>,key:str,label:str,icon:hero.theme.Icon
         if disabled {v.describe(ui.DISABLED,"")}
         v.row("content",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
             v.decorative()
-            hero.hero_icon(mut v,"icon",icon,glyph_size,if disabled {t.muted} else if active {t.accent} else {t.foreground},"")
+            draw_icon(mut v,"icon",icon,glyph_size,if disabled {t.muted} else if active {t.accent} else {t.foreground},"")
         }
     }
 }
 
 fn utility_machine_icon(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,side:f32,color:hero.core.RgbaColor) {
     v.stack("machine-icon",ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
-        hero.hero_icon(mut v,"host",.Server,side,color,"")
+        draw_icon(mut v,"host",.Server,side,color,"")
         v.col("status",ui.Box {h:.Fill,justify:.End,align:.End}) {mut v=>
             let ink=if s.connection.phase==.Live {t.success} else {t.muted}
             v.col("dot",ui.Box {w:.Fixed(5.0),h:.Fixed(5.0),style:v.style(ui.Style {

@@ -9,7 +9,7 @@ fn prompt_marker(mut v:ui.View<Msg>,t:hero.theme.Theme,index:u64,active:bool) {
     let marker=ui.Style {radius:5.0,border_w:1.0,border:.Some(hero.ink(edge)),
         bg:if active {.Some(hero.ink(edge))} else {.None}}
     v.col("marker",ui.Box {w:.Fixed(16.0),h:.Fixed(16.0),style:v.style(marker),align:.Center,justify:.Center}) {mut v=>
-        if active {hero.hero_icon(mut v,"check",.Check,10.0,t.accent_foreground,"")}
+        if active {draw_icon(mut v,"check",.Check,10.0,t.accent_foreground,"",3.0)}
         else {
             let digit="${index+1}"
             hero.text(mut v,"number",digit,t,hero.Text {size:10.0,line_height:13.0,face:ui.FACE_MEDIUM,muted:true})
@@ -207,8 +207,8 @@ priv fn approval_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,d
     let wrap=p.kind==.Plan && width<424.0
     let spec=ui.Box {gap:if wrap {4.0} else {8.0},pad:ui.Insets {top:2.0,left:4.0,right:4.0}}
     let header=if wrap {v.open_col("header",spec)} else {v.open_row("header",spec)}
-    if p.kind==.Plan {hero.hero_icon(mut v,"icon",.ListChecks,14.0,t.foreground,"")}
-    else if !a.repository.is_empty() {hero.hero_icon(mut v,"icon",.FolderPlus,14.0,t.muted,"")}
+    if p.kind==.Plan {draw_icon(mut v,"icon",.ListChecks,14.0,t.foreground,"")}
+    else if !a.repository.is_empty() {draw_icon(mut v,"icon",.FolderPlus,14.0,t.muted,"")}
     else {glyph(mut v,"icon",.ShieldAlert,14.0,t.warning)}
     v.col("text",ui.Box {gap:2.0}) {mut v=>
         let summary=if a.repository.is_empty() {p.summary} else {s.request_ui.repository_title}

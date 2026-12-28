@@ -169,7 +169,7 @@ priv fn pv_cost_providers(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, pro
                             hero.text(mut v, "value", amount_text, t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD })
                             if amount_opt is .Some(_) && state.profile_cost_partial(entry.totals.clone(), basis) {
                                 let reason = if entry.totals.unpriced_tokens > 0u64 { "Partial — includes unpriced tokens" } else { "Partial — covers part of recorded usage" }
-                                hero.hero_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text(reason).to_owned())
+                                draw_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text(reason).to_owned())
                             }
                         }
                         let hit_rate = state.profile_cost_hit_rate(entry.totals.clone())

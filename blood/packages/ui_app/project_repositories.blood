@@ -55,7 +55,7 @@ fn clone_sources(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,list_h:f32) {
         justify:.Center,pad:if source.by_url {ui.Insets.xy(24.0,4.0)} else {ui.Insets.all(4.0)},gap:8.0}) {mut v=>
         let caption=hero.Text {muted:true,size:12.0,line_height:16.0,align:.Center,width:.Fill}
         if source.by_url {
-            hero.hero_icon(mut v,"link",.Link2,20.0,t.muted,"")
+            draw_icon(mut v,"link",.Link2,20.0,t.muted,"")
             hero.text(mut v,"note",s.catalog.text("Works with HTTPS and SSH URLs from any Git host."),t,caption)
         } else if s.project_form.home!=0 || source.pending() {
             let label=if source.repo_request!=0 {"Loading…"} else {"Loading accounts…"}
@@ -113,7 +113,7 @@ priv fn clone_list(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,height:f32) {
                     v.decorative()
                     v.row("title",ui.Box {align:.Center,gap:6.0,h:.Fixed(16.0)}) {mut v=>
                         hero.text(mut v,"name",row.full_name,t,hero.Text {size:12.0,face:ui.FACE_MEDIUM,width:.Fill})
-                        if row.is_private {hero.hero_icon(mut v,"private",.Lock,12.0,t.muted,"")}
+                        if row.is_private {draw_icon(mut v,"private",.Lock,12.0,t.muted,"")}
                         if !row.age.is_empty() {hero.text(mut v,"time",row.age,t,hero.Text {muted:true,size:10.0})}
                     }
                     let summary:view str=if row.description.is_empty() {s.catalog.text("No description")} else {row.description}

@@ -318,7 +318,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                                 v.row("locked", ui.Box {
                                     w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center
                                 }) { mut v =>
-                                    hero.hero_icon(mut v, "icon", .Lock, 12.0, t.muted,
+                                    draw_icon(mut v, "icon", .Lock, 12.0, t.muted,
                                         s.catalog.text("Always excluded"))
                                 }
                             } else {
@@ -339,7 +339,7 @@ pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBod
                                     if props.disabled { v.describe(ui.DISABLED, "") }
                                     v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                         v.decorative()
-                                        hero.hero_icon(mut v, "icon", .Trash2, 12.0, t.muted, "")
+                                        draw_icon(mut v, "icon", .Trash2, 12.0, t.muted, "")
                                     }
                                 }
                             }

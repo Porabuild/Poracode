@@ -45,7 +45,7 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                     v.row_ix(i, ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style {
                         bg: .Some(hero.ink(t.surface)), radius: 6.0
                     }) }) { mut v =>
-                        hero.hero_icon(mut v, "icon", .FileText, 13.0, t.muted, "")
+                        draw_icon(mut v, "icon", .FileText, 13.0, t.muted, "")
                         hero.text(mut v, "path", file.path, t, hero.Text { size: 12.0, width: .Fill, face: ui.FACE_MONO })
                         hero.text(mut v, "adds", "+${file.additions}", t, hero.Text { size: 11.0, color: .Some(t.success) })
                         hero.text(mut v, "dels", "−${file.deletions}", t, hero.Text { size: 11.0, color: .Some(t.danger) })

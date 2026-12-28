@@ -1,65 +1,184 @@
 #!/usr/bin/env python3
-"""Compile additional renderer Lucide icons with the locked BloodHeroUI geometry compiler."""
+"""Generate the shared Lucide supplement and project icon id lookup."""
+from __future__ import annotations
+
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
+
+import build
+import hero_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "packages/ui_app/glyphs.blood"
-NAMES = ("GitFork", "WrapText", "Hammer", "ShieldPlus", "ShieldOff", "Megaphone", "CalendarClock", "ChartNoAxesColumn",
-         "MonitorCog", "LifeBuoy", "SquareTerminal", "Brain", "Cable", "FolderGit2", "Gauge", "PanelLeftOpen", "PanelLeftClose", "ClipboardList",
-         "Workflow", "CircleStop", "ArchiveRestore", "Plug", "PlugZap", "Unplug", "Network", "Waypoints", "ShieldAlert", "MessageSquarePlus")
+COMPILER = "scripts/sync_lucide.py"
+SOURCE_SHA = "c4e28a3a5646518087d7c2a3af91d05767d51984008595dcdf05ed426ed47c93"
+# Native workflow glyph and smooth quadratic reference used by the shared icon strip.
+RETAIN = ("ShieldPlus", "Waves")
 
 
-def generate(checkout):
-    dependency = (ROOT / "package.lock").read_text().split('name: "hero.theme"')[1].split("}")[0]
-    commit = re.search(r'commit: "([a-f0-9]{40})"', dependency)[1]
-    helper = subprocess.check_output(["git", "-C", checkout, "show", f"{commit}:scripts/sync_lucide.py"])
-    compiler = {"__file__": str(checkout / "scripts/sync_lucide.py"), "__name__": "lucide"}
-    exec(compile(helper, compiler["__file__"], "exec"), compiler)
-    render = """
-    import React from "react";
-    import { renderToStaticMarkup } from "react-dom/server";
-    import * as icons from "lucide-react";
-    console.log(JSON.stringify(process.argv.slice(1).map(key=>renderToStaticMarkup(React.createElement(icons[key])))))
-    """
-    sources = json.loads(subprocess.check_output(
-        ["node", "--input-type=module", "-e", render, *NAMES], cwd=ROOT.parent))
+def pinned(checkout, path):
+    if not checkout:
+        try:
+            return hero_runtime.read(build.CACHE, path)
+        except FileNotFoundError:
+            # Worktrees can share one source checkout and keep private package caches.
+            common = subprocess.check_output(
+                ["git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                text=True).strip()
+            checkout = Path(common).parent.parent / "BloodHeroUI"
+            if not (checkout / ".git").exists():
+                raise
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", checkout, "show",
+                                    f"{hero_runtime.revision()}:{path}"])
+
+
+def load_compiler(checkout=None):
+    original = pinned(checkout, COMPILER)
+    if hashlib.sha256(original).hexdigest() != SOURCE_SHA:
+        raise ValueError("Review the pinned BloodHeroUI SVG compiler before regenerating")
+    # UPSTREAM(bloodheroui/smooth-quadratic): compile Flame and Waves with the reviewed T/t extension in a temporary directory.
+    patch = ROOT / "upstream/bloodheroui/018-smooth-quadratic.patch"
+    with tempfile.TemporaryDirectory(prefix="blood-lucide-") as home:
+        target = Path(home) / COMPILER
+        target.parent.mkdir()
+        target.write_bytes(original)
+        subprocess.run(["git", "apply", "--whitespace=error", str(patch)], cwd=home, check=True)
+        functions = {"__file__": str(target), "__name__": "lucide"}
+        exec(compile(target.read_bytes(), str(target), "exec"), functions)
+    return functions
+
+
+def inventory(checkout=None):
+    hero = pinned(checkout, "packages/theme/icons.blood").decode()
+    streams = dict(re.findall(r'^\s*\.(\w+) => emit\(r#"(.*?)"#\)', hero, re.M))
+    count = re.search(r"pub const ICON_COUNT: u64 = (\d+)", hero)
+    if not count or len(streams) != int(count[1]):
+        raise ValueError("Review BloodHeroUI's icon table format")
+    data = json.loads(subprocess.check_output(
+        ["node", str(ROOT / "scripts/lucide-index.mjs")],
+        input=json.dumps([*streams, *RETAIN]).encode(), cwd=ROOT.parent))
+    return streams, data
+
+
+def compile_path(compiler, svg):
+    root = ET.fromstring(svg)
+    if root.get("viewBox") != "0 0 24 24" or root.get("stroke-width") != "2":
+        raise ValueError("Expected standard Lucide stroke geometry")
+    parts = [op + "".join(compiler["encode"](value) for value in args)
+             for child in root for op, args in compiler["geometry"](child)]
+    if not parts or len(parts) > 256:
+        raise ValueError("Invalid Lucide stroke budget")
+    return "".join(parts)
+
+
+# UPSTREAM(bloodheroui/lucide-controls): Supply missing renderer geometries by their installed identity.
+def index_table(checkout=None):
+    hero, data = inventory(checkout)
+    compiler = load_compiler(checkout)
+    entries = {item["name"]: item for item in data["entries"]}
+    required = sorted(set(data["requested"]) | set(RETAIN))
+    if not required or not data["projects"]:
+        raise ValueError("Empty renderer catalog")
+    custom, symbols, overrides = {}, {}, {}
+    for symbol in required:
+        if not re.fullmatch(r"[A-Z][A-Za-z0-9]*", symbol):
+            raise ValueError(f"Unexpected Lucide export {symbol}")
+        record = entries[symbol]
+        owner = record["common"]
+        packed = compile_path(compiler, record["svg"])
+        if owner != symbol and packed != compile_path(compiler, entries[owner]["svg"]):
+            raise ValueError(f"Alias {symbol} no longer matches {owner}")
+        if owner in hero and hero[owner] == packed:
+            symbols[symbol] = f".Builtin(.{owner})"
+        else:
+            if owner in hero:
+                overrides[owner] = owner
+            custom[owner] = packed
+            symbols[symbol] = f".Extra(.{owner})"
+        for alias in (owner, record["canonical"]):
+            if symbols.setdefault(alias, symbols[symbol]) != symbols[symbol]:
+                raise ValueError(f"Ambiguous Lucide alias {alias}")
+    projects = {p["id"]: symbols[p["name"]] for p in data["projects"]}
+    if len(projects) != len(data["projects"]):
+        raise ValueError("Duplicate project icon id")
+    return data, dict(sorted(custom.items())), symbols, projects, overrides
+
+
+def lookup(lines, symbols):
+    groups = {}
+    for name, value in sorted(symbols.items()):
+        groups.setdefault(value, []).append(json.dumps(name))
+    for value, names in groups.items():
+        lines.append("        " + " | ".join(names) + "=>.Some(" + value + ")")
+    lines.extend(["        _=>.None", "    }", "}", ""])
+
+
+def source(data, custom, symbols, projects, overrides):
     lines = [
-        "// Generated by blood/scripts/icons.py from lucide-react. See LUCIDE-LICENSE.txt.",
-        "namespace ui_app", "", "@derive(Copy)",
-        "pub enum Glyph { " + ", ".join(NAMES) + " }", "",
-        "priv fn pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x*k, y*k) }",
-        "", "pub fn glyph(mut v: ui.View<Msg>, key: str, symbol: Glyph, side: f32, tint: hero.core.RgbaColor) {",
-        "    v.canvas_static(key,ui.Size { w:side, h:side }) { mut ctx =>",
-        "        let k = side / 24.0", "        let pen = ui.canvas.StrokeStyle { width:2.0*k, ink:hero.ink(tint), caps:ui.CAP_ROUND }",
-        "        match symbol {",
+        f"// Generated by blood/scripts/icons.py from lucide-react {data['version']}. See LUCIDE-LICENSE.txt.",
+        "// Only missing and version-different geometry is stored here. All other paths come from hero.theme.",
+        "namespace ui_app", "", "@derive(Copy, Eq)", "pub enum Glyph {",
+        *("    " + name for name in custom), "}", "",
+        f"pub const GLYPH_COUNT:u64={len(custom)}",
+        f"pub const PROJECT_GLYPH_COUNT:u64={len(projects)}",
+        f"pub const IMPORTED_ICON_COUNT:u64={len(data['requested'])}", "",
+        "@derive(Copy, Eq)",
+        "pub enum Lucide { Builtin {icon:hero.theme.IconName}, Extra {icon:Glyph} }", "",
+        "/// Resolve exported control names and their aliases. Use project_glyph for stored project marks.",
+        "pub fn Lucide.parse(name:str) -> Option<Lucide> {", "    match name {",
     ]
-    for name, source in zip(NAMES, sources, strict=True):
-        svg = ET.fromstring(source)
-        assert svg.get("viewBox") == "0 0 24 24"
-        lines.append("            ." + name + " => {")
-        for child in svg:
-            for op, points in compiler["geometry"](child):
-                method = {"O":"arc", "L":"line", "Q":"quad_bezier", "C":"cubic_bezier"}[op]
-                args = [f"pt({round(p.real, 4)}, {round(p.imag, 4)}, k)" for p in points if isinstance(p, complex)]
-                if op == "O":
-                    args += [f"{points[1]}*k", "0.0", "std.f32.TAU"]
-                lines.append(f"                ctx.{method}({', '.join(args)}, pen)")
-        lines.append("            }")
-    return "\n".join(lines + ["        }","    }","}",""])
+    # The desktop and web controls use named exports. Picker-only symbols
+    # are addressed by their namespaced storage keys, never bare data ids.
+    used = {symbols[name] for name in (*data["ui"], *RETAIN)}
+    lookup(lines, {name: glyph for name, glyph in symbols.items() if glyph in used})
+    lines.extend(["/// Stored project ids are not necessarily the kebab-case form of the component name.",
+                  "pub fn project_glyph(id:str) -> Option<Lucide> {",
+                  '    if id.starts_with("lucide:") {return stored_project_glyph(id)}',
+                  '    stored_project_glyph("lucide:$id")', "}", "",
+                  "priv fn stored_project_glyph(key:str) -> Option<Lucide> {", "    match key {"])
+    lookup(lines, {"lucide:" + key: glyph for key, glyph in projects.items()})
+    lines.extend(["/// Resolve an updated geometry only if the installed kit has an older drawing.",
+                  "fn glyph_update(icon:hero.theme.IconName) -> Option<Glyph> {", "    match icon {"])
+    for name in sorted(overrides):
+        lines.append("        ." + name + "=>.Some(." + name + ")")
+    lines.extend(["        _=>.None", "    }", "}", "",
+                  "pub fn Glyph.at(index:u64) -> Option<Glyph> {", "    match index {"])
+    lines.extend(f"        {i}=>.Some(.{name})" for i, name in enumerate(custom))
+    lines.extend(["        _=>.None", "    }", "}", "",
+                  "/// Borrow the same compact absolute coordinate stream as hero.theme.",
+                  "fn Glyph.with_path(symbol:Glyph,emit:(str)->()) {", "    match symbol {"])
+    for name, path in custom.items():
+        lines.append(f'        .{name}=>emit(r#"{path}"#)')
+    lines.extend(["    }", "}", "",
+                  "/// Stroke widths are in the authored 24-unit Lucide view box.",
+                  "pub fn glyph(mut v:ui.View<Msg>,key:str,symbol:Glyph,side:f32,tint:hero.core.RgbaColor,stroke_width:f32=2.0) {",
+                  '    draw_lucide(mut v,key,.Extra(symbol),side,tint,"",stroke_width)', "}", ""])
+    return "\n".join(lines)
 
 
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--hero-root", type=Path, default=Path.home() / "work/BloodHeroUI")
-    cli.add_argument("--write", action="store_true")
-    args = cli.parse_args()
-    expected = generate(args.hero_root)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hero-root", type=Path, help="Local repo containing the exact pinned commit")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    table = index_table(args.hero_root)
+    data, custom, symbols, projects, overrides = table
+    expected = source(*table)
     if args.write:
         OUT.write_text(expected)
     if expected != OUT.read_text():
         raise SystemExit("Lucide geometry drift. Run python3 blood/scripts/icons.py --write")
+    print(f"Lucide {data['version']} · {len(data['requested'])} imports, {len(projects)} project ids, "
+          f"{len(custom)} supplements incl {len(overrides)} upstream revisions")
+
+
+if __name__ == "__main__":
+    main()

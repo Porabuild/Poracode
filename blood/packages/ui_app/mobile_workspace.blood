@@ -52,7 +52,7 @@ priv fn workspace_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, files:
         v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let ink = if selected { t.foreground } else { hero.core.mix_oklab(t.default, t.muted, 0.6) }
-            hero.hero_icon(mut v, "icon", if files { .Folder } else { .GitBranch }, 16.0, ink, "")
+            draw_icon(mut v, "icon", if files { .Folder } else { .GitBranch }, 16.0, ink, "")
         }
     }
 }

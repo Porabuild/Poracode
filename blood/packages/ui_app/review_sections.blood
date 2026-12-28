@@ -86,7 +86,7 @@ priv fn detail_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
                 let ink=if active {t.foreground} else if small {hero.core.mix_oklab(t.default,t.muted,0.6)} else {t.muted}
                 v.row("caption",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:6.0,style:v.style(ui.Style {clip_children:true})}) {mut v=>
                     v.decorative()
-                    if !small {hero.hero_icon(mut v,"icon",review_section_icon(item),12.0,ink,"")}
+                    if !small {draw_icon(mut v,"icon",review_section_icon(item),12.0,ink,"")}
                     v.text_box("value",label,if small {.Fill} else {.Hug},.Fixed(font.size_pt+4.0),v.style(ui.Style {
                         color:.Some(hero.ink(ink)),text_align:.Some(.Center),font,text_trim:.Cap
                     }))

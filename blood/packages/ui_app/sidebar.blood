@@ -31,8 +31,8 @@ priv fn filter_name(s: Model) -> view str from { s } {
 
 pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: hero.theme.Theme) {
     let tint = if row.status == "error" { t.danger } else if row.status == "working" { t.accent } else { t.muted }
-    if row.starred { hero.hero_icon(mut v,"mark",.Star,16.0,tint,"") }
-    else if row.presentation == "terminal" { hero.hero_icon(mut v,"mark",.Terminal,16.0,tint,"") }
+    if row.starred { draw_icon(mut v,"mark",.Star,16.0,tint,"") }
+    else if row.presentation == "terminal" { draw_icon(mut v,"mark",.Terminal,16.0,tint,"") }
     else { agent_mark(s,mut v,"mark",row.provider,16.0,tint) }
 }
 
@@ -62,10 +62,10 @@ priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
                     hero.text(mut v, "age", row.age, t, hero.Text { size: 10.0, muted: true, width: .Fixed(48.0), align: .Right })
                 }
                 v.row("project", ui.Box { gap: 4.0, h: .Fixed(14.0), align: .Center }) { mut v =>
-                    hero.hero_icon(mut v, "folder", .Folder, 10.0, t.muted, "")
+                    draw_icon(mut v, "folder", .Folder, 10.0, t.muted, "")
                     hero.text(mut v, "label", row.project_name, t, hero.Text { size: 10.0, muted: true })
                     if s.surface != .Desktop {
-                        hero.hero_icon(mut v, "host", .Server, 10.0, t.muted, "")
+                        draw_icon(mut v, "host", .Server, 10.0, t.muted, "")
                         hero.text(mut v, "server", s.connection.label, t, hero.Text { size: 10.0, muted: true, width: .Fixed(90.0) })
                     }
                     v.spacer("space", .Fill, .Hug)

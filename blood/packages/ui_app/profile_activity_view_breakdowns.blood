@@ -150,7 +150,7 @@ priv fn pv_ai_actions_card(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, co
                             "pr" => hero.theme.IconName.GitPullRequest
                             _ => hero.theme.IconName.GitMerge
                         }
-                        hero.hero_icon(mut v, "icon", icon, 14.0, t.muted, "")
+                        draw_icon(mut v, "icon", icon, 14.0, t.muted, "")
                         hero.text(mut v, "name", action.label.clone(), t, hero.Text { size:12.0, face:ui.FACE_MEDIUM, width:.Fill })
                         if action.top_provider is .Some(prov) {
                             let via = if action.top_model is .Some(model) { "$prov - $model" } else { prov.clone() }

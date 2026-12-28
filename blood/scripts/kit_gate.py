@@ -80,6 +80,19 @@ def verify_selection(directory):
             not any(c["label"] == "Collapsed" for c in selected), "select did not commit or close")
 
 
+def check_ink(ink):
+    require(ink["distinct"] and ink["equalInk"], "lost stroke weight or doubled alpha")
+    require(0 <= ink["colorDelta"] <= 1 and 0 <= ink["maxWidthError"] <= 0.5, "icon width or color")
+    for side in ("reference", "blood"):
+        actual = ink[side]
+        widths = actual["widths"]
+        require(len(widths) == 6 and all(0 < a < b for a,b in zip(widths,widths[1:])), "collapsed stroke weights")
+        center = actual["center"]
+        require(len(center) == 3 and len(actual["arms"]) == 4 and
+                all(len(arm) == 3 and max(abs(a-b) for a,b in zip(arm,center)) <= 1
+                    for arm in actual["arms"]), "overdraw at icon intersection")
+
+
 def verify_pair(folder, expected, scale, targets):
     gate = read(folder / "gate.json")
     require(gate["visualExit"] == gate["colorExit"] == gate["strictExit"] == 0, "red paired gate")
@@ -124,6 +137,8 @@ def verify_pair(folder, expected, scale, targets):
             require(summary["profile"] == profile, "missing tolerant pass")
         else:
             require("--strict" in args, "missing independent RGB pass")
+    if gate["scene"] == "kit-chrome" and gate["variant"] == "icons":
+        check_ink(read(folder / "icon-ink.json"))
     if gate["scene"] == "kit-tokens":
         swatches = read(folder / "swatch-report.json")
         require(len(swatches) == len({row["name"] for row in swatches}) == 36, "incomplete swatches")
@@ -250,6 +265,7 @@ def kit_receipt():
             "comparedControls": identity["controlsAudited"],
             "fgIoU": gate["iou"],
             "maxSwatchDelta": gate["maxSwatchDelta"],
+            **({"iconInk":read(folder / "icon-ink.json")} if path[:2] == ("kit-chrome","icons") else {}),
             "stateChecks": sum(x["passed"] for x in gate["states"] if x["source"] == "blood"),
             "referenceFindings": [item for item in gate["states"] if item["source"] == "ref" and item["status"] != 0],
             "absoluteContrastFindings": gate["colorCounts"]["CONTRAST_LOW"],
@@ -277,6 +293,7 @@ def verify_receipt():
 def verify_receipt_data(data, registry, fingerprint):
     require(data["version"] == 1 and data["inputs"] == fingerprint, "stale kit source")
     require(set(registry) == set(SCENES), "missing kit scenes")
+    require("icons" in registry["kit-chrome"], "missing icon coverage")
     require(all("main" in variants for variants in registry.values()), "missing main scene variant")
     require(all(any(labels for labels in registry[key].values())
                 for key in ("kit-buttons","kit-inputs","kit-overlays","kit-chrome")), "missing interactive controls")
@@ -292,6 +309,8 @@ def verify_receipt_data(data, registry, fingerprint):
         require(0.96 <= row["fgIoU"] <= 1, "foreground IoU")
         require(row["pairedExit"] == row["colorExit"] == row["strictExit"] == row["stateExit"] == 0, key)
         require(row["stateChecks"] == len(STATES)*len(labels), "missing state")
+        if key.startswith("kit-chrome/icons/"):
+            check_ink(row["iconInk"])
         if key.startswith("kit-tokens/"):
             require(0 <= row["maxSwatchDelta"] <= 1, "wrong swatch color")
     require(not expected, "missing comparisons")

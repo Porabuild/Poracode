@@ -41,7 +41,7 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
         let pin_title = s.catalog.text("Pin to top")
         v.row("pin-row", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0),
             style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }) }) { mut v =>
-            hero.hero_icon(mut v, "icon", .Pin, 14.0, t.muted, "")
+            draw_icon(mut v, "icon", .Pin, 14.0, t.muted, "")
             hero.text(mut v, "label", pin_title, t,
                 hero.Text { size: 14.0, width: .Fill, line_height: 20.0 })
             app_switch(s, mut v, "toggle", pin_title, editor.pinned, t,

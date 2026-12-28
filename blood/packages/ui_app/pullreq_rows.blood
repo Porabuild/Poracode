@@ -22,7 +22,7 @@ priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u6
             h: .Fill, align: .Start, gap: 7.0, pad: ui.Insets { left: 8.0, right: 8.0, top: if small { 8.0 } else { 6.0 }, bottom: 4.0 }
         }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "state", state_glyph(pr.state, pr.is_draft, pr.is_in_merge_queue), 14.0, tone_ink(t, tone), "")
+            draw_icon(mut v, "state", state_glyph(pr.state, pr.is_draft, pr.is_in_merge_queue), 14.0, tone_ink(t, tone), "")
             v.col("main", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.row("first", ui.Box { h: .Fixed(18.0), align: .Center, gap: 6.0 }) { mut v =>
                     let face = ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM, explicit_face: true }
@@ -41,14 +41,14 @@ priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u6
                     hero.text(mut v, "adds", "+${entry.summary.additions}", t, hero.Text { size: 10.5, color: .Some(t.success), face: ui.FACE_MEDIUM })
                     hero.text(mut v, "dels", "−${entry.summary.deletions}", t, hero.Text { size: 10.5, color: .Some(t.danger), face: ui.FACE_MEDIUM })
                     if checks_glyph(pr.checks_status) is .Some(icon) {
-                        hero.hero_icon(mut v, "checks", icon, 13.0, checks_tint(t, pr.checks_status), status)
+                        draw_icon(mut v, "checks", icon, 13.0, checks_tint(t, pr.checks_status), status)
                     }
                     if pr.review_decision == "APPROVED" {
-                        hero.hero_icon(mut v, "approved", .CircleCheck, 13.0, t.success, s.catalog.text("Approved"))
+                        draw_icon(mut v, "approved", .CircleCheck, 13.0, t.success, s.catalog.text("Approved"))
                     } else if pr.review_decision == "CHANGES_REQUESTED" {
-                        hero.hero_icon(mut v, "changes", .CircleX, 13.0, t.warning, s.catalog.text("Changes requested"))
+                        draw_icon(mut v, "changes", .CircleX, 13.0, t.warning, s.catalog.text("Changes requested"))
                     } else if entry.summary.review_requested {
-                        hero.hero_icon(mut v, "requested", .Eye, 13.0, t.accent, s.catalog.text("Your review is requested"))
+                        draw_icon(mut v, "requested", .Eye, 13.0, t.accent, s.catalog.text("Your review is requested"))
                     }
                 }
                 if (pr.is_in_merge_queue && pr.state == "open") || (stack is .Some(value) && value.size > 1) || !entry.summary.labels.is_empty() {

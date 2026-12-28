@@ -7,7 +7,7 @@ priv fn category_glyph(entry: state.ActivityCount) -> hero.theme.IconName {
 
 priv fn activity_symbol(mut v: ui.View<Msg>, entry: state.ActivityCount, color: hero.core.RgbaColor) {
     if entry.category != .Mcp {
-        hero.hero_icon(mut v, "symbol", category_glyph(entry),12.0,color,"")
+        draw_icon(mut v, "symbol", category_glyph(entry),12.0,color,"")
         return
     }
     v.canvas_static("plug",ui.Size { w: 12.0,h: 12.0 }) { mut ctx =>

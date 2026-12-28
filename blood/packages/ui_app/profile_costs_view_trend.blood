@@ -126,7 +126,7 @@ priv fn pv_cost_primary_inner(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme,
     v.row("total-line", ui.Box { align:.Center, gap:6.0 }) { mut v =>
         hero.text(mut v, "total", total_display.clone(), t, hero.Text {size:if width>255.0 && v.width()>1000.0 {36.0} else {30.0},face:ui.FACE_SEMIBOLD,line_height:if width>255.0 && v.width()>1000.0 {45.0} else {37.5},width:.Fill})
         if total_partial && total_display != labels.text("Unknown") {
-            hero.hero_icon(mut v, "partial", .Circle, 12.0, t.muted, labels.text("Partial — includes unpriced tokens").to_owned())
+            draw_icon(mut v, "partial", .Circle, 12.0, t.muted, labels.text("Partial — includes unpriced tokens").to_owned())
         }
     }
     v.row("coverage-line", ui.Box { align:.Center, gap:6.0 }) { mut v =>
@@ -166,7 +166,7 @@ priv fn pv_cost_primary_inner(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme,
             v.row("value-line", ui.Box { align:.Center, gap:4.0 }) { mut v =>
                 hero.text(mut v, "value", joined, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
                 if totals.observed_tokens < totals.tokens {
-                    hero.hero_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text("Partial — covers part of recorded usage").to_owned())
+                    draw_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text("Partial — covers part of recorded usage").to_owned())
                 }
             }
         }

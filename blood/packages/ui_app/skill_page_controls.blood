@@ -21,7 +21,7 @@ priv fn sk_select(s:Model, mut v:ui.View<Msg>, key:str, name:str, value:str, t:h
                 font:ui.Font { size_pt:13.0, face:ui.FACE_REGULAR, explicit_face:true }
                 color:.Some(hero.ink(t.foreground)), text_trim:.Cap, clip_children:true
             }))
-            hero.hero_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
+            draw_icon(mut v, "chevron", .ChevronDown, 14.0, t.muted, "")
         }
     }
 }
@@ -108,7 +108,7 @@ priv fn sk_suggestions(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:bo
                     let editing = p.suggestion_editing == item.id
                     let busy = p.suggestion_pending == item.id
                     v.col_at("row", i, ui.Box { gap:8.0, pad:ui.Insets.xy(12.0,8.0), w:.Fill }) { mut v =>
-                        hero.hero_icon(mut v,"icon",.Sparkles,16.0,t.muted,"")
+                        draw_icon(mut v,"icon",.Sparkles,16.0,t.muted,"")
                         if editing {
                             app_input(s,mut v,"name",s.catalog.text("Name"),p.suggestion_name,t,hero.Input {size:.Sm}) { move value => .SkillPage(.SuggestionField { which:0, value:move value }) }
                             app_input(s,mut v,"description",s.catalog.text("Description"),p.suggestion_description,t,hero.Input {size:.Sm}) { move value => .SkillPage(.SuggestionField { which:1, value:move value }) }

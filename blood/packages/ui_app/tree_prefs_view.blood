@@ -97,7 +97,7 @@ priv fn tree_choose_button(s: Model, mut v: ui.View<Msg>, value: str, disabled: 
             h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0 }
         }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .FolderOpen, 16.0, t.muted, "")
+            draw_icon(mut v, "icon", .FolderOpen, 16.0, t.muted, "")
             v.row("path", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
                 if !base_shown.is_empty() {
                     v.text_box("base", base_shown.clone(), .Hug, .Hug, v.style(ui.Style {
@@ -139,7 +139,7 @@ priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f3
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
         v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .RotateCcw, 14.0, t.muted, "")
+            draw_icon(mut v, "icon", .RotateCcw, 14.0, t.muted, "")
         }
     }
 }

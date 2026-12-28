@@ -48,8 +48,8 @@ priv fn mp_row_meta(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, entry: p
                         hero.Chip { color: .Accent, size: .Sm, icon: .Some(.Pin) })
                 }
                 v.row("scope", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    if entry.scope == "project" { hero.hero_icon(mut v, "icon", .Folder, 12.0, t.muted, "") }
-                    else { hero.hero_icon(mut v, "icon", .Globe, 12.0, t.muted, "") }
+                    if entry.scope == "project" { draw_icon(mut v, "icon", .Folder, 12.0, t.muted, "") }
+                    else { draw_icon(mut v, "icon", .Globe, 12.0, t.muted, "") }
                     hero.text(mut v, "label", scope_label, t, hero.Text { size: 12.0, muted: true })
                 }
                 if entry.category == "feedback" {
@@ -66,7 +66,7 @@ priv fn mp_row_meta(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, entry: p
                     if age_seconds is .Some(seconds) {
                         let age = state.relative(seconds)
                         v.row("updated", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
-                            hero.hero_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
+                            draw_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
                             hero.text(mut v, "age", age, t, hero.Text { size: 12.0, muted: true })
                         }
                     }
@@ -81,8 +81,8 @@ priv fn mp_row_meta(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, entry: p
                 hero.Chip { color: .Accent, size: .Sm, icon: .Some(.Pin) })
         }
         v.row("scope", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-            if entry.scope == "project" { hero.hero_icon(mut v, "icon", .Folder, 12.0, t.muted, "") }
-            else { hero.hero_icon(mut v, "icon", .Globe, 12.0, t.muted, "") }
+            if entry.scope == "project" { draw_icon(mut v, "icon", .Folder, 12.0, t.muted, "") }
+            else { draw_icon(mut v, "icon", .Globe, 12.0, t.muted, "") }
             hero.text(mut v, "label", scope_label, t, hero.Text { size: 12.0, muted: true })
         }
         if entry.category == "feedback" {
@@ -100,7 +100,7 @@ priv fn mp_row_meta(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, entry: p
             let age = state.relative(seconds)
             hero.text(mut v, "dot-updated", "·", t, hero.Text { size: 12.0, muted: true })
             v.row("updated", ui.Box { w: .Hug, gap: 3.0, align: .Center }) { mut v =>
-                hero.hero_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
+                draw_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
                 hero.text(mut v, "age", age, t, hero.Text { size: 12.0, muted: true })
             }
         }
@@ -174,7 +174,7 @@ priv fn mp_no_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         v.row("badge", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center,
             style: v.style(ui.Style { bg: .Some(hero.ink(t.default)), radius: 20.0 }) }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .Search, 20.0, t.muted, "")
+            draw_icon(mut v, "icon", .Search, 20.0, t.muted, "")
         }
         hero.text(mut v, "title", s.catalog.text("No results"), t,
             hero.Text { size: 14.0, face: ui.FACE_MEDIUM, width: .Fill, align: .Center })

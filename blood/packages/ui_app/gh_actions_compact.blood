@@ -96,7 +96,7 @@ priv fn gh_ui_mobile_workflows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
                                                     color: .Some(hero.ink(t.muted))
                                                 }))
                                             }
-                                            if pinned { hero.hero_icon(mut v, "pin", .Pin, 14.0, t.accent, "") }
+                                            if pinned { draw_icon(mut v, "pin", .Pin, 14.0, t.accent, "") }
                                         }
                                     }
                                     action(mut v, "menu", s.catalog.text("Workflow actions"), "", t, ActionStyle {

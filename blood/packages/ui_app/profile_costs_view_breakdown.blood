@@ -105,7 +105,7 @@ priv fn pv_cost_breakdown(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, cos
                             v.row("money",ui.Box {w:if narrow {.Fill} else {.Fixed(126.0)},align:.Center,justify:if narrow {.Start} else {.End},gap:4.0}) { mut v =>
                                 if is_partial {
                                     let reason = if row.totals.unpriced_tokens > 0u64 { "Partial — includes unpriced tokens" } else { "Partial — covers part of recorded usage" }
-                                    hero.hero_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text(reason).to_owned())
+                                    draw_icon(mut v, "partial", .Circle, 11.0, t.muted, labels.text(reason).to_owned())
                                 }
                                 hero.text(mut v, "value", amount_text, t, hero.Text { size:12.0, face:ui.FACE_MEDIUM })
                                 if !share_text.is_empty() {

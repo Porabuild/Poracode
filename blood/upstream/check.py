@@ -84,7 +84,10 @@ def build(write):
     if untracked:
         raise ValueError(f"Workaround without a report {untracked}")
     for path in HERE.glob("*/*.patch"):
-        if not path.with_suffix(".md").is_file() or not path.read_text().startswith("--- a/"):
+        patch = path.read_text()
+        header = re.match(r"(?:diff --git a/[^\n]+ b/[^\n]+\n(?:new file mode 100644\n)?)?"
+                          r"--- (?:a/[^\n]+|/dev/null)\n\+\+\+ b/[^\n]+\n@@ ", patch)
+        if not path.with_suffix(".md").is_file() or not header:
             raise ValueError(f"Unpaired or invalid patch {path.name}")
     rows = [
         "# Upstream workarounds",

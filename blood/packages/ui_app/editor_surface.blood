@@ -168,7 +168,7 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
                             let row=ed.headers[i]
                             v.row_ix(i,ui.Box {h:.Fill,w:.Fixed(item_width),align:.Center,pad:ui.Insets.xy(6.0,0.0)}) {mut v=>
                                 let icon=if protocol.file_tabs_is_markdown(row.path) {hero.theme.IconName.Info} else {hero.theme.IconName.FileText}
-                                hero.hero_icon(mut v,"icon",icon,12.0,t.accent,"")
+                                draw_icon(mut v,"icon",icon,12.0,t.accent,"")
                                 v.spacer("gap",.Fill,.Hug)
                                 let close=s.catalog.text("Close {basename}").to_owned().replace("{basename}",row.basename)
                                 action(mut v,"close",close,"",t,ActionStyle {

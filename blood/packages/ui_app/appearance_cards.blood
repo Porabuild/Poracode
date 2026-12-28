@@ -117,7 +117,7 @@ fn theme_card(s:Model,mut v:ui.View<Msg>,file:protocol.ThemeFile,cell_w:f32,cell
                 v.text_box("name",file.name,.Fill,.Fixed(16.0),v.style(ui.Style {
                     font:ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true},color:.Some(hero.ink(s.theme.foreground)),text_trim:.Cap
                 }))
-                if selected {hero.hero_icon(mut v,"check",.Check,14.0,s.theme.accent,"")}
+                if selected {draw_icon(mut v,"check",.Check,14.0,s.theme.accent,"")}
             }
         }
     }

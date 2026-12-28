@@ -162,7 +162,7 @@ fn automation_compact_toolbar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
             v.button_box("action", s.catalog.text("New automation"), .Fill, .Fill, v.style(glass), .Automations(.ToolbarNew))
             v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                hero.hero_icon(mut v, "icon", .Plus, 20.0, t.foreground, "")
+                draw_icon(mut v, "icon", .Plus, 20.0, t.foreground, "")
             }
         }
     }

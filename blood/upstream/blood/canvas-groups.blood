@@ -1,0 +1,27 @@
+namespace hero
+
+@derive(Copy)
+priv struct CanvasGroupRepro {}
+
+impl ui.App<u64> for CanvasGroupRepro {
+    fn draw(_p:CanvasGroupRepro,mut v:ui.View<u64>) {
+        v.canvas_static("plus",ui.Size {w:24.0,h:24.0}) {mut ctx=>
+            let pen=ui.canvas.StrokeStyle {width:2.0,ink:ink(hero.core.rgba32(0xffffffff)),caps:ui.CAP_ROUND}
+            ctx.set_alpha(0.5)
+            ctx.line(ui.canvas.Pt.new(4.0,12.0),ui.canvas.Pt.new(20.0,12.0),pen)
+            ctx.line(ui.canvas.Pt.new(12.0,4.0),ui.canvas.Pt.new(12.0,20.0),pen)
+        }
+    }
+    fn on(mut _p:CanvasGroupRepro,_message:u64,mut _cmds:ui.Cmds<u64>) {}
+}
+
+test "canvas group opacity is recorded per segment" {
+    let h=hero.scene.Harness.open<CanvasGroupRepro,u64>(CanvasGroupRepro {},32.0,32.0,true)
+    h.redraw()
+    assert h.scene.slab.shown.live.len()==2
+    let a=std.simd.f16x4.to_array(h.scene.slab.shown.live[0].ink)[3].to_f32()
+    let b=std.simd.f16x4.to_array(h.scene.slab.shown.live[1].ink)[3].to_f32()
+    assert a==0.5 && b==0.5
+    // Full interior coverage at the crossing, using independent source-over.
+    assert a+b*(1.0-a)==0.75
+}

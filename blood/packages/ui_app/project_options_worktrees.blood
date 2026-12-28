@@ -13,7 +13,7 @@ priv fn po_worktrees(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compac
                 let current = if data.worktree_base_branch.is_empty() { s.catalog.text("Repository default branch").to_owned() } else { data.worktree_base_branch.clone() }
                 po_pill_button(mut v, "value", label, t, field_width, 36.0, .ProjectOptions(.OpenPicker { target: "worktree-base", index: 0, name: "" })) { mut v =>
                     hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
-                    hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+                    draw_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
                 }
                 if p.branch_error { hero.text(mut v, "error", s.catalog.text("Couldn't load branches."), t, hero.Text { size: 12.0, color: .Some(t.warning), width: .Fill }) }
             }
@@ -32,7 +32,7 @@ priv fn po_worktrees(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compac
                 let current = if mode == "global" { s.catalog.text("Custom") } else { s.catalog.text("Inside this project") }
                 po_pill_button(mut v, "value", label, t, field_width, 36.0, .ProjectOptions(.OpenPicker { target: "worktree-mode", index: 0, name: "" })) { mut v =>
                     hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
-                    hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+                    draw_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
                 }
             }
             if mode == "global" {

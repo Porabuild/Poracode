@@ -42,7 +42,7 @@ fn repository_source_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
                     v.row("label",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:6.0}) {mut v=>
                         v.decorative()
                         if i==0 {artwork_mark(s,mut v,"brand","brand/github",.GitBranch,14.0,ink)}
-                        else {hero.hero_icon(mut v,"link",.Link2,14.0,ink,"")}
+                        else {draw_icon(mut v,"link",.Link2,14.0,ink,"")}
                         hero.text(mut v,"name",item.label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,color:.Some(ink)})
                     }
                 }

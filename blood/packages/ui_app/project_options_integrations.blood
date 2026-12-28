@@ -21,7 +21,7 @@ priv fn po_plugins(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
             let current = if entry.value { s.catalog.text("On") } else { s.catalog.text("Off") }
             po_pill_button(mut v, "value", label, t, 180.0, 36.0, .ProjectOptions(.OpenPicker { target: "plugin", index: 0, name: entry.id.clone() })) { mut v =>
                 hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
-                hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+                draw_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
             }
         }
         v.spacer("gap", .Hug, .Fixed(6.0))

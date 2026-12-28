@@ -89,7 +89,7 @@ priv fn up_check_box(s: Model, mut v: ui.View<Msg>, selected: bool) {
         })
     }) { mut v =>
         v.decorative()
-        if selected { hero.hero_icon(mut v, "mark", .Check, 10.0, t.background, "") }
+        if selected { draw_icon(mut v, "mark", .Check, 10.0, t.background, "") }
     }
 }
 
@@ -112,7 +112,7 @@ priv fn up_visibility_body_model(s: Model, mut v: ui.View<Msg>, width: f32, phon
                 pad: ui.Insets { left: edge_pad, right: edge_pad, top: 4.0, bottom: 4.0 }
             }) { mut v =>
                 v.decorative()
-                hero.hero_icon(mut v, "icon", .Search, 14.0, t.muted, "")
+                draw_icon(mut v, "icon", .Search, 14.0, t.muted, "")
                 let field_w = std.f32.max(40.0, width - edge_pad * 2.0 - 22.0 - (if query.is_empty() { 0.0 } else { 30.0 }))
                 usage_ui_search_field(s, mut v, "query", s.catalog.text("Search providers"),
                     query, field_w) { move value =>

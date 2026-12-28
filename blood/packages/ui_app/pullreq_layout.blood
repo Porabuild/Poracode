@@ -57,7 +57,7 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 v.button_box("action", "#${pr.number} ${pr.title}", .Fill, .Fill, v.style(style), .PullRequests(.Select { key }))
                 v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    hero.hero_icon(mut v, "icon", state_glyph(pr.state, pr.is_draft, pr.is_in_merge_queue), 15.0, tone_ink(t, tone), "")
+                    draw_icon(mut v, "icon", state_glyph(pr.state, pr.is_draft, pr.is_in_merge_queue), 15.0, tone_ink(t, tone), "")
                 }
             }
         }
@@ -135,7 +135,7 @@ priv fn desktop_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, widt
         v.col("detail", ui.Box { h: .Fill, w: .Fill }) { mut v =>
             if !p.selected {
                 v.col("empty-detail", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-                    hero.hero_icon(mut v, "icon", .GitPullRequest, 32.0, t.muted, "")
+                    draw_icon(mut v, "icon", .GitPullRequest, 32.0, t.muted, "")
                     hero.text(mut v, "title", s.catalog.text("Select a pull request"), t, hero.Text { size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0,align:.Center })
                     hero.text(mut v, "hint", s.catalog.text("Pick one from the list to read it, review its changes, or merge it."), t,
                         hero.Text { size: 12.0, muted: true, width:.Fixed(std.f32.min(250.0,width-52.0)),line_height:16.0,align:.Center })

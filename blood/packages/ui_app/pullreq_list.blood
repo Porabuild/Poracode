@@ -111,7 +111,7 @@ priv fn list_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: boo
                 else if p.entries.is_empty() && p.failures.is_empty() { "No pull requests found." }
                 else { "No matching pull requests." }
                 v.col("empty", ui.Box { align:.Center,gap:13.0,pad:ui.Insets {top:if small {40.0} else {38.0}} }) { mut v =>
-                    hero.hero_icon(mut v, "icon", .GitPullRequest, 24.0, t.muted, "")
+                    draw_icon(mut v, "icon", .GitPullRequest, 24.0, t.muted, "")
                     hero.text(mut v, "text", s.catalog.text(message), t, hero.Text { size:12.0,face:ui.FACE_MEDIUM,line_height:16.0,width:.Fill,align:.Center })
                 }
             }

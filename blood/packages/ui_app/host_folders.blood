@@ -40,7 +40,7 @@ priv fn folder_search(s:Model,mut v:ui.View<Msg>,value:str,t:hero.theme.Theme,pr
         v.on_key(.Enter, ui.Mods {}, folder_event(project,.OpenFirstMatch))
         v.row("leading", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0 }, align: .Center, justify: .Start }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .Search, 16.0, t.field_placeholder, "")
+            draw_icon(mut v, "icon", .Search, 16.0, t.field_placeholder, "")
         }
     }
 }
@@ -159,7 +159,7 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                                     h: .Fixed(row_h), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }
                                 }) { mut v =>
                                     v.decorative()
-                                    hero.hero_icon(mut v, "icon", .File, 14.0, t.muted, "")
+                                    draw_icon(mut v, "icon", .File, 14.0, t.muted, "")
                                     hero.text(mut v, "name", entry.name.clone(), t, hero.Text {
                                         size: 12.0, line_height: 16.0, width: .Fill,
                                         color: .Some(hero.core.with_alpha(t.muted, 0.7))

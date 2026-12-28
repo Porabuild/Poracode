@@ -152,7 +152,7 @@ pub fn usage_ui_summary(snapshot: Option<state.UsageSnapshotData>, show_estimate
 
 priv fn up_refresh_warning(s: Model, mut v: ui.View<Msg>, key: str) {
     let t = page_theme(s)
-    hero.hero_icon(mut v, key, .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
+    draw_icon(mut v, key, .TriangleAlert, 14.0, t.warning, s.catalog.text("Usage refresh failed"))
 }
 
 priv fn up_usage_circle(s: Model, mut v: ui.View<Msg>, id: str, windows: Vec<state.UsageWindowData>, side: f32) {
@@ -384,7 +384,7 @@ priv fn up_more_providers(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
                         hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
                 }
                 usage_ui_count_badge(s, mut v, "count", count_text)
-                hero.hero_icon(mut v, "chevron", if expanded { .ChevronUp } else { .ChevronDown }, 16.0, t.muted, "")
+                draw_icon(mut v, "chevron", if expanded { .ChevronUp } else { .ChevronDown }, 16.0, t.muted, "")
             }
         }
         if expanded {
@@ -397,7 +397,7 @@ priv fn up_more_providers(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
                         pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 4.0 }
                     }) { mut v =>
                         v.decorative()
-                        hero.hero_icon(mut v, "icon", .Search, 14.0, t.muted, "")
+                        draw_icon(mut v, "icon", .Search, 14.0, t.muted, "")
                         let field_w = std.f32.max(40.0, width - 32.0 - 22.0 - (if query.is_empty() { 0.0 } else { 30.0 }))
                         usage_ui_search_field(s, mut v, "search", s.catalog.text("Search more providers"),
                             query, field_w) { move value =>

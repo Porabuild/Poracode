@@ -301,7 +301,7 @@ fn alert_content(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.B
         if spec.icon is .Some(icon) {
             v.col("icon", ui.Box { w: .Fixed(side), pad:ui.Insets {top:m.alert_icon_margin}, align: .Start }) { mut v =>
                 v.decorative()
-                hero.hero_icon(mut v, "glyph", icon, side, ink, "")
+                draw_icon(mut v, "glyph", icon, side, ink, "")
             }
         }
         v.col("content", ui.Box { w: .Fill, gap: 0.0, align: .Start }) { mut v =>
@@ -448,7 +448,7 @@ priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: hero.the
     if spec.icon is .Some(icon) {
         v.row("icon", ui.Box { w: .Fill, h: .Fixed(icon_size), align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "glyph", icon, icon_size, t.muted, "")
+            draw_icon(mut v, "glyph", icon, icon_size, t.muted, "")
         }
         if title_lines > 0 || desc_lines > 0 || action_height>0.0 { v.spacer("icon-gap", .Hug, .Fixed(m.empty_icon_margin+m.empty_gap)) }
     }

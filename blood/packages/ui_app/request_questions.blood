@@ -29,7 +29,7 @@ priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
         let first=0u64
         while first<size {
             v.row_at("line",first,ui.Box {h:.Fixed(20.0),gap:4.0,align:.Center}) {mut v=>
-                if first==0 && fields.source.is_empty() {hero.hero_icon(mut v,"icon",.CircleHelp,14.0,t.foreground,"")}
+                if first==0 && fields.source.is_empty() {draw_icon(mut v,"icon",.CircleHelp,14.0,t.foreground,"")}
                 else {v.spacer("indent",.Fixed(14.0),.Hug)}
                 v.spacer("gap",.Fixed(0.1),.Hug)
                 for i in first..std.num.min(size,first+cols) {
@@ -44,7 +44,7 @@ priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
                             height:20.0,size:11.0,inset:6.0,gap:4.0,radius:5.0,active:step.active || step.answered,
                             muted:!step.active && !step.answered,toggle:.Some(step.active),disabled
                         },request_msg(s,.Step,i)) {mut v=>
-                            if step.answered {hero.hero_icon(mut v,"check",.Check,12.0,colors.foreground,"")}
+                            if step.answered {draw_icon(mut v,"check",.Check,12.0,colors.foreground,"",3.0)}
                             else {hero.text(mut v,"step","${i+1}",colors,hero.Text {size:10.0,face:ui.FACE_MEDIUM,
                                 align:.Center,width:.Fixed(12.0),muted:!step.active})}
                         }
@@ -79,7 +79,7 @@ priv fn request_title(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,di
     question_tabs(s,mut v,t,width,disabled)
     v.scroll("heading",ui.Box {max_h:std.f32.min(v.height()*0.16,108.0),pad:ui.Insets.xy(4.0,1.0)}) {mut v=>
         v.row("label",ui.Box {gap:8.0}) {mut v=>
-            if !tabs && f.source.is_empty() {hero.hero_icon(mut v,"icon",.CircleHelp,14.0,t.muted,"")}
+            if !tabs && f.source.is_empty() {draw_icon(mut v,"icon",.CircleHelp,14.0,t.muted,"")}
             else {v.spacer("indent",.Fixed(14.0),.Hug)}
             v.col("text",ui.Box {gap:2.0}) {mut v=>
                 let title=if p.kind==.Rows {p.summary} else if tabs && !f.description.is_empty() {f.description} else {f.title}
@@ -204,7 +204,7 @@ priv fn request_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
         }
         if custom && f.can_add {
             app_button(s,mut v,"add",s.catalog.text("Add"),t,
-                hero.Button {size:.Sm,variant:.Tertiary,icon:.Some(.Plus)},request_msg(s,.Add))
+                hero.Button {size:.Sm,variant:.Tertiary,icon:.Some(.Plus)},request_msg(s,.Add),.Standard,3.0)
         }
     }
     if f.invalid {hero.field_error(mut v,"invalid",s.catalog.text("Enter a valid value."),t)}

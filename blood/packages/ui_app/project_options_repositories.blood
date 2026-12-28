@@ -11,7 +11,7 @@ priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, comp
             }), .ProjectOptions(.ReloadRepositories))
             v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                hero.hero_icon(mut v, "icon", .RefreshCw, 14.0, t.muted, "")
+                draw_icon(mut v, "icon", .RefreshCw, 14.0, t.muted, "")
             }
         }
         po_icon_button(mut v, "add", s.catalog.text("Add repository"), .Plus, t, .ProjectOptions(.OpenAddRepo))
@@ -68,7 +68,7 @@ priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, comp
                             color: .Some(hero.ink(t.muted)), text_trim: .Cap
                         }))
                     }
-                    hero.hero_icon(mut v, "chevron", if repo.expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted, "")
+                    draw_icon(mut v, "chevron", if repo.expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted, "")
                 }
             }
             if repo.expanded {
@@ -88,7 +88,7 @@ priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, comp
                         let current = if repo.base_branch.is_empty() { s.catalog.text("Repository default branch").to_owned() } else { repo.base_branch.clone() }
                         po_pill_button(mut v, "value", label, t, 320.0, 36.0, .ProjectOptions(.OpenPicker { target: "repo-base", index: i, name: repo.id.clone() })) { mut v =>
                             hero.text(mut v, "text", current, t, hero.Text { size: 13.0, width: .Fill })
-                            hero.hero_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
+                            draw_icon(mut v, "chevron", .ChevronsUpDown, 14.0, t.muted, "")
                         }
                         if repo.branch_error { hero.text(mut v, "error", s.catalog.text("Couldn't load branches."), t, hero.Text { size: 12.0, color: .Some(t.warning), width: .Fill }) }
                     }

@@ -1,0 +1,43 @@
+namespace ui_app
+
+test "the renderer icon supplement paints every geometry at menu, toolbar and Retina sizes without overflow or allocation" {
+    let ctx=ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,64.0,64.0),0)
+    let ink=page_theme(new(.Desktop,true)).muted
+    assert GLYPH_COUNT>=97 && IMPORTED_ICON_COUNT>=294 && PROJECT_GLYPH_COUNT>=300
+    for i in 0..GLYPH_COUNT {
+        let .Some(icon)=Glyph.at(i) else {assert false;return}
+        for size in [12.0f32,16.0,24.0,48.0] {
+            ctx.begin()
+            let before=std.perf.heap_allocs()
+            paint_lucide(mut ctx,.Extra(icon),size,ink,1.75,if size==48.0 {90.0} else {0.0})
+            assert before==std.perf.heap_allocs()
+            assert ctx.len()>0 && ctx.dropped()==0
+        }
+    }
+    assert Glyph.at(GLYPH_COUNT).is_none()
+    assert Lucide.parse("Home")==Lucide.parse("House")
+    assert Lucide.parse("HelpCircle")==Lucide.parse("CircleHelp")
+    assert Lucide.parse("TerminalSquare")==.Some(.Extra(.SquareTerminal))
+    assert Lucide.parse("FilePen")==Lucide.parse("FileEdit")
+    assert Lucide.parse("QrCode")==.Some(.Extra(.QrCode))
+    assert project_glyph("lucide:git-commit")==project_glyph("git-commit")
+    assert project_glyph("git-commit").is_some()
+    let before=std.perf.heap_allocs()
+    let stored=project_glyph("lucide:waves")
+    assert stored.is_some() && std.perf.heap_allocs()==before
+    assert project_glyph("lucide:unknown").is_none() && Lucide.parse("NoSuchGlyph").is_none()
+}
+
+test "stroke opacity resolves once on an opaque background and never promotes transparent ink" {
+    for dark in [true,false] {
+        let s=new(.Browser,dark)
+        let t=page_theme(s)
+        let icon=hero.core.with_alpha(t.muted,0.6)
+        let output=grouped_ink(icon,t.background)
+        assert output.a==1.0 && packed_channels(output)==packed_channels(css_over(t.background,icon))
+        assert css_over(output,output)==output
+        assert grouped_ink(t.muted,t.background)==t.muted
+        assert grouped_ink(hero.core.with_alpha(t.muted,0.0),t.background).a==0.0
+        assert grouped_ink(icon,hero.core.with_alpha(t.background,0.5))==icon
+    }
+}

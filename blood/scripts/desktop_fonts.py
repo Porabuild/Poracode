@@ -15,6 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 FONTS = ROOT / "src/renderer/fonts"
 LICENSE = ROOT / "android/app/src/main/res/raw/geist_font_license.txt"
+# UPSTREAM(blood/metal-text): Keep the authored weights while the Metal atlas renders slightly thinner stems.
 WEIGHTS = {"Geist": (300, 400, 500, 600, 700), "GeistMono": (400,)}
 REQUIRES = ("fonttools==4.69.1", "brotli==1.2.1")
 

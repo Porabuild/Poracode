@@ -70,6 +70,16 @@ The restored multiline dispatch uses the actual focused owner, document revision
 
 Proceed with overlays and chrome. Retain the kit gate until every variant, control state and scheme has been reviewed together.
 
+### Shared Lucide geometry and opacity
+
+The inventory reads named runtime imports from renderer source and resolves aliases by React component identity. `python3 blood/scripts/icons.py --check` verified 513 imported names including the project picker, 313 stored project ids and 328 supplemental drawings. Of the 97 previously unresolved UI names, two share a drawing. Eleven superseded built-ins use their installed renderer geometry. Regenerate with `--write` after reviewing the upstream compiler revision.
+
+`python3 blood/tests/icons_test.py` passed four tests and `python3 blood/tests/kit_gate_test.py` passed six. `cd blood && blood load . --all-errors && blood check --all-errors && blood lint && blood test --guard ui_app` passed with zero warnings and 426 guarded tests. The supplemental path guard covers four sizes and checks dropped strokes and heap allocations. Both clients use the same path renderer. The solid-surface fast path composites icon ink once, including at rounded joins. Nonuniform surfaces still need the isolated canvas group described in [Blood 015](upstream/blood/015-canvas-groups.md).
+
+The new [HeroUI proposals](upstream/INDEX.md) were verified in disposable copies of the pinned revision. Apply 014 before 015 for stroke widths and alpha (five guarded cases). Apply 018 before 017 for smooth quadratics and the expanded catalog (368 generated SVGs checked and four guarded cases). The standalone canvas repro passed against the unmodified dependency. Logs are in `tmp/blood/{icon-proposal01,icon-catalog-proposal02,icon-coverage04}.log`. The [Metal observation](upstream/blood/014-metal-text.md) leaves the original Geist weights intact.
+
+The `kit-chrome` icon strip and `kit-buttons` recheck passed 20/20 comparisons with minimum strict foreground IoU 0.983769 and 0.997260 respectively. See `tmp/blood/icons-combined.log` and `tmp/pr-shots/blood-kit/kit-chrome/icons/<surface>/<theme>/<size>/<backend>/{comparison.png,icon-ink.json,uidiff/}`. Each strip has six distinct stroke widths and identical translucent center and arm coverage within one sRGB step. The 910 candidate state checks passed. The original Commit options press and hover remain byte-identical in ten cases. The separate absolute contrast diagnostics recorded 41 icon and 39 button samples, including antialiasing and muted content. There were no paired palette, control, or background findings. This strip alone cannot qualify the complete chrome scene.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.

@@ -19,7 +19,7 @@ pub fn web_overview(s: Model, mut v: ui.View<Msg>, width: f32) {
                     for phase in 0..2u64 {
                         if phase == 1 && workspace.projects.len() > 1 {
                             v.row("group", ui.Box { h: .Fixed(24.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 4.0 }) { mut v =>
-                                hero.hero_icon(mut v, "work", .Briefcase, 11.0, t.muted, "")
+                                draw_icon(mut v, "work", .Briefcase, 11.0, t.muted, "")
                                 hero.text(mut v, "name", s.catalog.text("Work"), t, hero.Text { size: 10.0, muted: true })
                             }
                         }
@@ -61,7 +61,7 @@ pub fn host_badge(s: Model, mut v: ui.View<Msg>) {
     let font = ui.Font { size_pt: 10.0, explicit_face: true, face: ui.FACE_REGULAR }
     let color = hero.ink(s.theme.muted)
     v.row("host", ui.Box { w: .Fixed(94.0), h: .Fixed(18.0), gap: 4.0, align: .Center }) { mut v =>
-        hero.hero_icon(mut v, "mark", .Monitor, 11.0, s.theme.muted, "")
+        draw_icon(mut v, "mark", .Monitor, 11.0, s.theme.muted, "")
         v.text_box("name", s.connection.label, .Fill, .Fixed(14.0), v.style(ui.Style { font, color: .Some(color) }))
     }
 }

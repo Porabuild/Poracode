@@ -8,10 +8,10 @@ priv fn pv_menu_option(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, index
             v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), hint)
             v.row("line", ui.Box { h:.Fill, gap:8.0, align:.Center, pad:ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.decorative()
-                hero.hero_icon(mut v, "icon", icon, 15.0, t.foreground, "")
+                draw_icon(mut v, "icon", icon, 15.0, t.foreground, "")
                 hero.text(mut v, "label", name, t, hero.Text { size:13.0, width:.Fill })
                 if !hint.is_empty() { hero.text(mut v, "hint", hint, t, hero.Text { size:11.0, muted:true }) }
-                if selected { hero.hero_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
+                if selected { draw_icon(mut v, "check", .Check, 14.0, t.foreground, "") }
             }
         }
     }
@@ -111,7 +111,7 @@ priv fn pv_edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                             bg:.Some(hero.ink(ink_color)), corners:.Circle, border_w: if selected { 2.0 } else { 0.0 }
                             border:.Some(hero.ink(t.foreground))
                         }) }) { mut v =>
-                            if selected { hero.hero_icon(mut v, "check", .Check, 14.0, hero.core.rgba32(css_swatch(t).white), "") }
+                            if selected { draw_icon(mut v, "check", .Check, 14.0, hero.core.rgba32(css_swatch(t).white), "") }
                         }
                     }
                 }

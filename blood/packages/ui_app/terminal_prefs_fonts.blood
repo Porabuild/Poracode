@@ -86,7 +86,7 @@ priv fn terminal_font_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:
                 }
                 v.row("glyph",ui.Box {h:.Fill,align:.Center,justify:.Center}) { mut v =>
                     v.decorative()
-                    hero.hero_icon(mut v,"chevron",if picker.open {.ChevronUp} else {.ChevronDown},16.0,t.muted,"")
+                    draw_icon(mut v,"chevron",if picker.open {.ChevronUp} else {.ChevronDown},16.0,t.muted,"")
                 }
             }
         }
@@ -210,7 +210,7 @@ pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
                                         hero.text(mut v,"detail",detail,t,hero.Text {size:11.0,muted:true,width:.Fill,line_height:14.0})
                                     }
                                 }
-                                if selected {hero.hero_icon(mut v,"check",.Check,16.0,t.accent,"")}
+                                if selected {draw_icon(mut v,"check",.Check,16.0,t.accent,"")}
                             }
                         }
                     }

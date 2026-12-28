@@ -33,7 +33,7 @@ priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, ma
             if !spoken {
                 let name = item_name(s, item)
                 v.row("summary", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    hero.hero_icon(mut v, "kind", if thought { .Sparkles } else { .Terminal }, 14.0, t.muted, "")
+                    draw_icon(mut v, "kind", if thought { .Sparkles } else { .Terminal }, 14.0, t.muted, "")
                     hero.text(mut v, "name", name, t, hero.Text { face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, size: 12.0 })
                 }
             }
@@ -49,7 +49,7 @@ priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, ma
                 let part = item.blocks[i]
                 if part.kind == "text" { continue }
                 v.row_at("part", i, ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                    hero.hero_icon(mut v, "icon", .Paperclip, 14.0, t.muted, "")
+                    draw_icon(mut v, "icon", .Paperclip, 14.0, t.muted, "")
                     hero.text(mut v, "name", if part.text.is_empty() { part.kind } else { part.text }, t,
                         hero.Text { size: 12.0, width: .Fill, muted: true })
                 }
@@ -105,7 +105,7 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
             if data.followups is .Some(queue) {
                 for i in 0..queue.items.len() {
                     v.row_at("queued", i, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                        hero.hero_icon(mut v, "icon", .Clock, 14.0, t.muted, "")
+                        draw_icon(mut v, "icon", .Clock, 14.0, t.muted, "")
                         hero.text(mut v, "prompt", queue.items[i].prompt, t, hero.Text { width: .Fill, muted: true })
                     }
                 }

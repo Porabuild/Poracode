@@ -68,7 +68,7 @@ priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:state.DiscoveryNewsItem,widt
             transition:.Curve(motion.Spring {duration:0.26,bounce:0.0})
         }
         v.row_at("entry",s.news.sequence,ui.Box {w:.Hug,h:.Fill,align:.Center,gap:8.0,style:v.style(motion_style)}) {mut v=>
-            hero.hero_icon(mut v,"icon",news_icon(item),14.0,news_tone(item,t),"")
+            draw_icon(mut v,"icon",news_icon(item),14.0,news_tone(item,t),"")
             let remaining=std.f32.max(1.0,width-54.0-action_space)
             if !caption.prefix.is_empty() && remaining>=190.0 {
                 let used=std.f32.min(remaining*0.38,advance(s,mut v,caption.prefix,content)+1.0)
@@ -169,7 +169,7 @@ priv fn news_note(s:Model,mut v:ui.View<Msg>,width:f32) {
         v.col("card",ui.Box {pad:ui.Insets.xy(14.0,12.0),gap:7.0,style:v.style(scoped_surface(s,t))}) {mut v=>
             v.row("heading",ui.Box {align:.Center,gap:8.0}) {mut v=>
                 let kind:hero.theme.IconName=match card.kind {"added"=>.Plus,"fixed"=>.Wrench,_=>.ArrowUp}
-                hero.hero_icon(mut v,"kind",kind,14.0,t.muted,"")
+                draw_icon(mut v,"kind",kind,14.0,t.muted,"")
                 hero.text(mut v,"type",s.news.caption.point,t,hero.Text {size:11.0,muted:true,face:ui.FACE_MEDIUM})
                 hero.text(mut v,"label",card.label,t,hero.Text {width:.Fill,size:12.5,face:ui.FACE_MEDIUM})
                 compact_action(mut v,"close",s.catalog.text(card.close_key),.X,t,20.0,news_intent(s,.CloseNote))

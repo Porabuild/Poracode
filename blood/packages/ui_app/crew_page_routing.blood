@@ -59,7 +59,7 @@ priv fn crp_small_icon_action(s: Model, mut v: ui.View<Msg>, key: str, name: str
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
         v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", icon, 14.0, tint, "")
+            draw_icon(mut v, "icon", icon, 14.0, tint, "")
         }
     }
 }
@@ -348,9 +348,9 @@ priv fn crp_filter_row(s: Model, mut v: ui.View<Msg>, key: str, label: str, stat
                 })
             }) { mut v =>
                 if state_value == "all" {
-                    hero.hero_icon(mut v, "mark", .Check, 10.0, t.background, "")
+                    draw_icon(mut v, "mark", .Check, 10.0, t.background, "")
                 } else if state_value == "some" {
-                    hero.hero_icon(mut v, "mark", .Minus, 10.0, t.foreground, "")
+                    draw_icon(mut v, "mark", .Minus, 10.0, t.foreground, "")
                 }
             }
             if is_provider {
@@ -383,7 +383,7 @@ priv fn crp_filter_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, wid
         w: .Fixed(width), gap: 0.0, style: v.style(card)
     }) { mut v =>
         v.row("search-row", ui.Box { w: .Fill, h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            hero.hero_icon(mut v, "icon", .Search, 14.0, t.muted, "")
+            draw_icon(mut v, "icon", .Search, 14.0, t.muted, "")
             v.col("field", ui.Box { w: .Fill }) { mut v =>
                 app_input(s,mut v, "search", s.catalog.text("Search models"), routing.filter_query.clone(), t,
                     hero.Input { size: .Sm }) { move value =>

@@ -7,6 +7,7 @@ import { applyAppearancePreferences } from "../../../../src/renderer/theme/apply
 import { Buttons } from "./buttons";
 import { Surfaces } from "./surfaces";
 import { Inputs } from "./inputs";
+import { IconStrip } from "./icons";
 import { Tokens } from "./tokens";
 
 const params = new URLSearchParams(location.search);
@@ -48,6 +49,7 @@ window.addEventListener(
 i18n.loadAndActivate({ locale: "en", messages: {} });
 const scenes = {
   "kit-tokens": Tokens,
+  "kit-chrome": IconStrip,
   "kit-inputs": Inputs,
   "kit-surfaces": Surfaces,
   "kit-buttons": Buttons,
@@ -73,5 +75,7 @@ flushSync(() => {
     </I18nProvider>,
   );
 });
+// SVG-only fixtures don't otherwise force a matching CSS face to load.
+await document.fonts.load('14px "Geist"');
 await document.fonts.ready;
 window.kitReady = true;

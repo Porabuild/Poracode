@@ -148,16 +148,16 @@ pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, too
                 let category = if tool.advice(1) is .Some(header) {
                     match header.category { "view" | "list" => protocol.Activity.View, "search" => protocol.Activity.Search, _ => tool.category }
                 } else { tool.category }
-                hero.hero_icon(mut v, "icon", tool_icon(category),14.0,t.muted,"")
+                draw_icon(mut v, "icon", tool_icon(category),14.0,t.muted,"")
                 if !tool.display.context.is_empty() && tool.advice(2).is_none() {
                     hero.text(mut v, "context", tool.display.context,t,hero.Text { size: 11.0, muted: true })
                 }
                 let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
                 v.text_box("title",title,.Fill,.Fixed(18.0),v.style(ui.Style { font, color: .Some(hero.ink(if open { t.foreground } else { t.muted })) }))
                 let failed = (tool.advice(1) is .Some(a) && a.failed) || (tool.advice(2) is .Some(b) && b.failed)
-                if failed { hero.hero_icon(mut v,"warning",.TriangleAlert,14.0,t.danger,"") }
-                else if item.status != "completed" { hero.hero_icon(mut v,"working",.Clock,13.0,t.muted,"") }
-                hero.hero_icon(mut v,"arrow",if open { .ChevronDown } else { .ChevronRight },12.0,t.muted,"")
+                if failed { draw_icon(mut v,"warning",.TriangleAlert,14.0,t.danger,"") }
+                else if item.status != "completed" { draw_icon(mut v,"working",.Clock,13.0,t.muted,"") }
+                draw_icon(mut v,"arrow",if open { .ChevronDown } else { .ChevronRight },12.0,t.muted,"")
             }
         }
         if open {

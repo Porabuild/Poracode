@@ -103,8 +103,8 @@ fn permission_button(s:Model,mut v:ui.View<Msg>,slot:state.Slot,room:f32) {
 fn permission_glyph(mut v:ui.View<Msg>,key:str,level:u64,side:f32,t:hero.theme.Theme) {
     match level {
         4=>glyph(mut v,key,.ShieldPlus,side,t.foreground)
-        3=>hero.hero_icon(mut v,key,.ShieldCheck,side,t.foreground,"")
-        2=>hero.hero_icon(mut v,key,.Shield,side,t.foreground,"")
+        3=>draw_icon(mut v,key,.ShieldCheck,side,t.foreground,"")
+        2=>draw_icon(mut v,key,.Shield,side,t.foreground,"")
         _=>glyph(mut v,key,.ShieldOff,side,t.foreground)
     }
 }

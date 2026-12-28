@@ -127,7 +127,7 @@ priv fn flow_agents(s:Model,mut v:ui.View<Msg>,items:Vec<protocol.WorkflowAgent>
                     Msg.Workflow(.Agent { phase,index:i,revision:s.workflow.revision }))
                 v.row("content",ui.Box {h:.Fill,pad:ui.Insets.xy(12.0,0.0),gap:4.0,align:.Center}) { mut v =>
                     v.decorative()
-                    hero.hero_icon(mut v,"state",agent_icon(agent.state),12.0,t.muted,"")
+                    draw_icon(mut v,"state",agent_icon(agent.state),12.0,t.muted,"")
                     hero.text(mut v,"name",agent.label,t,hero.Text { width:.Fill,size:11.0,face:ui.FACE_MONO })
                     if agent.model is .Some(model) {
                         hero.text(mut v,"model",model,t,hero.Text { size:11.0,muted:true })
@@ -149,7 +149,7 @@ priv fn flow_detail(s:Model,mut v:ui.View<Msg>,small:bool) {
         return
     }
     v.row("identity",ui.Box { align:.Center,gap:8.0 }) { mut v =>
-        hero.hero_icon(mut v,"mark",.Bot,14.0,t.muted,"")
+        draw_icon(mut v,"mark",.Bot,14.0,t.muted,"")
         hero.text(mut v,"agent",agent.label,t,hero.Text { width:.Fill,size:13.0,face:ui.FACE_MEDIUM })
         if agent.model is .Some(model) { hero.text(mut v,"model",model,t,hero.Text { size:11.0,muted:true }) }
     }
@@ -230,7 +230,7 @@ pub fn workflow_view(s: Model, mut v: ui.View<Msg>, width:f32) {
             v.row("tools",ui.Box {
                 h:.Fixed(44.0),gap:2.0,align:.Center,pad:ui.Insets.xy(2.0,0.0)
             }) { mut v =>
-                hero.hero_icon(mut v,"active",.Bot,16.0,t.foreground,"")
+                draw_icon(mut v,"active",.Bot,16.0,t.foreground,"")
                 compact_action(mut v,"files",s.catalog.text("Files"),.Files,t,22.0,.Workflow(.Files))
                 compact_action(mut v,"git",s.catalog.text("Git"),.GitBranch,t,22.0,.Workflow(.Git))
                 compact_action(mut v,"usage",s.catalog.text("Usage"),.Activity,t,22.0,.Workflow(.Usage))

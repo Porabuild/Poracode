@@ -26,7 +26,7 @@ priv fn check_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,item:protocol.C
     let can_open=protocol.external_link(item.url) && !s.pullreq.read_only()
     let generation=s.pullreq.detail_generation
     v.row_ix(index,ui.Box {align:.Start,gap:8.0}) {mut v=>
-        hero.hero_icon(mut v,"icon",glyph,14.0,tint,"")
+        draw_icon(mut v,"icon",glyph,14.0,tint,"")
         v.col("check",ui.Box {w:.Fill}) {mut v=>
             if can_open {
                 let name=s.catalog.text("Open check {0}").to_owned().replace("{0}",item.name)

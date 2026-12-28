@@ -152,7 +152,7 @@ pub fn quota_preview(s:Model,mut v:ui.View<Msg>,width:f32) {
         style:v.style(ui.Style { bg:.Some(hero.ink(t.default)),radius:16.0 })
     }) { mut v =>
         v.row("head",ui.Box { h:.Fixed(32.0),align:.Center,gap:6.0 }) { mut v =>
-            hero.hero_icon(mut v,"symbol",.Activity,14.0,t.muted,"")
+            draw_icon(mut v,"symbol",.Activity,14.0,t.muted,"")
             hero.text(mut v,"label",s.catalog.text("Usage"),t,hero.Text { size:12.0,face:ui.FACE_SEMIBOLD })
             hero.text(mut v,"provider",s.meter.name,t,hero.Text { muted:true,size:12.0,width:.Fill })
             action(mut v,"open",s.meter.full,s.catalog.text("Open"),t,ActionStyle {

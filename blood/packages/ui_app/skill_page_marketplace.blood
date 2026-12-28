@@ -80,7 +80,7 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
                                         if skill.official {
                                             let badge = ui.Style { bg:.Some(hero.ink(t.accent)), radius:4.0, pad:ui.Insets.xy(6.0,2.0) }
                                             v.row("official", ui.Box { style:v.style(badge), gap:4.0, align:.Center }) { mut v =>
-                                                hero.hero_icon(mut v,"star",.Star,12.0,t.background,"")
+                                                draw_icon(mut v,"star",.Star,12.0,t.background,"")
                                                 hero.text(mut v,"text",s.catalog.text("Official"),t,hero.Text { size:10.0, color:.Some(t.background) })
                                             }
                                         }

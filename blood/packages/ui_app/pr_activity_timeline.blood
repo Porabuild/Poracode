@@ -49,7 +49,7 @@ priv fn event_meta(s:Model,mut v:ui.View<Msg>,item:state.ReviewEventRow,t:hero.t
     v.row("meta",ui.Box {align:.Center,gap:8.0}) {mut v=>
         v.col("dot",ui.Box {w:.Fixed(24.0),h:.Fixed(24.0),align:.Center,justify:.Center,
             style:v.style(ui.Style {bg:.Some(hero.ink(t.overlay)),border:.Some(hero.ink(t.border)),border_w:1.0,radius:12.0})}) {mut v=>
-            hero.hero_icon(mut v,"symbol",timeline_glyph(item.kind),14.0,if item.opened {t.success} else {t.muted},"")
+            draw_icon(mut v,"symbol",timeline_glyph(item.kind),14.0,if item.opened {t.success} else {t.muted},"")
         }
         if !item.initials.is_empty() {
             hero.text(mut v,"avatar",item.initials,t,hero.Text {size:10.0,face:ui.FACE_SEMIBOLD,width:.Fixed(16.0),align:.Center})

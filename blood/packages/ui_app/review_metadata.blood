@@ -26,7 +26,7 @@ priv fn review_metadata(s:Model,mut v:ui.View<Msg>,d:protocol.Details,t:hero.the
         }
         let branch=ui.Style {font:mono,color:.Some(hero.ink(t.foreground)),text_trim:.Cap}
         v.text_box("head",d.head_branch,.Fixed(head),.Fixed(16.0),v.style(branch))
-        hero.hero_icon(mut v,"arrow",.ArrowRight,12.0,t.muted,"")
+        draw_icon(mut v,"arrow",.ArrowRight,12.0,t.muted,"")
         v.text_box("base",d.base_branch,.Fixed(base),.Fixed(16.0),v.style(branch))
         if !tight {
             hero.text(mut v,"sep","·",t,dim)

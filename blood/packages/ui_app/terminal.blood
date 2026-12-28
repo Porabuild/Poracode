@@ -124,7 +124,7 @@ pub fn terminal(s: Model, mut v: ui.View<Msg>, pane: state.Tape) {
     let speed=s.terminal_prefs.values.scroll_speed.to_i64()
     v.col("terminal", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 12.0 }, gap: 8.0 }) { mut v =>
         v.row("tabs", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            hero.hero_icon(mut v, "icon", .Terminal, 16.0, t.muted, "")
+            draw_icon(mut v, "icon", .Terminal, 16.0, t.muted, "")
             hero.text(mut v, "label", s.catalog.text("Terminal"), t, hero.Text { face: ui.FACE_MEDIUM, size: 13.0 })
             v.spacer("space", .Fill, .Hug)
             icon_button(s,mut v, "new", s.catalog.text("New terminal"), .Plus, t, .NewTerminal)

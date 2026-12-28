@@ -104,7 +104,7 @@ priv fn gh_ui_run_meta(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero
                 gh_ui_meta_label(mut v, "label", s.catalog.text("Duration"), t)
                 if !duration.is_empty() {
                     v.row("value", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                        hero.hero_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
+                        draw_icon(mut v, "icon", .Clock, 12.0, t.muted, "")
                         hero.text(mut v, "text", duration, t, hero.Text { size: 12.0 })
                     }
                 } else if !completed {
@@ -120,7 +120,7 @@ priv fn gh_ui_run_meta(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero
             v.col("branch", ui.Box { gap: 3.0, w: .Fill }) { mut v =>
                 gh_ui_meta_label(mut v, "label", s.catalog.text("Branch"), t)
                 v.row("value", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                    hero.hero_icon(mut v, "icon", .GitBranch, 12.0, t.muted, "")
+                    draw_icon(mut v, "icon", .GitBranch, 12.0, t.muted, "")
                     hero.text(mut v, "text", if run.head_branch.is_empty() { "—" } else { run.head_branch }, t, hero.Text { size: 12.0, face: ui.FACE_MONO })
                 }
             }
@@ -131,7 +131,7 @@ priv fn gh_ui_run_meta(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero
                 } else {
                     let copied = s.selection.owner == "gh-actions-sha" && s.selection.copied
                     v.row("value", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                        hero.hero_icon(mut v, "icon", .GitCommitHorizontal, 12.0, t.muted, "")
+                        draw_icon(mut v, "icon", .GitCommitHorizontal, 12.0, t.muted, "")
                         hero.text(mut v, "sha", gh_ui_short_sha(run.head_sha), t, hero.Text { size: 12.0, face: ui.FACE_MONO })
                         action(mut v, "copy-sha", if copied { s.catalog.text("Copied") } else { s.catalog.text("Copy commit SHA") }, "", t, ActionStyle {
                             icon: .Some(if copied { .Check } else { .Copy }), width: 22.0, height: 22.0, center: true, label: false
@@ -236,7 +236,7 @@ priv fn gh_ui_job(s: Model, mut v: ui.View<Msg>, job: protocol.Job, t: hero.them
                 v.describe(ui.SELECTABLE | (if expanded { ui.EXPANDED } else { 0u8 }), "")
                 v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 6.0 } }) { mut v =>
                     v.decorative()
-                    hero.hero_icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted, "")
+                    draw_icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted, "")
                     gh_ui_status_icon(mut v, "status", job.status, job.conclusion, t, 14.0)
                     v.text_box("name", job.name, .Fill, .Fixed(18.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }

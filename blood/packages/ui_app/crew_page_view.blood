@@ -85,7 +85,7 @@ priv fn crp_row_icon_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, 
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
         v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", icon, 14.0, tint, "")
+            draw_icon(mut v, "icon", icon, 14.0, tint, "")
         }
     }
 }
@@ -105,7 +105,7 @@ priv fn crp_close_button(s: Model, mut v: ui.View<Msg>, key: str, t: hero.theme.
         v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
         v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .X, 16.0, t.muted, "")
+            draw_icon(mut v, "icon", .X, 16.0, t.muted, "")
         }
     }
 }
@@ -136,7 +136,7 @@ priv fn crp_member_summary(s: Model, mut v: ui.View<Msg>, crew: protocol.CrewPol
             if !effort.is_empty() {
                 hero.text(mut v, "effort", effort, t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
             }
-            if fast { hero.hero_icon(mut v, "fast", .Zap, 12.0, t.muted, "") }
+            if fast { draw_icon(mut v, "fast", .Zap, 12.0, t.muted, "") }
             if no_edits { crp_pencil_off(mut v, "no-edits", 12.0, t.muted) }
             let pill_text = if is_lead {
                 role_label.clone()
@@ -174,7 +174,7 @@ priv fn crp_crew_row(s: Model, mut v: ui.View<Msg>, crew: protocol.CrewPolicySav
                         font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
                     }))
                     v.row("policy", ui.Box { h: .Fixed(16.0), gap: 4.0, align: .Center, w: .Hug }) { mut v =>
-                        hero.hero_icon(mut v, "lock", if crew.policy == "crew-only" { .Lock } else { .LockOpen }, 12.0, t.muted, "")
+                        draw_icon(mut v, "lock", if crew.policy == "crew-only" { .Lock } else { .LockOpen }, 12.0, t.muted, "")
                         hero.text(mut v, "label", policy_text, t, hero.Text { size: 12.0, line_height: 16.0, muted: true })
                     }
                 }
@@ -377,7 +377,7 @@ priv fn crp_fast_toggle(s: Model, mut v: ui.View<Msg>, key: str, name: str, sele
         v.describe(flags, "")
         v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            hero.hero_icon(mut v, "icon", .Zap, 12.0, tint, "")
+            draw_icon(mut v, "icon", .Zap, 12.0, tint, "")
         }
     }
 }
@@ -433,7 +433,7 @@ priv fn crp_editor_member_controls(s: Model, mut v: ui.View<Msg>, editor: state.
             v.describe(if editing { ui.EXPANDED } else { 0u8 }, "")
             v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                hero.hero_icon(mut v, "icon", .SlidersHorizontal, 12.0, tint, "")
+                draw_icon(mut v, "icon", .SlidersHorizontal, 12.0, tint, "")
             }
         }
     }
@@ -548,7 +548,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
                 v.describe(if used_count == 0 { ui.DISABLED } else { 0u8 }, "")
                 v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    hero.hero_icon(mut v, "icon", .LayoutGrid, 14.0, t.foreground, "")
+                    draw_icon(mut v, "icon", .LayoutGrid, 14.0, t.foreground, "")
                 }
             }
             v.col("at-once", ui.Box { gap: 4.0, w: .Hug }) { mut v =>
@@ -569,7 +569,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
                     v.button_box("action", label, .Fill, .Fill, v.style(style), .CrewPage(.EditorRoleRemove { role_id: role_id.clone() }))
                     v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
-                        hero.hero_icon(mut v, "icon", .Trash2, 14.0, t.danger, "")
+                        draw_icon(mut v, "icon", .Trash2, 14.0, t.danger, "")
                     }
                 }
             }
@@ -628,7 +628,7 @@ priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
                 v.describe(if editor.info_open { ui.EXPANDED } else { 0u8 }, "")
                 v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    hero.hero_icon(mut v, "icon", .Info, 14.0, t.muted, "")
+                    draw_icon(mut v, "icon", .Info, 14.0, t.muted, "")
                 }
             }
             v.spacer("gap-end", .Fill, .Hug)

@@ -49,7 +49,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
                 ActionStyle { icon: .Some(.FolderPlus), width: 134.0, ..button }, .AddProject)
         }
         if s.surface != .Desktop && !s.connection.label.is_empty() && v.width() > 338.0 {
-            hero.hero_icon(mut v, "host", .Server, 12.0, t.muted, "")
+            draw_icon(mut v, "host", .Server, 12.0, t.muted, "")
             // Keep the host on one baseline. Long labels yield space to
             // the mode switch, including translated names on narrow cards.
             v.text_box("server",s.connection.label,.Fill,.Fixed(16.0),v.style(ui.Style {
@@ -87,7 +87,7 @@ priv fn failure_bar(s: Model, mut v: ui.View<Msg>) {
     let lead = if end > 0 && end <= 72 { end } else { 0u64 }
     let rest = if lead > 0 && lead < error.len() { lead + 1 } else { 0u64 }
     v.row("failure", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
-        hero.hero_icon(mut v, "warning", .TriangleAlert, 15.0, t.danger, "")
+        draw_icon(mut v, "warning", .TriangleAlert, 15.0, t.danger, "")
         if lead > 0 {
             hero.text(mut v, "summary", error[0..lead], t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
         }

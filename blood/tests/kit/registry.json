@@ -32,5 +32,8 @@
       "Include changes",
       "Choose folder"
     ]
+  },
+  "kit-chrome": {
+    "icons": []
   }
 }

@@ -56,6 +56,7 @@ def find_commands():
 
 
 def domains():
+    subprocess.run([sys.executable,str(ROOT / "scripts/icons.py"),"--check"],cwd=REPO,check=True)
     for script in ("defaults.mjs", "zone-data.mjs", "case-ranges.mjs"):
         subprocess.run(["node", str(ROOT / "scripts" / script)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["node", str(ROOT / "scripts/extract-theme-tokens.mjs"), "--check"],
@@ -125,6 +126,8 @@ def audit_ui_tokens(name, code, label):
     for line, text in enumerate(code.splitlines(), 1):
         if THEME_LITERAL.search(text.partition("//")[0]):
             yield f"hand-set theme color in {label}:{line}, use the generated CSS role"
+        if name != "controls.blood" and re.search(r"\bhero\.(?:hero_icon(?:_rotated)?|paint_icon)\s*\(", text.partition("//")[0]):
+            yield f"raw icon in {label}:{line}, use draw_icon or draw_lucide for current geometry and stroke alpha"
         if name != "controls.blood" and re.search(r"\bhero\.(?:button|pressable)\s*\(", text.partition("//")[0]):
             yield f"raw button in {label}:{line}, use the shared app_button adapter"
         if name != "controls.blood" and re.search(r"\bhero\.(?:input|search_field|checkbox|switch|select)\s*\(", text.partition("//")[0]):

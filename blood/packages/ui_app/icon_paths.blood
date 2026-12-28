@@ -1,0 +1,60 @@
+namespace ui_app
+
+/// Compact Lucide coordinates use two base-64 digits in the range
+/// 48..111. The compiler stores 1/128th view-box units, offset by four.
+priv fn path_scalar(stream:str,at:u64,k:f32) -> f32 {
+    let n=(stream.byte(at).to_u32()-48)*64+(stream.byte(at+1).to_u32()-48)
+    (n.to_f32()/128.0-4.0)*k
+}
+
+@derive(Copy)
+priv struct IconTransform {k:f32,center:f32,sin:f32,cos:f32}
+
+priv fn icon_point(path:str,at:u64,m:IconTransform) -> ui.canvas.Pt {
+    let x=path_scalar(path,at,m.k)
+    let y=path_scalar(path,at+2,m.k)
+    if m.cos==1.0 && m.sin==0.0 {return ui.canvas.Pt.new(x,y)}
+    let dx=x-m.center
+    let dy=y-m.center
+    ui.canvas.Pt.new(m.center+dx*m.cos-dy*m.sin,m.center+dy*m.cos+dx*m.sin)
+}
+
+@budget(max_heap_allocs:0)
+priv fn paint_stream(mut ctx:ui.canvas.Ctx,path:str,m:IconTransform,pen:ui.canvas.StrokeStyle) {
+    let at=0u64
+    while at<path.len() {
+        let op=path.byte(at)
+        let a=icon_point(path,at+1,m)
+        at+=5
+        if op=='O' {
+            ctx.arc(a,path_scalar(path,at,m.k),0.0,std.f32.TAU,pen)
+            at+=2
+            continue
+        }
+        let b=icon_point(path,at,m)
+        at+=4
+        if op=='L' {ctx.line(a,b,pen);continue}
+        let c=icon_point(path,at,m)
+        at+=4
+        if op=='Q' {ctx.quad_bezier(a,b,c,pen);continue}
+        ctx.cubic_bezier(a,b,c,icon_point(path,at,m),pen)
+        at+=4
+    }
+}
+
+/// Draw either built-in or supplemental geometry into a caller-owned
+/// canvas. Stroke width is in 24-unit view-box space, rotation in degrees.
+@budget(max_heap_allocs:0)
+pub fn paint_lucide(mut ctx:ui.canvas.Ctx,mark:Lucide,side:f32,tint:hero.core.RgbaColor,
+    stroke_width:f32=2.0,degrees:f32=0.0) {
+    if !side.is_finite() || side<=0.0 || tint.a<=0.0 || !stroke_width.is_finite() || stroke_width<=0.0 {return}
+    let k=side/24.0
+    let angle=if degrees.is_finite() {std.f32.rem_euclid(degrees,360.0)} else {0.0}
+    let (sin,cos)=if angle==0.0 {(0.0f32,1.0f32)} else {std.f32.sin_cos(angle*std.f32.PI/180.0)}
+    let m=IconTransform {k,center:side*0.5,sin,cos}
+    let pen=ui.canvas.StrokeStyle {width:stroke_width*k,ink:hero.ink(tint),caps:ui.CAP_ROUND}
+    match mark {
+        .Extra(icon)=>icon.with_path {path=>paint_stream(mut ctx,path,m,pen)}
+        .Builtin(icon)=>icon.with_path {path=>paint_stream(mut ctx,path,m,pen)}
+    }
+}

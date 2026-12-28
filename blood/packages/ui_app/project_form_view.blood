@@ -119,7 +119,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             if !form.members.is_empty() {
                 for i in 0..form.members.len() {
                     v.row_at("member",i,ui.Box {gap:8.0,align:.Center}) {mut v=>
-                        hero.hero_icon(mut v,"dir",.Folder,16.0,t.muted,"")
+                        draw_icon(mut v,"dir",.Folder,16.0,t.muted,"")
                         hero.text(mut v,"path",form.members[i],t,hero.Text {width:.Fill,size:12.0})
                         let part=protocol.project_create_split_path_leaf(form.members[i])
                         let leaf:view str=if part.tail.starts_with("/") || part.tail.starts_with("\\") {part.tail[1..part.tail.len()]} else {part.tail}
@@ -187,7 +187,7 @@ priv fn project_parent(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) 
         v.button_box("action",s.catalog.text("Browse for parent folder"),.Fill,.Fill,field,.ProjectForm(.Browse(.Parent)))
         v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
             v.decorative()
-            hero.hero_icon(mut v,"folder",.FolderOpen,16.0,t.muted,"")
+            draw_icon(mut v,"folder",.FolderOpen,16.0,t.muted,"")
             if f.parent.is_empty() {
                 hero.text(mut v,"placeholder",s.catalog.text("Choose a folder…"),t,hero.Text {muted:true,width:.Fill})
             } else {
