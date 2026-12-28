@@ -1,6 +1,7 @@
 // Canvas controls receive pointer gestures through the surface. The DOM
 // editor must reserve the same insets for overlaid actions, otherwise the
 // input takes the down event and cancels the button's activation.
+// UPSTREAM(blood/web-hit-clip): fieldHitClip excludes overlapping actionable children from the DOM field.
 export function fieldHitClip(field, controls, buttonRole, scale) {
   if (!field.pad) return "";
   const [, right, , left] = field.pad;

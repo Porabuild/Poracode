@@ -26,6 +26,7 @@ fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.The
 
 /// Large review and editor windows use explicit desktop cover dimensions.
 /// Compact browser dialogs continue to own the full viewport.
+// UPSTREAM(bloodheroui/panel-geometry): cover_modal fixes the measured body height for large reviews and editors.
 fn cover_modal(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
     move close:Msg,body:(mut ui.View<Msg>)->()) {
     let width=std.f32.min(1280.0,v.width()*0.96)
@@ -57,6 +58,7 @@ pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t
     compact_panel(s,mut v,key,title,t,spec,sheet,.Default,move dismiss,body)
 }
 
+// UPSTREAM(bloodheroui/panel-geometry): compact_panel implements the common compact dialog, media and bottom-sheet policies.
 priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
     spec:hero.Panel,sheet:bool,tone:hero.core.Color,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let edge: f32 = if sheet { 12.0 } else { 0.0 }

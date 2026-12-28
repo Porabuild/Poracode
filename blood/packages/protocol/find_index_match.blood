@@ -47,6 +47,7 @@ priv struct FindFold {
 
 /// Iterate Unicode lowercase scalars with the original UTF-8 byte interval.
 /// The two scalars produced by U+0130 map to the same source interval.
+// UPSTREAM(blood/unicode-properties): FindFold.read handles contextual sigma and expansion without losing source indices.
 priv fn FindFold.read(mut f:FindFold,text:str,sensitive:bool) -> Option<u32> {
     if f.dot {f.dot=false;return .Some(0x307)}
     if f.at>=text.len() {return .None}

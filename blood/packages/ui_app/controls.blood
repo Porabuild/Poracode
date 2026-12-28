@@ -114,6 +114,7 @@ pub fn compact_action(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme
 
 /// Project localized labels onto icon-only children of composite HeroUI
 /// controls so native and browser accessibility use the same text.
+// UPSTREAM(bloodheroui/composite-labels): label_control writes the child name into the declaration text storage.
 fn label_control(mut v:ui.View<Msg>,toggle:ui.Id,name:str) {
     let .Some(node)=v.decl.find(toggle) else {return}
     let i=node.to_u64()
@@ -139,6 +140,7 @@ priv fn switch_theme(s: Model, t: hero.theme.Theme) -> hero.theme.Theme {
     }
 }
 
+// UPSTREAM(bloodheroui/control-sizing): app_switch centralizes size and appearance pending independent track dimensions.
 priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked: bool,
     t: hero.theme.Theme, spec: hero.Choice, move change: Msg) {
     hero.switch(mut v, key, label, checked, switch_theme(s, t), spec, move change)
@@ -194,6 +196,7 @@ fn hinted_action(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:st
 
 /// HeroUI wraps the editable node in a stack. Route Enter to the
 /// focused edit leaf, leaving the dialog's other actions independent.
+// UPSTREAM(blood/focus-key-owner): input_enter routes Enter to the named edit owner.
 fn input_enter(mut v:ui.View<Msg>,key:str,move event:Msg) {
     let owner=v.scope_id().child(key).child("edit")
     if v.decl.find(owner).is_none() {return}

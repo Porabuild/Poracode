@@ -39,6 +39,7 @@ def replace(source, old, new):
     return source.replace(old, new)
 
 
+# UPSTREAM(bloodheroui/gallery-runtime): runtime wires the application port and teardown into the adapted web host.
 def runtime(name):
     """Adapt only the browser host, keeping the pinned frame and editor ABI."""
     src = (package("ui.web") / "js" / name).read_text()

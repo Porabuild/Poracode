@@ -45,6 +45,7 @@ TRIANGLES_SHA256 = "ec76c0965d33ac980582898f38d323a0ed369a20169ecef074b321ffd899
 
 
 @lru_cache(maxsize=1)
+# UPSTREAM(bloodheroui/gallery-runtime): adapter verifies the Python gallery sources outside the component package hashes.
 def adapter(cache):
     raw = read(cache, "scripts/build_wasm.py")
     if hashlib.sha256(raw).hexdigest() != ADAPTER_SHA256:
@@ -77,6 +78,7 @@ def assets(cache, stage):
         (stage / name).write_bytes(read(cache, f"gallery/browser/{name}"))
 
 
+# UPSTREAM(bloodheroui/canvas-scrim): render replaces the exact-black branch for the Canvas backdrop.
 def render(cache, src, replace):
     # Use the release's linear compositor, text atlas and Canvas 2D fallback.
     # Keep Poracode's configurable fonts and grapheme-aware wrapping.
@@ -90,6 +92,7 @@ def render(cache, src, replace):
             data.getFloat32(QUAD.rect, true) === 0 && data.getFloat32(QUAD.rect + 4, true) === 0 &&
             data.getFloat32(QUAD.rect + 8, true) === w && data.getFloat32(QUAD.rect + 12, true) === h) {
           ctx.fillStyle = blackBackdrop(half, QUAD.fill, fill, linToSrgbUnit) ?? color(fill)""")
+    # UPSTREAM(bloodheroui/paragraph-layout): render replaces the atlas and fallback paragraph painters together.
     src = replace(src, "import { makeTextAtlas, paintLines }", "import { makeTextAtlas }")
     src = 'import { paintParagraph } from "./text.js";\nimport { faceStack } from "./themes.js";\n' + src
     src = replace(src, "paintLines(ink, r, tx, by, scale)", "paintParagraph(ink, r, tx, by, scale)")
@@ -97,6 +100,7 @@ def render(cache, src, replace):
     src = replace(src, """ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))""",
                   """ink.font = (FACES[face] ?? FACES[0]).split(' ', 1)[0] + ' ' + size + 'px ' +
         faceStack(face === FACE.mono || face === FACE.tabularMono, face)""")
+    # UPSTREAM(bloodheroui/font-generation): render compares UI, code and terminal families before preparing the atlas.
     # The atlas tracks face indices. A local family change can keep those
     # indices (and every layout rectangle) unchanged.
     src = replace(src, "let overlayDirty = false, inkDirty = false",
@@ -111,6 +115,7 @@ def render(cache, src, replace):
         text.prepare(""")
 
 
+# UPSTREAM(bloodheroui/gallery-runtime): window removes the studio-only Wasm endpoints.
 def window(cache, src, replace):
     # Preserve the release's module cache, frame sequence, memory checks
     # and field ABI. Remove the example-only model mutation endpoints.
@@ -123,6 +128,7 @@ def window(cache, src, replace):
     return src
 
 
+# UPSTREAM(bloodheroui/gallery-runtime): host strips the tile runner, example mutations and gallery key binding.
 def host(cache, src, replace):
     src = adapter(cache)["adapt_host"](src)
     a = src.index("let tileUi = null,")
@@ -155,6 +161,7 @@ FRAME_HASH = "509c8af8c86047a06373a1231163cb3f1b397befe678bf6d065e4b1b2baf31eb"
 FRAME_PATH = ROOT / "packages/app_web/frame_generated.blood"
 
 
+# UPSTREAM(blood/web-metrics): frame_source specializes the pinned step with the shared metrics.
 def frame_source(raw):
     """Specialize the upstream ui.web frame adapter for the application model.
 

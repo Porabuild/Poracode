@@ -149,6 +149,7 @@ const declarations = {
   TOGGLE_FAST_DEFAULT,
   TOGGLE_FAST_LEGACY_DEFAULT,
 };
+// UPSTREAM(blood/unicode-properties): The defaults generator preserves full uppercase mappings for localized labels.
 // Blood uses simple Unicode case conversion. Browser labels use the
 // ECMAScript full conversion of the initial UTF-16 code unit. Preserve
 // expansions across every BMP character, including multi-letter ligatures.

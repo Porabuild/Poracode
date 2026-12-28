@@ -47,7 +47,8 @@ def audit(root: Path) -> list[str]:
         name = folder.name
         if name not in NAMES:
             findings.append(f"unknown standalone library {name}")
-        # v0.0.23 only expands a final wildcard. A wildcard at two
+        # UPSTREAM(blood/workspace-pattern): Validate that every core and UI package has an explicit member pattern.
+        # v0.0.25 only expands a final wildcard. A wildcard at two
         # levels alone silently yields a workspace with no nested tests.
         if f'"libs/{name}/*"' not in members:
             findings.append(f"undiscovered library {name} in workspace.blood")

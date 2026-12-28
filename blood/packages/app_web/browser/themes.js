@@ -96,6 +96,7 @@ let tty = "GeistMono,ui-monospace,monospace",
   ui = "Geist,system-ui,sans-serif",
   mono = "GeistMono,ui-monospace,SFMono-Regular,Menlo,monospace";
 // Blood reserves FACE_USER + 7 (23) for terminal runs.
+// UPSTREAM(bloodheroui/font-generation): faceStack resolves dynamic CSS families for the pinned face ids.
 export function faceStack(code, face = 0) {
   if (face === 23) return tty;
   return code ? mono : ui;

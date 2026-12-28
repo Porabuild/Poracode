@@ -112,6 +112,7 @@ try {
       after = join(dir, "desktop.png");
     await panel.screenshot({ path: ref, omitBackground: true });
     await captureControls(panel, ref, true);
+    // UPSTREAM(bloodheroui/metal-png): Quick Composer normalizes a translucent capture before inspecting it.
     if (process.platform === "darwin") await encodeMetalCapture(plan.file, after);
     const result = await inspectCapture([ref, after], join(dir, "electron-native"), 2);
     console.log(
@@ -120,11 +121,15 @@ try {
       "exit=" + result.status,
       result.review.report.split("\n").slice(0, 2).join(" "),
       "strict",
-      result.strict.status,
+      result.strict.missingStatus,
+      "strict-ui",
+      result.perceptualExit,
+      result.colors.report,
+      ...result.colors.map,
       "pixels",
       result.strict.summary.active_diff_px,
     );
-    if (result.status) process.exitCode = 2;
+    if (result.auditStatus) process.exitCode = 2;
   }
 } finally {
   if (cdp) {

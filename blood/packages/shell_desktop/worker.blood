@@ -2,6 +2,7 @@ namespace shell_desktop
 
 /// Only this wake operation is safe from a PoolTasks worker. WindowHost,
 /// layout, event dispatch, presentation and teardown stay on the main thread.
+// UPSTREAM(blood/worker-wake): Wake.post bridges pool tasks to the native main loop.
 pub shareable extern service Wake {
     fn post(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
 }

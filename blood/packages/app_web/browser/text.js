@@ -1,9 +1,10 @@
-// ui.web v0.0.23 sends one retained run per wrapping box. Canvas fillText
+// ui.web v0.0.25 sends one retained run per wrapping box. Canvas fillText
 // itself knows neither line breaks nor wrapping. Work inside the run's clip.
 const segments = new Intl.Segmenter(undefined, { granularity: "word" });
 
 const clusters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+// UPSTREAM(bloodheroui/paragraph-layout): paintLine and paintParagraph segment words and graphemes and elide overflow.
 function paintLine(ink, value, x, y, width) {
   const advance = ink.measureText(value).width;
   if (advance <= width) {

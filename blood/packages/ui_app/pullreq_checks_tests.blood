@@ -2,6 +2,7 @@ namespace ui_app
 
 // Access.speak replaces every non-ASCII byte with a question mark.
 // Assert the actual UTF-8 bytes and role the accessibility tree published.
+// UPSTREAM(blood/utf8-speech): review_text reads the committed semantic value for localized checks.
 priv fn review_text(h:hero.scene.Harness<Model,Msg>,path:str) -> str {
     let .Some(node)=h.scene.a11y.node(hero.scene.id(path)) else {return ""}
     let bytes=h.scene.a11y.curr.name_bytes()

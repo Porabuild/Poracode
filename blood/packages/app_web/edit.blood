@@ -1,9 +1,10 @@
-/// ui.web 0.0.23 projects only single-line fields. Publish the composer as
+/// ui.web 0.0.25 projects only single-line fields. Publish the composer as
 /// one DOM edit owner, using the reserved bits of its committed a11y node.
-/// BloodHeroUI v0.1.4 uses the low seven bits for the editor's visual
+/// BloodHeroUI v0.2.0 uses the low seven bits for the editor's visual
 /// attributes. Retain the application's field kind above those bits.
 namespace app_web
 
+// UPSTREAM(blood/web-multiline): mount_field and multiline add revisioned edit owners and masked fields.
 priv const MULTILINE:u16=1
 priv const COMMIT:u16=128
 priv const DOCUMENT:u16=256
@@ -20,6 +21,7 @@ priv fn inset_byte(value:f32) -> u32 {
 
 // ui.web removes the text runs of DOM-owned fields. Forward the same
 // resolved style as native, including insets for clear and leading icons.
+// UPSTREAM(blood/web-multiline): project_field_style restores text style and insets for DOM fields.
 priv fn project_field_style(mut input:ui.engine.A11yNode, style:ui.Style, fallback:ui.TextAlign) {
     let alignment:u16=match style.text_align ?? fallback {
         .Left=>0
@@ -39,6 +41,7 @@ priv fn project_field_style(mut input:ui.engine.A11yNode, style:ui.Style, fallba
 /// A modal drawer removes the DOM edit layer. Project the retained code
 /// as clipped lines at the same origin and pitch as the visible document.
 /// Avoid the paragraph renderer's center alignment across the whole field.
+// UPSTREAM(blood/web-multiline): covered_document removes duplicate painted glyph runs under the editable field.
 priv fn covered_document(mut runs:Vec<ui.engine.TextRun>,at:ui.Rect,start:u32,end:u32,source:str) {
     if source.is_empty() || start>=end {return}
     let count=runs.len()
@@ -145,8 +148,10 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
     frame.runs = s.surface.runs.len().to_u32()
 }
 
+// UPSTREAM(blood/web-semantic-roles): project_controls maps selectable, grouped and passive labels into the browser ABI.
 pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     mount_field(mut s, mut frame)
+    // UPSTREAM(bloodheroui/choice-subrole): project_controls recovers tab labels and group ownership from child state.
     // hero.tabs projects the label as the value on its selectable row.
     // Reuse the text slice already committed by the accessibility tree.
     if s.model.explorer.session.active() && !ui_app.editor_prompt_open(s.model) {

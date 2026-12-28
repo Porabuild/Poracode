@@ -16,6 +16,7 @@ fn request_constraints(p:state.RuntimePrompt,catalog:state.Catalog) -> str {
     std.text.join(entries," · ")
 }
 
+// UPSTREAM(blood/focus-key-owner): question_tabs retargets arrow and digit keys to each selectable tab.
 priv fn question_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool) {
     let fields=s.requests.panel.view
     let size=fields.steps.len()
@@ -162,6 +163,7 @@ priv fn answer_hint(s:Model) -> view str from {s} {
     s.catalog.text("Type your answer…")
 }
 
+// UPSTREAM(blood/focus-key-owner): request_field binds to the generated child field rather than the surrounding card.
 priv fn request_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool) {
     let f=s.requests.panel.view
     if f.boolean {
@@ -250,6 +252,7 @@ priv fn request_links(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
     }
 }
 
+// UPSTREAM(blood/focus-key-owner): question_panel scopes navigation to the active question control.
 fn question_panel(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,disabled:bool) {
     let p=s.requests.panel
     let f=p.view

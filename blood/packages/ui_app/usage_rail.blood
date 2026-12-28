@@ -1,6 +1,7 @@
 namespace ui_app
 
 @derive(Copy)
+// UPSTREAM(blood/drag-release): UsagePress retains the maximum movement decision for a press.
 pub struct UsagePress {
     pub generation:u64=0
     pub index:u64=0
@@ -29,6 +30,7 @@ pub fn Model.usage_rail_action(mut s:Model,event:UsageRailAction) {
     if !s.usage_rail.visible {return}
     match event {
         .Gesture {generation,index,count,position,column,event:e}=>{
+            // UPSTREAM(blood/drag-release): usage_rail_action distinguishes a click from a completed drag.
             // Blood consumes release on draggable controls. Preserve the same
             // five-pixel threshold as the browser, even on a drag back home.
             if e.kind==.Start {

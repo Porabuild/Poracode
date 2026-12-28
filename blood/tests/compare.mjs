@@ -17,11 +17,13 @@ export function assertCaptureTheme(
   label,
   dialogScale = 0,
   rightPanel = false,
+  bottomSheet = false,
 ) {
   // A right drawer is 480 CSS px wide on desktop. Probe the actual
   // foreground surface at the stricter dialog threshold. The pixel diff
   // and semantic comparisons still cover the entire image.
   const center = rightPanel ? width - 240 * dialogScale : width / 2;
+  const centerY = bottomSheet ? Math.max(height / 2, height - 160 * dialogScale) : height / 2;
   let bright = 0,
     sampled = 0;
   assert.equal(data.length, width * height * 3);
@@ -30,7 +32,7 @@ export function assertCaptureTheme(
     if (dialogScale) {
       const x = (px / 3) % width,
         y = Math.floor(px / (3 * width));
-      if (Math.abs(x - center) >= 120 * dialogScale || Math.abs(y - height / 2) >= 60 * dialogScale)
+      if (Math.abs(x - center) >= 120 * dialogScale || Math.abs(y - centerY) >= 60 * dialogScale)
         continue;
     }
     if (data[px] + data[px + 1] + data[px + 2] > 3 * 124) bright++;
@@ -114,8 +116,9 @@ export async function sheet(dir, title, captures, mode, viewport) {
       raw,
       mode,
       c.label,
-      viewport.centeredDialog || drawer ? scale : 0,
+      viewport.centeredDialog || drawer || viewport.bottomSheet ? scale : 0,
       drawer,
+      viewport.bottomSheet,
     );
     const caption = c.label + (browser ? " · " + kind : "");
     const layer = (left) => [
@@ -146,29 +149,31 @@ export async function sheet(dir, title, captures, mode, viewport) {
       { input: delta, raw, left: deltaWidth, top: 100 },
     );
     deltaWidth += width;
-    const { status, review, strict } = await inspectCapture(
-      [reference.file, c.file],
-      join(dir, name),
-      scale,
-    );
+    const { status, auditStatus, review, strict, colors, perceptual, perceptualExit } =
+      await inspectCapture([reference.file, c.file], join(dir, name), scale);
     const { summary } = strict;
+    for (const entry of colors.map) console.log(name, entry);
     console.log(
       name,
       "exit=" + status,
       "render-tolerant",
       review.report.split("\n", 2).join(" "),
       "strict",
-      strict.status,
+      strict.missingStatus,
+      "strict-ui",
+      perceptualExit,
+      colors.report,
       "pixels",
       summary.active_diff_px,
     );
-    if (status) process.exitCode = status;
+    if (auditStatus) process.exitCode = auditStatus;
     const panels = await inspectRegions([reference.file, c.file], join(dir, name), scale, summary);
-    for (const { name: region, status: exit, summary: detail } of panels) {
+    for (const { name: region, status: exit, summary: detail, colors: resolved } of panels) {
       console.log(
         name + "/" + region,
         "exit=" + exit,
         "pixels=" + detail.active_diff_px,
+        resolved.report,
         detail.tree_findings.map((row) => row.kind + " " + JSON.stringify(row.name)).join(", "),
       );
       if (exit) process.exitCode = exit;
@@ -179,20 +184,42 @@ export async function sheet(dir, title, captures, mode, viewport) {
       changed,
       meanAbsolute,
       visualExit: status,
-      strictExit: strict.status,
+      auditExit: auditStatus,
+      strictExit: strict.missingStatus,
+      perceptual: {
+        profile: perceptual.summary.profile,
+        exit: perceptualExit,
+        pixels: perceptual.summary.active_diff_px,
+        comparable: perceptual.metadata.comparable,
+      },
+      tokenExit: colors.colorExit,
+      contrastExit: colors.contrastExit,
+      controlCount: colors.tokens.control_count,
+      colorMap: colors.tokens.color_map,
+      tokenCounts: colors.counts,
       triage: {
         profile: review.summary.profile,
         pixels: review.summary.active_diff_px,
-        exit: review.status,
+        exit: review.missingStatus,
         comparable: review.metadata.comparable,
       },
       ...(panels.length
         ? {
             regions: Object.fromEntries(
-              panels.map(({ name: region, status: exit, rect, summary: detail }) => [
-                region,
-                { rect, visualExit: exit, changedPixels: detail.active_diff_px },
-              ]),
+              panels.map(
+                ({ name: region, status: exit, rect, summary: detail, colors: resolved }) => [
+                  region,
+                  {
+                    rect,
+                    visualExit: exit,
+                    changedPixels: detail.active_diff_px,
+                    tokenExit: resolved.colorExit,
+                    contrastExit: resolved.contrastExit,
+                    colorMap: resolved.tokens.color_map,
+                    tokenCounts: resolved.counts,
+                  },
+                ],
+              ),
             ),
           }
         : {}),

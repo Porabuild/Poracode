@@ -46,6 +46,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
         // An asynchronous source or error may change how much content
         // scrolls. It must not move the checkout fields or footer.
         if cloning && !small && v.decl.find(v.scope_id()) is .Some(container) {
+            // UPSTREAM(bloodheroui/panel-geometry): project_dialog fits the clone body to the available viewport.
             v.decl.h[container.to_u64()]=.Fixed(clone_h)
         }
         if form.page==.Existing {

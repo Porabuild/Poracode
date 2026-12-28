@@ -205,6 +205,7 @@ priv fn up_choose_option(mut h: hero.scene.Harness<Model, Msg>, trigger: str, in
     h.redraw()
 }
 
+// UPSTREAM(blood/utf8-speech): up_value reads the raw value without the lossy debug conversion.
 priv fn up_value(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
     let .Some(node) = h.scene.a11y.node(hero.scene.id(path)) else { return "" }
     let bytes = h.scene.a11y.curr.name_bytes()

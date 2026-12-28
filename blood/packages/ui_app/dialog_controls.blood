@@ -27,6 +27,7 @@ fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     }
 }
 
+// UPSTREAM(bloodheroui/panel-geometry): dialog_heading aligns the custom title row by correcting the panel padding.
 fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
     spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg) {
     if title.is_empty() && spec.header_icon.is_none() && !spec.close_button {return}
@@ -83,6 +84,7 @@ fn dialog_control_height(s:Model,mut v:ui.View<Msg>,size:hero.core.Size) -> f32 
 fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:hero.core.Size) {
     if v.width()>=768.0 {return}
     let height=dialog_control_height(s,mut v,size)
+// UPSTREAM(bloodheroui/control-sizing): control_height adjusts both wrapper and interactive child minimum heights.
     let id=v.scope_id().child(key)
     for target in [id,id.child(leaf)] {
         if v.decl.find(target) is .Some(i) {v.decl.min_h[i.to_u64()]=height}

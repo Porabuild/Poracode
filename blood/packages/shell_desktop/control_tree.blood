@@ -11,8 +11,9 @@ priv struct Control {
     h: f32
 }
 
-// v0.1.4 distinguishes Hero checkboxes, switches and radios using
+// v0.2.0 distinguishes Hero checkboxes, switches and radios using
 // semantic state. Only read state markers on choices, never field text.
+// UPSTREAM(bloodheroui/choice-subrole): choice_role recovers control kind from the native role, flags and value.
 priv fn choice_role(role:ui.engine.Role,flags:u8,value:str) -> str {
     if role is .TextField {
         return if (flags & (ui.SELECTABLE | ui.EXPANDED))!=0 {"combobox"} else {"textbox"}
@@ -26,6 +27,7 @@ priv fn choice_role(role:ui.engine.Role,flags:u8,value:str) -> str {
 
 /// Project the same visible hit rectangles and semantic names as ui.web.
 /// Exclude field values and inherited controls underneath modal backdrops.
+// UPSTREAM(blood/web-semantic-roles): controls projects the visible native owners and excludes sensitive edit values.
 priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui_app.Menu=.Closed,visibility:bool=false) -> Vec<Control> {
     let capacity = std.num.max<u64>(scene.slab.v.decl.len(),scene.slab.shown.ghost_cap)
     let mirror = ui.engine.Projected { hits:Vec.with_capacity<ui.engine.Hit>(capacity), runs:[], quads:[] }

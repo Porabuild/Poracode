@@ -1,0 +1,14 @@
+--- a/pkg/ui/a11y.blood
++++ b/pkg/ui/a11y.blood
+@@ -1393,9 +1393,7 @@
+     let from = at.to_u64()
+     let end = from + len.to_u64()
+     if end <= bytes.len() {
+-        for i in from..end {
+-            let b = bytes[i]
+-            out.push_char(std.text.Char(if b < 128u8 { b.to_u32() } else { 63u32 }))
+-        }
++        // Decode names and values as UTF-8, preserving multibyte characters.
++        out.push(std.text.from_utf8_slice(bytes[from..end]) ?? "�")
+     }
+ }

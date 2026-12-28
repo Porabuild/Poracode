@@ -108,6 +108,7 @@ pub fn code_font_stack(s:Model) -> str {
 /// Apply registered faces to declared text before host measurement. Keep
 /// explicit nonstandard slots and all unregistered fallbacks intact.
 @budget(max_heap_allocs:0)
+// UPSTREAM(bloodheroui/font-generation): bind_families remaps default faces on declared text to the configured slots.
 fn bind_families(mut v:ui.View<Msg>,faces:u8) {
     for font in mut v.decl.font {
         if font.face>ui.FACE_TABULAR_MONO || (faces & (1u8<<font.face))==0 {continue}

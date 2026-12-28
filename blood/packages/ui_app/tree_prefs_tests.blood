@@ -74,6 +74,7 @@ priv fn twu_open(surface: Surface, width: f32, height: f32, remote: bool, mode: 
     move h
 }
 
+// UPSTREAM(blood/utf8-speech): twu_label and twu_value decode the real localized names and values.
 priv fn twu_label(h: hero.scene.Harness<Model, Msg>, path: str) -> str {
     let .Some(node) = h.scene.a11y.node(hero.scene.id(path)) else { return "" }
     let bytes = h.scene.a11y.curr.name_bytes()

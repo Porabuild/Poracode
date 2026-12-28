@@ -2,6 +2,7 @@
 // Even a black scrim can have nonzero RGB after that conversion on a tinted
 // window. When Canvas 2D paints a separate overlay the browser blends in
 // display sRGB. Recover the common dimming ratio over this frame's window.
+// UPSTREAM(bloodheroui/canvas-scrim): blackBackdrop recovers display-space opacity from the linear wash.
 export function blackBackdrop(half, base, fill, toSrgb) {
   const alpha = half(fill + 6);
   if (!(alpha > 0 && alpha < 1) || half(base + 6) !== 1) return null;

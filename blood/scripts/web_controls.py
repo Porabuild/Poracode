@@ -1,6 +1,7 @@
 """Version-checked ui.web patches for Poracode's typed input projection."""
 
 
+# UPSTREAM(blood/web-multiline): window decodes typed editor, placeholder and private field bits.
 def window(source, replace):
     source = replace(source,"function readControls(buffer, count, nameBytes)","function readControls(buffer, count, nameBytes, textBytes)")
     source = replace(source,"readControls(buffer, nctrl, nnames)","readControls(buffer, nctrl, nnames, ntext)")
@@ -56,13 +57,16 @@ def host(source, replace):
     source = replace(source, "const name = c.name || c.value", "const name = input ? c.name : c.name || c.value")
     source = replace(source, "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable)) || c.value === 'Collapsed'",
                      "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable))")
+    # UPSTREAM(blood/web-multiline): host keeps private answers in password controls while the editor owns the document.
     source = replace(source, "const multiline = input && c.multiline", "const multiline = input && c.multiline && !c.privateAnswer")
+    # UPSTREAM(blood/web-hit-clip): host applies the clip to the current field without changing its layout.
     source = replace(source, "          b.placeholder = c.name", """
           const hitClip=fieldHitClip(c,frame.controls,ROLE.button,vx)
           if (b._fieldHitClip !== hitClip) { b.style.clipPath=hitClip; b._fieldHitClip=hitClip }
           b.placeholder = c.commit && !document.documentElement.hasAttribute('data-compact-layout')
             ? c.name + (/Mac|iPhone|iPad/.test(navigator.platform) ? ' (⌘⏎)' : ' (Ctrl+Enter)')
             : c.placeholder || c.name""")
+    # UPSTREAM(blood/web-semantic-roles): host restores typed group, tab, slider and option semantics.
     source = replace(source, "        const desc = isPlainButton", """
         if(c.expandable || c.familyInput)b.ariaExpanded=String(!!(c.flags & A11Y_FLAG.expanded))
         if(c.callbackInput){
@@ -134,6 +138,7 @@ def host(source, replace):
           if(c.multiline&&!c.composer&&!c.collapsed)b.enterKeyHint='enter'
         }
         const desc = isPlainButton""")
+    # UPSTREAM(blood/web-selection): host defers synchronization until the DOM has established the selection.
     # Chromium can dispatch focus *inside* input.select(), before publishing
     # the new range. Synchronous focus would write the previous caret back
     # over it. Read the final UTF-16 range and commit it against the same node.
@@ -178,6 +183,7 @@ def host(source, replace):
         if (!e.repeat) send(ev.key, 0, 13)
         return
       }""")
+    # UPSTREAM(blood/web-semantic-roles): host exposes headings, alerts and progress images from the passive labels.
     source = replace(source, "  function send(type = 0,", """
     const names = document.createElement('div')
     names.className = 'semantic-text'
@@ -200,6 +206,7 @@ def host(source, replace):
     choiceList.className='semantic-text'
     surface.append(choiceList)
     const progressImages=[]
+    let lastHeadingPositions = null
     const projectMenu=document.createElement('div')
     projectMenu.setAttribute('role','menu')
     projectMenu.className='semantic-text'
@@ -257,5 +264,30 @@ def host(source, replace):
         }
         progressImages[index].ariaLabel=indicator.name || indicator.value
       }
-      const content = frame.labels.filter(label => !label.invalid && !label.progressImage).map(label => label.name || label.value).join('\\n')
-      if (content !== names.textContent) names.textContent = content""")
+      // Preserve text order and the actual heading roles exported by ui.
+      // Keep stable nodes while the view is painting the same labels.
+      const labels = frame.labels.filter(label => !label.invalid && !label.progressImage)
+      const content = labels.map(label => label.name || label.value).join('\\n')
+      const positions = labels.flatMap((label,i)=>label.heading ? [i] : []).join(',')
+      if(content !== names.textContent || lastHeadingPositions !== positions) {
+        lastHeadingPositions=positions
+        if(!positions) names.textContent=content
+        else {
+          const fragment=document.createDocumentFragment()
+          const chunk=[]
+          for(const [i,label] of labels.entries()){
+            const value=label.name || label.value
+            if(i)chunk.push('\\n')
+            if(!label.heading){chunk.push(value);continue}
+            if(chunk.length)fragment.append(chunk.join(''))
+            chunk.length=0
+            const heading=document.createElement('span')
+            heading.setAttribute('role','heading')
+            heading.setAttribute('aria-level','1')
+            heading.textContent=value
+            fragment.append(heading)
+          }
+          if(chunk.length)fragment.append(chunk.join(''))
+          names.replaceChildren(fragment)
+        }
+      }""")

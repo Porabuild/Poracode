@@ -1,3 +1,4 @@
+// UPSTREAM(blood/unicode-properties): The case-ranges generator supplies Cased and Case_Ignorable.
 // Derive the context of Unicode Final_Sigma from the renderer's JS runtime.
 // Simple mappings remain in std.text. These two properties are contextual.
 import { readFileSync, writeFileSync } from "node:fs";

@@ -293,6 +293,7 @@ async function nativeCapture(thread, selected) {
   );
   assert.equal(task.status, 0, "Desktop capture failed " + task.stderr.toString().slice(0, 320));
   assert.ok(task.stdout.toString().includes("Managed session connected."));
+  // UPSTREAM(bloodheroui/metal-png): nativeCapture normalizes Metal files before comparing them to Chromium.
   if (process.platform === "darwin") {
     for (const { file } of plans)
       await encodeMetalCapture(file, join(dirname(file), "desktop.png"));

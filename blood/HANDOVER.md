@@ -2,6 +2,14 @@
 
 This is a work in progress. The two clients share the v3 schema, session state and HeroUI views. The desktop starts the managed Rust host by default. Only the authenticated host and its supervisor own runtimes and PTYs. The browser uses its paired host. Keep Electron at every width, the desktop PWA at 768 CSS pixels and above, and the compact PWA below 768 as three separate visual references.
 
+## Foundation gates
+
+The page workers are paused. Preserve the staged page implementations until CSS extraction and the shared kit pass. The order is generated tokens, isolated kit, composed shell, then remaining behavior and platform qualification. [The upstream tracker](upstream/INDEX.md) maps each interim adapter to its removal checks.
+
+The installed `uidiff` 1.0.4 was identified by SHA-256 `005412394c33e5bfd1302c658b337cfc913ee4e49de61f61c05cde6e502bd472`. The same dark 1280×800 desktop PWA Crews pair now reports zero text mismatches, previously 20. The matched-control audit found the search placeholder and fill plus the selected row tint. Its raw artifacts are in `tmp/pr-shots/blood-colors/uidiff104/crews/`. The original 218 comparisons in `tmp/pr-shots/blood-colors/before/` span several earlier commits. Version 1.0.4 sampled 4,241 control pairs and produced 2,220 control-color findings. Treat this set as a diagnostic baseline.
+
+The visual wrapper suite `node --test --test-concurrency=1 blood/tests/{ui-diff,visual-theme,visual-controls}.test.mjs` passed 27/27. The gate preserves strict RGB, strict-ui at OKLab 2.5 and render-tolerant reports, including separate histories. Pairwise color status and absolute single-image contrast remain distinct. Identical images can share a contrast risk. The full capture audit reports both and fails on either. Each control state check requires rest, hover, pressed, keyboard focus, pointer click-after and both disabled samples.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.

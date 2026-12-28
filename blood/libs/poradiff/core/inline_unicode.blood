@@ -6,6 +6,7 @@
 /// Unicode Mn, Mc and Me categories because `std.text` has no mark predicate.
 /// Unspaced scripts match the `Script=...` classes in `@pierre/diffs`: Han,
 /// Hiragana, Katakana, Thai, Lao, Khmer and Myanmar.
+// UPSTREAM(blood/unicode-properties): The inline tokenizer supplies Unicode mark and script ranges.
 namespace poradiff
 
 /// Inclusive code point range edges for Unicode marks (categories Mn, Mc, Me),

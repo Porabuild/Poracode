@@ -26,6 +26,7 @@ test "desktop usage rail uses host inventory, reserves overflow and keeps the ac
     // the complete UTF-8 name that is actually handed to each platform.
     let .Some(control)=h.scene.a11y.node(hero.scene.id("$root/account/#2/target")) else {assert false;return}
     assert control.role is .Button && control.flags==0
+    // UPSTREAM(blood/utf8-speech): Quota rail reads the full name containing an em dash.
     let bytes=h.scene.a11y.curr.name_bytes()
     let at=control.label_at.to_u64()
     assert std.text.from_utf8_slice(bytes[at..at+control.label_len.to_u64()])?=="Agent 2 usage — open usage panel"

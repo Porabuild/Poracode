@@ -50,3 +50,23 @@ await test("a light or dark right drawer owns the foreground while a modal scrim
     probe("dark");
   }
 });
+
+await test("bottom drawers must meet the full 90 percent foreground theme threshold outside the center scrim", () => {
+  for (const scale of [2, 3]) {
+    const width = 390 * scale,
+      height = 844 * scale;
+    const pixels = Buffer.alloc(width * height * 3, 40);
+    pixels.fill(250, (height - 300 * scale) * width * 3);
+    const probe = (mode) =>
+      assertCaptureTheme(pixels, { width, height }, mode, "Bottom sheet", scale, false, true);
+    probe("light");
+    assert.throws(() => probe("dark"), /did not render dark/u);
+    assert.throws(
+      () => assertCaptureTheme(pixels, { width, height }, "light", "Dialog", scale),
+      /did not render light/u,
+    );
+    pixels.fill(0, (height - 170 * scale) * width * 3);
+    assert.throws(() => probe("light"), /did not render light/u);
+    assert.throws(() => probe("dark"), /did not render dark/u);
+  }
+});

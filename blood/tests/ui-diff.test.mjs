@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import sharp from "sharp";
 import { sheet, webScale } from "./compare.mjs";
-import { inspectCapture, inspectPair, inspectRegions } from "./ui-diff.mjs";
+import {
+  inspectStates,
+  inspectCapture,
+  inspectColors,
+  inspectPair,
+  inspectRegions,
+} from "./ui-diff.mjs";
 
 sharp.concurrency(1);
 
@@ -353,4 +359,173 @@ await test("the uidiff 1.0.2 profile rename carries a prior report once and keep
   await inspectCapture(files, dir, 2);
   assert.equal(JSON.parse(await get()).profile, "render-tolerant");
   assert.equal(await readFile(join(dir, "cross-backend/summary.json"), "utf8"), marker);
+});
+
+await test("color-only changes fail the capture even when both missing gates are green", async (t) => {
+  const { ref, after, files, dir, check } = await pair(t, 420, 210);
+  ref.paint(0, 0, 420, 210, 0x0b0b11);
+  after.paint(0, 0, 420, 210, 0x121217);
+  await check();
+  const result = await inspectCapture(files, dir, 2);
+  assert.equal(result.strict.missingStatus, 0);
+  assert.equal(result.review.missingStatus, 0);
+  assert.equal(result.colors.counts.BG_DRIFT, 1);
+  assert.equal(result.colors.status, 2);
+  assert.equal(result.status, 2);
+  assert.ok(result.colors.tokens.bg_oklab_de >= 2.5);
+  for (const path of [dir, join(dir, "render-tolerant")]) {
+    assert.deepEqual(
+      JSON.parse(await readFile(join(path, "tokens.json"), "utf8")),
+      result.colors.tokens,
+    );
+    assert.deepEqual(
+      JSON.parse(await readFile(join(path, "contrast.json"), "utf8")),
+      result.colors.contrast,
+    );
+  }
+  await ref.save(files[1]);
+  const fixed = await inspectCapture(files, dir, 2);
+  assert.equal(fixed.status, 0);
+  assert.deepEqual(
+    JSON.parse(await readFile(join(dir, "previous/tokens.json"), "utf8")),
+    result.colors.tokens,
+  );
+  assert.equal(fixed.colors.tokens.bg_oklab_de, 0);
+});
+
+await test("token drift catches recolored glyphs and an independent candidate pass enforces contrast", async (t) => {
+  const { ref, after, check, files, dir } = await pair(t, 400, 200);
+  ref.paint(100, 50, 80, 40, 0xffffff);
+  after.paint(100, 50, 80, 40, 0x303030);
+  const changed = await check();
+  assert.equal(changed.missingStatus, 0);
+  assert.equal(changed.status, 2);
+  assert.equal(changed.colors.counts.TOKEN_DRIFT, 1);
+  assert.equal(changed.colors.counts.CONTRAST_LOW, 1);
+  assert.ok(
+    changed.colors.contrast.findings.some(
+      (row) => row.wcag_after < 3 && Math.abs(row.apca_lc_after) < 45,
+    ),
+  );
+  await after.save(files[0]);
+  const same = await inspectCapture(files, dir, 1);
+  assert.equal(same.colors.counts.BG_DRIFT, 0);
+  assert.equal(same.colors.counts.TOKEN_DRIFT, 0);
+  assert.equal(same.colors.counts.CONTRAST_LOW, 1);
+  assert.equal(same.status, 0);
+  assert.equal(same.colors.contrastExit, 2);
+  assert.equal(same.auditStatus, 2);
+});
+
+await test("a focused crop audits a small control independently of the global palette", async (t) => {
+  const { ref, after, files, check, dir } = await pair(t, 1080, 720);
+  const bounds = [80, 80, 64, 64];
+  ref.paint(100, 100, 16, 16, 0xffffff);
+  after.paint(100, 100, 16, 16, 0x991155);
+  const tree = [{ role: "button", label: "Save", x: 48, y: 48, w: 12, h: 12 }];
+  const full = await check(tree, tree, 2);
+  assert.equal(full.summary.boxes[0].kind, "CHANGED");
+  const focus = join(dir, "glyph");
+  await mkdir(focus, { recursive: true });
+  const trees = [join(focus, "ref.json"), join(focus, "after.json")];
+  for (const path of trees) await writeFile(path, JSON.stringify([{ ...tree[0], x: 8, y: 8 }]));
+  const control = await inspectColors(files, focus, 2, { rect: bounds, trees });
+  assert.equal(control.status, 2);
+  assert.ok(control.counts.TOKEN_DRIFT > 0);
+});
+
+// UPSTREAM(uidiff/tree-text): The version 1.0.4 regression test keeps both redundant and genuinely different captions covered.
+await test("a label repeated as DOM text matches an unnamed text slot while a genuinely different caption stays visible", async (t) => {
+  const { check } = await pair(t);
+  const control = { role: "button", label: "Connect", text: "Connect", x: 4, y: 4, w: 84, h: 38 };
+  const same = await check([control], [{ ...control, text: "" }]);
+  assert.equal(same.summary.text_mismatch_count, 0);
+  assert.equal(same.summary.missing_ctrl_count, 0);
+  const edited = await check([control], [{ ...control, text: "Disconnect" }]);
+  assert.equal(edited.summary.text_mismatch_count, 1);
+});
+
+// UPSTREAM(uidiff/control-colors): Version 1.0.4 covers per-control sampling. Keep the shifted-ink regression.
+await test("two independently positioned controls keep the shared ink drift and their actual DPR in COLOR_MAP", async (t) => {
+  const { ref, after, files, dir, check } = await pair(t, 480, 240);
+  const old = [],
+    next = [];
+  for (const [index, name] of ["Show", "Hide"].entries()) {
+    const x = 18 + 100 * index;
+    old.push({ role: "button", label: name, text: name, x, y: 10, w: 68, h: 32 });
+    next.push({ ...old.at(-1), y: 64 });
+    for (let i = 0; i < 5; i++) {
+      ref.paint(x * 2 + 30 + i * 12, 36, 6, 32, 0xffffff);
+      after.paint(x * 2 + 30 + i * 12, 144, 6, 32, 0x959698);
+    }
+  }
+  await check(old, next, 2);
+  const current = await inspectCapture(files, dir, 2);
+  assert.equal(current.colors.tokens.control_count, 2);
+  assert.equal(current.colors.counts.CONTROL_FG_DRIFT, 2);
+  assert.equal(current.colors.colorExit, 2);
+  assert.ok(
+    current.colors.tokens.color_map.some((entry) => entry.channel === "fg" && entry.count === 2),
+  );
+  assert.match(await readFile(join(dir, "tokens.txt"), "utf8"), /COLOR_MAP fg .*controls=2/u);
+  const report = JSON.parse(await readFile(join(dir, "tokens-summary.json"), "utf8"));
+  assert.deepEqual(report.control_findings.map((row) => row.name).sort(), ["Hide", "Show"]);
+  assert.equal(current.perceptual.summary.profile, "strict-ui");
+  assert.equal(current.perceptual.summary.control_scale, 2);
+  assert.equal(current.perceptualExit, 2);
+  for (const profile of ["strict-ui", "render-tolerant"]) {
+    assert.deepEqual(
+      JSON.parse(await readFile(join(dir, profile, "tokens-summary.json"), "utf8")),
+      report,
+    );
+    assert.ok((await readdir(join(dir, profile))).includes("boxes.png"));
+  }
+});
+
+await test("strict-ui perceptual comparison detects a dark tone difference below the eight-level RGB cutoff", async (t) => {
+  const { ref, after, files, dir, check } = await pair(t, 400, 200);
+  ref.paint(0, 0, 400, 200, 0x0b0b11);
+  after.paint(0, 0, 400, 200, 0x0b0b11);
+  after.paint(80, 40, 130, 80, 0x121217);
+  await check();
+  const current = await inspectCapture(files, dir, 1);
+  assert.equal(current.strict.summary.active_diff_px, 0);
+  assert.ok(current.perceptual.summary.active_diff_px >= 130 * 80);
+  assert.equal(current.perceptualExit, 2);
+  assert.equal(current.status, 2);
+});
+
+await test("interaction checks reject the mouse focus ring and keep all seven states observable", async (t) => {
+  const { dir } = await pair(t, 180, 120);
+  await mkdir(dir, { recursive: true });
+  const files = {};
+  for (const [name, ink] of Object.entries({
+    rest: 0x555555,
+    hover: 0x777777,
+    pressed: 0x333333,
+    focus: 0x555555,
+    "click-after": 0x555555,
+    "disabled-rest": 0x141414,
+    "disabled-hover": 0x141414,
+  })) {
+    const image = fixture(180, 120);
+    if (name === "focus") image.paint(39, 29, 102, 62, 0xffffff);
+    image.paint(40, 30, 100, 60, ink);
+    files[name] = join(dir, name + ".png");
+    await image.save(files[name]);
+  }
+  const clean = await inspectStates(files, dir, 1, [40, 30, 100, 60]);
+  assert.equal(clean.status, 0);
+  assert.equal(clean.summary.passed, 7);
+  const leak = await inspectStates(
+    { ...files, "click-after": files.focus },
+    dir,
+    1,
+    [40, 30, 100, 60],
+  );
+  assert.equal(leak.status, 2);
+  assert.deepEqual(
+    leak.summary.checks.filter((row) => row.status === "FAIL").map((row) => row.check),
+    ["MOUSE_FOCUS_RING_LEAK"],
+  );
 });

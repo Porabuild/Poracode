@@ -9,6 +9,7 @@ priv fn invalidate_frame(mut s: State) {
 }
 
 /// A second pass for focus or geometry always needs a fresh projection.
+// UPSTREAM(blood/web-metrics): relayout enters the specialized frame path to retain device text metrics.
 priv fn relayout(mut s: State, now_ns:u64) -> ui.web.FrameHeader {
     s.dirty = true
     let (h, _) = step_web_surface(mut s, now_ns, 0, 0, 0, 0)

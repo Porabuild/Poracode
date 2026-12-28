@@ -512,6 +512,7 @@ test "terminal font setting loads installed fonts, handles saved missing fonts, 
     // The hint is drawn as a decorative child and announced exactly once
     // by the selectable option, so assistive focus stays on that option.
     let .Some(option)=missing.scene.a11y.node(hero.scene.id(saved_option)) else {assert false;return}
+    // UPSTREAM(blood/utf8-speech): Unavailable font tests preserve the em dash in the selected value.
     let bytes=missing.scene.a11y.curr.name_bytes()
     let start=option.value_at.to_u64()
     let end=start+option.value_len.to_u64()
