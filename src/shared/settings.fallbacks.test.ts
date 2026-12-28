@@ -96,4 +96,47 @@ describe("crossagentRoutingOverrides fallbacks", () => {
       },
     ]);
   });
+
+  it("strips legacy unrecognized config.mode from providerConfigs without resetting other providers", () => {
+    const normalized = normalizeSharedSettings({
+      providerConfigs: {
+        antigravity: {
+          model: "gemini-3.5-pro",
+          mode: "auto",
+          approvalPolicy: "auto",
+        },
+        claude: {
+          model: "sonnet",
+          mode: "plan",
+        },
+        broken: {
+          model: "",
+        },
+      },
+    });
+    expect(normalized.providerConfigs.antigravity).toEqual({
+      model: "gemini-3.5-pro",
+      approvalPolicy: "auto",
+    });
+    expect(normalized.providerConfigs.claude).toEqual({
+      model: "sonnet",
+      mode: "plan",
+    });
+    expect(normalized.providerConfigs.broken).toBeUndefined();
+
+    const migrated = normalizeSharedSettings({
+      providerConfigs: {
+        "acp-generic:antigravity-acp": {
+          model: "gemini-3.5-flash-low",
+          mode: "auto",
+          approvalPolicy: "auto",
+        },
+      },
+    });
+    expect(migrated.providerConfigs.antigravity).toEqual({
+      model: "gemini-3.5-flash",
+      effort: "Medium",
+      approvalPolicy: "auto",
+    });
+  });
 });

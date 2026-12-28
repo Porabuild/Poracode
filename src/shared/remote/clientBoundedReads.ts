@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { stripUnrecognizedThreadConfigMode } from "../contracts/config";
+import { threadSchema, type Thread } from "../contracts/thread";
 import { RemoteClientError } from "./clientErrors";
 import { parseResponse } from "./clientParse";
 import {
@@ -36,11 +38,13 @@ import {
   type HistoryTurnPage,
 } from "./historyReadContract";
 import {
+  remoteProjectSchema,
   remoteRuntimeItemsPageSchema,
   remoteShellSnapshotSchema,
   remoteThreadListPageSchema,
   remoteThreadSnapshotSchema,
   remoteTimelineEntryCountSchema,
+  type RemoteProject,
   type RemoteRuntimeItemsPage,
   type RemoteShellSnapshot,
   type RemoteThreadListPage,
@@ -277,14 +281,135 @@ interface ReadsEcho {
   readonly value: unknown;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mapRecordField(
+  raw: unknown,
+  key: string,
+  transform: (value: unknown) => unknown,
+): unknown {
+  if (!isRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, key)) return raw;
+  const next = transform(raw[key]);
+  return next === raw[key] ? raw : { ...raw, [key]: next };
+}
+
 function readsEchoOf(body: unknown): ReadsEcho {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+  if (!isRecord(body) || !Object.prototype.hasOwnProperty.call(body, "reads")) {
     return { present: false, value: undefined };
   }
-  if (!Object.prototype.hasOwnProperty.call(body, "reads")) {
-    return { present: false, value: undefined };
+  return { present: true, value: body.reads };
+}
+
+const boundedThreadListEnvelopeSchema = boundedThreadListPageSchema.extend({
+  threads: z.array(z.unknown()),
+});
+const legacyThreadListEnvelopeSchema = remoteThreadListPageSchema.extend({
+  threads: z.array(z.unknown()),
+});
+const boundedShellSnapshotEnvelopeSchema = boundedShellSnapshotSchema.extend({
+  threads: z.array(z.unknown()),
+  projects: z.array(z.unknown()),
+});
+const legacyShellSnapshotEnvelopeSchema = remoteShellSnapshotSchema.extend({
+  threads: z.array(z.unknown()),
+  projects: z.array(z.unknown()),
+});
+const boundedProjectListEnvelopeSchema = catalogProjectListPageSchema.extend({
+  projects: z.array(z.unknown()),
+});
+
+function formatZodFailureSummary(error: z.ZodError): string {
+  const issue = error.issues[0];
+  if (!issue) return "schema validation failed";
+  const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+  return `${path}${issue.message}`;
+}
+
+function normalizeInboundThreadRecord(raw: unknown): unknown {
+  return mapRecordField(raw, "config", stripUnrecognizedThreadConfigMode);
+}
+
+function normalizeInboundProjectRecord(raw: unknown): unknown {
+  return mapRecordField(raw, "lastDraftConfig", stripUnrecognizedThreadConfigMode);
+}
+
+export function normalizeInboundThreadSnapshotBody(body: unknown): unknown {
+  return mapRecordField(body, "thread", normalizeInboundThreadRecord);
+}
+
+export function normalizeInboundHistoryResumeBody(body: unknown): unknown {
+  if (!isRecord(body)) return body;
+  if (body.kind === "snapshot") {
+    return mapRecordField(body, "snapshot", normalizeInboundThreadSnapshotBody);
   }
-  return { present: true, value: (body as Record<string, unknown>).reads };
+  if (body.kind === "events") {
+    return mapRecordField(body, "thread", normalizeInboundThreadRecord);
+  }
+  return body;
+}
+
+export function normalizeInboundProjectCommandBody(body: unknown): unknown {
+  if (!isRecord(body)) return body;
+  let current: unknown = mapRecordField(body, "project", normalizeInboundProjectRecord);
+  current = mapRecordField(current, "projects", (projects) => {
+    if (!Array.isArray(projects)) return projects;
+    let changed = false;
+    const mapped = projects.map((project) => {
+      const next = normalizeInboundProjectRecord(project);
+      if (next !== project) changed = true;
+      return next;
+    });
+    return changed ? mapped : projects;
+  });
+  return current;
+}
+
+function parseCatalogRows<T>(
+  rawRows: readonly unknown[],
+  schema: z.ZodType<T>,
+  normalize: (raw: unknown) => unknown,
+  kind: "thread" | "project",
+  what: string,
+): T[] {
+  const rows: T[] = [];
+  let skipped = 0;
+  let firstId = "unknown";
+  let firstReason = "";
+  for (const raw of rawRows) {
+    const parsed = schema.safeParse(normalize(raw));
+    if (parsed.success) {
+      rows.push(parsed.data);
+      continue;
+    }
+    if (skipped === 0) {
+      firstId = isRecord(raw) && typeof raw.id === "string" ? raw.id : "unknown";
+      firstReason = formatZodFailureSummary(parsed.error);
+    }
+    skipped += 1;
+  }
+  if (skipped > 0) {
+    const plural = skipped === 1 ? "" : "s";
+    console.warn(
+      `[remote] Skipped ${skipped} incompatible ${kind} row${plural} in ${what} (first: ${firstId}: ${firstReason})`,
+    );
+  }
+  return rows;
+}
+
+function parseThreadRows(rawRows: readonly unknown[], what: string): Thread[] {
+  return parseCatalogRows(rawRows, threadSchema, normalizeInboundThreadRecord, "thread", what);
+}
+
+function parseProjectRows(rawRows: readonly unknown[], what: string): RemoteProject[] {
+  return parseCatalogRows(
+    rawRows,
+    remoteProjectSchema,
+    normalizeInboundProjectRecord,
+    "project",
+    what,
+  );
 }
 
 /**
@@ -314,7 +439,7 @@ export function parseStrictBoundedRead<TBounded>(
   if (!result.success) {
     throw boundedReadProtocolError(
       "bounded_response_invalid",
-      `The host echoed ${REMOTE_BOUNDED_READS_CAPABILITY} but sent a ${what} response missing required bounded fields.`,
+      `The host echoed ${REMOTE_BOUNDED_READS_CAPABILITY} but sent an invalid ${what} response (${formatZodFailureSummary(result.error)}).`,
       result.error,
     );
   }
@@ -391,12 +516,18 @@ export function assertRemoteBoundedCompletedTurnCursor(cursor: string): void {
 }
 
 function assertThreadInventoryFrontier(
-  page: RemoteBoundedThreadListPage,
+  page: {
+    readonly inventoryIds?: readonly string[] | undefined;
+    readonly nextCursor: string | null;
+    readonly inventoryFrontier?: string | undefined;
+  },
+  rawThreadCount: number,
   mode: CatalogReadMode,
   cursorProvided: boolean,
 ): void {
   if (mode !== "inventory" || cursorProvided) return;
-  if ((page.inventoryIds ?? page.threads).length > 0 && page.inventoryFrontier === undefined) {
+  const itemCount = page.inventoryIds !== undefined ? page.inventoryIds.length : rawThreadCount;
+  if (itemCount > 0 && page.inventoryFrontier === undefined) {
     throw boundedReadProtocolError(
       "bounded_response_invalid",
       "The first bounded thread inventory page omitted its inventoryFrontier.",
@@ -414,12 +545,16 @@ function assertThreadInventoryFrontier(
 }
 
 function assertProjectInventoryFrontier(
-  page: RemoteBoundedProjectListPage,
+  page: {
+    readonly projectsNextCursor: string | null;
+    readonly inventoryFrontier?: string | undefined;
+  },
+  rawProjectCount: number,
   mode: CatalogReadMode,
   cursorProvided: boolean,
 ): void {
   if (mode !== "inventory" || cursorProvided) return;
-  if (page.projects.length > 0 && page.inventoryFrontier === undefined) {
+  if (rawProjectCount > 0 && page.inventoryFrontier === undefined) {
     throw boundedReadProtocolError(
       "bounded_response_invalid",
       "The first bounded project inventory page omitted its inventoryFrontier.",
@@ -440,13 +575,42 @@ function assertCompletedTurnsCursor(cursor: string | null): void {
   if (cursor !== null) assertRemoteBoundedCompletedTurnCursor(cursor);
 }
 
+export function parseLegacyShellSnapshot(body: unknown): RemoteShellSnapshot {
+  const envelope = parseResponse(legacyShellSnapshotEnvelopeSchema, body, "snapshot");
+  return {
+    ...envelope,
+    projects: parseProjectRows(envelope.projects, "snapshot"),
+    threads: parseThreadRows(envelope.threads, "snapshot"),
+  };
+}
+
+export function parseLegacyThreadListPage(body: unknown): RemoteThreadListPage {
+  const envelope = parseResponse(legacyThreadListEnvelopeSchema, body, "thread list page");
+  return {
+    ...envelope,
+    threads: parseThreadRows(envelope.threads, "thread list page"),
+  };
+}
+
 export function parseBoundedShellSnapshot(body: unknown): RemoteBoundedShellSnapshotResult {
-  return parseFirstBoundedRead(
+  const outcome = parseFirstBoundedRead(
     body,
-    boundedShellSnapshotSchema,
-    remoteShellSnapshotSchema,
+    boundedShellSnapshotEnvelopeSchema,
+    legacyShellSnapshotEnvelopeSchema,
     "shell snapshot",
   );
+  const projects = parseProjectRows(outcome.page.projects, "shell snapshot");
+  const threads = parseThreadRows(outcome.page.threads, "shell snapshot");
+  if (outcome.negotiation === "bounded") {
+    return {
+      negotiation: "bounded",
+      page: { ...outcome.page, projects, threads },
+    };
+  }
+  return {
+    negotiation: "legacy",
+    page: { ...outcome.page, projects, threads },
+  };
 }
 
 export function parseBoundedThreadListPage(
@@ -459,24 +623,25 @@ export function parseBoundedThreadListPage(
     readonly strict: boolean;
   },
 ): RemoteBoundedThreadListResult {
-  const outcome: RemoteBoundedThreadListResult = context.strict
+  const outcome = context.strict
     ? {
-        negotiation: "bounded",
-        page: parseStrictBoundedRead(body, boundedThreadListPageSchema, "thread list page"),
+        negotiation: "bounded" as const,
+        page: parseStrictBoundedRead(body, boundedThreadListEnvelopeSchema, "thread list page"),
       }
     : parseFirstBoundedRead(
         body,
-        boundedThreadListPageSchema,
-        remoteThreadListPageSchema,
+        boundedThreadListEnvelopeSchema,
+        legacyThreadListEnvelopeSchema,
         "thread list page",
       );
+  const rawThreadCount = outcome.page.threads.length;
   if (outcome.negotiation === "bounded") {
     const ids = outcome.page.inventoryIds;
     if (
       ids &&
       (!context.inventoryIds ||
         context.mode !== "inventory" ||
-        outcome.page.threads.length !== 0 ||
+        rawThreadCount !== 0 ||
         new Set(ids).size !== ids.length)
     ) {
       throw boundedReadProtocolError("bounded_response_invalid", "Invalid inventory id page.");
@@ -484,26 +649,43 @@ export function parseBoundedThreadListPage(
     if (outcome.page.nextCursor !== null) {
       assertRemoteBoundedThreadCursor(outcome.page.nextCursor, context.mode, context.order);
     }
-    assertThreadInventoryFrontier(outcome.page, context.mode, context.cursorProvided);
+    assertThreadInventoryFrontier(
+      outcome.page,
+      rawThreadCount,
+      context.mode,
+      context.cursorProvided,
+    );
+    return {
+      negotiation: "bounded",
+      page: { ...outcome.page, threads: parseThreadRows(outcome.page.threads, "thread list page") },
+    };
   }
-  return outcome;
+  return {
+    negotiation: "legacy",
+    page: { ...outcome.page, threads: parseThreadRows(outcome.page.threads, "thread list page") },
+  };
 }
 
 export function parseBoundedProjectListPage(
   body: unknown,
   context: { readonly mode: CatalogReadMode; readonly cursorProvided: boolean },
 ): RemoteBoundedProjectListPage {
-  const page = parseStrictBoundedRead(body, catalogProjectListPageSchema, "project list page");
-  if (page.projectsNextCursor !== null) {
-    assertRemoteBoundedProjectCursor(page.projectsNextCursor, context.mode);
+  const envelope = parseStrictBoundedRead(
+    body,
+    boundedProjectListEnvelopeSchema,
+    "project list page",
+  );
+  const rawProjectCount = envelope.projects.length;
+  if (envelope.projectsNextCursor !== null) {
+    assertRemoteBoundedProjectCursor(envelope.projectsNextCursor, context.mode);
   }
-  assertProjectInventoryFrontier(page, context.mode, context.cursorProvided);
-  return page;
+  assertProjectInventoryFrontier(envelope, rawProjectCount, context.mode, context.cursorProvided);
+  return { ...envelope, projects: parseProjectRows(envelope.projects, "project list page") };
 }
 
 export function parseBoundedThreadHistoryPage(body: unknown): RemoteBoundedThreadHistoryResult {
   const outcome = parseFirstBoundedRead(
-    body,
+    normalizeInboundThreadSnapshotBody(body),
     boundedThreadSnapshotSchema,
     remoteThreadSnapshotSchema,
     "thread history",

@@ -1709,3 +1709,26 @@ fn busy_refusals_are_worded_for_clients_and_say_when_to_retry() {
         assert_eq!(retry_after(&answer(response)), None);
     }
 }
+
+#[test]
+fn require_config_model_rejects_unrecognized_mode_values() {
+    for valid in [
+        json!({ "config": { "model": "m" } }),
+        json!({ "config": { "model": "m", "mode": "agent" } }),
+        json!({ "config": { "model": "m", "mode": "plan" } }),
+        json!({ "config": { "model": "m", "mode": "autopilot" } }),
+    ] {
+        assert!(require_config_model(&valid, true).is_ok(), "{valid}");
+    }
+    for invalid in [
+        json!({ "config": { "model": "m", "mode": "auto" } }),
+        json!({ "config": { "model": "m", "mode": "" } }),
+        json!({ "config": { "model": "m", "mode": null } }),
+        json!({ "config": { "model": "m", "mode": 123 } }),
+    ] {
+        let err = require_config_model(&invalid, true).unwrap_err();
+        assert_eq!(err.status, 400, "{invalid}");
+        let body: Value = serde_json::from_slice(&err.body).unwrap();
+        assert_eq!(body["error"]["code"], "invalid_request", "{invalid}");
+    }
+}

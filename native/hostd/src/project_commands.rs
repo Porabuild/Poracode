@@ -86,7 +86,14 @@ impl<'a> ProjectCommands<'a> {
                 Ok(ProjectCommandResult::default())
             }
             "set-workspace" => self.set_column(command, "project-workspace", "workspaceId"),
-            "set-draft-config" => self.set_column(command, "project-draft", "lastDraftConfig"),
+            "set-draft-config" => {
+                poracode_hostdb_writer::reader::validate_optional_thread_mode(
+                    &command["lastDraftConfig"],
+                    "lastDraftConfig.mode",
+                )
+                .map_err(invalid)?;
+                self.set_column(command, "project-draft", "lastDraftConfig")
+            }
             other => Err(invalid(format!("Unsupported project command: {other}"))),
         }
     }
