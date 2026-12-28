@@ -1,9 +1,0 @@
-win:
-  azureSignOptions:
-    publisherName: ${AZURE_SIGNING_PUBLISHER_NAME}
-    endpoint: ${AZURE_SIGNING_ENDPOINT}
-    codeSigningAccountName: ${AZURE_SIGNING_ACCOUNT_NAME}
-    certificateProfileName: ${AZURE_SIGNING_CERT_PROFILE}
-    fileDigest: SHA256
-    timestampDigest: SHA256
-    timestampRfc3161: http://timestamp.acs.microsoft.com
