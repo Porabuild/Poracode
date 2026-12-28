@@ -1678,8 +1678,8 @@
       "id": "http:request-resolve",
       "method": "POST",
       "path": "/api/threads/{threadId}/requests/resolve",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["runtime-requests"]
     },
     {
       "id": "http:runtime-image",
@@ -3526,13 +3526,13 @@
     },
     {
       "id": "runtime:request.opened",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["runtime-requests"]
     },
     {
       "id": "runtime:request.resolved",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["runtime-requests"]
     },
     {
       "id": "runtime:runtime.truncated",

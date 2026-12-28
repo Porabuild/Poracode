@@ -1,0 +1,48 @@
+namespace ui_app
+
+/// Hold the existing editor revision through the permission exchange.
+/// There is no second copy of the user's draft or attachment data here.
+pub struct DecliningPrompt {
+    owner:state.TreeAuthority
+    opened:u64
+    generation:u64
+    thread:str
+    doc:u64
+    file_revision:u64
+    files:Vec<protocol.AttachedFile>
+}
+
+fn Model.show_runtime_prompt(s:Model) -> bool {
+    if s.page!=.Conversation || s.quick_drawing || s.connection.timeline.thread.is_empty() {return false}
+    if !s.managed || s.remote_session || s.surface!=.Desktop {return true}
+    let id=s.connection.timeline.thread
+    s.connection.workspace.threads.any {row=>row.id==id && row.presentation=="gui"}
+}
+
+fn Model.queue_over_approval(s:Model) -> bool {
+    if !s.requests.panel.visible() || s.page!=.Conversation || s.quick_drawing {return false}
+    if state.thread_prefs_follow_up(s.prefs.local)!="queue" {return false}
+    let id=s.connection.timeline.thread
+    s.connection.workspace.threads.any {row=>row.id==id && row.presentation=="gui"}
+}
+
+fn Model.denial_target(s:Model) -> bool {
+    s.page==.Conversation && !s.quick_drawing && s.requests.panel.kind==.Approval &&
+        s.requests.panel.approval.deny.is_some() && s.requests.panel.approval.repository.is_empty() &&
+        !s.queue_over_approval()
+}
+
+fn Model.finish_decline(mut s:Model) {
+    if s.composer.denial.is_none() {return}
+    let .Some(step)=std.mem.replace(mut s.composer.denial,.None) else {return}
+    if !state.tree_authority_matches(step.owner,s.connection) {return}
+    if s.requests.awaiting(step.opened) {s.composer.denial=.Some(move step);return}
+    if step.opened!=s.requests.denied {return}
+    s.requests.denied=0
+    // A replacement session, navigation or a different draft cannot become
+    // the recipient of an older action. The original stays in its own inbox.
+    if s.page!=.Conversation || s.quick_drawing || s.connection.timeline.thread!=step.thread ||
+        step.generation!=s.composer.generation || s.composer.current.doc.revision()!=step.doc ||
+        s.composer.current.files.revision!=step.file_revision || !s.can_submit() {return}
+    s.deliver_ready(step.files,"")
+}

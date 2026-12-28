@@ -11,6 +11,9 @@ pub struct RuntimeEvent {
     pub delta: str = ""
     pub replace: bool = false
     pub request: str = ""
+    // Local incarnation of an observed prompt. Never serialized.
+    pub opened: u64 = 0
+    pub received_at:str=""
     pub turn: str = ""
     pub outcome: str = ""
     pub message: str = ""

@@ -10,6 +10,7 @@ priv const DOCUMENT:u16=256
 priv const COLLAPSED:u16=512
 priv const SECONDARY:u16=1024
 priv const PLACEHOLDER:u16=2048
+priv const REQUEST:u16=8192
 priv const COMPOSER:u16=32768
 
 priv fn inset_byte(value:f32) -> u32 {
@@ -105,7 +106,13 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             // A composer or secondary field may use a visible placeholder
             // distinct from its accessible name. The text plane is used
             // only while the committed document is empty.
-            if s.model.git.is_note_field(entry.id) {control.reserved=control.reserved | SECONDARY}
+            if s.model.requests.panel.visible() && entry.id==s.model.request_answer_id() {
+                control.reserved=control.reserved|REQUEST
+                if s.model.requests.panel.view.custom_entry {control.reserved=control.reserved|SECONDARY}
+                if s.model.request_private_input(entry.id) {control.reserved=control.reserved|4096u16}
+            }
+            if s.model.git.is_note_field(entry.id) || (s.model.requests.panel.plan.open &&
+                s.model.request_edit_id(entry.id)==.Some(.Overall)) {control.reserved=control.reserved | SECONDARY}
             if (control.reserved & (SECONDARY | COMPOSER))!=0 {
                 if entry.value_len==0 && start<end && end<=frame.text_bytes {
                     control.reserved=control.reserved | PLACEHOLDER
@@ -157,6 +164,28 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
                 node.label_len=node.value_len
                 node.value_at=group.value_at
                 node.value_len=group.value_len
+            }
+        }
+    }
+    if s.model.requests.panel.visible() && s.model.page==.Conversation {
+        for node in mut s.surface.controls {
+            if node.role!=7u8 {continue}
+            let control=s.model.request_control_info(ui.Id {bits:node.id})
+            // Non-field nodes have no text insets. Keep request-specific
+            // keyboard metadata in that unused word with a distinct marker.
+            if s.model.requests.panel.plan.open {
+                if (node.flags&ui.SELECTABLE)!=0 && (node.flags&128u8)!=0 {
+                    node.pad=if control.role==.Line {0x51520001u32} else {0x51520000u32}
+                }
+                continue
+            }
+            if control.role==.None {continue}
+            if control.role==.Choice {node.reserved=node.reserved|2048u16}
+            else if control.role==.Tab {node.reserved=node.reserved|8u16;node.value_len=0}
+            node.pad=if control.tab_stop {0x51520001u32} else {0x51520000u32}
+            if control.role==.Choice || control.role==.Approval {
+                node.pos_in_set=(control.index+1).to_u32()
+                node.set_size=control.count.to_u32()
             }
         }
     }

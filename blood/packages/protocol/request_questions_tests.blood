@@ -1,0 +1,237 @@
+namespace protocol
+
+priv fn rq_test_open_event(request_id: str, category: str, payload: str) -> RuntimeEvent {
+    RuntimeEvent {
+        kind: "request.opened",
+        thread: "thread-1",
+        request: request_id.clone(),
+        category: category.clone(),
+        payload: payload.clone(),
+    }
+}
+
+test "request questions event parses standard form details with fallbacks and filtering" {
+    let payload = r#"{
+        "summary":"Questions",
+        "details":{"userInputForm":{"questions":[
+            {"id":"color","header":"Color","question":"Which color?","isSecret":1,"multiSelect":true,"options":[
+                {"optionId":"blue","label":"Blue","description":"Cool"},
+                {"label":"Fallback"},
+                {"label":""},
+                "skip-me",
+                {"optionId":"green","label":""}
+            ]},
+            {"question":"Named later?","allowCustom":true,"options":[]},
+            {"question":"Custom flag?","custom":true,"options":"not-an-array","isSecret":true},
+            {"question":"Filtered options?","options":[{"label":""},"skip"]},
+            {"question":"","id":"ignored"},
+            {"id":"bad-question","question":42},
+            "not-an-object"
+        ]}}
+    }"#
+    let parsed = request_questions_parse_event(rq_test_open_event("req-form", "tool_user_input", payload))
+    let .Some(event) = parsed else { assert false; return }
+    assert event.request_id == "req-form" && event.thread_id == "thread-1"
+    let .Form(form) = event.kind else { assert false; return }
+    assert form.shape == .AnswersMap && form.questions.len() == 4
+    let first = form.questions[0]
+    assert first.id == "color" && first.header == "Color" && first.question == "Which color?"
+    assert !first.is_secret && first.multi_select && !first.allow_custom && first.has_options
+    assert first.options.len() == 2
+    assert first.options[0].id == "blue" && first.options[0].label == "Blue" && first.options[0].description == "Cool"
+    assert first.options[1].id == "Fallback" && first.options[1].label == "Fallback" && first.options[1].description.is_empty()
+    let second = form.questions[1]
+    assert second.id == "Named later?" && second.header == "Named later?" && second.question == "Named later?"
+    assert second.allow_custom && !second.has_options && second.options.is_empty() && !second.multi_select
+    let third = form.questions[2]
+    assert third.id == "Custom flag?" && third.header == "Custom flag?" && third.allow_custom && third.is_secret
+    assert !third.has_options && third.options.is_empty()
+    let fourth = form.questions[3]
+    assert fourth.id == "Filtered options?" && fourth.has_options && fourth.options.is_empty()
+}
+
+test "request questions event parses wrapped alternate shape generically" {
+    let payload = r#"{
+        "summary":"Questions",
+        "details":{"wrappedUserInput":{"questions":[
+            {"id":"pick","question":"Pick one?","multiSelect":false,"allowCustom":true,"options":[{"optionId":"one","label":"One"}]},
+            {"header":"Only question","question":"Fallback header?","multiSelect":false,"options":null}
+        ]}}
+    }"#
+    let parsed = request_questions_parse_event(rq_test_open_event("req-wrapped", "tool_user_input", payload))
+    let .Some(event) = parsed else { assert false; return }
+    let .Form(form) = event.kind else { assert false; return }
+    assert form.shape == .WrappedAnswers && form.questions.len() == 2
+    assert form.questions[0].id == "pick" && form.questions[0].header == "Pick one?"
+    assert form.questions[0].allow_custom && form.questions[0].has_options
+    assert form.questions[1].id == "Fallback header?" && form.questions[1].header == "Only question"
+    assert !form.questions[1].has_options && form.questions[1].options.is_empty()
+    let preferred = r#"{"details":{"userInputForm":{"questions":[{"question":"Standard?","options":null}]},"wrappedUserInput":{"questions":[{"question":"Wrapped?","options":null}]}}}"#
+    let chosen = request_questions_parse_event(rq_test_open_event("req-both", "tool_user_input", preferred))
+    let .Some(event2) = chosen else { assert false; return }
+    let .Form(form2) = event2.kind else { assert false; return }
+    assert form2.shape == .AnswersMap && form2.questions[0].question == "Standard?"
+}
+
+test "request questions event defers structured elicitation, plan tools, other categories and bad payloads" {
+    for payload in [
+        r#"{"details":{"structuredElicitation":{"mode":"form","message":"Clarify","requestedSchema":{"type":"object"}}}}"#,
+        r#"{"details":{"mcpElicitation":{"mode":"form","message":"Clarify","requestedSchema":{"type":"object"}}}}"#,
+        r#"{"details":{"acpElicitation":{"mode":"url","message":"Open","url":"https://example.test","elicitationId":"e-1"}}}"#,
+        r#"{"details":{"mode":"form","message":"Direct","requestedSchema":{"type":"object"}}}"#,
+        r#"{"details":{"toolName":"ExitPlanMode","input":{}},"options":[{"optionId":"approve","label":"Approve"}]}"#,
+        r#"{"details":{"toolName":"exit_plan_mode","input":{}},"options":[{"optionId":"approve","label":"Approve"}]}"#,
+        r#"{"details":{"structuredElicitation":{"mode":"form","message":"Clarify","requestedSchema":{"type":"object"}},"userInputForm":{"questions":[{"question":"Ignored?"}]}}}"#,
+    ] {
+        let parsed = request_questions_parse_event(rq_test_open_event("req-deferred", "tool_user_input", payload))
+        assert parsed.is_none()
+    }
+    let valid = r#"{"details":{"userInputForm":{"questions":[{"question":"Kept?"}]}}}"#
+    assert request_questions_parse_event(rq_test_open_event("req-ok", "tool_call_approval", valid)).is_none()
+    assert request_questions_parse_event(rq_test_open_event("", "tool_user_input", valid)).is_none()
+    assert request_questions_parse_event(rq_test_open_event("req-bad", "tool_user_input", "{bad")).is_none()
+    assert request_questions_parse_event(rq_test_open_event("req-null", "tool_user_input", "null")).is_none()
+    let resolved = RuntimeEvent { kind: "request.resolved", thread: "thread-1", request: "req-ok", outcome: "answered" }
+    assert request_questions_parse_event(resolved).is_none()
+    let structured_malformed = r#"{"details":{"structuredElicitation":{"mode":"form","message":"Clarify"},"userInputForm":{"questions":[{"question":"Still parsed?"}]}}}"#
+    let fallback = request_questions_parse_event(rq_test_open_event("req-still", "tool_user_input", structured_malformed))
+    let .Some(fallback_event) = fallback else { assert false; return }
+    let .Form(fallback_form) = fallback_event.kind else { assert false; return }
+    assert fallback_form.questions[0].question == "Still parsed?"
+}
+
+test "request questions event parses option rows, defaults and malformed payloads" {
+    let rows_payload = r#"{"summary":"Options","options":[{"optionId":"first","label":"First","description":"One"},{"label":"Second"},{"label":""},"skip"],"multiSelect":true}"#
+    let parsed = request_questions_parse_event(rq_test_open_event("req-rows", "tool_user_input", rows_payload))
+    let .Some(event) = parsed else { assert false; return }
+    let .Rows(rows) = event.kind else { assert false; return }
+    assert rows.multi_select && !rows.uses_default_options && rows.options.len() == 2
+    assert rows.options[0].id == "first" && rows.options[0].label == "First" && rows.options[0].description == "One"
+    assert rows.options[1].id == "Second" && rows.options[1].label == "Second"
+    for payload in [
+        r#"{"summary":"Options"}"#,
+        r#"{"options":null,"multiSelect":false}"#,
+        r#"{"options":"wrong"}"#,
+        "",
+    ] {
+        let fallback = request_questions_parse_event(rq_test_open_event("req-default", "tool_user_input", payload))
+        let .Some(value) = fallback else { assert false; return }
+        let .Rows(default_rows) = value.kind else { assert false; return }
+        assert default_rows.uses_default_options && !default_rows.multi_select
+        assert default_rows.options.len() == 2
+        assert default_rows.options[0].id == REQUEST_QUESTIONS_DEFAULT_ALLOW_ID
+        assert default_rows.options[1].id == REQUEST_QUESTIONS_DEFAULT_DENY_ID
+    }
+    let empty = request_questions_parse_event(rq_test_open_event("req-empty", "tool_user_input", r#"{"options":[]}"#))
+    let .Some(empty_value) = empty else { assert false; return }
+    let .Rows(empty_rows) = empty_value.kind else { assert false; return }
+    assert !empty_rows.uses_default_options && empty_rows.options.is_empty()
+    let tool_other = request_questions_parse_event(rq_test_open_event("req-tool", "tool_user_input", r#"{"details":{"toolName":"Lookup"},"options":[{"optionId":"a","label":"A"}]}"#))
+    let .Some(tool_value) = tool_other else { assert false; return }
+    let .Rows(tool_rows) = tool_value.kind else { assert false; return }
+    assert tool_rows.options.len() == 1 && tool_rows.options[0].id == "a"
+    let non_object_details = request_questions_parse_event(rq_test_open_event("req-details", "tool_user_input", r#"{"details":"text","options":[{"optionId":"b","label":"B"}]}"#))
+    let .Some(details_value) = non_object_details else { assert false; return }
+    let .Rows(details_rows) = details_value.kind else { assert false; return }
+    assert details_rows.options[0].id == "b"
+}
+
+priv fn rq_test_answer_text(text: str) -> RequestQuestionsAnswer {
+    RequestQuestionsAnswer { kind: .Text, text: text.clone() }
+}
+
+priv fn rq_test_answer_multi(values: Vec<str>) -> RequestQuestionsAnswer {
+    RequestQuestionsAnswer { kind: .Multi, values: values.clone() }
+}
+
+priv fn rq_test_response_question(id: str, multi: bool) -> RequestQuestionsQuestion {
+    RequestQuestionsQuestion {
+        id: id.clone(),
+        header: id.clone(),
+        question: id.clone(),
+        multi_select: multi,
+    }
+}
+
+test "request questions response shape serializes answers maps and wrapped answers in question order" {
+    let form = RequestQuestionsForm {
+        shape: .AnswersMap,
+        questions: [
+            rq_test_response_question("color", false),
+            rq_test_response_question("tags", true),
+            rq_test_response_question("empty", false),
+            rq_test_response_question("missing", false),
+        ],
+    }
+    let answers: Vec<RequestQuestionsAnswerEntry> = [
+        RequestQuestionsAnswerEntry { question_id: "tags", answer: rq_test_answer_multi(["b", "a"]) },
+        RequestQuestionsAnswerEntry { question_id: "color", answer: rq_test_answer_text("blue") },
+        RequestQuestionsAnswerEntry { question_id: "empty", answer: rq_test_answer_text("") },
+    ]
+    let map = request_questions_build_response(form, answers, [], [])
+    assert map == r#"{"answers":{"color":"blue","tags":["b","a"],"empty":""}}"#
+    let wrapped_form = RequestQuestionsForm { shape: .WrappedAnswers, questions: form.questions.clone() }
+    let wrapped = request_questions_build_response(wrapped_form, answers, [], [])
+    assert wrapped == r#"{"answers":{"color":{"answers":["blue"]},"tags":{"answers":["b","a"]},"empty":{"answers":[]},"missing":{"answers":[]}}}"#
+}
+
+test "request questions response shape preserves overrides, custom trimming and duplicate keys" {
+    let form = RequestQuestionsForm {
+        shape: .AnswersMap,
+        questions: [
+            rq_test_response_question("color", false),
+            rq_test_response_question("notes", false),
+            rq_test_response_question("dup", false),
+            rq_test_response_question("other", false),
+            rq_test_response_question("dup", false),
+        ],
+    }
+    let answers: Vec<RequestQuestionsAnswerEntry> = [
+        RequestQuestionsAnswerEntry { question_id: "color", answer: rq_test_answer_text("blue") },
+        RequestQuestionsAnswerEntry { question_id: "notes", answer: rq_test_answer_text("") },
+        RequestQuestionsAnswerEntry { question_id: "dup", answer: rq_test_answer_text("first") },
+        RequestQuestionsAnswerEntry { question_id: "other", answer: rq_test_answer_text("x") },
+        RequestQuestionsAnswerEntry { question_id: "dup", answer: rq_test_answer_text("last") },
+    ]
+    let custom: Vec<RequestQuestionsCustomEntry> = [
+        RequestQuestionsCustomEntry { question_id: "color", text: "  custom  " },
+        RequestQuestionsCustomEntry { question_id: "notes", text: " old " },
+        RequestQuestionsCustomEntry { question_id: "dup", text: "custom-dup" },
+    ]
+    let map = request_questions_build_response(form, answers, custom, [])
+    assert map == r#"{"answers":{"color":"custom","notes":"old","dup":"custom-dup","other":"x"}}"#
+    let override_entry = RequestQuestionsAnswerEntry { question_id: "notes", answer: rq_test_answer_text("revise") }
+    let overridden = request_questions_build_response(form, answers, custom, [override_entry])
+    assert overridden == r#"{"answers":{"color":"custom","notes":"revise","dup":"custom-dup","other":"x"}}"#
+    let blank_custom: Vec<RequestQuestionsCustomEntry> = [RequestQuestionsCustomEntry { question_id: "notes", text: "   " }]
+    let blank_map = request_questions_build_response(form, answers, blank_custom, [])
+    assert blank_map == r#"{"answers":{"color":"blue","notes":"","dup":"last","other":"x"}}"#
+    let wrapped_form = RequestQuestionsForm { shape: .WrappedAnswers, questions: [
+        rq_test_response_question("color", false),
+        rq_test_response_question("tags", true),
+        rq_test_response_question("missing", false),
+    ] }
+    let wrapped_answers: Vec<RequestQuestionsAnswerEntry> = [
+        RequestQuestionsAnswerEntry { question_id: "color", answer: rq_test_answer_text(" blue ") },
+        RequestQuestionsAnswerEntry { question_id: "tags", answer: rq_test_answer_multi(["one"]) },
+    ]
+    let wrapped_custom: Vec<RequestQuestionsCustomEntry> = [RequestQuestionsCustomEntry { question_id: "tags", text: "  two  " }]
+    let wrapped = request_questions_build_response(wrapped_form, wrapped_answers, wrapped_custom, [])
+    assert wrapped == r#"{"answers":{"color":{"answers":[" blue "]},"tags":{"answers":["two"]},"missing":{"answers":[]}}}"#
+    let wrapped_override: Vec<RequestQuestionsAnswerEntry> = [RequestQuestionsAnswerEntry { question_id: "tags", answer: rq_test_answer_text("override") }]
+    let wrapped_overridden = request_questions_build_response(wrapped_form, wrapped_answers, wrapped_custom, wrapped_override)
+    assert wrapped_overridden == r#"{"answers":{"color":{"answers":[" blue "]},"tags":{"answers":["override"]},"missing":{"answers":[]}}}"#
+    assert request_questions_answer_has_value(rq_test_answer_text("value"))
+    assert !request_questions_answer_has_value(rq_test_answer_text("   "))
+    assert request_questions_answer_has_value(rq_test_answer_multi(["a"]))
+    assert !request_questions_answer_has_value(rq_test_answer_multi([]))
+}
+
+test "request questions rows and cancel responses match the host result JSON" {
+    assert request_questions_cancel_response() == r#"{"action":"cancel"}"#
+    assert request_questions_rows_response([]).is_none()
+    assert request_questions_rows_response([""]).is_none()
+    assert request_questions_rows_response(["a"]) == .Some(r#"{"optionId":"a"}"#)
+    assert request_questions_rows_response(["a", "b"]) == .Some(r#"{"optionId":"a","optionIds":["a","b"]}"#)
+    assert request_questions_rows_response(["a\"b"]) == .Some(r#"{"optionId":"a\"b"}"#)
+}

@@ -24,6 +24,21 @@ fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.The
     compact_panel(s,mut v,key,title,colors,spec,false,tone,move dismiss,body)
 }
 
+/// Large review and editor windows use explicit desktop cover dimensions.
+/// Compact browser dialogs continue to own the full viewport.
+fn cover_modal(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
+    move close:Msg,body:(mut ui.View<Msg>)->()) {
+    let width=std.f32.min(1280.0,v.width()*0.96)
+    let height=if v.width()<640.0 {v.height()-32.0} else {std.f32.min(v.height()*0.92,1000.0)}
+    let panel=hero.Panel {width,height,gap:4.0,padding:24.0}
+    modal(s,mut v,key,title,t,panel,move close) {mut v=>
+        if !compact(s.surface,v.width()) && v.decl.find(v.scope_id()) is .Some(i) {
+            v.decl.h[i.to_u64()]=.Fixed(std.f32.max(1.0,height))
+        }
+        body(mut v)
+    }
+}
+
 /// A modal with actions beside its localized heading uses the same
 /// panel, dismissal, focus and keyboard handling as other dialogs.
 pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,

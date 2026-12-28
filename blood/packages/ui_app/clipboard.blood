@@ -31,6 +31,14 @@ pub fn TranscriptSelection.finish(mut selection: TranscriptSelection, serial: u6
 }
 
 pub fn Model.transcript_action(mut s: Model, action: TranscriptAction, mut cmds: ui.Cmds<Msg>) {
+    if s.requests.panel.kind==.Plan && !s.requests.panel.plan.open && !s.explorer.session.active() &&
+        s.can_answer(s.request_ui.generation) && action.for_markdown(REQUEST_MARKDOWN) {
+        let .Some(doc)=std.mem.replace(mut s.request_ui.source,.None) else {return}
+        let copied=markdown_action(mut doc,mut s.selection,s.request_ui.copy_owner,REQUEST_MARKDOWN,s.requests.generation,action)
+        s.request_ui.source=.Some(move doc)
+        if copied {cmds.after(std.time.Duration {ns:1800000000},.Transcript(.Clear(s.selection.serial)))}
+        return
+    }
     if s.explorer.session.active() && !(action is .Clear { .. }) {
         if s.preview_action(action) {
             cmds.after(std.time.Duration {ns:1800000000},.Transcript(.Clear(s.selection.serial)))
@@ -80,22 +88,36 @@ priv fn Model.preview_action(mut s:Model,action:TranscriptAction) -> bool {
     if !s.explorer.session.current(s.connection) || !s.explorer.session.preview() {return false}
     let .Some(doc)=std.mem.replace(mut s.explorer.ui.preview,.None) else {return false}
     defer {s.explorer.ui.preview=.Some(move doc)}
-    let generation=s.explorer.generation
+    markdown_action(mut doc,mut s.selection,s.explorer.ui.preview_owner,EDITOR_MARKDOWN,s.explorer.generation,action)
+}
+
+priv fn TranscriptAction.for_markdown(action:TranscriptAction,which:u64)->bool {
     match action {
-        .Pan {item,revision,block,limit,amount,mode} if item==EDITOR_MARKDOWN && revision==generation => {
+        .Pan {item,..}=>item==which
+        .Wrap {item,..}=>item==which
+        .CopyCode {item,..}=>item==which
+        .CopyLink {item,..}=>item==which
+        _=>false
+    }
+}
+
+priv fn markdown_action(mut doc:state.Markdown,mut selection:TranscriptSelection,owner:str,
+    which:u64,generation:u64,action:TranscriptAction)->bool {
+    match action {
+        .Pan {item,revision,block,limit,amount,mode} if item==which && revision==generation => {
             doc.pan_code(block,limit,amount,mode)
         }
-        .Wrap {item,revision,block} if item==EDITOR_MARKDOWN && revision==generation => doc.wrap_code(block)
-        .CopyCode {item,revision,block} if item==EDITOR_MARKDOWN && revision==generation => {
+        .Wrap {item,revision,block} if item==which && revision==generation => doc.wrap_code(block)
+        .CopyCode {item,revision,block} if item==which && revision==generation => {
             if block>=doc.blocks.len() || doc.blocks[block].kind!=.Code {return false}
-            s.selection.offer(s.explorer.ui.preview_owner,.Some(block),doc.blocks[block].source.clone())
+            selection.offer(owner,.Some(block),doc.blocks[block].source.clone())
             return true
         }
-        .CopyLink {item,revision,block,line,part} if item==EDITOR_MARKDOWN && revision==generation => {
+        .CopyLink {item,revision,block,line,part} if item==which && revision==generation => {
             if block>=doc.blocks.len() || line>=doc.blocks[block].lines.len() {return false}
             let row=doc.blocks[block].lines[line]
             if part>=row.parts.len() || row.parts[part].link.is_empty() {return false}
-            s.selection.offer(s.explorer.ui.preview_owner,.None,row.parts[part].link.clone())
+            selection.offer(owner,.None,row.parts[part].link.clone())
             return true
         }
         _=>()

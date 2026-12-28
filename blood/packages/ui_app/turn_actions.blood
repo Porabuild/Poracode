@@ -74,7 +74,11 @@ pub fn turn_actions(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item,
     let space: f32 = if !item.worked_label.is_empty() { if small { 101.5 } else { 80.0 } } else if reserve || anchor { if small { 48.0 } else { 28.0 } } else { 0.0 }
     if space == 0.0 { return }
     let id = v.scope_id()
-    let visible = (copy && data.latest == .Some(index)) || small || v.hover_within(id)
+    let controls=id.child("time").child("actions")
+    let focus=s.keys.focus
+    let visible = (copy && data.latest == .Some(index)) || (s.surface==.Browser && !s.hover_capable) ||
+        s.hovered_answer==id || v.hover_within(id) ||
+        focus==controls.child("copy").child("action") || focus==controls.child("fork").child("action")
     let side: f32 = if small { 44.0 } else { 24.0 }
     let copied = s.selection.owner == item.id && s.selection.block.is_none()
     let pad = ui.Insets { left:12.0, top:4.0, bottom:15.0 }

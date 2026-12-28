@@ -1,0 +1,232 @@
+namespace state
+
+priv fn rr_open(mut c:Connection,id:str,payload:str,category:str="tool_call_approval")
+    fails {protocol.Rejection,std.json.Bad} {
+    let thread=c.timeline.thread.clone()
+    c.runtime_batch(thread,43,"[{\"type\":\"request.opened\",\"threadId\":\"$thread\",\"requestId\":\"$id\",\"requestType\":\"$category\",\"payload\":$payload}]")?
+}
+
+priv fn rr_peer(mut c:Connection,id:str,seq:u64) fails {protocol.Rejection,std.json.Bad} {
+    let thread=c.timeline.thread.clone()
+    c.runtime_batch(thread,seq,"[{\"type\":\"request.resolved\",\"threadId\":\"$thread\",\"requestId\":\"$id\",\"outcome\":\"declined\"}]")?
+}
+
+priv fn rr_act(mut r:RuntimeRequests,mut c:Connection,a:PromptAction,i:u64=0) -> bool {
+    let selected=Selection {}
+    let generation=r.generation
+    r.action(mut c,mut selected,generation,a,i)
+}
+
+test "request resolution is scoped, ordered, single flight and rolls back an explicit refusal" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let inbox=ComposerInbox {}
+    let r=RuntimeRequests {}
+    rr_open(mut c,"one",r#"{"summary":"Read this file?"}"#)?
+    rr_open(mut c,"two",r#"{"summary":"Write this file?"}"#)?
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.kind==.Approval && r.panel.request=="one" && r.panel.approval.deny==.Some(1)
+    c.scopes=2
+    assert !rr_act(mut r,mut c,.Choose) && c.take().is_none()
+    c.scopes=31
+    assert !rr_act(mut r,mut c,.Choose,2)
+    assert rr_act(mut r,mut c,.Choose,1) && !rr_act(mut r,mut c,.Choose)
+    r.sync(mut c,mut inbox,true)
+    assert !r.panel.visible()
+    let .Some(req)=c.take() else {assert false;return}
+    assert req.method=="POST" && req.operation=="request-resolve" && req.command.is_empty()
+    assert req.path=="/api/threads/thread-fixture-001/requests/resolve"
+    assert req.body==r#"{"requestId":"one","method":"requestPermission","response":{"optionId":"deny"}}"#
+    assert c.accept(req,403,"{}","")
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.request=="one" && r.panel.failed && r.notice==.Refused
+    assert rr_act(mut r,mut c,.Choose)
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.body.contains(r#""optionId":"allow""#)
+    assert c.accept(retry,200,r#"{"ok":true}"#,"")
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.request=="two" && c.requests.len()==1 && c.timeline.requests.len()==1
+    assert c.receipts_idle() && inbox.empty()
+}
+
+test "a peer, repeated id or generation change invalidates both a stale gesture and a queued resolution" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let inbox=ComposerInbox {}
+    let r=RuntimeRequests {}
+    let choice=Selection {}
+    let raw=r#"{"summary":"Permission"}"#
+    rr_open(mut c,"same",raw)?
+    r.sync(mut c,mut inbox,true)
+    let stale=r.generation
+    assert rr_act(mut r,mut c,.Choose)
+    rr_open(mut c,"same",raw)?
+    assert c.take().is_none()
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.request=="same" && r.generation!=stale && !r.panel.failed
+    assert !r.action(mut c,mut choice,stale,.Choose,0)
+    assert rr_act(mut r,mut c,.Choose)
+    let .Some(sent)=c.take() else {assert false;return}
+    rr_peer(mut c,"same",44)?
+    rr_open(mut c,"same",r#"{"summary":"A different approval"}"#)?
+    assert c.accept(sent,200,r#"{"ok":true}"#,"")
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.summary=="A different approval" && !r.panel.failed
+    let generation=r.generation
+    c.epoch+=1
+    assert !r.allowed(c,generation)
+    c.requests.clear()
+    r.sync(mut c,mut inbox,true)
+    assert !r.panel.visible() && c.receipts_idle() && c.take().is_none()
+}
+
+test "form answers are transient, stale step events are refused and the host receives the exact answers map" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let r=RuntimeRequests {}
+    let inbox=ComposerInbox {}
+    let text=r#"{"summary":"Decide","details":{"userInputForm":{"questions":[{"id":"a","question":"Which?","options":[{"optionId":"yes","label":"Yes"}]},{"id":"b","question":"Reason?"}]}}}"#
+    rr_open(mut c,"entry",text,"tool_user_input")?
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.kind==.Questions && r.panel.view.title=="a" && r.panel.view.description=="Which?" && !r.panel.view.advance
+    let generation=r.generation
+    assert !rr_act(mut r,mut c,.Choose,0)
+    assert r.panel.view.title=="b" && r.panel.view.description=="Reason?" && r.generation!=generation
+    assert !r.input(c,generation,"stale")
+    let next=r.generation
+    assert r.input(c,next,"ship")
+    assert !rr_act(mut r,mut c,.Step,0) && r.panel.view.early
+    assert rr_act(mut r,mut c,.Submit)
+    let .Some(req)=c.take() else {assert false;return}
+    assert req.body==r#"{"requestId":"entry","method":"requestPermission","response":{"answers":{"a":"yes","b":"ship"}}}"#
+    assert c.accept(req,403,"{}","")
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.failed && r.panel.view.early
+    assert !rr_act(mut r,mut c,.Step,1) && r.panel.view.text=="ship"
+    assert rr_act(mut r,mut c,.Dismiss)
+    let .Some(cancel)=c.take() else {assert false;return}
+    assert cancel.body==protocol.request_resolution("entry",protocol.request_questions_cancel_response())?
+    rr_peer(mut c,"entry",44)?
+    assert c.accept(cancel,409,"{}","")
+    r.sync(mut c,mut inbox,true)
+    assert !r.panel.visible() && r.held.is_empty() && c.receipts_idle()
+}
+
+test "structured responses and multi-select rows dispatch through the same resolution method" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let r=RuntimeRequests {}
+    let inbox=ComposerInbox {}
+    rr_open(mut c,"multi",r#"{"summary":"Checks","multiSelect":true,"options":[{"optionId":"a","label":"A"},{"optionId":"b","label":"B"}]}"#,"tool_user_input")?
+    let data="{\"summary\":\"Auth\",\"details\":${re_test_question_form()}}"
+    rr_open(mut c,"acp",data,"tool_user_input")?
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.kind==.Rows && !r.panel.view.advance
+    assert !rr_act(mut r,mut c,.Submit) && !rr_act(mut r,mut c,.Choose,1)
+    assert !rr_act(mut r,mut c,.Choose,0) && rr_act(mut r,mut c,.Submit)
+    let .Some(first)=c.take() else {assert false;return}
+    let reply=std.json.Cursor.new(first.body).field("response")?
+    assert reply.field("optionId")?.as_str()?=="b"
+    assert protocol.field_json(reply,"optionIds")?==r#"["b","a"]"#
+    assert c.accept(first,200,r#"{"ok":true}"#,"")
+    r.sync(mut c,mut inbox,true)
+    assert r.panel.kind==.Elicitation && r.panel.view.required && !r.panel.view.advance
+    assert !rr_act(mut r,mut c,.Choose,1) && r.panel.view.key=="q1"
+    assert !rr_act(mut r,mut c,.Choose,0) && r.panel.view.advance
+    assert rr_act(mut r,mut c,.Next)
+    let .Some(second)=c.take() else {assert false;return}
+    let response=std.json.Cursor.new(second.body).field("response")?
+    assert response.field("action")?.as_str()?=="accept"
+    let content=response.field("content")?
+    assert content.field("q0")?.as_str()?=="Log in via browser"
+    assert protocol.field_json(content,"q1")?==r#"["Tests"]"#
+}
+
+test "accepted plans only change the pending composer choice, while revise and deny preserve plan mode" {
+    for id in ["auto","default","allow","revise","deny"] {
+        let c=provide {std.sys.Host} {selection_connection()?}
+        let before=c.workspace.threads[0].config.clone()
+        let r=RuntimeRequests {}
+        let inbox=ComposerInbox {}
+        let choice=Selection {mode:"plan",approval:"previous"}
+        let payload="{\"summary\":\"Plan\",\"details\":{\"toolName\":\"ExitPlanMode\"},\"options\":[{\"optionId\":\"$id\",\"label\":\"Choice\"}]}"
+        rr_open(mut c,"approval",payload,"tool_user_input")?
+        r.sync(mut c,mut inbox,true)
+        let generation=r.generation
+        assert r.panel.kind==.Plan && r.action(mut c,mut choice,generation,.Choose)
+        assert choice.mode==if id=="revise" || id=="deny" {"plan"} else {"agent"}
+        assert choice.approval==if id=="auto" || id=="default" {id} else {"previous"}
+        assert c.workspace.threads[0].config==before
+    }
+}
+
+test "websocket resolution before the receipt cannot queue feedback twice and only definite send failure restores a draft" {
+    for status in [200u64,403u64,599u64] {
+        let c=provide {std.sys.Host} {selection_connection()?}
+        let r=RuntimeRequests {}
+        let inbox=ComposerInbox {}
+        let id=c.timeline.thread.clone()
+        rr_open(mut c,"plan",rpf_payload(rpf_plan()),"tool_user_input")?
+        r.sync(mut c,mut inbox,true)
+        assert r.panel.plan.review_available && !rr_act(mut r,mut c,.Review)
+        assert !rr_act(mut r,mut c,.Line,2)
+        assert !rr_act(mut r,mut c,.ExtendLine,3)
+        let generation=r.generation
+        assert r.review_input(c,generation,true,"Add tests")
+        assert r.review_input(c,generation,false,"Include a rollout")
+        assert rr_act(mut r,mut c,.Revise)
+        let .Some(resolve)=c.take() else {assert false;return}
+        assert resolve.operation=="request-resolve" && resolve.body.contains(r#""optionId":"deny""#)
+        rr_peer(mut c,"plan",44)?
+        r.sync(mut c,mut inbox,true)
+        assert !r.panel.visible() && c.take().is_none()
+        assert c.accept(resolve,200,r#"{"ok":true}"#,"")
+        r.sync(mut c,mut inbox,false)
+        let .Some(send)=c.take() else {assert false;return}
+        assert send.operation=="thread-send" && !send.command.is_empty()
+        let data=std.json.Cursor.new(send.body)
+        let feedback=data.field("prompt")?.as_str()?
+        assert feedback.contains("Add tests") && feedback.contains("Include a rollout") && feedback.contains("Wire it up")
+        assert data.field("userMessageItemId")?.as_str()?==send.command
+        assert c.accept(send,status,if status==200 {r#"{"ok":true}"#} else {"{}"},"")
+        r.sync(mut c,mut inbox,true)
+        r.sync(mut c,mut inbox,true)
+        assert c.take().is_none() && c.receipts_idle()
+        let drafts=inbox.drain(id)
+        if status==403 {assert r.notice==.Draft && drafts.len()==1 && drafts[0][0].content==feedback}
+        else {assert drafts.is_empty()}
+        if status==599 {assert r.notice==.SentUnknown}
+        if status==200 {assert r.notice==.None}
+    }
+}
+
+test "fresh blocked history rebuilds open requests in stable order, stale reads and inactive snapshots cannot resurrect them" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let id=c.timeline.thread.clone()
+    for status in ["needs_approval","working","idle","finished","inactive","error","launching"] {
+        let row=c.workspace.threads[0].clone()
+        row.status=status.clone()
+        row.attention="needs_reply"
+        assert awaiting_answer(row)==(status!="inactive" && status!="error" && status!="launching")
+    }
+    let raw=provide {std.sys.Host} {read_case("thread-history")?}
+    let nested=r#"{"id":"pending_request:q","type":"pending_request","state":"started","payload":{"requestId":"q","requestType":"tool_user_input","payload":{"summary":"Which framework?","multiSelect":false}},"streams":{}}"#
+    c.wall_ms=1792490520123
+    let blocked=raw.replace("\"status\": \"idle\"","\"status\": \"needs_reply\"").replace("\"runtimeItems\": [","\"runtimeItems\": [$nested,")
+    c.read_thread(id)?
+    let .Some(first)=c.take() else {assert false;return}
+    assert c.accept(first,200,blocked,"")
+    assert c.requests.len()==1 && c.requests[0].request=="q" && c.requests[0].message=="Which framework?"
+    assert c.timeline.requests.len()==1
+    assert c.requests[0].received_at==protocol.iso_from_ms(c.wall_ms)
+    c.read_thread(id)?
+    let .Some(read)=c.take() else {assert false;return}
+    rr_peer(mut c,"q",44)?
+    assert c.accept(read,200,blocked,"")
+    assert c.requests.is_empty() && c.timeline.requests.is_empty()
+    c.read_thread(id)?
+    let .Some(last)=c.take() else {assert false;return}
+    rr_open(mut c,"live",r#"{"summary":"Access?"}"#)?
+    assert c.accept(last,200,raw,"")
+    assert c.requests.len()==1 && c.timeline.requests[0].request=="live"
+    c.read_thread(id)?
+    let .Some(fresh)=c.take() else {assert false;return}
+    assert c.accept(fresh,200,raw.replace("\"snapshotSeq\": 42","\"snapshotSeq\": 48"),"")
+    assert c.requests.is_empty() && c.timeline.requests.is_empty()
+}

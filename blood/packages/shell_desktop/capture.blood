@@ -9,6 +9,7 @@ priv struct Shot {
     tree: str = ""
     script: str = ""
     listeners:str=""
+    runtime:str=""
     theme: str
     width: u64
     height: u64
@@ -143,6 +144,23 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                         prime_layout(mut copy,size)?
                         copy.port_action(.Act(state.PortTarget {revision:copy.ports.revision,operation:.Menu,index:0}))
                         if !copy.ports.local_view.menu_open {fail .Bootstrap}
+                    }
+                }
+                "request-approval" | "request-questions" | "request-form" | "request-plan" | "request-review"=>{
+                    let thread=copy.connection.timeline.thread.clone()
+                    let event:Option<protocol.RuntimeEvent> =try protocol.runtime(std.json.Cursor.new(shot.runtime))
+                    let .Some(prompt)=event else {fail .Bootstrap}
+                    if thread!="smoke-fork-source" || prompt.thread!=thread || prompt.kind!="request.opened" ||
+                        prompt.request!="visual-${shot.scene}" {fail .Bootstrap}
+                    let seq=copy.connection.cursor
+                    if (try copy.connection.observe(prompt,seq)).is_err() {fail .Bootstrap}
+                    copy.reconcile()
+                    if !copy.requests.panel.visible() || copy.requests.panel.kind==.Unsupported {fail .Bootstrap}
+                    if shot.scene=="request-review" {
+                        let gen=copy.requests.generation
+                        let _=copy.requests.action(mut copy.connection,mut copy.composer.current.selection,gen,.Review)
+                        copy.reconcile()
+                        if !copy.requests.panel.plan.open {fail .Bootstrap}
                     }
                 }
                 "automations"=>if !copy.automations.open {fail .Bootstrap}

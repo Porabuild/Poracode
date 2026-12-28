@@ -1,0 +1,155 @@
+/// Portable option-row state, keyboard handling and view data for a
+/// user-input request without a form. Single-select activates immediately;
+/// multi-select toggles in insertion order and submits from the shared footer.
+namespace state
+
+/// View data for option rows; `show_submit_footer` is true only for
+/// multi-select rows and `uses_default_options` asks the UI to localize
+/// labels for the canonical allow/deny ids.
+@derive(Eq)
+pub struct RequestQuestionsRowsView {
+    pub active: bool = false
+    pub request_id: str = ""
+    pub thread_id: str = ""
+    pub multi_select: bool = false
+    pub uses_default_options: bool = false
+    pub show_submit_footer: bool = false
+    pub can_submit: bool = false
+    pub selected: Vec<str> = []
+    pub options: Vec<RequestQuestionsOptionView> = []
+}
+
+/// Click, number-shortcut or Enter activation of one option row. Both click
+/// and Enter go through QuestionRows' onSelect, so single-select replies
+/// immediately and multi-select toggles without submitting.
+pub fn request_questions_rows_activate_option(
+    mut s: RequestQuestionsState,
+    option_id: str,
+) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Rows || !(s.rows.options.any { row => row.id==option_id }) { return result }
+    if s.rows.multi_select {
+        if s.rows.selected.contains(option_id) {
+            s.rows.selected.retain { id => id != option_id }
+        } else {
+            s.rows.selected.push(option_id.clone())
+        }
+        s.revision += 1
+        result.changed = true
+        return result
+    }
+    let response = protocol.request_questions_rows_response([option_id.clone()])
+    if response is .Some(exact) { result.response = .Some(exact) }
+    result
+}
+
+/// Shared footer Submit / form submit: multi-select submits its selections in
+/// insertion order; single-select has no footer and no selected state.
+pub fn request_questions_rows_submit(s: RequestQuestionsState) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Rows || s.rows.selected.is_empty() { return result }
+    let response = protocol.request_questions_rows_response(s.rows.selected)
+    if response is .Some(exact) { result.response = .Some(exact) }
+    result
+}
+
+/// Keyboard handling for option rows, mirroring optionKeyboard,
+/// QuestionOptions' Enter handler and QuestionStepForm's capture rules.
+pub fn request_questions_rows_key(
+    mut s: RequestQuestionsState,
+    key: RequestQuestionsKeyEvent,
+    target: RequestQuestionsTarget,
+    target_row: Option<u64>,
+    focused_row: Option<u64>,
+    disabled: bool,
+) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Rows { return result }
+    let rows: Vec<RequestQuestionsKeyboardRow> = []
+    for _ in 0..s.rows.options.len() {
+        rows.push(RequestQuestionsKeyboardRow { is_custom: false, disabled: disabled })
+    }
+    if !disabled {
+        let option_result = request_questions_option_key(key, rows, focused_row, target)
+        if option_result.handled {
+            result.handled = true
+            result.prevent_default = option_result.prevent_default
+            result.stop_propagation = option_result.stop_propagation
+            if option_result.activate_row is .Some(row_index) {
+                if row_index < s.rows.options.len() {
+                    let action = request_questions_rows_activate_option(mut s, s.rows.options[row_index].id.clone())
+                    result.changed = action.changed
+                    result.response = action.response
+                    result.focus = .OptionRow(row_index)
+                }
+            } else if option_result.focus_row is .Some(row_index) {
+                result.focus = .OptionRow(row_index)
+            }
+            return result
+        }
+    }
+    if target == .EnterLocal { return result }
+    if key.key == "Enter" && (key.shift || key.alt || key.ctrl || key.meta) {
+        result.handled = true
+        result.stop_propagation = true
+        result.prevent_default = !(key.shift && rq_target_is_textarea(target))
+        return result
+    }
+    if !request_questions_is_step_enter(key) { return result }
+    if target == .OptionRow {
+        if disabled { return result }
+        let .Some(row_index) = target_row else { return result }
+        if row_index >= s.rows.options.len() { return result }
+        result.handled = true
+        result.prevent_default = true
+        result.stop_propagation = true
+        let action = request_questions_rows_activate_option(mut s, s.rows.options[row_index].id.clone())
+        result.changed = action.changed
+        result.response = action.response
+        result.focus = .OptionRow(row_index)
+        return result
+    }
+    if rq_target_is_excluded_button(target) { return result }
+    result.handled = true
+    result.prevent_default = true
+    result.stop_propagation = true
+    if disabled { return result }
+    let submitted = request_questions_rows_submit(s)
+    result.response = submitted.response
+    result
+}
+
+/// Project option rows with stable option order and insertion-ordered selection.
+pub fn request_questions_rows_view(s: RequestQuestionsState) -> RequestQuestionsRowsView {
+    let view = RequestQuestionsRowsView {}
+    if s.mode != .Rows { return view }
+    view.active = true
+    view.request_id = s.request_id.clone()
+    view.thread_id = s.thread_id.clone()
+    view.multi_select = s.rows.multi_select
+    view.uses_default_options = s.rows.uses_default_options
+    view.show_submit_footer = s.rows.multi_select
+    view.can_submit = !s.rows.selected.is_empty()
+    for item in s.rows.selected { view.selected.push(item.clone()) }
+    let tab_index = 0u64
+    let tab_found = false
+    for i in 0..s.rows.options.len() {
+        if !tab_found && s.rows.selected.contains(s.rows.options[i].id) {
+            tab_index = i
+            tab_found = true
+        }
+    }
+    for i in 0..s.rows.options.len() {
+        let option = s.rows.options[i].clone()
+        let selected = s.rows.multi_select && s.rows.selected.contains(option.id)
+        view.options.push(RequestQuestionsOptionView {
+            id: option.id,
+            label: option.label,
+            description: option.description,
+            selected,
+            tab_stop: i == tab_index,
+            option_index: i,
+        })
+    }
+    move view
+}

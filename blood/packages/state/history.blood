@@ -48,6 +48,7 @@ pub fn history(text: str, seed: str) -> Timeline fails { std.json.Bad, protocol.
     t.seq = root.field("snapshotSeq")?.as_u64()?
     t.cut = t.seq
     t.last_error = row.error.clone()
+    t.awaiting=awaiting_answer(row)
     t.tasks = protocol.field_json(root, "backgroundTasks")?
     t.history_cursor = protocol.field_json(root, "runtimeNextCursor")?
     t.context = protocol.field_json(root, "contextUsage")?

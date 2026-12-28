@@ -161,13 +161,30 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
 pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.requests.panel.visible() && mods==0 && !s.model.requests.panel.plan.open {
+        let focused=s.surface.win.focused()
+        let role=s.model.request_role(focused)
+        let digit=code==0 && bytes.len()==1 && bytes[0]>=49 && bytes[0]<=57
+        let arrow=code>=63232 && code<=63235
+        let navigation=arrow || code==63273 || code==63275
+        let option=role==.Choice || role==.Approval || role==.Footer
+        if (option && (navigation || digit || code==13)) || (role==.Tab && navigation) ||
+            (focused==s.model.request_answer_id() && s.model.requests.panel.view.custom_entry &&
+                (code==63232 || code==63233)) {
+            let key=if digit {ui.KeyIn.Char(bytes[0].to_u32())} else {ui.engine.mac_key(code.to_i32())}
+            s.surface.win.input(mut s.model,.Key {key,mods:ui.Mods {}})
+            invalidate_frame(mut s)
+            return true
+        }
+    }
     if code==13 && (mods==1 || mods==8) {
         let focused=s.surface.win.focused()
         if s.surface.win.field_route(focused).is_some() {
             let commit=ui_app.is_commit_field(focused.bits)
             let memory=focused==ui_app.memory_editor_id() && s.model.memory_page.state.editor.is_some() &&
                 !s.model.memory_page.state.saving_editor
-            if commit || memory || s.model.git.is_note_field(focused) {
+            let review=s.model.requests.panel.plan.open && s.model.request_edit_id(focused)==.Some(.Comment)
+            if commit || memory || review || s.model.git.is_note_field(focused) {
                 if !commit || ui_app.can_commit(s.model) {
                     s.surface.win.input(mut s.model,.Key {key:.Enter,mods:ui.engine.mac_mods(mods)})
                     invalidate_frame(mut s)
@@ -228,6 +245,7 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     let dark = (bits & 1u32) != 0
     let wrap = (bits & 2u32) != 0
     let coarse = (bits & 4u32) != 0
+    let hover = (bits & 8u32) != 0
     let size = (bits >> 8u32).to_f32()
     if size < 8.0 || size > 20.0 { return false }
     let had_wrap = s.model.code_wrap
@@ -235,6 +253,9 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     let had_size = s.model.chat_size
     s.model.appearance_ui.system_dark = dark
     s.model.coarse_pointer = coarse
+    let changed_hover=s.model.hover_capable!=hover
+    s.model.hover_capable=hover
+    if changed_hover {s.model.hovered_answer=ui.Id.none()}
     s.model.chat_size = size
     s.model.code_wrap = wrap
     let before_bg = s.model.theme.background.packed()
@@ -243,7 +264,7 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     s.model.apply_theme()
     let next=s.model.theme
     let changed = before_dark != next.is_dark() || before_bg != next.background.packed() ||
-        before_accent != next.accent.packed() || had_wrap != wrap || had_coarse != coarse ||
+        before_accent != next.accent.packed() || had_wrap != wrap || had_coarse != coarse || changed_hover ||
         had_size != size
     if had_wrap != wrap {
         for item in mut s.model.connection.timeline.items {

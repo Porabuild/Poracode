@@ -1,0 +1,44 @@
+namespace state
+
+/// Match thread attention without turning a stopped or failed process into
+/// an actionable request, even if an old attention flag remains on disk.
+fn awaiting_answer(thread:Thread) -> bool {
+    if thread.archived || thread.status=="error" ||
+        thread.status=="inactive" || thread.status=="launching" {return false}
+    thread.status=="needs_approval" || thread.status=="needs_reply" ||
+        thread.attention=="needs_approval" || thread.attention=="needs_reply"
+}
+
+/// A snapshot can recover an unresolved prompt on reload. Live messages or
+/// a resolution receipt that overtook the read always win. On duplicate ids
+/// update the value in place without moving its original position.
+fn Connection.restore_requests(mut c:Connection,t:Timeline) fails {protocol.Rejection} {
+    let i=c.control(t.thread)?
+    if c.controls[i].request_seq>t.cut {return}
+    if !t.awaiting {
+        let started=c.history_opened
+        c.requests.retain {p=>p.thread!=t.thread || p.opened>started}
+        return
+    }
+    if c.history_prompt_changed || (c.requests.any {p=>p.thread==t.thread}) {return}
+    let found:Vec<protocol.RuntimeEvent>=[]
+    let seen=std.OrderedMap.new<str,u64>()
+    for item in t.items {
+        if item.status=="completed" || !item.kind.contains("request") {continue}
+        let parsed:Option<protocol.RuntimeEvent> =try protocol.request_preview(t.thread,protocol.RequestItem {item_type:item.kind.clone(),status:item.status.clone(),data:item.payload.clone()})
+        let .Some(event)=parsed else {continue}
+        if seen.get_view(event.request) is .Some(slot) {found[slot]=move event}
+        else {
+            if found.len()>=1024 || found.len()+c.requests.len()>=4096 {fail .Limit}
+            seen.insert(event.request.clone(),found.len())
+            found.push(move event)
+        }
+    }
+    for event in found {c.observe(event,t.cut)?}
+}
+
+fn Connection.note_prompt_change(mut c:Connection,thread:str,seq:u64) fails {protocol.Rejection} {
+    let index=c.control(thread)?
+    c.controls[index].request_seq=std.num.max(c.controls[index].request_seq,seq)
+    if c.timeline.loading && thread==c.timeline.thread {c.history_prompt_changed=true}
+}

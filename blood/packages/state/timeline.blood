@@ -39,6 +39,7 @@ pub struct Timeline {
     pub items: Vec<Item> = []
     pub turns: Vec<Turn> = []
     pub requests: Vec<protocol.RuntimeEvent> = []
+    pub awaiting:bool=false
     pub context: str = ""
     pub usage: str = ""
     pub tasks: str = ""
@@ -235,7 +236,7 @@ pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.jso
     match e.kind {
         "item.started" | "item.updated" | "item.completed" | "content.delta" => apply_item(mut t, e)?
         "session.started" => t.open_turn = e.turn.clone()
-        "session.exited" => t.open_turn = ""
+        "session.exited" => {t.open_turn = ""; t.requests.clear()}
         "turn.started" => { t.open_turn = e.turn.clone(); t.turn_state = "" }
         "turn.completed" => {
             if t.open_turn.is_empty() || t.open_turn == e.turn {

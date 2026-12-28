@@ -1,0 +1,160 @@
+/// Exact host result JSON for user-input question forms and option rows.
+/// This file produces only the `response` payload, never the outer
+/// request-resolution command.
+namespace protocol
+
+priv struct RqResponseSlot {
+    key: str
+    has: bool = false
+    value: str = ""
+}
+
+priv fn rq_answer_for(entries: Vec<RequestQuestionsAnswerEntry>, question_id: str) -> Option<RequestQuestionsAnswer> {
+    let found: Option<RequestQuestionsAnswer> = .None
+    for entry in entries {
+        if entry.question_id == question_id { found = .Some(entry.answer.clone()) }
+    }
+    found
+}
+
+priv fn rq_custom_for(entries: Vec<RequestQuestionsCustomEntry>, question_id: str) -> Option<str> {
+    let found: Option<str> = .None
+    for entry in entries {
+        if entry.question_id == question_id { found = .Some(entry.text.clone()) }
+    }
+    found
+}
+
+priv fn rq_encode_string_list(values: Vec<str>) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(values[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv fn rq_wrapped_json(values: Vec<str>) -> str {
+    "{\"answers\":${rq_encode_string_list(values)}}"
+}
+
+priv fn rq_set_slot(mut slots: Vec<RqResponseSlot>, key: str, value: Option<str>) {
+    match value {
+        .Some(fragment) => {
+            for i in 0..slots.len() {
+                if slots[i].key == key {
+                    slots[i].has = true
+                    slots[i].value = fragment.clone()
+                    return
+                }
+            }
+            slots.push(RqResponseSlot { key: key.clone(), has: true, value: fragment.clone() })
+        }
+        .None => {
+            for i in 0..slots.len() {
+                if slots[i].key == key {
+                    slots[i].has = false
+                    slots[i].value = ""
+                    return
+                }
+            }
+            slots.push(RqResponseSlot { key: key.clone(), has: false, value: "" })
+        }
+    }
+}
+
+/// True when an answer carries a nonblank value the host accepts: direct text
+/// trims to nonempty, and a multi-select answer has at least one selection.
+pub fn request_questions_answer_has_value(answer: RequestQuestionsAnswer) -> bool {
+    if answer.kind == .Multi { return !answer.values.is_empty() }
+    !trim_js(answer.text).is_empty()
+}
+
+/// Build the exact host result JSON for a question form. Questions are emitted
+/// in form order, duplicate question ids keep their first position, custom
+/// answers trim like JavaScript and override entries exclude custom answers
+/// for the same question id. Overrides are applied for auto-submission.
+pub fn request_questions_build_response(
+    form: RequestQuestionsForm,
+    answers: Vec<RequestQuestionsAnswerEntry>,
+    custom_answers: Vec<RequestQuestionsCustomEntry>,
+    overrides: Vec<RequestQuestionsAnswerEntry>,
+) -> str {
+    let slots: Vec<RqResponseSlot> = []
+    for question in form.questions {
+        let id = question.id.clone()
+        let override_answer = rq_answer_for(overrides, id)
+        let has_override = override_answer.is_some()
+        let custom_text = ""
+        if !has_override {
+            if rq_custom_for(custom_answers, id) is .Some(text) {
+                custom_text = trim_js(text)
+            }
+        }
+        let slot_value: Option<str> = .None
+        if !custom_text.is_empty() {
+            if form.shape == .AnswersMap {
+                slot_value = .Some(std.json.encode(custom_text))
+            } else {
+                let values: Vec<str> = [custom_text]
+                slot_value = .Some(rq_wrapped_json(values))
+            }
+        } else {
+            let answer = if has_override { override_answer } else { rq_answer_for(answers, id) }
+            if form.shape == .AnswersMap {
+                if answer is .Some(value) {
+                    if value.kind == .Multi {
+                        slot_value = .Some(rq_encode_string_list(value.values))
+                    } else {
+                        slot_value = .Some(std.json.encode(value.text))
+                    }
+                }
+            } else {
+                let values: Vec<str> = []
+                if answer is .Some(value) {
+                    if value.kind == .Multi {
+                        for item in value.values { values.push(item.clone()) }
+                    } else if !value.text.is_empty() {
+                        values.push(value.text.clone())
+                    }
+                }
+                slot_value = .Some(rq_wrapped_json(values))
+            }
+        }
+        rq_set_slot(mut slots, id, slot_value)
+    }
+    let out = "{\"answers\":{"
+    let first = true
+    for i in 0..slots.len() {
+        if slots[i].has {
+            if !first { out.push(",") }
+            first = false
+            out.push(std.json.encode(slots[i].key))
+            out.push(":")
+            out.push(slots[i].value.clone())
+        }
+    }
+    out.push("}}")
+    out
+}
+
+/// Exact dismissal result for a question form.
+pub fn request_questions_cancel_response() -> str {
+    r#"{"action":"cancel"}"#
+}
+
+/// Exact host result JSON for selected option rows: the first option id is
+/// always `optionId`, and multi-select replies include `optionIds`.
+pub fn request_questions_rows_response(option_ids: Vec<str>) -> Option<str> {
+    if option_ids.is_empty() { return .None }
+    if option_ids[0].is_empty() { return .None }
+    let out = "{\"optionId\":"
+    out.push(std.json.encode(option_ids[0]))
+    if option_ids.len() > 1 {
+        out.push(",\"optionIds\":")
+        out.push(rq_encode_string_list(option_ids))
+    }
+    out.push("}")
+    .Some(out)
+}

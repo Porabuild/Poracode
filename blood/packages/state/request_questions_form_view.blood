@@ -1,0 +1,171 @@
+/// View projection for the portable user-input question form: header/title,
+/// option rows, step tabs, footer gates and focus targets derived from state.
+namespace state
+
+/// One view option: `option_index` is zero-based; the inline custom row is
+/// row index options.len() and its marker/number is options.len()+1.
+@derive(Eq)
+pub struct RequestQuestionsOptionView {
+    pub id: str
+    pub label: str
+    pub description: str = ""
+    pub selected: bool = false
+    pub tab_stop: bool = false
+    pub option_index: u64 = 0
+}
+
+/// One step tab view. A label stays visible even after the step is answered.
+@derive(Eq)
+pub struct RequestQuestionsStepView {
+    pub id: str
+    pub label: str
+    pub answered: bool = false
+    pub active: bool = false
+    pub tab_stop: bool = false
+}
+
+/// Everything the form view needs without recomputing answer rules.
+@derive(Eq)
+pub struct RequestQuestionsFormView {
+    pub active: bool = false
+    pub request_id: str = ""
+    pub thread_id: str = ""
+    pub active_question_id: str = ""
+    pub header: str = ""
+    pub question: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub has_distinct_header: bool = false
+    pub is_secret: bool = false
+    pub multi_select: bool = false
+    pub has_options: bool = false
+    pub allow_custom: bool = false
+    pub input_kind: RequestQuestionsFieldKind = .Text
+    pub active_index: u64 = 0
+    pub question_count: u64 = 0
+    pub is_last_step: bool = false
+    pub all_answered: bool = false
+    pub active_answered: bool = false
+    pub can_advance: bool = false
+    pub can_submit: bool = false
+    pub show_early_submit: bool = false
+    pub show_steps: bool = false
+    pub custom_answer: str = ""
+    pub answer_text: str = ""
+    pub answer_selected: Vec<str> = []
+    pub options: Vec<RequestQuestionsOptionView> = []
+    pub steps: Vec<RequestQuestionsStepView> = []
+}
+
+priv fn rq_option_selected(multi_select: bool, answer: Option<protocol.RequestQuestionsAnswer>, option_id: str) -> bool {
+    if answer is .Some(value) {
+        if multi_select {
+            return value.kind == .Multi && value.values.contains(option_id)
+        }
+        return value.kind == .Text && value.text == option_id
+    }
+    false
+}
+
+/// First enabled control the step layout moves focus to after a step change.
+pub fn request_questions_step_focus(s: RequestQuestionsState) -> RequestQuestionsFocusControl {
+    if s.mode != .Form { return .None }
+    let .Some(question) = rq_form_active_question(s) else { return .None }
+    if question.has_options {
+        if question.options.len() == 0 { return .CustomRow }
+        let answer = rq_form_answer(s, question.id)
+        let tab_index = 0u64
+        let found = false
+        for i in 0..question.options.len() {
+            if !found && rq_option_selected(question.multi_select, answer, question.options[i].id) {
+                tab_index = i
+                found = true
+            }
+        }
+        return .OptionRow(tab_index)
+    }
+    if question.is_secret { return .SecretTextField }
+    .TextArea
+}
+
+/// Project the full active form view. `input_kind` is the masking contract:
+/// SecretText must bind to a password input and its raw value must never be
+/// rendered as text or logged.
+pub fn request_questions_form_view(s: RequestQuestionsState) -> RequestQuestionsFormView {
+    let view = RequestQuestionsFormView {}
+    if s.mode != .Form || s.form.questions.is_empty() { return view }
+    let .Some(question) = rq_form_active_question(s) else { return view }
+    view.active = true
+    view.request_id = s.request_id.clone()
+    view.thread_id = s.thread_id.clone()
+    view.active_question_id = question.id.clone()
+    view.header = question.header.clone()
+    view.question = question.question.clone()
+    view.has_distinct_header = !question.header.is_empty() && question.header != question.question
+    view.title = if view.has_distinct_header { question.header.clone() } else { question.question.clone() }
+    view.description = if view.has_distinct_header { question.question.clone() } else { "" }
+    view.is_secret = question.is_secret
+    view.multi_select = question.multi_select
+    view.has_options = question.has_options
+    view.allow_custom = question.allow_custom
+    view.input_kind = if question.has_options {
+        .Options
+    } else if question.is_secret {
+        .SecretText
+    } else {
+        .Text
+    }
+    view.active_index = s.form.active_index
+    view.question_count = s.form.questions.len()
+    view.is_last_step = s.form.active_index >= s.form.questions.len() - 1
+    view.all_answered = request_questions_form_all_answered(s)
+    view.active_answered = rq_question_answered(s, question)
+    view.can_advance = view.active_answered
+    view.can_submit = if view.is_last_step { view.all_answered } else { view.active_answered }
+    view.show_early_submit = !view.is_last_step && view.all_answered
+    view.custom_answer = rq_form_custom(s, question.id)
+    let answer = rq_form_answer(s, question.id)
+    if answer is .Some(value) {
+        if value.kind == .Text {
+            view.answer_text = value.text.clone()
+        } else {
+            for item in value.values { view.answer_selected.push(item.clone()) }
+        }
+    }
+    if question.has_options {
+        let tab_index = 0u64
+        let tab_found = false
+        for i in 0..question.options.len() {
+            if !tab_found && rq_option_selected(question.multi_select, answer, question.options[i].id) {
+                tab_index = i
+                tab_found = true
+            }
+        }
+        for i in 0..question.options.len() {
+            let option = question.options[i].clone()
+            let option_id = option.id.clone()
+            let selected = rq_option_selected(question.multi_select, answer, option_id)
+            view.options.push(RequestQuestionsOptionView {
+                id: option.id,
+                label: option.label,
+                description: option.description,
+                selected,
+                tab_stop: i == tab_index,
+                option_index: i,
+            })
+        }
+    }
+    view.show_steps = s.form.questions.len() > 1
+    for i in 0..s.form.questions.len() {
+        let item = s.form.questions[i].clone()
+        let answered = rq_question_answered(s, item)
+        view.steps.push(RequestQuestionsStepView {
+            id: item.id,
+            label: item.header,
+            answered,
+            active: i == s.form.active_index,
+            tab_stop: i == s.form.active_index,
+        })
+    }
+    view
+}

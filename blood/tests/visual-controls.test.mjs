@@ -26,7 +26,7 @@ await test("the control tree follows the browser's real fixed, transformed and s
   <div class="clip">
     <div class="sheet">
       <button>File <span>Attach</span></button>
-      <button>Plan</button>
+      <button><span aria-hidden="true">1</span> Plan</button>
       <div class="scroll"><button>Memory</button><button>Plugins</button><button>MCP Servers</button></div>
     </div>
   </div>
@@ -52,6 +52,8 @@ await test("the control tree follows the browser's real fixed, transformed and s
     rows.filter((el) => el.role === "button").map(({ label, x, y, w, h }) => [label, x, y, w, h]);
   const react = await capture(true, "reference");
   assert.deepEqual(fields(react), expected);
+  assert.equal(react.find((e) => e.label === "Plan").text, "1 Plan");
+  assert.equal(await page.getByRole("button", { name: "Plan", exact: true }).count(), 1);
   assert.equal(react.find((e) => e.role === "textbox").label, "Private field");
   await page.evaluate(() => {
     const overlay = document.querySelector(".clip");

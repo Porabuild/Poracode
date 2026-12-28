@@ -3,8 +3,10 @@ namespace ui_app
 /// File previews keep a separate document generation, unrelated to the
 /// snapshot revision or real message positions in the chat timeline.
 const EDITOR_MARKDOWN:u64=std.u64.MAX
+const REQUEST_MARKDOWN:u64=std.u64.MAX-1
 
 priv fn rich_revision(s:Model,item:u64) -> u64 {
+    if item==REQUEST_MARKDOWN {return s.requests.generation}
     if item==EDITOR_MARKDOWN {s.explorer.generation} else {s.connection.timeline.revision}
 }
 
@@ -22,13 +24,21 @@ priv fn code_ink(t: hero.theme.Theme, tone: state.Highlight) -> hero.core.RgbaCo
     }
 }
 
+// Dock requests inherit the 12pt surrounding label. Chat headings are
+// relative to the selected body size in both the timeline and the dock.
+priv fn markdown_base(s:Model,item:u64) -> f32 {
+    if item==REQUEST_MARKDOWN {12.0} else {s.chat_size}
+}
+
+priv fn heading_size(base:f32,level:u64) -> f32 {
+    match level {1=>base*1.35,2=>base*1.22,3=>base*1.05,_=>base}
+}
+
 priv fn rich_font(piece: state.RichPiece, heading: u64, base: f32) -> ui.Font {
     let face = if piece.monospace { ui.FACE_MONO } else if piece.strong || heading > 0 { ui.FACE_SEMIBOLD }
         else if piece.emphasis { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
-    let size: f32 = if piece.monospace { base * 0.875 } else {
-        match heading { 1 => base + 10.0, 2 => base + 6.0, 3 => base + 3.0, 4 => base + 1.0, _ => base }
-    }
-    ui.Font { size_pt:size, face, explicit_face:true, line_height: if piece.monospace { 17.0 } else { size + 6.0 } }
+    let size: f32 = if piece.monospace { base * 0.875 } else {heading_size(base,heading)}
+    ui.Font { size_pt:size, face, explicit_face:true, line_height: if heading!=0 {size*1.3} else {size*1.375} }
 }
 
 priv fn piece_style(t: hero.theme.Theme, part: state.RichPiece, code: bool, face: ui.Font) -> ui.Style {
@@ -84,9 +94,9 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
 /// even when a preceding inline run wraps at a different viewport width.
 priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: state.RichBlock, spec: SourceLine) -> u64 {
     let code = block.kind == .Code
-    let height: f32 = if code { s.chat_size * 0.875 * 1.375 } else {
-        match block.level { 1 => s.chat_size + 18.0, 2 => s.chat_size + 13.0, 3 => s.chat_size + 10.0, _ => s.chat_size * 1.375 }
-    }
+    let base=markdown_base(s,spec.item)
+    let height: f32 = if code {base*0.875*1.375}
+        else if block.level>0 {heading_size(base,block.level)*1.3} else {base*1.375}
     let row = ui.Box { h:.Fixed(height), align:.Center }
     let ordinal = 0u64
     let group = v.open_row_ix(ordinal, row)
@@ -96,7 +106,7 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
     let skip = if code && !block.wrap { std.num.min(block.left,spec.pan_limit) } else { 0u64 }
     for i in 0..line.parts.len() {
         let part = line.parts[i]
-        let face = rich_font(part,block.level,s.chat_size)
+        let face = rich_font(part,block.level,base)
         let style = v.style(piece_style(s.theme,part,code,face))
         let text = part.text
         let start = 0u64
@@ -166,7 +176,7 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
     let t = s.theme
     let small = compact(s.surface, v.width())
     let side: f32 = if small || (s.surface != .Desktop && s.coarse_pointer) { 44.0 } else { 24.0 }
-    let size = s.chat_size * 0.875
+    let size = markdown_base(s,item) * 0.875
     let inset = size * 0.25
     // The full hit target determines the minimum height. Keep a short
     // body centered under the same box as the two pinned actions.
@@ -174,10 +184,11 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
     let body_width = std.f32.max(1.0,width - 2.0 - size)
     let revision = rich_revision(s,item)
     let available = std.f32.max(1.0,body_width - 2.0 * side)
-    let limit = block.longest.saturating_sub((available / (s.chat_size * 0.525)).to_u64())
+    let limit = block.longest.saturating_sub((available / (size * 0.6)).to_u64())
     let copied = s.selection.block==.Some(index) && (if item==EDITOR_MARKDOWN {
         s.selection.owner==s.explorer.ui.preview_owner
-    } else {item<s.connection.timeline.items.len() && s.selection.owner==s.connection.timeline.items[item].id})
+    } else if item==REQUEST_MARKDOWN {s.selection.owner==s.request_ui.copy_owner}
+    else {item<s.connection.timeline.items.len() && s.selection.owner==s.connection.timeline.items[item].id})
     let bg = ui.Style {
         bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true
         border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.06))), border_w:1.0
@@ -258,13 +269,17 @@ priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, 
 }
 
 pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item: u64, width: f32) {
+    let base=markdown_base(s,item)
     for index in 0..doc.blocks.len() {
         let block = doc.blocks[index]
-        let indent = block.indent.to_f32() * s.chat_size * 1.5 + block.depth.to_f32() * 14.0
+        let indent = block.indent.to_f32() * base * 1.5 + block.depth.to_f32() * 14.0
         let gap: f32 = if index == 0 { 0.0 }
+            else if block.kind==.Heading {
+                std.f32.max(heading_size(base,block.level)*0.6,if doc.blocks[index-1].tight {base*0.75} else {0.0})
+            } else if doc.blocks[index-1].kind==.Heading {heading_size(base,doc.blocks[index-1].level)*0.2}
             else if block.tight && doc.blocks[index - 1].tight {
-                if block.marker.ends_with(".") { s.chat_size * 0.3 } else { s.chat_size * 0.1 }
-            } else if doc.blocks[index - 1].tight { s.chat_size * 0.75 + 1.0 }
+                if block.marker.ends_with(".") { base * 0.3 } else { base * 0.1 }
+            } else if doc.blocks[index - 1].tight { base * 0.75 + 1.0 }
             else if block.tight { 16.0 } else { 12.0 }
         let length = std.f32.max(1.0,width - indent)
         v.col_at("markdown",index,ui.Box { pad:ui.Insets { top:gap } }) { mut v =>
@@ -277,7 +292,7 @@ pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item:
                     v.row("paragraph",ui.Box { pad:ui.Insets { left },align:.Start }) { mut v =>
                         if !block.marker.is_empty() {
                             hero.text(mut v,"marker",block.marker,s.theme,hero.Text {
-                                size:s.chat_size + 2.0,width:.Fixed(18.0),line_height:s.chat_size * 1.375,align:.Center
+                                size:base + 2.0,width:.Fixed(18.0),line_height:base * 1.375,align:.Center
                             })
                         }
                         v.col("lines",ui.Box {}) { mut v =>

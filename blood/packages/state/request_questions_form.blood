@@ -1,0 +1,348 @@
+/// Portable state, actions and keyboard handling for the user-input question
+/// form. Answers exist only inside this state and the host result JSON built
+/// from it; nothing is logged.
+namespace state
+
+/// Which control the active question renders; SecretText must bind to a
+/// password input and never be rendered as plain text or logged.
+@derive(Copy, Eq)
+pub enum RequestQuestionsFieldKind {
+    Options
+    SecretText
+    Text
+}
+
+/// Control that receives focus after a step change in the view adapter.
+@derive(Copy, Eq)
+pub enum RequestQuestionsFocusControl {
+    None
+    OptionRow(u64)
+    CustomRow
+    SecretTextField
+    TextArea
+}
+
+priv fn rq_answer_is_exact_empty(answer: protocol.RequestQuestionsAnswer) -> bool {
+    if answer.kind == .Multi { return answer.values.is_empty() }
+    answer.text.is_empty()
+}
+
+priv fn rq_form_all_answered_with_override(s: RequestQuestionsState, question_id: str, option_id: str) -> bool {
+    if protocol.trim_js(option_id).is_empty() { return false }
+    for i in 0..s.form.questions.len() {
+        let question = s.form.questions[i].clone()
+        if question.id == question_id { continue }
+        if !rq_question_answered(s, question) { return false }
+    }
+    true
+}
+
+/// Store one direct free-text answer. A repeated equal string leaves the state
+/// unchanged.
+pub fn request_questions_form_set_direct(mut s: RequestQuestionsState, question_id: str, value: str) -> bool {
+    if s.mode != .Form { return false }
+    if rq_form_answer(s, question_id) is .Some(existing) {
+        if existing.kind == .Text && existing.text == value { return false }
+    }
+    rq_set_answer(mut s, question_id, protocol.RequestQuestionsAnswer { kind: .Text, text: value.clone() })
+    s.revision += 1
+    true
+}
+
+/// Store an inline custom answer. Any nonempty custom text clears a selected
+/// option or list, matching the exclusive choice/custom rule.
+pub fn request_questions_form_set_custom(mut s: RequestQuestionsState, question_id: str, value: str) -> bool {
+    if s.mode != .Form { return false }
+    rq_set_custom(mut s, question_id, value)
+    if !value.is_empty() {
+        let existing = rq_form_answer(s, question_id)
+        let existing_empty = false
+        if existing is .Some(answer) { existing_empty = rq_answer_is_exact_empty(answer) }
+        if existing is .None || !existing_empty {
+            let multi = false
+            if rq_form_question_by_id(s, question_id) is .Some(question) { multi = question.multi_select }
+            let empty = if multi {
+                protocol.RequestQuestionsAnswer { kind: .Multi }
+            } else {
+                protocol.RequestQuestionsAnswer { kind: .Text, text: "" }
+            }
+            rq_set_answer(mut s, question_id, empty)
+        }
+    }
+    s.revision += 1
+    true
+}
+
+/// Select one option for a single-select question, clear truthy custom text and
+/// advance to the next step (clamped to the last step).
+pub fn request_questions_form_select_single(mut s: RequestQuestionsState, question_id: str, option_id: str) {
+    if s.mode != .Form { return }
+    rq_set_answer(mut s, question_id, protocol.RequestQuestionsAnswer { kind: .Text, text: option_id.clone() })
+    rq_clear_custom_if_truthy(mut s, question_id)
+    let count = s.form.questions.len()
+    if count > 0 {
+        let next = s.form.active_index + 1
+        s.form.active_index = if next < count { next } else { count - 1 }
+    }
+    s.revision += 1
+}
+
+/// Toggle one option in a multi-select answer, preserving selection order and
+/// clearing truthy custom text without advancing.
+pub fn request_questions_form_toggle_multi(mut s: RequestQuestionsState, question_id: str, option_id: str) {
+    if s.mode != .Form { return }
+    let selected: Vec<str> = []
+    if rq_form_answer(s, question_id) is .Some(answer) {
+        if answer.kind == .Multi {
+            for item in answer.values { selected.push(item.clone()) }
+        }
+    }
+    if selected.contains(option_id) {
+        let next: Vec<str> = []
+        for item in selected {
+            if item != option_id { next.push(item.clone()) }
+        }
+        rq_set_answer(mut s, question_id, protocol.RequestQuestionsAnswer { kind: .Multi, values: next })
+    } else {
+        selected.push(option_id.clone())
+        rq_set_answer(mut s, question_id, protocol.RequestQuestionsAnswer { kind: .Multi, values: selected })
+    }
+    rq_clear_custom_if_truthy(mut s, question_id)
+    s.revision += 1
+}
+
+/// Set the active question index exactly; tab selection uses this and keeps
+/// focus on the tab list.
+pub fn request_questions_form_set_active_index(mut s: RequestQuestionsState, index: u64) -> bool {
+    if s.mode != .Form { return false }
+    if s.form.active_index == index { return false }
+    s.form.active_index = index
+    s.revision += 1
+    true
+}
+
+/// Build the exact host result JSON from the current form state, applying
+/// optional answer overrides for auto-submission.
+pub fn request_questions_form_response(
+    s: RequestQuestionsState,
+    overrides: Vec<protocol.RequestQuestionsAnswerEntry>,
+) -> str {
+    if s.mode != .Form { return "{}" }
+    let form = protocol.RequestQuestionsForm {
+        shape: s.form.shape,
+        questions: s.form.questions.clone(),
+    }
+    protocol.request_questions_build_response(
+        form,
+        s.form.answers,
+        s.form.custom_answers,
+        overrides,
+    )
+}
+
+/// Click activation of an option (also number shortcuts): multi-select toggles
+/// without advancing; single-select chooses and advances without auto-submit.
+pub fn request_questions_form_click_option(mut s: RequestQuestionsState, option_id: str) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Form { return result }
+    let .Some(question) = rq_form_active_question(s) else { return result }
+    let before_id = question.id.clone()
+    if question.multi_select {
+        request_questions_form_toggle_multi(mut s, question.id, option_id)
+        result.changed = true
+        return result
+    }
+    request_questions_form_select_single(mut s, question.id, option_id)
+    result.changed = true
+    if rq_form_active_question(s) is .Some(after) {
+        if after.id != before_id { result.focus = .StepControl }
+    }
+    result
+}
+
+/// Enter activation of an option: multi-select toggles; single-select chooses,
+/// advances when not last, and auto-submits on the last step only when every
+/// question is answered (ignoring the overridden question's custom text).
+pub fn request_questions_form_option_enter(mut s: RequestQuestionsState, option_id: str) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Form { return result }
+    let .Some(question) = rq_form_active_question(s) else { return result }
+    let question_id = question.id.clone()
+    if question.multi_select {
+        request_questions_form_toggle_multi(mut s, question_id, option_id)
+        result.changed = true
+        return result
+    }
+    let before_last = s.form.active_index == s.form.questions.len() - 1
+    let before_id = question_id.clone()
+    request_questions_form_select_single(mut s, question_id, option_id)
+    result.changed = true
+    if before_last && rq_form_all_answered_with_override(s, question_id, option_id) {
+        let override_entry = protocol.RequestQuestionsAnswerEntry {
+            question_id: question_id.clone(),
+            answer: protocol.RequestQuestionsAnswer { kind: .Text, text: option_id.clone() },
+        }
+        result.response = .Some(request_questions_form_response(s, [override_entry]))
+        return result
+    }
+    if rq_form_active_question(s) is .Some(after) {
+        if after.id != before_id { result.focus = .StepControl }
+    }
+    result
+}
+
+/// Form submission and the shared footer's primary Continue/Submit action.
+/// Non-last steps advance when the active question is answered; the last step
+/// submits only when every question is answered.
+pub fn request_questions_form_submit(mut s: RequestQuestionsState) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Form || s.form.questions.is_empty() { return result }
+    if s.form.active_index >= s.form.questions.len() - 1 {
+        if request_questions_form_all_answered(s) {
+            result.response = .Some(request_questions_form_response(s, []))
+        }
+        return result
+    }
+    let .Some(question) = rq_form_active_question(s) else { return result }
+    if rq_question_answered(s, question) {
+        let before_id = question.id.clone()
+        s.form.active_index += 1
+        s.revision += 1
+        result.changed = true
+        if rq_form_active_question(s) is .Some(after) {
+            if after.id != before_id { result.focus = .StepControl }
+        }
+    }
+    result
+}
+
+/// Submit all complete answers early from a non-last step.
+pub fn request_questions_form_submit_early(s: RequestQuestionsState) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Form || s.form.questions.is_empty() { return result }
+    if s.form.active_index < s.form.questions.len() - 1 && request_questions_form_all_answered(s) {
+        result.response = .Some(request_questions_form_response(s, []))
+    }
+    result
+}
+
+/// Tab click: switch to the requested step while focus stays on the tab list.
+pub fn request_questions_form_select_step(mut s: RequestQuestionsState, index: u64) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Form { return result }
+    if s.form.active_index != index {
+        s.form.active_index = index
+        s.revision += 1
+        result.changed = true
+    }
+    result
+}
+
+/// Step tab keyboard navigation: Left/Right wrap, Home/End jump and the next
+/// tab receives focus. Index is the currently focused tab.
+pub fn request_questions_form_tab_key(
+    mut s: RequestQuestionsState,
+    index: u64,
+    event: RequestQuestionsKeyEvent,
+) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Form || s.form.questions.len() <= 1 { return result }
+    let count = s.form.questions.len()
+    let next = index
+    if event.key == "ArrowRight" {
+        next = (index + 1) % count
+    } else if event.key == "ArrowLeft" {
+        next = (index + count - 1) % count
+    } else if event.key == "Home" {
+        next = 0
+    } else if event.key == "End" {
+        next = count - 1
+    } else {
+        return result
+    }
+    result.handled = true
+    result.prevent_default = true
+    result.stop_propagation = true
+    result.focus = .Tab(next)
+    if s.form.active_index != next {
+        s.form.active_index = next
+        s.revision += 1
+        result.changed = true
+    }
+    result
+}
+
+/// Keyboard handling for the active form step, mirroring optionKeyboard,
+/// QuestionOptions' Enter handler and QuestionStepForm's capture rules.
+/// `focused_row` is the currently focused combined option/custom row, if any.
+pub fn request_questions_form_key(
+    mut s: RequestQuestionsState,
+    key: RequestQuestionsKeyEvent,
+    target: RequestQuestionsTarget,
+    target_row: Option<u64>,
+    focused_row: Option<u64>,
+    disabled: bool,
+) -> RequestQuestionsActionResult {
+    let result = RequestQuestionsActionResult {}
+    if s.mode != .Form || s.form.questions.is_empty() { return result }
+    let .Some(question) = rq_form_active_question(s) else { return result }
+    if !disabled && question.has_options {
+        let rows: Vec<RequestQuestionsKeyboardRow> = []
+        for _ in 0..question.options.len() {
+            rows.push(RequestQuestionsKeyboardRow { is_custom: false, disabled: disabled })
+        }
+        rows.push(RequestQuestionsKeyboardRow { is_custom: true, disabled: disabled })
+        let option_result = request_questions_option_key(key, rows, focused_row, target)
+        if option_result.handled {
+            result.handled = true
+            result.prevent_default = option_result.prevent_default
+            result.stop_propagation = option_result.stop_propagation
+            if option_result.activate_row is .Some(row_index) {
+                if row_index < question.options.len() {
+                    let clicked = request_questions_form_click_option(mut s, question.options[row_index].id.clone())
+                    result.changed = clicked.changed
+                    match clicked.focus {
+                        .StepControl => { result.focus = .StepControl }
+                        _ => { result.focus = .OptionRow(row_index) }
+                    }
+                } else {
+                    result.focus = .OptionRow(row_index)
+                }
+            } else if option_result.focus_row is .Some(row_index) {
+                result.focus = .OptionRow(row_index)
+            }
+            return result
+        }
+    }
+    if target == .EnterLocal { return result }
+    if key.key == "Enter" && (key.shift || key.alt || key.ctrl || key.meta) {
+        result.handled = true
+        result.stop_propagation = true
+        result.prevent_default = !(key.shift && rq_target_is_textarea(target))
+        return result
+    }
+    if !request_questions_is_step_enter(key) { return result }
+    if target == .OptionRow {
+        if disabled { return result }
+        let .Some(row_index) = target_row else { return result }
+        if row_index >= question.options.len() { return result }
+        result.handled = true
+        result.prevent_default = true
+        result.stop_propagation = true
+        let entered = request_questions_form_option_enter(mut s, question.options[row_index].id.clone())
+        result.changed = entered.changed
+        result.focus = entered.focus
+        result.response = entered.response
+        return result
+    }
+    if rq_target_is_excluded_button(target) { return result }
+    result.handled = true
+    result.prevent_default = true
+    result.stop_propagation = true
+    if disabled { return result }
+    let submitted = request_questions_form_submit(mut s)
+    result.changed = submitted.changed
+    result.focus = submitted.focus
+    result.response = submitted.response
+    result
+}

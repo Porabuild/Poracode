@@ -1,0 +1,155 @@
+namespace protocol
+
+/// A 1-based inclusive span of plan source lines. Anchors are line numbers of
+/// the exact reviewed plan text and never re-anchor when the plan changes.
+@derive(Copy, Eq)
+pub struct RequestPlanLineRange {
+    pub start_line: u64 = 0
+    pub end_line: u64 = 0
+}
+
+/// One local draft note anchored to an inclusive span of reviewed plan lines.
+/// `text` is the trimmed feedback for the span; `id` is stable while editing.
+pub struct RequestPlanLineNote {
+    pub id: str = ""
+    pub start_line: u64 = 0
+    pub end_line: u64 = 0
+    pub text: str = ""
+}
+
+/// Longest quoted range; the rest of a long range is summarized, not dropped.
+pub const REQUEST_PLAN_MAX_QUOTED_LINES: u64 = 8
+
+/// Split a plan into logical lines, treating CRLF, bare CR and LF as one line
+/// break, preserving empty lines and a trailing empty line like `split("\n")`.
+pub fn request_plan_split_lines(plan: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < plan.len() {
+        let b = plan.byte(i)
+        if b == 13 {
+            lines.push(plan[start..i].clone())
+            i += 1
+            if i < plan.len() && plan.byte(i) == 10 { i += 1 }
+            start = i
+        } else if b == 10 {
+            lines.push(plan[start..i].clone())
+            i += 1
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    lines.push(plan[start..plan.len()].clone())
+    move lines
+}
+
+/// Order two selection endpoints into a 1-based inclusive range.
+pub fn request_plan_normalize_range(a: u64, b: u64) -> RequestPlanLineRange {
+    if a <= b {
+        RequestPlanLineRange { start_line: a, end_line: b }
+    } else {
+        RequestPlanLineRange { start_line: b, end_line: a }
+    }
+}
+
+/// Review order shared by the comment list and the submitted message: sorted
+/// by start line, then end line, preserving draft order for equal spans.
+pub fn request_plan_sort_notes(notes: Vec<RequestPlanLineNote>) -> Vec<RequestPlanLineNote> {
+    let out: Vec<RequestPlanLineNote> = []
+    for note in notes { out.push(note.clone()) }
+    let i = 1u64
+    while i < out.len() {
+        let item = out[i].clone()
+        let j = i
+        while j > 0 {
+            let prev = out[j - 1].clone()
+            let ordered = prev.start_line < item.start_line ||
+                (prev.start_line == item.start_line && prev.end_line <= item.end_line)
+            if ordered { break }
+            out[j] = prev
+            j -= 1
+        }
+        out[j] = move item
+        i += 1
+    }
+    move out
+}
+
+/// Human range label used by the review form and comment cards.
+pub fn request_plan_range_label(range: RequestPlanLineRange) -> str {
+    if range.start_line == range.end_line {
+        "Line ${range.start_line}"
+    } else {
+        "Lines ${range.start_line}–${range.end_line}"
+    }
+}
+
+/// Count label shown in the review side panel.
+pub fn request_plan_comment_status(count: u64) -> str {
+    if count == 1 { "1 comment" } else { "${count} comments" }
+}
+
+priv fn rp_longest_backtick_run(text: str) -> u64 {
+    let longest = 0u64
+    let run = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 96 {
+            run += 1
+            if run > longest { longest = run }
+        } else {
+            run = 0
+        }
+        i += 1
+    }
+    longest
+}
+
+/// Build the single follow-up message that quotes the reviewed plan lines and
+/// attaches the ordered draft notes plus optional overall feedback. Ranges are
+/// normalized and clamped so untrusted notes never index outside the plan.
+/// The message is returned as data; callers never log its contents.
+pub fn request_plan_format_feedback_message(plan: str, notes: Vec<RequestPlanLineNote>, overall: str) -> str {
+    let lines = request_plan_split_lines(plan)
+    let ordered = request_plan_sort_notes(notes)
+    let sections: Vec<str> = []
+    for note in ordered {
+        let start = if note.start_line <= note.end_line { note.start_line } else { note.end_line }
+        let end = if note.start_line <= note.end_line { note.end_line } else { note.start_line }
+        let label = if start == end {
+            "Line ${start}"
+        } else {
+            "Lines ${start}-${end}"
+        }
+        let start_index = if start > 1 { start - 1 } else { 0 }
+        let end_index = if end > lines.len() { lines.len() } else { end }
+        let shown: Vec<str> = []
+        let hidden = 0u64
+        if start_index < end_index {
+            let count = end_index - start_index
+            let take = if count > REQUEST_PLAN_MAX_QUOTED_LINES { REQUEST_PLAN_MAX_QUOTED_LINES } else { count }
+            for offset in 0..take { shown.push(lines[start_index + offset].clone()) }
+            hidden = count - take
+        }
+        if hidden > 0 { shown.push("… (${hidden} more lines)") }
+        let body = std.text.join(shown, "\n")
+        let longest = rp_longest_backtick_run(body)
+        let fence_len = if longest + 1 > 3 { longest + 1 } else { 3 }
+        let fence = std.text.repeat("`", fence_len)
+        let feedback = trim_js(note.text)
+        sections.push("${label}:\n${fence}\n${body}\n${fence}\nFeedback: ${feedback}")
+    }
+    let general = trim_js(overall)
+    let parts: Vec<str> = []
+    if sections.len() > 0 {
+        parts.push("Please revise the plan you proposed. My line feedback is anchored to line numbers of that exact plan text, quoted below.")
+    } else {
+        parts.push("Please revise the plan you proposed.")
+    }
+    if !general.is_empty() { parts.push("Overall feedback:\n${general}") }
+    for section in sections { parts.push(section.clone()) }
+    parts.push("Respond with a complete revised plan.")
+    std.text.join(parts, "\n\n")
+}

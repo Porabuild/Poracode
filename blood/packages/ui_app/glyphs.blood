@@ -2,7 +2,7 @@
 namespace ui_app
 
 @derive(Copy)
-pub enum Glyph { GitFork, WrapText, Hammer, ShieldPlus, ShieldOff, Megaphone, CalendarClock, ChartNoAxesColumn, MonitorCog, LifeBuoy, SquareTerminal, Brain, Cable, FolderGit2, Gauge, PanelLeftOpen, PanelLeftClose, ClipboardList, Workflow, CircleStop, ArchiveRestore, Plug, PlugZap, Unplug, Network, Waypoints }
+pub enum Glyph { GitFork, WrapText, Hammer, ShieldPlus, ShieldOff, Megaphone, CalendarClock, ChartNoAxesColumn, MonitorCog, LifeBuoy, SquareTerminal, Brain, Cable, FolderGit2, Gauge, PanelLeftOpen, PanelLeftClose, ClipboardList, Workflow, CircleStop, ArchiveRestore, Plug, PlugZap, Unplug, Network, Waypoints, ShieldAlert, MessageSquarePlus }
 
 priv fn pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x*k, y*k) }
 
@@ -510,6 +510,40 @@ pub fn glyph(mut v: ui.View<Msg>, key: str, symbol: Glyph, side: f32, tint: hero
                 ctx.arc(pt(12.0, 4.0, k), 2.0*k, 0.0, std.f32.TAU, pen)
                 ctx.arc(pt(20.0, 12.0, k), 2.0*k, 0.0, std.f32.TAU, pen)
                 ctx.arc(pt(4.0, 12.0, k), 2.0*k, 0.0, std.f32.TAU, pen)
+            }
+            .ShieldAlert => {
+                ctx.cubic_bezier(pt(20.0, 13.0, k), pt(20.0, 18.0, k), pt(16.5, 20.5, k), pt(12.34, 21.95, k), pen)
+                ctx.cubic_bezier(pt(12.34, 21.95, k), pt(12.1222, 22.0238, k), pt(11.8855, 22.0203, k), pt(11.67, 21.94, k), pen)
+                ctx.cubic_bezier(pt(11.67, 21.94, k), pt(7.5, 20.5, k), pt(4.0, 18.0, k), pt(4.0, 13.0, k), pen)
+                ctx.line(pt(4.0, 13.0, k), pt(4.0, 6.0, k), pen)
+                ctx.cubic_bezier(pt(4.0, 6.0, k), pt(4.0, 5.7348, k), pt(4.1054, 5.4804, k), pt(4.2929, 5.2929, k), pen)
+                ctx.cubic_bezier(pt(4.2929, 5.2929, k), pt(4.4804, 5.1054, k), pt(4.7348, 5.0, k), pt(5.0, 5.0, k), pen)
+                ctx.cubic_bezier(pt(5.0, 5.0, k), pt(7.0, 5.0, k), pt(9.5, 3.8, k), pt(11.24, 2.28, k), pen)
+                ctx.cubic_bezier(pt(11.24, 2.28, k), pt(11.6777, 1.9061, k), pt(12.3223, 1.9061, k), pt(12.76, 2.28, k), pen)
+                ctx.cubic_bezier(pt(12.76, 2.28, k), pt(14.51, 3.81, k), pt(17.0, 5.0, k), pt(19.0, 5.0, k), pen)
+                ctx.cubic_bezier(pt(19.0, 5.0, k), pt(19.2652, 5.0, k), pt(19.5196, 5.1054, k), pt(19.7071, 5.2929, k), pen)
+                ctx.cubic_bezier(pt(19.7071, 5.2929, k), pt(19.8946, 5.4804, k), pt(20.0, 5.7348, k), pt(20.0, 6.0, k), pen)
+                ctx.line(pt(20.0, 6.0, k), pt(20.0, 13.0, k), pen)
+                ctx.line(pt(12.0, 8.0, k), pt(12.0, 12.0, k), pen)
+                ctx.line(pt(12.0, 16.0, k), pt(12.01, 16.0, k), pen)
+            }
+            .MessageSquarePlus => {
+                ctx.cubic_bezier(pt(22.0, 17.0, k), pt(22.0, 17.5304, k), pt(21.7893, 18.0391, k), pt(21.4142, 18.4142, k), pen)
+                ctx.cubic_bezier(pt(21.4142, 18.4142, k), pt(21.0391, 18.7893, k), pt(20.5304, 19.0, k), pt(20.0, 19.0, k), pen)
+                ctx.line(pt(20.0, 19.0, k), pt(6.828, 19.0, k), pen)
+                ctx.cubic_bezier(pt(6.828, 19.0, k), pt(6.2976, 19.0001, k), pt(5.789, 19.2109, k), pt(5.414, 19.586, k), pen)
+                ctx.line(pt(5.414, 19.586, k), pt(3.212, 21.788, k), pen)
+                ctx.cubic_bezier(pt(3.212, 21.788, k), pt(3.0089, 21.991, k), pt(2.7036, 22.0517, k), pt(2.4383, 21.9419, k), pen)
+                ctx.cubic_bezier(pt(2.4383, 21.9419, k), pt(2.173, 21.832, k), pt(2.0, 21.5731, k), pt(2.0, 21.286, k), pen)
+                ctx.line(pt(2.0, 21.286, k), pt(2.0, 5.0, k), pen)
+                ctx.cubic_bezier(pt(2.0, 5.0, k), pt(2.0, 4.4696, k), pt(2.2107, 3.9609, k), pt(2.5858, 3.5858, k), pen)
+                ctx.cubic_bezier(pt(2.5858, 3.5858, k), pt(2.9609, 3.2107, k), pt(3.4696, 3.0, k), pt(4.0, 3.0, k), pen)
+                ctx.line(pt(4.0, 3.0, k), pt(20.0, 3.0, k), pen)
+                ctx.cubic_bezier(pt(20.0, 3.0, k), pt(20.5304, 3.0, k), pt(21.0391, 3.2107, k), pt(21.4142, 3.5858, k), pen)
+                ctx.cubic_bezier(pt(21.4142, 3.5858, k), pt(21.7893, 3.9609, k), pt(22.0, 4.4696, k), pt(22.0, 5.0, k), pen)
+                ctx.line(pt(22.0, 5.0, k), pt(22.0, 17.0, k), pen)
+                ctx.line(pt(12.0, 8.0, k), pt(12.0, 14.0, k), pen)
+                ctx.line(pt(9.0, 11.0, k), pt(15.0, 11.0, k), pen)
             }
         }
     }

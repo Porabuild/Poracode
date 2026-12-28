@@ -4,6 +4,7 @@ namespace ui_app
 pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
+    Runtime {event:RequestEvent}
     News {event:NewsAction}
     Notify {allow:bool}
     Quick {action:QuickAction}
@@ -35,6 +36,7 @@ pub enum Msg {
     Media { event:MediaAction }
     CloseComposer
     Transcript { action: TranscriptAction }
+    AnswerHover {target:ui.Id,enter:bool}
     ExpandGroup { index: u64, revision: u64 }
     AllSegments { index: u64, revision: u64 }
     ExpandSegment { index: u64, revision: u64, part: u64 }
@@ -108,6 +110,8 @@ pub struct Model {
     pub theme: hero.theme.Theme
     pub code_wrap: bool = false
     pub coarse_pointer: bool = false
+    pub hover_capable:bool=false
+    pub hovered_answer:ui.Id=ui.Id.none()
     pub chat_width:str = "standard"
     pub usage_remaining:bool = false
     pub chat_size: f32 = 13.0
@@ -158,6 +162,8 @@ pub struct Model {
     pub git_prefs_ui:GitPrefsUi = GitPrefsUi {}
     pub return_page:Page = .Start
     pub releases:state.Releases = state.Releases {}
+    pub requests:state.RuntimeRequests=state.RuntimeRequests {}
+    pub request_ui:RequestUi=RequestUi {}
     pub news:state.News=state.News {}
     pub meter: Meter = Meter {}
     pub usage_rail:state.UsageRail=state.UsageRail.new()
@@ -267,6 +273,7 @@ impl ui.App<Msg> for Model {
         if s.surface==.Browser && s.push.visible && !(msg is .Notify {..}) {return}
         if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
             && !(msg is .Quick {..}) {return}
+        if msg is .Thread {..} | .Home | .Settings | .NewThread {s.hovered_answer=ui.Id.none()}
         if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal) {
             s.editor_action(.Back {small:false})
             if s.explorer.session.active() {return}
@@ -282,6 +289,7 @@ impl ui.App<Msg> for Model {
             s.ports.close(mut s.connection)
         }
         match msg {
+            .Runtime(event)=>s.request_event(event,mut cmds)
             .News(event)=>s.news_action(event,mut cmds)
             .Ports(event)=>s.port_action(event)
             .Notify(allow)=>if s.surface==.Browser && s.push.visible {
@@ -350,6 +358,10 @@ impl ui.App<Msg> for Model {
                 cmds.focus(ui.Id.none())
             }
             .Transcript(action) => s.transcript_action(action,mut cmds)
+            .AnswerHover {target,enter}=>{
+                if enter {s.hovered_answer=target}
+                else if s.hovered_answer==target {s.hovered_answer=ui.Id.none()}
+            }
             .ExpandGroup { index, revision } => {
                 if revision == s.connection.timeline.revision && index < s.connection.timeline.groups.len() {
                     let display = !s.connection.timeline.groups[index].open

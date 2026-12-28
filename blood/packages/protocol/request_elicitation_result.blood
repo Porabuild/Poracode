@@ -1,0 +1,39 @@
+namespace protocol
+
+/// Serialize accepted field values as a JSON object in schema order.
+pub fn request_elicitation_content_json(pairs: Vec<RequestElicitationPair>) -> str {
+    let out = "{"
+    for i in 0..pairs.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(pairs[i].key))
+        out.push(":")
+        out.push(request_elicitation_value_json(pairs[i].value))
+    }
+    out.push("}")
+    move out
+}
+
+/// Build the exact accept response JSON. `content_json` is present for form
+/// mode, including an empty `{}`, and absent for URL mode. `_meta` is copied
+/// verbatim when the request carried it.
+pub fn request_elicitation_accept_json(
+    request: RequestElicitationRequest,
+    content_json: Option<str>,
+) -> str {
+    let out = "{\"action\":\"accept\""
+    if content_json is .Some(content) {
+        out.push(",\"content\":")
+        out.push(content)
+    }
+    if request.meta_json is .Some(meta) {
+        out.push(",\"_meta\":")
+        out.push(meta)
+    }
+    out.push("}")
+    move out
+}
+
+/// Build the exact decline response JSON.
+pub fn request_elicitation_decline_json() -> str {
+    "{\"action\":\"decline\"}"
+}

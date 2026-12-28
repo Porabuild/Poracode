@@ -11699,9 +11699,10 @@
         "30": ["child-runs-chatpaneselectors"],
         "31": ["child-runs-chatpaneselectors"],
         "32": ["child-runs-chatpaneselectors"],
-        "33": ["child-runs-chatpaneselectors"]
+        "33": ["child-runs-chatpaneselectors"],
+        "4": ["request-history-visibility"]
       },
-      "verifiedCases": 15,
+      "verifiedCases": 16,
       "status": "partial"
     },
     {
@@ -15748,9 +15749,18 @@
       ],
       "mapped": {
         "41": ["dictation", "voice-submit"],
-        "40": ["voice-submit"]
+        "40": ["voice-submit"],
+        "128": ["runtime-requests"],
+        "143": ["runtime-requests"],
+        "144": ["runtime-requests"],
+        "158": ["runtime-requests"],
+        "160": ["runtime-requests"],
+        "161": ["runtime-requests"],
+        "162": ["runtime-requests"],
+        "163": ["runtime-requests"],
+        "164": ["runtime-requests"]
       },
-      "verifiedCases": 2,
+      "verifiedCases": 11,
       "status": "partial"
     },
     {
@@ -16470,9 +16480,14 @@
         "renders the sticky approval actions bar as an opaque flat hairline tray in %s mode",
         "keeps question action backgrounds and Decline hover visible on the composer surface in %s mode"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["request-toolbar-layout"],
+        "2": ["request-toolbar-layout"],
+        "3": ["request-toolbar-layout"],
+        "4": ["request-toolbar-layout"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/ApprovalActions.test.tsx",
@@ -16485,9 +16500,15 @@
         "truncates a long scope label and shows it in full on focus",
         "opens no tooltip for a short label without a description"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["request-approval-choices"],
+        "2": ["request-approval-choices"],
+        "3": ["request-approval-choices"],
+        "4": ["request-approval-choices"],
+        "5": ["request-approval-choices"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionRows.test.tsx",
@@ -16502,9 +16523,17 @@
         "does not show a tooltip for a label that fits",
         "shows a described option's label and description even when the label fits"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["request-option-rows"],
+        "2": ["request-option-rows"],
+        "3": ["request-option-rows"],
+        "4": ["request-option-rows"],
+        "5": ["request-option-rows"],
+        "6": ["request-option-rows"],
+        "7": ["request-option-rows"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadRuntimeRequestPanel/planFeedback.test.ts",
@@ -16517,9 +16546,15 @@
         "lengthens the fence when a quoted line contains backticks",
         "orders a backwards selection"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["request-format-plan"],
+        "2": ["request-format-plan"],
+        "3": ["request-format-plan"],
+        "4": ["request-format-plan"],
+        "5": ["request-format-plan"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadRuntimeRequestPanel/planFeedbackReview.test.tsx",
@@ -16548,9 +16583,31 @@
         "keeps one line number in the tab order and moves with the arrow keys",
         "offers no review without plan text, a revision option, or a sender"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["request-review-plan"],
+        "2": ["request-review-plan"],
+        "3": ["request-review-plan"],
+        "4": ["request-review-plan"],
+        "5": ["request-review-plan"],
+        "6": ["request-review-plan"],
+        "7": ["request-review-plan"],
+        "8": ["request-review-plan"],
+        "9": ["request-review-plan"],
+        "10": ["request-review-plan"],
+        "11": ["request-review-plan"],
+        "12": ["request-review-plan"],
+        "13": ["request-review-plan"],
+        "14": ["request-review-plan"],
+        "15": ["request-review-plan"],
+        "16": ["request-review-plan"],
+        "17": ["request-review-plan"],
+        "18": ["request-review-plan"],
+        "19": ["request-review-plan"],
+        "20": ["request-review-plan"],
+        "21": ["request-review-plan"]
+      },
+      "verifiedCases": 21,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadRuntimeRequestPanel/planLineDisplay.test.ts",
@@ -16564,9 +16621,16 @@
         "splits inline code and bold from plain text",
         "leaves an unmatched backtick as text"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["request-plan-lines"],
+        "2": ["request-plan-lines"],
+        "3": ["request-plan-lines"],
+        "4": ["request-plan-lines"],
+        "5": ["request-plan-lines"],
+        "6": ["request-plan-lines"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadRuntimeRequestPanel/structuredElicitation.test.tsx",
@@ -16601,9 +16665,37 @@
         "opens http(s) elicitation links through openExternal and omits unsafe schemes",
         "opens URL-mode elicitation through openExternal"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["request-structured"],
+        "2": ["request-structured"],
+        "3": ["request-structured"],
+        "4": ["request-structured"],
+        "5": ["request-structured"],
+        "6": ["request-structured"],
+        "7": ["request-structured"],
+        "8": ["request-structured"],
+        "9": ["request-structured"],
+        "10": ["request-structured"],
+        "11": ["request-structured"],
+        "12": ["request-structured"],
+        "13": ["request-structured"],
+        "14": ["request-structured"],
+        "15": ["request-structured"],
+        "16": ["request-structured"],
+        "17": ["request-structured"],
+        "18": ["request-structured"],
+        "19": ["request-structured"],
+        "20": ["request-structured"],
+        "21": ["request-structured"],
+        "22": ["request-structured"],
+        "23": ["request-structured"],
+        "24": ["request-structured"],
+        "25": ["request-structured"],
+        "26": ["request-structured"],
+        "27": ["request-structured"]
+      },
+      "verifiedCases": 27,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadRuntimeRequestPanel/userInputForm.test.tsx",
@@ -16630,9 +16722,29 @@
         "leaves typed answers, modifiers, composition, and missing shortcuts alone",
         "ignores Enter while answer resolution is disabled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["request-input-form"],
+        "2": ["request-input-form"],
+        "3": ["request-input-form"],
+        "4": ["request-input-form"],
+        "5": ["request-input-form"],
+        "6": ["request-input-form"],
+        "7": ["request-input-form"],
+        "8": ["request-input-form"],
+        "9": ["request-input-form"],
+        "10": ["request-input-form"],
+        "11": ["request-input-form"],
+        "12": ["request-input-form"],
+        "13": ["request-input-form"],
+        "14": ["request-input-form"],
+        "15": ["request-input-form"],
+        "16": ["request-input-form"],
+        "17": ["request-input-form"],
+        "18": ["request-input-form"],
+        "19": ["request-input-form"]
+      },
+      "verifiedCases": 19,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadSlashCommands.test.tsx",
@@ -16857,9 +16969,12 @@
         "allows stopping a GUI provider before a session ref is discovered",
         "does not nest overlay-header control markers in detached thread windows"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "23": ["runtime-requests"],
+        "24": ["runtime-requests"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/agentDiscoveryGroups.test.ts",
@@ -22479,9 +22594,12 @@
       "domain": "src/renderer/state/remote",
       "digest": "cd7a7f7b6e04520bed21aacfbdef8ed1d7c054f76244f0ba4f6c27d627964122",
       "cases": ["recovers an open persisted request item", "ignores completed request items"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["runtime-requests"],
+        "2": ["runtime-requests"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remote/runtimeTruncation.test.ts",
@@ -22560,9 +22678,13 @@
         "forwards a parsed remote-user-notification event to showUserNotification",
         "ignores a malformed remote-user-notification event"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "4": ["runtime-requests"],
+        "5": ["runtime-requests"],
+        "6": ["runtime-requests"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remote/threadGalleryCache.snapshot.test.ts",

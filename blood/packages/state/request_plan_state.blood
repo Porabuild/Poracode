@@ -1,0 +1,279 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum RequestPlanPhase { Idle, Resolving, Sending }
+
+@derive(Copy, Eq)
+pub enum RequestPlanSendOutcome { Succeeded, Failed, Uncertain }
+
+/// Host action emitted by the plan-review flow for the shell adapter.
+@derive(Copy, Eq)
+pub enum RequestPlanEffectKind { Resolve, SendFeedback, EnqueueComposerDraft }
+
+pub struct RequestPlanEffect {
+    pub kind: RequestPlanEffectKind = .Resolve
+    pub ticket: u64 = 0
+    pub thread_id: str = ""
+    pub request_id: str = ""
+    pub request_type: str = ""
+    pub method: str = ""
+    pub option_id: str = ""
+    pub outcome: str = ""
+    pub text: str = ""
+}
+
+/// Presentation work for the mounted review surface (focus and reveal).
+@derive(Copy, Eq)
+pub enum RequestPlanReviewEffectKind { FocusLine, FocusCommentInput, ScrollCommentForm }
+
+@derive(Copy, Eq)
+pub struct RequestPlanReviewEffect {
+    pub kind: RequestPlanReviewEffectKind = .FocusLine
+    pub line: u64 = 0
+}
+
+/// Pointer press on a line-number gutter control.
+@derive(Copy, Eq)
+pub struct RequestPlanLinePress {
+    pub line: u64 = 0
+    pub button: u64 = 0
+    pub ctrl: bool = false
+    pub meta: bool = false
+    pub shift: bool = false
+}
+
+/// Text click on a plan line.
+@derive(Copy, Eq)
+pub struct RequestPlanLineClick {
+    pub line: u64 = 0
+    pub shift: bool = false
+    pub has_text_selection: bool = false
+}
+
+/// Keyboard modifier state for comment-input handling.
+@derive(Copy, Eq)
+pub enum RequestPlanKeyModifier { None, Control, Meta }
+
+/// Pairing identity that owns async plan-review settlements. A late reply from
+/// a replaced endpoint, client nonce or epoch is never applied.
+pub struct RequestPlanOwner {
+    pub host: str = ""
+    pub endpoint: str = ""
+    pub client: str = ""
+    pub epoch: u64 = 0
+}
+
+pub fn request_plan_owner_same(a: RequestPlanOwner, b: RequestPlanOwner) -> bool {
+    a.host == b.host && a.endpoint == b.endpoint && a.client == b.client && a.epoch == b.epoch
+}
+
+priv fn rp_state_same_principal(a: RequestPlanOwner, b: RequestPlanOwner) -> bool {
+    a.host == b.host && a.endpoint == b.endpoint && a.client == b.client
+}
+
+pub fn request_plan_owner_from_connection(c: Connection) -> RequestPlanOwner {
+    RequestPlanOwner {
+        host: c.host_id.clone(), endpoint: c.endpoint.clone()
+        client: c.nonce.clone(), epoch: c.epoch
+    }
+}
+
+/// Portable plan-review controller: shared local drafts keyed by thread plus
+/// the active request's review view and guarded resolve/send flow. Drafts are
+/// renderer-local and survive closing/reopening the review and panel remounts;
+/// the owner adapter executes emitted effects and reports their outcome.
+pub struct RequestPlanState {
+    pub drafts: RequestPlanDrafts = RequestPlanDrafts {}
+    pub owner: RequestPlanOwner = RequestPlanOwner {}
+    pub thread_id: str = ""
+    pub request_id: str = ""
+    pub request_type: str = ""
+    pub plan: str = ""
+    pub lines: Vec<str> = []
+    pub revision_option_id: str = ""
+    pub has_sender: bool = false
+    pub review_available: bool = false
+    pub open: bool = false
+    pub anchor: Option<u64> = .None
+    pub focus_line: Option<u64> = .None
+    pub dragging: bool = false
+    pub body: str = ""
+    pub editing_id: str = ""
+    pub tab_line: u64 = 1
+    pub note_seq: u64 = 0
+    pub phase: RequestPlanPhase = .Idle
+    pub ticket_seq: u64 = 0
+    pub active_ticket: u64 = 0
+    pub pending_message: str = ""
+    pub feedback_failed: bool = false
+    pub feedback_uncertain: bool = false
+    pub resolved: bool = false
+    pub effects: Vec<RequestPlanEffect> = []
+    pub review_effects: Vec<RequestPlanReviewEffect> = []
+}
+
+pub fn request_plan_state_new() -> RequestPlanState {
+    RequestPlanState {}
+}
+
+priv fn rp_state_reset_view(mut s: RequestPlanState) {
+    s.open = false
+    s.anchor = .None
+    s.focus_line = .None
+    s.dragging = false
+    s.body = ""
+    s.editing_id = ""
+    s.tab_line = 1
+    s.note_seq = 0
+    s.review_effects.clear()
+}
+
+priv fn rp_state_invalidate_flow(mut s: RequestPlanState) {
+    s.phase = .Idle
+    s.active_ticket = 0
+    s.pending_message = ""
+    s.effects.clear()
+}
+
+fn rp_state_has_owner(s: RequestPlanState) -> bool {
+    !s.owner.host.is_empty() || !s.owner.endpoint.is_empty() ||
+        !s.owner.client.is_empty() || s.owner.epoch != 0
+}
+
+/// Reset the modal-local view state for a fresh panel mount while preserving
+/// drafts and any already-dispatched request flow.
+pub fn RequestPlanState.request_plan_reset_view(mut s: RequestPlanState) {
+    rp_state_reset_view(mut s)
+}
+
+/// Default line taken when the modal might otherwise point past the plan.
+pub fn RequestPlanState.request_plan_line_count(s: RequestPlanState) -> u64 {
+    if s.lines.is_empty() { 1 } else { s.lines.len() }
+}
+
+/// Current draft for the active thread and request.
+pub fn RequestPlanState.request_plan_draft(s: RequestPlanState) -> RequestPlanDraft {
+    s.drafts.request_plan_draft_for(s.thread_id, s.request_id)
+}
+
+pub fn RequestPlanState.request_plan_notes(s: RequestPlanState) -> Vec<protocol.RequestPlanLineNote> {
+    let draft = s.request_plan_draft()
+    draft.notes.clone()
+}
+
+pub fn RequestPlanState.request_plan_overall(s: RequestPlanState) -> str {
+    let draft = s.request_plan_draft()
+    draft.overall.clone()
+}
+
+/// Update the owner identity and fence off stale in-flight settlements. Drafts
+/// are kept; the view closes so stale review actions cannot target a replaced
+/// connection. A late reply for an old ticket is rejected by the new owner.
+pub fn RequestPlanState.request_plan_set_owner(mut s: RequestPlanState, owner: RequestPlanOwner) {
+    if request_plan_owner_same(s.owner, owner) { return }
+    let had_owner = rp_state_has_owner(s)
+    let same_principal = rp_state_same_principal(s.owner, owner)
+    s.owner = owner.clone()
+    if had_owner {
+        rp_state_invalidate_flow(mut s)
+        rp_state_reset_view(mut s)
+        s.feedback_failed = false
+        s.feedback_uncertain = false
+        s.resolved = false
+        if !same_principal {
+            s.drafts.slots.clear()
+            s.thread_id = ""
+            s.request_id = ""
+            s.request_type = ""
+            s.plan = ""
+            s.lines.clear()
+            s.revision_option_id = ""
+            s.review_available = false
+        }
+    }
+}
+
+/// Bind the active request (typically from `request.opened`) and the presence
+/// of a caller-provided follow-up sender. Returns whether plan feedback can be
+/// offered. Changing the active request resets the view and in-flight flow
+/// without clearing another thread's drafts. A same-id payload conflict clears
+/// the stale draft and invalidates the flow so old anchors are never submitted.
+pub fn RequestPlanState.request_plan_attach(mut s: RequestPlanState, owner: RequestPlanOwner, thread_id: str, req: protocol.RequestPlanRequest, has_sender: bool) -> bool {
+    let owner_changed = !request_plan_owner_same(s.owner, owner)
+    if owner_changed {
+        let had_owner = rp_state_has_owner(s)
+        let same_principal = rp_state_same_principal(s.owner, owner)
+        if had_owner || s.phase != .Idle || !s.request_id.is_empty() {
+            rp_state_invalidate_flow(mut s)
+            rp_state_reset_view(mut s)
+            s.feedback_failed = false
+            s.feedback_uncertain = false
+            s.resolved = false
+        }
+        if had_owner && !same_principal {
+            s.drafts.slots.clear()
+            s.thread_id = ""
+            s.request_id = ""
+            s.request_type = ""
+            s.plan = ""
+            s.lines.clear()
+            s.revision_option_id = ""
+            s.review_available = false
+        }
+        s.owner = owner.clone()
+    }
+    let revision_id = protocol.request_plan_revision_option_id(req)
+    let same_request = !s.request_id.is_empty() && s.thread_id == thread_id && s.request_id == req.request_id
+    if same_request {
+        let conflict = s.plan != req.plan || s.request_type != req.request_type ||
+            s.revision_option_id != revision_id
+        if conflict {
+            let old_thread = s.thread_id.clone()
+            let old_request = s.request_id.clone()
+            let _ = s.drafts.request_plan_clear(old_thread, old_request)
+            rp_state_reset_view(mut s)
+            rp_state_invalidate_flow(mut s)
+            s.feedback_failed = false
+            s.feedback_uncertain = false
+            s.resolved = false
+        }
+    } else {
+        rp_state_reset_view(mut s)
+        rp_state_invalidate_flow(mut s)
+        s.feedback_failed = false
+        s.feedback_uncertain = false
+        s.resolved = false
+    }
+    s.thread_id = thread_id.clone()
+    s.request_id = req.request_id.clone()
+    s.request_type = req.request_type.clone()
+    s.plan = req.plan.clone()
+    s.lines = protocol.request_plan_split_lines(req.plan)
+    s.revision_option_id = revision_id
+    s.has_sender = has_sender
+    s.review_available = protocol.request_plan_review_available(req, has_sender)
+    if !s.review_available {
+        s.open = false
+        s.anchor = .None
+        s.focus_line = .None
+        s.dragging = false
+        s.body = ""
+        s.editing_id = ""
+    }
+    let count = s.request_plan_line_count()
+    if s.tab_line < 1 { s.tab_line = 1 }
+    if s.tab_line > count { s.tab_line = count }
+    s.review_available
+}
+
+pub fn RequestPlanState.request_plan_take_flow_effects(mut s: RequestPlanState) -> Vec<RequestPlanEffect> {
+    std.mem.replace(mut s.effects, [])
+}
+
+pub fn RequestPlanState.request_plan_take_review_effects(mut s: RequestPlanState) -> Vec<RequestPlanReviewEffect> {
+    std.mem.replace(mut s.review_effects, [])
+}
+
+pub fn RequestPlanState.request_plan_busy(s: RequestPlanState) -> bool {
+    s.phase != .Idle
+}

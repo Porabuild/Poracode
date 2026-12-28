@@ -17,8 +17,12 @@ def window(source, replace):
     # Low bits 0..6 and the passive label projection belong to the pinned
     # adapter. The application discriminates the remaining bits by role.
     return replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
+        requestControl: !field && (padWord >>> 16) === 0x5152,
+        requestTabStop: (padWord & 1) !== 0,
         radioGroup: field ? 0 : ((reserved >> 7) & 3) | ((reserved >> 10) & 4),
-        familyInput: field && !!(reserved & 4096),
+        familyInput: field && !(reserved & 8192) && !!(reserved & 4096),
+        requestInput: field && !!(reserved & 8192),
+        privateAnswer: field && (reserved & 12288) === 12288,
         callbackInput: field && !!(reserved & 16384),
         heading: !field && !!(reserved & 2) && !!(reserved & 512),
         progressImage: !field && !!(reserved & 2) && !!(reserved & 16384),
@@ -52,6 +56,7 @@ def host(source, replace):
     source = replace(source, "const name = c.name || c.value", "const name = input ? c.name : c.name || c.value")
     source = replace(source, "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable)) || c.value === 'Collapsed'",
                      "!!(c.flags & (A11Y_FLAG.expanded | A11Y_FLAG.selectable))")
+    source = replace(source, "const multiline = input && c.multiline", "const multiline = input && c.multiline && !c.privateAnswer")
     source = replace(source, "          b.placeholder = c.name", """
           const hitClip=fieldHitClip(c,frame.controls,ROLE.button,vx)
           if (b._fieldHitClip !== hitClip) { b.style.clipPath=hitClip; b._fieldHitClip=hitClip }
@@ -96,6 +101,16 @@ def host(source, replace):
           if(c.menuRadio) b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
           else b.removeAttribute('aria-checked')
         }
+        if(c.requestControl){
+          b.toggleAttribute('data-request-control',true)
+          b.tabIndex=c.requestTabStop ? 0 : -1
+          if(c.posInSet > 0 && c.posInSet < 10)b.setAttribute('aria-keyshortcuts',String(c.posInSet))
+          else b.removeAttribute('aria-keyshortcuts')
+          if(c.choiceOption) {
+            b.setAttribute('aria-posinset',String(c.posInSet))
+            b.setAttribute('aria-setsize',String(c.setSize))
+          }
+        }
         if(c.choiceOption||c.workspaceTab){
           b.id = (c.choiceOption?'choice-option-':'workspace-tab-')+c.id.toString(16)
           b.role=c.choiceOption?'option':'tab'
@@ -103,6 +118,13 @@ def host(source, replace):
           b.ariaSelected=String(!!(c.flags & A11Y_FLAG.selected))
         }else b.removeAttribute('aria-selected')
         if(input){
+          b.toggleAttribute('data-request', c.requestInput)
+          if(c.privateAnswer) {
+            b.type='password'
+            b.spellcheck=false
+            b.autocapitalize='off'
+            b.autocomplete='off'
+          }
           b.toggleAttribute('data-commit', c.commit)
           b.toggleAttribute('data-secondary', c.secondary)
           b.toggleAttribute('data-editor', c.editor)
@@ -142,6 +164,13 @@ def host(source, replace):
     source = replace(source, "      if (e.target.isComposing?.()) return", """
       const field = e.target
       if (field.isComposing?.() || e.keyCode === 229) return
+      if (e.key === 'Enter' && field.hasAttribute('data-request') &&
+          document.activeElement === field && nodes.get(lastFocus) === field &&
+          !field.disabled && !field.readOnly && (!e.shiftKey || field.type === 'password')) {
+        e.preventDefault()
+        if (!e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) send(ev.key, 0, 13)
+        return
+      }
       if (e.key === 'Enter' && !e.shiftKey && !document.documentElement.hasAttribute('data-compact-layout') &&
           field.tagName === 'TEXTAREA' && field.hasAttribute('data-composer') &&
           document.activeElement === field && nodes.get(lastFocus) === field && !field.disabled && !field.readOnly) {

@@ -326,11 +326,11 @@ export function bridge(exports, handle, guard, reserve) {
         return decoder.decode(new Uint8Array(exports.memory.buffer, ptr + 4096, length));
       });
     },
-    appearance(dark, wrap, fontSize, coarse) {
+    appearance(dark, wrap, fontSize, coarse, hover) {
       return guard(() =>
         exports.poracode_appearance(
           handle,
-          (dark ? 1 : 0) | (wrap ? 2 : 0) | (coarse ? 4 : 0) | (fontSize << 8),
+          (dark ? 1 : 0) | (wrap ? 2 : 0) | (coarse ? 4 : 0) | (hover ? 8 : 0) | (fontSize << 8),
         ),
       );
     },
@@ -564,6 +564,16 @@ export async function transport(port, redraw, options) {
     const mods = (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0);
     const field = editing(e);
     if (
+      !field &&
+      e.repeat &&
+      e.target?.hasAttribute?.("data-request-control") &&
+      (/^[1-9]$/u.test(e.key) || e.key === "Enter" || e.key === " ")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (
       field &&
       e.target instanceof HTMLTextAreaElement &&
       e.target.hasAttribute("data-composer") &&
@@ -598,7 +608,7 @@ export async function transport(port, redraw, options) {
     }
     if (
       field &&
-      e.target?.role === "combobox" &&
+      (e.target?.role === "combobox" || e.target?.hasAttribute?.("data-request")) &&
       !e.altKey &&
       !e.ctrlKey &&
       !e.metaKey &&
@@ -787,14 +797,15 @@ export async function transport(port, redraw, options) {
     "poracode-mcp-servers.json",
   );
   const pointer = matchMedia("(pointer: coarse)");
+  const hover = matchMedia("(hover: hover)");
   function appearance() {
     if (closed) return;
     const { dark, wrap, fontSize } = options.appearance();
-    const changed = port.appearance(dark, wrap, fontSize, pointer.matches);
+    const changed = port.appearance(dark, wrap, fontSize, pointer.matches, hover.matches);
     if (applyTheme(port, ink, measures) || changed) redraw();
   }
   const initial = options.appearance();
-  port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches);
+  port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches, hover.matches);
   let languageRequest = 0;
   async function loadLanguage(locale) {
     const n = ++languageRequest;
@@ -906,6 +917,7 @@ export async function transport(port, redraw, options) {
   }
   options.system.addEventListener("change", appearance);
   pointer.addEventListener("change", appearance);
+  hover.addEventListener("change", appearance);
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("keydown", keydown, true);
   window.addEventListener("paste", paste);
@@ -993,6 +1005,7 @@ export async function transport(port, redraw, options) {
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);
       pointer.removeEventListener("change", appearance);
+      hover.removeEventListener("change", appearance);
       settings.close();
       fonts.close();
       measures.close();

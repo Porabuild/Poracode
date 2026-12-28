@@ -1,0 +1,156 @@
+namespace protocol
+
+priv fn rp_display_view_key(view: RequestPlanLineView) -> str {
+    match view {
+        .Blank => "blank"
+        .Rule => "rule"
+        .Heading { level, text } => "heading:${level}:${text}"
+        .List { marker, indent, text } => "list:${marker}:${indent}:${text}"
+        .Quote { text } => "quote:${text}"
+        .Fence { text } => "fence:${text}"
+        .Code { text } => "code:${text}"
+        .Text { text } => "text:${text}"
+    }
+}
+
+priv fn rp_display_line_keys(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for view in request_plan_describe_lines(lines) { out.push(rp_display_view_key(view)) }
+    move out
+}
+
+priv fn rp_display_inline_key(token: RequestPlanInlineToken) -> str {
+    match token {
+        .Text { text } => "text:${text}"
+        .Code { text } => "code:${text}"
+        .Strong { text } => "strong:${text}"
+    }
+}
+
+priv fn rp_display_inline_keys(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for token in request_plan_tokenize_inline(text) { out.push(rp_display_inline_key(token)) }
+    move out
+}
+
+priv fn rp_display_view_keeps_source(view: RequestPlanLineView, line: str) -> bool {
+    match view {
+        .Blank => trim_js(line).is_empty()
+        .Rule => true
+        .Heading { text } => line.contains(text)
+        .List { text, .. } => line.contains(text)
+        .Quote { text } => line.contains(text)
+        .Code { text } => text == line
+        .Fence { text } => text == trim_js(line)
+        .Text { text } => text == line
+    }
+}
+
+test "request plan display: styles common Markdown lines one row per source line" {
+    let keys = rp_display_line_keys([
+        "# Title", "", "1. First step", "  - nested bullet", "> a quote", "---", "plain text"
+    ])
+    assert keys == [
+        "heading:1:Title", "blank", "list:1.:0:First step",
+        "list:•:1:nested bullet", "quote:a quote", "rule", "text:plain text"
+    ]
+}
+
+test "request plan display: keeps fenced lines verbatim until the matching fence closes" {
+    let keys = rp_display_line_keys([
+        "```ts", "# not a heading", "- not a list", "```", "# Heading"
+    ])
+    assert keys == [
+        "fence:```ts", "code:# not a heading", "code:- not a list", "fence:```", "heading:1:Heading"
+    ]
+    let indented = rp_display_line_keys(["  ~~~py", "  # kept  ", "~~~", "~~~"])
+    assert indented == ["fence:~~~py", "code:  # kept  ", "fence:~~~", "fence:~~~"]
+    let tilde_closed = rp_display_line_keys(["~~~", "```", "~~~", "text"])
+    assert tilde_closed == ["fence:~~~", "code:```", "fence:~~~", "text:text"]
+}
+
+test "request plan display: strips a closing # run only after whitespace" {
+    let keys = rp_display_line_keys(["## Port to C#", "## Title ##", "## Title###", "#NoSpace", "####### too many"])
+    assert keys == [
+        "heading:2:Port to C#", "heading:2:Title", "heading:2:Title###", "text:#NoSpace", "text:####### too many"
+    ]
+    let spaced = rp_display_line_keys(["###  Spaced   ###  ", "   ### Three   ", "    #### Four"])
+    assert spaced == ["heading:3:Spaced", "heading:3:Three", "text:    #### Four"]
+}
+
+test "request plan display: does not close a backtick fence with a shorter or tilde fence" {
+    let keys = rp_display_line_keys(["````", "```", "~~~", "````"])
+    assert keys == ["fence:````", "code:```", "code:~~~", "fence:````"]
+    let trailing_close = rp_display_line_keys(["```", "line", "``` extra", "after"])
+    assert trailing_close == ["fence:```", "code:line", "fence:``` extra", "text:after"]
+    let unclosed = rp_display_line_keys(["```", "line"])
+    assert unclosed == ["fence:```", "code:line"]
+}
+
+test "request plan display: splits inline code and bold from plain text" {
+    let keys = rp_display_inline_keys("Add `exportRows()` and **test** it")
+    assert keys == ["text:Add ", "code:exportRows()", "text: and ", "strong:test", "text: it"]
+    assert rp_display_inline_keys("**a** and **c**") == ["strong:a", "text: and ", "strong:c"]
+    assert rp_display_inline_keys("**a**`b`**c**") == ["strong:a", "code:b", "strong:c"]
+    assert rp_display_inline_keys("``a`` `x`") == ["code:a", "text: ", "code:x"]
+    assert rp_display_inline_keys("***c***") == ["text:*", "strong:c", "text:*"]
+    assert rp_display_inline_keys("").len() == 0
+}
+
+test "request plan display: leaves an unmatched backtick as text" {
+    assert rp_display_inline_keys("a ` b") == ["text:a ` b"]
+    assert rp_display_inline_keys("****") == ["text:****"]
+    assert rp_display_inline_keys("**unclosed") == ["text:**unclosed"]
+    assert rp_display_inline_keys("``a`b``") == ["text:`", "code:a", "text:b``"]
+}
+
+test "request plan display: keeps lists, quotes, rules, tables and Unicode source lines anchored" {
+    let keys = rp_display_line_keys([
+        "- bullet", "+ plus", "* star", "3) third", "12. twelfth", "1.\tTabbed",
+        "   1. Deep", ">no space", ">  kept leading", "- - -", "* * * *", "___",
+        "| a | b |", "  \t ", "汉字 🚀 **bold**", "not a marker"
+    ])
+    assert keys == [
+        "list:•:0:bullet", "list:•:0:plus", "list:•:0:star", "list:3):0:third",
+        "list:12.:0:twelfth", "list:1.:0:Tabbed", "list:1.:1:Deep", "quote:no space",
+        "quote: kept leading", "rule", "rule", "rule", "code:| a | b |", "blank",
+        "text:汉字 🚀 **bold**", "text:not a marker"
+    ]
+    assert rp_display_line_keys([">   three spaces"]) == ["quote:  three spaces"]
+    assert rp_display_line_keys(["\t\t- tabbed"]) == ["list:•:2:tabbed"]
+    let plan = "# 标题\n\n- 项目 🚀\n> 引用\nplain"
+    let described = request_plan_describe_plan(plan)
+    assert described.len() == 5
+    assert rp_display_view_key(described[0]) == "heading:1:标题"
+    assert rp_display_view_key(described[2]) == "list:•:0:项目 🚀"
+    assert rp_display_line_keys(["just ??? prose"]) == ["text:just ??? prose"]
+}
+
+test "request plan display: preserves source content for arbitrary lines" (seed: u64) {
+    let pieces = ["a", " ", "\t", "🚀", "漢", "e\u{0301}", "#", "`", "~", ">", "-", "*", "_", "|", "1."]
+    let text = ""
+    let value = seed
+    for _i in 0..20 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        text.push(pieces[value % 15])
+    }
+    let views = request_plan_describe_lines([text.clone()])
+    assert views.len() == 1
+    assert rp_display_view_keeps_source(views[0], text)
+    if text.contains("`") || text.contains("**") {
+        let tokens = request_plan_tokenize_inline(text)
+        assert tokens.len() >= 1
+        for token in tokens {
+            let has_text = match token {
+                .Text { text: value } => value.len() > 0
+                .Code { text: value } => value.len() > 0
+                .Strong { text: value } => value.len() > 0
+            }
+            assert has_text
+        }
+    } else {
+        let tokens = request_plan_tokenize_inline(text)
+        assert tokens.len() == 1
+        assert rp_display_inline_key(tokens[0]) == "text:${text}"
+    }
+}

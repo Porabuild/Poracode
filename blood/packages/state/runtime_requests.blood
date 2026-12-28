@@ -1,0 +1,234 @@
+namespace state
+
+/// A pending decision is detached from the mounted surface so the user can
+/// move to another conversation while the host resolves it. Keep the form
+/// only for rollback. Never copy its answers into drafts or error strings.
+struct PromptWrite {
+    token:u64
+    form:RuntimePrompt
+    sending:bool=false
+    before_feedback:bool=false
+}
+
+@derive(Copy, Eq)
+pub enum PromptNotice { None, Refused, Uncertain, Draft, SentUnknown }
+
+pub struct RuntimeRequests {
+    pub owner:TreeAuthority=TreeAuthority {}
+    pub panel:RuntimePrompt=RuntimePrompt {}
+    pub generation:u64=0
+    pub denied:u64=0
+    pub notice:PromptNotice=.None
+    pub notice_thread:str=""
+    held:Vec<RuntimePrompt>=[]
+    writes:Vec<PromptWrite>=[]
+}
+
+pub fn RuntimeRequests.allowed(s:RuntimeRequests,c:Connection,generation:u64) -> bool {
+    if generation!=s.generation || !s.panel.visible() || s.panel.kind==.Unsupported ||
+        !tree_authority_matches(s.owner,c) || !c.permits("request-resolve") {return false}
+    let .Some(index)=current_prompt(c,true) else {return false}
+    s.panel.matches(c.requests[index])
+}
+
+pub fn RuntimeRequests.input(mut s:RuntimeRequests,c:Connection,generation:u64,value:str) -> bool {
+    if !s.allowed(c,generation) || s.panel.plan.open {return false}
+    s.panel.input(value)
+}
+
+pub fn RuntimeRequests.review_input(mut s:RuntimeRequests,c:Connection,generation:u64,comment:bool,value:str) -> bool {
+    if !s.allowed(c,generation) || !s.panel.plan.open || protocol.utf16_len(value)>65536 {return false}
+    if comment {
+        if !s.panel.plan.request_plan_form_open() {return false}
+        s.panel.plan.request_plan_comment_body(value)
+    } else {s.panel.plan.request_plan_overall_feedback(value)}
+    true
+}
+
+priv fn resolve_prompt(mut c:Connection,p:RuntimePrompt,response:str) -> Option<u64> {
+    let data:Option<str> =try protocol.request_resolution(p.request,response)
+    let .Some(body)=data else {return .None}
+    // request-resolve does not take a command id. The server request id is
+    // part of the resolution and the client never retries ambiguous answers.
+    let .Ok(token)=try c.request_json("request-resolve",Command {
+        path:"/api/threads/${protocol.encode_param(p.thread)}/requests/resolve",body:move body
+    }) else {return .None}
+    for job in mut c.jobs {
+        if job.token==token {job.prompt_opened=p.opened;break}
+    }
+    .Some(token)
+}
+
+priv fn RuntimePrompt.refuse(mut p:RuntimePrompt) {
+    if p.plan.phase==.Resolving {
+        let ticket=p.plan.active_ticket
+        let _=p.plan.request_plan_resolve_result(ticket,false)
+    }
+    p.failed=true
+}
+
+pub fn RuntimeRequests.action(mut s:RuntimeRequests,mut c:Connection,mut choice:Selection,
+    generation:u64,action:PromptAction,index:u64=0) -> bool {
+    if !s.allowed(c,generation) {return false}
+    let before=s.panel.view.key.clone()
+    let open=s.panel.plan.open
+    let response=s.panel.act(action,index)
+    if open!=s.panel.plan.open || before!=s.panel.view.key {s.generation+=1}
+    let .Some(value)=response else {return false}
+    let .Some(token)=resolve_prompt(mut c,s.panel,value) else {
+        s.panel.refuse()
+        return false
+    }
+    if action==.Choose && s.panel.kind==.Plan && index<s.panel.approval.options.len() {
+        let id=s.panel.approval.options[index].id
+        if protocol.request_plan_approval_accepted(id) {
+            // Like other composer picks, the choice is a pending edit. The
+            // host snapshot stays authoritative until the next submission.
+            choice.mode="agent"
+            choice.edits=choice.edits | EDIT_MODE
+            if id=="auto" || id=="default" {choice.approval=id.clone();choice.edits=choice.edits | EDIT_APPROVAL}
+        }
+    }
+    let snapshot=std.mem.replace(mut s.panel,RuntimePrompt {})
+    s.writes.push(PromptWrite {token,form:move snapshot})
+    s.generation+=1
+    s.notice=.None
+    true
+}
+
+/// A typed alternative is conditional on the owner accepting the
+/// selected denial first. Other decisions never release the composer.
+pub fn RuntimeRequests.deny_before_feedback(mut s:RuntimeRequests,mut c:Connection) -> bool {
+    if s.panel.kind!=.Approval || !s.panel.approval.repository.is_empty() || !s.allowed(c,s.generation) {return false}
+    let .Some(index)=s.panel.approval.deny else {return false}
+    let choice=Selection {}
+    let generation=s.generation
+    if !s.action(mut c,mut choice,generation,.Choose,index) {return false}
+    let slot=s.writes.len()-1
+    s.writes[slot].before_feedback=true
+    s.denied=0
+    true
+}
+
+pub fn RuntimeRequests.awaiting(s:RuntimeRequests,opened:u64) -> bool {
+    s.writes.any {write=>!write.sending && write.form.opened==opened}
+}
+
+pub fn RuntimeRequests.resolving(s:RuntimeRequests,thread:str) -> bool {
+    s.writes.any {write=>!write.sending && write.form.thread==thread}
+}
+
+/// Prepare the follow-up only after the actual HTTP receipt. A websocket
+/// resolution alone does not identify which client answered the request.
+priv fn send_feedback(mut c:Connection,thread:str,text:str) -> Option<u64> {
+    let .Some(index)=c.workspace.threads.find_index {t=>t.id==thread && t.presentation=="gui" && !t.archived} else {return .None}
+    let row=c.workspace.threads[index]
+    let .Ok(segments)=try protocol.prompt_segments(text,[],[]) else {return .None}
+    let message=c.identity("message")
+    let body="{\"config\":${row.config},\"prompt\":${std.json.encode(text)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)}}"
+    let token:Option<u64> =try c.request_json("thread-send",Command {
+        path:"/api/threads/${protocol.encode_param(thread)}/send",id:move message,body:move body
+    })
+    token
+}
+
+priv fn RuntimeRequests.finish_send(mut s:RuntimeRequests,mut p:RuntimePrompt,mut inbox:ComposerInbox,outcome:RequestPlanSendOutcome) {
+    let ticket=p.plan.active_ticket
+    if !p.plan.request_plan_feedback_result(ticket,outcome) {return}
+    if outcome==.Succeeded {return}
+    s.notice_thread=p.thread.clone()
+    if outcome==.Uncertain {s.notice=.SentUnknown;return}
+    for effect in p.plan.request_plan_take_flow_effects() {
+        if effect.kind==.EnqueueComposerDraft {
+            inbox.enqueue(effect.thread_id,[protocol.prompt_text(effect.text)])
+            s.notice=.Draft
+        }
+    }
+}
+
+priv fn RuntimeRequests.finish_resolution(mut s:RuntimeRequests,mut c:Connection,mut inbox:ComposerInbox,
+    move write:PromptWrite,receipt:Receipt) {
+    let p=write.form
+    let present=p.outstanding(c)
+    if !receipt.ok() {
+        if !present {return}
+        s.notice_thread=p.thread.clone()
+        s.notice=if receipt.possibly_applied() {.Uncertain} else {.Refused}
+        p.refuse()
+        s.held.push(move p)
+        return
+    }
+    // Never dismiss a new prompt carrying the same id.
+    if !present && (c.requests.any {e=>e.thread==p.thread && e.request==p.request}) {return}
+    if present {
+        // The open event allocated the control before this resolution.
+        // Mark even an in-flight history read if its owner has disappeared.
+        if (try c.note_prompt_change(p.thread,c.cursor)).is_err() {c.history_prompt_changed=true}
+        c.requests.retain {event=>!p.matches(event)}
+        if c.timeline.thread==p.thread {c.timeline.requests.retain {event=>event.request!=p.request}}
+    }
+    if write.before_feedback {s.denied=p.opened}
+    if p.plan.phase!=.Resolving {return}
+    let ticket=p.plan.active_ticket
+    if !p.plan.request_plan_resolve_result(ticket,true) {return}
+    let effects=p.plan.request_plan_take_flow_effects()
+    if effects.len()!=1 || effects[0].kind!=.SendFeedback {return}
+    if send_feedback(mut c,p.thread,effects[0].text) is .Some(token) {
+        s.writes.push(PromptWrite {token,form:move p,sending:true})
+    } else {s.finish_send(mut p,mut inbox,.Failed)}
+}
+
+priv fn RuntimeRequests.poll(mut s:RuntimeRequests,mut c:Connection,mut inbox:ComposerInbox) {
+    let i=s.writes.len()
+    while i!=0 {
+        i-=1
+        let token=s.writes[i].token
+        let .Some(receipt)=c.receipt(token) else {
+            if !(c.jobs.any {r=>r.token==token}) {let _=s.writes.try_remove(i)}
+            continue
+        }
+        let .Some(write)=s.writes.try_remove(i) else {continue}
+        if write.sending {
+            let outcome=if receipt.ok() {RequestPlanSendOutcome.Succeeded}
+                else if receipt.possibly_applied() {RequestPlanSendOutcome.Uncertain}
+                else {RequestPlanSendOutcome.Failed}
+            s.finish_send(mut write.form,mut inbox,outcome)
+        } else {s.finish_resolution(mut c,mut inbox,move write,receipt)}
+    }
+}
+
+/// Project the oldest outstanding request of the selected thread. The live
+/// inventory, never a saved draft, decides whether a view can be mounted.
+pub fn RuntimeRequests.sync(mut s:RuntimeRequests,mut c:Connection,mut inbox:ComposerInbox,show:bool) {
+    if !tree_authority_matches(s.owner,c) {
+        for write in s.writes {retire_project_read(mut c,s.owner,write.token)}
+        s=RuntimeRequests {owner:tree_authority_capture(c),generation:s.generation+1}
+    }
+    if c.phase==.Pairing {return}
+    if c.phase!=.Live {
+        for write in s.writes {retire_project_read(mut c,s.owner,write.token)}
+        if !s.writes.is_empty() || s.panel.visible() || !s.held.is_empty() {
+            s=RuntimeRequests {owner:tree_authority_capture(c),generation:s.generation+1}
+        }
+        return
+    }
+    if !s.writes.is_empty() {s.poll(mut c,mut inbox)}
+    if !s.held.is_empty() {s.held.retain {p=>p.outstanding(c)}}
+    let active=current_prompt(c,show)
+    if active is .Some(i) && s.panel.matches(c.requests[i]) {return}
+    if s.panel.visible() {
+        let previous=std.mem.replace(mut s.panel,RuntimePrompt {})
+        if previous.kind==.Plan && previous.outstanding(c) && !previous.plan.drafts.slots.is_empty() {
+            previous.plan.request_plan_reset_view()
+            s.held.push(move previous)
+        }
+        s.generation+=1
+    }
+    let .Some(i)=active else {return}
+    let event=c.requests[i]
+    if (s.writes.any {write=>!write.sending && write.form.matches(event)}) {return}
+    if (s.held.find_index {p=>p.matches(event)}) is .Some(slot) {
+        s.panel=s.held.try_remove(slot)??RuntimePrompt {}
+    } else {s.panel=open_prompt(c,event)}
+    s.generation+=1
+}

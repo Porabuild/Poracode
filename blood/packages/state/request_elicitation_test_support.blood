@@ -1,0 +1,14 @@
+namespace state
+
+priv fn re_test_state(raw: str, disabled: bool) -> RequestElicitationState fails { protocol.RequestElicitationError } {
+    let request = protocol.request_elicitation_parse_details(raw)?
+    request_elicitation_init(move request, disabled)
+}
+
+priv fn re_test_question_form() -> str {
+    r#"{"acpElicitation":{"mode":"form","message":"Which authentication method?\nWhich checks should run?","agentName":"Test agent","requestedSchema":{"type":"object","properties":{"q0":{"type":"string","title":"Auth","oneOf":[{"const":"Paste a token","title":"Paste a token"},{"const":"Log in via browser","title":"Log in via browser"}]},"q1":{"type":"array","title":"Checks","minItems":1,"items":{"anyOf":[{"const":"Tests","title":"Run tests"},{"const":"Lint","title":"Run lint"}]}}},"required":["q0","q1"]}}}"#
+}
+
+priv fn re_test_question_form_allow_custom() -> str {
+    r#"{"acpElicitation":{"mode":"form","message":"Which authentication method?\nWhich checks should run?","requestedSchema":{"type":"object","properties":{"q0":{"type":"string","title":"Auth","allowCustom":true,"oneOf":[{"const":"Paste a token","title":"Paste a token"},{"const":"Log in via browser","title":"Log in via browser"}]},"q1":{"type":"array","title":"Checks","minItems":1,"items":{"anyOf":[{"const":"Tests","title":"Run tests"},{"const":"Lint","title":"Run lint"}]}}},"required":["q0","q1"]}}}"#
+}

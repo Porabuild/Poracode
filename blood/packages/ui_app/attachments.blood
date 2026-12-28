@@ -113,7 +113,9 @@ pub fn Model.transfer_tick(mut s:Model) {
     if ready {
         let files=std.mem.replace(mut s.media.committed,[])
         let id=std.mem.replace(mut s.media.launch,"")
-        if s.can_submit() {s.send_ready(files,id)}
+        let same_request=s.page!=.Conversation || s.composer.upload_prompt==s.requests.panel.opened
+        s.composer.upload_prompt=0
+        if same_request && s.can_submit() {s.send_ready(files,id)}
         else {s.composer.current.files.failed=true}
     }
 }

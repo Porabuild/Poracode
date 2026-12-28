@@ -10,6 +10,7 @@ pub struct ThreadControl {
     pub turn: str = ""
     pub outcome: str = ""
     pub turn_seq: u64 = 0
+    pub request_seq:u64=0
 }
 
 pub fn Connection.control(mut s: Connection, id: str) -> u64 fails { protocol.Rejection } {
@@ -22,10 +23,17 @@ pub fn Connection.control(mut s: Connection, id: str) -> u64 fails { protocol.Re
 pub fn Connection.observe(mut s: Connection, e: protocol.RuntimeEvent, seq: u64)
     fails { protocol.Rejection } {
     if e.kind == "request.opened" || e.kind == "request.resolved" {
+        s.note_prompt_change(e.thread,seq)?
         s.requests.retain { prior => prior.thread != e.thread || prior.request != e.request }
         if e.kind == "request.opened" {
             if s.requests.len() >= 4096 { fail .Limit }
-            s.requests.push(e.clone())
+            // The same id can be reused in a later turn or even in a
+            // different batch of the same websocket envelope.
+            s.opened_requests+=1
+            let event=e.clone()
+            event.opened=s.opened_requests
+            event.received_at=protocol.iso_from_ms(s.wall_ms)
+            s.requests.push(move event)
         }
         return
     }
@@ -37,7 +45,10 @@ pub fn Connection.observe(mut s: Connection, e: protocol.RuntimeEvent, seq: u64)
         if e.kind == "turn.completed" && !s.controls[i].turn.is_empty() && s.controls[i].turn != e.turn { return }
         s.controls[i].turn = ""
         s.controls[i].outcome = e.outcome.clone()
-        if e.kind == "session.exited" { s.requests.retain { prior => prior.thread != e.thread } }
+        if e.kind == "session.exited" {
+            s.note_prompt_change(e.thread,seq)?
+            s.requests.retain { prior => prior.thread != e.thread }
+        }
     }
     s.controls[i].turn_seq = seq
 }

@@ -7,6 +7,7 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
             s.navigation.expanded_overlay=false
         }
         s.track_add_project(scene)
+        s.track_request(scene)
     }
     if s.server_page.import.open {
         let root=ui.Id.root().child("surface").child("server-page-import").child("place").child("panel")

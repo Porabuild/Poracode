@@ -1,0 +1,126 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum RequestField { Answer, Overall, Comment }
+
+/// Routes include the prompt and step generation. A browser composition
+/// committed after the user advances cannot edit a later question.
+fn Model.request_root(s:Model) -> ui.Id {
+    let stage=ui.Id.root().child("surface").child("workspace").child("body").child("stage")
+    let dock=if s.surface==.Browser && s.request_ui.phone {stage} else {stage.child("compose").child("card")}
+    dock.child("request").index(s.requests.generation)
+}
+
+fn plan_review_root() -> ui.Id {
+    ui.Id.root().child("surface").child("plan-review").child("place").child("panel")
+}
+
+pub fn Model.request_answer_id(s:Model) -> ui.Id {
+    let source=s.request_root().child("questions")
+    if s.requests.panel.view.custom_entry {return source.child("custom").child("answer")}
+    source.child("answer")
+}
+
+pub fn Model.request_private_input(s:Model,id:ui.Id) -> bool {
+    s.requests.panel.visible() && s.requests.panel.view.secret && id==s.request_answer_id()
+}
+
+pub fn Model.request_edit_id(s:Model,id:ui.Id) -> Option<RequestField> {
+    if !s.requests.panel.plan.open {
+        if id==s.request_answer_id() {return .Some(.Answer)}
+        return .None
+    }
+    let base=plan_review_root()
+    if id==base.child("comment").index(s.request_ui.comment_id).child("input") {return .Some(.Comment)}
+    for container in [base.child("body").child("comments"),base.child("comments")] {
+        if id==container.child("overall").index(s.requests.generation).child("input") {return .Some(.Overall)}
+    }
+    .None
+}
+
+priv fn concealed(raw:str) -> str {
+    let mask=""
+    let at=0u64
+    while at<raw.len() {at=std.text.next_grapheme(raw,at);mask.push("•")}
+    move mask
+}
+
+priv fn raw_offset(raw:str,masked:u64) -> u64 {
+    let at=0u64
+    let pos=0u64
+    while at<raw.len() && pos<masked {at=std.text.next_grapheme(raw,at);pos+=3}
+    at
+}
+
+fn request_document(v:state.PromptFields) -> hero.TextAreaState {
+    if v.secret {return hero.TextAreaState.new(concealed(v.text))}
+    hero.TextAreaState.new(v.text.clone())
+}
+
+/// The native editor, DOM, undo history, clipboard and accessibility plane
+/// receive only one bullet per grapheme. Apply the raw splice in a transient
+/// document and retain the result exclusively in the live request state.
+priv fn edit_private(mut doc:hero.TextAreaState,raw:str,change:ui.FieldChange) -> Option<str> {
+    if change.operation is .Undo | .Redo {return .None}
+    if change.basis is .Some(rev) && rev!=doc.revision() {return .None}
+    let start=change.selection.anchor
+    let end=change.selection.caret
+    if start%3!=0 || end%3!=0 || start>doc.value().len() || end>doc.value().len() {return .None}
+    let value=hero.TextAreaState.new(raw.clone())
+    let selection=ui.FieldSelection {anchor:raw_offset(raw,start),caret:raw_offset(raw,end)}
+    let text=change.text.replace("\r","").replace("\n","")
+    if !value.apply(ui.FieldChange {selection,text:move text,operation:change.operation}) {return .None}
+    if protocol.utf16_len(value.value())>65536 {return .None}
+    let masked=concealed(value.value())
+    let all=ui.FieldSelection {anchor:0,caret:doc.value().len()}
+    if !doc.apply(ui.FieldChange {selection:all,operation:.Commit,text:move masked}) {return .None}
+    let caret=concealed(value.value()[0..value.range().caret]).len()
+    let _=doc.apply(ui.FieldChange {selection:ui.FieldSelection {anchor:caret,caret},operation:.Select})
+    .Some(value.value().to_owned())
+}
+
+fn Model.edit_request(mut s:Model,generation:u64,which:RequestField,change:ui.FieldChange) -> bool {
+    if !s.can_answer(generation) || change.text.len()>262144 {return false}
+    if which==.Answer {
+        let v=s.requests.panel.view
+        if s.requests.panel.plan.open || !v.input || v.full {return false}
+        let doc=s.request_ui.answer
+        if change.operation is .Select {return s.request_ui.answer.apply(change)}
+        if v.secret {
+            let .Some(value)=edit_private(mut s.request_ui.answer,v.text,change) else {return false}
+            return s.requests.input(s.connection,generation,value)
+        }
+        let current=doc.value().len()
+        if !s.request_ui.answer.apply(change) {return false}
+        let next=s.request_ui.answer.value().to_owned()
+        if (next.len()>65536 && protocol.utf16_len(next)>65536) || !s.requests.input(s.connection,generation,next) {
+            if current!=next.len() || s.requests.panel.view.text!=next {
+                s.request_ui.answer=request_document(s.requests.panel.view)
+            }
+            return false
+        }
+        return true
+    }
+    let plan=s.requests.panel.plan
+    if !plan.open {return false}
+    if which==.Comment {
+        if !plan.request_plan_form_open() || !s.request_ui.comment.apply(change) {return false}
+        if change.operation is .Select {return true}
+        let content=s.request_ui.comment.value().to_owned()
+        if !s.requests.review_input(s.connection,generation,true,content) {
+            s.request_ui.comment=hero.TextAreaState.new(s.requests.panel.plan.body.clone())
+            return false
+        }
+        s.review_details()
+        return true
+    }
+    if !s.request_ui.overall.apply(change) {return false}
+    if change.operation is .Select {return true}
+    let content=s.request_ui.overall.value().to_owned()
+    if !s.requests.review_input(s.connection,generation,false,content) {
+        s.request_ui.overall=hero.TextAreaState.new(s.requests.panel.plan.request_plan_overall())
+        return false
+    }
+    s.review_details()
+    true
+}

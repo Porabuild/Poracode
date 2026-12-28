@@ -35,6 +35,8 @@ pub struct Composer {
     pub generation: u64 = 0
     pub host: str = ""
     pub pending: Option<Submission> = .None
+    pub denial:Option<DecliningPrompt> = .None
+    pub upload_prompt:u64=0
     pub menu: Menu = .Closed
     pub filter: str = ""
     pub projects:state.ProjectChoices=state.ProjectChoices.new()
@@ -94,6 +96,7 @@ pub fn Model.draft(mut s: Model, project: str) {
     s.connection.focus_git("")
     s.terminal_open = false
     s.page = .Draft
+    s.sync_requests()
     s.title = "New thread"
     s.selected_project = project.clone()
     s.composer.switch("draft:$project")
@@ -120,6 +123,7 @@ pub fn Model.conversation(mut s: Model, index: u64) {
     s.selected_project = move project
     s.title = move title
     s.composer.switch("thread:$id")
+    s.sync_requests()
     s.drain_review_notes()
     if s.composer.current.selection.provider.is_empty() { s.composer.current.selection = move selection }
     s.update_hint()
@@ -148,15 +152,18 @@ pub fn Model.can_edit(s: Model) -> bool {
             s.quick.session.pending_form.is_none() && !s.media.transfer.busy() &&
             !s.media.menu && s.media.preview==0 && s.git.dialog==.Closed && s.composer.menu==.Closed
     }
-    (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
-        !s.explorer.session.active() && !s.ports.overlay() && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
+    s.composer.denial.is_none() && (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
+        !s.explorer.session.active() && !s.ports.overlay() && !s.requests.panel.plan.open && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
         !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
 pub fn Model.can_submit(s: Model) -> bool {
     if (s.quick_drawing && s.quick.uncertain) || !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
         (s.composer.current.doc.value().trim_view().is_empty() && s.composer.current.files.empty() && !s.voice_owner()) { return false }
-    if s.page == .Conversation { return s.connection.permits("thread-send") && !s.connection.timeline.loading }
+    if s.page == .Conversation {
+        return s.connection.permits("thread-send") && !s.connection.timeline.loading &&
+            !s.requests.resolving(s.connection.timeline.thread) && (!s.denial_target() || s.can_answer(s.requests.generation))
+    }
     s.connection.permits("thread-command") && s.project_index().is_some() &&
         s.connection.resolve(s.composer.current.selection).is_some()
 }
@@ -165,6 +172,7 @@ pub fn Model.send(mut s: Model) {
     if !s.can_submit() { return }
     if s.voice_owner() {s.voice.finish_on_send(); return}
     if !s.composer.current.files.files.is_empty() {
+        s.composer.upload_prompt=if s.page==.Conversation {s.requests.panel.opened} else {0}
         let c=s.composer.current
         let accepted=s.media.transfer.start(mut s.connection,c.files,c.key,s.composer.generation,c.doc.revision(),s.page!=.Conversation)
         s.composer.current.files.failed=!accepted
@@ -174,6 +182,21 @@ pub fn Model.send(mut s: Model) {
 }
 
 pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str) {
+    if s.page==.Conversation && s.denial_target() {
+        let opened=s.requests.panel.opened
+        if !s.requests.deny_before_feedback(mut s.connection) {return}
+        let current=s.composer.current
+        s.composer.denial=.Some(DecliningPrompt {
+            owner:state.tree_authority_capture(s.connection),opened,generation:s.composer.generation
+            thread:s.connection.timeline.thread.clone(),doc:current.doc.revision(),files:files.clone(),file_revision:current.files.revision
+        })
+        s.sync_requests()
+        return
+    }
+    s.deliver_ready(files,thread)
+}
+
+fn Model.deliver_ready(mut s:Model,files:Vec<protocol.AttachedFile>,thread:str) {
     let start = s.page != .Conversation
     let notes=s.composer.current.files.review_notes()
     let text = s.composer.current.doc.value().to_owned()
@@ -268,6 +291,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.appearance_leave()
         s.appearance_values()
     }
+    s.sync_requests()
     s.transfer_tick()
     s.servers.update(mut s.connection)
     if s.connection.phase == .Live {

@@ -13,6 +13,14 @@ import {
   showPairedPorts,
 } from "./ports-capture.mjs";
 import { verifyFork } from "./fork.mjs";
+import {
+  requestEvent,
+  resolveEvent,
+  requestScene,
+  requestStream,
+  promptReady,
+  desktopPrompt,
+} from "./request-capture.mjs";
 import { managedExchangeBudget } from "./capture-budget.mjs";
 import { encodeMetalCapture } from "./metal-capture.mjs";
 import {
@@ -145,6 +153,7 @@ const threadName = (scene) =>
 const editorScene = (scene) =>
   scene === "editor" || scene === "editor-inline" || scene === "editor-git";
 const onThread = (scene) =>
+  requestScene(scene) ||
   portScene(scene) ||
   rich(scene) ||
   editorScene(scene) ||
@@ -226,6 +235,7 @@ async function nativeCapture(thread, selected) {
         const file = join(dir, process.platform === "darwin" ? "desktop.metal.png" : "desktop.png");
         const plan = { width, height, scene, theme, file, tree: join(dir, "desktop.json") };
         if (portScene(scene)) plan.listeners = listeners;
+        if (requestScene(scene)) plan.runtime = JSON.stringify(requestEvent(scene, thread));
         if (buttons[scene] || addMenu(scene)) {
           plan.script = join(profile, scene + ".json");
           await writeFile(
@@ -332,6 +342,7 @@ async function browserClient(
   reference,
   settings = {},
   prompt = false,
+  livePrompt = false,
 ) {
   const page = await browser.newPage({
     viewport,
@@ -414,6 +425,7 @@ async function browserClient(
         requests.push([response.status(), pathname.split("/").slice(1, 3).join("/")]);
       }
     });
+    const deliver = livePrompt ? await requestStream(page) : null;
     const ready = page.waitForResponse(
       (resp) => {
         const pathName = new URL(resp.url()).pathname;
@@ -456,7 +468,7 @@ async function browserClient(
       await button(page, "Allow").waitFor({ timeout: 7500 });
       await button(page, "Cancel").waitFor({ timeout: 7500 });
     }
-    return { page, reference, failures, viewport, current: "home", colorScheme };
+    return { page, reference, failures, viewport, current: "home", colorScheme, deliver };
   } catch (error) {
     await page.close();
     throw error;
@@ -901,6 +913,27 @@ async function browserCapture(client, dir, scene, resized = false) {
     await fileAction.waitFor({ timeout: 7000 });
     if (serverMenu(scene)) await openServers(page, reference, scene);
   }
+  if (requestScene(scene)) {
+    // Reuse the two connected clients per device size. Never burn a
+    // fresh grant for each question on the same live conversation.
+    if (requestScene(client.current)) {
+      if (client.current === "request-review") await page.keyboard.press("Escape");
+      client.deliver(resolveEvent(requestEvent(client.current)));
+      const previous =
+        client.current === "request-approval"
+          ? "Allow once"
+          : client.current === "request-questions" || client.current === "request-form"
+            ? "Decline"
+            : "Review plan";
+      await button(page, previous).waitFor({ state: "hidden", timeout: 7000 });
+    }
+    client.deliver(requestEvent(scene));
+    await promptReady(
+      page,
+      scene,
+      reference ? (_page, target) => target.click({ timeout: 7000 }) : press,
+    );
+  }
   if (scene === "news-line" && !compact) await newsTip(page);
   client.current = scene;
   return photograph(client, dir, scene);
@@ -1270,6 +1303,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
         await openServers(electron, true, scene);
       }
     }
+    if (requestScene(scene)) {
+      await desktopPrompt(electron, scene);
+      await promptReady(electron, scene, (_page, target) => target.click({ timeout: 7000 }));
+    }
     if (scene === "news-line") await newsTip(electron);
     await electron.mouse.move(viewport.width - 2, 2);
     await electron.evaluate(() => document.fonts.ready.then(() => true));
@@ -1280,6 +1317,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await captureControls(electron, file, true);
     return { file, label: "Electron" };
   } finally {
+    if (requestScene(scene)) await desktopPrompt(electron, scene, true);
     if (editorScene(scene)) {
       await electron.evaluate(async () => {
         const { files } = await window.__poracodeDev.loadEditorDiagnostics();
@@ -1407,11 +1445,16 @@ async function main() {
     const groups = [
       {
         items: selected.filter(
-          (scene) => !portScene(scene) && !utilityScenes.includes(scene) && !desktopOnly.has(scene),
+          (scene) =>
+            !requestScene(scene) &&
+            !portScene(scene) &&
+            !utilityScenes.includes(scene) &&
+            !desktopOnly.has(scene),
         ),
         settings: {},
       },
       { items: selected.filter(portScene), settings: {} },
+      { items: selected.filter(requestScene), settings: {} },
       ...selected
         .filter((scene) => utilityScenes.includes(scene))
         .map((scene) => ({
@@ -1520,10 +1563,22 @@ async function main() {
           const previous = views.get(key);
           const wasm =
             previous?.wasm ??
-            (await pair(() => browserClient(browser, viewport, mode, false, settings)));
+            (await pair(() =>
+              browserClient(
+                browser,
+                viewport,
+                mode,
+                false,
+                settings,
+                false,
+                requestScene(items[0]),
+              ),
+            ));
           const react =
             previous?.react ??
-            (await pair(() => browserClient(browser, viewport, mode, true, settings)));
+            (await pair(() =>
+              browserClient(browser, viewport, mode, true, settings, false, requestScene(items[0])),
+            ));
           if (previous) {
             for (const client of [wasm, react]) {
               await client.page.setViewportSize(viewport);
@@ -1540,12 +1595,13 @@ async function main() {
             const title = [scene, mode, size].join(" · ");
             const metrics = await sheet(dir, title, captures, mode, {
               ...viewport,
+              centeredDialog: scene === "request-review",
               rightDrawer: scene === "editor-inline" || gitPane(scene) || portScene(scene),
             });
             console.log(title, JSON.stringify(metrics));
           }
           if (
-            !items.some((scene) => utilityScenes.includes(scene)) &&
+            !items.some((scene) => utilityScenes.includes(scene) || requestScene(scene)) &&
             process.env.PORACODE_BLOOD_VERIFY_FORK === "1" &&
             mode === themes.split(",").at(-1) &&
             size === dimensions.split(",").at(-1)

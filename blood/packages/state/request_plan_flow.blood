@@ -1,0 +1,124 @@
+namespace state
+
+priv fn rp_flow_clear_view(mut s: RequestPlanState) {
+    s.open = false
+    s.anchor = .None
+    s.focus_line = .None
+    s.dragging = false
+    s.body = ""
+    s.editing_id = ""
+    s.review_effects.clear()
+}
+
+/// Request another planning round from the open review. Saves text still in
+/// the open form as a draft, builds the single follow-up message, closes the
+/// review, and emits one guarded `.Resolve` effect for the shell adapter.
+/// Refuses when no feedback exists, no revision option or sender is available,
+/// or another resolution is already in flight.
+pub fn RequestPlanState.request_plan_request_revision(mut s: RequestPlanState) -> bool {
+    if !s.open || !s.review_available || s.phase != .Idle { return false }
+    if s.revision_option_id.is_empty() || s.request_id.is_empty() || s.thread_id.is_empty() { return false }
+    let draft = s.request_plan_draft()
+    let pending = s.request_plan_pending_text()
+    let final_notes = draft.notes.clone()
+    if !pending.is_empty() {
+        let range = s.request_plan_range()
+        let .Some(value) = range else { return false }
+        final_notes = rp_review_notes_with_comment(mut s, final_notes, value, pending)
+    }
+    let overall = draft.overall.clone()
+    let has_feedback = final_notes.len() > 0 || !pending.is_empty() || !protocol.trim_js(overall).is_empty()
+    if !has_feedback { return false }
+    if !pending.is_empty() {
+        let thread = s.thread_id.clone()
+        let request = s.request_id.clone()
+        let _ = s.drafts.request_plan_set_notes(thread, request, final_notes)
+    }
+    let message = protocol.request_plan_format_feedback_message(s.plan, final_notes, overall)
+    let outcome = protocol.request_plan_outcome_for_selection(s.request_type, s.revision_option_id, true)
+    s.ticket_seq += 1
+    let ticket = s.ticket_seq
+    s.active_ticket = ticket
+    s.phase = .Resolving
+    s.pending_message = message
+    s.feedback_failed = false
+    s.feedback_uncertain = false
+    s.resolved = false
+    rp_flow_clear_view(mut s)
+    s.effects.push(RequestPlanEffect {
+        kind: .Resolve, ticket: ticket, thread_id: s.thread_id.clone()
+        request_id: s.request_id.clone(), request_type: s.request_type.clone()
+        method: "requestPermission", option_id: s.revision_option_id.clone(), outcome: outcome
+    })
+    true
+}
+
+/// Report the resolution attempt for a submitted plan review. Success clears
+/// the request's drafts and emits exactly one `.SendFeedback` effect. Failure
+/// keeps drafts and leaves the request open for another attempt. Stale or
+/// duplicate tickets are ignored.
+pub fn RequestPlanState.request_plan_resolve_result(mut s: RequestPlanState, ticket: u64, ok: bool) -> bool {
+    if s.phase != .Resolving || s.active_ticket == 0 || s.active_ticket != ticket { return false }
+    if !ok {
+        s.phase = .Idle
+        s.active_ticket = 0
+        s.pending_message = ""
+        return true
+    }
+    let thread = s.thread_id.clone()
+    let request = s.request_id.clone()
+    let message = s.pending_message.clone()
+    let _ = s.drafts.request_plan_clear(thread, request)
+    s.phase = .Sending
+    s.resolved = true
+    s.effects.push(RequestPlanEffect {
+        kind: .SendFeedback, ticket: ticket, thread_id: thread, request_id: request, text: message
+    })
+    true
+}
+
+/// Report the follow-up send outcome. A plain failure emits one composer-draft
+/// restore effect so feedback is never lost. An uncertain outcome is never
+/// re-queued (the message may have landed); stale or duplicate tickets are
+/// ignored and never emit a second follow-up.
+pub fn RequestPlanState.request_plan_feedback_result(mut s: RequestPlanState, ticket: u64, outcome: RequestPlanSendOutcome) -> bool {
+    if s.phase != .Sending || s.active_ticket == 0 || s.active_ticket != ticket { return false }
+    let thread = s.thread_id.clone()
+    let request = s.request_id.clone()
+    let message = s.pending_message.clone()
+    s.phase = .Idle
+    s.active_ticket = 0
+    s.pending_message = ""
+    match outcome {
+        .Succeeded => {
+            s.feedback_failed = false
+            s.feedback_uncertain = false
+        }
+        .Failed => {
+            s.feedback_failed = true
+            s.effects.push(RequestPlanEffect {
+                kind: .EnqueueComposerDraft, ticket: ticket, thread_id: thread
+                request_id: request, text: message
+            })
+        }
+        .Uncertain => {
+            s.feedback_uncertain = true
+        }
+    }
+    true
+}
+
+/// Other paths can answer the request (approve, dismiss, replay). Clear the
+/// request's drafts and invalidate any in-flight feedback when it matches.
+pub fn RequestPlanState.request_plan_handle_resolved(mut s: RequestPlanState, thread_id: str, request_id: str) -> bool {
+    if request_id.is_empty() || s.thread_id != thread_id || s.request_id != request_id { return false }
+    let thread = s.thread_id.clone()
+    let request = s.request_id.clone()
+    let _ = s.drafts.request_plan_clear(thread, request)
+    rp_state_invalidate_flow(mut s)
+    rp_state_reset_view(mut s)
+    s.feedback_failed = false
+    s.feedback_uncertain = false
+    s.resolved = true
+    true
+}

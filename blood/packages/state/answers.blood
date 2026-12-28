@@ -15,9 +15,13 @@ pub fn Item.can_copy(row: Item, active: bool) -> bool {
     row.answer_status(active) == .Confirmed && row.status == "completed" && !row.body().is_empty()
 }
 
+/// Persisted requests are retained to recover outstanding prompts. They
+/// have no transcript row and cannot displace the last visible answer.
+pub fn Item.prompt_record(row:Item) -> bool {row.kind=="pending_request"}
+
 /// O(1) per append. Text deltas never invalidate an unrelated row.
 pub fn Timeline.note_answer(mut t: Timeline, index: u64) {
-    if !t.items[index].parent.is_empty() { return }
+    if !t.items[index].parent.is_empty() || t.items[index].prompt_record() { return }
     if t.last_top is .Some(i) && t.items[i].kind == "assistant_message" {
         let confirmed = t.items[index].kind == "user_message"
         t.items[i].answer = if confirmed { .Confirmed } else { .None }

@@ -65,6 +65,13 @@ pub fn Model.drain_review_notes(mut s:Model) {
         // surviving notes at send time so deleting a chip leaves no gap.
         for note in batch.segments {
             if note.kind=="diff_comment" {let _=s.composer.current.files.append_note(note.clone())}
+            else if note.kind=="text" && note.content!="\n\n" && !note.content.is_empty() {
+                let end=s.composer.current.doc.value().len()
+                let prefix=if end==0 {""} else {"\n\n"}
+                let _=s.composer.current.doc.apply(ui.FieldChange {
+                    operation:.Paste,selection:ui.FieldSelection {anchor:end,caret:end},text:"$prefix${note.content}"
+                })
+            }
         }
     }
 }

@@ -1,0 +1,146 @@
+namespace protocol
+
+priv fn rp_fb_note(id: str, start_line: u64, end_line: u64, text: str) -> RequestPlanLineNote {
+    RequestPlanLineNote { id: id.clone(), start_line: start_line, end_line: end_line, text: text.clone() }
+}
+
+priv const RP_PLAN: str = "# Plan\n\n1. Add the flag\n2. Wire it up\n3. Ship"
+
+test "request plan feedback: quotes the reviewed lines with their line numbers, ordered by position" {
+    let message = request_plan_format_feedback_message(RP_PLAN, [
+        rp_fb_note("b", 3, 4, " split this step "),
+        rp_fb_note("a", 1, 1, "rename")
+    ], "")
+    assert message == "Please revise the plan you proposed. My line feedback is anchored to line numbers of that exact plan text, quoted below.\n\nLine 1:\n```\n# Plan\n```\nFeedback: rename\n\nLines 3-4:\n```\n1. Add the flag\n2. Wire it up\n```\nFeedback: split this step\n\nRespond with a complete revised plan."
+}
+
+test "request plan feedback: summarizes the rest of a long range instead of quoting it whole" {
+    let plan = "step 1\nstep 2\nstep 3\nstep 4\nstep 5\nstep 6\nstep 7\nstep 8\nstep 9\nstep 10\nstep 11\nstep 12"
+    let message = request_plan_format_feedback_message(plan, [
+        rp_fb_note("a", 1, 12, "too long")
+    ], "")
+    assert message == "Please revise the plan you proposed. My line feedback is anchored to line numbers of that exact plan text, quoted below.\n\nLines 1-12:\n```\nstep 1\nstep 2\nstep 3\nstep 4\nstep 5\nstep 6\nstep 7\nstep 8\n… (4 more lines)\n```\nFeedback: too long\n\nRespond with a complete revised plan."
+}
+
+test "request plan feedback: counts CRLF plans by logical line" {
+    let lines = request_plan_split_lines("a\r\nb\rc\nd\r\n")
+    assert lines == ["a", "b", "c", "d", ""]
+    assert request_plan_split_lines("").len() == 1 && request_plan_split_lines("")[0].is_empty()
+    assert request_plan_split_lines("\n") == ["", ""]
+    let message = request_plan_format_feedback_message("a\r\nb\r\nc", [
+        rp_fb_note("a", 2, 2, "x")
+    ], "")
+    assert message == "Please revise the plan you proposed. My line feedback is anchored to line numbers of that exact plan text, quoted below.\n\nLine 2:\n```\nb\n```\nFeedback: x\n\nRespond with a complete revised plan."
+}
+
+test "request plan feedback: lengthens the fence when a quoted line contains backticks" {
+    let message = request_plan_format_feedback_message("run ```sh```", [
+        rp_fb_note("a", 1, 1, "x")
+    ], "")
+    assert message == "Please revise the plan you proposed. My line feedback is anchored to line numbers of that exact plan text, quoted below.\n\nLine 1:\n````\nrun ```sh```\n````\nFeedback: x\n\nRespond with a complete revised plan."
+    let longer = request_plan_format_feedback_message("a ```` b", [
+        rp_fb_note("a", 1, 1, "x")
+    ], "")
+    assert longer.contains("Line 1:\n`````\na ```` b\n`````\nFeedback: x")
+}
+
+test "request plan feedback: orders a backwards selection" {
+    let range = request_plan_normalize_range(5, 2)
+    assert range.start_line == 2 && range.end_line == 5
+    let same = request_plan_normalize_range(7, 7)
+    assert same.start_line == 7 && same.end_line == 7
+    let forward = request_plan_normalize_range(1, 4)
+    assert forward.start_line == 1 && forward.end_line == 4
+}
+
+test "request plan feedback: sends overall feedback without line sections" {
+    let message = request_plan_format_feedback_message(RP_PLAN, [], "  Split this into two PRs  ")
+    assert message == "Please revise the plan you proposed.\n\nOverall feedback:\nSplit this into two PRs\n\nRespond with a complete revised plan."
+    let both = request_plan_format_feedback_message(RP_PLAN, [
+        rp_fb_note("a", 1, 1, "rename")
+    ], "keep scope small")
+    assert both.contains("Please revise the plan you proposed. My line feedback is anchored to line numbers of that exact plan text, quoted below.\n\nOverall feedback:\nkeep scope small\n\nLine 1:\n```\n# Plan\n```\nFeedback: rename\n\nRespond with a complete revised plan.")
+    let empty = request_plan_format_feedback_message(RP_PLAN, [], "")
+    assert empty == "Please revise the plan you proposed.\n\nRespond with a complete revised plan."
+}
+
+test "request plan feedback: preserves exact Unicode and whitespace inside quoted lines" {
+    let plan = "# 计划 🚀\n  indented\ttext  \nC#\r\nlast\u{00a0}line"
+    let message = request_plan_format_feedback_message(plan, [
+        rp_fb_note("b", 2, 2, " keep   spacing "),
+        rp_fb_note("a", 1, 1, "rename")
+    ], "")
+    assert message.contains("Line 1:\n```\n# 计划 🚀\n```\nFeedback: rename")
+    assert message.contains("Line 2:\n```\n  indented\ttext  \n```\nFeedback: keep   spacing")
+    let crlf = request_plan_format_feedback_message(plan, [
+        rp_fb_note("c", 3, 4, "  trim me  ")
+    ], "")
+    assert crlf.contains("Lines 3-4:\n```\nC#\nlast\u{00a0}line\n```\nFeedback: trim me")
+}
+
+test "request plan feedback: sorts equal ranges stably and clamps untrusted ranges" {
+    let ordered = request_plan_sort_notes([
+        rp_fb_note("c", 2, 4, "third"),
+        rp_fb_note("a", 1, 2, "first"),
+        rp_fb_note("b", 2, 3, "second"),
+        rp_fb_note("d", 2, 4, "fourth")
+    ])
+    assert ordered.len() == 4
+    assert ordered[0].id == "a" && ordered[1].id == "b"
+    assert ordered[2].id == "c" && ordered[3].id == "d"
+    let reversed = request_plan_format_feedback_message(RP_PLAN, [
+        rp_fb_note("r", 4, 3, "reversed")
+    ], "")
+    assert reversed.contains("Lines 3-4:\n```\n1. Add the flag\n2. Wire it up\n```\nFeedback: reversed")
+    let zero = request_plan_format_feedback_message(RP_PLAN, [
+        rp_fb_note("z", 0, 0, "zero")
+    ], "")
+    assert zero.contains("Line 0:\n```\n\n```\nFeedback: zero")
+    let straddle = request_plan_format_feedback_message(RP_PLAN, [
+        rp_fb_note("s", 0, 1, "straddle")
+    ], "")
+    assert straddle.contains("Lines 0-1:\n```\n# Plan\n```\nFeedback: straddle")
+    let beyond = request_plan_format_feedback_message("only", [
+        rp_fb_note("b", 4, 9, "beyond")
+    ], "")
+    assert beyond.contains("Lines 4-9:\n```\n\n```\nFeedback: beyond")
+    let invalid = request_plan_format_feedback_message("", [
+        rp_fb_note("e", 1, 2, "none")
+    ], "")
+    assert invalid.contains("Lines 1-2:\n```\n\n```\nFeedback: none")
+}
+
+test "request plan feedback: labels and comment counts use display wording" {
+    let single = request_plan_normalize_range(2, 2)
+    let span = request_plan_normalize_range(2, 3)
+    assert request_plan_range_label(single) == "Line 2"
+    assert request_plan_range_label(span) == "Lines 2–3"
+    assert request_plan_comment_status(0) == "0 comments"
+    assert request_plan_comment_status(1) == "1 comment"
+    assert request_plan_comment_status(2) == "2 comments"
+    assert request_plan_comment_status(17) == "17 comments"
+}
+
+test "request plan feedback: arbitrary ranges quote in order and summaries add up" (seed: u64) {
+    let value = seed
+    let lines: Vec<str> = []
+    for i in 0..14 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        lines.push("line $i `${std.text.repeat("`", value % 5)}` 😀")
+    }
+    let plan = std.text.join(lines, "\n")
+    let a = request_plan_normalize_range(1 + seed % 14, 1 + (seed * 7) % 14)
+    let b = request_plan_normalize_range(1 + seed % 10, 1 + (seed * 3) % 14)
+    let notes: Vec<RequestPlanLineNote> = [
+        RequestPlanLineNote { id: "b", start_line: b.start_line, end_line: b.end_line, text: " b " },
+        RequestPlanLineNote { id: "a", start_line: a.start_line, end_line: a.end_line, text: " a " }
+    ]
+    let message = request_plan_format_feedback_message(plan, notes, "")
+    let sorted = request_plan_sort_notes(notes)
+    let first_marker = "Feedback: ${trim_js(sorted[0].text)}"
+    let second_marker = "Feedback: ${trim_js(sorted[1].text)}"
+    assert message.contains(first_marker) && message.contains(second_marker)
+    assert (message.find(first_marker) ?? 0) <= (message.find(second_marker) ?? 0)
+    assert message.contains("Feedback: a") && message.contains("Feedback: b")
+    assert message.ends_with("Respond with a complete revised plan.")
+}

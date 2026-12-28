@@ -45,6 +45,20 @@ export async function captureControls(page, image, reference) {
       if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return "";
       return Array.from(node.childNodes, paintedText).map(read).filter(Boolean).join(" ");
     };
+    // A visible key cap can be deliberately hidden from assistive
+    // technology. Keep painted text intact and derive the fallback name
+    // independently, using only the text of accessible descendants.
+    const childName = (control) => {
+      if (!control.querySelector('[aria-hidden="true"]')) return "";
+      const nodes = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+      const words = [];
+      while (nodes.nextNode()) {
+        const node = nodes.currentNode;
+        if (node.parentElement.closest("input,textarea,select,script,style,svg")) continue;
+        if (visible(node.parentElement)) words.push(read(node.data));
+      }
+      return words.filter(Boolean).join(" ");
+    };
     const scope = react ? [document.body] : document.querySelectorAll("#access, #access-overlay");
     const elements = [
       ...new Set(
@@ -164,6 +178,7 @@ export async function captureControls(page, image, reference) {
         (role === "slider" ? read(el.closest('[data-slot="slider"]')?.ariaLabel) : "") ||
         read(heading) ||
         read(el.ariaLabel) ||
+        (text && childName(el)) ||
         text ||
         read(el.placeholder) ||
         read(el.title);

@@ -1,0 +1,272 @@
+namespace ui_app
+
+priv fn prompt_fixture(surface:Surface,kind:str,raw:str) -> Model needs {std.sys.Fs}
+    fails {std.sys.IoError,std.Malformed,protocol.InvalidLink,std.json.Bad,protocol.Rejection} {
+    let model=attachment_editor(surface)?
+    let thread=model.connection.timeline.thread.clone()
+    let event="{\"type\":\"request.opened\",\"threadId\":\"$thread\",\"requestId\":\"request-a\",\"requestType\":\"$kind\",\"payload\":$raw}"
+    model.connection.runtime_batch(thread,43,"[$event]")?
+    model.sync_requests()
+    move model
+}
+
+priv fn request_path(s:Model) -> str {
+    let parent=if s.request_ui.phone {"surface/workspace/body/stage"} else {"surface/workspace/body/stage/compose/card"}
+    "$parent/request/#${s.requests.generation}"
+}
+
+test "approval tray leaves both distinct scopes reachable under long descriptions at native and compact widths" {
+    let source=""
+    for _ in 0..55u64 {source.push("Long script with several lines\n")}
+    let raw="{\"summary\":${std.json.encode(source)},\"options\":[{\"optionId\":\"one\",\"label\":\"Allow\",\"description\":\"This time\"},{\"optionId\":\"session\",\"label\":\"Allow\",\"description\":\"This session\"},{\"optionId\":\"deny\",\"label\":\"Deny\"}]}"
+    for surface in [Surface.Browser,Surface.Desktop] {
+        let model=provide {std.sys.Host} {prompt_fixture(surface,"command_execution_approval",raw)?}
+        for width in [390.0f32,768.0f32,1280.0f32] {
+            let h=hero.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
+            h.redraw()
+            h.model.track_controls(h.scene)
+            let root=request_path(h.model)
+            let .Some(details)=h.find("$root/header/text/details") else {assert false;return}
+            assert details.h<=192.0 && details.h>0.0
+            let stacked=h.model.request_ui.tab_row==0
+            let tray=if stacked {"$root/actions/tray"} else {"$root/actions/tray/items"}
+            let groups=h.model.request_ui.group_start
+            let a=if groups.len()>0 {"$tray/group/#${groups[0]}"} else {tray.clone()}
+            let b=if groups.len()>1 {"$tray/group/#${groups[1]}"} else {tray.clone()}
+            let first="$a/item/#0/choice/select"
+            let second="$b/item/#1/choice/select"
+            let .Some(hit)=h.find(second) else {assert false;return}
+            assert hit.y>=details.y+details.h-1.0 && hit.y+hit.h<=844.0 && hit.x+hit.w<=width+1.0
+            assert h.speak(first).contains("This time") && h.speak(second).contains("This session")
+            assert h.click(second)
+            assert !h.model.requests.panel.visible()
+            let .Some(request)=h.model.connection.take() else {assert false;return}
+            assert request.body==r#"{"requestId":"request-a","method":"requestPermission","response":{"optionId":"session"}}"#
+            assert h.model.connection.accept(request,403,"{}","")
+            h.model.sync_requests()
+            assert h.model.requests.panel.failed
+        }
+    }
+}
+
+test "question step clicks preserve unsent text and secret Unicode answers never appear in semantics" {
+    let payload=r#"{"summary":"Check","details":{"userInputForm":{"questions":[{"id":"a","question":"Which?","options":[{"optionId":"one","label":"First"}]},{"id":"b","question":"Enter the key","isSecret":true}]}}}"#
+    let model=provide {std.sys.Host} {prompt_fixture(.Browser,"tool_user_input",payload)?}
+    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let path=request_path(h.model)
+    let stale=h.model.request_answer_id()
+    assert h.click("$path/questions/option/#0/row/select")
+    h.redraw()
+    assert h.model.requests.panel.view.secret
+    let field=h.model.request_answer_id()
+    assert field!=stale && h.model.request_private_input(field)
+    let gen=request_path(h.model)
+    let change=ui.FieldChange {operation:.Commit,selection:ui.FieldSelection {},text:"🌸éd"}
+    assert !h.model.edit_document(stale,change)
+    assert h.model.edit_document(field,change)
+    h.redraw()
+    assert h.model.request_ui.answer.value()=="•••" && h.model.requests.panel.view.text==change.text
+    assert !h.speak("$gen/questions/answer").contains("🌸")
+    let remove=ui.FieldChange {operation:.Backspace,selection:ui.FieldSelection {anchor:6,caret:6}}
+    assert h.model.edit_document(field,remove)
+    assert h.model.requests.panel.view.text=="🌸d" && h.model.request_ui.answer.value()=="••"
+    assert h.model.composer.current.doc.value().is_empty()
+    h.redraw()
+    assert h.click("$gen/actions/next/action")
+    let .Some(req)=h.model.connection.take() else {assert false;return}
+    let answers=std.json.Cursor.new(req.body).field("response")?.field("answers")?
+    assert answers.field("b")?.as_str()?=="🌸d" && !h.model.edit_document(field,change)
+    assert h.model.request_ui.answer.value().is_empty()
+}
+
+test "a plan review opens one shared modal and failed follow-up appends once without replacing the active draft" {
+    let raw=r#"{"summary":"Proposed plan","details":{"toolName":"ExitPlanMode","input":{"plan":"Design\n1. Prepare\n2. Roll out"}},"options":[{"optionId":"default","label":"Approve"},{"optionId":"revise","label":"Keep planning"}]}"#
+    let model=provide {std.sys.Host} {prompt_fixture(.Desktop,"tool_call_approval",raw)?}
+    model.composer.current.doc=hero.TextAreaState.new("Existing draft")
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let path=request_path(h.model)
+    let tray=if h.model.request_ui.tab_row==0 {"$path/actions/tray"} else {"$path/actions/tray/items"}
+    assert h.click("$tray/review/action")
+    let _=h.settle(200)
+    h.model.track_controls(h.scene)
+    let root="surface/plan-review/place/panel"
+    assert h.model.requests.panel.plan.open && !h.model.can_edit()
+    assert h.click("$root/body/lines/row/#2/line/select")
+    let _=h.settle(200)
+    assert h.model.requests.panel.plan.anchor==.Some(2)
+    assert !h.model.requests.panel.plan.dragging && h.model.requests.panel.plan.request_plan_form_open()
+    let id=plan_review_root().child("comment").index(h.model.request_ui.comment_id).child("input")
+    assert h.scene.rect_of(id).is_some() && h.model.request_edit_id(id)==.Some(.Comment)
+    assert h.model.edit_document(id,ui.FieldChange {operation:.Type,selection:ui.FieldSelection {},text:"Please add tests"})
+    h.redraw()
+    assert h.model.request_ui.can_revise && h.click("$root/footer/submit/action")
+    assert !h.model.requests.panel.visible() && h.model.composer.current.doc.value()=="Existing draft"
+    let .Some(resolve)=h.model.connection.take() else {assert false;return}
+    assert resolve.operation=="request-resolve" && resolve.body.contains("revise")
+    assert h.model.connection.accept(resolve,200,r#"{"ok":true}"#,"")
+    h.model.sync_requests()
+    let .Some(send)=h.model.connection.take() else {assert false;return}
+    assert send.operation=="thread-send" && send.body.contains("Please add tests")
+    assert h.model.connection.accept(send,403,"{}","")
+    h.model.sync_requests()
+    h.model.drain_review_notes()
+    let retained=h.model.composer.current.doc.value().to_owned()
+    assert retained.starts_with("Existing draft\n\n") && retained.contains("Please add tests")
+    h.model.drain_review_notes()
+    assert h.model.composer.current.doc.value()==retained
+}
+
+test "send during approval declines once before the follow-up, and a refusal preserves the original message and pending request" {
+    let source=r#"{"summary":"Read the file?","options":[{"optionId":"allow","label":"Allow"},{"optionId":"reject-this","label":"No"}]}"#
+    let m=provide {std.sys.Host} {prompt_fixture(.Browser,"command_execution_approval",source)?}
+    m.composer.current.doc=hero.TextAreaState.new("Do this instead")
+    assert m.denial_target() && m.can_submit()
+    m.send()
+    assert m.composer.denial.is_some() && !m.can_submit() && !m.requests.panel.visible()
+    m.send()
+    let .Some(first)=m.connection.take() else {assert false;return}
+    assert first.operation=="request-resolve" && first.body.contains("reject-this")
+    assert m.connection.accept(first,403,"{}","")
+    m.sync_requests()
+    assert m.composer.denial.is_none() && m.connection.take().is_none()
+    assert m.requests.panel.request=="request-a" && m.requests.panel.failed
+    assert m.composer.current.doc.value()=="Do this instead"
+    m.send()
+    let .Some(second)=m.connection.take() else {assert false;return}
+    assert second.operation=="request-resolve"
+    assert m.connection.accept(second,200,r#"{"ok":true}"#,"")
+    m.sync_requests()
+    let .Some(prompt)=m.connection.take() else {assert false;return}
+    assert prompt.operation=="thread-send"
+    assert std.json.Cursor.new(prompt.body).field("prompt")?.as_str()?=="Do this instead"
+    assert m.connection.accept(prompt,200,r#"{"ok":true}"#,"")
+    m.reconcile()
+    assert m.composer.current.doc.value().is_empty() && m.connection.take().is_none()
+}
+
+test "local terminal chrome leaves approvals to the terminal, while a paired terminal can resolve them" {
+    let m=provide {std.sys.Host} {prompt_fixture(.Desktop,"command_execution_approval",r#"{"summary":"Run remote command"}"#)?}
+    m.managed=true
+    m.remote_session=false
+    m.connection.workspace.threads[0].presentation="terminal"
+    m.sync_requests()
+    assert !m.requests.panel.visible()
+    m.remote_session=true
+    m.sync_requests()
+    assert m.requests.panel.kind==.Approval && m.requests.panel.summary=="Run remote command"
+    let generation=m.requests.generation
+    assert m.requests.action(mut m.connection,mut m.composer.current.selection,generation,.Choose)
+    let .Some(request)=m.connection.take() else {assert false;return}
+    assert request.body==r#"{"requestId":"request-a","method":"requestPermission","response":{"optionId":"allow"}}"#
+}
+
+test "response after navigation cannot submit another editor and queue mode bypasses auto-deny" {
+    let m=provide {std.sys.Host} {prompt_fixture(.Browser,"file_read_approval",r#"{"summary":"Access file?"}"#)?}
+    m.composer.current.doc=hero.TextAreaState.new("Explain instead")
+    m.prefs.local=r#"{"followUpBehavior":"queue"}"#
+    assert m.queue_over_approval() && !m.denial_target() && m.requests.panel.visible()
+    m.prefs.local=r#"{"followUpBehavior":"steer"}"#
+    m.send()
+    let .Some(req)=m.connection.take() else {assert false;return}
+    assert req.operation=="request-resolve"
+    m.composer.switch("thread:second")
+    m.composer.current.doc=hero.TextAreaState.new("Unrelated")
+    assert m.connection.accept(req,200,r#"{"ok":true}"#,"")
+    m.sync_requests()
+    assert m.composer.current.doc.value()=="Unrelated" && m.connection.take().is_none()
+    m.composer.switch("thread:thread-fixture-001")
+    assert m.composer.current.doc.value()=="Explain instead"
+}
+
+test "plan actions align beside the preview when space permits and keep full touch width and a centered icon on a phone" {
+    let source="{\"summary\":\"Proposed plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"# First\\n\\n- Step\\n- Step two\\n\\n## Verify\\n\\nTest the changes.\"}},\"options\":[{\"optionId\":\"default\",\"label\":\"Approve plan\"},{\"optionId\":\"revise\",\"label\":\"Keep planning\"}]}"
+    let model=provide {std.sys.Host} {prompt_fixture(.Browser,"tool_call_approval",source)?}
+    for width in [390.0f32,1280.0f32] {
+        let h=hero.scene.Harness.open<Model,Msg>(model.clone(),width,844.0,true)
+        h.redraw()
+        h.model.track_controls(h.scene)
+        let path=request_path(h.model)
+        let tray=if width<768.0 {"$path/actions/tray"} else {"$path/actions/tray/items"}
+        let .Some(summary)=h.find("$path/header/text/details") else {assert false;return}
+        let .Some(title)=h.find("$path/header/text/details/markdown/#0") else {assert false;return}
+        let .Some(review)=h.find("$tray/review/action") else {assert false;return}
+        let .Some(icon)=h.find("$tray/review/content/icon") else {assert false;return}
+        let .Some(allow)=h.scene.rect_of(h.model.approval_id(0)) else {assert false;return}
+        assert title.h>20.0 && title.h<22.0
+        assert icon.x>=review.x+(review.w-108.0)*0.5
+        if width<768.0 {
+            assert review.h==44.0 && review.w>330.0 && review.y>=summary.y+summary.h
+            assert std.f32.abs(allow.w-review.w)<1.0 && allow.y>=review.y+review.h
+        } else {
+            assert review.x>=summary.x+summary.w-1.0 && review.y<summary.y+summary.h
+            assert std.f32.abs(allow.y-review.y)<1.0
+        }
+        assert h.click("$tray/review/action") && h.model.requests.panel.plan.open
+    }
+}
+
+test "permission options show descriptions after 400 ms, cancel stale hints and reveal only clipped labels on focus" {
+    let path=""
+    for _ in 0..32u64 {path.push("nested/folder/")}
+    let summary="{\"summary\":\"Grant access?\",\"options\":[{\"optionId\":\"a\",\"label\":\"Allow\",\"description\":\"domain:example.org\"},{\"optionId\":\"b\",\"label\":\"Allow\",\"description\":\"domain:example.com\"},{\"optionId\":\"c\",\"label\":\"$path\"},{\"optionId\":\"d\",\"label\":\"Deny\"}]}"
+    let model=provide {std.sys.Host} {prompt_fixture(.Browser,"command_execution_approval",summary)?}
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(90)
+    h.model.track_controls(h.scene)
+    let id=h.model.approval_id(0)
+    let .Some(box)=h.scene.rect_of(id) else {assert false;return}
+    h.input(.Move {x:box.x+14.0,y:box.y+14.0})
+    h.redraw()
+    let _=h.frame(399000000)
+    assert h.model.request_ui.tip.item==.Some(0) && !h.model.request_ui.tip.visible
+    let other=h.model.approval_id(1)
+    let .Some(second)=h.scene.rect_of(other) else {assert false;return}
+    h.input(.Move {x:second.x+14.0,y:second.y+14.0})
+    h.redraw()
+    let _=h.frame(2000000)
+    assert !h.model.request_ui.tip.visible
+    let _=h.frame(398000000)
+    h.redraw()
+    assert h.model.request_ui.tip.visible && h.model.request_ui.tip.message=="domain:example.com"
+    assert h.find("surface/request-tooltip/place/panel/text").is_some()
+    h.input(.Move {x:2.0,y:2.0})
+    h.redraw()
+    let long=h.model.approval_id(2)
+    let .Some(clip)=h.scene.rect_of(long) else {assert false;return}
+    assert clip.w<=448.0
+    h.input(.Focus(long))
+    h.redraw()
+    let _=h.frame(400000000)
+    assert h.model.request_ui.tip.visible && h.model.request_ui.tip.message==path
+    let short=h.model.approval_id(3)
+    h.input(.Focus(short))
+    h.redraw()
+    let _=h.frame(401000000)
+    assert !h.model.request_ui.tip.visible && h.model.request_ui.tip.item.is_none()
+    assert h.model.connection.take().is_none()
+}
+
+test "live and restored requests stay in the composer without a duplicate row or a displaced answer" {
+    let source=r#"{"summary":"Which framework?","options":[{"optionId":"a","label":"First"}]}"#
+    let model=provide {std.sys.Host} {prompt_fixture(.Browser,"tool_user_input",source)?}
+    model.connection.timeline.append(state.Item {id:"assistant",kind:"assistant_message",text:"Let me ask you something",status:"completed"})?
+    let answer=model.connection.timeline.items.len()-1
+    model.connection.timeline.append(state.Item {id:"pending_request:req-1",kind:"pending_request",status:"started",
+        payload:"{\"requestId\":\"req-1\",\"requestType\":\"tool_user_input\",\"payload\":$source}"})?
+    model.reconcile()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let root="surface/workspace/body/timeline/transcript"
+    assert h.find("$root/item/#$answer/line/message").is_some()
+    assert h.find("$root/item/#${answer+1}").is_none() && h.find("$root/request/#0").is_none()
+    assert h.model.connection.timeline.last_top==.Some(answer)
+    assert h.model.connection.timeline.index("pending_request:req-1")==.Some(answer+1)
+    assert h.model.connection.timeline.requests.len()==1 && h.model.requests.panel.visible()
+    assert h.find(request_path(h.model)).is_some()
+}

@@ -1,0 +1,372 @@
+namespace state
+
+priv fn rpr_plan() -> str {
+    "# Plan\n1. Add the flag\n2. Wire it up"
+}
+
+priv fn rpr_payload(plan: str) -> str {
+    let options = "[{\"optionId\":\"deny\",\"label\":\"No, keep planning\"},{\"optionId\":\"default\",\"label\":\"Yes, and manually approve edits\"}]"
+    "{\"summary\":\"Proposed plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":${std.json.encode(plan)}}},\"options\":$options}"
+}
+
+priv fn rpr_request(plan: str) -> protocol.RequestPlanRequest {
+    protocol.request_plan_request_from_payload(protocol.RequestPlanRequestInput {
+        thread_id: "plan-thread", request_id: "plan-review", request_type: "tool_user_input"
+        payload: rpr_payload(plan)
+    })
+}
+
+priv fn rpr_owner() -> RequestPlanOwner {
+    RequestPlanOwner { host: "host-a", endpoint: "https://example.test", client: "client-a", epoch: 1 }
+}
+
+priv fn rpr_new(plan: str) -> RequestPlanState {
+    let s = request_plan_state_new()
+    let _ = s.request_plan_attach(rpr_owner(), "plan-thread", rpr_request(plan), true)
+    s
+}
+
+priv fn rpr_new_default() -> RequestPlanState {
+    rpr_new("# Plan\n1. Add the flag\n2. Wire it up")
+}
+
+priv fn rpr_new_with_sender(plan: str, has_sender: bool) -> RequestPlanState {
+    let s = request_plan_state_new()
+    let _ = s.request_plan_attach(rpr_owner(), "plan-thread", rpr_request(plan), has_sender)
+    s
+}
+
+priv fn rpr_click(mut s: RequestPlanState, line: u64) {
+    let _ = s.request_plan_line_mouse_down(RequestPlanLinePress { line: line, button: 0, ctrl: false, meta: false, shift: false })
+    let _ = s.request_plan_mouse_up()
+}
+
+priv fn rpr_add(mut s: RequestPlanState, text: str) {
+    s.request_plan_comment_body(text)
+    assert s.request_plan_submit_comment()
+}
+
+priv fn rpr_has_effect(effects: Vec<RequestPlanReviewEffect>, kind: RequestPlanReviewEffectKind, line: u64) -> bool {
+    for effect in effects {
+        if effect.kind == kind && effect.line == line { return true }
+    }
+    false
+}
+
+test "request plan review: selects a dragged range and labels the comment form with it" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    let _ = s.request_plan_take_review_effects()
+    assert s.request_plan_line_mouse_down(RequestPlanLinePress { line: 1, button: 0, ctrl: false, meta: false, shift: false })
+    assert s.dragging && !s.request_plan_form_open()
+    assert s.request_plan_take_review_effects().is_empty()
+    assert s.request_plan_line_mouse_enter(3)
+    assert s.request_plan_mouse_up()
+    assert s.request_plan_form_open()
+    let range = s.request_plan_range()
+    let .Some(value) = range else { assert false; return }
+    assert value.start_line == 1 && value.end_line == 3
+    assert s.request_plan_range_label() == "Lines 1–3"
+    let effects = s.request_plan_take_review_effects()
+    assert effects.len() == 2
+    assert rpr_has_effect(effects, .FocusCommentInput, 3)
+    assert rpr_has_effect(effects, .ScrollCommentForm, 3)
+    s.request_plan_cancel_form()
+    assert !s.request_plan_form_open() && s.request_plan_range().is_none()
+    assert s.open
+    let after = s.request_plan_take_review_effects()
+    assert after.len() == 1 && rpr_has_effect(after, .FocusLine, 3)
+    assert s.request_plan_notes().is_empty()
+}
+
+test "request plan review: selects a line by clicking its text" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    let _ = s.request_plan_take_review_effects()
+    assert s.request_plan_line_click(RequestPlanLineClick { line: 3, shift: false, has_text_selection: false })
+    let range = s.request_plan_range()
+    let .Some(value) = range else { assert false; return }
+    assert value.start_line == 3 && value.end_line == 3
+    assert s.request_plan_range_label() == "Line 3"
+    assert s.request_plan_form_open()
+    let effects = s.request_plan_take_review_effects()
+    assert rpr_has_effect(effects, .FocusCommentInput, 3)
+    assert rpr_has_effect(effects, .ScrollCommentForm, 3)
+    assert s.request_plan_pending_text().is_empty()
+    s.request_plan_cancel_form()
+    assert !s.request_plan_line_click(RequestPlanLineClick { line: 2, shift: false, has_text_selection: true })
+    assert s.request_plan_range().is_none()
+}
+
+test "request plan review: selects a line from the keyboard" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    let _ = s.request_plan_take_review_effects()
+    assert s.request_plan_line_key(2, "Enter", false)
+    assert s.request_plan_form_open()
+    let range = s.request_plan_range()
+    let .Some(value) = range else { assert false; return }
+    assert value.start_line == 2 && value.end_line == 2
+    assert s.request_plan_range_label() == "Line 2"
+    let effects = s.request_plan_take_review_effects()
+    assert rpr_has_effect(effects, .FocusCommentInput, 2)
+    assert rpr_has_effect(effects, .ScrollCommentForm, 2)
+    s.request_plan_cancel_form()
+    assert s.request_plan_line_key(3, " ", false)
+    let space_range = s.request_plan_range()
+    let .Some(space_value) = space_range else { assert false; return }
+    assert space_value.start_line == 3 && space_value.end_line == 3
+    assert !s.request_plan_line_key(3, "Tab", false)
+}
+
+test "request plan review: closes only the comment form on Escape" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 2)
+    assert s.request_plan_form_open()
+    let _ = s.request_plan_take_review_effects()
+    assert s.request_plan_form_key("Escape", .None)
+    assert !s.request_plan_form_open()
+    assert s.open
+    assert s.request_plan_range().is_none()
+    assert s.request_plan_line_view(2).is_some()
+    let effects = s.request_plan_take_review_effects()
+    assert effects.len() == 1 && rpr_has_effect(effects, .FocusLine, 2)
+    assert !s.request_plan_form_key("Escape", .None)
+    assert s.open
+}
+
+test "request plan review: edits a posted comment in place" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 2)
+    rpr_add(mut s, "first take")
+    let notes = s.request_plan_notes()
+    assert notes.len() == 1 && notes[0].text == "first take"
+    let id = notes[0].id.clone()
+    assert s.request_plan_status_label() == "1 comment"
+    assert s.request_plan_edit_note(id)
+    assert s.editing_id == id
+    assert s.body == "first take"
+    let range = s.request_plan_range()
+    let .Some(value) = range else { assert false; return }
+    assert value.start_line == 2 && value.end_line == 2
+    assert s.request_plan_form_open()
+    s.request_plan_comment_body("second take")
+    assert s.request_plan_submit_comment()
+    let updated = s.request_plan_notes()
+    assert updated.len() == 1 && updated[0].id == id && updated[0].text == "second take"
+    assert s.request_plan_status_label() == "1 comment"
+    assert s.request_plan_notes_at(2).len() == 1
+    assert !s.request_plan_form_open() && s.editing_id.is_empty()
+}
+
+test "request plan review: removes a posted comment from the draft" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 2)
+    rpr_add(mut s, "first")
+    rpr_click(mut s, 3)
+    rpr_add(mut s, "second")
+    s.request_plan_overall_feedback("keep overall")
+    let notes = s.request_plan_notes()
+    assert notes.len() == 2
+    let first_id = notes[0].id.clone()
+    let second_id = notes[1].id.clone()
+    assert s.request_plan_remove_note(first_id)
+    let left = s.request_plan_notes()
+    assert left.len() == 1 && left[0].id == second_id && left[0].text == "second"
+    assert !s.request_plan_remove_note("missing")
+    assert s.request_plan_overall() == "keep overall"
+    assert s.request_plan_remove_note(second_id)
+    assert s.request_plan_notes().is_empty()
+    assert s.request_plan_status_label() == "0 comments"
+    assert s.request_plan_overall() == "keep overall"
+}
+
+test "request plan review: returns to the plan without answering the review" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 1)
+    rpr_add(mut s, "note")
+    let _ = s.request_plan_take_review_effects()
+    s.request_plan_close_review()
+    assert !s.open && !s.request_plan_busy()
+    assert s.request_plan_take_flow_effects().is_empty()
+    let stored = s.request_plan_notes()
+    assert stored.len() == 1 && stored[0].text == "note" && stored[0].start_line == 1
+    assert s.request_plan_open_review()
+    assert s.request_plan_notes_at(1).len() == 1
+    assert s.request_plan_notes_at(1)[0].text == "note"
+    assert s.request_plan_status_label() == "1 comment"
+    assert !s.request_plan_form_open()
+}
+
+test "request plan review: requires feedback before a revision can be requested" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    assert !s.request_plan_can_request_revision()
+    assert !s.request_plan_request_revision()
+    assert s.request_plan_take_flow_effects().is_empty()
+    s.request_plan_overall_feedback("   ")
+    assert !s.request_plan_can_request_revision()
+    rpr_click(mut s, 2)
+    s.request_plan_comment_body("   ")
+    assert s.request_plan_pending_text().is_empty()
+    assert !s.request_plan_submit_comment()
+    assert !s.request_plan_can_request_revision()
+    assert s.request_plan_notes().is_empty()
+    s.request_plan_comment_body("x")
+    assert s.request_plan_pending_text() == "x"
+    assert s.request_plan_can_request_revision()
+    s.request_plan_overall_feedback("   ")
+    s.request_plan_comment_body("")
+    assert !s.request_plan_can_request_revision()
+}
+
+test "request plan review: keeps typed text when another line is clicked" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 2)
+    s.request_plan_comment_body("half written")
+    let _ = s.request_plan_take_review_effects()
+    assert !s.request_plan_line_mouse_down(RequestPlanLinePress { line: 3, button: 0, ctrl: false, meta: false, shift: false })
+    assert s.body == "half written"
+    let range = s.request_plan_range()
+    let .Some(value) = range else { assert false; return }
+    assert value.start_line == 2 && value.end_line == 2
+    assert s.request_plan_range_label() == "Line 2"
+    assert s.request_plan_form_open()
+    let effects = s.request_plan_take_review_effects()
+    assert rpr_has_effect(effects, .FocusCommentInput, 0)
+    assert !s.request_plan_line_click(RequestPlanLineClick { line: 3, shift: false, has_text_selection: false })
+    assert s.body == "half written"
+    assert s.request_plan_notes().is_empty()
+    let _ = s.request_plan_mouse_up()
+    assert s.body == "half written"
+    assert s.request_plan_range_label() == "Line 2"
+}
+
+test "request plan review: keeps typed text when Edit is pressed on another comment" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 1)
+    rpr_add(mut s, "posted")
+    let id = s.request_plan_notes()[0].id.clone()
+    rpr_click(mut s, 3)
+    s.request_plan_comment_body("half written")
+    let _ = s.request_plan_take_review_effects()
+    assert !s.request_plan_edit_note(id)
+    assert s.body == "half written"
+    assert s.editing_id.is_empty()
+    assert s.request_plan_range_label() == "Line 3"
+    let stored = s.request_plan_notes()
+    assert stored.len() == 1 && stored[0].text == "posted"
+    let effects = s.request_plan_take_review_effects()
+    assert rpr_has_effect(effects, .FocusCommentInput, 0)
+}
+
+test "request plan review: scrolls the comment form into view when it opens" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    let _ = s.request_plan_take_review_effects()
+    assert s.request_plan_line_mouse_down(RequestPlanLinePress { line: 3, button: 0, ctrl: false, meta: false, shift: false })
+    assert !s.request_plan_form_open()
+    assert s.request_plan_take_review_effects().is_empty()
+    assert s.request_plan_mouse_up()
+    let effects = s.request_plan_take_review_effects()
+    assert effects.len() == 2
+    assert rpr_has_effect(effects, .ScrollCommentForm, 3)
+    assert rpr_has_effect(effects, .FocusCommentInput, 3)
+    assert s.request_plan_take_review_effects().is_empty()
+}
+
+test "request plan review: ignores right-clicks on line numbers" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    let _ = s.request_plan_take_review_effects()
+    assert !s.request_plan_line_mouse_down(RequestPlanLinePress { line: 2, button: 2, ctrl: false, meta: false, shift: false })
+    assert !s.dragging && !s.request_plan_form_open()
+    assert s.request_plan_range().is_none()
+    let _ = s.request_plan_mouse_up()
+    assert !s.request_plan_form_open()
+    assert !s.request_plan_line_mouse_down(RequestPlanLinePress { line: 2, button: 1, ctrl: false, meta: false, shift: false })
+    assert !s.request_plan_line_mouse_down(RequestPlanLinePress { line: 2, button: 0, ctrl: true, meta: false, shift: false })
+    assert !s.request_plan_line_mouse_down(RequestPlanLinePress { line: 2, button: 0, ctrl: false, meta: true, shift: false })
+    assert s.request_plan_take_review_effects().is_empty()
+    assert s.request_plan_line_mouse_down(RequestPlanLinePress { line: 2, button: 0, ctrl: false, meta: false, shift: false })
+    assert s.request_plan_mouse_up()
+    assert s.request_plan_form_open()
+}
+
+test "request plan review: keeps one line number in the tab order and moves with the arrow keys" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    assert s.tab_line == 1
+    assert s.request_plan_line_is_tab_stop(1)
+    assert s.request_plan_line_tab_index(1) == 0
+    assert !s.request_plan_line_is_tab_stop(2)
+    assert s.request_plan_line_tab_index(2) == -1
+    assert s.request_plan_line_focused(1) == 1
+    let _ = s.request_plan_take_review_effects()
+    assert s.request_plan_line_key(1, "ArrowDown", false)
+    assert s.tab_line == 2
+    assert s.request_plan_line_tab_index(2) == 0
+    assert s.request_plan_line_tab_index(1) == -1
+    let effects = s.request_plan_take_review_effects()
+    assert effects.len() == 1 && rpr_has_effect(effects, .FocusLine, 2)
+    assert s.request_plan_line_focused(2) == 2
+    assert s.request_plan_line_key(2, "ArrowUp", false) && s.tab_line == 1
+    assert s.request_plan_line_key(1, "ArrowUp", false) && s.tab_line == 1
+    assert s.request_plan_line_key(1, "End", false) && s.tab_line == 3
+    assert s.request_plan_line_key(3, "ArrowDown", false) && s.tab_line == 3
+    assert s.request_plan_line_key(3, "Home", false) && s.tab_line == 1
+    assert s.request_plan_line_description(2) == "1.Add the flag"
+    let view = s.request_plan_line_view(2)
+    let .Some(line_view) = view else { assert false; return }
+    match line_view {
+        .List { marker, text, .. } => {
+            assert marker == "1." && text == "Add the flag"
+        }
+        _ => assert false
+    }
+}
+
+test "request plan review: form keys submit on modifier Enter and keep parallel note ranges" {
+    let s = rpr_new_default()
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 2)
+    s.request_plan_comment_body("  wired  ")
+    assert s.request_plan_form_key("Enter", .None) == false
+    assert s.request_plan_form_open()
+    assert s.request_plan_form_key("Enter", .Control)
+    let first = s.request_plan_notes()
+    assert first.len() == 1 && first[0].text == "wired" && first[0].start_line == 2
+    rpr_click(mut s, 2)
+    assert s.request_plan_line_mouse_down(RequestPlanLinePress { line: 3, button: 0, ctrl: false, meta: false, shift: true })
+    assert s.request_plan_mouse_up()
+    s.request_plan_comment_body("cover errors")
+    assert s.request_plan_form_key("Enter", .Meta)
+    let second = s.request_plan_notes()
+    assert second.len() == 2
+    assert second[1].start_line == 2 && second[1].end_line == 3 && second[1].text == "cover errors"
+    assert second[0].id != second[1].id
+}
+
+test "request plan review: anchors comments to exact Unicode and CRLF plan lines" {
+    let plan = "# 标题 🚀\r\n- item\t \r\ntext with trailing  "
+    let s = rpr_new(plan)
+    assert s.lines.len() == 3
+    assert s.request_plan_open_review()
+    rpr_click(mut s, 2)
+    assert s.request_plan_line_mouse_down(RequestPlanLinePress { line: 3, button: 0, ctrl: false, meta: false, shift: true })
+    assert s.request_plan_mouse_up()
+    s.request_plan_comment_body("  keep  spacing 😀  ")
+    assert s.request_plan_submit_comment()
+    let notes = s.request_plan_notes()
+    assert notes.len() == 1
+    assert notes[0].start_line == 2 && notes[0].end_line == 3
+    assert notes[0].text == "keep  spacing 😀"
+    let message = protocol.request_plan_format_feedback_message(plan, notes, "")
+    assert message.contains("Lines 2-3:\n```\n- item\t \ntext with trailing  \n```\nFeedback: keep  spacing 😀")
+}

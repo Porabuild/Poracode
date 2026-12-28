@@ -1,0 +1,163 @@
+namespace protocol
+
+priv fn rp_request_payload(tool: str, plan: str, options_json: str) -> str {
+    "{\"summary\":\"Proposed plan\",\"details\":{\"toolName\":${std.json.encode(tool)},\"input\":{\"plan\":${std.json.encode(plan)}}},\"options\":$options_json}"
+}
+
+priv const RP_OPTIONS: str = "[{\"optionId\":\"deny\",\"label\":\"No, keep planning\"},{\"optionId\":\"default\",\"label\":\"Yes, and manually approve edits\"}]"
+
+priv fn rp_parse(payload: str) -> RequestPlanRequest {
+    request_plan_request_from_payload(RequestPlanRequestInput {
+        thread_id: "t", request_id: "r", request_type: "tool_user_input", payload: payload.clone()
+    })
+}
+
+test "request plan request: initializes plan feedback data from a runtime event" {
+    let plan = "# Plan\n1. Add the flag\n2. Wire it up"
+    let payload = rp_request_payload("ExitPlanMode", plan, RP_OPTIONS)
+    let event = RuntimeEvent {
+        kind: "request.opened", thread: "plan-thread", request: "plan-review"
+        category: "tool_user_input", payload: move payload
+    }
+    let req = request_plan_request_from_event(event)
+    assert req.thread_id == "plan-thread" && req.request_id == "plan-review"
+    assert req.request_type == "tool_user_input" && req.plan == plan
+    assert req.plan_approval && req.options.len() == 2
+    assert req.options[0].option_id == "deny" && req.options[0].label == "No, keep planning"
+    assert req.options[1].option_id == "default"
+    assert request_plan_revision_option_id(req) == "deny"
+    let .Some(option) = req.revision_option else { assert false; return }
+    assert option.option_id == "deny" && option.label == "No, keep planning"
+    assert request_plan_review_available(req, true)
+    assert !request_plan_review_available(req, false)
+    let .Some(resolve) = request_plan_resolve(req) else { assert false; return }
+    assert resolve.request_id == "plan-review" && resolve.method == "requestPermission"
+    assert resolve.option_id == "deny" && resolve.outcome == "declined"
+    assert resolve.request_type == "tool_user_input"
+    let response = request_plan_resolve_response_json(resolve.option_id)
+    assert std.json.Cursor.new(response).field("optionId")?.as_str()? == "deny"
+}
+
+test "request plan request: accepts the snake-case plan approval tool and preserves Unicode plan text" {
+    let plan = "  # 计划 🚀\n- e\u{0301} 保留  \n"
+    let payload = rp_request_payload("exit_plan_mode", plan, RP_OPTIONS)
+    let req = rp_parse( payload)
+    assert req.plan_approval && req.plan == plan
+    assert request_plan_review_available(req, true)
+    assert request_plan_revision_option_id(req) == "deny"
+    let bad_tool = rp_parse(
+        rp_request_payload("other_tool", plan, RP_OPTIONS))
+    assert !bad_tool.plan_approval && bad_tool.options.len() == 2
+    assert !request_plan_review_available(bad_tool, true)
+    assert bad_tool.revision_option.is_none()
+    assert request_plan_resolve(bad_tool).is_none()
+}
+
+test "request plan request: chooses keep-planning first and falls back to a negative option" {
+    let keep_first = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"default","label":"Approve"},{"optionId":"plan_revise","label":"Revise plan"},{"optionId":"deny","label":"Deny"}]"#))
+    assert request_plan_revision_option_id(keep_first) == "plan_revise"
+    let keep_label = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"one","label":"No, Keep Planning"}]"#))
+    assert request_plan_revision_option_id(keep_label) == "one"
+    let keep_hyphen = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"keep-planning","label":"Again"}]"#))
+    assert request_plan_revision_option_id(keep_hyphen) == "keep-planning"
+    let negative_label = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"default","label":"Yes"},{"optionId":"custom","label":"Decline and exit"}]"#))
+    assert request_plan_revision_option_id(negative_label) == "custom"
+    let negative_case = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"ABORT_RUN","label":"Stop"}]"#))
+    assert request_plan_revision_option_id(negative_case) == "ABORT_RUN"
+    let two_spaces = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"keep  planning","label":"Wait"}]"#))
+    assert two_spaces.revision_option.is_none()
+    assert !request_plan_review_available(two_spaces, true)
+    let accept_only = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"default","label":"Yes, and manually approve edits"}]"#))
+    assert accept_only.revision_option.is_none()
+    assert !request_plan_review_available(accept_only, true)
+    let no_options = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", "[]"))
+    assert no_options.revision_option.is_none()
+    let omitted = rp_parse(
+        "{\"summary\":\"Plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"P\"}}}")
+    assert omitted.options.is_empty() && !request_plan_review_available(omitted, true)
+}
+
+test "request plan request: requires plan text and a sender for review availability" {
+    let missing_plan = rp_parse(
+        "{\"summary\":\"Plan\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{}},\"options\":[{\"optionId\":\"deny\",\"label\":\"No\"}]}")
+    assert missing_plan.plan.is_empty() && missing_plan.revision_option.is_some()
+    assert !request_plan_review_available(missing_plan, true)
+    let empty_plan = rp_parse(
+        rp_request_payload("ExitPlanMode", "", RP_OPTIONS))
+    assert !request_plan_review_available(empty_plan, true)
+    let whitespace_plan = rp_parse(
+        rp_request_payload("ExitPlanMode", "  \n", RP_OPTIONS))
+    assert whitespace_plan.plan == "  \n" && request_plan_review_available(whitespace_plan, true)
+    assert !request_plan_review_available(whitespace_plan, false)
+    let valid = rp_parse(
+        rp_request_payload("ExitPlanMode", "Plan", RP_OPTIONS))
+    assert request_plan_review_available(valid, true) && !request_plan_review_available(valid, false)
+}
+
+test "request plan request: malformed and untrusted payloads fail closed without panicking" {
+    let payloads = [
+        "", "   ", "not json", "[]", "42", "null", "{}", "{\"details\":[]}",
+        "{\"details\":{\"toolName\":\"ExitPlanMode\"}}",
+        "{\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":[]}}",
+        "{\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":42}}}",
+        "{\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":null}}}",
+        "{\"details\":{\"toolName\":7,\"input\":{\"plan\":\"P\"}},\"options\":[{\"optionId\":\"deny\",\"label\":\"No\"}]}",
+        "{\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"P\"}},\"options\":\"bad\"}",
+        "{\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"P\"}},\"options\":[null,3,{\"label\":\"No\"},{\"optionId\":\"deny\",\"label\":\"No\"}]}"
+    ]
+    for raw in payloads {
+        let req = request_plan_request_from_payload(RequestPlanRequestInput {
+            thread_id: "thread", request_id: "request", request_type: "tool_user_input", payload: raw.clone()
+        })
+        assert req.thread_id == "thread" && req.request_id == "request"
+        assert req.request_type == "tool_user_input"
+        if req.plan.is_empty() || !req.plan_approval || req.revision_option.is_none() {
+            assert !request_plan_review_available(req, true)
+        }
+        if !req.plan_approval { assert req.revision_option.is_none() }
+    }
+    let one_valid_option = rp_parse(
+        "{\"summary\":\"S\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"P\"}},\"options\":[null,3,{\"label\":\"No\"},{\"optionId\":\"deny\",\"label\":\"No\"}]}")
+    assert one_valid_option.options.len() == 1 && one_valid_option.options[0].option_id == "deny"
+    assert request_plan_revision_option_id(one_valid_option) == "deny"
+    let only_invalid_options = rp_parse(
+        "{\"summary\":\"S\",\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"P\"}},\"options\":[null,3,{\"label\":\"No\"},{\"optionId\":\"\",\"label\":\"No\"}]}")
+    assert only_invalid_options.options.is_empty() && !request_plan_review_available(only_invalid_options, true)
+    let bad_options = rp_parse(
+        "{\"details\":{\"toolName\":\"ExitPlanMode\",\"input\":{\"plan\":\"P\"}},\"options\":\"bad\"}")
+    assert bad_options.plan_approval && bad_options.plan == "P" && bad_options.options.is_empty()
+    assert !request_plan_review_available(bad_options, true)
+    let missing_details = rp_parse( "{\"summary\":\"S\"}")
+    assert !missing_details.plan_approval && !request_plan_review_available(missing_details, true)
+}
+
+test "request plan request: outcomes and approval acceptance follow option identity rules" {
+    assert request_plan_outcome_for_selection("tool_user_input", "allow", false) == "answered"
+    assert request_plan_outcome_for_selection("tool_user_input", "deny", false) == "answered"
+    assert request_plan_outcome_for_selection("tool_user_input", "deny", true) == "declined"
+    assert request_plan_outcome_for_selection("tool_user_input", "plan_revise", true) == "accepted"
+    assert request_plan_outcome_for_selection("tool_user_input", "default", true) == "accepted"
+    assert request_plan_outcome_for_selection("command_execution_approval", "allow", false) == "accepted"
+    assert request_plan_outcome_for_selection("command_execution_approval", "plan_reject_and_exit", false) == "declined"
+    assert request_plan_approval_accepted("default")
+    assert request_plan_approval_accepted("plan_approve")
+    assert !request_plan_approval_accepted("plan_revise")
+    assert !request_plan_approval_accepted("keep_planning")
+    assert !request_plan_approval_accepted("plan_reject_and_exit")
+    assert !request_plan_approval_accepted("deny")
+    let planned = rp_parse(
+        rp_request_payload("ExitPlanMode", "P", r#"[{"optionId":"plan_revise","label":"Revise"},{"optionId":"deny","label":"Stop"}]"#))
+    let .Some(resolve) = request_plan_resolve(planned) else { assert false; return }
+    assert resolve.option_id == "plan_revise" && resolve.outcome == "accepted"
+    let odd_id = "a\"b\\c"
+    let response = request_plan_resolve_response_json(odd_id)
+    assert std.json.Cursor.new(response).field("optionId")?.as_str()? == odd_id
+}

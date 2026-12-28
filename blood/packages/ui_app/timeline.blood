@@ -78,7 +78,15 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
                     i = group.end
                     gi += 1
                 } else {
+                    if data.items[i].prompt_record() {i+=1;continue}
+                    let id=v.id_at("item",i)
                     v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, i, data.items[i], width,context) }
+                    if data.items[i].kind=="assistant_message" && (s.surface==.Desktop || s.hover_capable) {
+                        hero.hover_target(mut v,s.hovered_answer==id) {event=>match event {
+                            .Enter {..}=>.AnswerHover {target:id,enter:true}
+                            .Leave=>.AnswerHover {target:id,enter:false}
+                        }}
+                    }
                     i += 1
                 }
             }
@@ -102,18 +110,13 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
                     }
                 }
             }
-            for i in 0..data.requests.len() {
-                v.row_at("request", i, ui.Box {}) { mut v =>
-                    hero.text(mut v, "summary", data.requests[i].message, t, hero.Text { width: .Fill, face: ui.FACE_SEMIBOLD })
-                }
-            }
         }
     }
 }
 
 pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
     let small = compact(s.surface, v.width())
-    let gutter: f32 = if small { 22.4 } else if v.width() < 660.0 || (s.git.visible && sidebar > 350.0) { 24.0 } else if draft { 48.0 } else { 116.0 }
+    let gutter: f32 = if small { 22.4 } else if draft && v.width()>=660.0 && !(s.git.visible && sidebar>350.0) {48.0} else {24.0}
     let available = v.width() - sidebar - gutter
     let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { s.appearance.column(available) }, available))
     let inset = (v.width() - sidebar - width) * 0.5

@@ -1,0 +1,299 @@
+namespace state
+
+test "steps through four required choices, preserves edits, and submits the native content map" {
+    let raw = r#"{"acpElicitation":{"mode":"form","message":"How should these settings work?","_meta":{"request":"original"},"requestedSchema":{"type":"object","required":["q0","q1","q2","q3"],"properties":{"q0":{"type":"string","title":"Picker","description":"Choose picker","oneOf":[{"const":"first","title":"First choice"},{"const":"second","title":"Second choice"}]},"q1":{"type":"string","title":"Speed","description":"Choose speed","oneOf":[{"const":"first","title":"First choice"},{"const":"second","title":"Second choice"}]},"q2":{"type":"string","title":"Permissions","description":"Choose permissions","oneOf":[{"const":"first","title":"First choice"},{"const":"second","title":"Second choice"}]},"q3":{"type":"string","title":"Terminal","description":"Choose terminal","oneOf":[{"const":"first","title":"First choice"},{"const":"second","title":"Second choice"}]}}}}}"#
+    let state = re_test_state(raw, false)?
+    let steps = request_elicitation_steps(state)
+    assert steps.len() == 4
+    assert steps[0].label == "Picker" && steps[1].label == "Speed"
+    assert steps[2].label == "Permissions" && steps[3].label == "Terminal"
+    assert request_elicitation_source_line(state) == "ACP agent · How should these settings work?"
+    assert request_elicitation_active_title(state) == "Picker"
+    assert request_elicitation_active_description(state) == "Choose picker"
+    assert request_elicitation_active_required(state)
+    assert request_elicitation_active_field_index(state) == .Some(0)
+    assert request_elicitation_visible_ids(state) == ["q0", "q1", "q2", "q3"]
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_accept(state).is_none()
+    let _ = request_elicitation_choose_option(mut state, "q0", "first", false)
+    assert request_elicitation_active_id(state) == "q1"
+    let _ = request_elicitation_choose_option(mut state, "q1", "second", false)
+    assert request_elicitation_active_id(state) == "q2"
+    let _ = request_elicitation_choose_option(mut state, "q2", "first", false)
+    assert request_elicitation_active_id(state) == "q3"
+    assert !request_elicitation_can_submit(state)
+    assert !request_elicitation_steps(state)[3].answered
+    let _ = request_elicitation_choose_option(mut state, "q3", "second", false)
+    assert request_elicitation_active_id(state) == "q3"
+    assert request_elicitation_can_submit(state)
+    assert request_elicitation_steps(state)[3].answered
+    assert request_elicitation_select_step(mut state, 0)
+    assert request_elicitation_active_id(state) == "q0"
+    assert request_elicitation_option_selected(state, "q0", "first")
+    assert !request_elicitation_option_selected(state, "q0", "second")
+    let _ = request_elicitation_choose_option(mut state, "q0", "second", false)
+    assert request_elicitation_option_selected(state, "q0", "second")
+    assert request_elicitation_select_step(mut state, 3)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"second","q1":"second","q2":"first","q3":"second"},"_meta":{"request":"original"}}"#
+    assert result.outcome == "answered"
+}
+
+test "submits all answers early from another step" {
+    let state = re_test_state(re_test_question_form(), false)?
+    let _ = request_elicitation_choose_option(mut state, "q0", "Paste a token", false)
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_select_step(mut state, 0)
+    assert request_elicitation_active_id(state) == "q0"
+    assert !request_elicitation_footer_is_last(state)
+    assert request_elicitation_can_submit_early(state)
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"Paste a token","q1":["Tests"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "places the source above the tabs and active question" {
+    let raw = r#"{"acpElicitation":{"mode":"form","message":"Set up the TUI","requestedSchema":{"type":"object","required":["home","owner"],"properties":{"home":{"type":"string","title":"Fork home","description":"Where should the forked TUI source live?","oneOf":[{"const":"fork","title":"GitHub fork"},{"const":"vendor","title":"Vendored crates"}]},"owner":{"type":"string","title":"No owner","description":"What should the TUI do without an owner?","oneOf":[{"const":"serve","title":"Start a server"},{"const":"refuse","title":"Refuse"}]}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_source_line(state) == "ACP agent · Set up the TUI"
+    assert request_elicitation_active_title(state) == "Fork home"
+    assert request_elicitation_active_description(state) == "Where should the forked TUI source live?"
+    assert request_elicitation_active_required(state)
+    let steps = request_elicitation_steps(state)
+    assert steps.len() == 2 && steps[0].id == "home" && steps[1].id == "owner"
+    assert steps[0].label == "Fork home" && steps[1].label == "No owner"
+    assert request_elicitation_visible_ids(state) == ["home", "owner"]
+}
+
+test "keeps multi-select answers while navigating and validates every step" {
+    let state = re_test_state(re_test_question_form(), false)?
+    assert request_elicitation_select_step(mut state, 1)
+    assert request_elicitation_active_id(state) == "q1"
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_option_selected(state, "q1", "Tests")
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_active_can_advance(state)
+    assert request_elicitation_select_step(mut state, 0)
+    let _ = request_elicitation_choose_option(mut state, "q0", "Paste a token", false)
+    assert request_elicitation_active_id(state) == "q1"
+    assert request_elicitation_option_selected(state, "q1", "Tests")
+    assert request_elicitation_steps(state)[0].answered
+    assert request_elicitation_steps(state)[1].answered
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"Paste a token","q1":["Tests"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "keeps the server's request text visible while a field is active" {
+    let raw = r#"{"mcpElicitation":{"mode":"form","serverName":"deploy","message":"Deploy build 1.4 to production?","requestedSchema":{"type":"object","required":["confirm"],"properties":{"confirm":{"type":"boolean","title":"Confirm"}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_source_line(state) == "MCP server \"deploy\" · Deploy build 1.4 to production?"
+    assert request_elicitation_active_title(state) == "Confirm"
+    assert request_elicitation_active_description(state) == ""
+    assert request_elicitation_active_required(state)
+    assert !request_elicitation_active_is_array(state)
+    assert !request_elicitation_checked(state, "confirm")
+    assert request_elicitation_value_text(state, "confirm") == ""
+    assert request_elicitation_active_invalid(state) == false
+    assert request_elicitation_active_can_advance(state)
+    assert request_elicitation_can_submit(state)
+    assert request_elicitation_toggle_boolean(mut state, "confirm")
+    assert request_elicitation_checked(state, "confirm")
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"confirm":true}}"#
+}
+
+test "offers one dismissal that declines a stepped form" {
+    let state = re_test_state(re_test_question_form(), false)?
+    let .Some(result) = request_elicitation_decline(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"decline"}"#
+    assert result.outcome == "declined"
+}
+
+test "disables question navigation along with the answer controls" {
+    let state = re_test_state(re_test_question_form(), true)?
+    assert !request_elicitation_select_step(mut state, 1)
+    assert request_elicitation_active_id(state) == "q0"
+    assert !request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert !request_elicitation_option_selected(state, "q1", "Tests")
+    let _ = request_elicitation_choose_option(mut state, "q0", "Paste a token", false)
+    assert !request_elicitation_option_selected(state, "q0", "Paste a token")
+    assert !request_elicitation_advance(mut state)
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_accept(state).is_none()
+    assert request_elicitation_decline(state).is_none()
+    assert state.disabled
+}
+
+test "always steps optional text fields and Enter submits only on the last step" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Notes","sourceText":"Agent","requestedSchema":{"type":"object","properties":{"first":{"type":"string","title":"First"},"second":{"type":"string","title":"Second"}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_source_line(state) == "Agent · Notes"
+    assert request_elicitation_active_title(state) == "First"
+    assert request_elicitation_active_required(state) == false
+    assert request_elicitation_active_can_advance(state)
+    assert request_elicitation_set_text(mut state, "first", "one")
+    assert request_elicitation_enter(mut state).is_none()
+    assert request_elicitation_active_id(state) == "second"
+    assert request_elicitation_can_submit(state)
+    assert request_elicitation_set_text(mut state, "second", "two")
+    assert request_elicitation_select_step(mut state, 0)
+    assert request_elicitation_active_id(state) == "first"
+    assert request_elicitation_enter(mut state).is_none()
+    assert request_elicitation_active_id(state) == "second"
+    let .Some(result) = request_elicitation_enter(mut state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"first":"one","second":"two"}}"#
+    assert result.outcome == "answered"
+}
+
+test "Enter selects an answer row and submits its new value only on the last step" {
+    let raw = r#"{"acpElicitation":{"mode":"form","message":"Pick","requestedSchema":{"type":"object","required":["first","second"],"properties":{"first":{"type":"string","title":"First","enum":["a","b"]},"second":{"type":"string","title":"Second","enum":["c","d"]}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_choose_option(mut state, "first", "a", true).is_none()
+    assert request_elicitation_active_id(state) == "second"
+    assert request_elicitation_active_title(state) == "Second"
+    assert request_elicitation_option_selected(state, "first", "a")
+    assert !request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_choose_option(mut state, "second", "d", true) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"first":"a","second":"d"}}"#
+    assert result.outcome == "answered"
+}
+
+test "supports arrows and number shortcuts for ACP single and multi-select choices" {
+    let state = re_test_state(re_test_question_form(), false)?
+    assert request_elicitation_option_selected(state, "q0", "Paste a token") == false
+    assert request_elicitation_option_selected(state, "q0", "Log in via browser") == false
+    let _ = request_elicitation_choose_option(mut state, "q0", "Log in via browser", false)
+    assert request_elicitation_active_id(state) == "q1"
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_toggle_option(mut state, "q1", "Lint")
+    assert request_elicitation_option_selected(state, "q1", "Tests")
+    assert request_elicitation_option_selected(state, "q1", "Lint")
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert !request_elicitation_option_selected(state, "q1", "Tests")
+    assert request_elicitation_option_selected(state, "q1", "Lint")
+    assert request_elicitation_toggle_option(mut state, "q1", "Lint")
+    assert !request_elicitation_option_selected(state, "q1", "Lint")
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_option_selected(state, "q1", "Tests")
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"Log in via browser","q1":["Tests"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "renders shared multi-select rows for anyOf choices" {
+    let state = re_test_state(re_test_question_form(), false)?
+    assert request_elicitation_select_step(mut state, 1)
+    assert request_elicitation_active_is_array(state)
+    assert request_elicitation_active_title(state) == "Checks"
+    let .Some(index) = request_elicitation_field_index(state, "q1") else { assert false; return }
+    let options = state.request.fields[index].options
+    assert options.len() == 2
+    assert options[0].id == "Tests" && options[0].label == "Run tests"
+    assert options[1].id == "Lint" && options[1].label == "Run lint"
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_option_selected(state, "q1", "Tests")
+}
+
+test "submits option ids for a multi-select array" {
+    let state = re_test_state(re_test_question_form(), false)?
+    let _ = request_elicitation_choose_option(mut state, "q0", "Log in via browser", false)
+    assert request_elicitation_toggle_option(mut state, "q1", "Lint")
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"q0":"Log in via browser","q1":["Lint"]}}"#
+    assert result.outcome == "answered"
+}
+
+test "leaves an unpicked optional choice unset instead of submitting a fake option id" {
+    let raw = r#"{"acpElicitation":{"mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"mode":{"type":"string","title":"Mode","oneOf":[{"const":"fast","title":"Fast"}]}}}}}"#
+    let state = re_test_state(raw, false)?
+    assert request_elicitation_active_required(state) == false
+    assert !request_elicitation_option_selected(state, "mode", "fast")
+    assert request_elicitation_value_text(state, "mode") == ""
+    assert !request_elicitation_active_invalid(state)
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{}}"#
+    assert result.outcome == "answered"
+}
+
+test "renders numbered answer rows and submits the underlying option id" {
+    let raw = r#"{"acpElicitation":{"mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"mode":{"type":"string","title":"Mode","oneOf":[{"const":"fast","title":"Fast"}]}}}}}"#
+    let state = re_test_state(raw, false)?
+    let .Some(index) = request_elicitation_field_index(state, "mode") else { assert false; return }
+    let options = state.request.fields[index].options
+    assert options.len() == 1 && options[0].id == "fast" && options[0].label == "Fast"
+    let _ = request_elicitation_choose_option(mut state, "mode", "fast", false)
+    assert request_elicitation_option_selected(state, "mode", "fast")
+    assert request_elicitation_value_text(state, "mode") == "fast"
+    assert request_elicitation_can_submit(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"mode":"fast"}}"#
+    assert result.outcome == "answered"
+}
+
+test "can clear an optional choice by pressing its selected row again" {
+    let raw = r#"{"structuredElicitation":{"mode":"form","message":"Pick","sourceText":"Agent","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","title":"Choice","enum":["first","second","third"],"default":"second"}}}}}"#
+    let state = re_test_state(raw, false)?
+    let .Some(index) = request_elicitation_field_index(state, "choice") else { assert false; return }
+    assert state.request.fields[index].options.len() == 3
+    assert request_elicitation_option_selected(state, "choice", "second")
+    assert !request_elicitation_option_selected(state, "choice", "first")
+    assert request_elicitation_active_required(state) == false
+    let _ = request_elicitation_choose_option(mut state, "choice", "second", false)
+    assert !request_elicitation_option_selected(state, "choice", "second")
+    assert request_elicitation_value_text(state, "choice") == ""
+    assert !request_elicitation_active_invalid(state)
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{}}"#
+    assert result.outcome == "answered"
+}
+
+test "keeps disabled answer rows from changing their value" {
+    let state = re_test_state(re_test_question_form(), true)?
+    assert state.disabled
+    assert request_elicitation_value_text(state, "q0") == ""
+    assert !request_elicitation_option_selected(state, "q0", "Paste a token")
+    let _ = request_elicitation_choose_option(mut state, "q0", "Paste a token", false)
+    assert request_elicitation_value_text(state, "q0") == ""
+    assert !request_elicitation_option_selected(state, "q0", "Paste a token")
+    assert !request_elicitation_toggle_boolean(mut state, "q0")
+}
+
+test "keeps Submit disabled until every required key — array included — is filled" {
+    let state = re_test_state(re_test_question_form(), false)?
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_has_missing(state)
+    assert !request_elicitation_steps(state)[0].answered
+    assert !request_elicitation_steps(state)[1].answered
+    let _ = request_elicitation_choose_option(mut state, "q0", "Paste a token", false)
+    assert !request_elicitation_can_submit(state)
+    assert request_elicitation_steps(state)[0].answered
+    assert !request_elicitation_steps(state)[1].answered
+    assert request_elicitation_toggle_option(mut state, "q1", "Tests")
+    assert request_elicitation_can_submit(state)
+    assert !request_elicitation_has_missing(state)
+    assert request_elicitation_steps(state)[1].answered
+}
+
+test "still reads oneOf item schemas and plain enums" {
+    let raw = r#"{"acpElicitation":{"mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"legacy":{"type":"array","title":"Legacy","items":{"oneOf":[{"const":"a","title":"Alpha"}]}},"plain":{"type":"string","title":"Plain","enum":["x"],"enumNames":["Ex"]}}}}}"#
+    let state = re_test_state(raw, false)?
+    let .Some(legacy_index) = request_elicitation_field_index(state, "legacy") else { assert false; return }
+    let legacy_options = state.request.fields[legacy_index].options
+    assert legacy_options.len() == 1 && legacy_options[0].id == "a" && legacy_options[0].label == "Alpha"
+    let .Some(plain_index) = request_elicitation_field_index(state, "plain") else { assert false; return }
+    let plain_options = state.request.fields[plain_index].options
+    assert plain_options.len() == 1 && plain_options[0].id == "x" && plain_options[0].label == "Ex"
+    assert request_elicitation_select_step(mut state, 1)
+    assert request_elicitation_active_title(state) == "Plain"
+    assert request_elicitation_option_selected(state, "plain", "x") == false
+    let _ = request_elicitation_choose_option(mut state, "plain", "x", false)
+    assert request_elicitation_option_selected(state, "plain", "x")
+    assert request_elicitation_value_text(state, "plain") == "x"
+    assert request_elicitation_toggle_option(mut state, "legacy", "a")
+    let .Some(result) = request_elicitation_accept(state) else { assert false; return }
+    assert result.response_json == r#"{"action":"accept","content":{"legacy":["a"],"plain":"x"}}"#
+}

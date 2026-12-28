@@ -1,0 +1,295 @@
+namespace state
+
+priv fn re_editable_index(s: RequestElicitationState, key: str) -> Option<u64> {
+    if s.disabled { return .None }
+    let .Some(index) = request_elicitation_field_index(s, key) else { return .None }
+    if !re_field_visible(s, index) { return .None }
+    .Some(index)
+}
+
+priv fn re_active_id_option(s: RequestElicitationState) -> Option<str> {
+    let .Some(index) = request_elicitation_active_field_index(s) else { return .None }
+    .Some(s.request.fields[index].id.clone())
+}
+
+priv fn re_list_of(value: protocol.RequestElicitationValue) -> Vec<str> {
+    let out: Vec<str> = []
+    match value {
+        .List(items) => {
+            for i in 0..items.len() { out.push(items[i].clone()) }
+        }
+        _ => ()
+    }
+    move out
+}
+
+priv fn re_value_matches_text(value: protocol.RequestElicitationValue, wanted: str) -> bool {
+    match value {
+        .Text(text) => text == wanted
+        _ => false
+    }
+}
+
+priv fn re_advance_from(mut s: RequestElicitationState, active_before: Option<str>) {
+    if s.request.mode != .Form { return }
+    let visible = re_visible_indices(s)
+    if visible.is_empty() {
+        s.active = .None
+        return
+    }
+    let at = 0u64
+    if active_before is .Some(before) {
+        for i in 0..visible.len() {
+            if s.request.fields[visible[i]].id == before {
+                at = i
+                break
+            }
+        }
+    }
+    let next = std.num.min(at + 1, visible.len() - 1)
+    s.active = .Some(s.request.fields[visible[next]].id.clone())
+}
+
+priv fn re_number_value(raw: str) -> protocol.RequestElicitationValue {
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return protocol.RequestElicitationValue.Text("") }
+    let parsed = std.num.parse_f64(trimmed) catch {
+        std.Malformed { .. } => return protocol.RequestElicitationValue.InvalidNumber(trimmed)
+    }
+    protocol.RequestElicitationValue.Number(parsed)
+}
+
+/// Move the active step to the visible field at a tab index.
+pub fn request_elicitation_select_step(mut s: RequestElicitationState, index: u64) -> bool {
+    if s.disabled || s.request.mode != .Form { return false }
+    let visible = re_visible_indices(s)
+    if index >= visible.len() { return false }
+    s.active = .Some(s.request.fields[visible[index]].id.clone())
+    true
+}
+
+/// Advance one visible step, keeping the current key when already last.
+pub fn request_elicitation_advance(mut s: RequestElicitationState) -> bool {
+    if s.disabled || s.request.mode != .Form { return false }
+    let before = re_active_id_option(s)
+    let visible = re_visible_indices(s)
+    if visible.is_empty() {
+        s.active = .None
+        return false
+    }
+    re_advance_from(mut s, before)
+    true
+}
+
+/// Edit a text field or a single-choice custom answer. Typing custom text —
+/// even text equal to an option id — clears option selection.
+pub fn request_elicitation_set_text(
+    mut s: RequestElicitationState,
+    key: str,
+    text: str,
+) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Text { return false }
+    if !s.request.fields[index].options.is_empty() && !s.request.fields[index].allow_custom {
+        return false
+    }
+    s.fields[index].value = protocol.RequestElicitationValue.Text(text.clone())
+    if !s.request.fields[index].options.is_empty() {
+        s.fields[index].custom = true
+    }
+    true
+}
+
+/// Coerce number input text the way the renderer does: empty unsets, invalid
+/// or non-finite text is kept as an invalid number that blocks submission.
+pub fn request_elicitation_set_number_text(
+    mut s: RequestElicitationState,
+    key: str,
+    raw: str,
+) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    let kind = s.request.fields[index].field_type
+    if kind != .Integer && kind != .Number { return false }
+    s.fields[index].value = re_number_value(raw)
+    true
+}
+
+/// Set a numeric field directly.
+pub fn request_elicitation_set_number(
+    mut s: RequestElicitationState,
+    key: str,
+    value: f64,
+) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    let kind = s.request.fields[index].field_type
+    if kind != .Integer && kind != .Number { return false }
+    s.fields[index].value = protocol.RequestElicitationValue.Number(value)
+    true
+}
+
+/// Set a boolean field from its checkbox state.
+pub fn request_elicitation_set_boolean(
+    mut s: RequestElicitationState,
+    key: str,
+    checked: bool,
+) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Boolean { return false }
+    s.fields[index].value = protocol.RequestElicitationValue.Flag(checked)
+    true
+}
+
+/// Toggle a boolean field from its row/marker shortcut.
+pub fn request_elicitation_toggle_boolean(mut s: RequestElicitationState, key: str) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Boolean { return false }
+    let checked = match s.fields[index].value {
+        .Flag(flag) => flag
+        _ => false
+    }
+    s.fields[index].value = protocol.RequestElicitationValue.Flag(!checked)
+    true
+}
+
+/// Toggle one option in a multi-select array. Cardinality is enforced by
+/// validation on submit, not by clamping the selection.
+pub fn request_elicitation_toggle_option(
+    mut s: RequestElicitationState,
+    key: str,
+    option_id: str,
+) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Array { return false }
+    if !protocol.request_elicitation_field_has_option(s.request.fields[index], option_id) {
+        return false
+    }
+    let current = re_list_of(s.fields[index].value)
+    let next: Vec<str> = []
+    let found = false
+    for i in 0..current.len() {
+        if current[i] == option_id {
+            found = true
+        } else {
+            next.push(current[i].clone())
+        }
+    }
+    if !found { next.push(option_id.clone()) }
+    s.fields[index].value = protocol.RequestElicitationValue.List(move next)
+    true
+}
+
+/// Pick or clear a single-choice option. Pressing the selected row of an
+/// optional field clears it unless this is a last-step submit press. Returns
+/// a submission only when a last-step submit was requested.
+pub fn request_elicitation_choose_option(
+    mut s: RequestElicitationState,
+    key: str,
+    option_id: str,
+    submit_on_last: bool,
+) -> Option<protocol.RequestElicitationResult> {
+    let .Some(index) = re_editable_index(s, key) else { return .None }
+    if s.request.fields[index].field_type != .Text { return .None }
+    if !protocol.request_elicitation_field_has_option(s.request.fields[index], option_id) {
+        return .None
+    }
+    let required = re_field_required(s, index)
+    let was_custom = s.fields[index].custom
+    let selected_same = !was_custom && re_value_matches_text(s.fields[index].value, option_id)
+    let clear = !submit_on_last && !required && !was_custom && selected_same
+    let before = re_active_id_option(s)
+    if clear {
+        s.fields[index].value = protocol.RequestElicitationValue.Text("")
+    } else {
+        s.fields[index].value = protocol.RequestElicitationValue.Text(option_id.clone())
+    }
+    s.fields[index].custom = false
+    if !protocol.request_elicitation_value_valid(
+        s.request.fields[index], s.fields[index].value, required,
+    ) {
+        return .None
+    }
+    if submit_on_last {
+        let visible = re_visible_indices(s)
+        let last = !visible.is_empty() && visible[visible.len() - 1] == index
+        if last { return request_elicitation_accept(s) }
+    }
+    re_advance_from(mut s, before)
+    .None
+}
+
+/// Update the multi-select custom entry draft.
+pub fn request_elicitation_set_custom_draft(
+    mut s: RequestElicitationState,
+    key: str,
+    draft: str,
+) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Array || !s.request.fields[index].allow_custom {
+        return false
+    }
+    s.fields[index].custom_draft = draft.clone()
+    true
+}
+
+/// Add the trimmed custom draft to a multi-select field. Empty drafts and
+/// disabled/at-limit fields leave the draft untouched; an accepted draft is
+/// cleared even when it duplicates an existing custom value.
+pub fn request_elicitation_add_custom_value(mut s: RequestElicitationState, key: str) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Array || !s.request.fields[index].allow_custom {
+        return false
+    }
+    let trimmed = protocol.trim_js(s.fields[index].custom_draft)
+    if trimmed.is_empty() { return false }
+    if request_elicitation_custom_at_limit(s, key) { return false }
+    let current = re_list_of(s.fields[index].value)
+    let enum_entries: Vec<str> = []
+    let custom_entries: Vec<str> = []
+    for i in 0..current.len() {
+        if protocol.request_elicitation_field_has_option(s.request.fields[index], current[i]) {
+            enum_entries.push(current[i].clone())
+        } else {
+            custom_entries.push(current[i].clone())
+        }
+    }
+    let duplicate = false
+    for i in 0..custom_entries.len() {
+        if custom_entries[i] == trimmed { duplicate = true }
+    }
+    if !duplicate {
+        custom_entries.push(trimmed)
+        let merged: Vec<str> = []
+        for i in 0..enum_entries.len() { merged.push(enum_entries[i].clone()) }
+        for i in 0..custom_entries.len() { merged.push(custom_entries[i].clone()) }
+        s.fields[index].value = protocol.RequestElicitationValue.List(move merged)
+    }
+    s.fields[index].custom_draft = ""
+    true
+}
+
+/// Remove a custom value row from a multi-select field.
+pub fn request_elicitation_remove_custom_value(
+    mut s: RequestElicitationState,
+    key: str,
+    value: str,
+) -> bool {
+    let .Some(index) = re_editable_index(s, key) else { return false }
+    if s.request.fields[index].field_type != .Array || !s.request.fields[index].allow_custom {
+        return false
+    }
+    let current = re_list_of(s.fields[index].value)
+    let enum_entries: Vec<str> = []
+    let custom_entries: Vec<str> = []
+    for i in 0..current.len() {
+        if protocol.request_elicitation_field_has_option(s.request.fields[index], current[i]) {
+            enum_entries.push(current[i].clone())
+        } else if current[i] != value {
+            custom_entries.push(current[i].clone())
+        }
+    }
+    let merged: Vec<str> = []
+    for i in 0..enum_entries.len() { merged.push(enum_entries[i].clone()) }
+    for i in 0..custom_entries.len() { merged.push(custom_entries[i].clone()) }
+    s.fields[index].value = protocol.RequestElicitationValue.List(move merged)
+    true
+}

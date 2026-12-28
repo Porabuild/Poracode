@@ -1,0 +1,214 @@
+namespace protocol
+
+/// True when a value counts as unfilled for required/optional handling.
+pub fn request_elicitation_value_empty(value: RequestElicitationValue) -> bool {
+    match value {
+        .Text(text) => text.is_empty()
+        .List(items) => items.is_empty()
+        _ => false
+    }
+}
+
+/// Input text shown for a value, following the renderer's string coercion.
+pub fn request_elicitation_value_input_text(value: RequestElicitationValue) -> str {
+    match value {
+        .Text(text) => text.clone()
+        .Number(number) => number_label(number)
+        .InvalidNumber(raw) => raw.clone()
+        .Flag(_) => ""
+        .List(_) => ""
+    }
+}
+
+/// JSON fragment for one value; non-finite numbers degrade to null like JSON.stringify.
+pub fn request_elicitation_value_json(value: RequestElicitationValue) -> str {
+    match value {
+        .Text(text) => std.json.encode(text)
+        .Number(number) => if number.is_finite() { number_label(number) } else { "null" }
+        .Flag(flag) => if flag { "true" } else { "false" }
+        .List(items) => {
+            let out = "["
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                out.push(std.json.encode(items[i]))
+            }
+            out.push("]")
+            move out
+        }
+        .InvalidNumber(_) => "null"
+    }
+}
+
+/// Visible field label, falling back to the field key when no title was sent.
+pub fn request_elicitation_field_label(field: RequestElicitationField) -> str {
+    if field.has_title { field.title.clone() } else { field.id.clone() }
+}
+
+/// True when the field declares an explicit choice with this id.
+pub fn request_elicitation_field_has_option(field: RequestElicitationField, option_id: str) -> bool {
+    for i in 0..field.options.len() {
+        if field.options[i].id == option_id { return true }
+    }
+    false
+}
+
+priv fn re_scalar_matches(scalar: RequestElicitationScalar, value: RequestElicitationValue) -> bool {
+    match scalar {
+        .Text(expected) => match value {
+            .Text(actual) => actual == expected
+            _ => false
+        }
+        .Number(expected) => match value {
+            .Number(actual) => actual == expected
+            _ => false
+        }
+        .Flag(expected) => match value {
+            .Flag(actual) => actual == expected
+            _ => false
+        }
+        .Unmatchable => false
+    }
+}
+
+/// Evaluate one visibility condition against the current value of its field.
+pub fn request_elicitation_condition_matches(
+    condition: RequestElicitationCondition,
+    present: bool,
+    value: RequestElicitationValue,
+) -> bool {
+    if condition.has_equals {
+        if !present { return false }
+        return re_scalar_matches(condition.equals, value)
+    }
+    if condition.has_not_equals {
+        if !present { return true }
+        return !re_scalar_matches(condition.not_equals, value)
+    }
+    true
+}
+
+priv fn re_email_valid(text: str) -> bool {
+    let at = 0u64
+    let count = 0u64
+    for i in 0..text.len() {
+        if text.byte(i) == 64 { at = i; count += 1 }
+    }
+    if count != 1 || at == 0 || at + 1 >= text.len() { return false }
+    for cp in text.chars() {
+        if js_space(cp) { return false }
+    }
+    let domain = text[at + 1..text.len()]
+    let dot = false
+    for i in 1..domain.len() {
+        if domain.byte(i) == 46 && i + 1 < domain.len() { dot = true }
+    }
+    dot
+}
+
+priv fn re_uri_valid(text: str) -> bool {
+    if text.is_empty() { return false }
+    let colon = text.find(":") catch { NotFound { .. } => return false }
+    if colon == 0 { return false }
+    for i in 0..colon {
+        let c = text.byte(i)
+        let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        let digit = c >= 48 && c <= 57
+        if i == 0 {
+            if !alpha { return false }
+        } else if !alpha && !digit && c != 43 && c != 45 && c != 46 {
+            return false
+        }
+    }
+    let rest = text[colon + 1..text.len()]
+    let plain_http = colon == 4 &&
+        std.text.ascii_lower(text.byte(0)) == 104 &&
+        std.text.ascii_lower(text.byte(1)) == 116 &&
+        std.text.ascii_lower(text.byte(2)) == 116 &&
+        std.text.ascii_lower(text.byte(3)) == 112
+    let secure_http = colon == 5 &&
+        std.text.ascii_lower(text.byte(0)) == 104 &&
+        std.text.ascii_lower(text.byte(1)) == 116 &&
+        std.text.ascii_lower(text.byte(2)) == 116 &&
+        std.text.ascii_lower(text.byte(3)) == 112 &&
+        std.text.ascii_lower(text.byte(4)) == 115
+    if plain_http || secure_http {
+        if !rest.starts_with("//") { return false }
+        let after = rest[2..rest.len()]
+        if after.is_empty() { return false }
+        let stop = std.num.min(
+            std.num.min(after.find("/") ?? after.len(), after.find("?") ?? after.len()),
+            after.find("#") ?? after.len(),
+        )
+        return stop > 0
+    }
+    !rest.is_empty()
+}
+
+priv fn re_date_valid(text: str) -> bool {
+    let _ = std.time.parse_date(text) catch { std.Malformed { .. } => return false }
+    true
+}
+
+priv fn re_datetime_valid(text: str) -> bool {
+    if re_date_valid(text) { return true }
+    let _ = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return false }
+    true
+}
+
+/// Validate one field value exactly as the request form decides submit/advance.
+/// Provider-supplied `pattern` expressions are intentionally not executed.
+pub fn request_elicitation_value_valid(
+    field: RequestElicitationField,
+    value: RequestElicitationValue,
+    required: bool,
+) -> bool {
+    if request_elicitation_value_empty(value) { return !required }
+    match field.field_type {
+        .Integer | .Number => match value {
+            .Number(number) => {
+                if !number.is_finite() { return false }
+                if field.field_type == .Integer && number.trunc() != number { return false }
+                if field.minimum is .Some(low) && number < low { return false }
+                if field.maximum is .Some(high) && number > high { return false }
+                true
+            }
+            _ => false
+        }
+        .Boolean => match value {
+            .Flag(_) => true
+            _ => false
+        }
+        .Array => match value {
+            .List(items) => {
+                if field.min_items is .Some(low) && items.len() < low { return false }
+                if field.max_items is .Some(high) && items.len() > high { return false }
+                if !field.allow_custom && !field.options.is_empty() {
+                    for i in 0..items.len() {
+                        if !request_elicitation_field_has_option(field, items[i]) { return false }
+                    }
+                }
+                true
+            }
+            _ => false
+        }
+        .Text => match value {
+            .Text(text) => {
+                if !field.allow_custom && !field.options.is_empty() &&
+                    !request_elicitation_field_has_option(field, text) {
+                    return false
+                }
+                let length = utf16_len(text)
+                if field.min_length is .Some(low) && length < low { return false }
+                if field.max_length is .Some(high) && length > high { return false }
+                match field.format {
+                    "email" => re_email_valid(text)
+                    "uri" => re_uri_valid(text)
+                    "date" => re_date_valid(text)
+                    "date-time" => re_datetime_valid(text)
+                    _ => true
+                }
+            }
+            _ => false
+        }
+    }
+}

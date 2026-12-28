@@ -4,6 +4,9 @@ namespace ui_app
 /// selection revision, disabled state and the live field route are checked
 /// by the surface before this call. Unrecognized fields cannot edit a draft.
 pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
+    if s.requests.panel.visible() && s.request_edit_id(id) is .Some(which) {
+        return s.edit_request(s.requests.generation,which,change)
+    }
     if id==skill_editor_id() {return s.edit_skill_draft(change)}
     if id==memory_editor_id() {return s.edit_memory(change)}
     if s.git.is_note_field(id) {return s.git.note.epoch==s.connection.epoch && s.git.note.doc.apply(change)}

@@ -1,0 +1,96 @@
+namespace state
+
+priv fn rpd_note(id: str, start_line: u64, end_line: u64, text: str) -> protocol.RequestPlanLineNote {
+    protocol.RequestPlanLineNote { id: id.clone(), start_line: start_line, end_line: end_line, text: text.clone() }
+}
+
+test "request plan drafts: keep one slot per thread and read another request as empty" {
+    let drafts = RequestPlanDrafts {}
+    let notes: Vec<protocol.RequestPlanLineNote> = [rpd_note("n1", 2, 3, "note")]
+    assert drafts.request_plan_set_notes("thread", "req-1", notes)
+    assert drafts.request_plan_set_overall("thread", "req-1", "overall")
+    let stored = drafts.request_plan_draft_for("thread", "req-1")
+    assert stored.request_id == "req-1" && stored.notes.len() == 1
+    assert stored.notes[0].id == "n1" && stored.notes[0].text == "note"
+    assert stored.overall == "overall"
+    assert drafts.request_plan_has_draft("thread", "req-1")
+    let other = drafts.request_plan_draft_for("thread", "req-2")
+    assert other.request_id == "req-2" && other.notes.is_empty() && other.overall.is_empty()
+    assert !drafts.request_plan_has_draft("thread", "req-2")
+    assert drafts.slots.len() == 1
+    let replacement: Vec<protocol.RequestPlanLineNote> = [rpd_note("n2", 1, 1, "second")]
+    assert drafts.request_plan_set_notes("thread", "req-2", replacement)
+    assert drafts.slots.len() == 1 && drafts.request_plan_has_draft("thread", "req-2")
+    assert !drafts.request_plan_has_draft("thread", "req-1")
+    let replaced = drafts.request_plan_draft_for("thread", "req-2")
+    assert replaced.notes.len() == 1 && replaced.notes[0].id == "n2"
+    assert replaced.overall.is_empty()
+    assert drafts.request_plan_draft_for("thread", "req-1").notes.is_empty()
+}
+
+test "request plan drafts: same-request updates preserve the other field and invalid ids are ignored" {
+    let drafts = RequestPlanDrafts {}
+    assert drafts.request_plan_set_notes("thread", "req", [rpd_note("a", 1, 2, "first")])
+    assert drafts.request_plan_set_overall("thread", "req", "overall")
+    let changed: Vec<protocol.RequestPlanLineNote> = [rpd_note("a", 2, 4, "edited"), rpd_note("b", 5, 5, "second")]
+    assert drafts.request_plan_set_notes("thread", "req", changed)
+    let stored = drafts.request_plan_draft_for("thread", "req")
+    assert stored.notes.len() == 2 && stored.notes[0].text == "edited"
+    assert stored.overall == "overall"
+    assert drafts.request_plan_set_overall("thread", "req", "updated overall")
+    let after = drafts.request_plan_draft_for("thread", "req")
+    assert after.notes.len() == 2 && after.overall == "updated overall"
+    assert !drafts.request_plan_set_notes("", "req", [])
+    assert !drafts.request_plan_set_notes("thread", "", [])
+    assert !drafts.request_plan_set_overall("", "req", "x")
+    assert !drafts.request_plan_set_overall("thread", "", "x")
+    assert drafts.slots.len() == 1
+}
+
+test "request plan drafts: clearing is a no-op for another request and drop preserves siblings" {
+    let drafts = RequestPlanDrafts {}
+    assert drafts.request_plan_set_notes("thread-a", "req-1", [rpd_note("a", 1, 1, "one")])
+    assert drafts.request_plan_set_notes("thread-b", "req-1", [rpd_note("b", 2, 2, "two")])
+    assert !drafts.request_plan_clear("thread-a", "req-2")
+    assert drafts.request_plan_has_draft("thread-a", "req-1")
+    assert !drafts.request_plan_clear("thread-missing", "req-1")
+    assert drafts.request_plan_clear("thread-a", "req-1")
+    assert !drafts.request_plan_has_draft("thread-a", "req-1")
+    assert drafts.request_plan_draft_for("thread-a", "req-1").notes.is_empty()
+    assert drafts.request_plan_has_draft("thread-b", "req-1")
+    assert !drafts.request_plan_clear("thread-a", "req-1")
+    assert drafts.slots.len() == 1
+}
+
+test "request plan drafts: a different request's overall edit replaces the slot" {
+    let drafts = RequestPlanDrafts {}
+    assert drafts.request_plan_set_notes("thread", "req-1", [rpd_note("a", 1, 1, "one")])
+    assert drafts.request_plan_set_overall("thread", "req-2", "new overall")
+    let stored = drafts.request_plan_draft_for("thread", "req-2")
+    assert stored.request_id == "req-2" && stored.notes.is_empty() && stored.overall == "new overall"
+    assert drafts.slots.len() == 1
+    assert !drafts.request_plan_has_draft("thread", "req-1")
+    assert drafts.request_plan_set_notes("thread", "req-3", [])
+    let empty = drafts.request_plan_draft_for("thread", "req-3")
+    assert empty.notes.is_empty() && empty.overall.is_empty()
+    assert drafts.request_plan_has_draft("thread", "req-3")
+}
+
+test "request plan drafts: arbitrary thread and request ids never leak across slots" (seed: u64) {
+    let drafts = RequestPlanDrafts {}
+    let thread = "thread-${seed % 7}"
+    let request = "req-${seed % 11}"
+    let other_request = "req-${(seed + 3) % 11}"
+    let text = "note $seed 🚀"
+    assert drafts.request_plan_set_notes(thread, request, [rpd_note("n", 1 + seed % 5, 2 + seed % 5, text)])
+    let stored = drafts.request_plan_draft_for(thread, request)
+    assert stored.notes.len() == 1 && stored.notes[0].text == text
+    assert stored.notes[0].start_line == 1 + seed % 5
+    if request != other_request {
+        assert drafts.request_plan_draft_for(thread, other_request).notes.is_empty()
+        assert !drafts.request_plan_has_draft(thread, other_request)
+    }
+    let slots_for_thread = drafts.slots.any { slot => slot.thread_id == thread }
+    assert slots_for_thread
+    assert drafts.slots.len() == 1
+}

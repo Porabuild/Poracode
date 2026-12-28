@@ -6,6 +6,7 @@ pub struct Receipt {
     pub http: bool = false
     pub discarded: bool = false
     pub no_retry: bool = false
+    pub prompt_opened:u64=0
     pub token: u64
     pub serial: u64
     pub epoch:u64=0

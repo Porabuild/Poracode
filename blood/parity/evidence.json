@@ -15949,5 +15949,441 @@
       "packages/ui_app/news_actions_tests.blood#a keyboard tip dispatches",
       "packages/ui_app/news_actions_tests.blood#a promotion is consumed"
     ]
+  },
+  "runtime-requests": {
+    "complete": true,
+    "features": ["http:request-resolve", "runtime:request.opened", "runtime:request.resolved"],
+    "implementation": [
+      "packages/protocol/approval.blood",
+      "packages/protocol/request_preview.blood",
+      "packages/state/request_history.blood",
+      "packages/state/runtime_requests.blood",
+      "packages/state/runtime_prompt.blood",
+      "packages/state/runtime_fields.blood",
+      "packages/ui_app/request_panel.blood",
+      "packages/ui_app/request_events.blood",
+      "packages/ui_app/request_controls.blood",
+      "packages/ui_app/request_feedback.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "scripts/web_controls.py",
+      "packages/ui_app/request_questions.blood",
+      "packages/ui_app/request_input.blood",
+      "packages/ui_app/request_review.blood",
+      "packages/ui_app/request_input.blood",
+      "packages/ui_app/markdown.blood"
+    ],
+    "checks": [
+      "packages/protocol/approval_tests.blood#approval payload retains",
+      "packages/protocol/approval_tests.blood#long approval title uses",
+      "packages/protocol/approval_tests.blood#patterns and metadata stay visible",
+      "packages/protocol/approval_tests.blood#request previews recover",
+      "packages/state/runtime_requests_tests.blood#request resolution is scoped",
+      "packages/state/runtime_requests_tests.blood#a peer, repeated id",
+      "packages/state/runtime_requests_tests.blood#form answers are transient",
+      "packages/state/runtime_requests_tests.blood#structured responses and multi-select",
+      "packages/state/runtime_requests_tests.blood#accepted plans only change",
+      "packages/state/runtime_requests_tests.blood#websocket resolution before",
+      "packages/state/runtime_requests_tests.blood#fresh blocked history",
+      "packages/ui_app/request_scene_tests.blood#approval tray leaves",
+      "packages/ui_app/request_scene_tests.blood#question step clicks preserve",
+      "packages/ui_app/request_scene_tests.blood#a plan review opens",
+      "packages/ui_app/request_scene_tests.blood#send during approval",
+      "packages/ui_app/request_scene_tests.blood#local terminal chrome leaves",
+      "packages/ui_app/request_scene_tests.blood#plan actions align",
+      "packages/ui_app/request_scene_tests.blood#permission options show",
+      "tests/runtime-requests.test.mjs#runtime approval controls roll back",
+      "tests/runtime-requests.test.mjs#step form and structured",
+      "tests/runtime-requests.test.mjs#private answers use masked",
+      "tests/runtime-requests.test.mjs#plan feedback resolves before",
+      "tests/runtime-requests.test.mjs#typing an alternative waits",
+      "tests/runtime-requests.test.mjs#approval shortcuts use the declared order",
+      "tests/runtime-requests.test.mjs#question rows keep a single Tab stop",
+      "tests/runtime-requests.test.mjs#the scanner for form fields"
+    ],
+    "suites": {
+      "src/renderer/state/remote/runtimeRequests.test.ts": {
+        "digest": "cd7a7f7b6e04520bed21aacfbdef8ed1d7c054f76244f0ba4f6c27d627964122",
+        "cases": [1, 2]
+      },
+      "src/renderer/state/remote/sync.test.ts": {
+        "digest": "ff2df952eee2e3fdf3a7adf933aa2cddb26ad7aebb802d9ea0f68bf813d463b1",
+        "cases": [4, 5, 6]
+      },
+      "src/renderer/components/thread/ThreadComposerSection.test.tsx": {
+        "digest": "8da3215df9d520ddfc3dfe1d5884debfb934b5cc95a6398caf0869fa04a0f475",
+        "cases": [128, 143, 144, 158, 160, 161, 162, 163, 164]
+      },
+      "src/renderer/components/thread/ThreadView.test.tsx": {
+        "digest": "cea4d1799c379afae8f308ea927bbb1214d040d49a1a5b60cfe57e160c147019",
+        "cases": [23, 24]
+      }
+    }
+  },
+  "request-approval-choices": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/approval.blood",
+      "packages/protocol/request_preview.blood",
+      "packages/state/request_history.blood",
+      "packages/state/runtime_requests.blood",
+      "packages/state/runtime_prompt.blood",
+      "packages/state/runtime_fields.blood",
+      "packages/ui_app/request_panel.blood",
+      "packages/ui_app/request_events.blood",
+      "packages/ui_app/request_controls.blood",
+      "packages/ui_app/request_feedback.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "scripts/web_controls.py"
+    ],
+    "checks": [
+      "packages/protocol/approval_tests.blood#approval payload retains",
+      "packages/protocol/approval_tests.blood#long approval title uses",
+      "packages/state/runtime_requests_tests.blood#request resolution is scoped",
+      "packages/state/runtime_requests_tests.blood#a peer, repeated id",
+      "packages/ui_app/request_scene_tests.blood#approval tray leaves",
+      "packages/ui_app/request_scene_tests.blood#permission options show",
+      "tests/runtime-requests.test.mjs#runtime approval controls roll back",
+      "tests/runtime-requests.test.mjs#approval shortcuts use the declared order"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/ApprovalActions.test.tsx": {
+        "digest": "db96fcfab5524495180c5848dc4c63f0f1510212e681038486d5f1e31ac486b7",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "request-toolbar-layout": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/approval.blood",
+      "packages/protocol/request_preview.blood",
+      "packages/state/request_history.blood",
+      "packages/state/runtime_requests.blood",
+      "packages/state/runtime_prompt.blood",
+      "packages/state/runtime_fields.blood",
+      "packages/ui_app/request_panel.blood",
+      "packages/ui_app/request_events.blood",
+      "packages/ui_app/request_controls.blood",
+      "packages/ui_app/request_feedback.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "scripts/web_controls.py",
+      "packages/ui_app/request_questions.blood",
+      "packages/ui_app/request_input.blood"
+    ],
+    "checks": [
+      "packages/ui_app/request_scene_tests.blood#approval tray leaves",
+      "packages/ui_app/request_scene_tests.blood#plan actions align",
+      "packages/ui_app/request_scene_tests.blood#permission options show",
+      "tests/runtime-requests.test.mjs#runtime approval controls roll back",
+      "tests/runtime-requests.test.mjs#step form and structured"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/ThreadRuntimeRequestPanel.chromium.test.tsx": {
+        "digest": "12278ce66f4846ad877e9e88e34ce9da0235190b242609a396949d2b7787f288",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "request-option-rows": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/request_questions.blood",
+      "packages/protocol/request_questions_response.blood",
+      "packages/state/request_questions_keyboard.blood",
+      "packages/state/request_questions_rows.blood",
+      "packages/state/request_questions_state.blood",
+      "packages/state/request_questions_tooltip.blood",
+      "packages/protocol/approval.blood",
+      "packages/protocol/request_preview.blood",
+      "packages/state/request_history.blood",
+      "packages/state/runtime_requests.blood",
+      "packages/state/runtime_prompt.blood",
+      "packages/state/runtime_fields.blood",
+      "packages/ui_app/request_panel.blood",
+      "packages/ui_app/request_events.blood",
+      "packages/ui_app/request_controls.blood",
+      "packages/ui_app/request_feedback.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "scripts/web_controls.py",
+      "packages/ui_app/request_questions.blood",
+      "packages/ui_app/request_input.blood"
+    ],
+    "checks": [
+      "packages/protocol/request_questions_tests.blood#request questions rows and cancel responses match the host result JSON",
+      "packages/state/request_questions_tests.blood#question rows does not activate disabled options",
+      "packages/state/request_questions_tests.blood#question rows does not show a tooltip for a label that fits",
+      "packages/state/request_questions_tests.blood#question rows keeps option keyboard shortcuts available from the shared footer",
+      "packages/state/request_questions_tests.blood#question rows navigates options in both directions and activates the numbered answer",
+      "packages/state/request_questions_tests.blood#question rows shows a described option's label and description even when the label fits",
+      "packages/state/request_questions_tests.blood#question rows shows the full clipped label on hover",
+      "packages/state/request_questions_tests.blood#question rows toggles numbered choices in multi-select without submitting",
+      "tests/runtime-requests.test.mjs#question rows keep a single Tab stop"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionRows.test.tsx": {
+        "digest": "f4684cec74067b910871ed54bff35e856b7e37b889d07f9e60c8e00c4df05990",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "request-input-form": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/request_questions.blood",
+      "packages/protocol/request_questions_response.blood",
+      "packages/state/request_questions_form.blood",
+      "packages/state/request_questions_form_view.blood",
+      "packages/state/request_questions_keyboard.blood",
+      "packages/state/request_questions_state.blood",
+      "packages/protocol/approval.blood",
+      "packages/protocol/request_preview.blood",
+      "packages/state/request_history.blood",
+      "packages/state/runtime_requests.blood",
+      "packages/state/runtime_prompt.blood",
+      "packages/state/runtime_fields.blood",
+      "packages/ui_app/request_panel.blood",
+      "packages/ui_app/request_events.blood",
+      "packages/ui_app/request_controls.blood",
+      "packages/ui_app/request_feedback.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "scripts/web_controls.py",
+      "packages/ui_app/request_questions.blood",
+      "packages/ui_app/request_input.blood"
+    ],
+    "checks": [
+      "packages/protocol/request_questions_tests.blood#request questions event parses standard form details with fallbacks and filtering",
+      "packages/protocol/request_questions_tests.blood#request questions event parses wrapped alternate shape generically",
+      "packages/protocol/request_questions_tests.blood#request questions response shape preserves overrides, custom trimming and duplicate keys",
+      "packages/protocol/request_questions_tests.blood#request questions response shape serializes answers maps and wrapped answers in question order",
+      "packages/protocol/request_questions_tests.blood#request questions rows and cancel responses match the host result JSON",
+      "packages/state/request_questions_tests.blood#user input form Enter on a custom answer advances and only the final step submits",
+      "packages/state/request_questions_tests.blood#user input form Enter selects the final option for answers-map and wrapped replies",
+      "packages/state/request_questions_tests.blood#user input form arrows navigate without selecting and numbers select and advance",
+      "packages/state/request_questions_tests.blood#user input form gates the shared footer and builds a selected single answer",
+      "packages/state/request_questions_tests.blood#user input form ignores Enter while answer resolution is disabled",
+      "packages/state/request_questions_tests.blood#user input form keeps choices and custom answers exclusive for multi-select",
+      "packages/state/request_questions_tests.blood#user input form keeps one option tab stop with Home and End jumps",
+      "packages/state/request_questions_tests.blood#user input form keeps visible labels on both unanswered and answered tabs",
+      "packages/state/request_questions_tests.blood#user input form leaves typed answers, modifiers, composition and missing shortcuts alone",
+      "packages/state/request_questions_tests.blood#user input form moves between steps with tablist arrows without losing tab focus",
+      "packages/state/request_questions_tests.blood#user input form number shortcuts toggle multi-select without advancing",
+      "packages/state/request_questions_tests.blood#user input form places step tabs before the active question view data",
+      "packages/state/request_questions_tests.blood#user input form refuses form submission until every answer is nonblank",
+      "packages/state/request_questions_tests.blood#user input form requires every question, not just the visible one",
+      "packages/state/request_questions_tests.blood#user input form starts false when questions are unanswered",
+      "packages/state/request_questions_tests.blood#user input form submits all answers early from another step while keeping Continue available",
+      "packages/state/request_questions_tests.blood#user input form submits complete answers from an earlier step",
+      "packages/state/request_questions_tests.blood#user input form titles with the active question and dismisses with one cancel response",
+      "packages/state/request_questions_tests.blood#user input form treats whitespace-only text as unanswered",
+      "tests/runtime-requests.test.mjs#step form and structured",
+      "tests/runtime-requests.test.mjs#private answers use masked"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/userInputForm.test.tsx": {
+        "digest": "a53dfcfc1d9f45af954ed5c13ce39b8f3b57350b358cde3f61039550986f74a4",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      }
+    }
+  },
+  "request-format-plan": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/request_plan_feedback.blood"],
+    "checks": [
+      "packages/protocol/request_plan_feedback_tests.blood#request plan feedback: counts CRLF plans by logical line",
+      "packages/protocol/request_plan_feedback_tests.blood#request plan feedback: lengthens the fence when a quoted line contains backticks",
+      "packages/protocol/request_plan_feedback_tests.blood#request plan feedback: orders a backwards selection",
+      "packages/protocol/request_plan_feedback_tests.blood#request plan feedback: quotes the reviewed lines with their line numbers, ordered by position",
+      "packages/protocol/request_plan_feedback_tests.blood#request plan feedback: summarizes the rest of a long range instead of quoting it whole"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/planFeedback.test.ts": {
+        "digest": "d48014bffbde7dac9c97bb9a1e6df6f1ed58384f8fca5ffaa8ae98971ec74cbd",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "request-review-plan": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/request_plan_feedback.blood",
+      "packages/protocol/request_plan_request.blood",
+      "packages/state/request_plan_drafts.blood",
+      "packages/state/request_plan_flow.blood",
+      "packages/state/request_plan_review.blood",
+      "packages/state/request_plan_state.blood",
+      "packages/protocol/approval.blood",
+      "packages/protocol/request_preview.blood",
+      "packages/state/request_history.blood",
+      "packages/state/runtime_requests.blood",
+      "packages/state/runtime_prompt.blood",
+      "packages/state/runtime_fields.blood",
+      "packages/ui_app/request_panel.blood",
+      "packages/ui_app/request_events.blood",
+      "packages/ui_app/request_controls.blood",
+      "packages/ui_app/request_feedback.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "scripts/web_controls.py",
+      "packages/ui_app/request_review.blood",
+      "packages/ui_app/request_input.blood",
+      "packages/ui_app/markdown.blood"
+    ],
+    "checks": [
+      "packages/protocol/request_plan_feedback_tests.blood#request plan feedback: sends overall feedback without line sections",
+      "packages/protocol/request_plan_request_tests.blood#request plan request: requires plan text and a sender for review availability",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: clears the drafts once the revision request is answered",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: does not queue a duplicate when the send outcome is uncertain",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: does not send feedback when answering the review fails",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: includes text still in the open form when requesting a revision",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: keeps drafts when answering the review fails and the panel remounts",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: keeps local drafts then answers the review and sends one follow-up",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: offers no review without plan text, a revision option, or a sender",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: restores the notes as a composer draft when the follow-up fails to send",
+      "packages/state/request_plan_flow_tests.blood#request plan flow: sends overall feedback without any line comments",
+      "packages/state/request_plan_review_tests.blood#request plan review: closes only the comment form on Escape",
+      "packages/state/request_plan_review_tests.blood#request plan review: edits a posted comment in place",
+      "packages/state/request_plan_review_tests.blood#request plan review: ignores right-clicks on line numbers",
+      "packages/state/request_plan_review_tests.blood#request plan review: keeps one line number in the tab order and moves with the arrow keys",
+      "packages/state/request_plan_review_tests.blood#request plan review: keeps typed text when Edit is pressed on another comment",
+      "packages/state/request_plan_review_tests.blood#request plan review: keeps typed text when another line is clicked",
+      "packages/state/request_plan_review_tests.blood#request plan review: requires feedback before a revision can be requested",
+      "packages/state/request_plan_review_tests.blood#request plan review: returns to the plan without answering the review",
+      "packages/state/request_plan_review_tests.blood#request plan review: scrolls the comment form into view when it opens",
+      "packages/state/request_plan_review_tests.blood#request plan review: selects a dragged range and labels the comment form with it",
+      "packages/state/request_plan_review_tests.blood#request plan review: selects a line by clicking its text",
+      "packages/state/request_plan_review_tests.blood#request plan review: selects a line from the keyboard",
+      "tests/runtime-requests.test.mjs#plan feedback resolves before",
+      "packages/ui_app/request_scene_tests.blood#a plan review opens",
+      "packages/ui_app/request_scene_tests.blood#plan actions align",
+      "packages/state/runtime_requests_tests.blood#accepted plans only change",
+      "packages/state/runtime_requests_tests.blood#websocket resolution before"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/planFeedbackReview.test.tsx": {
+        "digest": "496e49962987b9149d8c7ea4c4ae9fcb0c8669e2156a974a8eb46e1309e896bb",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+      }
+    }
+  },
+  "request-plan-lines": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/request_plan_display.blood"],
+    "checks": [
+      "packages/protocol/request_plan_display_tests.blood#request plan display: does not close a backtick fence with a shorter or tilde fence",
+      "packages/protocol/request_plan_display_tests.blood#request plan display: keeps fenced lines verbatim until the matching fence closes",
+      "packages/protocol/request_plan_display_tests.blood#request plan display: leaves an unmatched backtick as text",
+      "packages/protocol/request_plan_display_tests.blood#request plan display: splits inline code and bold from plain text",
+      "packages/protocol/request_plan_display_tests.blood#request plan display: strips a closing # run only after whitespace",
+      "packages/protocol/request_plan_display_tests.blood#request plan display: styles common Markdown lines one row per source line"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/planLineDisplay.test.ts": {
+        "digest": "15b7061f3a1f1c6f5ed6dae26b29124fc9e47b7fee850317c73cbd76e7cef189",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "request-structured": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/request_elicitation_parse.blood",
+      "packages/protocol/request_elicitation_result.blood",
+      "packages/protocol/request_elicitation_rules.blood",
+      "packages/protocol/request_elicitation_types.blood",
+      "packages/state/request_elicitation.blood",
+      "packages/state/request_elicitation_edits.blood",
+      "packages/state/request_elicitation_submit.blood",
+      "packages/protocol/approval.blood",
+      "packages/protocol/request_preview.blood",
+      "packages/state/request_history.blood",
+      "packages/state/runtime_requests.blood",
+      "packages/state/runtime_prompt.blood",
+      "packages/state/runtime_fields.blood",
+      "packages/ui_app/request_panel.blood",
+      "packages/ui_app/request_events.blood",
+      "packages/ui_app/request_controls.blood",
+      "packages/ui_app/request_feedback.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "scripts/web_controls.py",
+      "packages/ui_app/request_questions.blood",
+      "packages/ui_app/request_input.blood"
+    ],
+    "checks": [
+      "packages/protocol/request_elicitation_tests.blood#request elicitation: parses url mode, safe links, and rejects malformed or unsupported input",
+      "packages/protocol/request_elicitation_tests.blood#request elicitation: parses wrappers, source labels, schema fields, links and meta",
+      "packages/state/request_elicitation_custom_tests.blood#Enter in a custom multi-select editor adds the draft instead of submitting an old selection",
+      "packages/state/request_elicitation_custom_tests.blood#accepts custom multi-select values and enforces cardinality",
+      "packages/state/request_elicitation_custom_tests.blood#keeps option selection separate from custom text for fieldKey with default defaultValue",
+      "packages/state/request_elicitation_custom_tests.blood#opens URL-mode elicitation through openExternal",
+      "packages/state/request_elicitation_custom_tests.blood#opens http(s) elicitation links through openExternal and omits unsafe schemes",
+      "packages/state/request_elicitation_custom_tests.blood#preserves custom text equal to an option id when revisiting a question",
+      "packages/state/request_elicitation_custom_tests.blood#submits a typed custom answer for a one-choice string that allows another value",
+      "packages/state/request_elicitation_custom_tests.blood#submits typed values and excludes hidden and empty optional fields",
+      "packages/state/request_elicitation_custom_tests.blood#uses numbered rows and arrow keys when choices also allow a custom answer",
+      "packages/state/request_elicitation_tests.blood#Enter selects an answer row and submits its new value only on the last step",
+      "packages/state/request_elicitation_tests.blood#always steps optional text fields and Enter submits only on the last step",
+      "packages/state/request_elicitation_tests.blood#can clear an optional choice by pressing its selected row again",
+      "packages/state/request_elicitation_tests.blood#disables question navigation along with the answer controls",
+      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key — array included — is filled",
+      "packages/state/request_elicitation_tests.blood#keeps disabled answer rows from changing their value",
+      "packages/state/request_elicitation_tests.blood#keeps multi-select answers while navigating and validates every step",
+      "packages/state/request_elicitation_tests.blood#keeps the server's request text visible while a field is active",
+      "packages/state/request_elicitation_tests.blood#leaves an unpicked optional choice unset instead of submitting a fake option id",
+      "packages/state/request_elicitation_tests.blood#offers one dismissal that declines a stepped form",
+      "packages/state/request_elicitation_tests.blood#places the source above the tabs and active question",
+      "packages/state/request_elicitation_tests.blood#renders numbered answer rows and submits the underlying option id",
+      "packages/state/request_elicitation_tests.blood#renders shared multi-select rows for anyOf choices",
+      "packages/state/request_elicitation_tests.blood#steps through four required choices, preserves edits, and submits the native content map",
+      "packages/state/request_elicitation_tests.blood#still reads oneOf item schemas and plain enums",
+      "packages/state/request_elicitation_tests.blood#submits all answers early from another step",
+      "packages/state/request_elicitation_tests.blood#submits option ids for a multi-select array",
+      "packages/state/request_elicitation_tests.blood#supports arrows and number shortcuts for ACP single and multi-select choices",
+      "tests/runtime-requests.test.mjs#step form and structured",
+      "tests/runtime-requests.test.mjs#private answers use masked",
+      "tests/runtime-requests.test.mjs#the scanner for form fields",
+      "packages/state/runtime_requests_tests.blood#structured responses and multi-select"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadRuntimeRequestPanel/structuredElicitation.test.tsx": {
+        "digest": "f98846e10c2c1b3e7b901c53c7b0979b825bcecd5446ac1c6e649a09e2543ec8",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27
+        ]
+      }
+    }
+  },
+  "request-history-visibility": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/timeline.blood",
+      "packages/state/answers.blood",
+      "packages/state/request_history.blood"
+    ],
+    "checks": [
+      "packages/ui_app/request_scene_tests.blood#live and restored requests",
+      "packages/state/runtime_requests_tests.blood#fresh blocked history"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/chatPaneSelectors.test.ts": {
+        "digest": "207c4fb9264d62656d42137919eebbf905e7b92c03745a863e66f86dc8542a4b",
+        "cases": [4]
+      }
+    }
   }
 }

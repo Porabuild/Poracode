@@ -75,6 +75,8 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             let id = protocol.required(event, "threadId")?
             let status = protocol.required(event, "status")?
             let attention = protocol.required(event, "attention")?
+            let slot=s.control(id)?
+            s.controls[slot].request_seq=seq
             for thread in mut s.workspace.threads {
                 if thread.id == id {
                     thread.status = status.clone()
@@ -165,6 +167,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             s.requests.retain { prior => prior.thread != id }
             s.controls.retain { prior => prior.thread != id }
             if id == s.timeline.thread {
+                s.history_prompt_changed=true
                 s.timeline.open_turn = ""
                 s.timeline.requests.clear()
                 s.timeline.pending_steer = .None

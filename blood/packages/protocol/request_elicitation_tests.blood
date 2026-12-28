@@ -1,0 +1,404 @@
+namespace protocol
+
+priv fn re_pt_index(request: RequestElicitationRequest, key: str) -> u64 {
+    for i in 0..request.fields.len() {
+        if request.fields[i].id == key { return i }
+    }
+    assert false
+    0
+}
+
+priv fn re_pt_default_json(field: RequestElicitationField) -> str {
+    let .Some(value) = field.default_value else { return "" }
+    request_elicitation_value_json(value)
+}
+
+test "request elicitation: parses wrappers, source labels, schema fields, links and meta" {
+    let structured = r#"{"structuredElicitation":{"mode":"form","message":"How should these settings work?","sourceText":"Test agent","_meta":{"request":"original"},"requestedSchema":{"type":"object","required":["q0","q1"],"properties":{"q0":{"type":"string","title":"Picker","description":"Choose picker","oneOf":[{"const":"first","title":"First choice"},{"const":"second","title":"Second choice"}]},"q1":{"type":"array","title":"Checks","minItems":1,"items":{"anyOf":[{"const":"Tests","title":"Run tests"},{"const":"Lint","title":"Run lint"}]}}}}}}"#
+    let request = request_elicitation_parse_details(structured)?
+    assert request.mode == .Form && request.message == "How should these settings work?"
+    assert request.source_text == "Test agent"
+    assert request.meta_json.is_some()
+    assert request.request_id == "" && request.request_type == ""
+    assert request.fields.len() == 2 && request.required == ["q0", "q1"]
+    assert request.fields[0].id == "q0" && request.fields[0].field_type == .Text
+    assert request.fields[0].title == "Picker" && request.fields[0].has_title
+    assert request.fields[0].description == "Choose picker"
+    assert request.fields[0].options.len() == 2
+    assert request.fields[0].options[0].id == "first" && request.fields[0].options[0].label == "First choice"
+    assert request.fields[0].options[1].id == "second" && request.fields[0].options[1].label == "Second choice"
+    assert request.fields[1].field_type == .Array
+    let .Some(min_items) = request.fields[1].min_items else { assert false; return }
+    assert min_items == 1
+    assert request.fields[1].options[0].id == "Tests" && request.fields[1].options[0].label == "Run tests"
+    assert request.fields[1].options[1].id == "Lint" && request.fields[1].options[1].label == "Run lint"
+    assert request.links.is_empty()
+    let with_meta = request_elicitation_accept_json(request, .Some("{\"q0\":\"first\"}"))
+    assert with_meta == r#"{"action":"accept","content":{"q0":"first"},"_meta":{"request":"original"}}"#
+    assert request_elicitation_accept_json(request, .None) == r#"{"action":"accept","_meta":{"request":"original"}}"#
+    assert request_elicitation_decline_json() == r#"{"action":"decline"}"#
+
+    let mcp = r#"{"mcpElicitation":{"mode":"form","serverName":"deploy","message":"Deploy build 1.4 to production?","requestedSchema":{"type":"object","required":["confirm"],"properties":{"confirm":{"type":"boolean","title":"Confirm"}}}}}"#
+    let mcp_request = request_elicitation_parse_details(mcp)?
+    assert mcp_request.source_text == "MCP server \"deploy\""
+    assert mcp_request.meta_json.is_none() && mcp_request.fields.len() == 1
+    assert mcp_request.fields[0].field_type == .Boolean && mcp_request.fields[0].has_title
+    assert request_elicitation_accept_json(mcp_request, .Some("{}")) == r#"{"action":"accept","content":{}}"#
+
+    let acp = r#"{"acpElicitation":{"mode":"form","message":"Set up the TUI","requestedSchema":{"type":"object","properties":{"home":{"type":"string","title":"Fork home","oneOf":[{"const":"fork","title":"GitHub fork"}]}}}}}"#
+    let acp_request = request_elicitation_parse_details(acp)?
+    assert acp_request.source_text == "ACP agent"
+    assert request_elicitation_field_label(acp_request.fields[0]) == "Fork home"
+    let acp_named = r#"{"acpElicitation":{"mode":"form","message":"Pick","agentName":"Test agent","requestedSchema":{"type":"object","properties":{}}}}"#
+    assert request_elicitation_parse_details(acp_named)?.source_text == "ACP agent \"Test agent\""
+    let bare = r#"{"mode":"form","serverName":"deploy","message":"Confirm?","requestedSchema":{"type":"object","properties":{}}}"#
+    assert request_elicitation_parse_details(bare)?.source_text == "MCP server \"deploy\""
+
+    let payload = "{\"summary\":\"Confirm?\",\"details\":$acp_named}"
+    let from_payload = request_elicitation_parse_payload(payload)?
+    assert from_payload.message == "Pick" && from_payload.source_text == "ACP agent \"Test agent\""
+    let schema = r#"{"type":"object","required":["first"],"properties":{"first":{"type":"string","title":"First"}}}"#
+    let direct = request_elicitation_parse_schema("Notes", "Agent", schema)?
+    assert direct.mode == .Form && direct.message == "Notes" && direct.source_text == "Agent"
+    assert direct.fields.len() == 1 && direct.required == ["first"]
+    assert request_elicitation_field_label(direct.fields[0]) == "First"
+    let untitled = request_elicitation_parse_schema("Notes", "Agent", r#"{"type":"object","properties":{"plain":{"type":"string"}}}"#)?
+    assert request_elicitation_field_label(untitled.fields[0]) == "plain"
+}
+
+test "request elicitation: parses url mode, safe links, and rejects malformed or unsupported input" {
+    let url_raw = r#"{"mcpElicitation":{"mode":"url","message":"Auth","serverName":"example","url":"https://example.test/login","elicitationId":"e1","_meta":{"k":1}}}"#
+    let url_request = request_elicitation_parse_details(url_raw)?
+    assert url_request.mode == .Url && url_request.url == "https://example.test/login"
+    assert url_request.elicitation_id == "e1" && url_request.source_text == "MCP server \"example\""
+    assert url_request.fields.is_empty() && url_request.required.is_empty() && url_request.links.is_empty()
+    assert request_elicitation_accept_json(url_request, .None) == r#"{"action":"accept","_meta":{"k":1}}"#
+    let bad_url = r#"{"mcpElicitation":{"mode":"url","message":"Auth","serverName":"example","url":"javascript:alert(1)","elicitationId":"e1"}}"#
+    assert try { let _ = request_elicitation_parse_details(bad_url)?; false } catch {
+        RequestElicitationError.InvalidUrl => true
+        _ => ?
+    }
+    let ftp_url = r#"{"mcpElicitation":{"mode":"url","message":"Auth","serverName":"example","url":"ftp://example.test/x","elicitationId":"e1"}}"#
+    assert try { let _ = request_elicitation_parse_details(ftp_url)?; false } catch {
+        RequestElicitationError.InvalidUrl => true
+        _ => ?
+    }
+    let missing_id = r#"{"mcpElicitation":{"mode":"url","message":"Auth","serverName":"example","url":"https://example.test/login"}}"#
+    assert try { let _ = request_elicitation_parse_details(missing_id)?; false } catch {
+        RequestElicitationError.MissingElicitationId => true
+        _ => ?
+    }
+    let links_raw = r#"{"structuredElicitation":{"mode":"form","message":"Read","sourceText":"Agent","links":[{"url":"https://example.test/docs","title":"Docs","description":"Guide"},{"url":"javascript:alert(1)","title":"Bad"},{"url":"HTTPS://example.test/upper","title":"Upper"},{"url":"https://example.test/no-title"},null],"requestedSchema":{"type":"object","properties":{}}}}"#
+    let linked = request_elicitation_parse_details(links_raw)?
+    assert linked.links.len() == 2
+    assert linked.links[0].url == "https://example.test/docs" && linked.links[0].title == "Docs"
+    assert linked.links[0].description == "Guide"
+    assert linked.links[1].url == "HTTPS://example.test/upper" && linked.links[1].title == "Upper"
+    assert linked.links[1].description == ""
+
+    assert try { let _ = request_elicitation_parse_details("{")?; false } catch {
+        RequestElicitationError.Malformed => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details("")?; false } catch {
+        RequestElicitationError.Malformed => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details("[]")?; false } catch {
+        RequestElicitationError.MissingDetails => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details("{}")?; false } catch {
+        RequestElicitationError.InvalidMode => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"structuredElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{}}}}"#)?; false } catch {
+        RequestElicitationError.MissingSource => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"mcpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{}}}}"#)?; false } catch {
+        RequestElicitationError.MissingSource => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","requestedSchema":{"type":"object","properties":{}}}}"#)?; false } catch {
+        RequestElicitationError.MissingMessage => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"turbo","message":"x","requestedSchema":{"type":"object","properties":{}}}}"#)?; false } catch {
+        RequestElicitationError.InvalidMode => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"array"}}}"#)?; false } catch {
+        RequestElicitationError.InvalidSchema => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":[]}}}"#)?; false } catch {
+        RequestElicitationError.InvalidSchema => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{"a":{"type":"object"}}}}}"#)?; false } catch {
+        RequestElicitationError.UnsupportedFieldType => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{"a":{"type":"boolean","default":"no"}}}}}"#)?; false } catch {
+        RequestElicitationError.InvalidDefault => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{"a":{"type":"string","oneOf":[{"title":"No id"}]}}}}}"#)?; false } catch {
+        RequestElicitationError.InvalidChoice => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{"a":{"type":"string","visibleWhen":[{"equals":true}]}}}}}"#)?; false } catch {
+        RequestElicitationError.InvalidCondition => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{"a":{"type":"integer","minimum":"one"}}}}}"#)?; false } catch {
+        RequestElicitationError.InvalidField => true
+        _ => ?
+    }
+    assert try { let _ = request_elicitation_parse_details(r#"{"acpElicitation":{"mode":"form","message":"x","requestedSchema":{"type":"object","properties":{"a":{"type":"string"},"a":{"type":"string"}}}}}"#)?; false } catch {
+        RequestElicitationError.InvalidField => true
+        _ => ?
+    }
+    let huge = std.text.repeat(" ", REQUEST_ELICITATION_MAX_PAYLOAD + 1)
+    assert try { let _ = request_elicitation_parse_details(huge)?; false } catch {
+        RequestElicitationError.TooLarge => true
+        _ => ?
+    }
+    let many_fields = "{\"type\":\"object\",\"properties\":{"
+    for i in 0..REQUEST_ELICITATION_MAX_FIELDS + 1 {
+        if i > 0 { many_fields.push(",") }
+        many_fields.push("\"f$i\":{\"type\":\"string\"}")
+    }
+    many_fields.push("}}")
+    assert try { let _ = request_elicitation_parse_schema("m", "s", many_fields)?; false } catch {
+        RequestElicitationError.TooLarge => true
+        _ => ?
+    }
+    let many_links = r#"{"structuredElicitation":{"mode":"form","message":"Read","sourceText":"Agent","links":["#
+    for i in 0..REQUEST_ELICITATION_MAX_LINKS + 1 {
+        if i > 0 { many_links.push(",") }
+        many_links.push("{\"url\":\"https://example.test/$i\",\"title\":\"L$i\"}")
+    }
+    many_links.push("],\"requestedSchema\":{\"type\":\"object\",\"properties\":{}}}}")
+    assert try { let _ = request_elicitation_parse_details(many_links)?; false } catch {
+        RequestElicitationError.TooLarge => true
+        _ => ?
+    }
+    let wrong_event = RuntimeEvent {
+        kind: "request.resolved"
+        thread: "t"
+        request: "r"
+        category: "tool_user_input"
+        payload: "{}"
+    }
+    assert try { let _ = request_elicitation_parse_event(wrong_event)?; false } catch {
+        RequestElicitationError.WrongEventKind => true
+        _ => ?
+    }
+    let bad_event = RuntimeEvent {
+        kind: "request.opened"
+        thread: "t"
+        request: "r"
+        category: "tool_user_input"
+        payload: "{}"
+    }
+    assert try { let _ = request_elicitation_parse_event(bad_event)?; false } catch {
+        RequestElicitationError.MissingDetails => true
+        _ => ?
+    }
+}
+
+test "request elicitation: derives options, defaults, constraints, visibility and secrets" {
+    let schema = r#"{"type":"object","required":["legacy","plain","defaults","constraints"],"properties":{"legacy":{"type":"array","title":"Legacy","items":{"oneOf":[{"const":"a","title":"Alpha"}]}},"plain":{"type":"string","title":"Plain","enum":["x"],"enumNames":["Ex"]},"unnamed":{"type":"string","enum":["y","z"]},"any_only":{"type":"array","items":{"anyOf":[{"const":"m","title":"M"}]}},"fallback":{"type":"string","oneOf":[],"anyOf":[{"const":"ignored","title":"Ignored"}],"enum":["e"]},"defaults":{"type":"string","title":"Defaults","default":null},"bool_default":{"type":"boolean","default":false},"array_default":{"type":"array","default":["existing"],"items":{"enum":["existing"]}},"number_default":{"type":"number","default":2.5},"text_default":{"type":"string","default":"keep"},"constraints":{"type":"integer","title":"Count","description":"How many","placeholder":"12","minimum":1,"maximum":5,"minLength":2,"maxLength":10,"minItems":1,"maxItems":2,"pattern":"^[0-9]+$","format":"email","allowCustom":true,"visibleWhen":[{"field":"bool_default","equals":true},{"field":"text_default","notEquals":"bad"},{"field":"number_default","equals":2.5}]},"write_only":{"type":"string","writeOnly":true},"secret_flag":{"type":"string","isSecret":true},"password":{"type":"string","format":"password"},"empty_title":{"type":"string","title":""}}}"#
+    let request = request_elicitation_parse_schema("m", "s", schema)?
+    let legacy = request.fields[re_pt_index(request, "legacy")]
+    assert legacy.options.len() == 1 && legacy.options[0].id == "a" && legacy.options[0].label == "Alpha"
+    let plain = request.fields[re_pt_index(request, "plain")]
+    assert plain.options.len() == 1 && plain.options[0].id == "x" && plain.options[0].label == "Ex"
+    let unnamed = request.fields[re_pt_index(request, "unnamed")]
+    assert unnamed.options.len() == 2 && unnamed.options[0].id == "y" && unnamed.options[0].label == "y"
+    assert unnamed.options[1].id == "z" && unnamed.options[1].label == "z"
+    let any_only = request.fields[re_pt_index(request, "any_only")]
+    assert any_only.options.len() == 1 && any_only.options[0].id == "m" && any_only.options[0].label == "M"
+    let fallback = request.fields[re_pt_index(request, "fallback")]
+    assert fallback.options.len() == 1 && fallback.options[0].id == "e" && fallback.options[0].label == "e"
+    assert !fallback.has_title && request_elicitation_field_label(fallback) == "fallback"
+    let defaults = request.fields[re_pt_index(request, "defaults")]
+    assert !defaults.has_default && defaults.default_value.is_none()
+    let bool_default = request.fields[re_pt_index(request, "bool_default")]
+    assert bool_default.has_default && re_pt_default_json(bool_default) == "false"
+    let array_default = request.fields[re_pt_index(request, "array_default")]
+    assert re_pt_default_json(array_default) == r#"["existing"]"#
+    let number_default = request.fields[re_pt_index(request, "number_default")]
+    assert re_pt_default_json(number_default) == "2.5"
+    let text_default = request.fields[re_pt_index(request, "text_default")]
+    assert re_pt_default_json(text_default) == "\"keep\""
+    let constraints = request.fields[re_pt_index(request, "constraints")]
+    assert constraints.field_type == .Integer && constraints.description == "How many"
+    assert constraints.has_placeholder && constraints.placeholder == "12"
+    let .Some(minimum) = constraints.minimum else { assert false; return }
+    let .Some(maximum) = constraints.maximum else { assert false; return }
+    let .Some(min_length) = constraints.min_length else { assert false; return }
+    let .Some(max_length) = constraints.max_length else { assert false; return }
+    let .Some(min_items) = constraints.min_items else { assert false; return }
+    let .Some(max_items) = constraints.max_items else { assert false; return }
+    assert minimum == 1.0 && maximum == 5.0
+    assert min_length == 2 && max_length == 10 && min_items == 1 && max_items == 2
+    assert constraints.pattern == "^[0-9]+$" && constraints.format == "email" && constraints.allow_custom
+    assert constraints.visible_when.len() == 3
+    assert constraints.visible_when[0].field == "bool_default" && constraints.visible_when[0].has_equals
+    assert constraints.visible_when[1].field == "text_default" && constraints.visible_when[1].has_not_equals
+    assert constraints.visible_when[2].field == "number_default" && constraints.visible_when[2].has_equals
+    assert request.fields[re_pt_index(request, "write_only")].secret
+    assert request.fields[re_pt_index(request, "secret_flag")].secret
+    assert request.fields[re_pt_index(request, "password")].secret
+    assert !legacy.secret
+    let empty_title = request.fields[re_pt_index(request, "empty_title")]
+    assert empty_title.has_title && empty_title.title == ""
+    assert request_elicitation_field_label(empty_title) == ""
+    assert request_elicitation_field_has_option(plain, "x")
+    assert !request_elicitation_field_has_option(plain, "Ex")
+}
+
+test "request elicitation: validates values, formats and conditions and encodes JSON exactly" {
+    let schema = r#"{"type":"object","properties":{"text":{"type":"string","minLength":2,"maxLength":3,"format":"email"},"uri":{"type":"string","format":"uri"},"date":{"type":"string","format":"date"},"datetime":{"type":"string","format":"date-time"},"choice":{"type":"string","enum":["a","b"],"pattern":"^z$"},"custom":{"type":"string","allowCustom":true,"enum":["a"]},"integer":{"type":"integer","minimum":1,"maximum":3},"number":{"type":"number","minimum":-1.5,"maximum":1.5},"boolean":{"type":"boolean"},"array":{"type":"array","minItems":1,"maxItems":2,"items":{"enum":["a","b"]}},"customArray":{"type":"array","allowCustom":true,"minItems":1,"maxItems":1,"items":{"enum":["a"]}}}}"#
+    let request = request_elicitation_parse_schema("m", "s", schema)?
+    let text = request.fields[re_pt_index(request, "text")]
+    assert request_elicitation_value_valid(text, RequestElicitationValue.Text(""), false)
+    assert !request_elicitation_value_valid(text, RequestElicitationValue.Text(""), true)
+    assert request_elicitation_value_valid(text, RequestElicitationValue.Text("a@b.co"), true) == false
+    assert request_elicitation_value_valid(text, RequestElicitationValue.Text("a@b.co"), false) == false
+    let email_schema = r#"{"type":"object","properties":{"email":{"type":"string","format":"email"},"uri":{"type":"string","format":"uri"},"date":{"type":"string","format":"date"},"datetime":{"type":"string","format":"date-time"},"choice":{"type":"string","enum":["a","b"],"pattern":"^z$"},"custom":{"type":"string","allowCustom":true,"enum":["a"]},"integer":{"type":"integer","minimum":1,"maximum":3},"number":{"type":"number","minimum":-1.5,"maximum":1.5},"boolean":{"type":"boolean"},"array":{"type":"array","minItems":1,"maxItems":2,"items":{"enum":["a","b"]}},"customArray":{"type":"array","allowCustom":true,"minItems":1,"maxItems":1,"items":{"enum":["a"]}}}}"#
+    let parsed = request_elicitation_parse_schema("m", "s", email_schema)?
+    let email = parsed.fields[re_pt_index(parsed, "email")]
+    assert request_elicitation_value_valid(email, RequestElicitationValue.Text("a@b.co"), false)
+    assert !request_elicitation_value_valid(email, RequestElicitationValue.Text("a b@c.co"), false)
+    assert !request_elicitation_value_valid(email, RequestElicitationValue.Text("a@b"), false)
+    assert !request_elicitation_value_valid(email, RequestElicitationValue.Text("a@@b.co"), false)
+    let uri = parsed.fields[re_pt_index(parsed, "uri")]
+    assert request_elicitation_value_valid(uri, RequestElicitationValue.Text("https://example.test/x"), false)
+    assert request_elicitation_value_valid(uri, RequestElicitationValue.Text("mailto:a@b.co"), false)
+    assert !request_elicitation_value_valid(uri, RequestElicitationValue.Text("not a url"), false)
+    assert !request_elicitation_value_valid(uri, RequestElicitationValue.Text("http://"), false)
+    let date = parsed.fields[re_pt_index(parsed, "date")]
+    assert request_elicitation_value_valid(date, RequestElicitationValue.Text("2026-12-28"), false)
+    assert !request_elicitation_value_valid(date, RequestElicitationValue.Text("not-a-date"), false)
+    let datetime = parsed.fields[re_pt_index(parsed, "datetime")]
+    assert request_elicitation_value_valid(datetime, RequestElicitationValue.Text("2026-12-28T10:30:00Z"), false)
+    assert request_elicitation_value_valid(datetime, RequestElicitationValue.Text("2026-12-28"), false)
+    assert !request_elicitation_value_valid(datetime, RequestElicitationValue.Text("nope"), false)
+    let choice = parsed.fields[re_pt_index(parsed, "choice")]
+    assert request_elicitation_value_valid(choice, RequestElicitationValue.Text("a"), false)
+    assert !request_elicitation_value_valid(choice, RequestElicitationValue.Text("z"), false)
+    assert request_elicitation_value_valid(choice, RequestElicitationValue.Text("a"), false)
+    let custom = parsed.fields[re_pt_index(parsed, "custom")]
+    assert request_elicitation_value_valid(custom, RequestElicitationValue.Text("anything"), false)
+    let integer = parsed.fields[re_pt_index(parsed, "integer")]
+    assert request_elicitation_value_valid(integer, RequestElicitationValue.Number(2.0), false)
+    assert !request_elicitation_value_valid(integer, RequestElicitationValue.Number(2.5), false)
+    assert !request_elicitation_value_valid(integer, RequestElicitationValue.Number(0.0), false)
+    assert !request_elicitation_value_valid(integer, RequestElicitationValue.Number(4.0), false)
+    assert !request_elicitation_value_valid(integer, RequestElicitationValue.InvalidNumber("2"), false)
+    assert !request_elicitation_value_valid(integer, RequestElicitationValue.Number(std.f64.NAN), false)
+    let number = parsed.fields[re_pt_index(parsed, "number")]
+    assert request_elicitation_value_valid(number, RequestElicitationValue.Number(-1.5), false)
+    assert !request_elicitation_value_valid(number, RequestElicitationValue.Number(1.6), false)
+    let boolean = parsed.fields[re_pt_index(parsed, "boolean")]
+    assert request_elicitation_value_valid(boolean, RequestElicitationValue.Flag(false), true)
+    assert !request_elicitation_value_valid(boolean, RequestElicitationValue.Text(""), true)
+    let array = parsed.fields[re_pt_index(parsed, "array")]
+    assert request_elicitation_value_valid(array, RequestElicitationValue.List([]), false)
+    assert !request_elicitation_value_valid(array, RequestElicitationValue.List([]), true)
+    assert request_elicitation_value_valid(array, RequestElicitationValue.List(["a", "b"]), true)
+    assert !request_elicitation_value_valid(array, RequestElicitationValue.List(["a", "c"]), true)
+    assert !request_elicitation_value_valid(array, RequestElicitationValue.List(["a", "a", "a"]), true)
+    let custom_array = parsed.fields[re_pt_index(parsed, "customArray")]
+    assert request_elicitation_value_valid(custom_array, RequestElicitationValue.List(["other"]), true)
+    assert !request_elicitation_value_valid(custom_array, RequestElicitationValue.List(["a", "b"]), true)
+    let unicode = parsed.fields[re_pt_index(parsed, "email")]
+    assert request_elicitation_value_valid(unicode, RequestElicitationValue.Text("😀@b.co"), false)
+
+    let equals = RequestElicitationCondition {
+        field: "flag"
+        has_equals: true
+        equals: RequestElicitationScalar.Flag(true)
+    }
+    assert request_elicitation_condition_matches(equals, true, RequestElicitationValue.Flag(true))
+    assert !request_elicitation_condition_matches(equals, true, RequestElicitationValue.Flag(false))
+    assert !request_elicitation_condition_matches(equals, false, RequestElicitationValue.Flag(true))
+    let not_equals = RequestElicitationCondition {
+        field: "flag"
+        has_not_equals: true
+        not_equals: RequestElicitationScalar.Flag(true)
+    }
+    assert !request_elicitation_condition_matches(not_equals, true, RequestElicitationValue.Flag(true))
+    assert request_elicitation_condition_matches(not_equals, true, RequestElicitationValue.Flag(false))
+    assert request_elicitation_condition_matches(not_equals, false, RequestElicitationValue.Text(""))
+    let number_equals = RequestElicitationCondition {
+        field: "ratio"
+        has_equals: true
+        equals: RequestElicitationScalar.Number(2.5)
+    }
+    assert request_elicitation_condition_matches(number_equals, true, RequestElicitationValue.Number(2.5))
+    assert !request_elicitation_condition_matches(number_equals, true, RequestElicitationValue.Text(""))
+    let unmatchable = RequestElicitationCondition {
+        field: "x"
+        has_equals: true
+        equals: RequestElicitationScalar.Unmatchable
+        has_not_equals: true
+        not_equals: RequestElicitationScalar.Unmatchable
+    }
+    assert !request_elicitation_condition_matches(unmatchable, true, RequestElicitationValue.Text("x"))
+    let empty_condition = RequestElicitationCondition { field: "x" }
+    assert request_elicitation_condition_matches(empty_condition, false, RequestElicitationValue.Text(""))
+
+    assert request_elicitation_value_empty(RequestElicitationValue.Text(""))
+    assert request_elicitation_value_empty(RequestElicitationValue.List([]))
+    assert !request_elicitation_value_empty(RequestElicitationValue.Flag(false))
+    assert !request_elicitation_value_empty(RequestElicitationValue.Number(0.0))
+    assert request_elicitation_value_input_text(RequestElicitationValue.Text("hi")) == "hi"
+    assert request_elicitation_value_input_text(RequestElicitationValue.Number(2.0)) == "2"
+    assert request_elicitation_value_input_text(RequestElicitationValue.InvalidNumber("x")) == "x"
+    assert request_elicitation_value_json(RequestElicitationValue.Flag(true)) == "true"
+    assert request_elicitation_value_json(RequestElicitationValue.Flag(false)) == "false"
+    assert request_elicitation_value_json(RequestElicitationValue.Number(2.0)) == "2"
+    assert request_elicitation_value_json(RequestElicitationValue.Number(-0.0)) == "0"
+    assert request_elicitation_value_json(RequestElicitationValue.Number(1.5)) == "1.5"
+    assert request_elicitation_value_json(RequestElicitationValue.Number(std.f64.NAN)) == "null"
+    assert request_elicitation_value_json(RequestElicitationValue.InvalidNumber("x")) == "null"
+    assert request_elicitation_value_json(RequestElicitationValue.Text("a\n\"b\"")) == std.json.encode("a\n\"b\"")
+    assert request_elicitation_value_json(RequestElicitationValue.List(["a", "b"])) == r#"["a","b"]"#
+    let pairs: Vec<RequestElicitationPair> = [
+        RequestElicitationPair { key: "b", value: RequestElicitationValue.Number(2.0) },
+        RequestElicitationPair { key: "a", value: RequestElicitationValue.List(["x"]) }
+    ]
+    assert request_elicitation_content_json(pairs) == r#"{"b":2,"a":["x"]}"#
+    let escaped = request_elicitation_value_json(RequestElicitationValue.Text("line\nquote\"slash\\"))
+    assert escaped == std.json.encode("line\nquote\"slash\\")
+}
+
+test "request elicitation: numeric, list and text encodings round-trip across generated values" {
+    for i in 0..30 {
+        let number = i.to_f64() / 3.0
+        let encoded = request_elicitation_value_json(RequestElicitationValue.Number(number))
+        let decoded = std.json.Cursor.new(encoded).as_f64()?
+        assert decoded == number
+        let text = "item-$i \"quoted\"\nline"
+        let encoded_text = request_elicitation_value_json(RequestElicitationValue.Text(text.clone()))
+        let decoded_text = std.json.Cursor.new(encoded_text).as_str()?
+        assert decoded_text == text
+        let items: Vec<str> = ["a$i", "b\"$i", "c\\$i"]
+        let encoded_list = request_elicitation_value_json(RequestElicitationValue.List(move items))
+        let decoded_list = std.json.Cursor.new(encoded_list).decode<Vec<str>>()?
+        assert decoded_list.len() == 3
+        assert decoded_list[0] == "a$i" && decoded_list[1] == "b\"$i" && decoded_list[2] == "c\\$i"
+        let condition = RequestElicitationCondition {
+            field: "n"
+            has_equals: true
+            equals: RequestElicitationScalar.Number(number)
+        }
+        assert request_elicitation_condition_matches(condition, true, RequestElicitationValue.Number(number))
+        assert !request_elicitation_condition_matches(condition, true, RequestElicitationValue.Number(number + 0.5))
+    }
+}

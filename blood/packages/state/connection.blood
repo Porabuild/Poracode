@@ -42,6 +42,7 @@ pub struct Connection {
     pub show_all_permissions:bool=false
     pub timeline: Timeline = Timeline.new("", "")
     pub requests: Vec<protocol.RuntimeEvent> = []
+    pub opened_requests:u64=0
     pub controls: Vec<ThreadControl> = []
     pub sending_to: str = ""
     pub starting: bool = false
@@ -49,6 +50,8 @@ pub struct Connection {
     pub sending: bool = false
     pub send_failed: bool = false
     priv history_read: u64 = 0
+    priv history_opened:u64=0
+    priv history_prompt_changed:bool=false
     priv backlog: Recovery = Recovery {}
     pub settings: str = ""
     pub mutating: bool = false
@@ -174,6 +177,19 @@ pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
     }
     if s.phase == .Live && s.queue.is_empty() && s.advice.is_none() && s.timeline.needs_advice {
         s.schedule_advice()
+    }
+    // A peer may resolve (or replace) a prompt while its response waits
+    // behind another write or bearer refresh. Fence at dispatch, even if
+    // the UI has not yet reconciled the latest socket event.
+    while !s.queue.is_empty() && s.queue[0].operation=="request-resolve" {
+        let serial=s.queue[0].serial
+        let .Some(slot)=s.jobs.find_index {job=>job.serial==serial && job.prompt_opened!=0} else {break}
+        let opened=s.jobs[slot].prompt_opened
+        if s.phase==.Live && (s.requests.any {event=>event.opened==opened}) {break}
+        let _=s.queue.try_remove(0)
+        s.jobs[slot].completed=true
+        s.jobs[slot].error="stale-request"
+        s.jobs[slot].code=409
     }
     let .Some(req) = s.queue.try_remove(0) else { return .None }
     if req.operation == "socket" {

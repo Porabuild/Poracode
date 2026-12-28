@@ -110,3 +110,33 @@ test "project monograms use a whole grapheme and expand case when needed" {
     assert state.monogram("👩‍🔬 chemistry") == "👩‍🔬"
     assert state.monogram("мир") == "М"
 }
+
+test "a phone-width mouse reveals earlier actions on hover and a wide touch display keeps them visible" {
+    let model=provide {std.sys.Host} {ready_model(.Browser)?}
+    model.page=.Conversation
+    model.connection.timeline=state.Timeline.new("thread-fixture-001","")
+    for item in ["a","b"] {
+        model.connection.timeline.append(state.Item {id:"prompt-$item",kind:"user_message",text:"Which?",status:"completed"})?
+        model.connection.timeline.append(state.Item {id:item.clone(),kind:"assistant_message",text:"Here.",status:"completed"})?
+        model.connection.timeline.turns.push(state.Turn {anchor:item.clone()})
+    }
+    model.connection.timeline.latest_answer()
+    model.reconcile()
+    let root="surface/workspace/body/timeline/transcript/item"
+    let first="$root/#1/time/actions/copy/action"
+    let latest="$root/#3/time/actions/copy/action"
+    let touch=hero.scene.Harness.open<Model,Msg>(model.clone(),1280.0,800.0,true)
+    touch.redraw()
+    assert touch.find(first).is_some() && touch.find(latest).is_some()
+    model.hover_capable=true
+    let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    assert h.find(first).is_none() && h.find(latest).is_some()
+    let .Some(box)=h.find("$root/#1/line/message") else {assert false;return}
+    h.input(.Move {x:box.x+14.0,y:box.y+13.0})
+    h.redraw()
+    assert h.speak(first).contains("Copy message") && h.find(latest).is_some()
+    h.input(.Move {x:1.0,y:2.0})
+    h.redraw()
+    assert h.find(first).is_none() && h.find(latest).is_some()
+}

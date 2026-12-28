@@ -38,6 +38,8 @@ pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejec
     let path=history_path(s,id)
     s.enqueue("thread-history", Command { path: move path })?
     s.history_read = s.next_id
+    s.history_opened=s.opened_requests
+    s.history_prompt_changed=false
     if s.timeline.thread != id { s.timeline = Timeline.new(id, s.nonce) }
     s.timeline.loading = true
     s.backlog.begin(id)
@@ -74,6 +76,7 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
         next.batch(std.json.Cursor.new(batch.events))?
         next.seq = batch.seq
     }
+    s.restore_requests(next)?
     next.project_tools(s.tools)
     s.timeline = move next
     s.refresh_control()

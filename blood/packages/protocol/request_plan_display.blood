@@ -1,0 +1,316 @@
+namespace protocol
+
+/// Presentation of one plan source line. The prepared view never changes the
+/// source line anchoring: each input line produces exactly one view, and any
+/// line the light presenter cannot classify falls back to `.Text` with the
+/// original source text.
+pub enum RequestPlanLineView {
+    Blank
+    Heading { level: u64, text: str }
+    List { marker: str, indent: u64, text: str }
+    Quote { text: str }
+    Fence { text: str }
+    Code { text: str }
+    Rule
+    Text { text: str }
+}
+
+/// Inline presentation token. Only inline code and bold are recognized; every
+/// other character stays literal text.
+pub enum RequestPlanInlineToken {
+    Text { text: str }
+    Code { text: str }
+    Strong { text: str }
+}
+
+priv fn rp_skip_ws(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if !js_space(d.c) { break }
+        i += d.len
+    }
+    i
+}
+
+/// Leading JavaScript whitespace limited to three characters; a fourth
+/// whitespace character before a marker prevents the match.
+priv fn rp_leading_ws3(text: str) -> u64 {
+    let i = 0u64
+    let count = 0u64
+    while i < text.len() && count < 3 {
+        let d = std.text.decode_char(text, i)
+        if !js_space(d.c) { break }
+        i += d.len
+        count += 1
+    }
+    i
+}
+
+priv fn rp_has_fourth_space(text: str, i: u64) -> bool {
+    if i >= text.len() { return false }
+    let d = std.text.decode_char(text, i)
+    js_space(d.c)
+}
+
+/// Last non-whitespace byte end under ECMAScript whitespace rules.
+priv fn rp_trim_end_js(text: str) -> u64 {
+    let last = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if !js_space(d.c) { last = i + d.len }
+        i += d.len
+    }
+    last
+}
+
+/// Byte start of the character ending at `at` (a character boundary).
+priv fn rp_prev_char_start(text: str, at: u64) -> u64 {
+    let i = 0u64
+    let prev = 0u64
+    while i < at {
+        prev = i
+        let d = std.text.decode_char(text, i)
+        i += d.len
+    }
+    prev
+}
+
+priv fn rp_find_byte(text: str, from: u64, target: u8) -> u64 {
+    let i = from
+    while i < text.len() {
+        if text.byte(i) == target { return i }
+        i += 1
+    }
+    text.len()
+}
+
+priv fn rp_heading(line: str) -> Option<RequestPlanLineView> {
+    let i = rp_leading_ws3(line)
+    if rp_has_fourth_space(line, i) { return .None }
+    let hashes = 0u64
+    while i < line.len() && line.byte(i) == 35 {
+        i += 1
+        hashes += 1
+    }
+    if hashes < 1 || hashes > 6 { return .None }
+    if i >= line.len() { return .None }
+    let d = std.text.decode_char(line, i)
+    if !js_space(d.c) { return .None }
+    i = rp_skip_ws(line, i)
+    let raw = line[i..line.len()].clone()
+    let end = rp_trim_end_js(raw)
+    let trimmed = raw[0..end].clone()
+    let run_start = end
+    while run_start > 0 && raw.byte(run_start - 1) == 35 { run_start -= 1 }
+    if run_start < end && run_start > 0 {
+        let before = std.text.decode_char(raw, rp_prev_char_start(raw, run_start))
+        if js_space(before.c) {
+            let cut = run_start
+            while cut > 0 {
+                let p = rp_prev_char_start(raw, cut)
+                let pd = std.text.decode_char(raw, p)
+                if !js_space(pd.c) { break }
+                cut = p
+            }
+            return .Some(.Heading { level: hashes, text: raw[0..cut].clone() })
+        }
+    }
+    .Some(.Heading { level: hashes, text: move trimmed })
+}
+
+priv fn rp_rule(line: str) -> bool {
+    let i = rp_leading_ws3(line)
+    if rp_has_fourth_space(line, i) { return false }
+    if i >= line.len() { return false }
+    let marker = line.byte(i)
+    if marker != 45 && marker != 42 && marker != 95 { return false }
+    let count = 1u64
+    i += 1
+    while true {
+        let j = rp_skip_ws(line, i)
+        if j < line.len() && line.byte(j) == marker {
+            count += 1
+            i = j + 1
+        } else {
+            break
+        }
+    }
+    if count < 3 { return false }
+    rp_skip_ws(line, i) >= line.len()
+}
+
+priv fn rp_list(line: str) -> Option<RequestPlanLineView> {
+    let lead_end = rp_skip_ws(line, 0)
+    let i = lead_end
+    if i >= line.len() { return .None }
+    let first = line.byte(i)
+    let marker = ""
+    if first == 45 || first == 42 || first == 43 {
+        marker = line[i..i + 1].clone()
+        i += 1
+    } else if first >= 48 && first <= 57 {
+        let start = i
+        while i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57 { i += 1 }
+        if i >= line.len() { return .None }
+        let suffix = line.byte(i)
+        if suffix != 46 && suffix != 41 { return .None }
+        i += 1
+        marker = line[start..i].clone()
+    } else {
+        return .None
+    }
+    if i >= line.len() { return .None }
+    let d = std.text.decode_char(line, i)
+    if !js_space(d.c) { return .None }
+    i = rp_skip_ws(line, i)
+    let text = line[i..line.len()].clone()
+    let display_marker = if first >= 48 && first <= 57 { marker } else { "•" }
+    let units = 0u64
+    let j = 0u64
+    while j < lead_end {
+        let lead = std.text.decode_char(line, j)
+        if lead.c == 9 || lead.c > 65535 { units += 2 } else { units += 1 }
+        j += lead.len
+    }
+    .Some(.List { marker: move display_marker, indent: std.num.min(4, units / 2), text: move text })
+}
+
+priv fn rp_quote(line: str) -> Option<RequestPlanLineView> {
+    let i = rp_leading_ws3(line)
+    if rp_has_fourth_space(line, i) { return .None }
+    if i >= line.len() || line.byte(i) != 62 { return .None }
+    i += 1
+    if i < line.len() {
+        let d = std.text.decode_char(line, i)
+        if js_space(d.c) { i += d.len }
+    }
+    .Some(.Quote { text: line[i..line.len()].clone() })
+}
+
+priv fn rp_classify_plain(line: str) -> RequestPlanLineView {
+    if trim_js(line).is_empty() { return .Blank }
+    match rp_heading(line) {
+        .Some(view) => return view
+        .None => ()
+    }
+    if rp_rule(line) { return .Rule }
+    match rp_list(line) {
+        .Some(view) => return view
+        .None => ()
+    }
+    match rp_quote(line) {
+        .Some(view) => return view
+        .None => ()
+    }
+    let start = rp_skip_ws(line, 0)
+    if start < line.len() && line.byte(start) == 124 {
+        return .Code { text: line.clone() }
+    }
+    .Text { text: line.clone() }
+}
+
+/// Classify each plan line independently while carrying only fenced-code state
+/// across rows. Source lines are never merged, split or rewritten; a line the
+/// lightweight presenter cannot represent returns its original text.
+pub fn request_plan_describe_lines(lines: Vec<str>) -> Vec<RequestPlanLineView> {
+    let views: Vec<RequestPlanLineView> = []
+    let fence_char: u8 = 0
+    let fence_len = 0u64
+    for line in lines {
+        let f_start = rp_skip_ws(line, 0)
+        let f_char: u8 = if f_start < line.len() { line.byte(f_start) } else { 0 }
+        let f_run = if f_char == 96 || f_char == 126 {
+            let j = f_start
+            while j < line.len() && line.byte(j) == f_char { j += 1 }
+            j - f_start
+        } else { 0u64 }
+        let has_fence = (f_char == 96 || f_char == 126) && f_run >= 3
+        if fence_len > 0 {
+            if has_fence && f_char == fence_char && f_run >= fence_len {
+                fence_len = 0
+                views.push(.Fence { text: trim_js(line) })
+            } else {
+                views.push(.Code { text: line.clone() })
+            }
+            continue
+        }
+        if has_fence {
+            fence_char = f_char
+            fence_len = f_run
+            views.push(.Fence { text: trim_js(line) })
+            continue
+        }
+        views.push(rp_classify_plain(line))
+    }
+    move views
+}
+
+/// Convenience for callers holding raw plan text.
+pub fn request_plan_describe_plan(plan: str) -> Vec<RequestPlanLineView> {
+    request_plan_describe_lines(request_plan_split_lines(plan))
+}
+
+/// Tokenize inline `code` and **bold** scalars, matching the lightweight
+/// renderer grammar. Unmatched markers and every other scalar remain text.
+pub fn request_plan_tokenize_inline(text: str) -> Vec<RequestPlanInlineToken> {
+    let tokens: Vec<RequestPlanInlineToken> = []
+    let last = 0u64
+    let pos = 0u64
+    while pos < text.len() {
+        let b = text.byte(pos)
+        let matched = false
+        let match_kind = 0u64
+        let content_start = pos
+        let content_end = pos
+        let match_end = pos
+        if b == 96 {
+            let k = 0u64
+            while pos + k < text.len() && text.byte(pos + k) == 96 { k += 1 }
+            let start = pos + k
+            if start < text.len() {
+                let close = rp_find_byte(text, start, 96)
+                if close < text.len() {
+                    let run = 0u64
+                    while close + run < text.len() && text.byte(close + run) == 96 {
+                        run += 1
+                    }
+                    if run >= k {
+                        matched = true
+                        match_kind = 1
+                        content_start = start
+                        content_end = close
+                        match_end = close + k
+                    }
+                }
+            }
+        } else if b == 42 && pos + 1 < text.len() && text.byte(pos + 1) == 42 {
+            let start = pos + 2
+            if start < text.len() && text.byte(start) != 42 {
+                let close = rp_find_byte(text, start, 42)
+                if close < text.len() && close + 1 < text.len() && text.byte(close + 1) == 42 {
+                    matched = true
+                    match_kind = 2
+                    content_start = start
+                    content_end = close
+                    match_end = close + 2
+                }
+            }
+        }
+        if matched {
+            if pos > last { tokens.push(.Text { text: text[last..pos].clone() }) }
+            if match_kind == 1 {
+                tokens.push(.Code { text: text[content_start..content_end].clone() })
+            } else {
+                tokens.push(.Strong { text: text[content_start..content_end].clone() })
+            }
+            last = match_end
+            pos = match_end
+        } else {
+            pos += 1
+        }
+    }
+    if last < text.len() { tokens.push(.Text { text: text[last..text.len()].clone() }) }
+    move tokens
+}

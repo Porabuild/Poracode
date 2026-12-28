@@ -118,6 +118,9 @@ pub fn editor_height(text: str, small: bool) -> f32 {
 }
 
 priv fn prompt_hint(s: Model, draft: bool, small: bool) -> view str from { s } {
+    if !draft && s.requests.panel.approval.deny.is_some() {
+        return s.catalog.text("Deny and tell the agent what to do differently…")
+    }
     if (!draft || s.quick_drawing) && !s.composer.hint.is_empty() { return s.composer.hint }
     if small || (draft && s.surface==.Browser) {return s.catalog.text("Plan, ask, build…")}
     s.catalog.text("Send a message...")
@@ -147,6 +150,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
         v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: if s.quick_drawing {1.0} else {2.0}, right: if s.quick_drawing {1.0} else {2.0}, top: if s.quick_drawing || small {1.0} else {2.0}, bottom: if s.quick_drawing {12.5} else if small {9.0} else { 11.0 } } }) { mut v =>
             let error = s.connection.timeline.last_error
             if !draft && (!small || s.error_expanded) && !error.is_empty() && error != "history" { failure_bar(s, mut v) }
+            if !draft && !small {runtime_panel(s,mut v,std.f32.max(1.0,width-4.0))}
             let doc = s.composer.current.doc
             let height = editor_height(doc.value(), small) - (if s.quick_drawing {12.5} else {0.0})
             let generation = s.composer.generation
