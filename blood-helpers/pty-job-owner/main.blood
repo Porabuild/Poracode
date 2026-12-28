@@ -1,0 +1,156 @@
+namespace pty_job_owner
+
+// Holds the processes of one terminal in a kernel job. The private pipe
+// speaks one closed line protocol, and the end of either the pipe or the
+// parent ends the job.
+priv extern service Job {
+    fn open(access: u32, pid: u32) -> i64 = "pc_jo_open"
+    fn create() -> i64 = "pc_jo_create"
+    fn running(process: i64) -> i32 = "pc_jo_running"
+    fn birth(process: i64) -> i64 = "pc_jo_birth"
+    fn assign(job: i64, process: i64) -> i64 = "pc_jo_assign"
+    fn retire(job: i64) -> i64 = "pc_jo_retire"
+    fn follow(parent: i64) -> i64 = "pc_jo_follow"
+    fn close(handle: i64) = "pc_jo_close"
+    fn write(data: [u8]) -> i64 = "pc_jo_write"
+    fn error(code: u32, mut out: [u8]) -> i64 = "pc_jo_error"
+}
+
+priv const VERSION: str = "1.0.0"
+// A complete line, with its line feed.
+priv const LINE: u64 = 256
+priv const SYNCHRONIZE: u32 = 0x00100000
+// Synchronize, limited query, set quota and terminate.
+priv const MEMBER: u32 = 0x00101101
+
+priv struct Refused { reason: str }
+priv fn invalid() -> Refused { Refused { reason: "Unsupported PTY job owner selection or protocol" } }
+
+priv fn system(result: i64) -> i64 needs { Job } fails { Refused } {
+    if result >= 0 { return result }
+    let code = 0 - result
+    let text = [0u8; 2048]
+    let size = Job.error(code.to_u32(), mut text)
+    fail Refused { reason: "${std.text.from_utf8_lossy(text[0..size.to_u64()])} (os error $code)" }
+}
+
+priv struct Owner { nonce: str, job: i64, member: Option<Member> = .None, cancelled: bool = false }
+
+@derive(Copy)
+priv struct Member { id: u32, pid: u32, process: i64, assigned: bool = false }
+
+priv fn positive(text: str) -> Option<u32> {
+    if text.is_empty() { return .None }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 { return .None }
+        value = value * 10 + (c - 48).to_u64()
+        if value > 4294967295 { return .None }
+    }
+    if value == 0 { .None } else { .Some(value.to_u32()) }
+}
+
+priv fn number(text: str) -> u32 fails { Refused } {
+    let .Some(value) = positive(text) else { fail invalid() }
+    value
+}
+
+priv fn valid_nonce(text: str) -> bool {
+    if text.len() != 48 { return false }
+    for i in 0..48 { if !((text.byte(i) >= 48 && text.byte(i) <= 57) || (text.byte(i) >= 97 && text.byte(i) <= 102)) { return false } }
+    true
+}
+
+priv fn emit(nonce: str, kind: str, rest: str) needs { Job } fails { Refused } { let _sent = system(Job.write("$kind-v1 $nonce$rest\n"))? }
+
+// None at the end of the input.
+priv fn line(mut reader: childio.LineReader) -> Option<str> needs { childio.Input } fails { Refused } {
+    match reader.read(LINE, -1, .Reject) {
+        .Eof => .None,
+        .Line { bytes, terminated: true } => {
+            if std.bytes.find_non_ascii(bytes, 0, bytes.len()) != bytes.len() { fail invalid() }
+            .Some(std.text.from_utf8_lossy(bytes))
+        },
+        _ => fail invalid()
+    }
+}
+
+priv fn prepare(mut o: Owner, id: u32, pid: u32) needs { Job } fails { Refused } {
+    let process = Job.open(MEMBER, pid)
+    if process < 0 { emit(o.nonce, "error", " unavailable")?; return }
+    o.member = .Some(Member { id, pid, process })
+    emit(o.nonce, "prepared", " $id $pid ${system(Job.birth(process))?}")?
+}
+
+priv fn assign(mut o: Owner, id: u32) needs { Job } fails { Refused } {
+    let known = o.member ?? Member { id: 0, pid: 0, process: 0 }
+    if known.id != id { emit(o.nonce, "error", " unknown")?; return }
+    if !known.assigned {
+        if Job.running(known.process) == 0 { emit(o.nonce, "error", " exited")?; return }
+        let _assigned = system(Job.assign(o.job, known.process))?
+        known.assigned = true
+        o.member = .Some(known)
+    }
+    emit(o.nonce, "assigned", " $id ${known.pid}")?
+}
+
+priv fn can_cancel(o: Owner, id: str) -> bool { if o.member is .Some(known) { !known.assigned && "${known.id}" == id } else { false } }
+
+// False once the owner asked to close.
+priv fn control(mut o: Owner, request: str) -> bool needs { Job } fails { Refused } {
+    let parts = request.split(" ")
+    if parts.len() < 2 || parts[1] != o.nonce { emit(o.nonce, "error", " protocol")?; return true }
+    match parts[0] {
+        "prepare-v1" if parts.len() == 4 && o.member.is_none() && !o.cancelled => {
+            let id = number(parts[2])?
+            prepare(mut o, id, number(parts[3])?)?
+        },
+        "assign-v1" if parts.len() == 3 && !o.cancelled => assign(mut o, number(parts[2])?)?,
+        "cancel-prepared-v1" if parts.len() == 3 && can_cancel(o, parts[2]) => {
+            if o.member is .Some(known) { Job.close(known.process) }
+            o.member = .None
+            o.cancelled = true
+            emit(o.nonce, "cancelled", "")?
+        },
+        "close-v1" if parts.len() == 2 => return false,
+        _ => emit(o.nonce, "error", " protocol")?
+    }
+    true
+}
+
+priv fn serve(mut o: Owner, mut reader: childio.LineReader) needs { Job, childio.Input } fails { Refused } {
+    while line(mut reader)? is .Some(request) { if !control(mut o, request)? { return } }
+}
+
+priv fn own(args: Vec<str>) needs { Job, childio.Input } fails { Refused } {
+    if args.len() != 3 || args[0] != "--pty-job-v1" || !valid_nonce(args[1]) { fail invalid() }
+    let nonce = args[1].clone()
+    let parent = system(Job.open(SYNCHRONIZE, number(args[2])?))?
+    let job = system(Job.create())?
+    emit(nonce, "ready", "")?
+    let reader = childio.LineReader.new()
+    // The private reply proves that the parent still lived after its handle
+    // was captured. No process id of it is opened again.
+    if line(mut reader)? != .Some("bind-v1 $nonce") || Job.running(parent) == 0 { fail invalid() }
+    let _followed = system(Job.follow(parent))?
+    emit(nonce, "bound", "")?
+    let owner = Owner { nonce: nonce.clone(), job }
+    let ended: Result<(), Refused> = try serve(mut owner, mut reader)
+    // The last reply follows a job that the kernel counts as empty, never
+    // just a signal or a missing root process.
+    let _retired = system(Job.retire(job))?
+    ended?
+    emit(nonce, "retired", " 0")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    provide { Job, childio.Input } {
+        let result: Result<(), Refused> = try {
+            if args == ["--version"] { let _sent = system(Job.write("poracode-pty-job-owner $VERSION\n"))? } else { own(args)? }
+        }
+        if (move result).err() is .Some(refused) { std.sys.Stdio.eprintln("PTY job owner refused: ${refused.reason}"); return 1 }
+    }
+    0
+}

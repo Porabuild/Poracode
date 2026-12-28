@@ -1,0 +1,10 @@
+namespace service_launcher
+
+test "accepted paths never depend on the current folder or drive" (seed: u64, mut t: std.Tape) {
+    let pieces = ["\\", "/", "C:", "?", ".", "server", "share", "a b", "é", ":", "\n", "x$seed"]
+    let path = ""
+    let count = t.pick(9)
+    for i in 0..count { path.push(pieces[t.pick(pieces.len())]) }
+    let fixed = (path.len() > 2 && path.byte(1) == 58 && separator(path, 2)) || (separator(path, 0) && separator(path, 1))
+    assert absolute(path).is_none() || (fixed && !path.contains("\n"))
+}

@@ -1,0 +1,215 @@
+namespace service_launcher
+
+// Started by the task scheduler, without a console and without a reader. It
+// proves which release it starts, holds those files and folders until the
+// host ends, and reports only through an exit code and the prefix's log.
+priv extern service Windows {
+    fn canonical(path: [u8], mut out: [u8]) -> i64 = "pc_sl_canonical"
+    fn program(mut out: [u8]) -> i64 = "pc_sl_program"
+    fn regular(path: [u8]) -> i32 = "pc_sl_regular"
+    fn hold(path: [u8]) -> i64 = "pc_sl_hold"
+    fn image(path: [u8]) -> i64 = "pc_sl_image"
+    fn log(path: [u8]) -> i64 = "pc_sl_log"
+    fn append(log: i64, data: [u8]) -> i32 = "pc_sl_append"
+    fn start(program: [u8], line: [u8], folder: [u8], wanted: [u8], only: u8, log: i64, mut pid: u32) -> i64 = "pc_sl_start"
+    fn wait(process: i64) -> i64 = "pc_sl_wait"
+    fn print(data: [u8]) -> i32 = "pc_sl_print"
+    fn exit(code: u32) = "pc_sl_exit"
+}
+
+priv const VERSION: str = "1.0.0"
+
+// What to start. An environment entry without a value names a variable that
+// is left out, or with `only` one that is inherited.
+priv struct Host { program: str, args: Vec<str>, environment: Vec<str>, only: bool }
+
+priv fn text(value: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(value.len() + 1)
+    bytes.push_str(value)
+    bytes.push_byte(0)
+    bytes
+}
+
+priv fn hex_digits(value: str, count: u64) -> bool {
+    if value.len() != count { return false }
+    for i in 0..count { if !std.text.is_ascii_hexdigit(value.byte(i)) { return false } }
+    true
+}
+
+priv fn separator(value: str, at: u64) -> bool { at < value.len() && (value.byte(at) == 92 || value.byte(at) == 47) }
+
+// A path that begins with separators needs a server and a share, or the
+// prefix of a device. One separator alone names whatever drive is current.
+priv fn complete_share(value: str) -> bool {
+    if !separator(value, 1) { return false }
+    if separator(value, 3) && (value.byte(2) == 46 || value.byte(2) == 63) { return true }
+    let end: u64 = 2
+    while end < value.len() && !separator(value, end) { end += 1 }
+    end > 2 && end + 1 < value.len() && !separator(value, end + 1)
+}
+
+priv fn absolute(value: str) -> Option<str> {
+    if separator(value, 0) && !complete_share(value) { return .None }
+    if !std.path.OsPath.from_str(value).is_absolute_in(.Windows) { return .None }
+    for c in value.chars() {
+        let code: u32 = c
+        if code < 32 || (code >= 127 && code < 160) { return .None }
+    }
+    .Some(value.clone())
+}
+
+priv fn physical(path: str) -> Option<str> needs { Windows } {
+    let out = Vec.filled<u8>(98304, 0)
+    let size = Windows.canonical(text(path), mut out.slice_mut(0, out.len()))
+    if size <= 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..size.to_u64()])) }
+}
+
+priv fn own_image() -> Option<str> needs { Windows } {
+    let out = Vec.filled<u8>(98304, 0)
+    let size = Windows.program(mut out.slice_mut(0, out.len()))
+    if size <= 0 { .None } else { physical(std.text.from_utf8_lossy(out[0..size.to_u64()])) }
+}
+
+priv fn below(folder: str, name: str) -> str { if folder.ends_with("\\") { "$folder$name" } else { "$folder\\$name" } }
+
+priv fn folder_of(path: str) -> str {
+    let at = path.rfind("\\") catch { NotFound { .. } => return "" }
+    path[0..at].clone()
+}
+
+// The ordinary form of a verbatim path, as the upgrade journal stores it.
+priv fn ordinary(path: str) -> str {
+    if path.starts_with("\\\\?\\UNC\\") { return "\\\\${path[8..path.len()]}" }
+    if path.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
+}
+
+// The handles stay open until this process ends.
+priv fn held(folder: str) -> Option<()> needs { Windows } { if Windows.hold(text(folder)) < 0 { .None } else { .Some(()) } }
+
+priv fn pinned(path: str, expected: str) -> Option<()> needs { Windows, oscrypto.Native } {
+    if !hex_digits(expected, 64) { return .None }
+    let file = Windows.image(text(path))
+    if file < 0 || physical(path)? != path { return .None }
+    let digest = std.enc.hex_str(oscrypto.sha256_file(file)?)
+    if digest == std.text.ascii_lower_str(expected) { .Some(()) } else { .None }
+}
+
+// Version 2 starts the native host. Each image is pinned by the hash that the
+// scheduled task holds, and its folders are held, because an open image alone
+// cannot prevent the swap of a folder above it.
+priv fn native_host(args: Vec<str>, prefix: str, release: str, profile: str) -> Option<Host> needs { Windows, oscrypto.Native } {
+    let root = absolute(args[9])?
+    let target = "win32-${wire.arch()}"
+    let resources = below(release, "resources")
+    let binaries = below(release, "bin")
+    for folder in [prefix.clone(), below(prefix, "releases"), release.clone(), binaries.clone(), resources.clone(), below(resources, "wsl-helpers")] { held(folder)? }
+    let program = below(binaries, "poracode.exe")
+    pinned(program, args[4])?
+    let environment: Vec<str> = ["SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles",
+        "ProgramFiles(x86)", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "PATH", "PATHEXT"]
+    // Explicit paths keep the host from finding another helper above the release.
+    let images = [("hostd", "poracode-hostd.exe", "PORACODE_HOSTD_BIN"), ("hostdb-writer", "poracode-hostdb-writer.exe", "PORACODE_HOSTDB_WRITER_BIN"),
+        ("execd", "execd-v1.exe", "PORACODE_EXECD_BIN"), ("wsl-helpers\\mcp-relay", "poracode-mcp-relay.exe", "PORACODE_MCP_RELAY_BIN")]
+    let i: u64 = 0
+    for (name, file, key) in images {
+        let resource = below(resources, name)
+        let folder = below(resource, target)
+        held(resource)?
+        held(folder)?
+        let image = below(folder, file)
+        pinned(image, args[5 + i])?
+        environment.push("$key=${ordinary(image)}")
+        i += 1
+    }
+    // A settings change cannot replace the pinned images of a service.
+    environment.push("PORACODE_PINNED_SERVICE_V2=1")
+    environment.push("PORACODE_BASE_DIR=$profile")
+    .Some(Host { program, args: ["serve", "--root", root], environment, only: true })
+}
+
+priv fn regular(path: str) -> Option<()> needs { Windows } { if Windows.regular(text(path)) == 1 { .Some(()) } else { .None } }
+
+// Version 1 starts the bundled server through an installed Node.
+priv fn node_host(args: Vec<str>, release: str, profile: str) -> Option<Host> needs { Windows } {
+    let node = absolute(args[2])?
+    if !std.text.eq_ignore_ascii_case(std.path.OsPath.from_str(node).file_name_in(.Windows).map { move name => std.text.from_utf8_lossy(name) } ?? "", "node.exe") { return .None }
+    regular(node)?
+    let entry = below(below(release, "lib"), "server.cjs")
+    regular(entry)?
+    if physical(entry)? != entry { return .None }
+    let line: Vec<str> = [entry, "--base-dir", profile.clone(), "serve"]
+    if !args[5].is_empty() {
+        let config = absolute(args[5])?
+        regular(config)?
+        line.push("--config")
+        line.push(config)
+    }
+    .Some(Host { program: node, args: line, only: false,
+        environment: ["NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE", "PORACODE_BASE_DIR", "PORACODE_APP_VERSION", "PORACODE_UPGRADE_STAGING"] })
+}
+
+// The quoting that the C runtime of the child undoes.
+priv fn quoted(arg: str) -> str {
+    let spaced = arg.is_empty() || arg.contains(" ") || arg.contains("\t")
+    let out = if spaced { "\"" } else { "" }
+    let slashes: u64 = 0
+    for c in arg.chars() {
+        if c == '\\' { slashes += 1 } else {
+            if c == '"' { for _ in 0..slashes + 1 { out.push("\\") } }
+            slashes = 0
+        }
+        out.push_char(c)
+    }
+    if spaced { for _ in 0..slashes { out.push("\\") }; out.push("\"") }
+    out
+}
+
+priv fn block(entries: Vec<str>) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    for entry in entries { bytes.push_str(entry); bytes.push_byte(0) }
+    bytes.push_byte(0)
+    bytes
+}
+
+priv fn start(host: Host, prefix: str, log: i64, mut pid: u32) -> i64 needs { Windows } {
+    let line = "\"${host.program}\""
+    for arg in host.args { line.push(" "); line.push(quoted(arg)) }
+    Windows.start(text(host.program), text(line), text(prefix), block(host.environment), if host.only { 1 } else { 0 }, if host.only { -1 } else { log }, mut pid)
+}
+
+// The exit code of the host. None refuses without a reason.
+priv fn launch(args: Vec<str>) -> Option<i64> needs { Windows, oscrypto.Native } {
+    if args.len() != 6 && args.len() != 10 { return .None }
+    if !hex_digits(args[1], 48) { return .None }
+    let native = args.len() == 10
+    if args[0] != (if native { "--run-native-v2" } else { "--run-v1" }) { return .None }
+    let label = if native { "service-launcher-v2" } else { "service-launcher-v1" }
+    let prefix = physical(absolute(args[if native { 2 } else { 3 }])?)?
+    let profile = absolute(args[if native { 3 } else { 4 }])?
+    if own_image()? != below(prefix, "$label.exe") { return .None }
+    let release = physical(below(prefix, "current"))?
+    if folder_of(release) != below(prefix, "releases") { return .None }
+    let host = if native { native_host(args, prefix, release, profile)? } else { node_host(args, release, profile)? }
+    // The log is diagnostic output, never proof of who owns the service.
+    let log = Windows.log(text(below(prefix, "service-startup.log")))
+    if log < 0 { return .None }
+    let pid: u32 = 0
+    let process = start(host, prefix, log, mut pid)
+    if process < 0 { return .None }
+    let recorded = Windows.append(log, "[$label] host started (pid $pid)\n")
+    let code = Windows.wait(process)
+    if code < 0 || recorded != 1 { return .None }
+    // A code is shown as the signed number that Windows tools print.
+    let shown = if code > 2147483647 { code - 4294967296 } else { code }
+    if Windows.append(log, "[$label] host joined (exit $shown)\n") != 1 { return .None }
+    .Some(code)
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    provide { Windows, oscrypto.Native } {
+        if args == ["--version"] { return if Windows.print("poracode-service-launcher $VERSION\n") == 1 { 0 } else { 101 } }
+        Windows.exit((launch(args) ?? 1).to_u32())
+    }
+    1
+}

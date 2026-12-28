@@ -133,6 +133,16 @@ priv struct Options {
     search_env: Vec<str>
 }
 
+// Git's own order. A Windows service or a trimmed environment can lack HOME
+// while the profile lives on another drive.
+priv fn home_folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) { return home }
+    if std.os.target() is .Windows {
+        if std.sys.Env.var("HOMEDRIVE") is .Some(drive) && std.sys.Env.var("HOMEPATH") is .Some(path) { return "$drive$path" }
+    }
+    std.sys.Env.var("USERPROFILE") ?? ""
+}
+
 priv fn options() -> Options needs { Git, std.sys.Env } {
     let no_system: i32 = if std.sys.Env.var("GIT_ATTR_SOURCE").is_some() { -1 }
         else if std.sys.Env.var("GIT_ATTR_NOSYSTEM") is .Some(v) { flag(0, PARSE_BOOL, v) } else { 0 }
@@ -146,7 +156,7 @@ priv fn options() -> Options needs { Git, std.sys.Env } {
         custom_index: std.sys.Env.var("GIT_INDEX_FILE").is_some(),
         author: identity("AUTHOR"), committer: identity("COMMITTER"),
         global_override: std.sys.Env.var("GIT_CONFIG_GLOBAL").is_some(),
-        home: std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? "" }
+        home: home_folder() }
 }
 
 priv fn attributes(repo: i64, opts: Options) -> bool needs { Git } {

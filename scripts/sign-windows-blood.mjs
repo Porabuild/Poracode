@@ -17,8 +17,13 @@ export function windowsSigningOptions(env) {
   return options;
 }
 
+// Programs for WSL are Linux images, which Authenticode does not cover.
+export function windowsBloodImages(root) {
+  return blood.verifyBlood(root, "win32", ["x64"]).filter((path) => path.endsWith(".exe"));
+}
+
 export async function signWindowsBlood(root, sign, verify) {
-  const files = blood.verifyBlood(root, "win32", ["x64"]);
+  const files = windowsBloodImages(root);
   for (const path of files) {
     await sign(path);
     verify(path);
@@ -49,7 +54,7 @@ function verifyAuthenticode(path) {
 if (isMain(import.meta.url)) {
   const root = resolve(process.argv[2] ?? "resources/blood-helpers");
   if (process.argv[2]) {
-    for (const path of blood.verifyBlood(root, "win32", ["x64"])) verifyAuthenticode(path);
+    for (const path of windowsBloodImages(root)) verifyAuthenticode(path);
   } else {
     // Sign before packaging, including execd-v1.exe, which electron-builder
     // excludes to preserve the hash in its already-published Rust manifest.

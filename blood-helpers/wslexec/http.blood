@@ -1,0 +1,486 @@
+namespace wslexec
+
+// HTTP/1 heads and bodies. Clients include agent hooks written for the Rust
+// service, so tolerance and refusals match its parser byte for byte.
+priv struct Header { name: str, value: std.bytes.Bytes }
+
+priv struct Head {
+    method: str = "",
+    target: str = "",
+    status: u64 = 0,
+    minor: u8 = 1,
+    headers: Vec<Header> = [],
+    size: u64 = 0
+}
+
+@derive(Copy)
+priv enum Stop { Partial, Malformed, Large }
+
+@derive(Copy)
+priv enum Framing { Sized, Chunked, Open }
+
+@derive(Copy)
+priv enum Chunk { Start, Size, Space, Extension, SizeEnd, Data, DataReturn, DataEnd, Trailer, TrailerEnd, LineStart, LastEnd }
+
+priv struct Body {
+    framing: Framing = .Sized,
+    left: u64 = 0,
+    chunk: Chunk = .Start,
+    extensions: u64 = 0,
+    trailers: std.bytes.Bytes = std.bytes.Bytes.new(),
+    lines: u64 = 0,
+    most_lines: u64 = 64,
+    done: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Piece { Got, End, Wait, Broken }
+
+// Received bytes that no message has taken yet.
+priv struct Feed { fd: i64, data: std.bytes.Bytes = std.bytes.Bytes.new(), at: u64 = 0, next: u64 = READ_STEP, shrink: bool = false }
+
+priv const READ_STEP: u64 = 8192
+priv const HEAD_LIMIT: u64 = 16384
+priv const TRAILER_LIMIT: u64 = 16384
+
+priv fn unread(feed: Feed) -> u64 { feed.data.len() - feed.at }
+
+priv fn take_bytes(mut feed: Feed, count: u64) {
+    feed.at += count
+    if feed.at == feed.data.len() { feed.data.clear(); feed.at = 0 }
+}
+
+// One read. Positive is a count, zero the end, and negative an error.
+priv fn receive(mut feed: Feed, mut scratch: Vec<u8>, most: u64) -> i64 needs { Kernel } {
+    if feed.at > 0 { feed.data.consume(feed.at); feed.at = 0 }
+    let n = Kernel.read(feed.fd, mut scratch.slice_mut(0, std.num.min(feed.next, most - std.num.min(most, feed.data.len()))))
+    if n <= 0 { return n }
+    feed.data.push_bytes(scratch[0..n.to_u64()])
+    // Follow the sender: one full read doubles the step, two small ones undo it.
+    if n.to_u64() >= feed.next { feed.next = std.num.min(feed.next * 2, most); feed.shrink = false }
+    else if n.to_u64() >= feed.next / 2 { feed.shrink = false }
+    else if feed.shrink { feed.next = std.num.max(feed.next / 2, READ_STEP); feed.shrink = false }
+    else { feed.shrink = true }
+    n
+}
+
+priv fn next_byte(bytes: [u8], mut at: u64) -> u8 fails { Stop } {
+    if at == bytes.len() { fail Stop.Partial }
+    at += 1
+    bytes[at - 1]
+}
+
+// The end of a line, after its first byte was read.
+priv fn line_end(bytes: [u8], mut at: u64, first: u8) fails { Stop } {
+    if first == 10 { return }
+    if first != 13 { fail Stop.Malformed }
+    if next_byte(bytes, mut at)? != 10 { fail Stop.Malformed }
+}
+
+priv fn line_break(bytes: [u8], mut at: u64) fails { Stop } {
+    let first = next_byte(bytes, mut at)?
+    line_end(bytes, mut at, first)?
+}
+
+priv fn value_byte(c: u8) -> bool { c == 9 || (c >= 32 && c != 127) }
+
+priv fn skip_empty_lines(bytes: [u8], mut at: u64) fails { Stop } {
+    loop {
+        if at == bytes.len() { fail Stop.Partial }
+        if bytes[at] != 13 && bytes[at] != 10 { return }
+        line_break(bytes, mut at)?
+    }
+}
+
+priv fn protocol_minor(bytes: [u8], mut at: u64) -> u8 fails { Stop } {
+    let name = "HTTP/1."
+    for i in 0..name.len() { if next_byte(bytes, mut at)? != name.byte(i) { fail Stop.Malformed } }
+    let minor = next_byte(bytes, mut at)?
+    if minor != 48 && minor != 49 { fail Stop.Malformed }
+    minor - 48
+}
+
+priv fn header_line(bytes: [u8], mut at: u64) -> Header fails { Stop } {
+    let from = at
+    if !wire.token_byte(next_byte(bytes, mut at)?) { fail Stop.Malformed }
+    let c = next_byte(bytes, mut at)?
+    while wire.token_byte(c) { c = next_byte(bytes, mut at)? }
+    if c != 58 { fail Stop.Malformed }
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[from..at - 1]))
+    c = next_byte(bytes, mut at)?
+    while c == 32 || c == 9 { c = next_byte(bytes, mut at)? }
+    let start = at - 1
+    let end = start
+    while value_byte(c) {
+        if c != 32 && c != 9 { end = at }
+        c = next_byte(bytes, mut at)?
+    }
+    line_end(bytes, mut at, c)?
+    let value = std.bytes.Bytes.new()
+    value.push_bytes(bytes[start..end])
+    Header { name, value }
+}
+
+priv fn header_lines(bytes: [u8], mut at: u64, most: u64) -> Vec<Header> fails { Stop } {
+    let headers: Vec<Header> = []
+    loop {
+        if at < bytes.len() && (bytes[at] == 13 || bytes[at] == 10) {
+            line_break(bytes, mut at)?
+            return headers
+        }
+        let header = header_line(bytes, mut at)?
+        if headers.len() == most { fail Stop.Large }
+        headers.push(header)
+    }
+}
+
+priv fn request_head(bytes: [u8]) -> Head fails { Stop } {
+    let at: u64 = 0
+    skip_empty_lines(bytes, mut at)?
+    let from = at
+    let c = next_byte(bytes, mut at)?
+    if !wire.token_byte(c) { fail Stop.Malformed }
+    while wire.token_byte(c) { c = next_byte(bytes, mut at)? }
+    if c != 32 { fail Stop.Malformed }
+    let method = std.text.from_utf8_lossy(bytes[from..at - 1])
+    let start = at
+    c = next_byte(bytes, mut at)?
+    while c > 32 && c != 127 { c = next_byte(bytes, mut at)? }
+    if c != 32 || at - 1 == start { fail Stop.Malformed }
+    let target = std.text.from_utf8_slice(bytes[start..at - 1]) catch { std.Malformed { .. } => fail Stop.Malformed }
+    let minor = protocol_minor(bytes, mut at)?
+    line_break(bytes, mut at)?
+    let headers = header_lines(bytes, mut at, 64)?
+    Head { method, target, minor, headers, size: at }
+}
+
+priv fn response_head(bytes: [u8]) -> Head fails { Stop } {
+    let at: u64 = 0
+    skip_empty_lines(bytes, mut at)?
+    let minor = protocol_minor(bytes, mut at)?
+    if next_byte(bytes, mut at)? != 32 { fail Stop.Malformed }
+    let status: u64 = 0
+    for _ in 0..3 {
+        let digit = next_byte(bytes, mut at)?
+        if digit < 48 || digit > 57 { fail Stop.Malformed }
+        status = status * 10 + (digit - 48).to_u64()
+    }
+    let c = next_byte(bytes, mut at)?
+    if c == 32 {
+        c = next_byte(bytes, mut at)?
+        while value_byte(c) { c = next_byte(bytes, mut at)? }
+    }
+    line_end(bytes, mut at, c)?
+    let headers = header_lines(bytes, mut at, 100)?
+    if status < 100 { fail Stop.Malformed }
+    Head { status, minor, headers, size: at }
+}
+
+// After a partial head, look for its end before parsing it again.
+priv fn holds_end(bytes: [u8], seen: u64) -> bool {
+    for i in seen.saturating_sub(3)..bytes.len() {
+        if bytes[i] != 10 { continue }
+        if i + 1 < bytes.len() && bytes[i + 1] == 10 { return true }
+        if i + 2 < bytes.len() && bytes[i + 1] == 13 && bytes[i + 2] == 10 { return true }
+    }
+    false
+}
+
+priv fn header_of(headers: Vec<Header>, name: str) -> Option<std.bytes.Bytes> {
+    for header in headers { if header.name == name { return .Some(header.value.clone()) } }
+    .None
+}
+
+// A value that is text without control characters.
+priv fn header_text(value: [u8]) -> Option<str> {
+    for i in 0..value.len() { if value[i] > 126 || (value[i] < 32 && value[i] != 9) { return .None } }
+    .Some(std.text.from_utf8_lossy(value))
+}
+
+priv fn lists(value: [u8], word: str) -> bool {
+    let .Some(text) = header_text(value) else { return false }
+    for part in text.split(",") { if std.text.eq_ignore_ascii_case(wire.trim(part), word) { return true } }
+    false
+}
+
+priv fn ends_chunked(value: [u8]) -> bool {
+    let .Some(text) = header_text(value) else { return false }
+    let parts = text.split(",")
+    std.text.eq_ignore_ascii_case(wire.trim(parts[parts.len() - 1]), "chunked")
+}
+
+priv fn length_of(value: [u8]) -> Option<u64> {
+    let total: u64 = 0
+    if value.is_empty() { return .None }
+    for i in 0..value.len() {
+        if value[i] < 48 || value[i] > 57 { return .None }
+        let digit = (value[i] - 48).to_u64()
+        if total > (std.u64.MAX - digit) / 10 { return .None }
+        total = total * 10 + digit
+    }
+    .Some(total)
+}
+
+// Whether the connection can carry another message after this one.
+priv fn stays_open(head: Head) -> bool {
+    let keep = head.minor == 1
+    for header in head.headers {
+        if header.name != "connection" { continue }
+        if lists(header.value, "close") { return false }
+        keep = keep || lists(header.value, "keep-alive")
+    }
+    keep
+}
+
+priv fn request_body(head: Head, mut keep: bool) -> Body fails { Stop } {
+    let body = Body { done: true }
+    let sized: Option<u64> = .None
+    let lengths = false
+    let encoded = false
+    let chunked = false
+    for header in head.headers {
+        if header.name == "transfer-encoding" {
+            if head.minor == 0 { fail Stop.Malformed }
+            encoded = true
+            sized = .None
+            chunked = ends_chunked(header.value)
+        } else if header.name == "content-length" {
+            lengths = true
+            if encoded { continue }
+            let .Some(length) = length_of(header.value) else { fail Stop.Malformed }
+            if sized is .Some(known) && known != length { fail Stop.Malformed }
+            if length > std.u64.MAX - 2 { fail Stop.Large }
+            sized = .Some(length)
+            body = Body { left: length, done: length == 0 }
+        }
+    }
+    if encoded && !chunked { fail Stop.Malformed }
+    if encoded && lengths { keep = false }
+    if chunked { Body { framing: .Chunked } } else { body }
+}
+
+priv fn response_body(head: Head) -> Body fails { Stop } {
+    if head.status == 101 || head.status == 204 || head.status == 304 { return Body { done: true } }
+    let encoding: Option<std.bytes.Bytes> = .None
+    let sized: Option<u64> = .None
+    let lengths = false
+    let valid = true
+    for header in head.headers {
+        if header.name == "transfer-encoding" { encoding = .Some(header.value.clone()) }
+        if header.name != "content-length" { continue }
+        lengths = true
+        let .Some(text) = header_text(header.value) else { valid = false; continue }
+        for part in text.split(",") {
+            let length = length_of(wire.trim(part))
+            if length.is_none() || (sized.is_some() && sized != length) { valid = false }
+            sized = length
+        }
+    }
+    if encoding is .Some(value) {
+        if head.minor == 0 { fail Stop.Malformed }
+        return Body { framing: if ends_chunked(value) { .Chunked } else { .Open }, most_lines: 100 }
+    }
+    if !lengths { return Body { framing: .Open } }
+    let .Some(length) = sized else { fail Stop.Malformed }
+    if !valid || length > std.u64.MAX - 2 { fail Stop.Malformed }
+    Body { left: length, done: length == 0 }
+}
+
+// One piece of a body. Data is appended to `into`.
+priv fn next_piece(mut body: Body, mut feed: Feed, mut into: std.bytes.Bytes, mut scratch: Vec<u8>) -> Piece needs { Kernel } {
+    if body.done { return .End }
+    loop {
+        if unread(feed) == 0 {
+            let n = receive(mut feed, mut scratch, scratch.len())
+            if n == EAGAIN { return .Wait }
+            if n < 0 { return .Broken }
+            if n == 0 {
+                if !(body.framing is .Open) { return .Broken }
+                body.done = true
+                return .End
+            }
+        }
+        let count = unread(feed)
+        let whole = body.framing is .Open
+        if whole || body.framing is .Sized || body.chunk is .Data {
+            if !whole { count = std.num.min(count, body.left); body.left -= count }
+            into.push_bytes(feed.data.view_range(feed.at, feed.at + count))
+            take_bytes(mut feed, count)
+            if whole || body.left > 0 { return .Got }
+            if body.framing is .Chunked { body.chunk = .DataReturn } else { body.done = true }
+            return .Got
+        }
+        let c = feed.data.byte(feed.at)
+        take_bytes(mut feed, 1)
+        if !chunk_byte(mut body, c) { return .Broken }
+        if body.done { return if trailers_valid(body) { .End } else { .Broken } }
+    }
+}
+
+// The bytes around chunk data. False when they are not valid.
+priv fn chunk_byte(mut body: Body, c: u8) -> bool {
+    match body.chunk {
+        .Start | .Size => {
+            let digit = (std.enc.hex_nibble(c) ?? 16).to_u64()
+            if digit < 16 {
+                if body.left > std.u64.MAX / 16 { return false }
+                body.left = body.left * 16 + digit
+                body.chunk = .Size
+                return true
+            }
+            if body.chunk is .Start { return false }
+            after_size(mut body, c)
+        },
+        .Space => after_size(mut body, c),
+        .Extension => {
+            if c == 13 { body.chunk = .SizeEnd; return true }
+            body.extensions += 1
+            c != 10 && body.extensions < TRAILER_LIMIT
+        },
+        .SizeEnd => { body.chunk = if body.left == 0 { .LineStart } else { .Data }; c == 10 },
+        .DataReturn => { body.chunk = .DataEnd; c == 13 },
+        .DataEnd => { body.chunk = .Start; c == 10 },
+        .Trailer => {
+            body.trailers.push_byte(c)
+            if c == 13 { body.chunk = .TrailerEnd }
+            c != 10 && body.trailers.len() < TRAILER_LIMIT
+        },
+        .TrailerEnd => {
+            if c != 10 || body.lines >= body.most_lines { return false }
+            body.lines += 1
+            body.trailers.push_byte(c)
+            body.chunk = .LineStart
+            body.trailers.len() < TRAILER_LIMIT
+        },
+        .LineStart => {
+            let first = body.trailers.is_empty()
+            if c == 10 { return false }
+            if c == 13 { body.chunk = .LastEnd } else { body.chunk = .Trailer }
+            if first && c == 13 { return true }
+            body.trailers.push_byte(c)
+            first || body.trailers.len() < TRAILER_LIMIT
+        },
+        .LastEnd => {
+            if !body.trailers.is_empty() { body.trailers.push_byte(c) }
+            body.done = true
+            c == 10 && body.trailers.len() < TRAILER_LIMIT
+        },
+        .Data => false
+    }
+}
+
+priv fn after_size(mut body: Body, c: u8) -> bool {
+    match c { 9 | 32 => { body.chunk = .Space; true }, 59 => { body.chunk = .Extension; true }, 13 => { body.chunk = .SizeEnd; true }, _ => false }
+}
+
+priv fn trailers_valid(body: Body) -> bool {
+    if body.trailers.is_empty() { return true }
+    let at: u64 = 0
+    (try header_lines(body.trailers, mut at, body.lines)).is_ok()
+}
+
+priv struct Uri { scheme: str = "", authority: str = "", path: str = "", query: str = "" }
+
+priv fn uri_of(text: str) -> Option<Uri> {
+    if text.is_empty() || text.len() > 65534 { return .None }
+    if text.starts_with("/") { return with_target(Uri {}, text) }
+    if text == "*" { return .Some(Uri { path: "*" }) }
+    let split = scheme_end(text)?
+    let rest = text[if split < text.len() { split + 3 } else { 0 }..text.len()].clone()
+    let end = authority_end(rest)?
+    let uri = Uri { authority: rest[0..end].clone() }
+    if split == text.len() { return if end == rest.len() { .Some(uri) } else { .None } }
+    uri.scheme = std.text.ascii_lower_str(text[0..split].clone())
+    if end == 0 { return .None }
+    if end == rest.len() { uri.path = "/"; return .Some(uri) }
+    with_target(uri, rest[end..rest.len()])
+}
+
+// Where the scheme ends, or the length of a text without one. None for a
+// scheme that is too long.
+priv fn scheme_end(text: str) -> Option<u64> {
+    let end = std.bytes.find(text, 0, text.len(), "://")
+    if text.len() < 4 { return .Some(text.len()) }
+    for i in 0..end {
+        let c = text.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 && c != 126 { return .Some(text.len()) }
+    }
+    if end > 64 && end < text.len() { .None } else { .Some(end) }
+}
+
+priv fn authority_end(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let colons: u64 = 0
+    let open = false
+    let shut = false
+    let percent = false
+    let end = text.len()
+    let sign = text.len()
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        match c {
+            47 | 63 | 35 => { end = i; break },
+            37 => { percent = true },
+            58 => { if colons >= 8 { return .None }; colons += 1 },
+            91 => { if percent || open { return .None }; open = true },
+            93 => { if !open || shut { return .None }; shut = true; colons = 0; percent = false },
+            64 => { sign = i; colons = 0; percent = false },
+            33 | 36 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 59 | 61 | 95 | 126 => {},
+            _ => { if !std.text.is_ascii_alnum(c) { return .None } }
+        }
+    }
+    if open != shut || colons > 1 || (end > 0 && sign == end - 1) || percent { return .None }
+    .Some(end)
+}
+
+// Characters that need no encoding, and those a client may send as they are.
+priv fn path_byte(c: u8, query: bool) -> bool {
+    if c <= 32 || c == 60 || c == 62 || c == 127 { return false }
+    if query { c != 34 } else { c != 96 }
+}
+
+priv fn with_target(uri: Uri, text: str) -> Option<Uri> {
+    let query = text.len()
+    let end = text.len()
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 35 { end = i; break }
+        if !path_byte(c, query < text.len()) { return .None }
+        if c == 63 && query == text.len() { query = i }
+    }
+    query = std.num.min(query, end)
+    let path = text[0..query].clone()
+    .Some(Uri { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: if path.is_empty() { "/" } else { path }, query: text[query..end].clone() })
+}
+
+priv fn host_of(authority: str) -> str {
+    let parts = authority.split("@")
+    let host = parts[parts.len() - 1].clone()
+    if host.starts_with("[") { return host[0..std.bytes.find_byte(host, 0, host.len(), 93) + 1].clone() }
+    host[0..std.bytes.find_byte(host, 0, host.len(), 58)].clone()
+}
+
+priv fn port_of(authority: str) -> Option<u64> {
+    let parts = authority.split(":")
+    if parts.len() < 2 { return .None }
+    let text = parts[parts.len() - 1].clone()
+    let port = length_of(if text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() })?
+    if port > 65535 { .None } else { .Some(port) }
+}
+
+priv fn reason(status: u64) -> str {
+    match status {
+        100 => "Continue", 101 => "Switching Protocols", 102 => "Processing", 103 => "Early Hints", 200 => "OK", 201 => "Created", 202 => "Accepted",
+        203 => "Non Authoritative Information", 204 => "No Content", 205 => "Reset Content", 206 => "Partial Content", 207 => "Multi-Status",
+        208 => "Already Reported", 226 => "IM Used", 300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other",
+        304 => "Not Modified", 305 => "Use Proxy", 307 => "Temporary Redirect", 308 => "Permanent Redirect", 400 => "Bad Request", 401 => "Unauthorized",
+        402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable",
+        407 => "Proxy Authentication Required", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required",
+        412 => "Precondition Failed", 413 => "Payload Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type", 416 => "Range Not Satisfiable",
+        417 => "Expectation Failed", 418 => "I'm a teapot", 421 => "Misdirected Request", 422 => "Unprocessable Entity", 423 => "Locked",
+        424 => "Failed Dependency", 425 => "Too Early", 426 => "Upgrade Required", 428 => "Precondition Required", 429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large", 451 => "Unavailable For Legal Reasons", 500 => "Internal Server Error", 501 => "Not Implemented",
+        502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported", 506 => "Variant Also Negotiates",
+        507 => "Insufficient Storage", 508 => "Loop Detected", 510 => "Not Extended", 511 => "Network Authentication Required", _ => "<none>"
+    }
+}

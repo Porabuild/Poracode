@@ -56,10 +56,11 @@ const BLOOD_PACKAGING_PATHS = [
   /^build\/(?:blood-helpers\.cjs|after-pack\.cjs|signing\.yml)$/u,
   /^scripts\/(?:build-blood-helpers|prepare-blood-helpers|install-blood-helpers|sign-windows-blood|sign-mac-execd|mac-notarization-dependency)\./u,
   /^scripts\/(?:build-desktop-artifact|assemble-server-tarball|verify-server-tarball-contents|lib\/native-helper-prepare)\.mjs$/u,
-  /^scripts\/prepare-(?:execd|relay|mcp-relay|git-helper|usage-scanner|credstore)\.mjs$/u,
+  /^scripts\/prepare-(?:execd|relay|mcp-relay|git-helper|usage-scanner|credstore|hook|chrome-native-host)\.mjs$/u,
   /^native\/(?:crates\/poracode-hello\/|hostd\/src\/helper_backend\.rs$)/u,
-  /^src\/shared\/contracts\/execd(?:Artifact)?\.ts$/u,
-  /^src\/shared\/(?:runtimeResourceInventory|windowsGuiExecutable)\.ts$/u,
+  /^src\/shared\/contracts\/(?:execd(?:Artifact)?|ptyJobOwner|serverServiceLauncher)\.ts$/u,
+  /^src\/shared\/(?:runtimeResourceInventory|windowsGuiExecutable|ptyJobOwnerArtifact|serverServiceLauncherArtifact)\.ts$/u,
+  /^native\/(?:wslfs|wslexec)\/src\/protocol\.rs$/u,
   /^\.github\/workflows\/(?:ci|_blood-helpers|_build|_server-artifact|release-nightly)\.yml$/u,
 ];
 

@@ -6,15 +6,14 @@ import sqlite3
 
 from build import blood, compiler_env, copy_workspace
 from executor import PROOF, encoded, service
-from lab import ROOT, TMP, WINDOWS, identical, require, sandbox
-from rust_contracts import run_directory
+from lab import ROOT, TMP, WINDOWS, disposable, identical, require, sandbox
 from verify_execd import launch, stream
 
 
 def windows_drain():
     require(WINDOWS, "the completion-port fault applies only to Windows")
     TMP.mkdir(exist_ok=True)
-    with run_directory(None) as work, sandbox("stalled-job") as (root, env):
+    with disposable(None, "bh-") as work, sandbox("stalled-job") as (root, env):
         stage = Path(work).resolve() / "workspace"
         copy_workspace(stage)
         program = stage / "execd/child_windows.c"

@@ -97,12 +97,30 @@ pub fn path(base: str, child: str) -> str {
     std.path.join_in(path_flavor(), base, child)
 }
 
+// A character of an HTTP token.
+pub fn token_byte(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || match c { 33 | 35 | 36 | 37 | 38 | 39 | 42 | 43 | 45 | 46 | 94 | 95 | 96 | 124 | 126 => true, _ => false }
+}
+
 pub fn header_token(name: str) -> bool {
     if name.is_empty() { return false }
-    let symbols = "!#$%&'*+-.^_\u{60}|~"
-    for i in 0..name.len() {
-        let c = name.byte(i)
-        if !std.text.is_ascii_alnum(c) && std.bytes.find_byte_opt(symbols, c).is_none() { return false }
-    }
+    for i in 0..name.len() { if !token_byte(name.byte(i)) { return false } }
     true
+}
+
+// Split like Rust's split_whitespace, which knows Unicode spaces.
+pub fn words(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) { word.push_char(c); continue }
+        if !word.is_empty() { found.push(word.clone()); word = "" }
+    }
+    if !word.is_empty() { found.push(word) }
+    found
+}
+
+// The handshake of a helper without further fields.
+pub fn hello(helper: str, version: str, protocol: u64) -> str {
+    "{\"helper\":\"$helper\",\"helperVersion\":\"$version\",\"protocolVersion\":$protocol,\"platform\":\"${platform()}\",\"arch\":\"${arch()}\"}"
 }

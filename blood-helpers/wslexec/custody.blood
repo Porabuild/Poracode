@@ -1,0 +1,310 @@
+namespace wslexec
+
+// Every descendant is pinned before it is signalled. Attribution only uses
+// the owner's own family: a live parent, the session or group of the command,
+// or its terminal. Nothing outside that family is ever touched.
+@derive(Copy)
+priv struct Pinned { pid: i32, started: u64, fd: i64 }
+
+priv fn pin(pid: i32, started: u64) -> Option<Pinned> needs { Kernel } {
+    if pid <= 1 { return .None }
+    let fd = Kernel.pidfd(pid)
+    let now = Process {}
+    if Kernel.process(pid, mut now) != 1 || now.started != started {
+        Kernel.close(fd)
+        return .None
+    }
+    .Some(Pinned { pid, started, fd: std.num.max(fd, -1) })
+}
+
+priv fn signal(process: Pinned, number: i32) -> i64 needs { Kernel } { Kernel.signal(process.fd, process.pid, process.started, number) }
+
+@derive(Copy)
+priv struct Proof { reaped: u64, empty_ms: u64 }
+
+priv struct Execution {
+    serial: u64,
+    id: str,
+    pid: i32,
+    started: u64,
+    terminal: u32,
+    master: i64,
+    descendants: Vec<Pinned>,
+    // Everything ever attributed, for the retirement proof.
+    attributed: Vec<i32>,
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    input_at: u64 = 0,
+    open: bool = true,
+    draining: bool = false,
+    status: i32 = -1,
+    exit_sent: bool = false,
+    queued: bool = false,
+    retiring: bool = false,
+    retired: bool = false,
+    generation: str = "",
+    owner: u64 = 0,
+    expires: u64 = 0,
+    retained: Retained = Retained {},
+    proof: Option<Proof> = .None,
+    unresolved: Option<str> = .None
+}
+
+// A descendant whose parent is gone. If several commands could own it, it
+// lives until the last of them retires.
+priv struct Orphan { process: Pinned, candidates: Vec<u64> }
+
+priv const REAPED_LIMIT: u64 = 8192
+
+priv struct Custody {
+    pid: i32,
+    running: Vec<Execution> = [],
+    orphans: Vec<Orphan> = [],
+    reaped: Set<i32> = Set.new(),
+    reaped_order: std.VecDeque<i32> = std.VecDeque.new<i32>(),
+    exits: Vec<u64> = [],
+    next: u64 = 1,
+    table: Vec<Process> = Vec.filled<Process>(1024, Process {})
+}
+
+priv fn position(c: Custody, serial: u64) -> Option<u64> {
+    for i in 0..c.running.len() { if c.running[i].serial == serial { return .Some(i) } }
+    .None
+}
+
+priv fn named(c: Custody, id: str) -> Option<u64> {
+    for i in 0..c.running.len() { if c.running[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn drop_pinned(mut list: Vec<Pinned>, pid: i32) needs { Kernel } {
+    for i in 0..list.len() {
+        if list[i].pid == pid {
+            Kernel.close(list[i].fd)
+            discard_at(mut list, i)
+            return
+        }
+    }
+}
+
+// Collect every exited child. The serials of ended commands go to `exits`.
+priv fn reap(mut c: Custody) needs { Kernel } {
+    let status: i32 = 0
+    loop {
+        let pid = Kernel.reap(mut status)
+        if pid <= 0 { return }
+        if c.reaped.insert(pid) { c.reaped_order.push_back(pid) }
+        while c.reaped_order.len() > REAPED_LIMIT { if c.reaped_order.pop_front() is .Some(old) { let _ = c.reaped.remove(old) } }
+        for i in 0..c.orphans.len() {
+            if c.orphans[i].process.pid == pid {
+                Kernel.close(c.orphans[i].process.fd)
+                discard_at(mut c.orphans, i)
+                break
+            }
+        }
+        for e in mut c.running {
+            drop_pinned(mut e.descendants, pid)
+            if e.pid == pid && e.status < 0 {
+                e.status = status
+                c.exits.push(e.serial)
+            }
+        }
+    }
+}
+
+priv fn load_table(mut c: Custody) -> Map<i32, u64> needs { Kernel } {
+    let count = Kernel.table(mut c.table.slice_mut(0, c.table.len())).to_u64()
+    while count > c.table.len() {
+        c.table = Vec.filled<Process>(count * 2, Process {})
+        count = Kernel.table(mut c.table.slice_mut(0, c.table.len())).to_u64()
+    }
+    let index: Map<i32, u64> = Map.new()
+    for i in 0..count { index.insert(c.table[i].pid, i) }
+    index
+}
+
+priv fn in_family(c: Custody, index: Map<i32, u64>, pid: i32) -> bool {
+    let current = pid
+    for _ in 0..128 {
+        if current == c.pid { return true }
+        let .Some(at) = index.lookup(current) else { return false }
+        let parent = c.table[at].parent
+        if parent == c.pid { return true }
+        if parent <= 1 || parent == current { return false }
+        current = parent
+    }
+    false
+}
+
+priv fn owns(e: Execution, pid: i32) -> bool {
+    for process in e.descendants { if process.pid == pid { return true } }
+    false
+}
+
+priv fn attribute(mut c: Custody, index: Map<i32, u64>, i: u64) needs { Kernel } {
+    for _ in 0..16 {
+        let added = false
+        for at in 0..index.len() {
+            let p = c.table[at]
+            if p.pid == c.pid || p.pid == c.running[i].pid || owns(c.running[i], p.pid) { continue }
+            let known = false
+            for parent in c.running[i].descendants {
+                if parent.pid == p.parent && index.lookup(p.parent) is .Some(k) && c.table[k].started == parent.started { known = true }
+            }
+            let leader = c.running[i].pid
+            let related = p.group == leader || p.session == leader
+            if !known && !(related && in_family(c, index, p.pid)) &&
+                !(p.parent == c.pid && p.started >= c.running[i].started && Kernel.holds(p.pid, c.running[i].terminal) == 1) { continue }
+            if pin(p.pid, p.started) is .Some(process) {
+                c.running[i].descendants.push(process)
+                if !c.running[i].attributed.contains(p.pid) { c.running[i].attributed.push(p.pid) }
+                added = true
+            }
+        }
+        if !added { return }
+    }
+}
+
+priv fn candidates(c: Custody, p: Process) -> Vec<u64> needs { Kernel } {
+    let exact: Vec<u64> = []
+    let possible: Vec<u64> = []
+    for e in c.running {
+        if e.retired { continue }
+        if p.session == e.pid || p.group == e.pid || Kernel.holds(p.pid, e.terminal) == 1 { exact.push(e.serial) }
+        if p.started >= e.started { possible.push(e.serial) }
+    }
+    if exact.is_empty() { possible } else { exact }
+}
+
+// Only this owner can receive its descendants' orphans, so an unclaimed
+// direct child always belongs to one of the commands. A chain that forks and
+// exits faster than one scan leaves a child that the next scan finds.
+priv fn scan(mut c: Custody) needs { Kernel } {
+    let one = [0i32]
+    if c.running.is_empty() && c.orphans.is_empty() && Kernel.children(mut one) == 0 { return }
+    let index = load_table(mut c)
+    for i in 0..c.running.len() { if !c.running[i].retired { attribute(mut c, index, i) } }
+    let found: Vec<Orphan> = []
+    for at in 0..index.len() {
+        let p = c.table[at]
+        if p.pid == c.pid || p.parent != c.pid { continue }
+        let owned = false
+        for e in c.running { if owns(e, p.pid) { owned = true } }
+        for orphan in c.orphans { if orphan.process.pid == p.pid { owned = true } }
+        if owned { continue }
+        let owners = candidates(c, p)
+        let .Some(process) = pin(p.pid, p.started) else { continue }
+        if owners.is_empty() {
+            let _ = signal(process, SIGKILL)
+            Kernel.close(process.fd)
+        } else { found.push(Orphan { process, candidates: owners }) }
+    }
+    release_dead_owners(mut c)
+    for orphan in found {
+        for serial in orphan.candidates {
+            if position(c, serial) is .Some(i) && !c.running[i].attributed.contains(orphan.process.pid) { c.running[i].attributed.push(orphan.process.pid) }
+        }
+        c.orphans.push(Orphan { process: orphan.process, candidates: orphan.candidates.clone() })
+    }
+}
+
+priv fn release_dead_owners(mut c: Custody) needs { Kernel } {
+    let live: Set<u64> = Set.new()
+    for e in c.running { if !e.retired { let _ = live.insert(e.serial) } }
+    let kept: Vec<Orphan> = []
+    for orphan in c.orphans {
+        let owners: Vec<u64> = []
+        for serial in orphan.candidates { if live.contains(serial) { owners.push(serial) } }
+        let process = orphan.process
+        if owners.is_empty() {
+            let _ = signal(process, SIGKILL)
+            Kernel.close(process.fd)
+        } else { kept.push(Orphan { process, candidates: owners }) }
+    }
+    c.orphans = kept
+}
+
+priv fn sole_owner(orphan: Orphan, serial: u64) -> bool {
+    orphan.candidates.is_empty() || (orphan.candidates.len() == 1 && orphan.candidates[0] == serial)
+}
+
+// A numeric group id is stale after a retirement window. Only pinned
+// processes are killed here.
+priv fn kill_owned(mut c: Custody, i: u64) needs { Kernel } {
+    // Parents come first. A shell that outlives its job reports the kill on the terminal.
+    c.running[i].descendants.sort_by { a, b => std.Ord.cmp(a.pid, b.pid) }
+    c.orphans.sort_by { a, b => std.Ord.cmp(a.process.pid, b.process.pid) }
+    for process in c.running[i].descendants { if process.pid != c.pid { let _ = signal(process, SIGKILL) } }
+    for orphan in c.orphans { if sole_owner(orphan, c.running[i].serial) { let _ = signal(orphan.process, SIGKILL) } }
+}
+
+priv fn give_up_orphans(mut c: Custody, serial: u64) {
+    for orphan in mut c.orphans { orphan.candidates.retain() { owner => owner != serial } }
+}
+
+priv struct Survivors { alive: Vec<i32> = [], denied: Vec<i32> = [] }
+
+priv fn probe(mut found: Survivors, process: Pinned) needs { Kernel } {
+    let result = signal(process, 0)
+    if result == -1 { found.denied.push(process.pid) } else if result != -3 { found.alive.push(process.pid) }
+}
+
+priv fn survivors(c: Custody, i: u64) -> Survivors needs { Kernel } {
+    let found = Survivors {}
+    for process in c.running[i].descendants { probe(mut found, process) }
+    for orphan in c.orphans { if sole_owner(orphan, c.running[i].serial) { probe(mut found, orphan.process) } }
+    found.alive.sort()
+    found
+}
+
+priv fn pid_list(pids: Vec<i32>) -> str {
+    let texts: Vec<str> = []
+    for i in 0..std.num.min(pids.len(), 8) { texts.push("${pids[i]}") }
+    let text = std.text.join(texts, ",")
+    if pids.len() > 8 { "$text,..." } else { text }
+}
+
+priv fn unresolved_detail(found: Survivors) -> str {
+    let text = "${found.alive.len() + found.denied.len()} descendant(s) still alive after 2000ms"
+    if !found.alive.is_empty() { text.push(" (running: ${pid_list(found.alive)})") }
+    if !found.denied.is_empty() { text.push(" (unpinnable: ${pid_list(found.denied)})") }
+    text
+}
+
+priv fn reaped_count(c: Custody, i: u64) -> u64 {
+    let count: u64 = 0
+    for pid in c.running[i].attributed { if c.reaped.contains(pid) { count += 1 } }
+    count
+}
+
+priv fn forget(mut c: Custody, i: u64) needs { Kernel } {
+    for process in c.running[i].descendants { Kernel.close(process.fd) }
+    Kernel.close(c.running[i].master)
+    discard_at(mut c.running, i)
+}
+
+// The final boundary: nothing in the family outlives the owner.
+priv fn sweep(mut c: Custody) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
+    let deadline = wire.milliseconds() + 2000
+    loop {
+        reap(mut c)
+        let index = load_table(mut c)
+        let remaining: u64 = 0
+        for at in 0..index.len() {
+            let p = c.table[at]
+            if p.pid == c.pid || !in_family(c, index, p.pid) { continue }
+            remaining += 1
+            if pin(p.pid, p.started) is .Some(process) {
+                let _ = signal(process, SIGKILL)
+                Kernel.close(process.fd)
+            }
+        }
+        for orphan in c.orphans { let _ = signal(orphan.process, SIGKILL) }
+        reap(mut c)
+        if remaining == 0 { return }
+        if wire.milliseconds() >= deadline {
+            log("shutdown sweep left $remaining subreaper-family process(es)")
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}

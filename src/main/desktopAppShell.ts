@@ -449,9 +449,15 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
     process.argv,
     process.platform,
   );
+  let helperBackend: DesktopHelperBackend | undefined;
   let jobObjectReady: Promise<void> = Promise.resolve();
   if (process.platform === "win32") {
-    const manager = createWindowsJobObjectOwner(bundledOrResourcesDir("pty-job-owner"));
+    const manager = createWindowsJobObjectOwner(
+      bundledOrResourcesDir("pty-job-owner"),
+      process.arch,
+      // Asked per assignment, so a later fallback also returns to Rust here.
+      () => helperBackend?.jobOwnerRoot,
+    );
     desktopApp.windowsJobObjectManager = manager;
     jobObjectReady = manager.start().catch((error) => {
       console.error(
@@ -472,7 +478,7 @@ export async function prepareDesktopNativeShell(): Promise<DesktopNativeShellBoo
     );
   }
   const dirs = resolveDesktopResourceDirs();
-  const helperBackend = await resolveDesktopHelpers(
+  helperBackend = await resolveDesktopHelpers(
     dirs.backendHostPath,
     bundledOrResourcesDir(""),
     initialSettings.bloodHelpersBackend,

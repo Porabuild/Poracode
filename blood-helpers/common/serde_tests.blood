@@ -1,0 +1,75 @@
+namespace wire
+
+test "doubles use the serde_json layout" {
+    let cases = [
+        ("1.0", "1.0"), ("-0", "-0.0"), ("-0.0", "-0.0"), ("0e5", "0.0"), ("1e5", "100000.0"), ("1e15", "1000000000000000.0"),
+        ("1e16", "1e+16"), ("1234567890123456789012", "1.2345678901234568e+21"), ("0.00001", "0.00001"), ("0.000001", "1e-6"),
+        ("1.5e-7", "1.5e-7"), ("123.456", "123.456"), ("18446744073709551615", "18446744073709551615"),
+        ("18446744073709551616", "1.8446744073709552e+19"), ("-9223372036854775808", "-9223372036854775808"),
+        ("-9223372036854775809", "-9.223372036854776e+18"), ("5e-324", "5e-324"), ("1.7976931348623157e308", "1.7976931348623157e+308"),
+        ("100", "100"), ("1E2", "100.0"), ("12345678901234567.0", "1.2345678901234566e+16"), ("0.1", "0.1")
+    ]
+    for (raw, expected) in cases { assert number_text(raw) == expected }
+}
+
+test "repeated members keep the first position and the last value" {
+    let doc = document(r#"{"a":1,"b":[1.0,"\u0001é/\u007f"],"a":{"x":null,"x":true}}"#, .LastWins)?
+    assert encoded(doc.root()) == "{\"a\":{\"x\":true},\"b\":[1.0,\"\\u0001é/\u{7f}\"]}"
+    assert !unique(doc.root(), ["a"])
+    assert unique(doc.root(), ["b", "c"])
+}
+
+test "a normalized record keeps the digits of its numbers" {
+    let records: Vec<Vec<Member>> = [[Member { name: "value", shape: .Any }, Member { name: "values", shape: .MaybeList }]]
+    let out = struct_json(r#"{"values":[1.50e1,{"a":2.0,"a":94338570904413.199071e-6}],"other":1,"value":94338570904413.199071e-6}"#, records)?
+    assert out.to_str()? == r#"{"value":94338570904413.199071e-6,"values":[1.50e1,{"a":94338570904413.199071e-6}]}"#
+    assert (try struct_json(r#"{"value":1,"value":1}"#, records)).is_err()
+}
+
+priv fn item(list: std.json.DocNode, i: u64) -> std.json.DocNode from { list } { list.at(i) ?? list }
+
+test "value equality follows number representation" {
+    let doc = document(r#"[1,1.0,-0.0,0.0,{"a":1,"b":2},{"b":2,"a":1},"1",null,false,1]"#, .LastWins)?
+    assert !same(item(doc.root(), 0), item(doc.root(), 1)) && same(item(doc.root(), 2), item(doc.root(), 3)) && same(item(doc.root(), 4), item(doc.root(), 5)) && same(item(doc.root(), 0), item(doc.root(), 9))
+    assert !same(item(doc.root(), 0), item(doc.root(), 6)) && !same(item(doc.root(), 7), item(doc.root(), 8)) && same(item(doc.root(), 7), item(doc.root(), 7))
+    assert unsigned(item(doc.root(), 0)) == .Some(1) && unsigned(item(doc.root(), 1)).is_none() && unsigned(item(doc.root(), 6)).is_none()
+}
+
+test "lowercase follows word-final sigma" {
+    for (text, expected) in [("ΟΔΟΣ", "οδος"), ("ΑΣ Σ", "ας σ"), ("ΣΑ", "σα"), ("ΑΣ'Α", "ασ'α"), ("ΑΣ.", "ας."), ("STOP İ", "stop i̇")] {
+        assert lowercase(text) == expected
+    }
+}
+
+test "base64 failures name the reference decoder's symbol and offset" {
+    assert base64_decode("AAH/")? == [0u8, 1, 255] && base64_decode("")?.is_empty() && base64_decode("AA==")? == [0u8]
+    let cases = [("A", "Invalid input length: 1"), ("AA", "Invalid padding"), ("AAA", "Invalid padding"), ("AAAAA", "Invalid input length: 5"),
+        ("AB==", "Invalid last symbol 0x42 ('B') at offset 1, decoded as 0b00000001."), ("A===", "Invalid symbol 61, offset 1."),
+        ("AA=A", "Invalid symbol 61, offset 2."), ("AA\nA", "Invalid symbol 10, offset 2."), ("AAAA\n", "Invalid symbol 10, offset 4."),
+        ("A-AAAAAA", "Invalid symbol 45, offset 1."), ("AAAAAA==AA==", "Invalid symbol 61, offset 6.")]
+    for (text, expected) in cases {
+        let result = try base64_decode(text)
+        assert result.is_err()
+        if result is .Err(error) { assert error.reason == expected }
+    }
+}
+
+test "plain doubles never use an exponent" {
+    for (value, expected) in [(1.0f64, "1"), (1700000000123.456, "1700000000123.456"), (-0.5, "-0.5"), (1e21, "1000000000000000000000"), (0.000001, "0.000001")] {
+        assert float_display(value) == expected
+    }
+}
+
+test "typed requests report serde positions" {
+    let rules: Vec<Rule> = [Rule { name: "id", ty: "u64", required: true }, Rule { name: "name", ty: "str", optional: true, positional: true }]
+    let ok = typed(r#"{"id":1,"other":[],"name":null}"#, "Item", rules)?
+    assert typed_field(ok.root(), rules, "name").is_none() && typed_field(ok.root(), rules, "id").is_some()
+    let cases = [(r#"{}"#, "missing field \u{60}id\u{60} at line 1 column 2"), (r#"{"id":"x"}"#, "invalid type: string \"x\", expected u64 at line 1 column 9"),
+        (r#"{"id":1,"id":2}"#, "duplicate field \u{60}id\u{60} at line 1 column 12"), (r#"[1]"#, "invalid length 1, expected struct Item with 2 elements at line 1 column 3"),
+        (r#"{"id":-1}"#, "invalid value: integer \u{60}-1\u{60}, expected u64 at line 1 column 8"), ("5", "invalid type: integer \u{60}5\u{60}, expected struct Item at line 1 column 1")]
+    for (raw, expected) in cases {
+        let result = try typed(raw, "Item", rules)
+        assert result.is_err()
+        if result is .Err(error) { assert error.reason == expected }
+    }
+}

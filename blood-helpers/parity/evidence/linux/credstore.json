@@ -38,11 +38,11 @@
     "upstream.cli.seal_rejects_keys_that_are_not_32_bytes": 1,
     "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
   },
-  "source": "58931895a281544490c0c7843d100d6275a59868db7b35e21e880314e20c71a7",
-  "reference": "889c8122f15794a2f2708b9152d0f7160a7eb097c4b322b6f74a7fed42f7d6fc",
-  "rust": "40114179a9568d1a54f6b427a2fe71e7f46ab85c9dd0be24cbb796f344353c57",
-  "blood": "ba91bef6f6530fa3bc20027db93432312bbe8b020818f5357b6e1ab90703018a",
-  "hostd": "a6c92fdd49635e169fd824f993e48a280d2aec4d84a25b223b9c0777ac286c5b",
+  "source": "4a4ebb8179ecb46dc64356e13e23c207a14b88b315a86e14b524ed67c0aa8037",
+  "reference": "f655ff3a4d2c88ce3543f3651cdc970713b44115b03aac076b72a5104b29b47f",
+  "rust": "555ae9d1f0407848c4a50903eae202ef569940b1531bf395453a484507cbacca",
+  "blood": "65f8168b1c84acdf29f151c3169e535192b3a02b5a176394b175d38aba7866dc",
+  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
   "elf": {
     "arch": "arm64",
     "static": true

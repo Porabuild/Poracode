@@ -1,0 +1,102 @@
+namespace wire
+
+// The declared shape of a serde struct. A derived struct can be written as an
+// object, or as an array holding its fields in declaration order. Accept both
+// and re-emit the known fields as one plain object.
+@derive(Copy)
+pub enum Shape {
+    Text, MaybeText, Texts,
+    Unsigned, MaybeUnsigned,
+    MaybeFlag, MaybeNumber,
+    Any, MaybeList, TextMap,
+    Record(u64), MaybeRecord(u64), Records(u64), MaybeRecords(u64)
+}
+
+pub struct Member { pub name: str, pub shape: Shape, pub required: bool = false }
+
+// Records are referenced by index, so that a shape can contain itself.
+pub fn normalize(mut out: std.bytes.Bytes, node: std.json.DocNode, shape: Shape, records: Vec<Vec<Member>>) -> bool {
+    match shape {
+        .MaybeText | .MaybeUnsigned | .MaybeFlag | .MaybeNumber | .MaybeList | .MaybeRecord(_) | .MaybeRecords(_) => {
+            if node.is_null() { out.push_str("null"); return true }
+        },
+        _ => {}
+    }
+    match shape {
+        .Record(i) | .MaybeRecord(i) => return record(mut out, node, records[i], records),
+        .Records(i) | .MaybeRecords(i) => return elements(mut out, node, .Record(i), records),
+        .Texts => return elements(mut out, node, .Text, records),
+        _ => {}
+    }
+    let valid = match shape {
+        .Text | .MaybeText => node.is_str(),
+        .Unsigned | .MaybeUnsigned => unsigned(node).is_some(),
+        .MaybeFlag => node.is_bool(),
+        .MaybeNumber => node.is_number(),
+        .MaybeList => node.is_array(),
+        .TextMap => text_map(node),
+        _ => true
+    }
+    // The reader of the new document compares and converts numbers itself.
+    if valid { put_ordered(mut out, node, .Exact) }
+    valid
+}
+
+priv fn text_map(node: std.json.DocNode) -> bool {
+    if !node.is_object() { return false }
+    let it = node.fields()
+    while it.next(node) is .Some(entry) { if !entry.value.is_str() { return false } }
+    true
+}
+
+priv fn elements(mut out: std.bytes.Bytes, node: std.json.DocNode, shape: Shape, records: Vec<Vec<Member>>) -> bool {
+    if !node.is_array() { return false }
+    out.push_byte(91)
+    let first = true
+    let it = node.elems()
+    while it.next(node) is .Some(child) {
+        if !first { out.push_byte(44) }
+        first = false
+        if !normalize(mut out, child, shape, records) { return false }
+    }
+    out.push_byte(93)
+    true
+}
+
+priv fn record(mut out: std.bytes.Bytes, node: std.json.DocNode, members: Vec<Member>, records: Vec<Vec<Member>>) -> bool {
+    let positional = node.is_array()
+    if !positional && !node.is_object() { return false }
+    if positional && node.len() > members.len() { return false }
+    if !positional {
+        let names: Vec<str> = []
+        for member in members { names.push(member.name.clone()) }
+        if !unique(node, names.slice(0, names.len())) { return false }
+    }
+    out.push_byte(123)
+    let first = true
+    for i in 0..members.len() {
+        let name = members[i].name.clone()
+        let found = if positional { node.at(i) } else { node.get(name) }
+        let .Some(value) = found else {
+            if members[i].required { return false }
+            continue
+        }
+        if !first { out.push_byte(44) }
+        first = false
+        std.json.push_str(mut out, name)
+        out.push_byte(58)
+        if !normalize(mut out, value, members[i].shape, records) { return false }
+    }
+    out.push_byte(125)
+    true
+}
+
+// Record 0 describes the document itself.
+pub fn struct_json(bytes: [u8], records: Vec<Vec<Member>>) -> std.bytes.Bytes fails { std.json.Bad } {
+    let source = document(bytes, .LastWins)?
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    if !normalize(mut out, source.root(), .Record(0), records) {
+        fail std.json.Bad { at: 0, expected: "matching record", found: .Open }
+    }
+    out
+}

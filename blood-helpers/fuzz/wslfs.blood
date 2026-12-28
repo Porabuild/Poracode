@@ -1,0 +1,25 @@
+namespace wslfs
+
+test "accepted paths can only name entries below the root" (seed: u64, mut t: std.Tape) {
+    let pieces = ["..", ".", "/", "a", "\\", ":", "é", "...", "//", " "]
+    let path = if seed % 2 == 0 { "" } else { "s$seed" }
+    let count = t.pick(10)
+    for i in 0..count { path.push(pieces[t.pick(pieces.len())]) }
+    if (try components(path)) is .Ok(parts) {
+        assert !parts.is_empty() && !path.starts_with("/")
+        for part in parts { assert valid_name(part) }
+    } else { assert path.is_empty() || path.starts_with(".") || path.starts_with("/") || path.contains("..") || path.contains("\\") || path.contains(":") }
+}
+
+test "link targets never replay outside the root's names" (seed: u64, mut t: std.Tape) {
+    let pieces = ["/", "srv", "root", "..", "x", "/srv/root", "."]
+    let target = "/"
+    let count = t.pick(8)
+    for i in 0..count { target.push(pieces[t.pick(pieces.len())]) }
+    let result = try below(Root { fd: -1, prefixes: ["/srv/root"] }, target)
+    if result is .Ok(parts) {
+        let all = split(target)
+        assert all.len() == parts.len() + 2 && all[0] == "srv" && all[1] == "root"
+    }
+    assert (try below(Root { fd: -1, prefixes: ["/srv/root$seed"] }, "/srv/root")).is_err()
+}

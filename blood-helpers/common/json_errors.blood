@@ -7,6 +7,37 @@ pub fn quoted(s: str) -> str {
     "$tick$s$tick"
 }
 
+// Rust's debug form of a string, for the characters that occur in requests.
+// Rarer unassigned and combining characters are shown as they are.
+pub fn debug_text(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        let code: u32 = c
+        match code {
+            0 => out.push("\\0"), 9 => out.push("\\t"), 10 => out.push("\\n"), 13 => out.push("\\r"), 34 => out.push("\\\""), 92 => out.push("\\\\"),
+            _ => if shown_as_code(code) { out.push("\\u{7b}${hex_code(code)}\u{7d}") } else { out.push_char(c) }
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn hex_code(code: u32) -> str {
+    let digits = ""
+    let started = false
+    for shift in [20u32, 16, 12, 8, 4, 0] {
+        let digit = (code >> shift) & 15
+        started = started || digit > 0
+        if started { digits.push("0123456789abcdef"[digit.to_u64()..digit.to_u64() + 1].clone()) }
+    }
+    digits
+}
+
+priv fn shown_as_code(code: u32) -> bool {
+    code < 32 || (code >= 0x7f && code <= 0xa0) || code == 0xad || (code >= 0x300 && code <= 0x36f) || (code >= 0x1fff && code <= 0x200f) ||
+        (code >= 0x2028 && code <= 0x202f) || (code >= 0x205f && code <= 0x206f) || code == 0x3000 || (code >= 0xd7fc && code <= 0xf8ff) || code == 0xfeff || code >= 0xe0000
+}
+
 priv fn json_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
 
 pub fn token_at(bytes: [u8], offset: u64) -> u64 {
@@ -36,13 +67,14 @@ pub fn describe(bytes: [u8], p: Problem) -> str {
 pub fn problem(text: str, i: u64) -> Problem { Problem { message: text.clone(), offset: i } }
 
 priv fn escape_code(bytes: [u8], mut i: u64) -> u64 fails { Problem } {
+    // The four digits are read together, so a bad one is reported after them.
+    if bytes.len() - i < 4 { fail problem("EOF while parsing a string", bytes.len()) }
     let code: u64 = 0
-    for j in 0..4 {
-        if i >= bytes.len() { fail problem("EOF while parsing a string", i) }
-        let .Some(n) = std.enc.hex_nibble(bytes[i]) else { fail problem("invalid escape", i + 1) }
+    for at in i..i + 4 {
+        let .Some(n) = std.enc.hex_nibble(bytes[at]) else { fail problem("invalid escape", i + 4) }
         code = code * 16 + n.to_u64()
-        i += 1
     }
+    i += 4
     code
 }
 
@@ -184,5 +216,7 @@ priv fn check_json(bytes: [u8], mut i: u64, depth: u64) fails { Problem } {
 pub fn syntax(bytes: [u8], bad: std.json.Bad) -> Problem {
     let pos: u64 = 0
     check_json(bytes, mut pos, 0) catch { e => return e }
+    let next = token_at(bytes, pos)
+    if next < bytes.len() { return problem("trailing characters", next + 1) }
     problem("expected value", bad.at + 1)
 }

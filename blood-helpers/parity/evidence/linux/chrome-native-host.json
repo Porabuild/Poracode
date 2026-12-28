@@ -1,0 +1,48 @@
+{
+  "helper": "chrome-native-host",
+  "platform": "linux",
+  "kernel": "aarch64",
+  "arch": "arm64",
+  "hello": {
+    "helper": "poracode-chrome-native-host",
+    "helperVersion": "0.1.0",
+    "protocolVersion": 1,
+    "platform": "linux",
+    "arch": "arm64"
+  },
+  "cases": {
+    "hello": 1,
+    "hello-precedence": 2,
+    "missing-directory": 2,
+    "discovery": 1,
+    "origins": 10,
+    "development-ids": 7,
+    "requests": 19,
+    "home-directory": 2,
+    "binary-length": 6,
+    "many-bridges": 1,
+    "partial-frame": 5,
+    "oversized": 3,
+    "maximum": 2,
+    "first-frame": 2,
+    "split-frame": 1,
+    "startup-deadline": 3,
+    "upstream.host.accepts_a_frame_at_the_maximum_length": 1,
+    "upstream.host.answers_only_the_first_frame": 1,
+    "upstream.host.eof_before_a_complete_frame_exits_without_a_reply": 1,
+    "upstream.host.extension_id_env_override_admits_a_development_id": 1,
+    "upstream.host.hello_matches_the_prepare_handshake": 1,
+    "upstream.host.rejects_an_oversized_declared_length": 1,
+    "upstream.host.returns_live_bridge_tokens_newest_first": 1,
+    "upstream.host.withholds_bridges_from_other_origins_and_bad_requests": 1
+  },
+  "source": "0dae46f1f8e2bb2a9a7fb52ce7e2b260bae87cef28bf8b461b2ce28fdb27e750",
+  "reference": "df0c686d7a1085b05288fe785273373fbb3ce3b914669026689e1b13c98692bd",
+  "rust": "59f3087184059bedcada36da0337e21cb7b0bc23a81ea234efccdf2887f80b37",
+  "blood": "f3b7b5f6f1344dbc52220e7162cf767944833efd527c028d5157f8af8f1eb58b",
+  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
+  "elf": {
+    "arch": "arm64",
+    "static": true
+  }
+}

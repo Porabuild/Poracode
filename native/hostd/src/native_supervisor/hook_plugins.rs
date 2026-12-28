@@ -130,10 +130,12 @@ impl HookPlugins {
         let helpers = self.helpers.as_deref()?;
         let plugin = helpers.parent()?.join("agent-plugins").join(kind);
         let packaged = Packaged {
-            binary: helpers
-                .join("hook")
-                .join(super::mcp::mcp_relay_target_triple())
-                .join(binary_name()),
+            binary: crate::helper_backend::selected_path("hook").unwrap_or_else(|| {
+                helpers
+                    .join("hook")
+                    .join(super::mcp::mcp_relay_target_triple())
+                    .join(binary_name())
+            }),
             spec: plugin.join("hook-spec.json"),
             manifest: plugin.join("plugin.json"),
         };

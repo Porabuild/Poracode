@@ -332,7 +332,8 @@
         "write pressure": ["stream_abort"],
         "real owner": ["live"],
         "visitor cancellation and host replacement": ["disconnect", "reconnect"],
-        "channel isolation": ["concurrent", "oversized"]
+        "channel isolation": ["concurrent", "oversized"],
+        "foreign host cannot close a channel": ["foreign_close"]
       },
       "platforms": {},
       "internalFlags": {},
@@ -411,6 +412,9 @@
         "tests/relay_loopback.rs::streaming_responses_reach_the_visitor_chunked": ["streaming"],
         "tests/relay_loopback.rs::websocket_channels_forward_text_and_binary_both_ways": [
           "websocket"
+        ],
+        "tests/relay_loopback.rs::websocket_close_only_removes_the_sending_hosts_channel": [
+          "foreign_close"
         ],
         "tests/relay_loopback.rs::visitor_websocket_close_notifies_the_host": ["websocket"],
         "tests/relay_loopback.rs::host_disconnect_fails_pending_requests": ["disconnect"],
@@ -526,7 +530,10 @@
         "rename and Unicode paths": ["workflow", "changes"],
         "stage and unstage": ["workflow", "hostd.git"],
         "commit and branch lifecycle": ["workflow"],
-        "linked worktree lifecycle": ["workflow"]
+        "linked worktree lifecycle": ["workflow"],
+        "children without a console window": ["console"],
+        "home folder order without HOME": ["home-fallback"],
+        "search beyond MAX_PATH": ["deep-search"]
       },
       "platforms": {
         "links": ["darwin", "linux"],
@@ -535,7 +542,13 @@
         "upstream.watch_integration.invalidates_after_windows_discards_os_notification_details": [
           "windows"
         ],
-        "exec-chdir": ["darwin", "linux"]
+        "exec-chdir": ["darwin", "linux"],
+        "console": ["windows"],
+        "upstream.daemon_integration.windows_binary_uses_gui_subsystem_to_avoid_conhost": [
+          "windows"
+        ],
+        "deep-search": ["windows"],
+        "upstream.daemon_integration.search_finds_untracked_files_beyond_max_path": ["windows"]
       },
       "internalFlags": {
         "--cached": "argument to git ls-files",
@@ -673,6 +686,10 @@
           "hello",
           "upstream.daemon_integration.hello_handshake_reports_protocol_v5"
         ],
+        "tests/daemon_integration.rs::windows_binary_uses_gui_subsystem_to_avoid_conhost": [
+          "console",
+          "upstream.daemon_integration.windows_binary_uses_gui_subsystem_to_avoid_conhost"
+        ],
         "tests/daemon_integration.rs::unknown_flag_and_protocol_mismatch_fail_closed": [
           "usage",
           "serve-version",
@@ -705,6 +722,10 @@
           "search-ranking",
           "upstream.daemon_integration.walk_lists_symlinks_as_files_without_traversing_targets",
           "search-links"
+        ],
+        "tests/daemon_integration.rs::search_finds_untracked_files_beyond_max_path": [
+          "deep-search",
+          "upstream.daemon_integration.search_finds_untracked_files_beyond_max_path"
         ],
         "tests/daemon_integration.rs::serves_parallel_worktree_batches_and_search_indexes": [
           "batch",
@@ -807,7 +828,8 @@
         "exec-positional": 5,
         "exec-environment": 2,
         "exec-chdir": 2,
-        "watch-limit": 2
+        "watch-limit": 2,
+        "home-fallback": 4
       }
     },
     "mcp-relay": {
@@ -1754,7 +1776,8 @@
         "upstream.windows.pipe_tail_retires_while_a_descendant_holds_stderr": ["windows"],
         "windows.preopen-shutdown": ["windows"],
         "windows.failed-launch": ["windows"],
-        "windows.orphan-gap": ["windows"]
+        "windows.orphan-gap": ["windows"],
+        "upstream.posix.pty_bridge_closes_sparse_inherited_descriptors": ["darwin"]
       },
       "internalFlags": {
         "--exact": "Rust child fixture selector, not an executor CLI mode",
@@ -1767,6 +1790,9 @@
         "src/main.rs::binary_framing_is_an_opt_in_flag": ["cli", "auth.v5.flag"],
         "src/posix_runtime.rs::hmac_matches_an_independent_sha256_vector": ["auth.v5.ndjson"],
         "src/posix_runtime.rs::only_a_recorded_refusal_claims_non_admission": ["store.saturation"],
+        "src/posix_runtime.rs::cancelled_launch_gate_prevents_pty_and_pipe_exec": [
+          "store.abort-insert"
+        ],
         "src/posix_runtime.rs::spawn_echoes_on_a_pty_and_resizes": ["pty.natural"],
         "src/posix_runtime.rs::live_pty_output_extracts_osc_title_cwd_and_program_status": [
           "terminal.ndjson"
@@ -2084,6 +2110,10 @@
         "tests/posix.rs::pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss": [
           "upstream.posix.pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss"
         ],
+        "tests/posix.rs::pty_bridge_closes_sparse_inherited_descriptors": [
+          "posix.descriptors",
+          "upstream.posix.pty_bridge_closes_sparse_inherited_descriptors"
+        ],
         "tests/posix.rs::pty_bridge_spawns_streams_resizes_kills_and_reports_exit": [
           "upstream.posix.pty_bridge_spawns_streams_resizes_kills_and_reports_exit"
         ],
@@ -2276,6 +2306,1023 @@
         "cli": 10,
         "provision.invalid": 33,
         "pty.invalid": 6
+      }
+    },
+    "hook": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-hook",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 1
+        }
+      },
+      "modes": {
+        "--hello": ["hello", "arguments"],
+        "--config": ["arguments", "default-spec", "provider-specs"]
+      },
+      "commands": {
+        "protocolVersion": ["protocol", "provider-specs"],
+        "agentKind": ["identity", "provider-specs"],
+        "pluginVersion": ["provider-specs", "mapping-shape"],
+        "sessionId": ["session-paths", "provider-specs"],
+        "threadId": ["identity"],
+        "ts": ["provider-specs"],
+        "intent": ["conditions", "event-source"],
+        "extra": ["extra-fields", "conditions"]
+      },
+      "errors": {
+        "unreachable or refusing service": ["url", "http-status", "http-retry"],
+        "unusable response": ["status-line", "timeout"],
+        "missing credentials": ["credentials"],
+        "invalid mapping": ["mapping-shape"],
+        "invalid input": ["stdin"]
+      },
+      "edges": {
+        "bounded input is drained": ["stdin-limit"],
+        "static provider output": ["provider-specs", "mapping-shape"],
+        "debug output is opt-in": ["debug-gate"],
+        "Unicode case and path rules": ["conditions", "event-source"],
+        "number and object fidelity": ["extra-fields"],
+        "deadline per attempt": ["timeout"],
+        "closed error stream with debug output": ["closed-report"]
+      },
+      "platforms": {},
+      "internalFlags": {},
+      "rustTests": {
+        "tests/forwarder.rs::all_provider_specs_parse": ["provider-specs"],
+        "tests/forwarder.rs::claude_rules_match_forwarder": ["provider-specs", "conditions"],
+        "tests/forwarder.rs::codex_rules_prefer_payload_event_and_debug_gate": [
+          "provider-specs",
+          "event-source",
+          "debug-gate"
+        ],
+        "tests/forwarder.rs::commandcode_rules_match_forwarder": ["provider-specs", "conditions"],
+        "tests/forwarder.rs::copilot_rules_match_forwarder": ["provider-specs", "conditions"],
+        "tests/forwarder.rs::gemini_rules_match_forwarder_and_suppress_output": [
+          "provider-specs",
+          "conditions"
+        ],
+        "tests/forwarder.rs::grok_rules_lowercase_events_and_notifications": [
+          "provider-specs",
+          "event-source"
+        ],
+        "tests/forwarder.rs::qwen_preview_lifecycle_tracks_the_same_session": [
+          "provider-specs",
+          "conditions"
+        ],
+        "tests/forwarder.rs::qoder_rules_match_forwarder": ["provider-specs", "conditions"],
+        "tests/forwarder.rs::bounded_stdin_treats_truncation_invalid_and_empty_as_undefined": [
+          "stdin",
+          "stdin-limit"
+        ],
+        "tests/forwarder.rs::http_success_statuses_include_2xx_and_426": ["http-status"],
+        "tests/forwarder.rs::http_rejects_unterminated_or_invalid_success_lines": ["status-line"],
+        "tests/forwarder.rs::http_rejects_line_breaks_before_opening_a_connection": [
+          "url",
+          "credentials"
+        ],
+        "tests/forwarder.rs::http_retries_after_failure_then_succeeds": ["http-retry"],
+        "tests/forwarder.rs::http_gives_up_after_two_attempts": ["http-status"],
+        "tests/forwarder.rs::http_times_out_a_silent_server": ["timeout"],
+        "tests/forwarder.rs::http_rejects_https_and_invalid_urls": ["url"],
+        "tests/forwarder.rs::run_posts_envelope_with_auth_and_static_stdout": [
+          "provider-specs",
+          "credentials"
+        ],
+        "tests/forwarder.rs::run_emits_static_stdout_even_when_post_fails": ["http-status", "url"],
+        "tests/forwarder.rs::run_skips_post_without_url_or_secret_but_keeps_stdout": [
+          "url",
+          "credentials"
+        ],
+        "tests/forwarder.rs::run_accepts_nonce_fallback_and_clamps_protocol": [
+          "credentials",
+          "protocol"
+        ],
+        "tests/forwarder.rs::run_without_event_or_spec_is_a_silent_noop": [
+          "arguments",
+          "mapping-shape"
+        ],
+        "tests/forwarder.rs::run_ignores_truncated_stdin": ["stdin-limit"],
+        "tests/forwarder.rs::binary_hello_matches_prepare_contract": [
+          "hello",
+          "upstream.forwarder.binary_hello_matches_prepare_contract"
+        ],
+        "tests/forwarder.rs::binary_end_to_end_posts_and_writes_static_stdout": [
+          "provider-specs",
+          "upstream.forwarder.binary_end_to_end_posts_and_writes_static_stdout"
+        ],
+        "tests/forwarder.rs::binary_retries_and_survives_failures": [
+          "http-status",
+          "http-retry",
+          "upstream.forwarder.binary_retries_and_survives_failures"
+        ]
+      },
+      "minimumComparisons": {
+        "arguments": 18,
+        "provider-specs": 180,
+        "conditions": 171,
+        "extra-fields": 90,
+        "event-source": 20,
+        "mapping-shape": 58,
+        "status-line": 16,
+        "url": 16,
+        "stdin": 15
+      },
+      "protocol": 1
+    },
+    "chrome-native-host": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-chrome-native-host",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 1
+        }
+      },
+      "modes": {
+        "--hello": ["hello", "hello-precedence"]
+      },
+      "commands": {
+        "getBridges": ["requests", "discovery"],
+        "bridges": ["discovery", "many-bridges", "missing-directory"],
+        "version": ["requests", "discovery"],
+        "port": ["discovery"],
+        "token": ["discovery"],
+        "pid": ["discovery"]
+      },
+      "errors": {
+        "foreign origin": ["origins"],
+        "unsupported request": ["requests"],
+        "oversized frame": ["oversized"],
+        "end of input in a frame": ["partial-frame"],
+        "stalled browser": ["startup-deadline"]
+      },
+      "edges": {
+        "development extension ids": ["development-ids"],
+        "bridge directory": ["home-directory", "missing-directory"],
+        "binary frame lengths": ["binary-length", "maximum"],
+        "one frame per process": ["first-frame", "split-frame"]
+      },
+      "platforms": {},
+      "internalFlags": {},
+      "rustTests": {
+        "src/lib.rs::frame_round_trip_preserves_the_body": ["binary-length", "split-frame"],
+        "src/lib.rs::read_request_rejects_an_oversized_declaration_without_reading_its_body": [
+          "oversized"
+        ],
+        "src/lib.rs::read_request_accepts_the_maximum_length": ["maximum"],
+        "src/lib.rs::read_request_reports_eof_for_partial_frames": ["partial-frame"],
+        "src/lib.rs::bridge_requests_require_the_type_and_protocol_version": ["requests"],
+        "src/lib.rs::only_pinned_extension_origins_are_allowed": ["origins"],
+        "src/lib.rs::extension_id_overrides_are_validated_and_deduplicated": ["development-ids"],
+        "src/lib.rs::host_dir_prefers_the_override_then_the_home_directory": ["home-directory"],
+        "src/lib.rs::hello_reports_the_prepare_contract": ["hello"],
+        "src/lib.rs::run_answers_one_frame_then_stops": ["first-frame"],
+        "tests/host.rs::hello_matches_the_prepare_handshake": [
+          "hello",
+          "upstream.host.hello_matches_the_prepare_handshake"
+        ],
+        "tests/host.rs::returns_live_bridge_tokens_newest_first": [
+          "discovery",
+          "upstream.host.returns_live_bridge_tokens_newest_first"
+        ],
+        "tests/host.rs::withholds_bridges_from_other_origins_and_bad_requests": [
+          "origins",
+          "requests",
+          "upstream.host.withholds_bridges_from_other_origins_and_bad_requests"
+        ],
+        "tests/host.rs::rejects_an_oversized_declared_length": [
+          "oversized",
+          "upstream.host.rejects_an_oversized_declared_length"
+        ],
+        "tests/host.rs::accepts_a_frame_at_the_maximum_length": [
+          "maximum",
+          "upstream.host.accepts_a_frame_at_the_maximum_length"
+        ],
+        "tests/host.rs::eof_before_a_complete_frame_exits_without_a_reply": [
+          "partial-frame",
+          "upstream.host.eof_before_a_complete_frame_exits_without_a_reply"
+        ],
+        "tests/host.rs::answers_only_the_first_frame": [
+          "first-frame",
+          "upstream.host.answers_only_the_first_frame"
+        ],
+        "tests/host.rs::extension_id_env_override_admits_a_development_id": [
+          "development-ids",
+          "upstream.host.extension_id_env_override_admits_a_development_id"
+        ]
+      },
+      "minimumComparisons": {
+        "origins": 10,
+        "requests": 19,
+        "development-ids": 7,
+        "partial-frame": 5,
+        "oversized": 3,
+        "startup-deadline": 3,
+        "binary-length": 6
+      },
+      "protocol": 1
+    },
+    "wslfs": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-wslfs",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 2
+        }
+      },
+      "modes": {
+        "--hello": ["hello", "usage"],
+        "--serve-v2": ["usage", "request-types", "drain-after-eof"]
+      },
+      "commands": {
+        "home": ["home"],
+        "read": ["read", "legacy-read", "read-limit", "legacy-read-limit"],
+        "write": ["write", "legacy-write", "mtime-fence", "legacy-mtime-fence"],
+        "writeNew": ["write-new", "legacy-write-new"],
+        "mkdir": ["mkdir", "legacy-mkdir", "mkdir-recursive", "legacy-mkdir-recursive"],
+        "rm": ["rm", "legacy-rm"],
+        "rename": ["rename", "legacy-rename"],
+        "moveNoReplace": ["moveNoReplace", "legacy-moveNoReplace"],
+        "stat": ["stat", "legacy-stat"],
+        "readdir": ["readdir", "legacy-readdir", "readdir-children", "legacy-readdir-children"],
+        "find": ["find", "legacy-find", "find-options", "legacy-find-options"]
+      },
+      "errors": {
+        "unknown verb": ["unknown-verb"],
+        "invalid request": ["request-types", "positional", "malformed"],
+        "missing or relative root": ["arguments"],
+        "ENOENT EEXIST ENOTDIR EISDIR ENOTEMPTY ELOOP": [
+          "read",
+          "legacy-read",
+          "write-new",
+          "legacy-write-new",
+          "mkdir",
+          "legacy-mkdir",
+          "rm",
+          "legacy-rm",
+          "rename",
+          "legacy-rename"
+        ],
+        "ESCAPE EKIND": ["read", "legacy-read", "stat", "legacy-stat", "write", "legacy-write"],
+        "stale mtime": ["mtime-fence", "legacy-mtime-fence"],
+        "invalid base64": ["base64", "legacy-base64"]
+      },
+      "edges": {
+        "openat2 and its fallback": ["tree-state", "legacy-tree-state"],
+        "frames above one buffer": ["large-content", "legacy-large-content"],
+        "concurrent requests": ["concurrent-frames"],
+        "line limit": ["line-limit"],
+        "lines without a reply": ["silent-lines"],
+        "accepted requests outlive the input": ["drain-after-eof"],
+        "containment under renames": ["rename-storm"],
+        "names with a NUL byte": ["hidden-names"]
+      },
+      "platforms": {},
+      "internalFlags": {},
+      "rustTests": {
+        "src/service.rs::map_error_distinguishes_enotempty_from_eloop": ["rm", "legacy-rm"],
+        "src/service.rs::a_nul_byte_in_a_path_cannot_remove_the_project": ["hidden-names"],
+        "src/service.rs::exclusive_directory_move_and_bounded_scan": [
+          "moveNoReplace",
+          "legacy-moveNoReplace",
+          "find-options",
+          "legacy-find-options"
+        ],
+        "src/service.rs::read_enforces_max_bytes_limit": ["read-limit", "legacy-read-limit"],
+        "crates/poracode-paths/src/lib.rs::accepts_only_nonempty_relative_paths_without_parent_components": [
+          "read",
+          "legacy-read",
+          "stat",
+          "legacy-stat",
+          "rename",
+          "legacy-rename"
+        ],
+        "crates/poracode-paths/src/lib.rs::lexical_validation_rejects_hostile_components": [
+          "read",
+          "legacy-read",
+          "write",
+          "legacy-write",
+          "mkdir",
+          "legacy-mkdir"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::create_file_new_creates_and_writes": [
+          "write-new",
+          "legacy-write-new"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::create_file_new_refuses_existing_file": [
+          "write-new",
+          "legacy-write-new"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::create_file_new_refuses_existing_symlink": [
+          "write-new",
+          "legacy-write-new"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::create_file_new_rejects_symlinked_parent": [
+          "write-new",
+          "legacy-write-new"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::open_file_write_does_not_truncate_at_open": [
+          "mtime-fence",
+          "legacy-mtime-fence",
+          "write",
+          "legacy-write"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::open_file_write_rejects_symlink": [
+          "write",
+          "legacy-write"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::create_dir_single_and_recursive": [
+          "mkdir",
+          "legacy-mkdir",
+          "mkdir-recursive",
+          "legacy-mkdir-recursive"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::create_dir_rejects_symlinked_intermediate": [
+          "mkdir-recursive",
+          "legacy-mkdir-recursive"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::remove_file_unlinks_symlink_not_target": [
+          "rm",
+          "legacy-rm",
+          "tree-state",
+          "legacy-tree-state"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::remove_file_refuses_directory": [
+          "rm",
+          "legacy-rm"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::remove_dir_requires_empty": [
+          "rm",
+          "legacy-rm"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::remove_dir_all_never_follows_escaping_symlinks": [
+          "rm",
+          "legacy-rm",
+          "tree-state",
+          "legacy-tree-state"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::remove_dir_all_refuses_symlink_target": [
+          "rm",
+          "legacy-rm"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::a_nul_byte_never_names_the_root": [
+          "hidden-names"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::rename_within_and_across_directories": [
+          "rename",
+          "legacy-rename",
+          "tree-state",
+          "legacy-tree-state"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::rename_replaces_existing_file": [
+          "rename",
+          "legacy-rename"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::rename_refuses_symlink_source": [
+          "rename",
+          "legacy-rename",
+          "moveNoReplace",
+          "legacy-moveNoReplace"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::mutations_refuse_escaping_paths": [
+          "rename",
+          "legacy-rename",
+          "write",
+          "legacy-write",
+          "rm",
+          "legacy-rm",
+          "mkdir",
+          "legacy-mkdir"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::remove_dir_all_under_rename_storm_stays_contained": [
+          "rename-storm"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::traversal_unaffected_by_mutation_support": [
+          "readdir",
+          "legacy-readdir",
+          "find",
+          "legacy-find"
+        ],
+        "crates/poracode-paths/tests/linux_mutations.rs::contained_walk_follows_links_only_under_the_authorized_root": [
+          "read",
+          "legacy-read",
+          "stat",
+          "legacy-stat",
+          "readdir",
+          "legacy-readdir"
+        ]
+      },
+      "minimumComparisons": {
+        "request-types": 300,
+        "malformed": 200,
+        "arguments": 80,
+        "read": 50,
+        "legacy-read": 50,
+        "stat": 50,
+        "legacy-stat": 50,
+        "readdir": 50,
+        "legacy-readdir": 50,
+        "find": 50,
+        "legacy-find": 50,
+        "write": 50,
+        "legacy-write": 50,
+        "write-new": 50,
+        "legacy-write-new": 50,
+        "mkdir": 50,
+        "legacy-mkdir": 50,
+        "rm": 50,
+        "legacy-rm": 50,
+        "rename": 26,
+        "legacy-rename": 26,
+        "moveNoReplace": 26,
+        "legacy-moveNoReplace": 26,
+        "base64": 190,
+        "legacy-base64": 190
+      },
+      "protocol": 2
+    },
+    "wslexec": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-wslexec",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 1,
+          "capabilities": ["commands-v1", "watch-v1", "bridge-v1", "shared-hook-contract-v1"]
+        }
+      },
+      "modes": {
+        "--hello": ["hello"],
+        "--serve-v1": ["custody.frames", "custody.scripts", "custody.controls"],
+        "--serve-v2": ["daemon.frames", "daemon.continuity"],
+        "--daemon-v2": ["daemon.continuity"],
+        "--commands-v1": ["commands.hello", "commands.validation"],
+        "--watch-v1": ["watch.replies", "watch.framing"],
+        "--bridge-v1": ["bridge.environment", "bridge.framing"]
+      },
+      "commands": {
+        "spawn": ["custody.scripts", "custody.frames", "daemon.frames"],
+        "input": ["custody.controls", "daemon.continuity"],
+        "resize": ["custody.controls", "daemon.continuity"],
+        "close": ["custody.controls", "daemon.continuity"],
+        "shutdown": ["custody.controls", "daemon.continuity"],
+        "attach": ["daemon.continuity", "daemon.frames"],
+        "output-ack": ["daemon.continuity", "daemon.frames"],
+        "readopt": ["daemon.continuity", "daemon.frames"],
+        "collect-final": ["daemon.continuity", "daemon.frames"],
+        "renew": ["daemon.continuity", "daemon.frames"],
+        "output": ["custody.scripts", "daemon.continuity"],
+        "exited": ["custody.scripts"],
+        "retired": ["custody.scripts", "custody.controls"],
+        "retirement-unresolved": ["upstream.linux.force_close_kills_a_stubborn_sleep"],
+        "/v1/git/exec": ["commands.git", "commands.validation"],
+        "/v1/process/exec": ["commands.process", "commands.validation"],
+        "/v1/gh/version": ["commands.version"],
+        "/v1/git/batch": ["commands.batch", "commands.validation"],
+        "/v1/process/batch": ["commands.batch", "commands.batch-budget"],
+        "/v1/git/checkpoint-snapshot": ["commands.checkpoint"],
+        "/v1/forge/environment": ["commands.login"],
+        "/v1/watch/subscribe": ["watch.replies", "watch.steps"],
+        "/v1/watch/unsubscribe": ["watch.replies"],
+        "watch": ["watch.steps"],
+        "boot": ["bridge.environment"],
+        "event": ["bridge.envelopes", "bridge.hooks"],
+        "error": ["bridge.environment"],
+        "/v1/agent-event": ["bridge.envelopes", "bridge.framing"],
+        "/mcp": ["bridge.requests", "bridge.responses"]
+      },
+      "errors": {
+        "ENOEXECUTION EINVAL": ["custody.frames", "custody.controls"],
+        "EPROTOCOL": ["custody.frames", "daemon.frames"],
+        "EFENCED": ["daemon.continuity"],
+        "unframed input ends the service": [
+          "custody.frames",
+          "commands.frames",
+          "commands.mutations"
+        ],
+        "EBUSY": ["commands.busy"],
+        "EOVERFLOW": ["commands.reply-overflow"],
+        "timeouts and output limits": ["commands.process", "commands.output-limit"],
+        "EEXIST ENOENT ENOTDIR ESCAPE": ["watch.replies"],
+        "lost watch root": ["watch.losses"],
+        "exhausted watches": ["watch.limit"],
+        "watch frame limits": ["watch.framing"],
+        "EAUTH EMETHOD ENOENT": ["bridge.framing"],
+        "400 413 426": ["bridge.envelopes", "bridge.framing"],
+        "502 503 408": ["bridge.responses", "bridge.environment"],
+        "missing secret": ["bridge.environment"],
+        "malformed HTTP": ["bridge.mutations", "bridge.truncated"]
+      },
+      "edges": {
+        "launchers and daemons of both images": ["daemon.continuity"],
+        "installed hooks of both images": ["bridge.hooks"],
+        "orphans and sessions": ["commands.orphans", "custody.scripts"],
+        "end of the input": ["commands.revoked", "custody.controls", "bridge.endings"],
+        "parallel commands": ["commands.parallel"],
+        "events during bursts": ["watch.bursts"],
+        "WSL network modes": ["bridge.modes"],
+        "split packets": ["bridge.segments"],
+        "deadlines": ["bridge.deadlines"],
+        "overload": ["bridge.overload"],
+        "one upstream request": ["bridge.upstream"],
+        "output and log in one file": ["custody.file-output"],
+        "starts among exits of other commands": ["custody.together"],
+        "pipelined requests without a process": ["commands.pipelined"],
+        "a command that outlives its kill": ["commands.unkillable"]
+      },
+      "platforms": {},
+      "internalFlags": {
+        "--forge-http-stdio": "argument that identifies the forge helper in a command request",
+        "--git-path": "argument of the git processes that make a checkpoint",
+        "--is-inside-work-tree": "argument of the git processes that make a checkpoint",
+        "--quiet": "argument of the git processes that make a checkpoint",
+        "--verify": "argument of the git processes that make a checkpoint",
+        "--networking-mode": "argument of the WSL system tool that reports the network mode",
+        "--version": "fixed argument of the gh version command"
+      },
+      "rustTests": {
+        "src/bridge/mcp.rs::dispatch_forwards_authenticated_request_and_session": [
+          "bridge.upstream",
+          "bridge.requests"
+        ],
+        "src/bridge/mcp.rs::localhost_origin_only": ["bridge.framing"],
+        "src/bridge/mcp.rs::errors_are_json_and_keep_status": [
+          "bridge.responses",
+          "bridge.environment"
+        ],
+        "src/bridge.rs::validates_hook_envelopes_with_the_shared_contract": ["bridge.envelopes"],
+        "src/bridge.rs::authorization_is_exact_and_rejects_duplicate_headers": ["bridge.framing"],
+        "src/bridge.rs::protocol_numbering_handles_invalid_and_zero_values_like_bridge": [
+          "bridge.environment"
+        ],
+        "src/checkpoint.rs::validates_root_ref_and_metadata": ["commands.checkpoint-errors"],
+        "src/checkpoint.rs::normalizes_absolute_project_root_and_restricts_ref_components": [
+          "commands.checkpoint-errors",
+          "commands.checkpoint"
+        ],
+        "src/checkpoint.rs::detects_missing_git_identity_from_localized_safe_error_text": [
+          "commands.checkpoint"
+        ],
+        "src/checkpoint.rs::metadata_is_encoded_as_compact_json_trailer": ["commands.checkpoint"],
+        "src/checkpoint.rs::snapshots_worktree_without_rewriting_the_user_index_or_head": [
+          "commands.checkpoint"
+        ],
+        "src/command_server.rs::budget_includes_json_escaping": [
+          "commands.reply-overflow",
+          "commands.batch-budget"
+        ],
+        "src/command_server.rs::command_envelope_requires_complete_bounded_frames": [
+          "commands.frames",
+          "commands.mutations"
+        ],
+        "src/command_server.rs::large_request_frame_is_limited_to_the_forge_helper_contract": [
+          "commands.frames",
+          "commands.validation"
+        ],
+        "src/commands/env.rs::parses_shell_noise_and_nul_separated_entries": ["commands.login"],
+        "src/commands/env.rs::sanitizes_poracode_and_git_environment_overrides": [
+          "commands.login",
+          "commands.process"
+        ],
+        "src/commands/process.rs::a_running_child_that_leaves_the_exit_record_untouched_has_not_exited": [
+          "commands.process"
+        ],
+        "src/commands/process.rs::executes_without_a_shell_and_closes_stdin": ["commands.process"],
+        "src/commands/process.rs::writes_optional_stdin_to_the_child": ["commands.process"],
+        "src/commands/process.rs::uses_the_command_specific_output_limit": [
+          "commands.output-limit"
+        ],
+        "src/commands/process.rs::reports_deadline_and_terminates_the_process_group": [
+          "commands.process",
+          "commands.orphans"
+        ],
+        "src/commands/process.rs::reports_nonzero_exit_and_captured_output": ["commands.process"],
+        "src/commands/process.rs::returns_a_spawn_error_as_a_process_result": ["commands.process"],
+        "src/commands.rs::rejects_invalid_process_request_fields": ["commands.validation"],
+        "src/commands.rs::gh_version_uses_fixed_argument_and_requires_absolute_cwd": [
+          "commands.version",
+          "commands.validation"
+        ],
+        "src/commands.rs::larger_output_limit_is_opt_in_and_only_available_for_standalone_process_exec": [
+          "commands.validation",
+          "commands.output-limit"
+        ],
+        "src/commands.rs::batch_uses_each_requested_binary_and_validates_before_launch": [
+          "commands.batch",
+          "commands.validation"
+        ],
+        "src/commands.rs::batch_inherits_timeout_and_enforces_command_bound": [
+          "commands.batch",
+          "commands.validation"
+        ],
+        "src/commands.rs::cancellation_is_checked_before_command_validation": ["commands.revoked"],
+        "src/protocol.rs::hello_matches_client_contract": ["hello"],
+        "src/protocol.rs::parses_nested_request_envelope": ["custody.frames"],
+        "src/protocol.rs::parses_control_requests_and_version": [
+          "custody.frames",
+          "custody.controls"
+        ],
+        "src/protocol.rs::events_serialize_exact_contract_names": ["custody.scripts"],
+        "src/protocol.rs::error_response_uses_pinned_codes": ["custody.frames", "custody.controls"],
+        "src/protocol.rs::v2_hello_carries_the_executor_instance_id": ["daemon.continuity"],
+        "src/protocol.rs::v2_request_frame_names_are_pinned": ["daemon.frames"],
+        "src/protocol.rs::v2_output_event_carries_absolute_positions": ["daemon.continuity"],
+        "src/retention.rs::append_and_acknowledge_release_only_the_prefix": ["daemon.continuity"],
+        "src/retention.rs::chunks_from_reports_absolute_positions_and_respects_seams": [
+          "daemon.continuity"
+        ],
+        "src/retention.rs::gate_blocks_at_the_per_execution_cap_and_resumes_on_release": [
+          "upstream.linux.v2_retention_suspends_reads_until_acknowledged"
+        ],
+        "src/retention.rs::gate_enforces_the_daemon_cap": [
+          "upstream.linux.v2_retention_suspends_reads_until_acknowledged"
+        ],
+        "src/watch.rs::pending_samples_are_bounded_and_deadline_does_not_extend": ["watch.steps"],
+        "src/watch.rs::unsubscribe_discards_pending_refreshes": ["watch.replies", "watch.steps"],
+        "src/watch.rs::root_removal_or_rename_loses_watch": ["watch.losses"],
+        "src/watch.rs::access_noise_does_not_consume_capacity_and_overflow_requests_a_rescan": [
+          "watch.steps"
+        ],
+        "src/watch.rs::lost_events_do_not_end_the_watch_when_a_git_directory_is_gone": [
+          "watch.steps"
+        ],
+        "src/watch.rs::normalizes_absolute_posix_paths_and_rejects_relative_paths": [
+          "watch.replies"
+        ],
+        "src/watch.rs::ignores_only_matching_top_level_components": ["watch.steps"],
+        "src/watch.rs::filters_nested_build_noise_before_event_path_caps": ["watch.steps"],
+        "src/watch.rs::initial_refreshes_cover_worktree_and_git_scopes": ["watch.steps"],
+        "src/watch.rs::discovers_linked_worktree_and_common_git_directories": ["watch.steps"],
+        "src/watch.rs::rejects_arbitrary_external_gitdir_without_linked_worktree_backlink": [
+          "watch.steps"
+        ],
+        "src/watch.rs::rejects_linked_layout_with_a_backlink_to_another_worktree": ["watch.steps"],
+        "src/watch.rs::does_not_follow_out_of_root_git_directory_symlinks": ["watch.steps"],
+        "src/watch.rs::refuses_symlinked_dot_git_and_commondir_pointer_files": ["watch.steps"],
+        "tests/bridge.rs::bridge_boot_hook_auth_validation_removed_routes_and_eof_shutdown": [
+          "bridge.envelopes",
+          "bridge.upstream",
+          "upstream.bridge.bridge_boot_hook_auth_validation_removed_routes_and_eof_shutdown"
+        ],
+        "tests/bridge.rs::browser_mcp_proxy_is_bearer_guarded_and_stays_on_loopback": [
+          "bridge.envelopes",
+          "bridge.upstream",
+          "upstream.bridge.browser_mcp_proxy_is_bearer_guarded_and_stays_on_loopback"
+        ],
+        "tests/command_custody.rs::timeout_kills_detached_command_without_cancelling_siblings_and_eof_joins": [
+          "commands.orphans",
+          "commands.revoked",
+          "upstream.command_custody.timeout_kills_detached_command_without_cancelling_siblings_and_eof_joins"
+        ],
+        "tests/linux.rs::hello_line_matches_client_contract": [
+          "hello",
+          "upstream.linux.hello_line_matches_client_contract"
+        ],
+        "tests/linux.rs::pty_echo_round_trip": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.pty_echo_round_trip"
+        ],
+        "tests/linux.rs::resize_propagates_through_tiocgwinsz": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.resize_propagates_through_tiocgwinsz"
+        ],
+        "tests/linux.rs::exit_code_zero_is_reported": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.exit_code_zero_is_reported"
+        ],
+        "tests/linux.rs::exit_code_forty_two_is_reported": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.exit_code_forty_two_is_reported"
+        ],
+        "tests/linux.rs::signal_death_is_reported": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.signal_death_is_reported"
+        ],
+        "tests/linux.rs::polite_close_exits_a_cooperative_shell": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.polite_close_exits_a_cooperative_shell"
+        ],
+        "tests/linux.rs::force_close_kills_a_stubborn_sleep": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.force_close_kills_a_stubborn_sleep"
+        ],
+        "tests/linux.rs::double_fork_setsid_descendant_is_killed_and_reaped": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.double_fork_setsid_descendant_is_killed_and_reaped"
+        ],
+        "tests/linux.rs::redirected_double_fork_setsid_descendant_is_killed_and_reaped": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.redirected_double_fork_setsid_descendant_is_killed_and_reaped"
+        ],
+        "tests/linux.rs::rapid_twenty_generation_fork_chain_leaves_nothing": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.rapid_twenty_generation_fork_chain_leaves_nothing"
+        ],
+        "tests/linux.rs::retiring_another_execution_does_not_kill_an_escapee": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.retiring_another_execution_does_not_kill_an_escapee"
+        ],
+        "tests/linux.rs::a_starting_command_is_never_taken_for_an_orphan": [
+          "upstream.linux.a_starting_command_is_never_taken_for_an_orphan",
+          "custody.together"
+        ],
+        "tests/linux.rs::v2_a_starting_command_is_never_taken_for_an_orphan": [
+          "upstream.linux.v2_a_starting_command_is_never_taken_for_an_orphan",
+          "custody.together"
+        ],
+        "tests/linux.rs::retired_execution_is_dropped_and_answers_enoexecution": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.retired_execution_is_dropped_and_answers_enoexecution"
+        ],
+        "tests/linux.rs::anchor_death_leaves_the_session_leader_serving": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.anchor_death_leaves_the_session_leader_serving"
+        ],
+        "tests/linux.rs::stdin_eof_retires_everything_and_exits_zero": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.stdin_eof_retires_everything_and_exits_zero"
+        ],
+        "tests/linux.rs::shutdown_retires_everything_and_exits_zero": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.shutdown_retires_everything_and_exits_zero"
+        ],
+        "tests/linux.rs::unframed_stdin_garbage_is_host_death": [
+          "custody.frames",
+          "upstream.linux.unframed_stdin_garbage_is_host_death"
+        ],
+        "tests/linux.rs::unknown_execution_ids_are_enoexecution": [
+          "custody.controls",
+          "custody.frames",
+          "upstream.linux.unknown_execution_ids_are_enoexecution"
+        ],
+        "tests/linux.rs::spawn_failure_is_reported_without_an_execution": [
+          "custody.frames",
+          "upstream.linux.spawn_failure_is_reported_without_an_execution"
+        ],
+        "tests/linux.rs::protocol_version_mismatch_fails_closed": [
+          "custody.frames",
+          "upstream.linux.protocol_version_mismatch_fails_closed"
+        ],
+        "tests/linux.rs::v2_attach_fences_stale_connections_and_inventory_tracks_running": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_attach_fences_stale_connections_and_inventory_tracks_running"
+        ],
+        "tests/linux.rs::v2_output_positions_and_acknowledgement_release": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_output_positions_and_acknowledgement_release"
+        ],
+        "tests/linux.rs::v2_readopt_replays_partial_utf8_sequence_exactly": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_readopt_replays_partial_utf8_sequence_exactly"
+        ],
+        "tests/linux.rs::v2_readopt_replaces_on_generation_mismatch_and_host_rollback": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_readopt_replaces_on_generation_mismatch_and_host_rollback"
+        ],
+        "tests/linux.rs::v2_retention_suspends_reads_until_acknowledged": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_retention_suspends_reads_until_acknowledged"
+        ],
+        "tests/linux.rs::v2_final_record_collects_and_releases_after_ack": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_final_record_collects_and_releases_after_ack"
+        ],
+        "tests/linux.rs::v2_launcher_death_keeps_output_and_reattach_is_byte_exact": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_launcher_death_keeps_output_and_reattach_is_byte_exact"
+        ],
+        "tests/linux.rs::v2_attach_detach_soak_keeps_daemon_fds_and_memory_flat": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_attach_detach_soak_keeps_daemon_fds_and_memory_flat"
+        ],
+        "tests/linux.rs::v2_cross_version_mating_is_refused_with_eprotocol": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_cross_version_mating_is_refused_with_eprotocol"
+        ],
+        "tests/linux.rs::v2_renew_acknowledges_live_leases": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_renew_acknowledges_live_leases"
+        ],
+        "tests/linux.rs::v2_orphan_retires_at_lease_expiry_with_final_record": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_orphan_retires_at_lease_expiry_with_final_record"
+        ],
+        "tests/linux.rs::v2_reattach_and_renew_within_lease_preserves_the_execution": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_reattach_and_renew_within_lease_preserves_the_execution"
+        ],
+        "tests/linux.rs::v2_live_exit_delivers_all_output_before_exited": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_live_exit_delivers_all_output_before_exited"
+        ],
+        "tests/linux.rs::v2_lease_race_reattach_claim_survives_a_stale_expiry_decision": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_lease_race_reattach_claim_survives_a_stale_expiry_decision"
+        ],
+        "tests/linux.rs::v2_cold_start_launcher_lock_does_not_outlive_the_spawn_decision": [
+          "custody.scripts",
+          "daemon.continuity",
+          "upstream.linux.v2_cold_start_launcher_lock_does_not_outlive_the_spawn_decision"
+        ],
+        "crates/poracode-watch/src/tests.rs::drops_only_what_every_containing_root_ignores": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::a_linked_checkout_counts_only_when_it_comes_or_goes": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::registers_only_folders_that_matter": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::follows_created_moved_replaced_and_removed_folders": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::covers_a_root_inside_an_ignored_folder_even_when_recreated": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::follows_linked_checkouts_that_come_go_and_return": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::dropping_a_root_never_watches_what_it_ignored": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::one_folder_that_cannot_be_watched_does_not_cost_the_others": [
+          "watch.steps",
+          "watch.limit"
+        ],
+        "crates/poracode-watch/src/tests.rs::overlapping_roots_release_only_their_own_folders": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-watch/src/tests.rs::a_missing_root_is_an_error_and_leaves_nothing_behind": [
+          "watch.replies"
+        ],
+        "crates/poracode-paths/src/watch.rs::an_ignored_folder_ignores_everything_below_it": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-paths/src/watch.rs::project_noise_keeps_git_changes_that_matter": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-paths/src/watch.rs::build_gate_writes_are_quiet_but_similarly_named_refs_are_not": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-paths/src/watch.rs::read_only_git_activity_is_quiet_in_both_git_directories": [
+          "watch.steps",
+          "watch.bursts"
+        ],
+        "crates/poracode-paths/src/watch.rs::index_changes_are_observable_but_lock_files_are_noise": [
+          "watch.steps",
+          "watch.bursts"
+        ]
+      },
+      "minimumComparisons": {
+        "custody.frames": 600,
+        "daemon.frames": 1000,
+        "daemon.continuity": 30,
+        "custody.scripts": 16,
+        "commands.validation": 370,
+        "commands.mutations": 40,
+        "watch.replies": 280,
+        "watch.framing": 126,
+        "watch.steps": 700,
+        "watch.bursts": 24,
+        "bridge.envelopes": 700,
+        "bridge.framing": 460,
+        "bridge.truncated": 130,
+        "bridge.responses": 330,
+        "bridge.upstream": 350,
+        "bridge.mutations": 2100,
+        "bridge.modes": 14,
+        "bridge.environment": 77,
+        "bridge.hooks": 24,
+        "custody.together": 80
+      },
+      "protocol": 1
+    },
+    "service-launcher": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-service-launcher",
+          "helperVersion": "1.0.0"
+        }
+      },
+      "modes": {
+        "--version": ["version", "launches"],
+        "--run-v1": ["launches"],
+        "--run-native-v2": ["launches", "held"]
+      },
+      "commands": {
+        "PORACODE_PINNED_SERVICE_V2": ["launches"],
+        "PORACODE_BASE_DIR": ["launches"],
+        "service-startup.log": ["launches"]
+      },
+      "errors": {
+        "wrong selection": ["launches"],
+        "changed, linked or missing image": ["launches"],
+        "host that cannot start": ["launches"]
+      },
+      "edges": {
+        "verified files stay as they were": ["held"],
+        "complete exit codes": ["launches"],
+        "arguments and environment of the host": ["launches"]
+      },
+      "platforms": {},
+      "internalFlags": {
+        "--base-dir": "argument of the started server",
+        "--config": "argument of the started server",
+        "--root": "argument of the started native host"
+      },
+      "rustTests": {},
+      "minimumComparisons": {
+        "launches": 170,
+        "held": 52
+      }
+    },
+    "pty-job-owner": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-pty-job-owner",
+          "helperVersion": "1.0.0"
+        }
+      },
+      "modes": {
+        "--version": ["version", "selection"],
+        "--pty-job-v1": ["selection", "binding"]
+      },
+      "commands": {
+        "bind-v1": ["binding", "requests"],
+        "prepare-v1": ["requests", "custody"],
+        "assign-v1": ["requests", "custody"],
+        "cancel-prepared-v1": ["requests"],
+        "close-v1": ["requests", "custody"],
+        "ready-v1": ["binding"],
+        "bound-v1": ["requests"],
+        "prepared-v1": ["requests"],
+        "assigned-v1": ["custody"],
+        "cancelled-v1": ["requests"],
+        "retired-v1": ["custody", "requests"],
+        "error-v1": ["requests", "ended member"]
+      },
+      "errors": {
+        "protocol": ["requests", "mutations"],
+        "unavailable": ["requests"],
+        "unknown": ["requests"],
+        "exited": ["ended member"],
+        "refused parent": ["selection"],
+        "invalid lines": ["binding", "mutations"]
+      },
+      "edges": {
+        "whole process family": ["family"],
+        "lost parent": ["lost parent"],
+        "killed owner": ["custody"],
+        "unrelated processes survive": ["custody", "requests"]
+      },
+      "platforms": {},
+      "internalFlags": {},
+      "rustTests": {},
+      "minimumComparisons": {
+        "selection": 30,
+        "binding": 15,
+        "requests": 82,
+        "mutations": 150,
+        "custody": 3
       }
     }
   }

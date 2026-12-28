@@ -25,7 +25,21 @@ const pathsSchema = z.object({
   "git-helper": z.string(),
   "usage-scanner": z.string(),
   relay: z.string(),
+  hook: z.string(),
+  "chrome-native-host": z.string(),
+  // Only the systems that run these programs report them.
+  wslfs: z.string().optional(),
+  wslexec: z.string().optional(),
+  "service-launcher": z.string().optional(),
+  "pty-job-owner": z.string().optional(),
 });
+type Slot = keyof z.infer<typeof pathsSchema>;
+const slots = Object.keys(pathsSchema.shape) as Slot[];
+const everywhere = slots.filter((slot) => !pathsSchema.shape[slot].isOptional());
+const platformSlots: Partial<Record<NodeJS.Platform, readonly Slot[]>> = {
+  linux: ["wslfs", "wslexec"],
+  win32: ["service-launcher", "pty-job-owner"],
+};
 const replySchema = z.object({ status: experimentalRuntimeSchema, paths: pathsSchema });
 type Paths = z.infer<typeof pathsSchema>;
 
@@ -33,6 +47,8 @@ type Paths = z.infer<typeof pathsSchema>;
  * retires this launch's Blood selection, without changing the saved choice. */
 export class DesktopHelperBackend {
   private failure: ExperimentalRuntime["fallbackReason"];
+  /** Runs once, when a selection that was in use is given up. */
+  onFallback?: () => void;
   constructor(
     readonly resources: string,
     readonly requested: HelperBackend,
@@ -44,6 +60,15 @@ export class DesktopHelperBackend {
 
   get credstore() {
     return this.paths?.credstore;
+  }
+  get chromeNativeHost() {
+    return this.paths?.["chrome-native-host"];
+  }
+  /** Resource directory of the job owner, which its caller verifies again. */
+  get jobOwnerRoot() {
+    return this.paths?.["pty-job-owner"]
+      ? join(this.resources, "blood-helpers", "pty-job-owner")
+      : undefined;
   }
   get blood() {
     return this.paths !== undefined;
@@ -57,6 +82,7 @@ export class DesktopHelperBackend {
     if (!this.paths) return;
     this.paths = undefined;
     this.failure = reason;
+    this.onFallback?.();
   }
 
   configure(args: string[], env: NodeJS.ProcessEnv) {
@@ -82,6 +108,27 @@ export class DesktopHelperBackend {
   }
 }
 
+/** Every program of this system was verified and lies in the Blood bundle. */
+export function completeSet(
+  { status, paths }: z.infer<typeof replySchema>,
+  resources: string,
+  platform: NodeJS.Platform,
+) {
+  const root = join(resources, "blood-helpers");
+  return [...everywhere, ...(platformSlots[platform] ?? [])].every((slot) => {
+    const path = paths[slot];
+    if (!path || !isAbsolute(path)) return false;
+    const inside = relative(root, path);
+    return (
+      !inside.startsWith("..") &&
+      !isAbsolute(inside) &&
+      status.helpers.some(
+        (helper) => helper.helper === `poracode-${slot}` && helper.platform === platform,
+      )
+    );
+  });
+}
+
 export async function resolveDesktopHelpers(
   hostd: string,
   resources: string,
@@ -100,17 +147,12 @@ export async function resolveDesktopHelpers(
       windowsHide: true,
       encoding: "utf8",
     });
-    const { status, paths } = replySchema.parse(JSON.parse(stdout));
+    const reply = replySchema.parse(JSON.parse(stdout));
+    const { status, paths } = reply;
     if (
       status.activeBackend === "blood" &&
       status.available &&
-      status.helpers.length === 6 &&
-      Object.values(paths).every(
-        (path) =>
-          isAbsolute(path) &&
-          !relative(join(resources, "blood-helpers"), path).startsWith("..") &&
-          !isAbsolute(relative(join(resources, "blood-helpers"), path)),
-      )
+      completeSet(reply, resources, process.platform)
     ) {
       return new DesktopHelperBackend(resources, "blood", paths);
     }

@@ -47,6 +47,7 @@
     "attributes": 2,
     "intent": 1,
     "corrupt-index": 1,
+    "home-fallback": 4,
     "submodule": 3,
     "conflict": 1,
     "checkpoint-subtree": 1,
@@ -96,9 +97,9 @@
     "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": 1,
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
-  "source": "bfa721927ba16a5c4c39d23882872abb972e24a5ae94d7f9bbbea88e17eb13f7",
-  "reference": "1e1d4aed9313755e5f021b52fd5cefba16f5478bc0afe7042a0f01d5ea49245c",
-  "rust": "d30fd595311760cd47f59af2f4060648db191e0106f8e6974c4dc9c8eb7c2629",
-  "blood": "0868622155d702f00fce8812a03124f2ffc9b7fbf2d740fc8bc365c473a80f04",
-  "hostd": "5bc2c45c9bbf1dcc9cbf6bcdd8a5cb5d7488c604c37d762968d108f29bb56abe"
+  "source": "167badaf14ae1f0fde6aa8127708620656b0092e5cbefbb39fd4f935a204e6b8",
+  "reference": "add3e151861302d0a01d5a3fc366f3b7dc0a877bdfd324cd93d24c3ad3e5d141",
+  "rust": "78329064cf92af0715e7dc54457a0842dc0d997ec64e82878fbf9b26ad202efe",
+  "blood": "19e3f7f86c97615b2257cc98eeee06c870df953a8694df02a781594877f16032",
+  "hostd": "4a58e767e8a795345f4df30b46006764259927b97c1218520d28f6faf5f0e536"
 }

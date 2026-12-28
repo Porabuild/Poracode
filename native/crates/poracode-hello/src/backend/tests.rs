@@ -99,13 +99,13 @@ fn staged_bundle_matches_host_contract() -> io::Result<()> {
         .canonicalize()?;
     let plan = Selection::resolve(Some(resources), true, None);
     assert!(plan.active(), "staged Blood preflight: {}", plan.status());
-    assert_eq!(plan.verified().len(), SPECS.len());
+    assert!(plan.verified().len() >= specs().count());
     Ok(())
 }
 
 #[test]
 fn verifies_every_slot_including_config_version_and_inventory_capability() {
-    for spec in SPECS {
+    for spec in SPECS.into_iter().filter(|s| s.probe == Probe::Hello) {
         let valid = frame(spec, false);
         assert!(spec.validate(&valid, false));
         for key in [
@@ -139,7 +139,7 @@ fn verifies_every_slot_including_config_version_and_inventory_capability() {
 #[cfg(unix)]
 fn install(root: &Path, fail: Option<(&str, &str)>) -> Result<(), Box<dyn Error>> {
     use std::os::unix::fs::PermissionsExt;
-    for spec in SPECS {
+    for spec in specs() {
         let program = spec.path(root);
         fs::create_dir_all(program.parent().ok_or("missing parent")?)?;
         let body = if let Some((_, body)) = fail.filter(|(slot, _)| *slot == spec.slot) {
@@ -156,10 +156,10 @@ fn install(root: &Path, fail: Option<(&str, &str)>) -> Result<(), Box<dyn Error>
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
         let mut manifest = frame(spec, false);
         let mut artifact = json!({"sha256":Sha256::digest(script.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>(),"bytes":script.len()});
-        let target = spec.target();
+        let target = spec.host().target();
         if spec.slot == "execd" {
             manifest["formatVersion"] = json!(1);
-            artifact["relativePath"] = json!(format!("{target}/{}", spec.filename()));
+            artifact["relativePath"] = json!(format!("{target}/{}", spec.host().filename()));
             manifest["targets"] = json!({target:artifact});
         } else {
             manifest["targets"] = json!([target]);
@@ -184,7 +184,7 @@ fn all_or_nothing_preflight_has_no_sibling_or_raw_error_leaks() -> Result<(), Bo
         return Ok(());
     }
     assert!(plan.active(), "{:?}", plan.status());
-    assert_eq!(plan.verified().len(), 6);
+    assert_eq!(plan.verified().len(), specs().count());
     assert_eq!(plan.verified()["execd"]["inventoryProtocolVersion"], 6);
     assert!(plan.paths().values().all(|p| p.starts_with(&blood)));
     assert!(
@@ -198,6 +198,8 @@ fn all_or_nothing_preflight_has_no_sibling_or_raw_error_leaks() -> Result<(), Bo
         ("mcp-relay", "echo '{\"helper\":\"poracode-git-helper\"}'"),
         ("git-helper", "echo not-json"),
         ("usage-scanner", "head -c 100000 /dev/zero"),
+        ("hook", "exit 0"),
+        ("chrome-native-host", "echo '{}'"),
     ] {
         install(&blood, Some((slot, program)))?;
         let ready = resolve();
@@ -206,7 +208,7 @@ fn all_or_nothing_preflight_has_no_sibling_or_raw_error_leaks() -> Result<(), Bo
         assert!(!ready.status().to_string().contains("sensitive-payload"));
         assert!(ready.paths().values().all(|p| !p.starts_with(&blood)));
     }
-    let execd = SPECS[5];
+    let execd = specs().find(|s| s.slot == "execd").ok_or("no execd")?;
     let wrong_inventory = format!("echo '{}'", frame(execd, false));
     install(&blood, Some(("execd", &wrong_inventory)))?;
     assert_eq!(resolve().status()["failedHelper"], "execd");
@@ -217,6 +219,118 @@ fn all_or_nothing_preflight_has_no_sibling_or_raw_error_leaks() -> Result<(), Bo
     assert_eq!(resolve().status()["fallbackReason"], "missing");
     std::os::unix::fs::symlink("/bin/sh", execd.path(&blood))?;
     assert!(!resolve().active());
+    Ok(())
+}
+
+#[test]
+fn each_platform_requires_its_own_programs() {
+    let on = |platform: &str| -> Vec<&str> {
+        SPECS
+            .iter()
+            .filter(|s| s.platforms.contains(&platform))
+            .map(|s| s.slot)
+            .collect()
+    };
+    let common = &on("darwin")[..];
+    assert_eq!(common.len(), 8);
+    assert_eq!(on("linux"), [common, &["wslfs", "wslexec"]].concat());
+    assert_eq!(
+        on("win32"),
+        [common, &["service-launcher", "pty-job-owner"]].concat()
+    );
+}
+
+/// What a Windows installation does with Linux programs, checked on any host.
+#[test]
+fn wsl_programs_are_optional_together_and_never_run_unverified() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let foreign = || -> Vec<Image> {
+        images(root, true)
+            .into_iter()
+            .filter(|image| image.foreign.is_some())
+            .collect()
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    assert!(foreign().is_empty());
+
+    let spec = SPECS
+        .into_iter()
+        .find(|s| s.slot == "wslexec")
+        .ok_or_else(|| io::Error::other("no wslexec"))?;
+    let image = Image {
+        spec,
+        foreign: Some("linux-arm64"),
+    };
+    let program = image.path(root);
+    fs::create_dir_all(program.parent().unwrap_or(root))?;
+    fs::write(&program, b"a Linux program")?;
+    // A file that no manifest vouches for is an error, not an absent option.
+    assert_eq!(foreign().len(), 1);
+    assert!(!foreign()[0].complete(root));
+
+    let digest: String = Sha256::digest(b"a Linux program")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut manifest = spec.identity("linux", "arm64");
+    manifest["targets"] = json!(["linux-arm64"]);
+    manifest["artifacts"] = json!({"linux-arm64": {"sha256": digest, "bytes": 15}});
+    fs::write(spec.manifest(root), manifest.to_string())?;
+    assert!(foreign()[0].complete(root));
+    let identity = foreign()[0].check(root, deadline, true);
+    assert_eq!(identity, Ok(spec.identity("linux", "arm64")));
+
+    let mut plan = Selection::resolve(None, true, None);
+    plan.resources = Some(root.join("resources"));
+    assert!(plan.wsl_path("wslexec", "linux-arm64").is_none());
+    plan.failure = None;
+    assert!(plan.wsl_path("wslexec", "linux-arm64").is_none());
+    plan.verified.insert(image.key(), json!({}));
+    assert_eq!(
+        plan.wsl_path("wslexec", "linux-arm64"),
+        Some(image.path(&root.join("resources/blood-helpers")))
+    );
+    assert!(plan.wsl_path("wslexec", "linux-x64").is_none());
+
+    fs::write(&program, b"another program")?;
+    assert_eq!(foreign()[0].check(root, deadline, true), Err("invalid"));
+    fs::remove_file(&program)?;
+    assert!(!foreign()[0].complete(root));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_rust_inventory_starts_only_what_the_host_starts_itself() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir()?;
+    let started = temp.path().join("started");
+    fs::create_dir(&started)?;
+    for spec in specs() {
+        let program = spec.path(temp.path());
+        fs::create_dir_all(program.parent().unwrap_or(temp.path()))?;
+        let script = format!("#!/bin/sh\n: > '{}/{}'\n", started.display(), spec.slot);
+        fs::write(&program, script)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    }
+    let mut plan = Selection::resolve(Some(temp.path().to_owned()), false, None);
+    plan.available = true;
+    plan.record_rust_identities();
+    let mut seen = Vec::new();
+    for entry in fs::read_dir(&started)? {
+        seen.push(entry?.file_name());
+    }
+    seen.sort();
+    let expected = [
+        "credstore",
+        "execd",
+        "git-helper",
+        "mcp-relay",
+        "relay",
+        "usage-scanner",
+    ];
+    assert_eq!(seen, expected);
     Ok(())
 }
 

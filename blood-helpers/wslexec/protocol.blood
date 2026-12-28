@@ -1,0 +1,116 @@
+namespace wslexec
+
+priv const MAX_LINE: u64 = 16777216
+priv const INPUT_LIMIT: u64 = 4194304
+
+priv fn needed(name: str, ty: str) -> wire.Rule { wire.Rule { name: name.clone(), ty: ty.clone(), required: true } }
+
+priv fn rules_for(op: str) -> Vec<wire.Rule> {
+    match op {
+        "spawn" => [wire.Rule { name: "executionId", ty: "str", optional: true }, needed("command", "str"), wire.Rule { name: "argv", ty: "strings" },
+            needed("cwd", "str"), wire.Rule { name: "env", ty: "map" }, needed("cols", "u32"), needed("rows", "u32")],
+        "input" => [needed("executionId", "str"), needed("dataBase64", "str")],
+        "resize" => [needed("executionId", "str"), needed("cols", "u32"), needed("rows", "u32")],
+        "close" => [needed("executionId", "str"), needed("mode", "str")],
+        "attach" => [needed("protocolVersion", "u32"), needed("epoch", "u64"), needed("incarnation", "str")],
+        "output-ack" => [needed("executionId", "str"), needed("highWater", "u64")],
+        "readopt" => [needed("executionId", "str"), needed("highWater", "u64"), needed("streamGenerationId", "str")],
+        "collect-final" => [needed("executionId", "str")],
+        _ => []
+    }
+}
+
+priv fn fields_name(op: str) -> str {
+    match op { "spawn" => "SpawnFields", "input" => "InputFields", "resize" => "ResizeFields", "close" => "CloseFields", "attach" => "AttachFields",
+        "output-ack" => "OutputAckFields", "readopt" => "ReadoptFields", _ => "CollectFinalFields" }
+}
+
+priv fn operation_name(tag: Option<std.json.DocNode>, known: Vec<str>) -> str fails { wire.Invalid } {
+    let .Some(node) = tag else { fail wire.Invalid { reason: "missing field ${wire.quoted("op")}" } }
+    let .Some(op) = node.as_str() else { fail wire.value_mismatch(node, "variant identifier") }
+    if known.contains(op) { return op }
+    let names = std.text.join(known, "\u{60}, \u{60}")
+    fail wire.Invalid { reason: "unknown variant ${wire.quoted(op)}, expected one of ${wire.quoted(names)}" }
+}
+
+// Validate the operation the way an internally tagged enum is decoded: the
+// tag first, then its fields in key order.
+priv fn operation(request: std.json.DocNode, name: str, known: Vec<str>) -> str fails { wire.Invalid } {
+    if !request.is_object() { fail wire.value_mismatch(request, "internally tagged enum $name") }
+    let op = operation_name(request.get("op"), known)?
+    wire.typed_value(request, rules_for(op))?
+    op
+}
+
+// Rust also accepts a request as an array: the operation, then its fields in
+// their order. This is its usual form.
+priv fn keyed_request(request: std.json.DocNode, known: Vec<str>) -> str fails { wire.Invalid } {
+    let op = operation_name(request.at(0), known)?
+    let rules = rules_for(op)
+    let given = request.len() - 1
+    let text = "{\"op\":\"$op\""
+    for i in 0..rules.len() {
+        let .Some(item) = request.at(i + 1) else {
+            if rules[i].required { fail wire.Invalid { reason: "invalid length $i, expected struct ${fields_name(op)} with ${rules.len()} element${if rules.len() == 1 { "" } else { "s" }}" } }
+            continue
+        }
+        let field = "\"${rules[i].name}\":${std.text.from_utf8_lossy(item.raw_bytes())}"
+        let doc = std.json.Doc.parse("{$field}") catch { std.json.Bad { .. } => fail wire.value_mismatch(item, "a value") }
+        wire.typed_value(doc.root(), [wire.Rule { name: rules[i].name.clone(), ty: rules[i].ty.clone(), optional: rules[i].optional }])?
+        text.push(",$field")
+    }
+    if given > rules.len() { fail wire.Invalid { reason: "invalid length $given, expected ${rules.len()} element${if rules.len() == 1 { "" } else { "s" }} in sequence" } }
+    "$text}"
+}
+
+priv fn string_of(request: std.json.DocNode, name: str) -> str { wire_text(request.get(name)) }
+priv fn wire_text(node: Option<std.json.DocNode>) -> str { if node is .Some(found) { found.as_str() ?? "" } else { "" } }
+priv fn number_of(request: std.json.DocNode, name: str) -> u64 {
+    let .Some(node) = request.get(name) else { return 0 }
+    wire.unsigned(node) ?? 0
+}
+
+priv struct Failure { code: str, detail: str }
+priv fn invalid(detail: str) -> Failure { Failure { code: "EINVAL", detail: detail.clone() } }
+priv fn internal(detail: str) -> Failure { Failure { code: "EINTERNAL", detail: detail.clone() } }
+priv fn unknown_execution(id: str) -> Failure { Failure { code: "ENOEXECUTION", detail: "unknown execution \"$id\"" } }
+
+priv fn acknowledged(id: u64) -> str { "{\"id\":$id,\"ok\":true}" }
+priv fn succeeded(id: u64, result: str) -> str { "{\"id\":$id,\"ok\":true,\"result\":$result}" }
+priv fn failed(id: u64, failure: Failure) -> str {
+    "{\"id\":$id,\"ok\":false,\"error\":{\"code\":\"${failure.code}\",\"detail\":${std.json.encode(failure.detail)}}}"
+}
+
+priv fn hello_line() -> str {
+    "{\"arch\":\"${wire.arch()}\",\"capabilities\":[\"commands-v1\",\"watch-v1\",\"bridge-v1\",\"shared-hook-contract-v1\"],\"helper\":\"poracode-wslexec\",\"helperVersion\":\"0.1.0\",\"platform\":\"${wire.platform()}\",\"protocolVersion\":1}"
+}
+
+priv fn daemon_hello(instance: str) -> str {
+    "{\"arch\":\"${wire.arch()}\",\"executorInstanceId\":\"$instance\",\"helper\":\"poracode-wslexec\",\"helperVersion\":\"0.1.0\",\"platform\":\"${wire.platform()}\",\"protocolVersion\":2}"
+}
+
+priv fn event(kind: str, id: str, rest: str) -> str { "{\"event\":\"$kind\",\"executionId\":${std.json.encode(id)}$rest}" }
+
+priv fn output_event(id: str, bytes: [u8], position: Option<u64>) -> str {
+    let place = if position is .Some(start) { ",\"from\":$start,\"to\":${start + bytes.len()}" } else { "" }
+    event("output", id, ",\"dataBase64\":\"${std.enc.base64_str(bytes, .Standard)}\"$place")
+}
+
+priv fn exited_event(id: str, status: i32) -> str {
+    event("exited", id, if status >= 256 { ",\"signal\":${status - 256}" } else { ",\"exitCode\":$status" })
+}
+
+priv fn retired_event(id: str, proof: Proof) -> str {
+    event("retired", id, ",\"proof\":{\"reapedCount\":${proof.reaped},\"emptySinceMs\":${proof.empty_ms}}")
+}
+
+priv fn unresolved_event(id: str, detail: str) -> str { event("retirement-unresolved", id, ",\"detail\":${std.json.encode(detail)}") }
+
+priv fn trimmed_frame(line: [u8]) -> [u8] from { line } {
+    let start = wire.token_at(line, 0)
+    line[start..std.num.max(start, wire.previous_token(line, line.len()))]
+}
+
+priv fn frame_id(root: std.json.DocNode) -> Option<u64> {
+    if root.is_object() && root.get("id") is .Some(node) { wire.unsigned(node) } else { .None }
+}

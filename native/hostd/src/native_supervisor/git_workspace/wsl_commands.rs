@@ -339,7 +339,21 @@ mod connections {
     }
 
     fn start(distro: &str) -> Result<Arc<Connection>, String> {
-        let mut command = wsl_helper_command(distro, "--commands-v1")?;
+        let began = Instant::now();
+        let (command, selected) = wsl_helper_command(distro, "--commands-v1")?;
+        let opened = open(command);
+        if opened.is_ok() || !selected {
+            return opened;
+        }
+        crate::helper_backend::abandon_wsl(distro);
+        if began.elapsed() >= OPEN_TIMEOUT {
+            // The caller has waited long enough.
+            return opened;
+        }
+        open(wsl_helper_command(distro, "--commands-v1")?.0)
+    }
+
+    fn open(mut command: Command) -> Result<Arc<Connection>, String> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

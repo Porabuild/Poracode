@@ -137,7 +137,7 @@ jobs:
           xcrun notarytool submit tmp/blood.zip --wait --output-format json \
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
           node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
-      - name: Authenticode sign all six Windows binaries including execd-v1.exe
+      - name: Authenticode sign every Windows binary including execd-v1.exe
         if: inputs.release && runner.os == 'Windows'
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}

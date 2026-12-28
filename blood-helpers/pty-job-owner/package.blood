@@ -1,0 +1,13 @@
+Package {
+    name: "pty-job-owner"
+    entry: "pty_job_owner.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["pc_jo_*"]
+        common: Link { c_sources: ["job.c"] }
+    }
+}

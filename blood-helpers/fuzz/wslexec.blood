@@ -1,0 +1,46 @@
+namespace wslexec
+
+test "a checkpoint reference has exactly two safe parts" (seed: u64, mut t: std.Tape) {
+    let pieces = ["a", "/", "..", "-", "_", "é", "9", ".", " "]
+    let name = "refs/poracode/checkpoints/"
+    let count = t.pick(8)
+    for i in 0..count { name.push(pieces[t.pick(pieces.len())]) }
+    let safe = name.split("/").len() == 5 && !name.contains(".") && !name.contains(" ") && !name.contains("é")
+    assert safe || !checkpoint_reference(name)
+    assert !checkpoint_reference("refs/heads/$seed")
+}
+
+test "any bytes make a request head that fits its input" (seed: u64, mut t: std.Tape) {
+    let pieces = ["POST ", "GET", " ", "/", "/mcp", " HTTP/1.1", " HTTP/1.0", "\r\n", "\n", "\r", "a: b", "Content-Length: 5", "Transfer-Encoding: chunked", ":", "\0", "é", "x$seed"]
+    let text = ""
+    let count = t.pick(16)
+    for i in 0..count { text.push(pieces[t.pick(pieces.len())]) }
+    // A longer input cannot change a complete or a refused head.
+    let longer = try request_head("${text}x")
+    let holds = match try request_head(text) {
+        .Ok(head) => {
+            let _ = uri_of(head.target).is_some()
+            head.size <= text.len() && !head.method.is_empty() && !head.target.is_empty() && longer is .Ok(again) && again.size == head.size
+        }
+        .Err(.Malformed) => longer is .Err(.Malformed)
+        .Err(_) => true
+    }
+    assert holds
+}
+
+test "names of any bytes come back unchanged" (seed: u64, mut t: std.Tape) {
+    let pieces = [0u8, 47, 65, 0x80, 0xbe, 0xbf, 0xc3, 0xa9, 0xe2, 0x82, 0xf0, 0xf4, 0x8f, 0xff, (seed % 256).to_u8()]
+    let bytes: Vec<u8> = []
+    let count = t.pick(24)
+    for i in 0..count { bytes.push(pieces[t.pick(pieces.len())]) }
+    assert std.bytes.eq(raw_name(name_text(bytes)), bytes)
+}
+
+test "accepted private addresses are never public" (seed: u64, mut t: std.Tape) {
+    let octets = ["10", "172", "192", "168", "16", "31", "32", "0", "255", "256", "01", "", "${seed % 300}"]
+    let parts: Vec<str> = []
+    let count = 3 + t.pick(3)
+    for i in 0..count { parts.push(octets[t.pick(octets.len())].clone()) }
+    let local = parts.len() == 4 && (parts[0] == "10" || (parts[0] == "172" && parts[1] != "32") || (parts[0] == "192" && parts[1] == "168"))
+    assert local || !private_address(std.text.join(parts, "."))
+}

@@ -1,0 +1,47 @@
+namespace hook
+
+test "arguments keep the first event and the last mapping path" {
+    let opts = options(["--other", "Stop", "Later", "--config", "a", "--config=b"])
+    assert opts.event == .Some("Stop") && opts.config == .Some("b") && !opts.hello
+    assert options(["x", "--hello"]).hello
+    assert options(["--config"]).config.is_none()
+}
+
+test "ingress addresses accept only plain HTTP authorities" {
+    let .Some(plain) = address("http://127.0.0.1:47/v1/agent-event") else { assert false; return }
+    assert plain.host == "127.0.0.1" && plain.port == 47 && plain.path == "/v1/agent-event"
+    let .Some(v6) = address("http://[::1]:80") else { assert false; return }
+    assert v6.host == "::1" && v6.path == "/" && v6.authority == "[::1]:80"
+    assert address("https://127.0.0.1:1/").is_none() && address("http:///x").is_none() && address("").is_none()
+    assert (address("http://127.0.0.1/x") ?? plain).host.is_empty()
+    assert (address("http://127.0.0.1:65536/x") ?? plain).host.is_empty()
+}
+
+test "only complete success lines acknowledge an event" {
+    for line in ["HTTP/1.1 204\n", "HTTP/1.0 299 x\r\n", "HTTP/1.1 426 Upgrade\r\n"] { assert status_error(line).is_none() }
+    assert status_error("HTTP/1.1 204") == .Some("missing or oversized hook response status")
+    assert status_error("HTTP/1.1 503 x\r\n") == .Some("HTTP 503")
+    for line in ["HTTP/2 200\n", "\n", "HTTP/1.1\n", "HTTP/1.1 65536\n", "HTTP/1.1 -204\n"] {
+        assert status_error(line) == .Some("hook response was not HTTP")
+    }
+    assert status_error([255u8, 10]) == .Some("hook response timeout")
+}
+
+test "a mistyped mapping is refused as a whole" {
+    for raw in ["null", "{\"rules\":[{}]}", "{\"rules\":[[]]}", "[1]", "{\"extra\":[{\"from\":\"a\"}]}", "{\"sessionId\":null}",
+        "{\"agentKind\":\"a\",\"agentKind\":\"a\"}", "{\"rules\":[{\"intent\":\"i\",\"when\":{\"any\":[null]}}]}"] {
+        assert (try mapping(raw)).is_err()
+    }
+    let json = mapping("{\"future\":1,\"rules\":[{\"intent\":\"i\",\"event\":\"E\",\"when\":null}]}")?
+    let doc = std.json.Doc.parse_bytes(json)?
+    assert intent(doc.root(), "E", .None, false) == .Some("i")
+    assert intent(doc.root(), "e", .None, false).is_none()
+}
+
+test "string extras are limited by scalars" (seed: u64) {
+    let text = std.text.repeat("🎵é", seed + 1)
+    let count = 2 * (seed + 1)
+    assert shorten(text, .Some(count)) == text && shorten(text, .None) == text
+    let cut = shorten(text, .Some(seed))
+    assert cut.ends_with("...") && std.text.starts_with(text, cut[0..cut.len() - 3])
+}

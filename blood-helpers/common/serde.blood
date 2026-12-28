@@ -1,0 +1,253 @@
+namespace wire
+
+// Match serde_json's Value output. Integers that fit 64 bits keep their
+// digits, everything else is the shortest round-trip double with a decimal
+// point or an exponent.
+priv fn digits_and_exponent(text: str) -> (str, i64) {
+    let mark = std.bytes.find_byte(text, 0, text.len(), 101)
+    let power = if mark == text.len() { 0i64 } else { std.num.parse_i64(text[mark + 1..text.len()]) ?? 0 }
+    let mantissa = text[0..mark]
+    let point = std.bytes.find_byte(mantissa, 0, mantissa.len(), 46)
+    let digits = mantissa[0..point].clone()
+    if point < mantissa.len() { digits.push(mantissa[point + 1..mantissa.len()]) }
+    (digits, power + point.to_i64())
+}
+
+priv struct Decimal { sign: str, digits: str, point: i64 }
+
+priv fn shortest(n: f64) -> Decimal {
+    let text = ""
+    std.text.push_f64_shortest(mut text, n)
+    let sign = if text.starts_with("-") { "-" } else { "" }
+    let plain = std.text.ascii_lower_str(text[sign.len()..text.len()].clone())
+    let (raw, position) = digits_and_exponent(plain)
+    let first: u64 = 0
+    while first + 1 < raw.len() && raw.byte(first) == 48 { first += 1 }
+    let end = raw.len()
+    while end > first + 1 && raw.byte(end - 1) == 48 { end -= 1 }
+    Decimal { sign, digits: raw[first..end].clone(), point: position - first.to_i64() }
+}
+
+// Rust's Display form of a double: every digit, never an exponent.
+pub fn float_display(n: f64) -> str {
+    if n == 0.0 { return "0" }
+    let Decimal { sign, digits, point } = shortest(n)
+    let count = digits.len().to_i64()
+    if point <= 0 { return "${sign}0.${std.text.repeat("0", (0 - point).to_u64())}$digits" }
+    if point >= count { return "$sign$digits${std.text.repeat("0", (point - count).to_u64())}" }
+    "$sign${digits[0..point.to_u64()]}.${digits[point.to_u64()..digits.len()]}"
+}
+
+pub fn float_text(n: f64) -> str {
+    if n == 0.0 { return "0.0" }
+    let Decimal { sign, digits, point } = shortest(n)
+    if point > 16 || point <= -5 {
+        let power = if point > 0 { "e+${point - 1}" } else { "e${point - 1}" }
+        if digits.len() == 1 { return "$sign$digits$power" }
+        return "$sign${digits[0..1]}.${digits[1..digits.len()]}$power"
+    }
+    let text = float_display(n)
+    if point >= digits.len().to_i64() { "$text.0" } else { text }
+}
+
+// serde_json without float_roundtrip scales a truncated 64-bit significand
+// once. The result can be one unit away from the nearest double, and callers
+// see that value, so use the same steps instead of a correctly rounded parse.
+pub fn float_value(raw: str) -> f64 {
+    let significand: u64 = 0
+    let scale: i64 = 0
+    let full = false
+    let fraction = false
+    let at: u64 = if raw.starts_with("-") { 1 } else { 0 }
+    while at < raw.len() {
+        let c = raw.byte(at)
+        if c == 101 || c == 69 { break }
+        at += 1
+        if c == 46 { fraction = true; continue }
+        let digit = (c - 48).to_u64()
+        if full || significand > std.u64.MAX / 10 || (significand == std.u64.MAX / 10 && digit > std.u64.MAX % 10) {
+            full = true
+            if !fraction { scale += 1 }
+            continue
+        }
+        significand = significand * 10 + digit
+        if fraction { scale -= 1 }
+    }
+    if at < raw.len() {
+        let text = raw[at + 1..raw.len()].clone()
+        if text.starts_with("+") { text = text[1..text.len()].clone() }
+        // A saturated exponent reads as zero below, or was refused above.
+        scale += std.num.clamp(std.num.parse_i64(text) ?? -1000000, -1000000, 1000000)
+    }
+    let value = significand.to_f64()
+    while scale < -308 && value != 0.0 {
+        value = value / 1e308
+        scale += 308
+    }
+    if value != 0.0 && scale != 0 {
+        let power = std.num.parse_f64("1e${if scale < 0 { 0 - scale } else { scale }}") ?? 1.0
+        value = if scale < 0 { value / power } else { value * power }
+    }
+    if raw.starts_with("-") { 0.0 - value } else { value }
+}
+
+pub fn number_text(raw: str) -> str {
+    let integer = std.bytes.find_byte2(raw, 0, raw.len(), 46, 101) == raw.len() && !raw.contains("E") && raw != "-0"
+    if integer {
+        let unsigned: Option<u64> = try std.num.parse_u64(raw)
+        let signed: Option<i64> = try std.num.parse_i64(raw)
+        if unsigned.is_some() || signed.is_some() { return raw.clone() }
+    }
+    let value = float_value(raw)
+    if value == 0.0 { return if raw.starts_with("-") { "-0.0" } else { "0.0" } }
+    float_text(value)
+}
+
+// DocNode.get returns the last of any repeated keys. The host's grouped build
+// keeps members where they first appeared. A helper that is built on its own
+// uses serde_json's default map, which sorts them. Exact also keeps the digits
+// of each number, for a document that is still to be read.
+@derive(Copy, Eq)
+pub enum Order { Written, Sorted, Exact }
+
+pub fn put_ordered(mut out: std.bytes.Bytes, node: std.json.DocNode, order: Order) {
+    if node.is_number() && order != .Exact {
+        out.push_str(number_text(std.text.from_utf8_lossy(node.raw_bytes())))
+    } else if node.is_str() {
+        std.json.push_str(mut out, node.as_str() ?? "")
+    } else if node.is_array() {
+        out.push_byte(91)
+        let it = node.elems()
+        let first = true
+        while it.next(node) is .Some(child) {
+            if !first { out.push_byte(44) }
+            first = false
+            put_ordered(mut out, child, order)
+        }
+        out.push_byte(93)
+    } else if node.is_object() {
+        // Looking a key up in the node walks its members, so index them once.
+        let places: Map<str, u64> = Map.new()
+        let keys: Vec<str> = []
+        let values: Vec<std.json.DocNode> = []
+        let it = node.fields()
+        while it.next(node) is .Some(entry) {
+            let key = entry.key_str()
+            if places.lookup(key) is .Some(i) { values[i] = entry.value; continue }
+            places.insert(key.clone(), keys.len())
+            keys.push(key)
+            values.push(entry.value)
+        }
+        if order == .Sorted { keys.sort() }
+        out.push_byte(123)
+        for i in 0..keys.len() {
+            if i > 0 { out.push_byte(44) }
+            std.json.push_str(mut out, keys[i])
+            out.push_byte(58)
+            if places.lookup(keys[i]) is .Some(at) { put_ordered(mut out, values[at], order) }
+        }
+        out.push_byte(125)
+    } else { out.push_bytes(node.raw_bytes()) }
+}
+
+pub fn put(mut out: std.bytes.Bytes, node: std.json.DocNode) { put_ordered(mut out, node, .Written) }
+
+pub fn encoded(node: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    put(mut out, node)
+    out.to_str() ?? ""
+}
+
+pub fn encoded_sorted(node: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    put_ordered(mut out, node, .Sorted)
+    out.to_str() ?? ""
+}
+
+// serde_json compares numbers by representation: 1 and 1.0 are different,
+// while -0.0 and 0.0 are the same double.
+pub fn same(a: std.json.DocNode, b: std.json.DocNode) -> bool {
+    if a.is_number() && b.is_number() {
+        let left = number_text(std.text.from_utf8_lossy(a.raw_bytes()))
+        let right = number_text(std.text.from_utf8_lossy(b.raw_bytes()))
+        return left == right || ((left == "-0.0" || left == "0.0") && (right == "-0.0" || right == "0.0"))
+    }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            let .Some(x) = a.at(i) else { return false }
+            let .Some(y) = b.at(i) else { return false }
+            if !same(x, y) { return false }
+        }
+        return true
+    }
+    if a.is_object() && b.is_object() { return covers(a, b) && covers(b, a) }
+    if a.is_str() && b.is_str() { return a.as_str() == b.as_str() }
+    a.kind() == b.kind() && a.as_bool() == b.as_bool()
+}
+
+priv fn covers(a: std.json.DocNode, b: std.json.DocNode) -> bool {
+    let it = a.fields()
+    while it.next(a) is .Some(entry) {
+        let key = entry.key_str()
+        let .Some(left) = a.get(key) else { return false }
+        let .Some(right) = b.get(key) else { return false }
+        if !same(left, right) { return false }
+    }
+    true
+}
+
+// A derived struct refuses a repeated known field but skips unknown ones.
+pub fn unique(node: std.json.DocNode, names: [str]) -> bool {
+    let seen: Set<str> = Set.new()
+    let it = node.fields()
+    while it.next(node) is .Some(entry) {
+        let key = entry.key_str()
+        for name in names { if key == name && !seen.insert(key.clone()) { return false } }
+    }
+    true
+}
+
+pub fn unsigned(node: std.json.DocNode) -> Option<u64> {
+    if !node.is_number() { return .None }
+    let raw = std.text.from_utf8_lossy(node.raw_bytes())
+    if raw.starts_with("-") { return .None }
+    try std.num.parse_u64(raw)
+}
+
+priv fn cased(c: std.text.Char) -> bool {
+    let text = std.text.from_scalar(c)
+    std.text.lower(text) != text || std.text.upper(text) != text
+}
+
+// The marks and punctuation that a word can contain without ending it.
+priv fn case_ignorable(c: std.text.Char) -> bool {
+    if c == 0xa8 || c == 0xad || c == 0xaf || c == 0xb4 || c == 0xb7 || c == 0xb8 { return true }
+    if c == 0x2018 || c == 0x2019 || c == 0x2024 || c == 0x2027 { return true }
+    (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || "'.:^\u{60}".contains(std.text.from_scalar(c))
+}
+
+// Rust's str::to_lowercase uses the final form of a sigma that ends a word,
+// and keeps the dot of the only capital with a two-scalar lowercase.
+pub fn lowercase(source_text: str) -> str {
+    let text = source_text.replace("\u{130}", "i\u{307}")
+    if !text.contains("Σ") { return std.text.lower(text) }
+    let source: Vec<std.text.Char> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let scalar = std.text.decode_char(text, at)
+        source.push(scalar.c)
+        at += scalar.len
+    }
+    let out = ""
+    for i in 0..source.len() {
+        if source[i] != 0x3a3 { out.push(std.text.lower(std.text.from_scalar(source[i]))); continue }
+        let left = i
+        while left > 0 && case_ignorable(source[left - 1]) { left -= 1 }
+        let right = i + 1
+        while right < source.len() && case_ignorable(source[right]) { right += 1 }
+        let last = left > 0 && cased(source[left - 1]) && !(right < source.len() && cased(source[right]))
+        out.push(if last { "ς" } else { "σ" })
+    }
+    out
+}

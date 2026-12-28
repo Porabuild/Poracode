@@ -1,0 +1,21 @@
+namespace wslexec
+
+priv const USAGE: str = "usage: poracode-wslexec (--hello | --serve-v1 | --serve-v2 | --daemon-v2 | --commands-v1 | --watch-v1 | --bridge-v1)"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    provide { Kernel, childio.Input } {
+        Kernel.ignore_hangup()
+        let mode = if args.len() == 1 { args[0].clone() } else { "" }
+        match mode {
+            "--hello" => wire.emit(hello_line()),
+            "--serve-v1" => serve_front(),
+            "--serve-v2" => launch_front(),
+            "--daemon-v2" => serve_detached(),
+            "--commands-v1" => serve_commands(),
+            "--watch-v1" => serve_watches(),
+            "--bridge-v1" => serve_bridge(),
+            _ => { std.sys.Stdio.eprintln(USAGE); 2 }
+        }
+    }
+}

@@ -8,7 +8,7 @@ import subprocess as sp
 import tempfile
 
 from build import blood, compiler_env, copy_workspace
-from lab import BIN, ENTRIES, HELPERS, ROOT, SYSTEM, digest, executable, identical, require, sandbox
+from lab import BIN, ENTRIES, ROOT, SYSTEM, digest, executable, identical, require, sandbox, supported
 
 
 def main():
@@ -33,7 +33,7 @@ def main():
         # Keep Blood's store outside the staged source tree as well.
         with tempfile.TemporaryDirectory(prefix="bh-intel-store-") as cache:
             env = compiler_env(Path(cache))
-            for helper in HELPERS:
+            for helper in supported():
                 native = executable(BIN, helper)
                 foreign = executable(stage, helper)
                 require(native.is_file(), f"build {helper} for arm64 first")
@@ -47,10 +47,14 @@ def main():
                     sp.run(["lipo", merged, "-thin", arch, "-output", extract], check=True)
                     identical("extracted " + arch + " " + helper, digest(native if arch == "arm64" else foreign),
                               digest(extract))
+                    links = sp.check_output(["otool", "-L", extract], text=True)
                     if helper in ("relay-server", "execd"):
-                        links = sp.check_output(["otool", "-L", extract], text=True)
                         require("/Security.framework/" not in links,
                                 f"{helper} {arch} unexpectedly loads Security.framework")
+                    if helper in ("hook", "chrome-native-host"):
+                        # These start for every agent event and browser request.
+                        libraries = [line.split()[0] for line in links.splitlines()[1:]]
+                        identical(f"{helper} {arch} libraries", ["/usr/lib/libSystem.B.dylib"], libraries)
                     for arg in (["--hello", "--hello-v6"] if helper == "execd" else ["--hello"]):
                         expected = sp.check_output([reference, arg], cwd=root, env=runtime, timeout=15)
                         actual = sp.check_output(["/usr/bin/arch", "-" + arch, merged, arg],

@@ -934,10 +934,13 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Old artifacts: The binary fails closed with `EPROTOCOL` on a mismatched envelope `protocolVersion`; verbs absent from a revision return `EUNIMPLEMENTED`. Gap: the Rust host has no client for this protocol.
 - **Native WSL execution custody service**
   - Version constant: `native/wslexec/src/protocol.rs` `WSLEXEC_PROTOCOL_VERSION` (1, frozen), `WSLEXEC_PROTOCOL_VERSION_V2` (2, continuity)
-  - Mirrored copies / consumers: `scripts/prepare-wslexec.mjs`, `resources/wsl-helpers/wslexec/<target>/poracode-wslexec` + `manifest.json`; `native/hostd` uses only the watch mode (`git_workspace/watcher.rs`)
+  - Mirrored copies / consumers: `scripts/prepare-wslexec.mjs`, `resources/wsl-helpers/wslexec/<target>/poracode-wslexec` + `manifest.json`; `native/hostd` uses the watch mode (`git_workspace/watcher.rs`) and the command mode (`git_workspace/wsl_commands.rs`)
   - Old artifacts: The binary fails closed on a mismatched envelope `protocolVersion`. Re-adoption and output durability do not exist in v1. Gap: the Rust host has no client for the execution envelopes.
 - **Optional Blood helpers**
-  - `poracode-hostd --helper-plan-v1` checks the same six helper protocols under `resources/blood-helpers`, including both executor handshakes. The executor keeps its v1 manifest and each other manifest adds per-target sizes and SHA-256 digests of the final binaries.
+  - `poracode-hostd --helper-plan-v1` checks the same helper protocols under `resources/blood-helpers`, including both executor handshakes: eight programs on every system, plus `wslfs` and `wslexec` on Linux and the service launcher and PTY job owner on Windows. The executor, launcher and job owner keep their v1 manifests. Each other manifest adds per-target sizes and SHA-256 digests of the final binaries.
+  - The launcher and job owner have no `--hello`. They are verified by digest and their `--version` line. A Windows package can also carry the Linux `hook`, `wslfs` and `wslexec` images for WSL, verified by digest alone. Without them WSL keeps the Rust helpers. A distribution whose Blood image does not start also returns to Rust until the host ends.
+  - The desktop accepts a plan only if every program of its own system is present, so an older `poracode-hostd` selects Rust.
+  - An installed Windows service keeps the launcher recorded by digest in its registration. Pinned service images never include Blood.
   - Existing settings default to Rust. The remote-v3 settings additions are optional, and the host supplies `experimentalRuntime` only on reads and acknowledged writes. Missing or incompatible resources fall back to Rust before the supervisor starts.
 - **Native executor (`execd`)**
   - Version constant: `native/execd/src/protocol.rs` `PROTOCOL_VERSION` (5), `INVENTORY_PROTOCOL_VERSION` (6); `store.rs` `SCHEMA_VERSION` (4), readoption (5), recovery (6); `native/hostd/src/native_supervisor/execd_client.rs` `EXECD_PROTOCOL_VERSION` (5); `src/shared/contracts/execdArtifact.ts` `EXECD_MANIFEST_VERSION` (1)

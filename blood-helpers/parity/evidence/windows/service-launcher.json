@@ -1,0 +1,22 @@
+{
+  "helper": "service-launcher",
+  "platform": "windows",
+  "kernel": "ARM64",
+  "arch": "x64",
+  "hello": {
+    "helper": "poracode-service-launcher",
+    "helperVersion": "1.0.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "cases": {
+    "version": 1,
+    "launches": 172,
+    "held": 52
+  },
+  "source": "634faf374ee92deba21d96139cc816c9e2bd37c3cb1e9fac2ae443af6527aa61",
+  "reference": "47fda84d3bbe90f96d0488c709904ea40a0350f4945ce5a494426d4cfa36dc42",
+  "rust": "b3d9df9d7419f30fae9759f4460cc7316bfa6509401d81516388d2616daffb0a",
+  "blood": "ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7",
+  "hostd": "2ab37a38787ede72172fab0002256d45a8574fbc47c4e5b7db3438cc035c7a9b"
+}

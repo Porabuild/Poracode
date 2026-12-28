@@ -1220,6 +1220,8 @@ describe("BackendHostClient", () => {
         "mcp-relay": "blood/mcp",
         "git-helper": "blood/git",
         "usage-scanner": "blood/scan",
+        hook: "hook",
+        "chrome-native-host": "chrome",
         relay: "blood/relay",
       });
       const { client } = createClient(undefined, { helperBackend: backend });

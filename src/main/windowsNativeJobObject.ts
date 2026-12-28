@@ -28,15 +28,31 @@ interface ManagedHelper {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+/** `uncertain` once the kernel may already hold the backend in the job. */
+class JobHelperError extends Error {
+  constructor(
+    message: string,
+    readonly uncertain: boolean,
+  ) {
+    super(message);
+  }
+}
+
 export class NativeWindowsJobObjectManager implements WindowsJobObjectOwner {
   private readonly helpers = new Set<ManagedHelper>();
   private readonly assignTimeoutMs: number;
+  private readonly preferredPath: (() => string | undefined) | undefined;
   private isDisposed = false;
 
   constructor(
     private readonly helperPath: string,
-    options: { assignTimeoutMs?: number } = {},
+    options: {
+      assignTimeoutMs?: number;
+      /** Asked before every assignment; its helper falls back to `helperPath`. */
+      preferredPath?: () => string | undefined;
+    } = {},
   ) {
+    this.preferredPath = options.preferredPath;
     this.assignTimeoutMs = options.assignTimeoutMs ?? ASSIGN_TIMEOUT_MS;
   }
 
@@ -51,14 +67,27 @@ export class NativeWindowsJobObjectManager implements WindowsJobObjectOwner {
     if (this.isDisposed) {
       throw new Error("Windows job object owner is disposed.");
     }
+    const preferred = this.preferredPath?.();
+    if (preferred !== undefined) {
+      try {
+        return await this.assignWith(preferred, pid);
+      } catch (error) {
+        const retry = error instanceof JobHelperError && !error.uncertain;
+        if (!retry || this.isDisposed) throw error;
+        console.warn("[poracode] selected job object helper failed; using the bundled one:", error);
+      }
+    }
+    return this.assignWith(this.helperPath, pid);
+  }
 
+  private assignWith(helperPath: string, pid: number): Promise<void> {
     const nonce = randomBytes(24).toString("hex");
     const env: Record<string, string> = {};
     for (const key of ["SystemRoot", "windir"]) {
       const value = process.env[key];
       if (value !== undefined) env[key] = value;
     }
-    const child = spawn(this.helperPath, ["--pty-job-v1", nonce, String(process.pid)], {
+    const child = spawn(helperPath, ["--pty-job-v1", nonce, String(process.pid)], {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       env,
@@ -204,8 +233,9 @@ export class NativeWindowsJobObjectManager implements WindowsJobObjectOwner {
 
   private fail(helper: ManagedHelper, reason: string): void {
     const stderrTail = helper.stderrTail.trim();
-    const error = new Error(
+    const error = new JobHelperError(
       `Windows job object helper failed: ${reason}.${stderrTail ? ` ${stderrTail}` : ""}`,
+      helper.assignmentRequested,
     );
     if (helper.assignmentRequested) {
       // The kernel may already have put the backend into the job; killing the
@@ -247,15 +277,26 @@ export class NativeWindowsJobObjectManager implements WindowsJobObjectOwner {
 export function createWindowsJobObjectOwner(
   resourceRoot: string,
   arch: string = process.arch,
+  /** Resource directory of the selected experimental helper, if one is active. */
+  preferredRoot?: () => string | undefined,
 ): WindowsJobObjectOwner {
   if (arch === "x64" || arch === "arm64") {
     try {
-      const { path } = readPtyJobOwnerArtifact(
-        resourceRoot,
-        arch === "arm64" ? "win32-arm64" : "win32-x64",
-      );
+      const target = arch === "arm64" ? "win32-arm64" : "win32-x64";
+      const { path } = readPtyJobOwnerArtifact(resourceRoot, target);
       console.info("[poracode] Windows job object owner: bundled pty-job-owner helper");
-      return new NativeWindowsJobObjectManager(path);
+      return new NativeWindowsJobObjectManager(path, {
+        preferredPath: () => {
+          const root = preferredRoot?.();
+          if (root === undefined) return undefined;
+          try {
+            return readPtyJobOwnerArtifact(root, target).path;
+          } catch (error) {
+            console.warn("[poracode] selected job object helper is invalid:", error);
+            return undefined;
+          }
+        },
+      });
     } catch (error) {
       console.warn(
         "[poracode] bundled pty-job-owner helper unavailable; using the PowerShell job object helper:",

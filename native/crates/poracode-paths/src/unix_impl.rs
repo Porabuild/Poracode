@@ -63,16 +63,10 @@ fn note_openat2_result<T>(result: Result<T, rustix::io::Errno>) -> Result<T, rus
 }
 
 #[cfg(target_os = "linux")]
-fn join_components(components: &[&str]) -> CString {
-    let joined = components.join("/");
-    // Components are validated before reaching the backend: they contain no
-    // separators, colons matter only on Windows, and interior NUL cannot
-    // appear because component validation rejects empty segments. A NUL byte
-    // is impossible in practice but a poisoned input must not panic here.
-    match CString::new(joined) {
-        Ok(text) => text,
-        Err(_) => CString::new(".").unwrap_or_default(),
-    }
+fn join_components(components: &[&str]) -> Result<CString, ContainmentError> {
+    // Component validation already refuses a NUL byte. Never substitute
+    // another path here: "." would name the root itself.
+    cstring(&components.join("/"))
 }
 
 fn errno_refusal(error: rustix::io::Errno) -> ContainmentError {
@@ -113,7 +107,7 @@ fn openat2_rooted(
     oflags: OFlags,
     policy: LinkPolicy,
 ) -> Result<rustix::fd::OwnedFd, ContainmentError> {
-    let path = join_components(components);
+    let path = join_components(components)?;
     let mut resolve = ResolveFlags::BENEATH;
     if policy == LinkPolicy::Reject {
         resolve |= ResolveFlags::NO_SYMLINKS;
@@ -167,10 +161,7 @@ fn manual_walk(
     for (index, component) in components.iter().enumerate() {
         let last = index + 1 == components.len();
         let oflags = (if last { flags } else { DIRECTORY }) | OFlags::NOFOLLOW;
-        let ctext = match CString::new(*component) {
-            Ok(text) => text,
-            Err(_) => return Err(refused(Refusal::InvalidComponent)),
-        };
+        let ctext = cstring(component)?;
         let opened = rustix::fs::openat(&current, ctext.as_c_str(), oflags, Mode::empty())
             .map_err(|err| {
                 // Darwin can report ENOTDIR for a symlink opened with

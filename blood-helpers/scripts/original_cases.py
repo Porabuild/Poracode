@@ -22,6 +22,9 @@ def executable_case(helper, rust_test):
     if not rust_test.startswith("tests/") or helper == "relay-server":
         return None
     case = rust_test.removeprefix("tests/").replace(".rs::", ".")
+    # Most forwarder tests call the library that the Rust image is made of.
+    if helper == "hook" and not case.startswith("forwarder.binary_"):
+        return None
     if helper == "usage-scanner" and case != "scanner.cli_handshake_and_scan_round_trip":
         return None
     if case in LIBRARY_ONLY.get(helper, ()):

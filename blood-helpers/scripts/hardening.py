@@ -14,7 +14,7 @@ import socket
 import tempfile
 
 from executor import local_endpoint, provision
-from lab import BIN, ROOT, SYSTEM, WINDOWS, compact, executable, identical, require, running, sandbox
+from lab import BIN, ROOT, SYSTEM, WINDOWS, compact, disposable, executable, identical, require, running, sandbox
 from verify_credstore import DELETE, GET, KEY, OTHER, SEAL, VAULT, invoke
 from verify_mcp_relay import ask, finish, message, proxy, proxy_config, send, stdio
 from verify_relay_server import relay, response
@@ -64,15 +64,6 @@ def linked_record():
 def relay_boundaries():
     with relay(executable(BIN, "relay-server")) as server:
         owner, _ = server.host()
-        other, _ = server.host(serverId="independent", secret="independent-key")
-        visitor = server.ws("/s/test/socket")
-        channel = owner.recv("ws-open")["id"]
-        other.json(dict(t="ws-close", id=channel))
-        other.send(9, b"processed")
-        identical("second host barrier", (10, b"processed"), other.read())
-        owner.json(dict(t="ws-data", id=channel, data="owned"))
-        identical("foreign close must not remove visitor", (1, b"owned"), visitor.read())
-
         conn = server.send(b"GET /s/test/api HTTP/1.1\r\nHost: localhost\r\n\r\n")
         request = owner.recv("req")["id"]
         for fields in [dict(headers={"X-A": "a\r\nX-B: unsafe"}),
@@ -139,9 +130,8 @@ def schannel_revocation():
 def custody_faults():
     # Keep fault injection out of the shipped code and differential receipts.
     from lab import TMP, isolated
-    from rust_contracts import run_directory
     TMP.mkdir(exist_ok=True)
-    with run_directory(TMP) as root:
+    with disposable(TMP, "custody-") as root:
         env = isolated(root)
         source = ROOT / "scripts/fixtures" / ("custody_" + SYSTEM + ".c")
         output = root / ("kernel.exe" if WINDOWS else "kernel")

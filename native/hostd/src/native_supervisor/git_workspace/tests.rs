@@ -3385,6 +3385,38 @@ fn hooks_find_tools_from_the_login_shell_path() {
     assert_eq!(captured["PATH"], "/login/bin:/usr/bin");
 }
 
+/// `PORACODE_TEST_BLOOD_RESOURCES` names a disposable resources folder whose
+/// `poracode-wslexec` images do not start but match their manifest.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires PORACODE_TEST_WSL_DISTRO, PORACODE_WSL_HELPERS_DIR and PORACODE_TEST_BLOOD_RESOURCES"]
+fn a_selected_wsl_program_that_does_not_start_gives_way_to_rust() {
+    let distro = std::env::var("PORACODE_TEST_WSL_DISTRO").unwrap();
+    let resources = PathBuf::from(std::env::var("PORACODE_TEST_BLOOD_RESOURCES").unwrap());
+    let plan = poracode_hello::backend::Selection::resolve(Some(resources), true, None);
+    assert!(plan.active(), "{}", plan.status());
+    crate::helper_backend::activate(plan).unwrap();
+    let selected = |distro| {
+        ["linux-x64", "linux-arm64"]
+            .map(|target| crate::helper_backend::selected_wsl_path(distro, "wslexec", target))
+            .iter()
+            .all(Option::is_some)
+    };
+    assert!(selected(&distro));
+    let (code, stdout, _) = wsl_commands::run_git(
+        &distro,
+        "/",
+        &["--version".to_owned()],
+        &[],
+        &GitExecOptions::default(),
+    )
+    .expect("a connection")
+    .unwrap();
+    assert!(code.success() && stdout.starts_with("git version"));
+    assert!(!selected(&distro));
+    assert!(selected("another"));
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "requires a WSL distro named by PORACODE_TEST_WSL_DISTRO"]

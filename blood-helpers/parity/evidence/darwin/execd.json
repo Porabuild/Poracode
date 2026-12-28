@@ -99,13 +99,14 @@
     "recovery.stale": 1,
     "posix.groups": 1,
     "custody.reconciliation": 1,
-    "posix.descriptors": 1,
+    "posix.descriptors": 2,
     "custody.expiry": 1,
     "custody.handshake-limit": 1,
     "hostd.all-six": 1,
     "hostd.probe-restart": 1,
     "upstream.hello.hello_is_the_versioned_native_helper_contract": 1,
     "upstream.hello.non_windows_serve_rejects_windows_pipe_endpoints": 1,
+    "upstream.posix.pty_bridge_closes_sparse_inherited_descriptors": 1,
     "upstream.posix.pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss": 1,
     "upstream.posix.pty_bridge_spawns_streams_resizes_kills_and_reports_exit": 1,
     "upstream.posix.repeated_executor_reconnect_and_retirement": 1,
@@ -114,27 +115,27 @@
     "upstream.posix.serve_survives_client_disconnect_and_readopts_on_reconnect": 1,
     "upstream.posix.short_executor_reconnect_and_retirement": 1
   },
-  "source": "fd1c3d1c1d40577e5ffd8f0bd3911f5ecde0f7e4ee08e5ad7ac7812a9a97b425",
-  "reference": "b5a18ea42e61c3011916e2735745903a2cb891c30bc583d25686b7e437e87086",
-  "rust": "cbef1f8bbec85b705ee325e08088cad2a42f9ad10c0512bfc6569f717802a4e8",
-  "blood": "e002a59a7f5ec38e3e6067de75ac2da398739ac1f8509de302d0f27817319265",
-  "hostd": "5bc2c45c9bbf1dcc9cbf6bcdd8a5cb5d7488c604c37d762968d108f29bb56abe",
+  "source": "5cfa92a0cb16841bf3688130e0035f7e2d418dabdb0572999fb3d5964b7892c5",
+  "reference": "15dff489da071dca364b03e54658fe733b2adf7531f6aa861472ed12a8ad47ff",
+  "rust": "5a7a6cfec32eab789e33395c8a26d6442d1876ca6fe557ba63d0c1cc11f3e650",
+  "blood": "e52e62f88a8c3e1e5ad6e2857c18573a7b76843df102cc6698f9c8777e53f552",
+  "hostd": "4a58e767e8a795345f4df30b46006764259927b97c1218520d28f6faf5f0e536",
   "stack": {
     "rust": {
-      "credstore": "2396dc5c8641d769fcda90e0a354e14a82b5e6ef7739fabdb9db0fcd574f4024",
-      "usage-scanner": "022332f2367714be1a936cd659333018035e0f987692ca8ca5099fc842401299",
-      "relay-server": "960967185a3f8358e2f826e95def86cc8e60cabef706384b1d9f3c6eeea43a84",
-      "git-helper": "d30fd595311760cd47f59af2f4060648db191e0106f8e6974c4dc9c8eb7c2629",
-      "mcp-relay": "432cef88e91e48a7fd9696910b6954301e7885c62f6afa4c252404416557d8a4",
-      "execd": "cbef1f8bbec85b705ee325e08088cad2a42f9ad10c0512bfc6569f717802a4e8"
+      "credstore": "d0a2464f8819d978ba4548bcefc162c298b6abeabd638f0bebe621cb92ae030c",
+      "usage-scanner": "2a9530c37fb0cebbd8d1d5da2c38b094ce47fb1aa42ce20f44751143ea3a616f",
+      "relay-server": "47e2e9b48c111597d25e9a7ca420eb3ae40b07ae46c6325115077f2ceabbe67c",
+      "git-helper": "78329064cf92af0715e7dc54457a0842dc0d997ec64e82878fbf9b26ad202efe",
+      "mcp-relay": "75893088f87dbbabf6924e5eeb5dbe53678db9abc631b64a2fed6f11fdffa256",
+      "execd": "5a7a6cfec32eab789e33395c8a26d6442d1876ca6fe557ba63d0c1cc11f3e650"
     },
     "blood": {
       "credstore": "56f36faf18e75b3c4f4be06734566a3122270a70ac9c65c1323ab8c904fe6bb1",
-      "usage-scanner": "b529ba0162cde82c48bff77d367979d67a5341088555ebdf2d4c9a7bbc5131c4",
-      "relay-server": "e689b0e01a5c12724fdc2c30eba230747e02cc37e749d6a57354f83b310ae871",
-      "git-helper": "0868622155d702f00fce8812a03124f2ffc9b7fbf2d740fc8bc365c473a80f04",
-      "mcp-relay": "8e3e618027aea9dc027c3eafeb82099de369ce995fcff8b2a0aff7d2a7b330d0",
-      "execd": "e002a59a7f5ec38e3e6067de75ac2da398739ac1f8509de302d0f27817319265"
+      "usage-scanner": "3cbae12ee831288b97e4731b4e27d74dd2e517e5dcf77ed14917285728252965",
+      "relay-server": "cb610a0248554623faed675ef0a80fbf3ce922671509e759555fe904510685fc",
+      "git-helper": "19e3f7f86c97615b2257cc98eeee06c870df953a8694df02a781594877f16032",
+      "mcp-relay": "c957d6c7dff082bbcd7d936f63a842898a8ca4eca001bf500876ca2d2fe9fd06",
+      "execd": "e52e62f88a8c3e1e5ad6e2857c18573a7b76843df102cc6698f9c8777e53f552"
     }
   },
   "inventoryHello": {

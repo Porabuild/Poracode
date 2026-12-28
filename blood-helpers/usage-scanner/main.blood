@@ -8,7 +8,7 @@ priv fn reject(message: str) -> u8 needs { std.sys.Stdio } {
 priv fn run() -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let args = std.os.args()
     if args.contains("--hello") {
-        return wire.emit("{\"helper\":\"poracode-usage-scanner\",\"helperVersion\":\"0.1.0\",\"protocolVersion\":2,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+        return wire.emit(wire.hello("poracode-usage-scanner", "0.1.0", 2))
     }
     if !args.contains("--scan") { return reject("usage: poracode-usage-scanner --scan|--hello") }
     let raw = std.sys.Stdio.read_all_bytes(8388608) catch {

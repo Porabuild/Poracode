@@ -38,9 +38,9 @@
     "upstream.cli.seal_rejects_keys_that_are_not_32_bytes": 1,
     "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
   },
-  "source": "58931895a281544490c0c7843d100d6275a59868db7b35e21e880314e20c71a7",
-  "reference": "889c8122f15794a2f2708b9152d0f7160a7eb097c4b322b6f74a7fed42f7d6fc",
-  "rust": "2396dc5c8641d769fcda90e0a354e14a82b5e6ef7739fabdb9db0fcd574f4024",
+  "source": "4a4ebb8179ecb46dc64356e13e23c207a14b88b315a86e14b524ed67c0aa8037",
+  "reference": "f655ff3a4d2c88ce3543f3651cdc970713b44115b03aac076b72a5104b29b47f",
+  "rust": "d0a2464f8819d978ba4548bcefc162c298b6abeabd638f0bebe621cb92ae030c",
   "blood": "56f36faf18e75b3c4f4be06734566a3122270a70ac9c65c1323ab8c904fe6bb1",
-  "hostd": "5bc2c45c9bbf1dcc9cbf6bcdd8a5cb5d7488c604c37d762968d108f29bb56abe"
+  "hostd": "4a58e767e8a795345f4df30b46006764259927b97c1218520d28f6faf5f0e536"
 }

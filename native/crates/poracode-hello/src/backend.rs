@@ -18,52 +18,148 @@ const HELLO_BYTES: u64 = 64 * 1024;
 const MAX_BINARY: u64 = 64 * 1024 * 1024;
 const MAX_SETTINGS: u64 = 16 * 1024 * 1024;
 
+/// How a program of this machine identifies itself before it is used.
+#[derive(Clone, Copy, PartialEq)]
+enum Probe {
+    Hello,
+    /// Started by the task scheduler or over a private pipe. It has no
+    /// handshake, only a version line.
+    Version,
+}
+
 #[derive(Clone, Copy)]
 struct Spec {
     slot: &'static str,
     dir: &'static str,
     version: &'static str,
     protocol: u64,
+    probe: Probe,
+    platforms: &'static [&'static str],
 }
 
-const SPECS: [Spec; 6] = [
+const EVERYWHERE: &[&str] = &["darwin", "linux", "win32"];
+
+const SPECS: [Spec; 12] = [
     Spec {
         slot: "credstore",
         dir: "credstore",
         version: "0.1.0",
         protocol: 1,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
     },
     Spec {
         slot: "usage-scanner",
         dir: "wsl-helpers/usage-scanner",
         version: "0.1.0",
         protocol: 2,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
     },
     Spec {
         slot: "relay",
         dir: "relay",
         version: "0.1.0",
         protocol: 3,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
     },
     Spec {
         slot: "git-helper",
         dir: "wsl-helpers/git-helper",
         version: "0.8.7",
         protocol: 6,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
     },
     Spec {
         slot: "mcp-relay",
         dir: "wsl-helpers/mcp-relay",
         version: "0.4.0",
         protocol: 1,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
     },
     Spec {
         slot: "execd",
         dir: "execd",
         version: "0.5.0",
         protocol: 5,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
+    },
+    Spec {
+        slot: "hook",
+        dir: "wsl-helpers/hook",
+        version: "0.1.0",
+        protocol: 1,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
+    },
+    Spec {
+        slot: "chrome-native-host",
+        dir: "chrome-native-host",
+        version: "0.1.0",
+        protocol: 1,
+        probe: Probe::Hello,
+        platforms: EVERYWHERE,
+    },
+    Spec {
+        slot: "wslfs",
+        dir: "wsl-helpers/wslfs",
+        version: "0.1.0",
+        protocol: 2,
+        probe: Probe::Hello,
+        platforms: &["linux"],
+    },
+    Spec {
+        slot: "wslexec",
+        dir: "wsl-helpers/wslexec",
+        version: "0.1.0",
+        protocol: 1,
+        probe: Probe::Hello,
+        platforms: &["linux"],
+    },
+    Spec {
+        slot: "service-launcher",
+        dir: "service-launcher",
+        version: "1.0.0",
+        protocol: 1,
+        probe: Probe::Version,
+        platforms: &["win32"],
+    },
+    Spec {
+        slot: "pty-job-owner",
+        dir: "pty-job-owner",
+        version: "1.0.0",
+        protocol: 1,
+        probe: Probe::Version,
+        platforms: &["win32"],
     },
 ];
+
+/// Helpers that a Windows host copies into its WSL distributions.
+const WSL_SLOTS: [&str; 3] = ["hook", "wslfs", "wslexec"];
+const WSL_TARGETS: [&str; 2] = ["linux-x64", "linux-arm64"];
+
+/// Every selectable program, also those of other systems.
+pub fn known_slot(slot: &str) -> bool {
+    SPECS.iter().any(|spec| spec.slot == slot)
+}
+
+fn specs() -> impl Iterator<Item = Spec> {
+    SPECS
+        .into_iter()
+        .filter(|spec| spec.platforms.contains(&platform()))
+}
+
+/// One file of the installed set. `foreign` names the target of a Linux
+/// program that this host only hands to WSL and cannot run itself.
+#[derive(Clone, Copy)]
+struct Image {
+    spec: Spec,
+    foreign: Option<&'static str>,
+}
 
 fn platform() -> &'static str {
     match std::env::consts::OS {
@@ -142,9 +238,11 @@ pub fn backend_override() -> Option<bool> {
     }
 }
 
-impl Spec {
+impl Image {
     fn target(self) -> String {
-        if cfg!(target_os = "macos") && self.slot != "execd" {
+        if let Some(target) = self.foreign {
+            target.into()
+        } else if cfg!(target_os = "macos") && self.spec.slot != "execd" {
             "darwin-universal".into()
         } else {
             format!("{}-{}", platform(), arch())
@@ -152,34 +250,35 @@ impl Spec {
     }
 
     fn filename(self) -> String {
-        let stem = if self.slot == "execd" {
-            "execd-v1".to_owned()
-        } else {
-            format!("poracode-{}", self.slot)
+        let stem = match self.spec.slot {
+            "execd" => "execd-v1".to_owned(),
+            "service-launcher" => "service-launcher-v1".to_owned(),
+            slot => format!("poracode-{slot}"),
         };
-        format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+        let suffix = if self.foreign.is_some() {
+            ""
+        } else {
+            std::env::consts::EXE_SUFFIX
+        };
+        format!("{stem}{suffix}")
     }
 
     fn path(self, root: &Path) -> PathBuf {
-        root.join(self.dir)
+        root.join(self.spec.dir)
             .join(self.target())
             .join(self.filename())
     }
 
-    fn manifest(self, root: &Path) -> PathBuf {
-        root.join(self.dir).join("manifest.json")
-    }
-
-    fn protocol_key(self) -> &'static str {
-        if self.slot == "mcp-relay" {
-            "relayConfigVersion"
-        } else {
-            "protocolVersion"
+    /// The name under which the image is reported.
+    fn key(self) -> String {
+        match self.foreign {
+            Some(target) => format!("{}/{target}", self.spec.slot),
+            None => self.spec.slot.into(),
         }
     }
 
     fn complete(self, root: &Path) -> bool {
-        for path in [self.manifest(root), self.path(root)] {
+        for path in [self.spec.manifest(root), self.path(root)] {
             if !path
                 .symlink_metadata()
                 .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
@@ -200,23 +299,22 @@ impl Spec {
     }
 
     fn valid_bytes(self, root: &Path) -> bool {
-        let Some(manifest) = bounded_file(&self.manifest(root), HELLO_BYTES)
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        else {
+        let spec = self.spec;
+        let Some(manifest) = spec.read_manifest(root) else {
             return false;
         };
-        if manifest["helperVersion"] != self.version
-            || manifest[self.protocol_key()] != self.protocol
+        if manifest["helperVersion"] != spec.version
+            || manifest[spec.protocol_key()] != spec.protocol
         {
             return false;
         }
         let target = self.target();
-        let limit = if self.slot == "execd" {
+        let limit = if spec.pinned_files() {
             8 * 1024 * 1024
         } else {
             MAX_BINARY
         };
-        let record = if self.slot == "execd" {
+        let record = if spec.pinned_files() {
             let record = &manifest["targets"][&target];
             if manifest["formatVersion"] != 1
                 || record["relativePath"] != format!("{target}/{}", self.filename())
@@ -225,7 +323,7 @@ impl Spec {
             }
             record
         } else {
-            if manifest["helper"] != format!("poracode-{}", self.slot)
+            if manifest["helper"] != format!("poracode-{}", spec.slot)
                 || !manifest["targets"]
                     .as_array()
                     .is_some_and(|values| values.iter().any(|v| v == &target))
@@ -240,7 +338,7 @@ impl Spec {
         let Ok(file) = fs::File::open(self.path(root)) else {
             return false;
         };
-        // Hash in chunks so a corrupt six-file bundle cannot allocate the
+        // Hash in chunks so a corrupt bundle cannot allocate the
         // sum of all the per-file limits at startup.
         let mut reader = file.take(length + 1);
         let mut digest = Sha256::new();
@@ -264,6 +362,64 @@ impl Spec {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>()
+    }
+
+    /// A Linux program for WSL cannot introduce itself on Windows. Its bytes
+    /// are the ones that its own system verified.
+    fn check(self, root: &Path, deadline: Instant, blood: bool) -> Result<Value, &'static str> {
+        let Some(target) = self.foreign else {
+            return self.spec.probe(root, deadline, blood);
+        };
+        if !self.valid_bytes(root) {
+            return Err("invalid");
+        }
+        let (platform, arch) = target.split_once('-').ok_or("invalid")?;
+        Ok(self.spec.identity(platform, arch))
+    }
+}
+
+impl Spec {
+    fn host(self) -> Image {
+        Image {
+            spec: self,
+            foreign: None,
+        }
+    }
+
+    fn path(self, root: &Path) -> PathBuf {
+        self.host().path(root)
+    }
+
+    fn manifest(self, root: &Path) -> PathBuf {
+        root.join(self.dir).join("manifest.json")
+    }
+
+    fn read_manifest(self, root: &Path) -> Option<Value> {
+        let bytes = bounded_file(&self.manifest(root), HELLO_BYTES)?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// These manifests name a file per target instead of a helper.
+    fn pinned_files(self) -> bool {
+        self.slot == "execd" || self.probe == Probe::Version
+    }
+
+    fn protocol_key(self) -> &'static str {
+        if self.slot == "mcp-relay" {
+            "relayConfigVersion"
+        } else {
+            "protocolVersion"
+        }
+    }
+
+    fn identity(self, platform: &str, arch: &str) -> Value {
+        json!({
+            "helper": format!("poracode-{}", self.slot),
+            "helperVersion": self.version,
+            "protocolVersion": self.protocol,
+            "platform": platform,
+            "arch": arch,
+        })
     }
 
     fn validate(self, value: &Value, inventory: bool) -> bool {
@@ -334,23 +490,33 @@ impl Spec {
     }
 
     fn probe(self, root: &Path, deadline: Instant, blood: bool) -> Result<Value, &'static str> {
-        if blood && !self.valid_bytes(root) {
+        if blood && !self.host().valid_bytes(root) {
             return Err("invalid");
         }
         let path = self.path(root);
-        let hello = |inventory: bool| -> Result<Value, &'static str> {
+        let ask = |flag: &str| -> Result<std::process::Output, &'static str> {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("timeout")?;
-            let flag = if inventory { "--hello-v6" } else { "--hello" };
-            let output =
-                super::run_probe(&path, flag, HELLO_BYTES, remaining, true).map_err(|e| {
-                    if e.kind() == io::ErrorKind::TimedOut {
-                        "timeout"
-                    } else {
-                        "invalid"
-                    }
-                })?;
+            super::run_probe(&path, flag, HELLO_BYTES, remaining, true).map_err(|e| {
+                if e.kind() == io::ErrorKind::TimedOut {
+                    "timeout"
+                } else {
+                    "invalid"
+                }
+            })
+        };
+        if self.probe == Probe::Version {
+            let output = ask("--version")?;
+            let expected = format!("poracode-{} {}\n", self.slot, self.version);
+            return if output.status.success() && output.stdout == expected.as_bytes() {
+                Ok(self.identity(platform(), arch()))
+            } else {
+                Err("invalid")
+            };
+        }
+        let hello = |inventory: bool| -> Result<Value, &'static str> {
+            let output = ask(if inventory { "--hello-v6" } else { "--hello" })?;
             let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| "invalid")?;
             if !output.status.success() || !self.validate(&value, inventory) {
                 return Err("invalid");
@@ -373,7 +539,35 @@ pub struct Selection {
     requested: bool,
     available: bool,
     failure: Option<(&'static str, Option<&'static str>)>,
-    verified: BTreeMap<&'static str, Value>,
+    verified: BTreeMap<String, Value>,
+}
+
+/// Everything this installation must hold. Linux programs for WSL are part of
+/// it only when the package has them: another package leaves WSL to Rust.
+fn images(root: &Path, with_wsl: bool) -> Vec<Image> {
+    let mut images: Vec<_> = specs().map(Spec::host).collect();
+    if with_wsl {
+        for spec in SPECS.into_iter().filter(|s| WSL_SLOTS.contains(&s.slot)) {
+            let manifest = spec.read_manifest(root).unwrap_or_default();
+            let listed = |target: &str| {
+                manifest["targets"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item == target))
+            };
+            images.extend(
+                WSL_TARGETS
+                    .into_iter()
+                    .map(|target| Image {
+                        spec,
+                        foreign: Some(target),
+                    })
+                    .filter(|image| {
+                        listed(&image.target()) || image.path(root).symlink_metadata().is_ok()
+                    }),
+            );
+        }
+    }
+    images
 }
 
 impl Selection {
@@ -400,9 +594,10 @@ impl Selection {
             }
             return result;
         };
-        if let Some(spec) = SPECS.into_iter().find(|s| !s.complete(&root)) {
+        let installed = images(&root, cfg!(windows));
+        if let Some(image) = installed.iter().find(|image| !image.complete(&root)) {
             if requested {
-                result.fallback("missing", Some(spec.slot));
+                result.fallback("missing", Some(image.spec.slot));
             }
             return result;
         }
@@ -414,49 +609,58 @@ impl Selection {
             result.fallback(reason, None);
             return result;
         }
-        result.verify(&root, true);
+        result.verify(&root, installed, true);
         if !result.active() {
             result.verified.clear();
         }
         result
     }
 
-    /// Only side-by-side builds need the active Rust inventory. Rust probe
-    /// failures remain optional here: the normal required-slot checks still
-    /// apply, and a missing optional tool cannot block startup.
+    /// Only side-by-side builds need the active Rust inventory, and only of
+    /// the programs that this host starts itself. Rust probe failures remain
+    /// optional here: the normal required-slot checks still apply, and a
+    /// missing optional tool cannot block startup.
     pub fn record_rust_identities(&mut self) {
         if !self.active()
             && (self.available || self.requested)
             && !crate::launch::pinned_service()
             && let Some(root) = self.resources.clone()
         {
-            self.verify(&root, false);
+            let started = specs().filter(|spec| {
+                crate::launch::OVERRIDES
+                    .iter()
+                    .any(|(_, slot)| *slot == spec.slot)
+            });
+            self.verify(&root, started.map(Spec::host).collect(), false);
         }
     }
 
-    fn verify(&mut self, root: &Path, blood: bool) {
-        // Six fixed workers share one deadline, including the second executor probe.
+    fn verify(&mut self, root: &Path, images: Vec<Image>, blood: bool) {
+        // One worker for each file of a fixed set shares one deadline, including the second executor probe.
         // Join every child and worker before a credential or custody operation can start.
         let deadline = Instant::now() + TIMEOUT;
         std::thread::scope(|scope| {
-            let workers = SPECS.map(|spec| {
-                (
-                    spec.slot,
-                    std::thread::Builder::new()
-                        .spawn_scoped(scope, move || spec.probe(root, deadline, blood)),
-                )
-            });
-            for (slot, worker) in workers {
+            let workers: Vec<_> = images
+                .into_iter()
+                .map(|image| {
+                    (
+                        image,
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, move || image.check(root, deadline, blood)),
+                    )
+                })
+                .collect();
+            for (image, worker) in workers {
                 match worker
                     .ok()
                     .and_then(|w| w.join().ok())
                     .unwrap_or(Err("invalid"))
                 {
                     Ok(hello) => {
-                        self.verified.insert(slot, hello);
+                        self.verified.insert(image.key(), hello);
                     }
                     Err(reason) if blood && self.failure.is_none() => {
-                        self.fallback(reason, Some(slot))
+                        self.fallback(reason, Some(image.spec.slot))
                     }
                     Err(_) => {}
                 }
@@ -482,7 +686,7 @@ impl Selection {
     }
 
     pub fn path(&self, slot: &str) -> Option<PathBuf> {
-        let spec = SPECS.iter().find(|s| s.slot == slot)?;
+        let spec = specs().find(|s| s.slot == slot)?;
         let resources = self.resources.as_deref()?;
         Some(if self.active() {
             spec.path(&resources.join("blood-helpers"))
@@ -491,14 +695,28 @@ impl Selection {
         })
     }
 
+    /// A verified Linux program for a WSL distribution. None leaves the
+    /// distribution with its Rust helper.
+    pub fn wsl_path(&self, slot: &str, target: &str) -> Option<PathBuf> {
+        if !self.active() || !self.verified.contains_key(&format!("{slot}/{target}")) {
+            return None;
+        }
+        let spec = SPECS.into_iter().find(|s| s.slot == slot)?;
+        let target = WSL_TARGETS.into_iter().find(|known| *known == target)?;
+        let image = Image {
+            spec,
+            foreign: Some(target),
+        };
+        Some(image.path(&self.resources.as_deref()?.join("blood-helpers")))
+    }
+
     pub fn paths(&self) -> BTreeMap<&'static str, PathBuf> {
-        SPECS
-            .iter()
+        specs()
             .filter_map(|s| Some((s.slot, self.path(s.slot)?)))
             .collect()
     }
 
-    pub fn verified(&self) -> &BTreeMap<&'static str, Value> {
+    pub fn verified(&self) -> &BTreeMap<String, Value> {
         &self.verified
     }
 
@@ -508,7 +726,7 @@ impl Selection {
             .verified
             .iter()
             .map(|(slot, v)| {
-                let protocol = if *slot == "mcp-relay" {
+                let protocol = if slot == "mcp-relay" {
                     &v["relayConfigVersion"]
                 } else {
                     &v["protocolVersion"]

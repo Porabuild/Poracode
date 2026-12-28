@@ -1,0 +1,14 @@
+Package {
+    name: "hook"
+    entry: "hook.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Fs, .Clock]
+    ffi: Ffi {
+        symbols: ["pc_hook_connect", "pc_hook_send", "pc_hook_recv", "pc_hook_close", "pc_hook_program"]
+        common: Link { c_sources: ["loopback.c"] }
+        windows: Link { libs: ["ws2_32"] }
+    }
+}

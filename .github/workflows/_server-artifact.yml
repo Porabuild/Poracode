@@ -381,7 +381,7 @@ jobs:
         if: inputs.channel == 'nightly'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: blood-helpers-${{ matrix.name == 'linux' && 'linux-*' || matrix.name == 'windows' && 'win32-x64' || 'darwin-universal' }}
+          pattern: blood-helpers-${{ matrix.name == 'linux' && 'linux-*' || matrix.name == 'windows' && '{win32-x64,linux-x64,linux-arm64}' || 'darwin-universal' }}
           merge-multiple: true
           path: tmp/blood-archives
       - name: Stage Blood alongside Rust

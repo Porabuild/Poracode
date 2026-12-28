@@ -1,0 +1,464 @@
+namespace wslexec
+
+// One loop owns all custody state. Version 1 speaks over standard input and
+// output and retires everything when they close. Version 2 outlives its
+// connections. Retirement waits inside the loop, so terminals, exits and
+// requests stay serviced while it does.
+priv const RETIRE_MS: u64 = 2000
+priv const DRAIN_MS: u64 = 2000
+priv const EMPTY_MS: u64 = 50
+priv const POLITE_MS: u64 = 150
+priv const FLIGHT_LIMIT: u64 = 1048576
+
+@derive(Copy)
+priv enum Job { Polite(u64), Force(u64), Expire(u64) }
+
+@derive(Copy)
+priv struct Charge { end: u64, bytes: u64 }
+
+priv struct Daemon {
+    custody: Custody,
+    notices: i64,
+    jobs: std.VecDeque<Job> = std.VecDeque.new<Job>(),
+    scanned: u64 = 0,
+    // The exit status, once the owner asked to stop.
+    closing: Option<u8> = .None,
+    scratch: Vec<u8> = Vec.filled<u8>(READ_CHUNK, 0),
+    reader: childio.LineReader = childio.LineReader.new(),
+    output: Terminal = Terminal { out: Outbox { fd: -1 }, step: 0 },
+    charges: std.VecDeque<Charge> = std.VecDeque.new<Charge>(),
+    in_flight: u64 = 0,
+    // Version 2 state. Unused by a daemon on standard input and output.
+    detached: bool = false,
+    links: Links = Links {}
+}
+
+priv fn write_front(mut d: Daemon, line: str) { send(mut d.output.out, line) }
+
+priv fn flush_front(mut d: Daemon) needs { Kernel } {
+    let step = d.output.step
+    drain(mut d.output.out, step)
+    while d.charges.front() is .Some(charge) {
+        if charge.end > d.output.out.total && !d.output.out.dead { break }
+        d.in_flight -= charge.bytes
+        let _ = d.charges.pop_front()
+    }
+}
+
+priv fn close_terminal(mut d: Daemon, i: u64) {
+    d.custody.running[i].open = false
+    d.custody.running[i].input = std.bytes.Bytes.new()
+    d.custody.running[i].input_at = 0
+}
+
+priv fn write_input(mut d: Daemon, i: u64) needs { Kernel } {
+    let size = d.custody.running[i].input.len()
+    while d.custody.running[i].input_at < size {
+        let at = d.custody.running[i].input_at
+        let n = Kernel.write(d.custody.running[i].master, d.custody.running[i].input.view_range(at, size))
+        if n == EAGAIN { drop_sent(mut d.custody.running[i].input, mut d.custody.running[i].input_at); return }
+        // A terminal that refuses input can still produce output.
+        d.custody.running[i].input_at = if n <= 0 { size } else { at + n.to_u64() }
+    }
+    d.custody.running[i].input.clear()
+    d.custody.running[i].input_at = 0
+}
+
+priv fn output_room(d: Daemon, i: u64) -> u64 {
+    if d.detached { return read_room(d.custody.running[i].retained, d.links.held, d.custody.running[i].draining) }
+    if d.custody.running[i].draining || d.in_flight == 0 || d.in_flight + READ_CHUNK <= FLIGHT_LIMIT { READ_CHUNK } else { 0 }
+}
+
+priv fn deliver(mut d: Daemon, i: u64, count: u64) {
+    let id = d.custody.running[i].id.clone()
+    if d.detached {
+        let start = append(mut d.custody.running[i].retained, d.scratch[0..count])
+        route_output(mut d, id, start, count)
+        return
+    }
+    let line = output_event(id, d.scratch[0..count], .None)
+    write_front(mut d, line)
+    if !d.custody.running[i].draining {
+        d.in_flight += count
+        d.charges.push_back(Charge { end: d.output.out.total + waiting(d.output.out), bytes: count })
+    }
+}
+
+priv fn read_terminal(mut d: Daemon, i: u64) needs { Kernel } {
+    for _ in 0..16 {
+        if !d.detached && d.output.out.dead { close_terminal(mut d, i); return }
+        let room = output_room(d, i)
+        if room == 0 { return }
+        let n = Kernel.read(d.custody.running[i].master, mut d.scratch.slice_mut(0, room))
+        if n == EAGAIN { return }
+        if n <= 0 { close_terminal(mut d, i); return }
+        deliver(mut d, i, n.to_u64())
+    }
+}
+
+priv fn queue_retirement(mut d: Daemon, i: u64, expired: bool) {
+    if d.custody.running[i].retired || d.custody.running[i].queued { return }
+    d.custody.running[i].queued = true
+    let serial = d.custody.running[i].serial
+    d.jobs.push_back(if expired { .Expire(serial) } else { .Force(serial) })
+}
+
+priv fn collect_exits(mut d: Daemon) needs { Kernel } {
+    reap(mut d.custody)
+    let ended = std.mem.replace(mut d.custody.exits, [])
+    for serial in ended {
+        let .Some(i) = position(d.custody, serial) else { continue }
+        // Version 2 refuses output after an exit, so there the terminal is
+        // drained before the exit is reported.
+        if !d.detached && !d.custody.running[i].exit_sent {
+            d.custody.running[i].exit_sent = true
+            let line = exited_event(d.custody.running[i].id, d.custody.running[i].status)
+            write_front(mut d, line)
+        }
+        queue_retirement(mut d, i, false)
+    }
+}
+
+priv fn check_family(mut d: Daemon) needs { Kernel, std.sys.Clock } {
+    collect_exits(mut d)
+    scan(mut d.custody)
+    d.scanned = wire.milliseconds()
+}
+
+// Wait at most `timeout` milliseconds, then service everything that is ready.
+priv fn turn(mut d: Daemon, timeout: i32) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
+    let items: Vec<Watch> = [Watch { fd: d.notices, wanted: 1 }]
+    let commands = d.custody.running.len()
+    for i in 0..commands {
+        let e = d.custody.running[i]
+        let wanted: i32 = if !e.open { 0 } else { (if output_room(d, i) > 0 { 1 } else { 0 }) + (if e.input_at < e.input.len() { 2 } else { 0 }) }
+        items.push(Watch { fd: if wanted == 0 { -1 } else { e.master }, wanted })
+    }
+    let own = items.len()
+    if d.detached { watch_links(d, mut items) } else {
+        items.push(Watch { fd: if d.closing.is_some() { -1 } else { 0 }, wanted: 1 })
+        items.push(Watch { fd: if waiting(d.output.out) > 0 { d.output.out.fd } else { -1 }, wanted: 2 })
+    }
+    let limit = if commands == 0 { timeout } else { shorter(timeout, if d.detached { 200 } else { 1000 }) }
+    let _ = Kernel.poll(mut items.slice_mut(0, items.len()), limit)
+    if items[0].ready != 0 {
+        while Kernel.read(d.notices, mut d.scratch.slice_mut(0, 64)) > 0 {}
+        check_family(mut d)
+    } else if commands > 0 && wire.milliseconds() >= d.scanned + 1000 { check_family(mut d) }
+    for i in 0..commands {
+        if items[i + 1].ready & 2 != 0 && d.custody.running[i].open { write_input(mut d, i) }
+        if items[i + 1].ready & 1 != 0 && d.custody.running[i].open { read_terminal(mut d, i) }
+    }
+    if d.detached { serve_links(mut d, items, own); return }
+    if items[own].ready != 0 { read_front(mut d) }
+    if waiting(d.output.out) > 0 { flush_front(mut d) }
+}
+
+priv fn shorter(timeout: i32, limit: i32) -> i32 { if timeout < 0 || timeout > limit { limit } else { timeout } }
+
+priv fn stop(mut d: Daemon, status: u8) { if d.closing.is_none() { d.closing = .Some(status) } }
+
+priv fn read_front(mut d: Daemon) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
+    while d.closing.is_none() {
+        match d.reader.read(MAX_LINE, 0, .Reject) {
+            .Idle => return,
+            .Eof => { log("stdin closed; retiring every execution"); stop(mut d, 0) },
+            .Error => { log("stdin read failed; retiring every execution"); stop(mut d, 1) },
+            .Large(_) => { log("request line exceeded the 16 MiB limit; retiring every execution"); stop(mut d, 1) },
+            .Line { bytes, .. } => front_request(mut d, bytes)
+        }
+    }
+}
+
+priv const FRONT_OPERATIONS: str = "spawn,input,resize,close,shutdown"
+
+priv fn front_request(mut d: Daemon, line: [u8]) needs { Kernel, std.sys.Clock, std.sys.Stdio } {
+    let bytes = trimmed_frame(line)
+    if bytes.is_empty() { return }
+    let doc = wire.document(bytes, .LastWins) catch { bad => {
+        log("unframed stdin data (${wire.describe(bytes, wire.syntax(bytes, bad))}); retiring every execution")
+        stop(mut d, 1)
+        return
+    } }
+    let root = doc.root()
+    let .Some(id) = frame_id(root) else {
+        log("request without a numeric id; retiring every execution")
+        stop(mut d, 1)
+        return
+    }
+    if root.get("protocolVersion") is .Some(version) && wire.unsigned(version) != .Some(1) {
+        let detail = "incompatible protocolVersion ${wire.encoded_sorted(version)} (expected 1)"
+        write_front(mut d, failed(id, Failure { code: "EPROTOCOL", detail }))
+        log("protocol version mismatch; failing closed")
+        stop(mut d, 1)
+        return
+    }
+    let reply = try {
+        let .Some(given) = root.get("request") else { fail wire.Invalid { reason: "missing field ${wire.quoted("request")}" } }
+        let keyed = std.json.Doc.parse(if given.is_array() { keyed_request(given, FRONT_OPERATIONS.split(","))? } else { "null" }) ?? std.json.Doc.new()
+        let request = if given.is_array() { keyed.root() } else { given }
+        let op = operation(request, "RequestBody", FRONT_OPERATIONS.split(","))?
+        if op == "shutdown" { stop(mut d, 0) }
+        if op == "spawn" { spawn(mut d, id, request, 0)? } else { control(mut d, id, op, request)? }
+    } catch {
+        wire.Invalid { reason } => failed(id, invalid("invalid request: $reason")),
+        Failure { code, detail } => failed(id, Failure { code, detail })
+    }
+    write_front(mut d, reply)
+}
+
+priv fn dimension(value: u64, name: str) -> u16 fails { Failure } {
+    if value > 65535 { fail invalid("$name must fit in an unsigned 16-bit terminal dimension") }
+    value.to_u16()
+}
+
+priv fn spawn_failure(result: i64) -> Failure needs { Kernel } {
+    let detail = "cannot spawn: ${os_error(result)}"
+    if result == -2 || result == -1 || result == -13 || result == -22 { invalid(detail) } else { internal(detail) }
+}
+
+priv fn launch_of(request: std.json.DocNode) -> Launch {
+    let launch = Launch { cwd: string_of(request, "cwd"), program: string_of(request, "command"), args: [], env: [] }
+    if request.get("argv") is .Some(args) {
+        let it = args.elems()
+        while it.next(args) is .Some(arg) { launch.args.push(arg.as_str() ?? "") }
+    }
+    if request.get("env") is .Some(env) {
+        for key in wire.sorted_keys(env) { launch.env.push("$key=${string_of(env, key)}") }
+    }
+    launch
+}
+
+priv fn chosen_id(request: std.json.DocNode) -> str needs { Kernel } fails { Failure } {
+    if request.get("executionId") is .Some(node) && node.is_str() {
+        let id = node.as_str() ?? ""
+        if id.is_empty() { fail invalid("executionId must not be empty") }
+        if id.len() > 256 { fail invalid("executionId must be at most 256 characters") }
+        return id
+    }
+    let .Some(id) = uuid() else { fail internal("cannot mint execution id: entropy unavailable") }
+    id
+}
+
+// The reply is queued before the terminal is first read, so it precedes every
+// event of the command.
+priv fn spawn(mut d: Daemon, id: u64, request: std.json.DocNode, owner: u64) -> str needs { Kernel, std.sys.Clock } fails { Failure } {
+    let launch = launch_of(request)
+    if launch.program.is_empty() { fail invalid("command must not be empty") }
+    if launch.cwd.is_empty() { fail invalid("cwd must not be empty") }
+    let cols = dimension(number_of(request, "cols"), "cols")?
+    let rows = dimension(number_of(request, "rows"), "rows")?
+    let name = chosen_id(request)?
+    let terminal: u32 = 0
+    let master = Kernel.terminal(mut terminal)
+    if master < 0 { fail internal("cannot open a pty: ${os_error(master)}") }
+    let started = start(mut d, name, launch, terminal, master, (cols, rows)) catch {
+        Failure { code, detail } => { Kernel.close(master); fail Failure { code, detail } }
+    }
+    started.owner = owner
+    let generation = ""
+    if d.detached {
+        let .Some(minted) = uuid() else {
+            Kernel.end_group(started.pid)
+            Kernel.close(master)
+            fail internal("cannot mint stream generation: entropy unavailable")
+        }
+        generation = ",\"streamGenerationId\":\"$minted\""
+        started.generation = minted
+        started.expires = wire.milliseconds() + d.links.lease_ms
+    }
+    let pid = started.pid
+    d.custody.running.push(move started)
+    succeeded(id, "{\"executionId\":${std.json.encode(name)},\"pid\":$pid$generation}")
+}
+
+priv fn start(mut d: Daemon, name: str, launch: Launch, terminal: u32, master: i64, size: (u16, u16)) -> Execution needs { Kernel } fails { Failure } {
+    if named(d.custody, name).is_some() { fail invalid("execution \"$name\" already exists") }
+    if d.detached && final_named(d.links, name).is_some() { fail invalid("execution \"$name\" is still awaiting final collection") }
+    let (cols, rows) = size
+    let sized = Kernel.resize(master, cols, rows)
+    if sized < 0 { fail spawn_failure(sized) }
+    let .Some(data) = packed(launch) else { fail invalid("cannot spawn: nul byte found in provided data") }
+    let result = Kernel.start_terminal(data, launch.args.len() + 1, launch.env.len(), terminal)
+    if result < 0 { fail spawn_failure(result) }
+    let pid = result.to_i32()
+    let now = Process {}
+    let alive = Kernel.process(pid, mut now) == 1
+    let .Some(leader) = pin(pid, now.started) else {
+        Kernel.end_group(pid)
+        let _ = Kernel.wait(pid)
+        fail internal(if alive { "cannot pin the spawned child process" } else { "spawned child vanished before attribution" })
+    }
+    let serial = d.custody.next
+    d.custody.next += 1
+    Execution { serial, id: name.clone(), pid, started: now.started, terminal, master, descendants: [leader], attributed: [pid] }
+}
+
+priv fn control(mut d: Daemon, id: u64, op: str, request: std.json.DocNode) -> str needs { Kernel } fails { Failure } {
+    if op == "shutdown" || op == "renew" { return acknowledged(id) }
+    let name = string_of(request, "executionId")
+    let .Some(i) = named(d.custody, name) else { fail unknown_execution(name) }
+    if op == "input" {
+        let data = wire.base64_decode(string_of(request, "dataBase64")) catch {
+            wire.Invalid { reason } => fail invalid("invalid base64: $reason")
+        }
+        if !data.is_empty() && d.custody.running[i].open && !d.custody.running[i].retired {
+            let held = d.custody.running[i].input.len() - d.custody.running[i].input_at
+            if held + data.len() > INPUT_LIMIT { fail internal("terminal input queue is full") }
+            d.custody.running[i].input.push_bytes(data)
+            write_input(mut d, i)
+        }
+    } else if op == "resize" {
+        let cols = dimension(number_of(request, "cols"), "cols")?
+        let rows = dimension(number_of(request, "rows"), "rows")?
+        if d.custody.running[i].open && !d.custody.running[i].retired {
+            let result = Kernel.resize(d.custody.running[i].master, cols, rows)
+            if result < 0 { fail internal("cannot resize the pty: ${os_error(result)}") }
+        }
+    } else {
+        let mode = string_of(request, "mode")
+        let serial = d.custody.running[i].serial
+        if mode == "polite" { d.jobs.push_back(.Polite(serial)) } else if mode == "force" { d.jobs.push_back(.Force(serial)) }
+        else { fail invalid("close mode must be \"polite\" or \"force\", got \"$mode\"") }
+    }
+    acknowledged(id)
+}
+
+priv fn pause(mut d: Daemon, ms: u64) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
+    let until = wire.milliseconds() + ms
+    loop {
+        let now = wire.milliseconds()
+        if now >= until { return }
+        turn(mut d, (until - now).to_i32())
+    }
+}
+
+priv fn drain_terminal(mut d: Daemon, serial: u64) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
+    let until = wire.milliseconds() + DRAIN_MS
+    if position(d.custody, serial) is .Some(i) { d.custody.running[i].draining = true }
+    while wire.milliseconds() < until {
+        let .Some(i) = position(d.custody, serial) else { return }
+        if !d.custody.running[i].open { return }
+        turn(mut d, 10)
+    }
+}
+
+// Ends custody of the command, with or without a proof.
+priv fn retire(mut d: Daemon, serial: u64) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
+    let .Some(first) = position(d.custody, serial) else { return }
+    d.custody.running[first].retiring = true
+    let deadline = wire.milliseconds() + RETIRE_MS
+    let empty: Option<u64> = .None
+    loop {
+        let .Some(i) = position(d.custody, serial) else { return }
+        check_family(mut d)
+        kill_owned(mut d.custody, i)
+        check_family(mut d)
+        let found = survivors(d.custody, i)
+        let clear = found.alive.is_empty() && found.denied.is_empty()
+        let now = wire.milliseconds()
+        if !clear { empty = .None } else if empty.is_none() { empty = .Some(now) }
+        if empty is .Some(since) && now >= since + EMPTY_MS {
+            // The last possible owner decides over a shared orphan.
+            give_up_orphans(mut d.custody, serial)
+            check_family(mut d)
+            found = survivors(d.custody, i)
+            if found.alive.is_empty() && found.denied.is_empty() {
+                drain_terminal(mut d, serial)
+                let .Some(at) = position(d.custody, serial) else { return }
+                d.custody.running[at].proof = .Some(Proof { reaped: reaped_count(d.custody, at), empty_ms: wire.milliseconds() - since })
+                break
+            }
+            empty = .None
+        }
+        if now >= deadline {
+            let detail = unresolved_detail(found)
+            if d.detached { drain_terminal(mut d, serial) }
+            let .Some(at) = position(d.custody, serial) else { return }
+            d.custody.running[at].unresolved = .Some(detail)
+            break
+        }
+        turn(mut d, 20)
+    }
+    finish(mut d, serial)
+}
+
+priv fn finish(mut d: Daemon, serial: u64) needs { Kernel } {
+    let .Some(i) = position(d.custody, serial) else { return }
+    d.custody.running[i].retired = true
+    let id = d.custody.running[i].id.clone()
+    let lines: Vec<str> = []
+    if d.detached && !d.custody.running[i].exit_sent && d.custody.running[i].status >= 0 {
+        lines.push(exited_event(id, d.custody.running[i].status))
+    }
+    if d.custody.running[i].proof is .Some(proof) { lines.push(retired_event(id, proof)) }
+    else { lines.push(unresolved_event(id, d.custody.running[i].unresolved ?? "")) }
+    if d.detached {
+        for line in lines { route(mut d, id, line) }
+        archive(mut d, i)
+    } else { for line in lines { write_front(mut d, line) } }
+    forget(mut d.custody, i)
+}
+
+priv fn run_job(mut d: Daemon, job: Job) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    match job {
+        .Polite(serial) => {
+            // Signal only while the leader is still the same process. After
+            // that, forced retirement owns its descendants.
+            let .Some(i) = position(d.custody, serial) else { return }
+            let _ = Kernel.group(d.custody.running[i].pid, d.custody.running[i].started, SIGHUP)
+            pause(mut d, POLITE_MS)
+            let .Some(at) = position(d.custody, serial) else { return }
+            let _ = Kernel.group(d.custody.running[at].pid, d.custody.running[at].started, SIGTERM)
+        },
+        .Force(serial) => retire(mut d, serial),
+        .Expire(serial) => {
+            // Tests widen this window to prove that a new claim wins.
+            pause(mut d, std.num.parse_u64(std.sys.Env.var("PORACODE_WSLEXEC_FORCE_DELAY_MS") ?? "") ?? 0)
+            let .Some(i) = position(d.custody, serial) else { return }
+            let e = d.custody.running[i]
+            if e.status < 0 && e.owner != 0 && e.expires > wire.milliseconds() { d.custody.running[i].queued = false }
+            else { retire(mut d, serial) }
+        }
+    }
+    resume_links(mut d)
+}
+
+priv fn serve(mut d: Daemon) -> u8 needs { Kernel, childio.Input, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    loop {
+        if d.closing is .Some(status) {
+            shut_down(mut d)
+            return status
+        }
+        if d.jobs.pop_front() is .Some(job) { run_job(mut d, job) } else { turn(mut d, -1) }
+    }
+}
+
+priv fn shut_down(mut d: Daemon) needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
+    while !d.custody.running.is_empty() { retire(mut d, d.custody.running[0].serial) }
+    sweep(mut d.custody)
+    let until = wire.milliseconds() + 1000
+    while wire.milliseconds() < until && unsent(d) { turn(mut d, 20) }
+}
+
+priv fn unsent(d: Daemon) -> bool {
+    if d.detached { return current_waiting(d.links) }
+    waiting(d.output.out) > 0
+}
+
+priv fn new_daemon() -> Option<Daemon> needs { Kernel, std.sys.Stdio } {
+    let notices = Kernel.notices()
+    if notices < 0 { log("cannot create signal pipe: ${os_error(notices)}"); return .None }
+    .Some(Daemon { custody: Custody { pid: Kernel.pid() }, notices })
+}
+
+priv fn serve_front() -> u8 needs { Kernel, childio.Input, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let anchored = Kernel.anchor()
+    if anchored < 0 { log("cannot fork the custody anchor: ${os_error(anchored)}"); return 1 }
+    let session = Kernel.session(0)
+    if session < 0 { log("cannot prepare custody session: ${os_error(session)}"); return 1 }
+    if wire.emit(hello_line()) != 0 { return 1 }
+    let .Some(d) = new_daemon() else { return 1 }
+    d.output = standard_output()
+    serve(mut d)
+}

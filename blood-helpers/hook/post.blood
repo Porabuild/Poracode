@@ -1,0 +1,92 @@
+namespace hook
+
+priv extern service Loopback {
+    fn connect(host: std.ffi.CStr, port: u16, timeout_ms: i32) -> i64 = "pc_hook_connect"
+    fn send(fd: i64, data: [u8]) -> i32 = "pc_hook_send"
+    fn receive(fd: i64, mut out: [u8]) -> i64 = "pc_hook_recv"
+    fn close(fd: i64) = "pc_hook_close"
+    fn program(mut out: [u8]) -> i64 = "pc_hook_program"
+}
+
+priv const TIMEOUT_MS: i32 = 2000
+priv const BACKOFF_MS: i64 = 50
+priv const ATTEMPTS: u64 = 2
+priv const STATUS_LIMIT: u64 = 8192
+
+@derive(Eq)
+priv struct Address { host: str, port: u16, authority: str, path: str }
+
+// A colon-separated authority, as Rust's ToSocketAddrs for str reads it.
+priv fn address(url: str) -> Option<Address> {
+    if !url.starts_with("http://") { return .None }
+    let rest = url[7..url.len()].clone()
+    let slash = std.bytes.find_byte(rest, 0, rest.len(), 47)
+    let authority = rest[0..slash].clone()
+    if authority.is_empty() { return .None }
+    let path = if slash == rest.len() { "/" } else { rest[slash..rest.len()].clone() }
+    let .Ok(colon) = try authority.rfind(":") else { return .Some(Address { host: "", port: 0, authority, path }) }
+    let digits = authority[colon + 1..authority.len()].clone()
+    if digits.starts_with("+") { digits = digits[1..digits.len()].clone() }
+    let port = std.num.parse_u64(digits) ?? 65536
+    let host = authority[0..colon].clone()
+    if host.starts_with("[") && host.ends_with("]") { host = host[1..host.len() - 1].clone() }
+    if port > 65535 { host = "" }
+    .Some(Address { host, port: if port > 65535 { 0 } else { port.to_u16() }, authority, path })
+}
+
+// Success is a 2xx status or 426 Upgrade Required.
+priv fn status_error(line: [u8]) -> Option<str> {
+    let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => return .Some("hook response timeout") }
+    if !text.ends_with("\n") { return .Some("missing or oversized hook response status") }
+    let parts = wire.words(text)
+    if parts.is_empty() || (parts[0] != "HTTP/1.0" && parts[0] != "HTTP/1.1") { return .Some("hook response was not HTTP") }
+    if parts.len() == 1 { return .Some("hook response was not HTTP") }
+    let digits = if parts[1].starts_with("+") { parts[1][1..parts[1].len()].clone() } else { parts[1].clone() }
+    let status = std.num.parse_u64(digits) ?? 65536
+    if status > 65535 { return .Some("hook response was not HTTP") }
+    if (status >= 200 && status < 300) || status == 426 { .None } else { .Some("HTTP $status") }
+}
+
+priv fn read_status(fd: i64) -> Option<str> needs { Loopback } {
+    let line = std.bytes.Bytes.new()
+    let chunk = [0u8; 1024]
+    loop {
+        let n = Loopback.receive(fd, mut chunk)
+        if n < 0 { return .Some("hook response timeout") }
+        let end = n.to_u64()
+        let newline = std.bytes.find_byte(chunk, 0, end, 10)
+        let count = std.num.min(if newline < end { newline + 1 } else { end }, STATUS_LIMIT - line.len())
+        line.push_bytes(chunk[0..count])
+        if n == 0 || newline < end || line.len() == STATUS_LIMIT { return status_error(line) }
+    }
+}
+
+priv fn post_once(url: str, secret: str, body: str) -> Option<str> needs { Loopback } {
+    if url.contains("\r") || url.contains("\n") || secret.contains("\r") || secret.contains("\n") {
+        return .Some("invalid hook request")
+    }
+    let .Some(target) = address(url) else { return .Some("invalid hook URL") }
+    if target.host.is_empty() { return .Some("hook host did not resolve") }
+    provide { std.mem.Arena } {
+        let host = std.ffi.CStr.from_str(target.host) catch { std.Malformed { .. } => return .Some("hook host did not resolve") }
+        let fd = Loopback.connect(host, target.port, TIMEOUT_MS)
+        if fd == -1 { return .Some("hook host did not resolve") }
+        if fd == -3 { return .Some("hook socket timeout setup failed") }
+        if fd < 0 { return .Some("hook connection failed") }
+        defer Loopback.close(fd)
+        let request = std.bytes.Bytes.with_capacity(body.len() + 512)
+        request.push_str("POST ${target.path} HTTP/1.1\r\nHost: ${target.authority}\r\nContent-Type: application/json\r\nAuthorization: Bearer $secret\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+        request.push_str(body)
+        if Loopback.send(fd, request) != 1 { return .Some("hook request write failed") }
+        read_status(fd)
+    }
+}
+
+priv fn post(url: str, secret: str, body: str) -> Option<str> needs { Loopback, std.sys.Clock } {
+    for attempt in 0..ATTEMPTS {
+        let error = post_once(url, secret, body)
+        if error.is_none() || attempt + 1 == ATTEMPTS { return error }
+        std.sys.Clock.sleep(std.time.millis(BACKOFF_MS))
+    }
+    .None
+}

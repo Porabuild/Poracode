@@ -226,6 +226,7 @@ export async function startDesktopApp(): Promise<void> {
     dirs,
     shellState: backend.shellState,
     backendHost,
+    helperBackend: shell.helperBackend,
     computerUseAvailable,
   });
   browserControl = hostShell.browser;

@@ -3,10 +3,13 @@
 use poracode_hello::backend::{Selection, backend_override, saved_blood};
 use poracode_hello::launch::{self, input};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 static ACTIVE: OnceLock<Selection> = OnceLock::new();
+/// Distributions in which the selected Blood program did not start.
+static ABANDONED_WSL: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub fn select(root: &Path, desktop: bool) -> Selection {
     let resources = launch::resources(std::env::current_exe().ok().as_deref());
@@ -84,6 +87,25 @@ pub(crate) fn selected_path(slot: &str) -> Option<PathBuf> {
             legacy_override(slot, true)
         }
         _ => legacy_override(slot, false),
+    }
+}
+
+/// The verified Blood program for a WSL distribution. Without one the caller
+/// installs the Rust helper of the same name.
+pub(crate) fn selected_wsl_path(distro: &str, slot: &str, target: &str) -> Option<PathBuf> {
+    let abandoned = ABANDONED_WSL.lock().unwrap_or_else(PoisonError::into_inner);
+    if abandoned.contains(distro) {
+        return None;
+    }
+    ACTIVE.get()?.wsl_path(slot, target)
+}
+
+/// Windows can check only the digest of a Linux program. When one does not
+/// start, its distribution keeps the Rust helper until the host ends.
+pub(crate) fn abandon_wsl(distro: &str) {
+    let mut abandoned = ABANDONED_WSL.lock().unwrap_or_else(PoisonError::into_inner);
+    if abandoned.insert(distro.to_owned()) {
+        eprintln!("[poracode] the Blood WSL helper did not start; using the Rust helper");
     }
 }
 

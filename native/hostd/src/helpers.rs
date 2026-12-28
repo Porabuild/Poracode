@@ -103,17 +103,9 @@ impl From<std::io::Error> for HelperError {
 
 /// The helper name a configuration slot must report, when the slot is a
 /// known Poracode helper.
-pub fn expected_helper_name(slot: &str) -> Option<&'static str> {
-    match slot {
-        "execd" => Some("poracode-execd"),
-        "hostdb-writer" => Some("poracode-hostdb-writer"),
-        "mcp-relay" => Some("poracode-mcp-relay"),
-        "credstore" => Some("poracode-credstore"),
-        "git-helper" => Some("poracode-git-helper"),
-        "usage-scanner" => Some("poracode-usage-scanner"),
-        "relay" => Some("poracode-relay"),
-        _ => None,
-    }
+pub fn expected_helper_name(slot: &str) -> Option<String> {
+    (slot == "hostdb-writer" || poracode_hello::backend::known_slot(slot))
+        .then(|| format!("poracode-{slot}"))
 }
 
 fn run_hello(path: &Path) -> Result<Output, HelperError> {
@@ -282,12 +274,13 @@ impl HelperSupervisor {
         &mut self,
         plan: &poracode_hello::backend::Selection,
     ) -> Result<(), HelperError> {
-        for (&slot, frame) in plan.verified() {
+        // A program for WSL has no path on this host and no slot of its own.
+        for (slot, frame) in plan.verified() {
             if let Some(path) = plan.path(slot)
                 && (plan.active() || !self.infos.contains_key(slot))
             {
                 self.infos
-                    .insert(slot.into(), parse_hello(slot, &path, frame)?);
+                    .insert(slot.clone(), parse_hello(slot, &path, frame)?);
             }
         }
         Ok(())

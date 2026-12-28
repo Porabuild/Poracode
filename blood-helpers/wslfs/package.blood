@@ -1,0 +1,15 @@
+Package {
+    name: "wslfs"
+    entry: "wslfs.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Scheduler]
+    ffi: Ffi {
+        symbols: ["pc_fs_root", "pc_fs_path", "pc_fs_resolve", "pc_fs_open", "pc_fs_link", "pc_fs_stat", "pc_fs_statat",
+            "pc_fs_change", "pc_fs_rename", "pc_fs_list", "pc_fs_next", "pc_fs_unlist", "pc_fs_read", "pc_fs_write",
+            "pc_fs_truncate", "pc_fs_dup", "pc_fs_close", "pc_fs_error", "pc_fs_exit"]
+        common: Link { c_sources: ["handles.c"] }
+    }
+}

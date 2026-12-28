@@ -179,11 +179,11 @@
     "upstream.sse.https_filter_upstream_is_accepted_by_config": 1,
     "upstream.sse.schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": 1
   },
-  "source": "1b68618230695b3cc43e2b095c66351f993f07cca17e4af420e769888cbbd669",
-  "reference": "c6f7fb9baf1286b52c4ff45985be738942db50d241336238690a74399f735ed7",
-  "rust": "f6b1e5b15cf318dec17c563db204215507c9faf490ea059f1fba9ef5f7793125",
-  "blood": "c64243f85c6c1b200f21a322513c492228fead5f7992c7eb6c1b214c5ab123f7",
-  "hostd": "a6c92fdd49635e169fd824f993e48a280d2aec4d84a25b223b9c0777ac286c5b",
+  "source": "26969f2e698a649b99a2da0a89949001f834121fb746d698acf2d6d52764a5e9",
+  "reference": "df0c686d7a1085b05288fe785273373fbb3ce3b914669026689e1b13c98692bd",
+  "rust": "087077ccd69b0330c273718700c95d7c2800fc1479ee0034cd4b539682e3d44a",
+  "blood": "95a978e90185ecd40e780bca75d93fa59aa2a7e58d1c93a465320948f6f9933e",
+  "hostd": "c355fcbb26b0ce9c4ace87d45489fe3f8596024a89693101b8c4e906c3103c01",
   "elf": {
     "arch": "arm64",
     "static": true

@@ -1,0 +1,28 @@
+{
+  "helper": "pty-job-owner",
+  "platform": "windows",
+  "kernel": "ARM64",
+  "arch": "x64",
+  "hello": {
+    "helper": "poracode-pty-job-owner",
+    "helperVersion": "1.0.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "cases": {
+    "version": 1,
+    "selection": 30,
+    "binding": 15,
+    "requests": 82,
+    "mutations": 150,
+    "custody": 3,
+    "family": 1,
+    "ended member": 1,
+    "lost parent": 1
+  },
+  "source": "49afc7f23919d2136e535ed25190bbaf1583c503ade91ddc9c47b6b04afc1181",
+  "reference": "7ee47700b34da846c6bc059c2a024a9a82b73d53adb080a79773b34931a794e4",
+  "rust": "e699bc764bcf051eeec2ea3f68788b4c82d0a3fc344e86963dd42050fa76a8ae",
+  "blood": "f10b806f20e0f7ab1a19b6f1661e9d4e906949d3c5286ba0682ea23cb13c1e11",
+  "hostd": "2ab37a38787ede72172fab0002256d45a8574fbc47c4e5b7db3438cc035c7a9b"
+}

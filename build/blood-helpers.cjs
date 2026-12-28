@@ -2,17 +2,36 @@
 // Enumerate fixed paths, never run or sign a path supplied by a manifest.
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { lstatSync, readFileSync, readdirSync, writeFileSync } = require("node:fs");
+const { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 
-const directories = {
-  credstore: "credstore",
-  "usage-scanner": "wsl-helpers/usage-scanner",
-  relay: "relay",
-  "git-helper": "wsl-helpers/git-helper",
-  "mcp-relay": "wsl-helpers/mcp-relay",
-  execd: "execd",
-};
+const everywhere = ["darwin", "linux", "win32"];
+const slots = [
+  { slot: "credstore", dir: "credstore", platforms: everywhere },
+  { slot: "usage-scanner", dir: "wsl-helpers/usage-scanner", platforms: everywhere },
+  { slot: "relay", dir: "relay", platforms: everywhere },
+  { slot: "git-helper", dir: "wsl-helpers/git-helper", platforms: everywhere },
+  { slot: "mcp-relay", dir: "wsl-helpers/mcp-relay", platforms: everywhere },
+  { slot: "execd", dir: "execd", platforms: everywhere },
+  { slot: "hook", dir: "wsl-helpers/hook", platforms: everywhere, wsl: true },
+  { slot: "chrome-native-host", dir: "chrome-native-host", platforms: everywhere },
+  { slot: "wslfs", dir: "wsl-helpers/wslfs", platforms: ["linux"], wsl: true },
+  { slot: "wslexec", dir: "wsl-helpers/wslexec", platforms: ["linux"], wsl: true },
+  { slot: "service-launcher", dir: "service-launcher", platforms: ["win32"] },
+  { slot: "pty-job-owner", dir: "pty-job-owner", platforms: ["win32"] },
+];
+// Started without a console. The others are run by a hidden parent.
+const windowsGui = new Set([
+  "usage-scanner",
+  "git-helper",
+  "execd",
+  "hook",
+  "service-launcher",
+  "pty-job-owner",
+]);
+// These manifests pin a path for each target instead of naming a helper.
+const pinnedSlots = new Set(["execd", "service-launcher", "pty-job-owner"]);
+const stems = { execd: "execd-v1", "service-launcher": "service-launcher-v1" };
 
 function includeBlood(env = process.env, platform, arch) {
   // An unspecified Windows architecture means a dual-architecture stage.
@@ -23,21 +42,30 @@ function includeBlood(env = process.env, platform, arch) {
   );
 }
 
-function layout(platform, arches) {
+// `wsl` adds the Linux programs that a Windows host copies into a distribution.
+function layout(platform, arches, wsl = false) {
   assert(arches.length && arches.every((arch) => ["x64", "arm64"].includes(arch)));
-  assert(["darwin", "linux", "win32"].includes(platform));
+  assert(everywhere.includes(platform));
   // A native Windows ARM build must not run a helper reporting x64.
   if (platform === "win32") assert.deepEqual(arches, ["x64"]);
-  return Object.entries(directories).map(([slot, dir]) => ({
-    slot,
-    dir,
-    filename:
-      (slot === "execd" ? "execd-v1" : "poracode-" + slot) + (platform === "win32" ? ".exe" : ""),
-    targets:
-      platform === "darwin" && slot !== "execd"
-        ? ["darwin-universal"]
-        : arches.map((arch) => platform + "-" + arch),
-  }));
+  else assert(!wsl, "Only a Windows package carries programs for WSL");
+  return slots
+    .filter((entry) => entry.platforms.includes(platform) || (wsl && entry.wsl))
+    .map((entry) => {
+      const stem = stems[entry.slot] ?? "poracode-" + entry.slot;
+      const own = !entry.platforms.includes(platform)
+        ? []
+        : platform === "darwin" && entry.slot !== "execd"
+          ? ["darwin-universal"]
+          : arches.map((arch) => platform + "-" + arch);
+      const files = own.map((target) => ({
+        target,
+        filename: stem + (platform === "win32" ? ".exe" : ""),
+      }));
+      if (wsl && entry.wsl)
+        for (const target of ["linux-x64", "linux-arm64"]) files.push({ target, filename: stem });
+      return { slot: entry.slot, dir: entry.dir, pinned: pinnedSlots.has(entry.slot), files };
+    });
 }
 
 function fingerprint(path) {
@@ -52,19 +80,25 @@ function fingerprint(path) {
   };
 }
 
+// A Windows package has either all programs for WSL or none.
+function hasWsl(root) {
+  return existsSync(join(root, "wsl-helpers/wslexec"));
+}
+
 function verifyBlood(root, platform, arches, { refresh = false } = {}) {
   assert(lstatSync(root).isDirectory(), "Invalid Blood resource directory");
   const expected = [];
   const binaries = [];
-  for (const { slot, dir, filename, targets } of layout(platform, arches)) {
+  const wsl = platform === "win32" && hasWsl(root);
+  for (const { slot, dir, pinned, files } of layout(platform, arches, wsl)) {
+    const targets = files.map(({ target }) => target);
     const manifestPath = join(root, dir, "manifest.json");
     expected.push(join(dir, "manifest.json"));
     assert(lstatSync(manifestPath).isFile(), "Missing Blood manifest: " + dir);
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    const executor = slot === "execd";
-    const records = executor ? manifest.targets : manifest.artifacts;
+    const records = pinned ? manifest.targets : manifest.artifacts;
     assert.equal(typeof manifest.helperVersion, "string");
-    if (executor) {
+    if (pinned) {
       assert.equal(manifest.formatVersion, 1);
       assert.match(manifest.sourceSha256, /^[a-f0-9]{64}$/u);
     } else {
@@ -76,12 +110,12 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
       [...targets].sort(),
       "Wrong Blood targets for " + slot,
     );
-    for (const target of targets) {
+    for (const { target, filename } of files) {
       expected.push(join(dir, target, filename));
       const path = join(root, dir, target, filename);
       const record = records[target];
       const contents = fingerprint(path);
-      if (executor) assert.equal(record.relativePath, target + "/" + filename);
+      if (pinned) assert.equal(record.relativePath, target + "/" + filename);
       if (refresh) Object.assign(record, contents);
       assert.equal(record.bytes, contents.bytes, "Wrong Blood size: " + path);
       assert.equal(record.sha256, contents.sha256, "Wrong Blood digest: " + path);
@@ -97,4 +131,4 @@ function verifyBlood(root, platform, arches, { refresh = false } = {}) {
   assert.deepEqual(actual.sort(), expected.sort(), "Unexpected Blood resources");
   return binaries;
 }
-module.exports = { includeBlood, layout, fingerprint, verifyBlood };
+module.exports = { includeBlood, layout, windowsGui, fingerprint, hasWsl, verifyBlood };

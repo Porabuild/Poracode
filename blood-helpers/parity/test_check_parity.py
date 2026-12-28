@@ -105,18 +105,26 @@ class VerificationTests(unittest.TestCase):
         self.assertIn("complete stack image evidence", out.getvalue())
 
     def test_compiler_and_host_source_closure(self):
-        from lab import HELPERS, NATIVE, ROOT, source_paths
+        from lab import NATIVE, ROOT, STACK, source_paths
         reference = source_paths("execd", rust=True)
         for path in ("hostdb-writer/Cargo.toml", "chrome-native-host/Cargo.toml", "mcp-relay/Cargo.toml",
                      "rust-toolchain.toml", ".cargo/config.toml", "../package.json"):
             self.assertIn((NATIVE / path).resolve(), reference)
         stack = source_paths("execd")
-        for helper in HELPERS:
+        for helper in STACK:
             self.assertIn(ROOT / helper / "main.blood", stack)
         mcp = source_paths("mcp-relay")
         self.assertIn(ROOT / "scripts/mcp_recovery.py", mcp)
         self.assertNotIn(ROOT / "scripts/verify_git_helper.py", mcp)
         self.assertNotIn(ROOT / "crypto/package.blood", mcp)
+
+    def test_every_declared_dependency_is_part_of_the_evidence(self):
+        from lab import HELPERS, ROOT, source_paths
+        self.assertIn(ROOT / "process/input.c", source_paths("pty-job-owner"))
+        for helper in HELPERS:
+            paths = source_paths(helper)
+            self.assertIn(ROOT / "fuzz" / (helper + ".blood"), paths)
+            self.assertIn(ROOT / "common/wire.blood", paths)
 
     def test_linux_cannot_stage_a_dynamic_portable_image(self):
         evidence = TMP if (TMP / "evidence").exists() else HERE
@@ -128,6 +136,16 @@ class VerificationTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertFalse(check("credstore", self.spec, ["linux"], self.directory, live=False))
         self.assertIn("requires static linkage", out.getvalue())
+
+    def test_a_helper_needs_a_run_on_exactly_its_own_systems(self):
+        ledger = read_json(LEDGER)["helpers"]
+        for helper, own in (("wslexec", "linux"), ("wslfs", "linux"),
+                            ("service-launcher", "windows"), ("pty-job-owner", "windows")):
+            with self.subTest(helper=helper), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertFalse(check(helper, ledger[helper], ["darwin", "linux", "windows"],
+                                       self.directory, live=False))
+            missing = [line for line in out.getvalue().splitlines() if "lacks a differential run" in line]
+            self.assertEqual(missing, [f"  {own} lacks a differential run"])
 
     def test_duplicate_fields_are_invalid(self):
         self.filename.write_text('{"cases":{"probe":10,"probe":1}}', encoding="utf-8")

@@ -475,7 +475,8 @@ jobs:
         if: inputs.channel == 'nightly'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: blood-helpers-${{ matrix.platform == 'win' && 'win32-x64' || format('linux-{0}', matrix.arch) }}
+          # A Windows package also carries the Linux programs for WSL.
+          pattern: blood-helpers-${{ matrix.platform == 'win' && '{win32-x64,linux-x64,linux-arm64}' || format('linux-{0}', matrix.arch) }}
           merge-multiple: true
           path: tmp/blood-archives
       - name: Stage Blood alongside Rust
@@ -553,8 +554,10 @@ jobs:
         run: |
           if [ "${{ matrix.platform }}" = win ]; then
             node scripts/sign-windows-blood.mjs release/win-unpacked/resources/blood-helpers
+            node scripts/prepare-blood-helpers.mjs --check-host release/win-unpacked/resources
           else
             node scripts/prepare-blood-helpers.mjs --check release/linux*-unpacked/resources/blood-helpers
+            node scripts/prepare-blood-helpers.mjs --check-host release/linux*-unpacked/resources
           fi
 
       - name: Launch packaged Windows desktop

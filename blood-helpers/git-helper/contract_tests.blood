@@ -55,14 +55,14 @@ test "double-star and wildcard classes match whole segments" {
 
 test "watcher filters keep real changes and bound sustained debounce" {
     for junk in [".next/cache", "target/debug/x", "a/node_modules/x", "a/target/x-y/release/x", ".poracode/worktrees/checkout/y"] {
-        assert ignored_tree(junk)
+        assert wire.ignored_tree(junk)
     }
     for item in ["index.lock", "worktrees/topic/index.lock", "poracode-heavy-gate/slot-0/status", "logs/HEAD", "objects/ab/123"] {
-        assert git_noise(item)
+        assert wire.git_noise(item)
     }
-    assert !git_noise("HEAD")
-    assert !git_noise("worktrees/x/HEAD")
-    assert !ignored_tree("src/dist/file")
+    assert !wire.git_noise("HEAD")
+    assert !wire.git_noise("worktrees/x/HEAD")
+    assert !wire.ignored_tree("src/dist/file")
     let deadline = Pending {}
     for i in 0..15 { schedule(mut deadline, 2000 + i * 75) }
     assert deadline.deadline == 3000

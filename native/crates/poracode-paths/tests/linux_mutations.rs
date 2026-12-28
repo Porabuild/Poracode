@@ -236,6 +236,61 @@ fn remove_dir_all_refuses_symlink_target() {
     assert!(fx.path("real").is_dir());
 }
 
+#[test]
+fn a_nul_byte_never_names_the_root() {
+    let fx = Fixture::new("nul");
+    fx.mkdir("folder");
+    fx.write("folder/file.txt", "kept");
+    let root = open(&fx);
+    let folder = Path::new("folder");
+    for name in ["\0", "x\0", "folder/\0", "folder\0/file.txt"] {
+        let name = Path::new(name);
+        let results = [
+            ("remove_dir_all", root.remove_dir_all(name)),
+            ("remove_dir", root.remove_dir(name)),
+            ("remove_file", root.remove_file(name)),
+            ("create_dir", root.create_dir(name, true)),
+            ("create_file_new", root.create_file_new(name).map(drop)),
+            ("open_file", root.open_file(name).map(drop)),
+            ("open_file_write", root.open_file_write(name).map(drop)),
+            (
+                "open_file_follow_contained",
+                root.open_file_follow_contained(name).map(drop),
+            ),
+            (
+                "open_dir",
+                root.open_dir(name, LinkPolicy::Reject).map(drop),
+            ),
+            (
+                "open_dir following links",
+                root.open_dir(name, LinkPolicy::FollowContained).map(drop),
+            ),
+            ("stat_no_follow", root.stat_no_follow(name).map(drop)),
+            ("rename from", root.rename(name, Path::new("moved"))),
+            ("rename to", root.rename(folder, name)),
+            (
+                "move_no_replace",
+                root.move_no_replace(name, Path::new("moved")),
+            ),
+        ];
+        for (operation, result) in results {
+            assert!(
+                matches!(
+                    result,
+                    Err(ContainmentError::Refused(
+                        poracode_paths::Refusal::InvalidComponent
+                    ))
+                ),
+                "{operation} {name:?}: {result:?}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(fx.path("folder/file.txt")).unwrap(),
+            "kept"
+        );
+    }
+}
+
 // ---- rename ----
 
 #[test]

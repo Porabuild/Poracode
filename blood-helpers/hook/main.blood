@@ -1,0 +1,159 @@
+namespace hook
+
+// The supervisor may advertise a newer envelope. This image speaks v1 only.
+priv const PROTOCOL: u64 = 1
+priv const STDIN_LIMIT: u64 = 2097152
+
+priv struct Options { event: Option<str> = .None, config: Option<str> = .None, hello: bool = false }
+
+priv fn options(args: [str]) -> Options {
+    let found = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--hello" { found.hello = true }
+        else if arg == "--config" {
+            if i + 1 < args.len() {
+                i += 1
+                found.config = .Some(args[i].clone())
+            }
+        } else if arg.starts_with("--config=") { found.config = .Some(arg[9..arg.len()].clone()) }
+        else if found.event.is_none() && !arg.starts_with("--") { found.event = .Some(arg.clone()) }
+        i += 1
+    }
+    found
+}
+
+// Read past the limit without keeping it. A provider that is still writing
+// must not see a closed pipe.
+priv fn read_payload() -> Option<std.bytes.Bytes> needs { childio.Input } {
+    let bytes = std.bytes.Bytes.new()
+    let chunk = Vec.filled<u8>(65536, 0)
+    let oversized = false
+    loop {
+        let n = childio.Input.read(-1, mut chunk.slice_mut(0, 65536))
+        if n == -2 { continue }
+        if n < 0 { return .None }
+        if n == 0 { break }
+        if oversized || n.to_u64() > STDIN_LIMIT - bytes.len() {
+            oversized = true
+            bytes.clear()
+        } else { bytes.push_bytes(chunk[0..n.to_u64()]) }
+    }
+    if oversized { .None } else { .Some(bytes) }
+}
+
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name)?
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn credential() -> Option<str> needs { std.sys.Env } {
+    let secret = setting("PORACODE_HOOK_SECRET")
+    if secret.is_some() { secret } else { setting("PORACODE_HOOK_NONCE") }
+}
+
+// A provider can close this pipe. Reporting must never end the process before
+// the event and the reply are out.
+priv fn note(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch { std.sys.IoError { .. } => return }
+}
+
+priv fn debug_enabled() -> bool needs { std.sys.Env } {
+    let value = setting("PORACODE_HOOK_DEBUG") ?? "0"
+    value != "0" && value != "false"
+}
+
+priv fn spec_path(config: Option<str>) -> Option<str> needs { Loopback } {
+    if config is .Some(path) { return .Some(path.clone()) }
+    let buffer = Vec.filled<u8>(32768, 0)
+    let n = Loopback.program(mut buffer.slice_mut(0, 32768))
+    if n <= 0 { return .None }
+    let program = std.text.from_utf8_slice(buffer[0..n.to_u64()]) catch { std.Malformed { .. } => return .None }
+    let end = program.len()
+    while end > 0 && program.byte(end - 1) != 47 && !(std.os.target() is .Windows && program.byte(end - 1) == 92) { end -= 1 }
+    if end == 0 { .None } else { .Some("${program[0..end]}hook-spec.json") }
+}
+
+priv fn summary(payload: Option<std.json.DocNode>) -> str {
+    let .Some(value) = payload else { return "(empty stdin or unparseable JSON)" }
+    let text = wire.encoded(value)
+    let count: u64 = 0
+    let cut: u64 = 0
+    for c in text.chars() {
+        if count < 2000 { cut += std.text.from_scalar(c).len() }
+        count += 1
+    }
+    if count <= 2000 { text } else { "${text[0..cut]}... ($count chars total)" }
+}
+
+priv struct Event {
+    name: str,
+    agent: str,
+    plugin: str,
+    intent: str,
+    extra: str,
+    thread: Option<str>,
+    session: Option<str>
+}
+
+priv fn envelope(event: Event) -> str needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let now = if ns <= 0 { 0u64 } else { ns.to_u64() / 1000000 }
+    let out = "{\"protocolVersion\":$PROTOCOL,\"agentKind\":${std.json.encode(event.agent)},\"pluginVersion\":${std.json.encode(event.plugin)},\"ts\":$now,\"intent\":${std.json.encode(event.intent)},\"extra\":${event.extra}"
+    if event.thread is .Some(id) { out.push(",\"threadId\":${std.json.encode(id)}") }
+    if event.session is .Some(id) { out.push(",\"sessionId\":${std.json.encode(id)}") }
+    out.push("}")
+    out
+}
+
+priv fn deliver(event: Event, debug: bool) needs { Loopback, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let .Some(url) = setting("PORACODE_HOOK_URL") else { return }
+    let .Some(secret) = credential() else { return }
+    let failure = post(url, secret, envelope(event))
+    if !debug { return }
+    if failure is .Some(reason) { note("[poracode-status] forward failed: $reason") }
+    else { note("[poracode-hook] posted intent=${event.intent} for ${event.name}") }
+}
+
+priv fn forward(opts: Options, name: str) needs { Loopback, childio.Input, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let debug = debug_enabled()
+    let input = read_payload() ?? std.bytes.Bytes.new()
+    let parsed = wire.document(input, .LastWins) ?? std.json.Doc.new()
+    let payload: Option<std.json.DocNode> = if parsed.is_empty() { .None } else { .Some(parsed.root()) }
+    let raw = std.sys.Fs.read(spec_path(opts.config) ?? "") catch { std.sys.IoError { .. } => [] }
+    let json = mapping(raw) catch { std.json.Bad { .. } => {
+        if debug { note("[poracode-hook] skip: hook spec not found or invalid") }
+        return
+    } }
+    let doc = std.json.Doc.parse_bytes(json) ?? std.json.Doc.new()
+    let spec = doc.root()
+    let kind = text(spec, "agentKind") ?? ""
+    let selected = intent(spec, resolve_event(spec, name, payload), payload, debug)
+    let session_id = session(spec, payload)
+    let thread = setting("PORACODE_THREAD_ID")
+    if debug {
+        note("[poracode-hook] $kind $name threadId=${thread ?? "-"} sessionId=${session_id ?? "-"} mappedIntent=${selected ?? "-"}")
+        note("[poracode-hook] payload ${summary(payload)}")
+        if setting("PORACODE_HOOK_URL").is_none() || credential().is_none() {
+            note("[poracode-hook] skip POST: missing PORACODE_HOOK_URL or PORACODE_HOOK_SECRET")
+        }
+    }
+    if selected is .Some(mapped) {
+        deliver(Event { name: name.clone(), agent: setting("PORACODE_AGENT_KIND") ?? kind, plugin: text(spec, "pluginVersion") ?? "",
+            intent: mapped, extra: extra(spec, name, payload), thread, session: session_id }, debug)
+    }
+    // The provider's static reply never depends on the ingress.
+    let reply = static_output(spec, name)
+    if !reply.is_empty() { std.sys.Stdio.write_out_no_sigpipe(reply) catch { std.sys.IoError { .. } => return } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let opts = options(std.os.args())
+    if opts.hello {
+        let _ = wire.emit(wire.hello("poracode-hook", "0.1.0", PROTOCOL))
+        return 0
+    }
+    if opts.event is .Some(name) { provide { Loopback, childio.Input } { forward(opts, name) } }
+    0
+}

@@ -97,7 +97,10 @@ priv fn add_lines(mut paths: Vec<str>, mut pending: std.bytes.Bytes, f: Filters,
 priv fn tracked_files(root: str, req: Request, env: Vec<str>, f: Filters, tree: bool) -> Option<Vec<str>>
     needs { std.sys.Process, std.sys.Clock } {
     let cmd = std.sys.command("git")
-    cmd.args = ["-c", "core.quotepath=false", "ls-files", "--cached", "--others"]
+    cmd.args = ["-c", "core.quotepath=false"]
+    // A worktree's own prefix takes deep repositories past MAX_PATH. Git then skips those folders silently.
+    if std.os.target() is .Windows { for arg in ["-c", "core.longpaths=true"] { cmd.args.push(arg.clone()) } }
+    for arg in ["ls-files", "--cached", "--others"] { cmd.args.push(arg.clone()) }
     if req.ignore { cmd.args.push("--exclude-standard") }
     cmd.cwd = root.clone()
     cmd.env = .Some(env.clone())

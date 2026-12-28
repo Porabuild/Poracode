@@ -1,0 +1,52 @@
+namespace chrome_native_host
+
+priv extern service Process {
+    fn deadline(seconds: u32) -> i32 = "pc_chrome_deadline"
+    fn alive(pid: u32) -> i32 = "pc_chrome_alive"
+}
+
+// The entry format and the message protocol are versioned separately.
+priv const ARTIFACT: u64 = 1
+priv const MAX_U32: u64 = 4294967295
+
+priv struct Bridge { modified: i64, port: u64, token: str }
+priv struct Entry { port: u64, token: str, pid: u32 }
+
+priv fn entry(bytes: [u8]) -> Option<Entry> {
+    let records: Vec<Vec<wire.Member>> = [[
+        wire.Member { name: "version", shape: .Unsigned, required: true }, wire.Member { name: "port", shape: .Unsigned, required: true },
+        wire.Member { name: "token", shape: .Text, required: true }, wire.Member { name: "pid", shape: .Unsigned, required: true }
+    ]]
+    let json = wire.struct_json(bytes, records) catch { std.json.Bad { .. } => return .None }
+    let doc = std.json.Doc.parse_bytes(json) catch { std.json.Bad { .. } => return .None }
+    let version = wire.unsigned(doc.root().get("version")?)?
+    let port = wire.unsigned(doc.root().get("port")?)?
+    let pid = wire.unsigned(doc.root().get("pid")?)?
+    let token = doc.root().get("token")?.as_str()?
+    if version != ARTIFACT || port > MAX_U32 || pid == 0 || pid > MAX_U32 || token.is_empty() { return .None }
+    .Some(Entry { port, token, pid: pid.to_u32() })
+}
+
+// Skip unreadable, malformed, foreign and dead entries. The newest comes first.
+priv fn live_bridges(dir: str) -> Vec<Bridge> needs { Process, std.sys.Fs } {
+    let live: Vec<Bridge> = []
+    let folder = wire.path(dir, "bridges")
+    let files = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return live }
+    for file in files {
+        if !file.name.ends_with(".json") { continue }
+        let path = wire.path(folder, file.name)
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
+        let .Some(found) = entry(bytes) else { continue }
+        if Process.alive(found.pid) != 1 { continue }
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => continue }
+        live.push(Bridge { modified: stat.modified.ns, port: found.port, token: found.token })
+    }
+    live.sort_by { a, b => std.Ord.cmp(b.modified, a.modified) }
+    live
+}
+
+priv fn reply(bridges: Vec<Bridge>) -> str {
+    let items: Vec<str> = []
+    for bridge in bridges { items.push("{\"port\":${bridge.port},\"token\":${std.json.encode(bridge.token)}}") }
+    "{\"type\":\"bridges\",\"version\":$PROTOCOL,\"bridges\":[${std.text.join(items, ",")}]}"
+}
