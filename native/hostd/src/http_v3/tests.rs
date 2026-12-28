@@ -1651,6 +1651,19 @@ fatal: Could not reset index file to revision 'HEAD'.",
         assert!(!noisy_message.contains(&token), "{noisy_message}");
     }
 
+    // Overlong ref captures fall through to the generic safe message instead of echoing unbounded text.
+    let overlong_ref = "a".repeat(201);
+    let (status, code, overlong_message) = shown(
+        "gitAddWorktree",
+        &format!("Git worktree failed: fatal: invalid reference: {overlong_ref}"),
+    );
+    assert_eq!(status, 422);
+    assert_eq!(code, "git_request_failed");
+    assert_eq!(
+        overlong_message,
+        "Git could not find the selected branch or commit."
+    );
+
     // Unrecognized supervisor errors still stay withheld without leaking paths or secrets.
     let (status, code, hidden) = shown(
         "gitAddWorktree",

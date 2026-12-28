@@ -258,7 +258,7 @@ pub(super) fn git_failure(detail: &str) -> Option<(u16, String)> {
     for (status, rule, sentence) in GIT_FAILURES.iter() {
         if let Some(found) = rule.captures(detail) {
             let captured = found.get(1).map_or("", |m| m.as_str());
-            if captured.starts_with('/') || captured.contains("..") {
+            if captured.len() > 200 || captured.starts_with('/') || captured.contains("..") {
                 continue;
             }
             return Some((*status, sentence.replace("{}", captured)));
@@ -276,7 +276,7 @@ static GIT_FAILURES: LazyLock<Vec<(u16, Regex, &'static str)>> = LazyLock::new(|
         ),
         (
             422,
-            r"fatal: invalid reference: ([\w./@-]{1,200})(?:\s|$)",
+            r"fatal: invalid reference: ([\w./@-]+)(?:\s|$)",
             "Git could not find branch or commit \"{}\".",
         ),
         (
@@ -286,12 +286,12 @@ static GIT_FAILURES: LazyLock<Vec<(u16, Regex, &'static str)>> = LazyLock::new(|
         ),
         (
             422,
-            r"(?i)fatal: a branch named '([\w./@-]{1,200})' already exists",
+            r"(?i)fatal: a branch named '([\w./@-]+)' already exists",
             "A branch named \"{}\" already exists.",
         ),
         (
             422,
-            r"(?i)fatal: '([\w./@-]{1,200})' is already (?:used by worktree|checked out) at ",
+            r"(?i)fatal: '([\w./@-]+)' is already (?:used by worktree|checked out) at ",
             "Branch \"{}\" is already checked out in another worktree.",
         ),
         (
@@ -341,7 +341,7 @@ static GIT_FAILURES: LazyLock<Vec<(u16, Regex, &'static str)>> = LazyLock::new(|
         ),
         (
             422,
-            r#"^Unable to resolve home directory for WSL distro "([^"\r\n/\\:]{1,200})"$"#,
+            r#"^Unable to resolve home directory for WSL distro "([^"\r\n/\\:]+)"$"#,
             "Could not resolve the home directory for WSL distribution \"{}\".",
         ),
         (
@@ -386,7 +386,7 @@ static GIT_FAILURES: LazyLock<Vec<(u16, Regex, &'static str)>> = LazyLock::new(|
         ),
         (
             500,
-            r"^Git ([a-z][a-z-]{0,31}) failed: (?:git|wsl\.exe) timed out after \d+ms$",
+            r"^Git ([a-z][a-z-]*) failed: (?:git|wsl\.exe) timed out after \d+ms$",
             "Git {} timed out.",
         ),
     ]
