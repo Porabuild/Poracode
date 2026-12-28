@@ -167,6 +167,8 @@ export type PoracodeBridge = PoracodeInvokeBridge & {
   remoteHttpBridgeVersion?: number;
   openRemoteHttpBridge?(request: RemoteHttpBridgeOpenRequest): Promise<RemoteHttpBridgeOpenResult>;
   cancelRemoteHttpBridge?(request: RemoteHttpBridgeCancelRequest): Promise<void>;
+  /** Per-launch capability token authorizing streaming `poracode-local://` draft imports. */
+  getClientDraftImportToken?(): Promise<string>;
 };
 
 export function createInvokeBridge(

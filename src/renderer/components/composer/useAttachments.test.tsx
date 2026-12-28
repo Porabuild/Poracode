@@ -22,7 +22,17 @@ const bridge = vi.hoisted(() => ({
   saveClipboardImage: vi.fn<() => Promise<string>>(),
   readClientDraftFile: undefined as undefined | ((input: { url: string }) => Promise<Uint8Array>),
 }));
+const electronHost = vi.hoisted(() => ({
+  token: null as string | null,
+}));
 vi.mock("@/renderer/bridge", () => ({ isRemoteSession: () => false, readBridge: () => bridge }));
+vi.mock("@/renderer/clientRuntime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/clientRuntime")>()),
+  readElectronHostBridge: () =>
+    electronHost.token !== null
+      ? ({ getClientDraftImportToken: async () => electronHost.token! } as never)
+      : null,
+}));
 
 function pendingFile(name = "clipboard.png", type = "image/png") {
   const bytes = new Uint8Array([1, 2, 3]);
@@ -45,6 +55,7 @@ describe("client-owned composer attachments", () => {
     revokeObjectURL.mockClear();
     bridge.saveClipboardImage.mockClear();
     bridge.readClientDraftFile = undefined;
+    electronHost.token = null;
     Object.assign(URL, { createObjectURL, revokeObjectURL });
   });
   afterEach(() => {
@@ -359,6 +370,101 @@ describe("client-owned composer attachments", () => {
     expect(result.current.getDraftAttachments()).toHaveLength(1);
     unmount();
     bridge.readClientDraftFile = undefined;
+  });
+
+  describe("Electron streaming native draft import", () => {
+    beforeEach(() => {
+      electronHost.token = "test-draft-token";
+      toastDanger.mockClear();
+    });
+
+    afterEach(() => {
+      electronHost.token = null;
+      vi.restoreAllMocks();
+    });
+
+    it("streams local files over poracode-local without invoking single-message IPC", async () => {
+      const readIpc = vi.fn<() => Promise<Uint8Array>>();
+      bridge.readClientDraftFile = readIpc;
+      const bytes = new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]);
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(bytes, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      );
+      const { result } = renderHook(() => useAttachments());
+
+      act(() => result.current.addFiles(["C:\\Users\\me\\Downloads\\BloodHeroUI.mp4"]));
+      await waitFor(() => expect(result.current.isUploading).toBe(false));
+
+      expect(readIpc).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "poracode-local://local/C:/Users/me/Downloads/BloodHeroUI.mp4?draftImport=test-draft-token",
+      );
+      const path = result.current.attachments[0]!.path;
+      expect(isClientDraftAsset(path)).toBe(true);
+      const stored = await readClientDraftAsset(path);
+      expect(stored.mimeType).toBe("video/mp4");
+      expect(new Uint8Array(await stored.blob.arrayBuffer())).toEqual(bytes);
+    });
+
+    it("removes the chip and shows the 2 GB toast when the local stream returns 413", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response("Client draft attachment exceeds the upload size limit.", { status: 413 }),
+      );
+      const { result } = renderHook(() => useAttachments());
+
+      act(() => result.current.addFiles(["C:\\Users\\me\\Downloads\\Huge.mp4"]));
+      await waitFor(() => expect(result.current.attachments).toHaveLength(0));
+
+      expect(result.current.isUploading).toBe(false);
+      expect(toastDanger).toHaveBeenCalledOnce();
+      expect(toastDanger.mock.calls[0]![0]).toContain("larger than 2 GB");
+    });
+
+    it("suppresses toast and draft callbacks when a pending chip is removed before 413 settles", async () => {
+      let resolveFetch!: (response: Response) => void;
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (resolveFetch = resolve)));
+      const onDraftChange = vi.fn<() => void>();
+      const { result } = renderHook(() => useAttachments({ onDraftChange }));
+
+      act(() => result.current.addFiles(["C:\\Users\\me\\Downloads\\Huge.mp4"]));
+      const id = result.current.attachments[0]!.id;
+      const path = result.current.attachments[0]!.path;
+      act(() => result.current.removeAttachment(id));
+      onDraftChange.mockClear();
+
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce());
+      await act(async () => {
+        resolveFetch(new Response("too large", { status: 413 }));
+        await settleClientDraftAssetSaves([path]);
+      });
+
+      expect(toastDanger).not.toHaveBeenCalled();
+      expect(onDraftChange).not.toHaveBeenCalled();
+    });
+
+    it("keeps the chip and source path for Send retry on non-413 stream failure", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response("Failed to open file.", { status: 500 }),
+      );
+      const { result } = renderHook(() => useAttachments());
+
+      act(() => result.current.addFiles(["C:\\Users\\me\\Downloads\\Retry.mp4"]));
+      await waitFor(() => expect(result.current.isUploading).toBe(false));
+
+      expect(result.current.attachments).toHaveLength(1);
+      expect(isClientDraftAsset(result.current.attachments[0]!.path)).toBe(true);
+      expect(result.current.attachments[0]?.source?.path).toBe(
+        "C:\\Users\\me\\Downloads\\Retry.mp4",
+      );
+      expect(toastDanger).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalled();
+    });
   });
 
   describe("remote pick and drop import", () => {

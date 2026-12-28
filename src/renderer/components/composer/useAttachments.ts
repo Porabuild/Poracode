@@ -1,4 +1,8 @@
-import { readDraftAsset } from "@/renderer/state/composerDrafts/readDraftAsset";
+import {
+  canReadNativeClientDraftFile,
+  readDraftAsset,
+  readNativeClientDraftFile,
+} from "@/renderer/state/composerDrafts/readDraftAsset";
 import {
   clientDraftPersistenceError,
   isClientDraftAttachmentTooLarge,
@@ -6,7 +10,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { friendlyError } from "@/shared/messages";
-import { isRemoteSession, readBridge } from "@/renderer/bridge";
+import { isRemoteSession } from "@/renderer/bridge";
 import type { PromptSegment } from "@/shared/contracts";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
 import {
@@ -208,21 +212,16 @@ export function useAttachments(
         return attachPendingDraftSave(attachment, generation);
       }
       const source = options.source ?? {};
-      if (
-        source.remoteServerId ||
-        isRemoteSession() ||
-        typeof readBridge()?.readClientDraftFile !== "function"
-      )
+      if (source.remoteServerId || isRemoteSession() || !canReadNativeClientDraftFile())
         return { ...attachment, source };
       const originalPath = attachment.path;
       const mimeType = attachment.mimeType ?? "application/octet-stream";
-      const imported = stageClientDraftAsset(async () => {
-        const data = await readBridge().readClientDraftFile({ url: toLocalFileUrl(originalPath) });
-        return new Blob([Uint8Array.from(data)], { type: mimeType });
-      }, attachment.name);
-      void imported.saved
-        .then(() => {
-          if (pasteGenerationRef.current !== generation) return;
+      const imported = stageClientDraftAsset(
+        () => readNativeClientDraftFile(originalPath, attachment.name, mimeType),
+        attachment.name,
+      );
+      trackStagedSave(attachment.id, imported.saved, generation, {
+        onSaved: () => {
           updateAttachments((previous) =>
             previous.map((item) => {
               if (item.id !== attachment.id) return item;
@@ -231,15 +230,13 @@ export function useAttachments(
             }),
           );
           hydrateClientPreviews(attachmentsRef.current);
-        })
-        .catch((error: unknown) => {
-          if (pasteGenerationRef.current === generation) {
-            // Keep the reserved client reference and original native path;
-            // readDraftAsset can retry the bounded import on explicit Send.
-            updateAttachments((previous) => clearAttachmentUploading(previous, attachment.id));
-          }
+        },
+        // Keep non-oversize failures quiet until Send retries via readDraftAsset.
+        toastOnPersistenceError: false,
+        onPersistenceError: (error) => {
           console.error("[poracode] failed to import selected draft file", error);
-        });
+        },
+      });
       return {
         ...attachment,
         path: imported.path,
@@ -254,27 +251,39 @@ export function useAttachments(
     hydrateClientPreviews(newAttachments);
   }
 
-  function trackStagedSave(id: string, saving: Promise<void>, generation: number) {
+  function trackStagedSave(
+    id: string,
+    saving: Promise<void>,
+    generation: number,
+    handlers: {
+      onSaved?: () => void;
+      toastOnPersistenceError?: boolean;
+      onPersistenceError?: (error: unknown) => void;
+    } = {},
+  ) {
     const isStillPresent = () =>
       pasteGenerationRef.current === generation &&
       attachmentsRef.current.some((item) => item.id === id);
     void saving.then(
       () => {
         if (!isStillPresent()) return;
-        updateAttachments((previous) => clearAttachmentUploading(previous, id));
+        if (handlers.onSaved) handlers.onSaved();
+        else updateAttachments((previous) => clearAttachmentUploading(previous, id));
       },
       (error: unknown) => {
-        if (!isStillPresent()) return;
         const tooLarge = isClientDraftAttachmentTooLarge(error);
+        if (!tooLarge) handlers.onPersistenceError?.(error);
+        if (!isStillPresent()) return;
         if (tooLarge) {
-          const removed = attachmentsRef.current.find((item) => item.id === id);
-          if (removed?.previewUrl) releasePreviewUrl(removed.previewUrl);
-          updateAttachments((previous) => previous.filter((item) => item.id !== id));
-        } else {
-          // Keep the chip and its reserved path; Send retries the save.
-          updateAttachments((previous) => clearAttachmentUploading(previous, id));
+          removeAttachment(id);
+          toast.danger(friendlyError(error));
+          return;
         }
-        toast.danger(friendlyError(tooLarge ? error : clientDraftPersistenceError(error)));
+        // Keep the chip and its reserved path; Send retries the save.
+        updateAttachments((previous) => clearAttachmentUploading(previous, id));
+        if (handlers.toastOnPersistenceError !== false) {
+          toast.danger(friendlyError(clientDraftPersistenceError(error)));
+        }
       },
     );
   }

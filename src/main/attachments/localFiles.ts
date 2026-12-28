@@ -1,8 +1,15 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
-import { MAX_CLIENT_DRAFT_ASSET_BYTES } from "@/shared/clientDraftAssets";
+import {
+  isLocalFileUrl,
+  MAX_CLIENT_DRAFT_ASSET_BYTES,
+  MAX_CLIENT_DRAFT_ATTACHMENT_BYTES,
+  readClientDraftImportToken,
+} from "@/shared/clientDraftAssets";
+import { IPC_WINDOW_CHANNELS } from "@/shared/ipc";
 import { mkdir, readFile, writeFile, open } from "node:fs/promises";
 import { join, normalize, resolve } from "node:path";
-import { net, protocol } from "electron";
+import { app, ipcMain, net, protocol } from "electron";
 import type { ProjectLocation } from "@/shared/contracts";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import { readLocalImageThumbPx } from "@/shared/localImageThumb";
@@ -93,9 +100,11 @@ export async function writeImageFile(filePath: string, data: Uint8Array): Promis
   await writeFile(filePath, data);
 }
 
+const DRAFT_SIZE_LIMIT_ERROR = "Client draft attachment exceeds the upload size limit.";
+
 /** Read image bytes addressed by the desktop-only local-file protocol. */
 export async function readLocalImageFile(url: string): Promise<Uint8Array> {
-  if (!/^(?:poracode|lightcode)-local:\/\//.test(url)) {
+  if (!isLocalFileUrl(url)) {
     throw new Error("Unsupported local image URL");
   }
   const filePath = resolveLocalFileUrlPath(url);
@@ -107,15 +116,14 @@ export async function readLocalImageFile(url: string): Promise<Uint8Array> {
 
 /** Bounded native import for a client draft; old image reads keep their API. */
 export async function readClientDraftFile(url: string): Promise<Uint8Array> {
-  if (!/^(?:poracode|lightcode)-local:\/\//.test(url))
-    throw new Error("Unsupported local file URL");
+  if (!isLocalFileUrl(url)) throw new Error("Unsupported local file URL");
   const path = resolveLocalFileUrlPath(url);
   if (path.includes("\0")) throw new Error("Invalid local file path");
   const file = await open(resolve(path), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
     if (!info.isFile() || info.size > MAX_CLIENT_DRAFT_ASSET_BYTES)
-      throw new Error("Client draft attachment exceeds the upload size limit.");
+      throw new Error(DRAFT_SIZE_LIMIT_ERROR);
     const chunks: Uint8Array[] = [];
     let total = 0;
     while (true) {
@@ -123,8 +131,7 @@ export async function readClientDraftFile(url: string): Promise<Uint8Array> {
       const { bytesRead } = await file.read(buffer);
       if (bytesRead === 0) break;
       total += bytesRead;
-      if (total > MAX_CLIENT_DRAFT_ASSET_BYTES)
-        throw new Error("Client draft attachment exceeds the upload size limit.");
+      if (total > MAX_CLIENT_DRAFT_ASSET_BYTES) throw new Error(DRAFT_SIZE_LIMIT_ERROR);
       chunks.push(buffer.subarray(0, bytesRead));
     }
     const bytes = new Uint8Array(total);
@@ -180,26 +187,205 @@ export function resolveProjectFsPath(payload: {
 
 const LOCAL_FILE_PROTOCOL_SCHEMES = ["poracode-local", "lightcode-local"] as const;
 
-export function registerLocalFileProtocolScheme(): void {
-  protocol.registerSchemesAsPrivileged(
-    LOCAL_FILE_PROTOCOL_SCHEMES.map((scheme) => ({
-      scheme,
-      // `standard: true` is required so Chromium can load cached ACP registry
-      // icons in CSS `mask-image` (ProviderIcon external glyphs). With
-      // `standard: false` the scheme behaves like `file://` and mask sources
-      // fail cross-origin from the renderer document.
-      privileges: {
-        standard: true,
-        secure: true,
-        corsEnabled: true,
-        supportFetchAPI: true,
-        stream: true,
-      },
-    })),
-  );
+export const LOCAL_FILE_PRIVILEGED_SCHEMES: Electron.CustomScheme[] =
+  LOCAL_FILE_PROTOCOL_SCHEMES.map((scheme) => ({
+    scheme,
+    // `standard: true` is required so Chromium can load cached ACP registry
+    // icons in CSS `mask-image` (ProviderIcon external glyphs). With
+    // `standard: false` the scheme behaves like `file://` and mask sources
+    // fail cross-origin from the renderer document.
+    privileges: {
+      standard: true,
+      secure: true,
+      corsEnabled: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  }));
+
+const CLIENT_DRAFT_STREAM_CHUNK_BYTES = 256 * 1024;
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+const OPEN_ERROR_RESPONSES: Record<string, readonly [number, string]> = {
+  ENOENT: [404, "File not found."],
+  EISDIR: [400, "Not a regular file."],
+  EACCES: [403, "Permission denied."],
+  EPERM: [403, "Permission denied."],
+};
+
+function isValidDraftImportToken(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.byteLength === b.byteLength && timingSafeEqual(a, b);
+}
+
+function resolveDraftImportCorsOrigin(
+  origin: string | null | undefined,
+  isPackaged: boolean = app?.isPackaged === true,
+): string | null {
+  if (!origin || origin === "null") return "*";
+  return !isPackaged && LOOPBACK_ORIGIN_RE.test(origin) ? origin : null;
+}
+
+function draftImportHeaders(
+  corsOrigin: string,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  return {
+    "access-control-allow-origin": corsOrigin,
+    "cache-control": "no-store",
+    ...extra,
+  };
+}
+
+function draftImportError(status: number, message: string, corsOrigin: string | null): Response {
+  return new Response(message, {
+    status,
+    ...(corsOrigin ? { headers: draftImportHeaders(corsOrigin) } : {}),
+  });
+}
+
+function abortError(signal: AbortSignal | undefined): unknown {
+  return signal?.reason ?? new DOMException("Aborted.", "AbortError");
+}
+
+/**
+ * Bounded streaming reader for desktop client-draft file imports over the
+ * `poracode-local://` protocol. Enforces the chunked-attachment ceiling (2 GiB)
+ * while streaming in fixed chunks so large files never buffer in RAM or cross
+ * single-message Electron IPC.
+ */
+export async function readClientDraftFileResponse(
+  filePath: string,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly origin?: string | null;
+    readonly maxBytes?: number;
+    readonly isPackaged?: boolean;
+  } = {},
+): Promise<Response> {
+  const corsOrigin = resolveDraftImportCorsOrigin(options.origin, options.isPackaged);
+  if (corsOrigin === null) {
+    return draftImportError(403, "Forbidden origin.", null);
+  }
+  const { signal, maxBytes = MAX_CLIENT_DRAFT_ATTACHMENT_BYTES } = options;
+  if (signal?.aborted) {
+    return draftImportError(499, "Aborted.", corsOrigin);
+  }
+  let file: Awaited<ReturnType<typeof open>>;
+  try {
+    file = await open(resolve(filePath), constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const mapped = code ? OPEN_ERROR_RESPONSES[code] : undefined;
+    return mapped
+      ? draftImportError(mapped[0], mapped[1], corsOrigin)
+      : draftImportError(500, "Failed to open file.", corsOrigin);
+  }
+
+  let closePromise: Promise<void> | undefined;
+  const closeFile = () => (closePromise ??= file.close().catch(() => undefined));
+
+  let info: Awaited<ReturnType<typeof file.stat>>;
+  try {
+    info = await file.stat();
+  } catch {
+    await closeFile();
+    return draftImportError(500, "Failed to stat file.", corsOrigin);
+  }
+
+  if (signal?.aborted) {
+    await closeFile();
+    return draftImportError(499, "Aborted.", corsOrigin);
+  }
+  if (!info.isFile()) {
+    await closeFile();
+    return draftImportError(400, "Not a regular file.", corsOrigin);
+  }
+  if (info.size > maxBytes) {
+    await closeFile();
+    return draftImportError(413, DRAFT_SIZE_LIMIT_ERROR, corsOrigin);
+  }
+
+  let total = 0;
+  let settled = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const onAbort = () => {
+    void failStream(abortError(signal));
+  };
+  const finish = () => {
+    signal?.removeEventListener("abort", onAbort);
+    return closeFile();
+  };
+  const failStream = async (error: unknown) => {
+    if (settled) return;
+    settled = true;
+    await finish();
+    try {
+      streamController?.error(error);
+    } catch {
+      /* controller already closed or errored */
+    }
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+      if (signal?.aborted) {
+        void failStream(abortError(signal));
+      }
+    },
+    async pull(controller) {
+      if (settled) return;
+      if (signal?.aborted) {
+        await failStream(abortError(signal));
+        return;
+      }
+      const remaining = maxBytes + 1 - total;
+      const buffer = new Uint8Array(Math.min(CLIENT_DRAFT_STREAM_CHUNK_BYTES, remaining));
+      try {
+        const { bytesRead } = await file.read(buffer);
+        if (settled || signal?.aborted) {
+          await failStream(abortError(signal));
+          return;
+        }
+        if (bytesRead === 0) {
+          settled = true;
+          await finish();
+          controller.close();
+          return;
+        }
+        total += bytesRead;
+        if (total > maxBytes) {
+          await failStream(new Error(DRAFT_SIZE_LIMIT_ERROR));
+          return;
+        }
+        controller.enqueue(
+          bytesRead === buffer.byteLength ? buffer : buffer.subarray(0, bytesRead),
+        );
+      } catch (error) {
+        await failStream(signal?.aborted ? abortError(signal) : error);
+      }
+    },
+    async cancel() {
+      settled = true;
+      await finish();
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: draftImportHeaders(corsOrigin, {
+      "content-type": "application/octet-stream",
+    }),
+  });
 }
 
 export function installLocalFileProtocolHandler(): void {
+  const draftImportToken = randomBytes(32).toString("hex");
+  ipcMain?.removeHandler?.(IPC_WINDOW_CHANNELS.clientDraftImportToken);
+  ipcMain?.handle?.(IPC_WINDOW_CHANNELS.clientDraftImportToken, () => draftImportToken);
+
   for (const scheme of LOCAL_FILE_PROTOCOL_SCHEMES) {
     protocol.handle(scheme, async (request) => {
       const { pathToFileURL } = require("node:url") as typeof import("node:url");
@@ -208,6 +394,20 @@ export function installLocalFileProtocolHandler(): void {
         return new Response("invalid path", { status: 400 });
       }
       const normalized = resolve(filePath);
+      const providedToken = readClientDraftImportToken(request.url);
+      if (providedToken !== null) {
+        if (!isValidDraftImportToken(providedToken, draftImportToken)) {
+          return draftImportError(403, "Forbidden.", null);
+        }
+        if (request.method !== "GET") {
+          const corsOrigin = resolveDraftImportCorsOrigin(request.headers.get("origin"));
+          return draftImportError(405, "Method not allowed", corsOrigin);
+        }
+        return readClientDraftFileResponse(normalized, {
+          signal: request.signal,
+          origin: request.headers.get("origin"),
+        });
+      }
       const thumbPx = readLocalImageThumbPx(request.url);
       const thumb =
         thumbPx === null ? null : await createLocalImageThumb(normalized, thumbPx, request.signal);

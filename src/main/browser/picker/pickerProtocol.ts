@@ -28,14 +28,10 @@ export function onPickerCommit(listener: PickerListener): () => void {
   return () => listeners.delete(listener);
 }
 
-export function registerPickerProtocolScheme(): void {
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: PICKER_SCHEME,
-      privileges: { standard: false, secure: true, supportFetchAPI: true },
-    },
-  ]);
-}
+export const PICKER_PRIVILEGED_SCHEME: Electron.CustomScheme = {
+  scheme: PICKER_SCHEME,
+  privileges: { standard: false, secure: true, supportFetchAPI: true },
+};
 
 export function installPickerProtocolHandler(): void {
   protocol.handle(PICKER_SCHEME, async (request) => {
