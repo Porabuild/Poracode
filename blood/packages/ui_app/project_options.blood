@@ -12,6 +12,9 @@ pub enum ProjectOptionsAction {
     ToggleIcon
     SearchIcons { value: str }
     PickIcon { value: str, clear: bool }
+    PickGlyph { revision:u64,index:u64,finish:bool }
+    GlyphFocus { revision:u64,index:Option<u64> }
+    GlyphFooter { revision:u64 }
     ReloadRepositories
     ToggleRepo { index: u64 }
     EditRepoDescription { index: u64, value: str }
@@ -91,8 +94,10 @@ pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
         .SelectEnvironment { project_id } => s.project_options.switch_project(mut s.connection, project_id)
         .EditName { value } => s.project_options.edit_name(value)
         .CommitName => { let _ = s.project_options.commit_name(mut s.connection) }
-        .ToggleIcon => { let _ = s.project_options.toggle_icon_picker() }
-        .SearchIcons { value } => s.project_options.edit_icon_query(value)
+        .ToggleIcon => { let _ = s.project_options.toggle_icon_picker(s.catalog) }
+        .SearchIcons { value } => s.project_options.edit_icon_query(value,s.catalog)
+        .PickGlyph {revision,index,finish}=>{let _=s.project_options.pick_glyph(mut s.connection,revision,index,finish)}
+        .GlyphFocus {..} | .GlyphFooter {..}=>()
         .PickIcon { value, clear } => { let _ = s.project_options.pick_icon(mut s.connection, value, clear) }
         .ReloadRepositories => { let _ = s.project_options.reload_repositories(mut s.connection) }
         .ToggleRepo { index } => s.project_options.toggle_repo(mut s.connection, index)

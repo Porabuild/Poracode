@@ -189,7 +189,11 @@
       "id": "component:common",
       "source": "src/renderer/components/common",
       "status": "partial",
-      "proofs": ["shared-feedback-controls", "shared-input-owners"]
+      "proofs": [
+        "shared-brand-project-and-review-marks",
+        "shared-feedback-controls",
+        "shared-input-owners"
+      ]
     },
     {
       "id": "component:composer",
@@ -303,6 +307,7 @@
         "pending-login-session",
         "permission-picker",
         "registered-artwork",
+        "shared-brand-project-and-review-marks",
         "ui-chat",
         "usage-preferences"
       ]
@@ -359,7 +364,7 @@
       "id": "component:workspace",
       "source": "src/renderer/components/workspace",
       "status": "partial",
-      "proofs": ["compact-workspace"]
+      "proofs": ["compact-workspace", "shared-brand-project-and-review-marks"]
     },
     {
       "id": "discovery:ai-git",

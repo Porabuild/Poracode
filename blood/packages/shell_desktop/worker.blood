@@ -375,6 +375,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         if port_revision!=model.ports.revision || recording_seconds!=model.voice.elapsed || pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
         if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
         if speech_reconcile(mut model,mut quick,source,speech,recorder) {scene.invalidate()}
+        if sh.window_display() is .Some(display) && model.set_display_scale(display.scale) {
+            scene.set_pixel_scale(display.scale)
+            scene.invalidate()
+        }
         let frame = scene.step_host(model, mut sh)
         announce_notices(mut notices,sh,scene.a11y)
         model.fit_terminal(scene)

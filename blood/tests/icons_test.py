@@ -29,6 +29,9 @@ class LucideTest(unittest.TestCase):
         self.assertTrue(set(data["requested"]) <= symbols.keys())
         self.assertGreaterEqual(len(data["ui"]),294)
         self.assertGreaterEqual(len(projects),313)
+        self.assertEqual(icons.CATALOG.read_text(), icons.catalog(data))
+        self.assertEqual(len(set(p["category"] for p in data["projects"])), 12)
+        self.assertTrue(any("deploy" in p["keywords"] for p in data["projects"] if p["id"]=="rocket"))
         for project in data["projects"]:
             self.assertEqual(symbols[project["name"]],projects[project["id"]])
             self.assertIn('"lucide:'+project['id']+'"',self.generated)

@@ -34,7 +34,10 @@
     ]
   },
   "kit-chrome": {
-    "icons": []
+    "icons": [],
+    "projects": [],
+    "colorful": [],
+    "artmarks": []
   },
   "kit-overlays": {
     "main": ["Close", "Cancel", "Create"],

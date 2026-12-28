@@ -18,14 +18,16 @@ def window(source, replace):
     # Low bits 0..6 and the passive label projection belong to the pinned
     # adapter. The application discriminates the remaining bits by role.
     return replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
+        projectGlyph: !field && (padWord >>> 16) === 0x4943,
         requestControl: !field && (padWord >>> 16) === 0x5152,
         requestTabStop: (padWord & 1) !== 0,
         radioGroup: field ? 0 : ((reserved >> 7) & 3) | ((reserved >> 10) & 4),
         familyInput: field && !(reserved & 8193) && !!(reserved & 4096),
         resizableArea: field && (reserved & 12289) === 4097,
-        requestInput: field && !!(reserved & 8192),
+        glyphSearch: field && (reserved & 24576) === 24576,
+        requestInput: field && (reserved & 24576) === 8192,
         privateAnswer: field && (reserved & 12288) === 12288,
-        callbackInput: field && !!(reserved & 16384),
+        callbackInput: field && (reserved & 24576) === 16384,
         noticeRole: !field && (reserved & 2) ? reserved & 1024 ? 'alert' : reserved & 4096 ? 'status' : '' : '',
         noticeOwner: !field && (reserved & 2) && (reserved & 5120) ? d.getBigUint64(A11Y.parent, true) : null,
         heading: !field && !!(reserved & 2) && !!(reserved & 512),
@@ -110,6 +112,12 @@ def host(source, replace):
           if(c.menuRadio) b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
           else b.removeAttribute('aria-checked')
         }
+        if(c.projectGlyph){
+          b.toggleAttribute('data-project-glyph',true)
+          b.tabIndex=c.requestTabStop ? 0 : -1
+          b.title=c.value
+          b.ariaPressed=String(!!(c.flags & A11Y_FLAG.selected))
+        }
         if(c.requestControl){
           b.toggleAttribute('data-request-control',true)
           b.tabIndex=c.requestTabStop ? 0 : -1
@@ -127,6 +135,7 @@ def host(source, replace):
           b.ariaSelected=String(!!(c.flags & A11Y_FLAG.selected))
         }else b.removeAttribute('aria-selected')
         if(input){
+          b.toggleAttribute('data-project-icon-search', c.glyphSearch)
           b.toggleAttribute('data-request', c.requestInput)
           if(c.privateAnswer) {
             b.type='password'

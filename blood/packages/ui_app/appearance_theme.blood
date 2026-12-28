@@ -300,18 +300,6 @@ fn bind_families(mut v:ui.View<Msg>,faces:u8) {
     }
 }
 
-fn badge_style(seed:str,t:hero.theme.Theme,side:f32,colorful:bool) -> ui.Style {
-    let bg=hero.core.with_alpha(t.foreground,0.09)
-    let border=hero.core.with_alpha(t.foreground,0.14)
-    if colorful {
-        let (fill,stroke)=protocol.badge_colors(protocol.badge_slot(seed))
-        bg=hero.core.rgba32(fill)
-        border=hero.core.rgba32(stroke)
-    }
-    ui.Style {bg:.Some(hero.ink(bg)),border:.Some(hero.ink(border)),border_w:0.5,
-        radius:if side>10.0 {4.0} else {3.0}}
-}
-
 pub fn glass_enabled(s:Model) -> bool {
     s.surface==.Desktop && s.native_material && s.appearance.translucent &&
         (!s.remote_session || s.appearance_ui.capture_material)

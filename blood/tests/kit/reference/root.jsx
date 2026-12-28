@@ -7,6 +7,8 @@ import { applyAppearancePreferences } from "../../../../src/renderer/theme/apply
 import { Buttons } from "./buttons";
 import { Surfaces } from "./surfaces";
 import { Inputs } from "./inputs";
+import { ProjectStrip } from "./projects";
+import { Artmarks } from "./artmarks";
 import { IconStrip } from "./icons";
 import { Overlays } from "./overlays";
 import { Tokens } from "./tokens";
@@ -51,7 +53,13 @@ i18n.loadAndActivate({ locale: "en", messages: {} });
 const scenes = {
   "kit-tokens": Tokens,
   "kit-overlays": Overlays,
-  "kit-chrome": IconStrip,
+  "kit-chrome": ({ variant }) => {
+    if (variant === "artmarks") return <Artmarks compact={compact} />;
+    if (variant === "icons") return <IconStrip />;
+    if (variant === "projects" || variant === "colorful")
+      return <ProjectStrip colorful={variant === "colorful"} />;
+    throw Error("Unknown chrome variant");
+  },
   "kit-inputs": Inputs,
   "kit-surfaces": Surfaces,
   "kit-buttons": Buttons,

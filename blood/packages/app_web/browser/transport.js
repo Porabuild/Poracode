@@ -333,6 +333,9 @@ export function bridge(exports, handle, guard, reserve) {
         return decoder.decode(new Uint8Array(exports.memory.buffer, ptr + 4096, length));
       });
     },
+    displayScale(scale) {
+      return guard(() => exports.poracode_display_scale(handle, scale));
+    },
     appearance(dark, wrap, fontSize, coarse, hover) {
       return guard(() =>
         exports.poracode_appearance(
@@ -618,7 +621,9 @@ export async function transport(port, redraw, options) {
     }
     if (
       field &&
-      (e.target?.role === "combobox" || e.target?.hasAttribute?.("data-request")) &&
+      (e.target?.role === "combobox" ||
+        e.target?.hasAttribute?.("data-request") ||
+        e.target?.hasAttribute?.("data-project-icon-search")) &&
       !e.altKey &&
       !e.ctrlKey &&
       !e.metaKey &&
@@ -809,6 +814,15 @@ export async function transport(port, redraw, options) {
   const layout = matchMedia("(width < 768px)");
   let compact = layout.matches;
   const pointer = matchMedia("(pointer: coarse)");
+  let density;
+  function refreshScale() {
+    if (closed) return;
+    density?.removeEventListener("change", refreshScale);
+    const scale = window.devicePixelRatio || 1;
+    density = matchMedia("(resolution: " + scale + "dppx)");
+    density.addEventListener("change", refreshScale);
+    if (port.displayScale(scale)) redraw();
+  }
   const hover = matchMedia("(hover: hover)");
   function appearance() {
     if (closed) return;
@@ -860,7 +874,7 @@ export async function transport(port, redraw, options) {
     }),
     fetch(new URL("./artwork.json", import.meta.url), { redirect: "error", credentials: "omit" }),
   ]);
-  if (!art.ok || !port.artwork(await bounded(art))) throw Error("Invalid local artwork");
+  if (!art.ok || !port.artwork(await bounded(art, 1048576))) throw Error("Invalid local artwork");
   if (!contract.ok || !port.contract(await bounded(contract)))
     throw Error("Invalid local protocol contract");
   if (!response.ok || !port.catalog(await bounded(response)))
@@ -928,6 +942,7 @@ export async function transport(port, redraw, options) {
     if (!closed && port.visible(document.visibilityState === "visible")) redraw();
   }
   options.system.addEventListener("change", appearance);
+  refreshScale();
   pointer.addEventListener("change", appearance);
   hover.addEventListener("change", appearance);
   document.addEventListener("visibilitychange", visibility);
@@ -1022,6 +1037,7 @@ export async function transport(port, redraw, options) {
       news.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);
+      density?.removeEventListener("change", refreshScale);
       pointer.removeEventListener("change", appearance);
       hover.removeEventListener("change", appearance);
       settings.close();

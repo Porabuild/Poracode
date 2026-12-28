@@ -1,0 +1,68 @@
+namespace ui_app
+
+priv fn project_examples(mut s:Model,colorful:bool) {
+    s.appearance.colorful_badges=colorful
+    let ids=["project","alpha","__lightcode_home__","remote","fallback","invalid","project","sky"]
+    let names=["Project","alpha-widgets","Home","Remote","Fallback","Secret","Project","Sky"]
+    let assets=["none","none","none","file:public/favicon.png","lucide:unknown","file:../outside.png","none","none"]
+    let glyphs=["code","folder-git:amber","workflow:5f6cd9","network:green","rocket:red","terminal:violet","star:teal","smartphone:blue"]
+    for row in 0..2u64 {
+        for i in 0..8u64 {
+            let name=names[i]
+            let id=ids[i]
+            let value=if row==0 {assets[i].clone()} else {"lucide:${glyphs[i]}"}
+            let badge=state.project_icon_resolve(state.ProjectIconSource {
+                icon:.Some(move value),id:id.clone(),location_path:"/fixture",
+                remote_server_id:if i==3 {"remote"} else {""}
+            })
+            s.connection.workspace.projects.push(state.Project {
+                id:id.clone(),name:name.clone(),mark:move badge,initial:state.monogram(name),
+                mark_slot:protocol.badge_slot(id),path:"",raw:"",location:""
+            })
+        }
+    }
+}
+
+fn kit_projects(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let step=s.appearance_ui.css.metrics.unit*10.0
+    let states=["open","merged","closed","draft","open","open","open","open"]
+    let tones=["","","","","","danger","warning",""]
+    v.col("project-icons",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center}) {mut v=>
+        for row in 0..4u64 {
+            v.row_ix(row,ui.Box {w:.Hug,h:.Fixed(step),align:.Center}) {mut v=>
+                for column in 0..8u64 {
+                    v.row_ix(column,ui.Box {w:.Fixed(step),h:.Fill,justify:.Center,align:.Center}) {mut v=>
+                        if row<2 {
+                            let p=s.connection.workspace.projects[row*8+column]
+                            project_avatar(s,mut v,"badge",p,t,row==0 && column>=6)
+                        } else {
+                            pr_state_icon(s,mut v,"state",t,states[column],
+                                PrStateFlags {is_draft:column==7,in_merge_queue:column==4 || column==7},
+                                tones[column],if row==2 {14.0} else {20.0})
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "isolated kit project and review icons use the real project snapshot, monogram and drawer glyphs" {
+    for width in [390.0f32,1280.0] {
+        let model=new(.Browser,true)
+        assert model.kit_open(KitSpec {scene:"kit-chrome",variant:"projects"},width)
+        let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,false)
+        h.redraw()
+        assert h.model.connection.workspace.projects.len()==16
+        assert h.model.appearance_ui.phone==(width<768.0)
+        assert h.find("kit/project-icons/#0/#0/badge") is .Some(rect) && rect.w==16.0 && rect.h==16.0
+        assert h.find("kit/project-icons/#0/#0/badge/letter").is_some()
+        assert h.find("kit/project-icons/#0/#6/badge") is .Some(small) && small.w==10.0
+        assert h.find("kit/project-icons/#2/#4/state/vector").is_some()
+        assert h.find("kit/project-icons/#3/#1/state") is .Some(big) && big.w==20.0
+        h.redraw()
+        let start=std.perf.heap_allocs()
+        h.redraw()
+        assert std.perf.heap_allocs()==start
+    }
+}

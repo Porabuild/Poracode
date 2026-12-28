@@ -132,6 +132,10 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
     if file_actions(mut model,mut q.window,store,jobs) {q.scene.invalidate()}
     if model.quick.visible {
         if sync_window_style(mut q.style,mut q.window,mut model) {q.scene.invalidate()}
+        if q.window.window_display() is .Some(display) && model.set_display_scale(display.scale) {
+            q.scene.set_pixel_scale(display.scale)
+            q.scene.invalidate()
+        }
         let frame=q.scene.step_host(model,mut q.window)
         announce_notices(mut q.notices,q.window,q.scene.a11y)
         model.track_controls(q.scene)

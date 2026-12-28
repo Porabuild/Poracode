@@ -1,0 +1,77 @@
+namespace state
+
+/// Precompute grouping, keyboard offsets and translations on opening or
+/// editing the query. A frame only borrows strings and existing indices.
+pub struct ProjectGlyphChoice {
+    pub slot:u64
+    pub row:u64
+    pub heading:str
+    pub name:str
+    pub details:str
+    pub key:str
+}
+
+pub const PROJECT_GLYPH_COLUMNS:u64=8
+
+pub fn ProjectOptions.close_icons(mut s:ProjectOptions) {
+    s.icon_open=false
+    s.icon_query=""
+    s.icon_matches=[]
+    s.icon_filtered=false
+    s.icon_revision+=1
+}
+
+pub fn ProjectOptions.toggle_icon_picker(mut s:ProjectOptions,catalog:Catalog) {
+    if s.icon_open {s.close_icons();return}
+    s.icon_open=true
+    s.edit_icon_query("",catalog)
+}
+
+pub fn ProjectOptions.edit_icon_query(mut s:ProjectOptions,value:str,catalog:Catalog) {
+    if !s.icon_open {return}
+    s.icon_revision+=1
+    s.icon_query=value.clone()
+    s.icon_filtered=!protocol.trim_js(value).is_empty()
+    s.icon_matches.clear()
+    let last=""
+    let index=0u64
+    let row=0u64
+    let format=catalog.text("Project icon: {label}").to_owned()
+    for slot in protocol.search_project_icons(value) {
+        let .Some(item)=protocol.project_icon_at(slot) else {continue}
+        let category=catalog.text(item.category)
+        let group=!s.icon_filtered && last!=item.category
+        if group || index==PROJECT_GLYPH_COLUMNS {
+            row=s.icon_matches.len()
+            index=0
+        }
+        let label=protocol.project_icon_display_name(item.id().to_owned())
+        let details=if item.keywords.is_empty() {"$label\n$category"} else {"$label\n$category\n${item.keywords}"}
+        let heading=if group {std.text.upper(category.to_owned())} else {""}
+        s.icon_matches.push(ProjectGlyphChoice {slot,row,heading:move heading,
+            name:format.replace("{label}",label),details:move details,key:item.key.clone()})
+        index+=1
+        if group {last=item.category.clone()}
+    }
+}
+
+/// Selection remains in the picker until an explicit Enter or dismissal.
+/// Project data is updated solely by a response from the current host.
+pub fn ProjectOptions.pick_glyph(mut s:ProjectOptions,mut c:Connection,revision:u64,index:u64,finish:bool) -> bool {
+    if !s.icon_open || revision!=s.icon_revision || index>=s.icon_matches.len() {return false}
+    if finish && (!s.icon_filtered || index!=0) {return false}
+    let key=s.icon_matches[index].key
+    let value=if s.icon_tint.is_empty() {key.clone()} else {"$key:${s.icon_tint}"}
+    s.pick_icon(mut c,value,false,if finish {.Close} else {.KeepOpen})
+}
+
+@derive(Copy, Eq)
+pub enum GlyphDisposition {Close, KeepOpen}
+
+pub fn ProjectOptions.pick_icon(mut s:ProjectOptions,mut c:Connection,value:str,clear:bool,after:GlyphDisposition = .Close) -> bool {
+    if !s.icon_open {return false}
+    let .Ok(patch)=try protocol.project_options_icon_patch(value,clear) else {return false}
+    if !po_send_patch(mut s,mut c,patch) {return false}
+    if after==.Close {s.close_icons()}
+    true
+}

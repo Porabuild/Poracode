@@ -17,14 +17,20 @@ priv fn kit_batch() -> u8
     let bytes=std.sys.Fs.read_regular_bounded_nofollow(plan,1048576)?
     let shots=std.json.decode<Vec<KitCapture>>(bytes.to_str()?)?
     if shots.is_empty() || shots.len()>512 {fail .Install}
+    let root=install_dir()?
     let platform=match std.os.target() {.MacOs=>"darwin",.Windows=>"win32",_=>"linux"}
     for shot in shots {
         let size=hero.capture.Size {width:shot.width,height:shot.height}
         let dark=shot.spec.dark
         let model=ui_app.for_platform(.Desktop,dark,platform)
+        if shot.spec.variant=="artmarks" || shot.spec.variant=="indicators" {
+            let text=std.sys.Fs.read_regular_bounded_nofollow(local_path(root,"artwork.json"),1048576)?.to_str()?
+            let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(text)
+            let .Some(artwork)=installed else {fail .Install}
+            model.artwork=move artwork
+        }
         if !model.kit_open(shot.spec.clone(),shot.width.to_f32()) {fail .Install}
         let faces:Vec<hero.capture.Face>=[]
-        let root=install_dir()?
         for i in 0..7u64 {
             let face=i.to_u8()
             faces.push(hero.capture.Face {slot:ui.FACE_USER+face,spec:bundled_face(root,face)})

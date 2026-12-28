@@ -16,7 +16,7 @@ test "compact usage has an iconless ring and a separate preview for the active a
     model.connection.refresh_picker()?
     assert model.connection.providers[0].surfaces[0].policies[1].description == "Prompt before writing"
     model.connection.usage = state.Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"sample","fetchedAt":5,"status":"ok","windows":[{"id":"daily","label":"Daily","usedPercent":73.5}]}]}"#)?
-    model.artwork = Artwork.load(r#"[{"kind":"sample","mask":"010102020307"}]"#)?
+    model.artwork = Artwork.load(r#"{"version":2,"resolution":2,"icons":[{"kind":"sample","mask":"AECA/w=="}]}"#)?
     model.reconcile()
     let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
     h.redraw()

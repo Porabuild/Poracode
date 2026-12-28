@@ -26,8 +26,9 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
         bg: .Some(hero.ink(t.surface)), radius: 8.0
     }) }) { mut v =>
         v.row("state", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            draw_icon(mut v, "icon", state_glyph(if p.pr is .Some(pr) { pr.state.clone() } else { "open" },
-                if p.pr is .Some(pr) { pr.is_draft } else { false }, ready.is_in_merge_queue), 14.0, tone_ink(t, ready.tone), "")
+            pr_state_icon(s,mut v,"icon",t,if p.pr is .Some(pr) {pr.state.clone()} else {"open"},
+                PrStateFlags {is_draft:if p.pr is .Some(pr) {pr.is_draft} else {false},in_merge_queue:ready.is_in_merge_queue},
+                ready.tone)
             let label = if ready.is_in_merge_queue && p.pr is .Some(pr) && pr.merge_queue is .Some(queue) &&
                 queue.position is .Some(position) && position > 0 { "${ready.status_label} #$position" } else { ready.status_label.clone() }
             hero.text(mut v, "label", label, t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width: .Fill })

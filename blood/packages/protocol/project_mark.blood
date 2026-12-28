@@ -1,0 +1,90 @@
+namespace protocol
+
+pub const PROJECT_MARK_DATA_URL_MAX: u64 = 65536u64
+
+pub enum ProjectIconSpec {
+    Auto
+    OptOut
+    Lucide { name: str, color: str }
+    File { path: str }
+}
+
+priv fn project_mark_token(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+pub fn project_icon_relative_path_valid(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") { return false }
+    if path.len() >= 2 {
+        let a = path.byte(0)
+        let b = path.byte(1)
+        if ((a >= 'A' && a <= 'Z') || (a >= 'a' && a <= 'z')) && b == ':' { return false }
+    }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 0 || b == '\\' { return false }
+    }
+    for segment in path.split("/") {
+        if segment.is_empty() || segment == ".." { return false }
+    }
+    true
+}
+
+/// Parse stored values. A present, malformed value must suppress automatic discovery.
+pub fn project_icon_parse(icon: Option<str>) -> Option<ProjectIconSpec> {
+    let .Some(raw) = icon else { return .None }
+    if raw.is_empty() { return .None }
+    if raw == "auto" { return .Some(.Auto) }
+    if raw == "none" { return .Some(.OptOut) }
+    if raw.starts_with("lucide:") {
+        let rest = raw[7..raw.len()].clone()
+        let sep = rest.find(":") ?? rest.len()
+        if sep < rest.len() {
+            let name = rest[0..sep].clone()
+            let color = rest[sep + 1..rest.len()].clone()
+            if (color.find(":") ?? color.len()) < color.len() { return .None }
+            if !project_mark_token(name) || !project_mark_token(color) { return .None }
+            return .Some(.Lucide { name, color })
+        }
+        if !project_mark_token(rest) { return .None }
+        return .Some(.Lucide { name: rest, color: "" })
+    }
+    if raw.starts_with("file:") {
+        let path = raw[5..raw.len()].clone()
+        if !project_icon_relative_path_valid(path) { return .None }
+        return .Some(.File { path })
+    }
+    .None
+}
+
+pub fn project_icon_data_url_valid(value: str) -> bool {
+    if value.is_empty() || value.len() > PROJECT_MARK_DATA_URL_MAX { return false }
+    let prefixes = [
+        "data:image/png;base64,",
+        "data:image/webp;base64,",
+        "data:image/svg+xml;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/x-icon;base64,",
+        "data:image/vnd.microsoft.icon;base64,",
+    ]
+    for prefix in prefixes {
+        if value.starts_with(prefix) {
+            let payload = value[prefix.len()..value.len()]
+            if payload.is_empty() { return false }
+            for i in 0..payload.len() {
+                let b = payload.byte(i)
+                if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+                    (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '=') {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    false
+}

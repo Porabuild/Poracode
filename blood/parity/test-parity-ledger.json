@@ -5360,9 +5360,13 @@
         "applies size='xs' and custom roundedClassName without conflicting rounded-[4px]",
         "keeps discovered images and explicit lucide icons unchanged when colorfulProjectBadges is false"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-mark-identity"],
+        "6": ["project-mark-identity"],
+        "7": ["project-mark-identity"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/PromptOptions.test.tsx",
@@ -10294,9 +10298,12 @@
       "domain": "src/renderer/components/providers",
       "digest": "dd0cb17db20ba0aae972b82a256fe4dff5e23ed1f87d3fca1da1f44fda9a3142",
       "cases": ["$name", "$name"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["shared-thread-mark-priority"],
+        "2": ["shared-thread-mark-priority"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/titleGen.test.ts",
@@ -25901,9 +25908,16 @@
         "\"folder-git\"",
         "\"square-terminal\""
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["shared-project-glyph-catalog"],
+        "2": ["shared-project-glyph-catalog"],
+        "3": ["shared-project-glyph-catalog"],
+        "4": ["shared-project-glyph-catalog"],
+        "5": ["shared-project-glyph-catalog"],
+        "6": ["shared-project-glyph-catalog"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/utils/qrDecode.test.ts",
@@ -29613,9 +29627,15 @@
         "keeps the colour row reachable while a search is active",
         "keeps the colour when the glyph changes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["project-glyph-query"],
+        "3": ["project-glyph-query"],
+        "4": ["project-glyph-query"],
+        "12": ["project-glyph-query"],
+        "23": ["project-glyph-query"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.test.tsx",

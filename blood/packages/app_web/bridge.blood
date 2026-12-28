@@ -45,6 +45,16 @@ pub fn visibility(handle: u64, visible: bool, clock:u64) -> bool {
     s.model.connection.browser_visibility(visible) || before!=s.model.news.revision
 }
 
+@export("poracode_display_scale")
+pub fn display_scale(handle:u64,scale:f32) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.set_display_scale(scale) {return false}
+    s.surface.win.set_pixel_scale(scale)
+    invalidate_frame(mut s)
+    true
+}
+
 @export("poracode_artwork")
 pub fn load_artwork(handle:u64, bytes:[u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
@@ -161,6 +171,20 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
 pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.project_options.icon_open && mods==0 {
+        let options=s.model.project_options
+        let focused=s.surface.win.focused()
+        let search=focused==ui_app.project_glyph_owner(options,.None)
+        let arrow=code>=63232 && code<=63235
+        let cell=arrow && !search && (for i in 0..options.icon_matches.len() {
+            if focused==ui_app.project_glyph_owner(options,.Some(i)) {break true}
+        } else {false})
+        if cell || (search && (code==13 || code==63233 || code==27)) {
+            s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.Mods {}})
+            invalidate_frame(mut s)
+            return true
+        }
+    }
     if mods==0 && (code==63232 || code==63233 || code==63273 || code==63275) &&
         s.model.crew_template_focused(s.surface.win.focused()) {
         s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.Mods {}})

@@ -22,6 +22,12 @@ priv fn ProjectOptions.apply_data(mut s: ProjectOptions, move data: protocol.Pro
     if !s.copy_dirty || s.data.is_none() { s.copy_draft = display_copy_patterns(data.copy_patterns) }
     if !s.worktree_path_dirty || s.data.is_none() { s.worktree_path_draft = data.worktree_base_path.clone() }
     if !keep_actions { s.actions = data.actions.clone() }
+    s.icon_key=""
+    s.icon_tint=""
+    if data.has_icon && protocol.project_icon_parse(.Some(data.icon.clone())) is .Some(.Lucide {name,color}) {
+        s.icon_key="lucide:$name"
+        s.icon_tint=color.clone()
+    }
     s.data = .Some(data)
 }
 

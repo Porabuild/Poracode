@@ -1,14 +1,81 @@
 namespace ui_app
 
 test "artwork resolves the exact installed registration before a matching profile base" {
-    let icons = Artwork.load(r#"[{"kind":"one","mask":"000080"},{"kind":"one:two","mask":"010102"}]"#)?
-    assert icons.icon("one:two") is .Some(own) && own[0] == 1
-    assert icons.icon("one:three") is .Some(base) && base[0] == 0 && base[2] == 128
+    let icons = Artwork.load(r#"{"version":2,"resolution":2,"icons":[{"kind":"one","mask":"/////w=="},{"kind":"one:two","mask":"AECA/w=="}]}"#)?
+    assert icons.resolution() == 2u32
+    let kinds = icons.kinds()
+    assert kinds.len() == 2u64 && kinds[0] == "one" && kinds[1] == "one:two"
+    let .Some(own) = icons.icon("one:two") else { assert false; return }
+    assert own.len() == 4u64 && own[0] == 0u8 && own[1] == 64u8 && own[2] == 128u8 && own[3] == 255u8
+    let .Some(base) = icons.icon("one:three") else { assert false; return }
+    assert base.len() == 4u64 && base[0] == 255u8 && base[3] == 255u8
     assert icons.icon("unknown").is_none()
-    for data in ["", "broken", "000000", "20007f", "000081", "01010200"] {
-        let rejected:Option<Artwork> = try Artwork.load("[{\"kind\":\"one\",\"mask\":\"$data\"}]")
-        assert rejected.is_none()
-    }
-    let rejected:Option<Artwork> = try Artwork.load(r#"[{"kind":"a","mask":"010102"},{"kind":"a","mask":"000080"}]"#)
+    let empty = Artwork.load(r#"{"version":2,"resolution":2,"icons":[]}"#)?
+    assert empty.resolution() == 2u32 && empty.kinds().is_empty() && empty.icon("one").is_none()
+}
+
+test "artwork rejects the legacy unversioned scanline boundary and malformed masks" {
+    let rejected: Option<Artwork> = try Artwork.load(r#"[{"kind":"one","mask":"010102020307"}]"#)
     assert rejected.is_none()
+    for data in ["", "broken", "000000", "20007f", "000081", "01010200"] {
+        let legacy:Option<Artwork> = try Artwork.load("[{\"kind\":\"one\",\"mask\":\"$data\"}]")
+        assert legacy.is_none()
+    }
+    for data in [
+        "",
+        "[]",
+        "{}",
+        r#"{"version":1,"resolution":2,"icons":[]}"#,
+        r#"{"version":3,"resolution":2,"icons":[]}"#,
+        r#"{"version":"2","resolution":2,"icons":[]}"#,
+        r#"{"version":2,"icons":[]}"#,
+        r#"{"version":2,"resolution":1,"icons":[]}"#,
+        r#"{"version":2,"resolution":193,"icons":[]}"#,
+        r#"{"version":2,"resolution":2}"#,
+        r#"{"version":2,"resolution":2,"icons":[{"kind":"one"}]}"#,
+        r#"{"version":2,"resolution":2,"icons":[{"kind":"","mask":"/////w=="}]}"#,
+        r#"{"version":2,"resolution":2,"icons":[{"kind":"one","mask":"AAAA"}]}"#,
+        r#"{"version":2,"resolution":2,"icons":[{"kind":"one","mask":"!!!!!!"}]}"#,
+        r#"{"version":2,"resolution":2,"icons":[{"kind":"one","mask":"@@@@@@@@"}]}"#,
+        r#"{"version":2,"resolution":2,"icons":[{"kind":"one","mask":"AAAAAAAA"}]}"#,
+        r#"{"version":2,"resolution":2,"icons":[{"kind":"one","mask":"/////w=="},{"kind":"one","mask":"AECA/w=="}]}"#,
+    ] {
+        let candidate: Option<Artwork> = try Artwork.load(data)
+        assert candidate.is_none()
+    }
+}
+
+test "artwork resizes independently between primary and quick windows without inventing a new density" {
+    let model=new(.Desktop,true)
+    let other=QuickBuffer {}
+    assert model.set_display_scale(1.25)
+    assert !model.set_display_scale(1.25)
+    for invalid in [0.0f32,-1.0,17.0,std.f32.NAN] {
+        assert !model.set_display_scale(invalid)
+        assert model.pixel_scale==1.25
+    }
+    other.exchange(mut model)
+    assert model.set_display_scale(3.0)
+    other.exchange(mut model)
+    assert model.pixel_scale==1.25
+    other.exchange(mut model)
+    assert model.pixel_scale==3.0
+}
+
+test "artwork opaque interiors keep their authored tint even on transparent marks" {
+    for dark in [true,false] {
+        let t=page_theme(new(.Browser,dark))
+        let solid=art_coverage_table(t.foreground,t.background)
+        assert solid[0]==0u8 && solid[255]==255u8
+        let tint=hero.core.with_alpha(t.foreground,0.5)
+        let half=art_coverage_table(tint,t.background)
+        assert half[0]==0u8 && half[255]>0u8 && half[255]<255u8
+        let composed=css_over(t.background,tint)
+        let alpha=half[255].to_f32()/255.0
+        let ratio=t.background.r+(t.foreground.r-t.background.r)*alpha
+        assert (ratio-composed.r).abs()<0.01
+        for i in 1..256 {
+            assert half[i]>=half[i-1] && solid[i]>=solid[i-1]
+        }
+    }
 }

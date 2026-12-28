@@ -88,12 +88,11 @@ priv fn po_icon_name(icon: str) -> str {
     if icon.starts_with("lucide:") {
         let rest = icon[7..icon.len()].clone()
         let end = rest.find(":") ?? rest.len()
-        let name = rest[0..end].clone().replace("-", " ")
-        return protocol.capitalize(name)
+        return protocol.project_icon_display_name(rest[0..end].clone())
     }
     if icon.starts_with("file:") {
         let path = icon[5..icon.len()].clone()
-        let pos = path.rfind("/") ?? 0u64
+        let pos = if path.contains("/") {(path.rfind("/") ?? 0u64)+1} else {0u64}
         return path[pos..path.len()].clone()
     }
     icon.clone()

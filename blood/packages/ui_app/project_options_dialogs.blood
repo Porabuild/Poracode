@@ -12,54 +12,6 @@ priv fn po_dialog_row(mut v: ui.View<Msg>, index: u64, label: str, active: bool,
     }
 }
 
-priv fn po_icon_catalog(mut v: ui.View<Msg>, key: str, query: str, t: hero.theme.Theme) {
-    let items = [
-        ("rocket", "Rocket"), ("flask-conical", "Flask"), ("briefcase", "Briefcase"),
-        ("box", "Box"), ("folder", "Folder"), ("code", "Code"), ("terminal", "Terminal"),
-        ("globe", "Globe"), ("palette", "Palette"), ("book", "Book"), ("bug", "Bug"),
-        ("shield", "Shield"), ("zap", "Zap"), ("star", "Star"), ("heart", "Heart"),
-        ("coffee", "Coffee"), ("camera", "Camera"), ("music", "Music"), ("plane", "Plane"),
-        ("gamepad", "Gamepad"), ("compass", "Compass"), ("cpu", "Cpu"), ("database", "Database")
-    ]
-    let needle = std.text.lower(query.trim())
-    let filtered: Vec<(str, str)> = []
-    for entry in items {
-        if needle.is_empty() || std.text.lower(entry.0).contains(needle) || std.text.lower(entry.1).contains(needle) {
-            filtered.push(entry.clone())
-        }
-    }
-    if filtered.is_empty() {
-        hero.text(mut v, "empty", "No icons found", t, hero.Text { size: 12.0, muted: true, width: .Fill })
-        return
-    }
-    let cols: Vec<Vec<(str, str)>> = []
-    let row: Vec<(str, str)> = []
-    for entry in filtered {
-        row.push(entry.clone())
-        if row.len() == 6 { cols.push(std.mem.replace(mut row,[])) }
-    }
-    if !row.is_empty() { cols.push(row) }
-    for ci in 0..cols.len() {
-        let col = cols[ci]
-        v.row_at(key, ci, ui.Box { gap: 4.0, h: .Fixed(36.0) }) { mut v =>
-            for ei in 0..col.len() {
-                let entry = col[ei]
-                v.stack_at("cell", ei, ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { mut v =>
-                    let name = "Project icon: ${entry.1}"
-                    let value = "lucide:${entry.0}"
-                    v.button_box("action", name, .Fill, .Fill, v.style(ui.Style {
-                        bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(po_row_surface(t))), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 6.0
-                    }), .ProjectOptions(.PickIcon { value: move value, clear: false }))
-                    v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        draw_icon(mut v, "icon", .Box, 16.0, t.muted, "")
-                    }
-                }
-            }
-        }
-    }
-}
-
 pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     if skill_project_view(s) {skill_page_modals(s,mut v)}
     if memory_project_view(s) {memory_page_dialogs(s,mut v)}
@@ -68,15 +20,15 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
     if p.icon_open {
         let title = s.catalog.text("Project icon")
         modal(s, mut v, "project-icon-picker", title, t, hero.Panel { width: 360.0, header_icon: .Some(.Folder) }, .ProjectOptions(.ToggleIcon)) { mut v =>
-            let search = s.catalog.text("Search icons")
-            app_input(s,mut v, "search", search, p.icon_query, t, hero.Input { clearable: true }) { move value =>
-                .ProjectOptions(.SearchIcons { value })
-            }
+            po_icon_search(s,mut v,t)
             v.scroll("icons", ui.Box { max_h: 260.0, gap: 4.0 }) { mut v =>
-                po_icon_catalog(mut v, "grid", s.project_options.icon_query.clone(), t)
+                po_icon_catalog(s,mut v,t)
             }
             v.row("footer", ui.Box { gap: 6.0 }) { mut v =>
                 app_button(s,mut v, "auto", s.catalog.text("Automatic"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "", clear: true }))
+                if !p.icon_matches.is_empty() {
+                    owner_key(mut v,glyph_panel().child("footer").child("auto").child("action"),.Tab,ui.Mods {shift:true},.ProjectOptions(.GlyphFocus {revision:p.icon_revision,index:.Some(0)}))
+                }
                 app_button(s,mut v, "default", s.catalog.text("Default"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "none", clear: false }))
             }
         }

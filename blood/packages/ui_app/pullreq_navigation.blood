@@ -50,7 +50,7 @@ priv fn compact_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, detai
                 if p.pr is .Some(pr) {
                     let tone=protocol.pr_status_tone(protocol.merge_facts(pr),pr.is_in_merge_queue && pr.state=="open")
                     v.col("dot",ui.Box {h:.Fixed(6.0),w:.Fixed(6.0),style:v.style(ui.Style {
-                        radius:3.0,bg:.Some(hero.ink(tone_ink(t,tone)))
+                        radius:3.0,bg:.Some(hero.ink(pr_mark_tint(s,t,pr_neutral_tone(tone,.Success))))
                     })}) {mut _v=>}
                 }
                 hero.text(mut v,"subtitle",subtitle,t,hero.Text {size:10.0,muted:true,width:.Fill,line_height:14.0})
@@ -80,17 +80,17 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width:
     let icon=ActionStyle {height:32.0,width:32.0,label:false,center:true,muted:true,glyph:14.0,inset:0.0}
     let label=s.catalog.text(queued_label).to_owned()
     let state_width=if tight {32.0f32} else {advance(s,mut v,label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0}
-    let status=state_glyph(pr_state,if p.pr is .Some(pr) {pr.is_draft} else {false},ready.is_in_merge_queue)
+    let status=PrStateFlags {is_draft:if p.pr is .Some(pr) {pr.is_draft} else {false},in_merge_queue:ready.is_in_merge_queue}
     let where_text=if repo.is_empty() {"#${p.detail_number}"} else {"$repo #${p.detail_number}"}
     let location=advance(s,mut v,where_text,ui.Font {size_pt:12.0})+2.0
     v.row("header",ui.Box {h:.Fixed(36.0),align:.Center,gap:6.0,
         pad:ui.Insets {left:if tight {6.0} else {14.0},right:8.0}}) {mut v=>
         let tone=if p.pr is .Some(value) {protocol.pr_status_tone(protocol.merge_facts(value),ready.is_in_merge_queue)} else {"draft"}
-        let paint=hero.theme.Theme {foreground:tone_ink(t,tone),..t}
-        action(mut v,"state",s.catalog.text("Change state"),label,paint,ActionStyle {
-            icon:.Some(status),height:32.0,width:state_width,glyph:14.0,center:true,label:!tight,size:12.0
+        let paint=hero.theme.Theme {foreground:pr_mark_tint(s,t,pr_neutral_tone(tone,.Success)),..t}
+        action_with_leading(mut v,"state",s.catalog.text("Change state"),label,paint,ActionStyle {
+            height:32.0,width:state_width,glyph:14.0,center:true,label:!tight,size:12.0
             trailing:if tight || state_items(s).is_empty() {.None} else {.Some(.ChevronDown)}
-        },.PullRequests(.OpenMenu("state")))
+        },.PullRequests(.OpenMenu("state"))) {mut v=>pr_state_icon(s,mut v,"icon",t,pr_state,status,tone)}
         if !tight {
             hero.text(mut v,"where",where_text,t,hero.Text {size:12.0,muted:true,width:.Fixed(std.f32.min(location,room-540.0))})
         }

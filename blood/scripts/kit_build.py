@@ -26,6 +26,11 @@ BROWSER = ROOT / "packages/app_web/browser"
 
 
 def inputs():
+    yield ROOT/"scripts/artwork.mjs"
+    yield REPO/"src/renderer/components/common/BrandIcons.tsx"
+    yield from sorted((REPO/"src/renderer/components/providers").rglob("*Icon.tsx"))
+    yield from sorted((REPO/"src/renderer/components/providers").glob("*/index.tsx"))
+    yield from sorted((REPO/"src/renderer/components/providers").glob("*/manifest.ts"))
     for tree in (ROOT / "packages", ROOT / "libs", ROOT / "tests/live", KIT):
         for path in sorted(tree.rglob("*")):
             if path.is_symlink():
@@ -41,7 +46,7 @@ def inputs():
 def fingerprint():
     digest = hashlib.sha256()
     for path in inputs():
-        digest.update(path.relative_to(ROOT).as_posix().encode())
+        digest.update(path.relative_to(REPO).as_posix().encode())
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
@@ -116,6 +121,7 @@ def fixture(root):
 
 def web(stage):
     build.hero_runtime.assets(build.CACHE, stage)
+    shutil.copyfile(DEST/"artwork.json",stage/"artwork.json")
     for file in BROWSER.iterdir():
         if file.suffix in (".js", ".css"):
             shutil.copyfile(file, stage / file.name)
@@ -171,6 +177,8 @@ def ensure(target="all", guard=False):
         if guard:
             blood("lint")
             blood("test", "--guard", "-k", "isolated kit")
+        if target in ("native","web","all"):
+            build.artwork(DEST)
         if target in ("native", "all"):
             desktop_fonts.stage(DEST)
             blood("build", "shell_desktop.main", "-o", str(native))

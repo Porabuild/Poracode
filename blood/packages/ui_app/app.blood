@@ -113,6 +113,7 @@ pub enum Msg {
 }
 
 pub struct Model {
+    pub pixel_scale:f32=2.0
     pub artwork: Artwork = Artwork {}
     pub metrics: GlyphTable = GlyphTable {}
     pub catalog: state.Catalog = state.Catalog.source()
@@ -454,7 +455,22 @@ impl ui.App<Msg> for Model {
             .Releases(action) => s.release_action(action)
             .Workflow(event) => s.workflow_action(event)
             .GitHubActions(event) => s.update_gh_actions(event)
-            .ProjectOptions(event) => s.update_project_options(event)
+            .ProjectOptions(event) => {
+                if event is .GlyphFooter {revision} {
+                    if s.project_options.icon_open && revision==s.project_options.icon_revision {
+                        cmds.focus(glyph_panel().child("footer").child("auto").child("action"))
+                    }
+                } else if event is .GlyphFocus {revision,index} {
+                    if s.project_options.icon_open && revision==s.project_options.icon_revision {
+                        cmds.focus(project_glyph_owner(s.project_options,index))
+                    }
+                } else {
+                    s.update_project_options(event)
+                    if event is .ToggleIcon && s.project_options.icon_open && !s.appearance_ui.phone {
+                        cmds.focus(project_glyph_owner(s.project_options,.None))
+                    }
+                }
+            }
             .PullRequests(event) => s.pullreq_action(event)
             .ReviewNavigate {tab,focus}=>if s.pullreq.open && s.pullreq.selected && review_section_control(focus) {
                 s.pullreq_action(.Tab(tab))

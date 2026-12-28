@@ -264,7 +264,9 @@ def receipt_inputs():
         ROOT / "scripts/hero_runtime.py", ROOT / "scripts/web_controls.py",
         ROOT / "scripts/visual_parity.py",
         ROOT / "scripts/extract-theme-tokens.mjs", ROOT / "scripts/theme-controls.jsx",
-        ROOT / "scripts/renderer-probes.mjs",
+        ROOT / "scripts/renderer-probes.mjs", ROOT / "scripts/renderer-settings.jsx",
+        ROOT.parent / "src/shared/projectMonogram.ts", ROOT.parent / "src/shared/projectIcon.ts",
+        ROOT.parent / "src/renderer/utils/projectIcons.ts",ROOT.parent / "src/renderer/utils/projectIconColors.ts",
         ROOT / "tests/ui-diff.mjs", ROOT / "tests/visual-controls.mjs", ROOT / "tests/metal-capture.mjs",
         ROOT / "upstream/bloodheroui/010-capture-fonts.patch",
         ROOT / "packages/shell_desktop/control_tree.blood", ROOT / "packages/shell_desktop/fonts.blood",
@@ -275,6 +277,11 @@ def receipt_inputs():
         files.extend(p for p in directory.rglob("*") if p.is_file() and p.suffix in
                      {".blood",".ts",".tsx",".jsx",".js",".mjs",".cjs",".woff2",".css",".json"})
     files.extend((ROOT.parent / "src/renderer").glob("*.css"))
+    files.append(ROOT / "scripts/artwork.mjs")
+    providers=ROOT.parent / "src/renderer/components/providers"
+    files.extend(providers.rglob("*Icon.tsx"))
+    files.extend(providers.glob("*/index.tsx"))
+    files.extend(providers.glob("*/manifest.ts"))
     return sorted(set(files))
 
 

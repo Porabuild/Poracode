@@ -1,0 +1,57 @@
+namespace protocol
+
+/// A Lucide mark in the renderer's curated, ordered project catalog.
+/// The storage prefix also disambiguates user-visible names and host ids.
+pub struct ProjectCatalogIcon {
+    pub key:str
+    pub category:str
+    pub terms:str
+    pub keywords:str
+}
+
+pub fn ProjectCatalogIcon.id(row:ProjectCatalogIcon) -> view str from {row} {
+    row.key[7..row.key.len()]
+}
+
+pub fn find_project_icon(id:str) -> Option<ProjectCatalogIcon> {
+    for index in 0..PROJECT_ICON_COUNT {
+        if project_icon_at(index) is .Some(row) && row.id()==id {return .Some(move row)}
+    }
+    .None
+}
+
+pub fn project_icon_display_name(id:str) -> str {
+    let label=""
+    for word in id.split("-") {
+        if !label.is_empty() {label.push(" ")}
+        label.push(capitalize(word))
+    }
+    move label
+}
+
+/// The same AND of lowercase substrings as searchProjectIcons, including
+/// ECMAScript whitespace. Resolve on query changes, never during a frame.
+pub fn search_project_icons(query:str) -> Vec<u64> {
+    let text=std.text.lower(query)
+    let terms:Vec<str>=[]
+    let i=0u64
+    let start=0u64
+    while i<text.len() {
+        let c=std.text.decode_char(text,i)
+        if js_space(c.c) {
+            if i>start {terms.push(text[start..i].clone())}
+            start=i+c.len
+        }
+        i+=c.len
+    }
+    if i>start {terms.push(text[start..i].clone())}
+    let hits:Vec<u64>=[]
+    for index in 0..PROJECT_ICON_COUNT {
+        let .Some(row)=project_icon_at(index) else {continue}
+        let accept=for word in terms {
+            if !row.terms.contains(word) {break false}
+        } else {true}
+        if accept {hits.push(index)}
+    }
+    move hits
+}

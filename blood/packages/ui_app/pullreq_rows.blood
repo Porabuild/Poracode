@@ -22,7 +22,7 @@ priv fn pr_row(s: Model, mut v: ui.View<Msg>, entry: protocol.PrEntry, index: u6
             h: .Fill, align: .Start, gap: 7.0, pad: ui.Insets { left: 8.0, right: 8.0, top: if small { 8.0 } else { 6.0 }, bottom: 4.0 }
         }) { mut v =>
             v.decorative()
-            draw_icon(mut v, "state", state_glyph(pr.state, pr.is_draft, pr.is_in_merge_queue), 14.0, tone_ink(t, tone), "")
+            pr_state_icon(s,mut v,"state",t,pr.state,PrStateFlags {is_draft:pr.is_draft,in_merge_queue:pr.is_in_merge_queue},tone,14.0)
             v.col("main", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.row("first", ui.Box { h: .Fixed(18.0), align: .Center, gap: 6.0 }) { mut v =>
                     let face = ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM, explicit_face: true }

@@ -57,7 +57,7 @@ priv fn pr_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 v.button_box("action", "#${pr.number} ${pr.title}", .Fill, .Fill, v.style(style), .PullRequests(.Select { key }))
                 v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    draw_icon(mut v, "icon", state_glyph(pr.state, pr.is_draft, pr.is_in_merge_queue), 15.0, tone_ink(t, tone), "")
+                    pr_state_icon(s,mut v,"icon",t,pr.state,PrStateFlags {is_draft:pr.is_draft,in_merge_queue:pr.is_in_merge_queue},tone,15.0)
                 }
             }
         }

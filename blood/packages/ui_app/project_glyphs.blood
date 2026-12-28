@@ -1,0 +1,91 @@
+namespace ui_app
+
+fn glyph_panel()->ui.Id {
+    ui.Id.root().child("surface").child("project-icon-picker").child("place").child("panel")
+}
+
+pub fn project_glyph_owner(p:state.ProjectOptions,index:Option<u64>)->ui.Id {
+    let root=glyph_panel()
+    if index is .Some(i) && i<p.icon_matches.len() {
+        let item=p.icon_matches[i]
+        return root.child("icons").child("grid").index(item.row).child("cell").index(item.slot).child("action")
+    }
+    root.child("search").child("edit")
+}
+
+priv fn glyph_focus(p:state.ProjectOptions,index:Option<u64>)->Msg {
+    .ProjectOptions(.GlyphFocus {revision:p.icon_revision,index})
+}
+
+/// Arrow keys walk the flat catalog even where a group ends mid-row.
+priv fn glyph_keys(mut v:ui.View<Msg>,p:state.ProjectOptions,index:u64) {
+    let last=p.icon_matches.len()-1
+    let columns=state.PROJECT_GLYPH_COLUMNS
+    v.on_key(.Tab,ui.Mods {},.ProjectOptions(.GlyphFooter {revision:p.icon_revision}))
+    v.on_key(.Tab,ui.Mods {shift:true},glyph_focus(p,.None))
+    v.on_key(.Left,ui.Mods {},glyph_focus(p,if index>0 {.Some(index-1)} else {.None}))
+    v.on_key(.Up,ui.Mods {},glyph_focus(p,if index>=columns {.Some(index-columns)} else {.None}))
+    v.on_key(.Right,ui.Mods {},glyph_focus(p,.Some(if index<last {index+1} else {last})))
+    v.on_key(.Down,ui.Mods {},glyph_focus(p,.Some(if index+columns<last {index+columns} else {last})))
+}
+
+priv fn glyph_choice(mut v:ui.View<Msg>,p:state.ProjectOptions,t:hero.theme.Theme,i:u64,
+    selected:ui.StyleId,idle:ui.StyleId) {
+    let item=p.icon_matches[i]
+    let pressed=item.key==p.icon_key
+    let .Some(mark)=project_glyph(item.key) else {return}
+    v.stack_at("cell",item.slot,ui.Box {w:.Fixed(32.0),h:.Fixed(32.0)}) {mut v=>
+        v.button_box("action",item.name,.Fill,.Fill,if pressed {selected} else {idle},
+            .ProjectOptions(.PickGlyph {index:i,revision:p.icon_revision,finish:false}))
+        v.describe(ui.SELECTABLE | (if pressed {ui.SELECTED} else {0u8}),item.details)
+        glyph_keys(mut v,p,i)
+        let hover=v.is_hovered(v.scope_id().child("action"))
+        v.row("glyph",ui.Box {h:.Fill,align:.Center,justify:.Center}) {mut v=>
+            v.decorative()
+            draw_lucide(mut v,"icon",mark,16.0,if pressed {t.accent} else if hover {t.foreground} else {t.muted})
+        }
+    }
+}
+
+fn po_icon_catalog(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let p=s.project_options
+    if p.icon_matches.is_empty() {
+        empty_state(s,mut v,"empty",EmptyState {density:.Compact},300.0,s.catalog.text("No icons found"))
+        return
+    }
+    let base=control_ground(mut v,t.overlay)
+    let selected=hero.ink(control_tint(base,t.accent,0.2))
+    let hover=hero.ink(css_over(base,hero.core.rgba32(s.appearance_ui.css.paint.row_active)))
+    let style=ui.Style {bg:.Some(ui.Color.clear()),hover_bg:.Some(hover),color:.Some(ui.Color.clear()),
+        pad:ui.Insets.zero(),radius:6.0}
+    let idle=v.style(style)
+    let active=v.style(ui.Style {bg:.Some(selected),hover_bg:.Some(selected),..style})
+    let first=0u64
+    while first<p.icon_matches.len() {
+        let label=p.icon_matches[first].heading
+        if !label.is_empty() {
+            v.row_at("category",first,ui.Box {h:.Hug,pad:ui.Insets {left:4.0,top:if first>0 {4.0} else {0.0}}}) {mut v=>
+                hero.text(mut v,"name",label,t,hero.Text {size:10.0,face:ui.FACE_SEMIBOLD,muted:true,width:.Fill})
+            }
+        }
+        let end=first+1
+        while end<p.icon_matches.len() && p.icon_matches[end].row==first {end+=1}
+        v.row_at("grid",first,ui.Box {gap:4.0,h:.Fixed(32.0)}) {mut v=>
+            for i in first..end {glyph_choice(mut v,p,t,i,active,idle)}
+        }
+        first=end
+    }
+}
+
+fn po_icon_search(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let p=s.project_options
+    app_input(s,mut v,"search",s.catalog.text("Search icons"),p.icon_query,t,hero.Input {icon:.Some(.Search)}) {move value=>
+        .ProjectOptions(.SearchIcons {value})
+    }
+    if !p.icon_matches.is_empty() {
+        input_key(mut v,"search",.Down,glyph_focus(p,.Some(0)))
+        if p.icon_filtered {
+            input_enter(mut v,"search",.ProjectOptions(.PickGlyph {index:0,revision:p.icon_revision,finish:true}))
+        }
+    }
+}

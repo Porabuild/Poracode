@@ -1,23 +1,5 @@
 namespace ui_app
 
-priv fn tone_ink(t: hero.theme.Theme, tone: str) -> hero.core.RgbaColor {
-    match tone {
-        "merged" => hero.core.mix_oklab(t.accent, t.foreground, 0.35)
-        "danger" => t.danger
-        "warning" => t.warning
-        "draft" => t.muted
-        _ => t.success
-    }
-}
-
-priv fn state_glyph(state: str, is_draft: bool, in_queue: bool) -> hero.theme.IconName {
-    if in_queue && state == "open" { return .CircleDot }
-    if state == "merged" { return .GitMerge }
-    if state == "closed" { return .CircleX }
-    if state == "draft" || is_draft { return .GitPullRequest }
-    .GitPullRequest
-}
-
 priv fn checks_glyph(status: str) -> Option<hero.theme.IconName> {
     match std.text.upper(status) {
         "SUCCESS" => .Some(.CircleCheck)

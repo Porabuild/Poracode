@@ -445,3 +445,121 @@ test "script buffer rejects foreign repository identities and cannot mutate a re
     h.model.close_project_options()
     assert h.model.script_buffers.is_empty()
 }
+
+test "project glyphs route arrow focus, preserve tint and fence stale hits before a host update" {
+    let m=provide {std.sys.Host} {po_model(.Desktop)?}
+    let project=m.connection.workspace.projects[0].raw
+    m.connection.workspace.projects[0].raw=project.replace("\"scripts\":","\"icon\":\"lucide:code:amber\",\"scripts\":")
+    m.open_project_options()
+    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let .Some(list)=h.model.connection.take() else {assert false;return}
+    assert h.model.connection.accept(list,200,po_repos_answer(),"")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.click("surface/project-options/shell/content/scroll/center/inner/rows/icon/icon/action")
+    h.redraw()
+    let _=h.settle(120)
+    let panel="surface/project-icon-picker/place/panel"
+    let edit=hero.scene.id("$panel/search/edit")
+    let code="$panel/icons/grid/#0/cell/#0/action"
+    assert h.speak(code).contains("Project icon: Code")
+    assert h.model.project_options.icon_tint=="amber"
+    assert h.scene.focused()==edit
+    h.key(.Down)
+    h.redraw()
+    assert h.scene.focused()==hero.scene.id(code)
+    h.key(.Tab)
+    h.redraw()
+    assert h.scene.focused()==hero.scene.id("$panel/footer/auto/action")
+    h.input(.Key {key:.Tab,mods:ui.Mods {shift:true}})
+    h.redraw()
+    assert h.scene.focused()==hero.scene.id(code)
+    h.key(.Right)
+    h.redraw()
+    assert h.scene.focused()==project_glyph_owner(h.model.project_options,.Some(1))
+    h.key(.Down)
+    h.redraw()
+    assert h.scene.focused()==project_glyph_owner(h.model.project_options,.Some(9))
+    h.key(.Left)
+    h.redraw()
+    h.key(.Up)
+    h.redraw()
+    assert h.scene.focused()==hero.scene.id(code)
+    h.key(.Up)
+    h.redraw()
+    assert h.scene.focused()==edit
+    let old=h.model.project_options.icon_revision
+    h.input(.Commit {text:"Deploy rock"})
+    h.redraw()
+    assert h.model.project_options.icon_matches.len()==1
+    let slot=h.model.project_options.icon_matches[0].slot
+    let target="$panel/icons/grid/#0/cell/#$slot/action"
+    assert h.speak(target).contains("Project icon: Rocket")
+    h.model.update_project_options(.PickGlyph {index:0,revision:old,finish:false})
+    assert h.model.connection.take().is_none()
+    assert h.click(target)
+    h.redraw()
+    assert h.model.project_options.icon_open && h.model.project_options.icon_query=="Deploy rock"
+    let .Some(request)=h.model.connection.take() else {assert false;return}
+    assert request.operation=="project-command"
+    assert std.json.Cursor.new(request.body).field("patch")?.field("icon")?.as_str()?=="lucide:rocket:amber"
+    assert h.model.project_options.icon_key=="lucide:code"
+    assert h.model.connection.accept(request,200,"{\"projects\":[{\"id\":\"project-fixture-001\",\"name\":\"Fixture Project\",\"icon\":\"lucide:rocket:amber\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/fixture/project\"},\"createdAt\":\"2026-08-12T10:00:00.000Z\"}]}","")
+    h.model.project_options.reconcile(mut h.model.connection)
+    h.redraw()
+    assert h.model.project_options.icon_key=="lucide:rocket"
+    h.input(.Focus(edit))
+    h.key(.Enter)
+    h.redraw()
+    assert !h.model.project_options.icon_open && h.model.project_options.icon_query.is_empty()
+    let .Some(done)=h.model.connection.take() else {assert false;return}
+    assert std.json.Cursor.new(done.body).field("patch")?.field("icon")?.as_str()?=="lucide:rocket:amber"
+    assert po_icon_name("lucide:folder-git:blue")=="Folder Git"
+    assert po_icon_name("file:app/public/favicon.png")=="favicon.png"
+}
+
+test "project glyphs match growth, empty search and Enter with the exact top hit on both layouts" {
+    for entry in [("","rocket","lucide:rocket"),("lucide:rocket:teal","anchor","lucide:anchor:teal")] {
+        let m=provide {std.sys.Host} {po_model(.Browser)?}
+        if !entry.0.is_empty() {
+            let project=m.connection.workspace.projects[0].raw
+            m.connection.workspace.projects[0].raw=project.replace("\"scripts\":","\"icon\":\"${entry.0}\",\"scripts\":")
+        }
+        m.open_project_options()
+        let narrow=!entry.0.is_empty()
+        let h=hero.scene.Harness.open<Model,Msg>(move m,if narrow {390.0} else {1280.0},800.0,true)
+        h.redraw()
+        let .Some(list)=h.model.connection.take() else {assert false;return}
+        assert h.model.connection.accept(list,200,po_repos_answer(),"")
+        h.model.project_options.reconcile(mut h.model.connection)
+        h.model.update_project_options(.ToggleIcon)
+        h.redraw()
+        let _=h.settle(120)
+        let root="surface/project-icon-picker/place/panel"
+        let edit=hero.scene.id("$root/search/edit")
+        assert h.model.project_options.icon_matches.len()>100
+        h.model.update_project_options(.SearchIcons {value:entry.1.clone()})
+        h.redraw()
+        assert h.model.project_options.icon_matches.len()==1
+        h.model.update_project_options(.SearchIcons {value:"no-such-glyph"})
+        h.redraw()
+        assert h.model.project_options.icon_matches.is_empty()
+        assert h.speak("$root/icons/empty/title").contains("No icons found")
+        h.input(.Focus(edit))
+        h.key(.Enter)
+        h.redraw()
+        assert h.model.project_options.icon_open && h.model.connection.take().is_none()
+        h.model.update_project_options(.SearchIcons {value:entry.1.clone()})
+        h.redraw()
+        h.input(.Focus(edit))
+        h.key(.Enter)
+        h.redraw()
+        assert h.find("$root/search/edit").is_none() && !h.model.project_options.icon_open
+        let .Some(done)=h.model.connection.take() else {assert false;return}
+        assert done.operation=="project-command"
+        let body=std.json.Cursor.new(done.body)
+        assert body.field("projectId")?.as_str()?=="project-fixture-001"
+        assert body.field("patch")?.field("icon")?.as_str()?==entry.2
+    }
+}

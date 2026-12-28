@@ -143,6 +143,53 @@ pub fn draw_lucide(mut v:ui.View<Msg>,key:str,mark:Lucide,side:f32,tint:hero.cor
     }
 }
 
+/// Exact coverage for compact status badges. Cache the whole raster
+/// region under the drawing identity, tint, ground, scale and size.
+/// The geometric icon remains the fallback for unusual sizes or SVG errors.
+fn status_glyph(s:Model,mut v:ui.View<Msg>,key:str,mark:Lucide,side:f32,tint:hero.core.RgbaColor,
+    ground:hero.core.RgbaColor) {
+    let source=match mark {
+        .Builtin(icon)=>icon.svg()
+        .Extra(glyph)=>badge_svg(glyph)
+    }
+    let pixels=std.f32.round(side*s.pixel_scale)
+    if source.is_empty() || !pixels.is_finite() || pixels<1.0 || pixels>96.0 {
+        draw_lucide(mut v,key,mark,side,tint)
+        return
+    }
+    let grid=pixels.to_u64()
+    let background=control_ground(mut v,ground)
+    let stamp=ui.stamp_mix(ui.Stamp.stamp(source),ui.stamp_mix(grid,ui.Stamp.stamp(side)))
+    stamp=ui.stamp_mix(stamp,ui.stamp_mix(tint.packed().to_u64(),background.packed().to_u64()))
+    let .Some(group)=v.begin_memo(key,stamp) else {return}
+    v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
+        if v.is_probe {return}
+        let tile:Option<svg.Surface> = try svg.render(source,grid,grid)
+        let .Some(image)=tile else {
+            draw_lucide(mut v,"fallback",mark,side,tint)
+            return
+        }
+        let unit=side/pixels
+        for y in 0..grid {
+            let at=y*grid*4
+            let x=0u64
+            while x<grid {
+                let coverage=image.pixels[at+4*x+3]
+                if coverage==0u8 {x+=1;continue}
+                let end=x+1
+                while end<grid && image.pixels[at+4*end+3]==coverage {end+=1}
+                let fill=hero.core.with_alpha(tint,tint.a*coverage.to_f32()/255.0)
+                let _=v.paint_rect(ui.PaintRect {
+                    at:ui.Rect.new(x.to_f32()*unit,y.to_f32()*unit,(end-x).to_f32()*unit,unit)
+                    fill:hero.ink(grouped_ink(fill,background))
+                })
+                x=end
+            }
+        }
+    }
+    v.end_memo(move group)
+}
+
 /// Preserve HeroUI names at call sites while honoring renderer geometry updates.
 pub fn draw_icon(mut v:ui.View<Msg>,key:str,icon:hero.theme.IconName,side:f32,tint:hero.core.RgbaColor,
     label:str="",stroke_width:f32=2.0,degrees:f32=0.0) {
@@ -916,10 +963,17 @@ fn hinted_action(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:st
 /// focused edit leaf, leaving the dialog's other actions independent.
 // UPSTREAM(blood/focus-key-owner): input_enter routes Enter to the named edit owner.
 fn input_enter(mut v:ui.View<Msg>,key:str,move event:Msg) {
-    let owner=v.scope_id().child(key).child("edit")
+    input_key(mut v,key,.Enter,move event)
+}
+
+fn input_key(mut v:ui.View<Msg>,key:str,code:ui.KeyIn,move event:Msg) {
+    owner_key(mut v,v.scope_id().child(key).child("edit"),code,ui.Mods {},move event)
+}
+
+fn owner_key(mut v:ui.View<Msg>,owner:ui.Id,code:ui.KeyIn,mods:ui.Mods,move event:Msg) {
     if v.decl.find(owner).is_none() {return}
     let i=v.decl.keys.len()
-    v.on_key(.Enter,ui.Mods {},move event)
+    v.on_key(code,mods,move event)
     if i<v.decl.keys.len() {
         v.decl.keys[i].owner=owner
         v.decl.keys[i].scope=owner

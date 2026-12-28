@@ -1,0 +1,34 @@
+namespace state
+
+/// Visual status is derived from the host snapshot. Background tasks and
+/// outstanding questions never change the underlying execution state.
+@derive(Copy, Eq)
+pub enum ThreadTone { Inactive, Active, Working, Finished, Error, Attention, Done }
+
+@derive(Copy, Eq)
+pub struct BackgroundWork {
+    pub running:bool=false
+    pub waiting:bool=false
+}
+
+@budget(max_heap_allocs:0)
+pub fn thread_tone(status:str,attention:str,done:bool,background:BackgroundWork=BackgroundWork {}) -> ThreadTone {
+    if done {return .Done}
+    match status {
+        "error"=>return .Error
+        "inactive"=>return .Inactive
+        "launching"=>return .Working
+        _=>()
+    }
+    if status=="needs_approval" || attention=="needs_approval" ||
+        status=="needs_reply" || attention=="needs_reply" {return .Attention}
+    let settled=status=="idle" || status=="finished"
+    if background.waiting && (settled || status=="working") {return .Active}
+    if status=="working" || (settled && background.running) {return .Working}
+    if status=="finished" {return .Finished}
+    if status=="idle" {.Active} else {.Inactive}
+}
+
+pub fn Thread.tone(thread:Thread,background:BackgroundWork=BackgroundWork {}) -> ThreadTone {
+    thread_tone(thread.status,thread.attention,thread.done,background)
+}

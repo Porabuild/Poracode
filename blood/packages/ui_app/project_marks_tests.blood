@@ -1,0 +1,100 @@
+namespace ui_app
+
+test "project marks resolve renderer colors and exact glyph coverage only" {
+    let dark = protocol.theme_defaults(.Electron, true, "comfortable", 100).paint
+    let light = protocol.theme_defaults(.Electron, false, "comfortable", 100).paint
+    let .Some(red) = project_icon_color(dark, "red") else { assert false; return }
+    assert red.packed() == dark.project_icon_red
+    let .Some(amber) = project_icon_color(light, "amber") else { assert false; return }
+    assert amber.packed() == light.project_icon_amber
+    let .Some(custom) = project_icon_color(dark, "5f6cd9") else { assert false; return }
+    assert custom.packed() == 0x5f6cd9ffu32
+    assert project_icon_color(dark, "chartreuse") is .None
+    assert project_icon_color(dark, "5F6CD9") is .None
+    assert project_icon_color(dark, "5f6cd") is .None
+    assert project_glyph("code")==.Some(.Builtin(.Code))
+    assert project_glyph("folder-git")==.Some(.Extra(.FolderGit2))
+    assert project_glyph("workflow")==.Some(.Extra(.Workflow))
+    assert project_glyph("star")==.Some(.Builtin(.Star))
+    assert project_glyph("not-a-real-icon").is_none()
+}
+
+test "project marks keystones mirror monogram initials, seeds and palettes" {
+    assert state.monogram("  project ") == "P"
+    assert state.monogram("\t") == "?"
+    assert state.monogram("  ßeta") == "SS"
+    assert state.monogram("👩‍🔬 chemistry") == "👩‍🔬"
+    assert state.monogram("мир") == "М"
+    assert protocol.badge_slot("Project") == 6
+    let (fill, stroke) = protocol.badge_colors(protocol.badge_slot("Project"))
+    assert fill == 0x2563ebffu32
+    assert stroke == 0x93c5fd73u32
+    let (empty_fill, empty_stroke) = protocol.badge_colors(protocol.badge_slot("  "))
+    assert empty_fill == 0x3f3f46ffu32
+    assert empty_stroke == 0xd4d4d859u32
+}
+
+test "project marks resolve pull request glyph order and tone roles" {
+    let open = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: false }, "")
+    assert open.glyph == .Open && open.tone == .Success
+    let pending = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: false }, "warning")
+    assert pending.glyph == .Open && pending.tone == .Warning
+    let failing = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: false }, "danger")
+    assert failing.glyph == .Open && failing.tone == .Danger
+    let merged_tone = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: false }, "merged")
+    assert merged_tone.glyph == .Open && merged_tone.tone == .Merged
+    let draft_flag = pr_mark_resolve("open", PrStateFlags { is_draft: true, in_merge_queue: false }, "")
+    assert draft_flag.glyph == .Draft && draft_flag.tone == .Muted
+    let draft_state = pr_mark_resolve("draft", PrStateFlags { is_draft: false, in_merge_queue: false }, "")
+    assert draft_state.glyph == .Draft && draft_state.tone == .Muted
+    let closed = pr_mark_resolve("closed", PrStateFlags { is_draft: false, in_merge_queue: false }, "success")
+    assert closed.glyph == .Closed && closed.tone == .Danger
+    let merged = pr_mark_resolve("merged", PrStateFlags { is_draft: true, in_merge_queue: true }, "danger")
+    assert merged.glyph == .Merged && merged.tone == .Merged
+    let queue = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: true }, "")
+    assert queue.glyph == .MergeQueue && queue.tone == .Warning
+    let queue_danger = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: true }, "danger")
+    assert queue_danger.glyph == .MergeQueue && queue_danger.tone == .Danger
+    let queue_merged = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: true }, "merged")
+    assert queue_merged.glyph == .MergeQueue && queue_merged.tone == .Merged
+    let queue_draft = pr_mark_resolve("open", PrStateFlags { is_draft: true, in_merge_queue: true }, "")
+    assert queue_draft.glyph == .Draft && queue_draft.tone == .Muted
+    let no_queue_closed = pr_mark_resolve("closed", PrStateFlags { is_draft: false, in_merge_queue: true }, "")
+    assert no_queue_closed.glyph == .Closed && no_queue_closed.tone == .Danger
+    let unknown = pr_mark_resolve("open", PrStateFlags { is_draft: false, in_merge_queue: false }, "bogus")
+    assert unknown.glyph == .Open && unknown.tone == .Success
+}
+
+test "thread header follows the host project and provider mark across compact and desktop layouts" {
+    let model=provide {std.sys.Host} {ready_model(.Desktop)?}
+    model.conversation(0)
+    let .Some(index)=model.project_index() else {assert false;return}
+    let project=model.connection.workspace.projects[index]
+    let name=project.name.clone()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let root="surface/workspace/body/top"
+    let .Some(avatar)=h.find("$root/project/content/avatar") else {assert false;return}
+    assert avatar.w==16.0 && avatar.h==16.0
+    assert h.find("$root/project/content/avatar/letter").is_some()
+    assert h.speak("$root/project/action").contains(name)
+    let .Some(status)=h.find("$root/provider") else {assert false;return}
+    assert status.x>avatar.x+avatar.w && status.w==14.0
+    h.model.connection.workspace.projects[index].mark=.Glyph {name:"lucide:rocket",color:"blue"}
+    h.redraw()
+    assert h.find("$root/project/content/avatar").is_some()
+    assert h.find("$root/project/content/avatar/letter").is_none()
+    h.input(.Resize {width:390.0,height:844.0})
+    h.redraw()
+    assert h.find("$root/project/action").is_some()
+    assert h.find("$root/project/content/value").is_none()
+    assert h.find("$root/provider").is_some()
+}
+
+test "pull request icons distinguish draft tone from a draft state and protect the queue precedence" {
+    let quiet=pr_mark_resolve("open",PrStateFlags {},"draft")
+    assert quiet.glyph==.Open && quiet.tone==.Draft
+    assert pr_mark_resolve("draft",PrStateFlags {},"draft").tone==.Muted
+    let blocked=pr_mark_resolve("open",PrStateFlags {in_merge_queue:true,is_draft:true},"danger")
+    assert blocked.glyph==.Draft && blocked.tone==.Muted
+}

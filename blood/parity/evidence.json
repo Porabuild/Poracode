@@ -16765,5 +16765,120 @@
       "packages/state/project_options_tests.blood#project-options submitted field saves survive closing behind a read",
       "tests/kit/inputs.mjs#UTF-16 selection replacement"
     ]
+  },
+  "shared-project-glyph-catalog": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_icons_generated.blood",
+      "packages/protocol/project_icons.blood"
+    ],
+    "checks": [
+      "packages/protocol/project_icons_tests.blood#project icon ids are unique nonempty kebab-case segments",
+      "packages/protocol/project_icons_tests.blood#project icon lookup resolves only catalog ids",
+      "packages/protocol/project_icons_tests.blood#project icons search ids and keywords case insensitively with every term required",
+      "packages/protocol/project_icons_tests.blood#project icons humanize rocket",
+      "packages/protocol/project_icons_tests.blood#project icons humanize folder git",
+      "packages/protocol/project_icons_tests.blood#project icons humanize square terminal"
+    ],
+    "suites": {
+      "src/renderer/utils/projectIcons.test.ts": {
+        "digest": "11136070769cc985b04ae3a625170b9c4cf4e1aeee32787ee1afa5fea5c06f52",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "shared-thread-mark-priority": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/thread_tone.blood", "packages/ui_app/thread_mark.blood"],
+    "checks": [
+      "packages/state/thread_tone_tests.blood#thread tone preserves the full renderer status and attention table",
+      "packages/state/thread_tone_tests.blood#thread tone distinguishes active work and waiting for background operations"
+    ],
+    "suites": {
+      "src/renderer/components/providers/statusTone.test.ts": {
+        "digest": "dd0cb17db20ba0aae972b82a256fe4dff5e23ed1f87d3fca1da1f44fda9a3142",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "project-glyph-query": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_icons_generated.blood",
+      "packages/protocol/project_icons.blood",
+      "packages/state/project_glyphs.blood",
+      "packages/ui_app/project_glyphs.blood",
+      "packages/ui_app/project_options_dialogs.blood",
+      "packages/ui_app/project_options.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood"
+    ],
+    "checks": [
+      "packages/state/project_glyphs_tests.blood#project glyphs open grouped and flatten only while there is a query",
+      "packages/ui_app/project_options_tests.blood#project glyphs route arrow focus, preserve tint and fence stale hits before a host update",
+      "packages/ui_app/project_options_tests.blood#project glyphs match growth, empty search and Enter with the exact top hit on both layouts",
+      "packages/ui_app/project_options_tests.blood#project-options harness: repository reply refresh, dialog mutation and real request bodies"
+    ],
+    "suites": {
+      "src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.test.tsx": {
+        "digest": "0177b48f5447630fbbbf80b9fa9dd5aa5cbf1fe995c13b479c0a8094e0581a9d",
+        "cases": [2, 3, 4, 12, 23]
+      }
+    }
+  },
+  "project-mark-identity": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_mark.blood",
+      "packages/state/project_mark.blood",
+      "packages/ui_app/project_marks.blood",
+      "packages/ui_app/workspace.blood"
+    ],
+    "checks": [
+      "packages/ui_app/project_marks_tests.blood#project marks resolve renderer colors and exact glyph coverage only",
+      "packages/ui_app/project_marks_tests.blood#project marks keystones mirror monogram initials, seeds and palettes",
+      "packages/ui_app/project_marks_tests.blood#project marks resolve pull request glyph order and tone roles",
+      "packages/ui_app/project_marks_tests.blood#thread header follows the host project and provider mark across compact and desktop layouts",
+      "packages/ui_app/project_marks_tests.blood#pull request icons distinguish draft tone from a draft state and protect the queue precedence",
+      "packages/state/project_mark_tests.blood#project marks resolve host data URLs, files, auto discovery and remote suppression",
+      "packages/protocol/project_mark_tests.blood#project marks parse stored icon specs and reject malformed values",
+      "packages/protocol/project_mark_tests.blood#project marks validate host icon data URLs within the renderer bounds"
+    ],
+    "suites": {
+      "src/renderer/components/common/ProjectIcon.test.tsx": {
+        "digest": "da53f62361bd3b2d425c5a0cba58c2b6b9f39a3c06bc103453836054c8a4c46a",
+        "cases": [1, 6, 7]
+      }
+    }
+  },
+  "shared-brand-project-and-review-marks": {
+    "complete": false,
+    "features": ["component:common", "component:providers", "component:workspace"],
+    "implementation": [
+      "packages/protocol/project_mark.blood",
+      "packages/state/project_mark.blood",
+      "packages/ui_app/project_marks.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/pr_marks.blood",
+      "packages/ui_app/artwork.blood",
+      "packages/ui_app/thread_mark.blood",
+      "packages/state/thread_tone.blood"
+    ],
+    "checks": [
+      "packages/ui_app/project_marks_tests.blood#project marks resolve renderer colors and exact glyph coverage only",
+      "packages/ui_app/project_marks_tests.blood#project marks keystones mirror monogram initials, seeds and palettes",
+      "packages/ui_app/project_marks_tests.blood#project marks resolve pull request glyph order and tone roles",
+      "packages/ui_app/project_marks_tests.blood#thread header follows the host project and provider mark across compact and desktop layouts",
+      "packages/ui_app/project_marks_tests.blood#pull request icons distinguish draft tone from a draft state and protect the queue precedence",
+      "packages/ui_app/artwork_tests.blood#artwork resolves the exact installed registration before a matching profile base",
+      "packages/ui_app/artwork_tests.blood#artwork rejects the legacy unversioned scanline boundary and malformed masks",
+      "packages/ui_app/artwork_tests.blood#artwork resizes independently between primary and quick windows without inventing a new density",
+      "packages/ui_app/artwork_tests.blood#artwork opaque interiors keep their authored tint even on transparent marks"
+    ],
+    "suites": {}
   }
 }

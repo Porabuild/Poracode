@@ -212,6 +212,20 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
             }
         }
     }
+    if s.model.project_options.icon_open {
+        // Only the first match belongs to the Tab order. The remaining
+        // controls keep their own hit targets, titles and arrow focus.
+        let first=ui_app.project_glyph_owner(s.model.project_options,.Some(0)).bits
+        let search=ui_app.project_glyph_owner(s.model.project_options,.None).bits
+        for node in mut s.surface.controls {
+            // Callback and request inputs are mutually exclusive. Their
+            // combined tag denotes the search owner of this grid.
+            if node.role==8u8 && node.id==search {node.reserved=node.reserved|24576u16}
+            if node.role==7u8 && (node.flags&128u8)!=0 && (node.flags&ui.SELECTABLE)!=0 && node.value_len!=0 {
+                node.pad=if node.id==first {0x49430001u32} else {0x49430000u32}
+            }
+        }
+    }
     if s.model.requests.panel.visible() && s.model.page==.Conversation {
         for node in mut s.surface.controls {
             if node.role!=7u8 {continue}

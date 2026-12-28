@@ -17,6 +17,7 @@
 - Treat full-screen visual evidence and native UI diff crops for control groups as independent histories. A large changed region can conceal missing icons and field alignment.
 - Trace visual discrepancies to the shared component first. Fix shared causes once and verify affected callers across desktop, desktop PWA and compact PWA, retaining intentional platform differences.
 - Resolve Lucide names and weights with `draw_icon` or `draw_lucide` and regenerate with `python3 blood/scripts/icons.py --write`. Gate visible stroke and alpha differences, leaving imperceptible raster rounding and aligned baselines alone.
+- Generate project glyphs and search metadata together from the renderer catalog. Render project, pull request and registered provider marks with shared helpers at the actual display scale. Use a separate external `BLOOD_DB` for each test workspace.
 - Route buttons through `app_button` with the generated color and sizing roles. Verify hover, down, keyboard focus, pointer release and disabled states, including the inside perimeter on momentary buttons.
 - Render cards and groups with the shared content surface, use `inline_alert` for status or failure feedback and `empty_state` for centered copy. Borrow localized strings, preserve live roles and bound frame strokes independently of viewport width.
 - Use `app_input`, `app_search`, `app_select`, `app_checkbox` and `app_switch` for standard forms. Preserve the actual Tab order and field name, and read painted checkbox, switch and slider bounds from the visible owner.

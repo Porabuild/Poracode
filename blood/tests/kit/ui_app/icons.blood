@@ -11,6 +11,15 @@ priv fn strip_symbol(row:u64,column:u64) -> Option<Lucide> {
 }
 
 fn kit_chrome(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    match s.kit.spec.variant {
+        "artmarks"=>kit_artmarks(s,mut v,t)
+        "icons"=>kit_icon_strip(s,mut v,t)
+        "projects"|"colorful"=>kit_projects(s,mut v,t)
+        _=>()
+    }
+}
+
+fn kit_icon_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let p=s.appearance_ui.css.paint
     let m=s.appearance_ui.css.metrics
     let step=m.unit*10.0

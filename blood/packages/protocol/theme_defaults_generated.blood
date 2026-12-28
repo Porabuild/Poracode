@@ -116,6 +116,11 @@ pub struct ThemePaint {
     pub inline_alert_info_bg:u32
     pub inline_alert_info_fg:u32
     pub inline_alert_info_border:u32
+    pub mark_inactive:u32
+    pub mark_working:u32
+    pub mark_finished:u32
+    pub avatar_neutral:u32
+    pub pr_draft:u32
     pub switch_track:u32
     pub switch_track_hover:u32
     pub switch_thumb:u32
@@ -173,6 +178,13 @@ pub struct ThemeType {
 }
 
 pub struct ThemeMetrics {
+    pub mark_opacity:f32
+    pub avatar_md_side:f32
+    pub avatar_xs_side:f32
+    pub avatar_md_radius:f32
+    pub avatar_xs_radius:f32
+    pub avatar_edge:f32
+    pub avatar_gradient_alpha:f32
     pub disabled_opacity:f32
     pub composer_control_height:f32
     pub button_radius:f32
@@ -366,6 +378,8 @@ pub struct ThemeMetrics {
     pub text_lg:ThemeType
     pub text_xl:ThemeType
     pub text_2xl:ThemeType
+    pub avatar_md:ThemeType
+    pub avatar_xs:ThemeType
     pub form_input:ThemeType
     pub form_search:ThemeType
     pub form_area:ThemeType
@@ -511,6 +525,11 @@ priv fn css_paint_0() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        mark_inactive:0xA0A4AAFFu32
+        mark_working:0x40CE71FFu32
+        mark_finished:0x96C5FFFFu32
+        avatar_neutral:0xFAFAFA17u32
+        pr_draft:0x99A1AFFFu32
         switch_track:0x4A4A50FFu32
         switch_track_hover:0x4A4A50CCu32
         switch_thumb:0xFFFFFFFFu32
@@ -671,6 +690,11 @@ priv fn css_paint_1() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        mark_inactive:0x636369FFu32
+        mark_working:0x00772FFFu32
+        mark_finished:0x306CE2FFu32
+        avatar_neutral:0x18181B17u32
+        pr_draft:0x99A1AFFFu32
         switch_track:0x727275FFu32
         switch_track_hover:0x67676AFFu32
         switch_thumb:0xFFFFFFFFu32
@@ -831,6 +855,11 @@ priv fn css_paint_2() -> ThemePaint {
         inline_alert_info_bg:0x8892EF14u32
         inline_alert_info_fg:0xB9C1F6FFu32
         inline_alert_info_border:0x8892EF47u32
+        mark_inactive:0xA0A4AAFFu32
+        mark_working:0x40CE71FFu32
+        mark_finished:0x96C5FFFFu32
+        avatar_neutral:0xFAFAFA17u32
+        pr_draft:0x99A1AFFFu32
         switch_track:0x4A4A50FFu32
         switch_track_hover:0x4A4A50CCu32
         switch_thumb:0xFFFFFFFFu32
@@ -991,6 +1020,11 @@ priv fn css_paint_3() -> ThemePaint {
         inline_alert_info_bg:0x5F6CD914u32
         inline_alert_info_fg:0x3D457DFFu32
         inline_alert_info_border:0x5F6CD947u32
+        mark_inactive:0x636369FFu32
+        mark_working:0x00772FFFu32
+        mark_finished:0x306CE2FFu32
+        avatar_neutral:0x18181B17u32
+        pr_draft:0x99A1AFFFu32
         switch_track:0x727275FFu32
         switch_track_hover:0x67676AFFu32
         switch_thumb:0xFFFFFFFFu32
@@ -1042,6 +1076,13 @@ priv fn css_paint_3() -> ThemePaint {
 
 priv fn css_metrics_0() -> ThemeMetrics {
     ThemeMetrics {
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
         button_radius:6.0
@@ -1235,6 +1276,8 @@ priv fn css_metrics_0() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
         form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
@@ -1259,6 +1302,13 @@ priv fn css_metrics_0() -> ThemeMetrics {
 
 priv fn css_metrics_1() -> ThemeMetrics {
     ThemeMetrics {
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
         button_radius:6.0
@@ -1452,6 +1502,8 @@ priv fn css_metrics_1() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
         form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
@@ -1476,6 +1528,13 @@ priv fn css_metrics_1() -> ThemeMetrics {
 
 priv fn css_metrics_2() -> ThemeMetrics {
     ThemeMetrics {
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
         button_radius:6.0
@@ -1669,6 +1728,8 @@ priv fn css_metrics_2() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
         form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
@@ -1693,6 +1754,13 @@ priv fn css_metrics_2() -> ThemeMetrics {
 
 priv fn css_metrics_3() -> ThemeMetrics {
     ThemeMetrics {
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:32.0
         button_radius:6.0
@@ -1886,6 +1954,8 @@ priv fn css_metrics_3() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
         form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -1910,6 +1980,13 @@ priv fn css_metrics_3() -> ThemeMetrics {
 
 priv fn css_metrics_4() -> ThemeMetrics {
     ThemeMetrics {
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:32.0
         button_radius:6.0
@@ -2103,6 +2180,8 @@ priv fn css_metrics_4() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
         form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -2127,6 +2206,13 @@ priv fn css_metrics_4() -> ThemeMetrics {
 
 priv fn css_metrics_5() -> ThemeMetrics {
     ThemeMetrics {
+        mark_opacity:0.78
+        avatar_md_side:16.0
+        avatar_xs_side:10.0
+        avatar_md_radius:4.0
+        avatar_xs_radius:3.0
+        avatar_edge:0.5
+        avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:32.0
         button_radius:6.0
@@ -2320,6 +2406,8 @@ priv fn css_metrics_5() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        avatar_md:ThemeType {size:10.0,line_height:10.0,tracking:0.0,weight:600}
+        avatar_xs:ThemeType {size:7.0,line_height:7.0,tracking:0.0,weight:600}
         form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}

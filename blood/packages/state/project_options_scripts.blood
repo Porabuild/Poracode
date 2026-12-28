@@ -136,8 +136,3 @@ pub fn ProjectOptions.pick_action_icon(mut s: ProjectOptions, mut c: Connection,
     }
     false
 }
-
-pub fn ProjectOptions.toggle_icon_open(mut s: ProjectOptions) -> bool {
-    s.icon_open = !s.icon_open
-    s.icon_open
-}

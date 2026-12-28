@@ -110,6 +110,11 @@ pub struct ProjectOptions {
     pub actions_dirty: bool = false
     pub icon_open: bool = false
     pub icon_query: str = ""
+    pub icon_matches: Vec<ProjectGlyphChoice> = []
+    pub icon_revision:u64=0
+    pub icon_filtered:bool=false
+    pub icon_key:str=""
+    pub icon_tint:str=""
     pub picker: str = ""
     pub picker_index: u64 = 0
     pub picker_name: str = ""

@@ -19,22 +19,6 @@ pub fn ProjectOptions.commit_name(mut s: ProjectOptions, mut c: Connection) -> b
     po_send_edit(mut s, mut c,patch,.Name)
 }
 
-pub fn ProjectOptions.toggle_icon_picker(mut s: ProjectOptions) {
-    s.icon_open = !s.icon_open
-    if !s.icon_open { s.icon_query = "" }
-}
-
-pub fn ProjectOptions.edit_icon_query(mut s: ProjectOptions, value: str) {
-    s.icon_query = value.clone()
-}
-
-pub fn ProjectOptions.pick_icon(mut s: ProjectOptions, mut c: Connection, value: str, clear: bool) -> bool {
-    let .Ok(patch)=try protocol.project_options_icon_patch(value, clear) else {return false}
-    s.icon_open = false
-    s.icon_query = ""
-    po_send_patch(mut s, mut c, patch)
-}
-
 pub fn ProjectOptions.pick_worktree_branch(mut s: ProjectOptions, mut c: Connection, branch: str) -> bool {
     let saved = if s.data is .Some(data) { data.worktree_base_branch.clone() } else { "" }
     if branch == saved { return false }

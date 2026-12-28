@@ -17,6 +17,7 @@ pub struct QuickBuffer {
     pub servers: state.ComposerServers = state.ComposerServers.new()
     pub voice: state.Voice = state.Voice {}
     pub voice_job: state.VoiceJob = state.VoiceJob.new()
+    pub pixel_scale:f32=2.0
     pub pictures: Map<u32,Texture> = Map.new()
     pub terminal: bool = false
     pub focus: ui.Id = ui.Id.none()
@@ -29,6 +30,7 @@ pub fn QuickBuffer.exchange(mut other:QuickBuffer,mut s:Model) {
     std.mem.swap(mut s.composer,mut other.composer)
     std.mem.swap(mut s.git,mut other.git)
     std.mem.swap(mut s.media,mut other.media)
+    std.mem.swap(mut s.pixel_scale,mut other.pixel_scale)
     std.mem.swap(mut s.pictures,mut other.pictures)
     std.mem.swap(mut s.additions,mut other.additions)
     std.mem.swap(mut s.servers,mut other.servers)

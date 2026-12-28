@@ -5,6 +5,7 @@ namespace ui_app
 pub struct KitSpec {
     scene:str=""
     variant:str="main"
+    scale:f32=2.0
     dark:bool=true
     disabled:bool=false
 }
@@ -12,6 +13,7 @@ pub struct KitSpec {
 pub struct KitState {
     spec:KitSpec=KitSpec {}
     activations:u64=0
+    kinds:Vec<str> = []
     selected:bool=false
     checked:bool=false
     dismissed:bool=false
@@ -38,7 +40,12 @@ pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
     s.appearance.mode=if spec.dark {"dark"} else {"light"}
     s.appearance_ui.system_dark=spec.dark
     s.appearance_ui.phone=compact(s.surface,width)
+    let _=s.set_display_scale(spec.scale)
     s.kit=KitState {spec:move spec}
+    if s.kit.spec.variant=="artmarks" {s.kit.kinds=s.artwork.kinds()}
+    if s.kit.spec.scene=="kit-chrome" && (s.kit.spec.variant=="projects" || s.kit.spec.variant=="colorful") {
+        project_examples(mut s,s.kit.spec.variant=="colorful")
+    }
     if s.kit.spec.scene=="kit-inputs" {
         let items:Vec<hero.Item> = [hero.Item {key:"a",label:"Collapsed"},hero.Item {key:"b",label:"Expanded"}]
         let picker=hero.PickerState.new(move items)

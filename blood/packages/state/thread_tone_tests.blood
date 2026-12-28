@@ -1,0 +1,37 @@
+namespace state
+
+test "thread tone preserves the full renderer status and attention table" {
+    for (status,tone) in [("inactive",ThreadTone.Inactive),("idle",.Active),("launching",.Working),
+            ("working",.Working),("finished",.Finished)] {
+        assert thread_tone(status,"",false)==tone
+    }
+    for status in ["idle","finished","working","needs_reply","error"] {
+        assert thread_tone(status,"",true)==.Done
+    }
+    for status in ["working","idle","finished"] {
+        assert thread_tone(status,"needs_reply",false)==.Attention
+        assert thread_tone(status,"needs_approval",false)==.Attention
+    }
+    assert thread_tone("error","needs_reply",false)==.Error
+    assert thread_tone("inactive","needs_approval",false)==.Inactive
+    assert thread_tone("launching","needs_reply",false)==.Working
+}
+
+test "thread tone distinguishes active work and waiting for background operations" {
+    let busy=BackgroundWork {running:true}
+    let waiting=BackgroundWork {running:true,waiting:true}
+    assert thread_tone("idle","",false,busy)==.Working
+    assert thread_tone("finished","",false,busy)==.Working
+    assert thread_tone("error","",false,busy)==.Error
+    assert thread_tone("needs_approval","",false,busy)==.Attention
+    assert thread_tone("inactive","",false,busy)==.Inactive
+    assert thread_tone("idle","",true,busy)==.Done
+    assert thread_tone("idle","",false,BackgroundWork {running:false})==.Active
+    for status in ["working","idle","finished"] {
+        assert thread_tone(status,"",false,waiting)==.Active
+    }
+    assert thread_tone("working","",true,waiting)==.Done
+    assert thread_tone("error","",false,waiting)==.Error
+    assert thread_tone("needs_reply","",false,waiting)==.Attention
+    assert thread_tone("inactive","",false,waiting)==.Inactive
+}

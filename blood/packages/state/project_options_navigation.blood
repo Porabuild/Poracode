@@ -55,7 +55,7 @@ pub fn ProjectOptions.open_section(mut s: ProjectOptions, mut c: Connection, sec
     if s.section==.Mcp && section!=.Mcp {s.forget_mcp(mut c)}
     s.section = section
     s.compact_section = true
-    s.icon_open = false
+    s.close_icons()
     s.action_icon_open = false
     s.add_repo_open = false
     s.relocate_open = false
@@ -66,7 +66,7 @@ pub fn ProjectOptions.open_section(mut s: ProjectOptions, mut c: Connection, sec
 
 pub fn ProjectOptions.back(mut s: ProjectOptions) {
     s.compact_section = false
-    s.icon_open = false
+    s.close_icons()
     s.action_icon_open = false
     s.add_repo_open = false
     s.relocate_open = false
@@ -81,7 +81,7 @@ pub fn ProjectOptions.open_picker(mut s: ProjectOptions, target: str, index: u64
     s.picker = target.clone()
     s.picker_index = index
     s.picker_name = name.clone()
-    s.icon_open = false
+    s.close_icons()
     s.action_icon_open = false
 }
 

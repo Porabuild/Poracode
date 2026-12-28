@@ -79,17 +79,32 @@ for (const path of files) {
   consumers++;
 
   if (relative(renderer, path) === "utils/projectIcons.ts") {
+    let category, categoryEnd;
     walk(ast.program, (n) => {
       if (n.type !== "ObjectExpression") return;
       const prop = (key) =>
         n.properties.find((x) => x.type === "ObjectProperty" && x.key.name === key)?.value;
+      if (prop("icons")) {
+        const label = prop("label");
+        if (label?.tag?.name !== "msg" || label.quasi.quasis.length !== 1)
+          throw Error("Unexpected project icon group");
+        category = label.quasi.quasis[0].value.cooked;
+        categoryEnd = n.end;
+      }
       const alias = prop("Icon");
       if (!alias) return;
       const id = prop("id");
       const name = imports.get(alias.name);
-      if (!name || id?.type !== "StringLiteral" || !/^[a-z0-9-]+$/u.test(id.value))
+      if (!name || id?.type !== "StringLiteral" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id.value))
         throw Error("Unexpected project icon entry");
-      projects.push({ id: id.value, name });
+      const words = prop("keywords");
+      if (!category || n.end >= categoryEnd || (words && words.type !== "ArrayExpression"))
+        throw Error("Unexpected project group or keyword list");
+      const keywords = (words?.elements ?? []).map((term) => {
+        if (term.type !== "StringLiteral") throw Error("Dynamic icon keyword");
+        return term.value;
+      });
+      projects.push({ id: id.value, name, category, keywords });
     });
   }
   if (!text.includes("strokeWidth")) continue;

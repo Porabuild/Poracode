@@ -1,0 +1,34 @@
+namespace state
+
+test "project glyphs open grouped and flatten only while there is a query" {
+    let c=Catalog.source()
+    let p=ProjectOptions {}
+    p.toggle_icon_picker(c)
+    assert p.icon_open && p.icon_matches.len()==protocol.PROJECT_ICON_COUNT
+    assert p.icon_matches[0].heading=="DEVELOPMENT" && p.icon_matches[7].row==0 && p.icon_matches[8].row==8
+    let headings=0u64
+    for i in 0..p.icon_matches.len() {
+        let row=p.icon_matches[i]
+        if !row.heading.is_empty() {
+            headings+=1
+            assert row.row==i
+        }
+        assert row.slot==i && row.row<=i && i-row.row<PROJECT_GLYPH_COLUMNS
+    }
+    assert headings==12
+    p.edit_icon_query("  ",c)
+    assert !p.icon_filtered && p.icon_matches[0].heading=="DEVELOPMENT"
+    p.edit_icon_query("Deploy  rock",c)
+    assert p.icon_filtered && p.icon_matches.len()==1
+    let r=p.icon_matches[0]
+    assert r.heading.is_empty() && r.key=="lucide:rocket"
+    assert r.name=="Project icon: Rocket" && r.details=="Rocket\nGames & fun\nlaunch, startup, deploy"
+    p.edit_icon_query("zzz-no-match",c)
+    assert p.icon_matches.is_empty()
+    p.back()
+    assert !p.icon_open && p.icon_query.is_empty()
+    p.edit_icon_query("rocket",c)
+    assert p.icon_query.is_empty()
+    p.toggle_icon_picker(c)
+    assert !p.icon_filtered && p.icon_matches.len()==protocol.PROJECT_ICON_COUNT
+}

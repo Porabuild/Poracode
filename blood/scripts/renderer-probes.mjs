@@ -30,6 +30,18 @@ export async function renderBundle(entry, globalName) {
       {
         name: "isolated-renderer-graph",
         setup(buildContext) {
+          // Produce the reference imports in memory from the real registry.
+          buildContext.onResolve({ filter: /^\.\/artmarks-assets$/ }, (args) => ({
+            path: join(args.resolveDir, "artmarks-assets.js"),
+            namespace: "kit-icons",
+          }));
+          buildContext.onLoad({ filter: /.*/, namespace: "kit-icons" }, async ({ path }) => {
+            const { kitAssets } = await import("./artwork.mjs");
+            return { contents: await kitAssets(path), loader: "js", resolveDir: join(path, "..") };
+          });
+          buildContext.onResolve({ filter: /^@\/renderer\/state\/sharedSettingsStore$/ }, () => ({
+            path: join(import.meta.dirname, "renderer-settings.jsx"),
+          }));
           // Electron fixtures have no preload. Declare its surface in
           // these two environment predicates before the adaptive store
           // reads the viewport. No bridge or procedure is ever installed.
@@ -47,7 +59,7 @@ export async function renderBundle(entry, globalName) {
             loader: "js",
             contents:
               path === "bridge"
-                ? 'export const isRemoteSession=()=>document.documentElement.dataset.clientHost==="browser"'
+                ? 'export const isRemoteSession=()=>document.documentElement.dataset.clientHost==="browser";export const readBridge=()=>{throw Error("Unexpected bridge call from isolated control")}'
                 : 'export const hasElectronHostBridge=()=>document.documentElement.dataset.clientHost==="electron";export const isCompactClientRuntimeSurface=()=>!hasElectronHostBridge()&&matchMedia("(max-width:767px)").matches',
           }));
         },

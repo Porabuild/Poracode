@@ -346,6 +346,27 @@ function extract({ display, theme, densities: steps, assets }) {
     line.remove();
     return offset - Math.floor((glyphs.fontBoundingBoxAscent - glyphs.fontBoundingBoxDescent) / 2);
   };
+  const statuses = {};
+  for (const tone of ["inactive", "working", "finished"]) {
+    const node = element("span", "poracode-provider-icon poracode-provider-icon--" + tone);
+    node.style.animation = "none";
+    const computed = getComputedStyle(node);
+    color["mark-" + tone] = paint(computed.color);
+    statuses[tone] = computed;
+  }
+  const avatar = getComputedStyle(live.avatar);
+  const colored = getComputedStyle(live.coloredAvatar);
+  const avatarEdge = avatar.boxShadow.match(/(\d+(?:\.\d+)?)px inset$/u);
+  const avatarGradient = colored.backgroundImage.match(/rgba\([0-9, ]+, ([.\d]+)\)/u);
+  if (!avatarEdge || !avatarGradient)
+    throw Error(
+      "Review project avatar shadow and gradient " +
+        avatar.boxShadow +
+        " " +
+        colored.backgroundImage,
+    );
+  color["avatar-neutral"] = paint(avatar.backgroundColor);
+  color["pr-draft"] = paint(getComputedStyle(element("span", "text-gray-400")).color);
   const type = (node) => {
     if (!node.hasChildNodes() && !node.matches("input,textarea")) node.textContent = "Ab";
     const computed = getComputedStyle(node);
@@ -375,6 +396,8 @@ function extract({ display, theme, densities: steps, assets }) {
   };
   for (const size of ["xs", "sm", "base", "lg", "xl", "2xl"])
     textSamples["text_" + size] = element("p", "text-" + size);
+  textSamples.avatar_md = live.avatar;
+  textSamples.avatar_xs = live.smallAvatar;
   const settingsSection = element("div", "flex flex-col gap-[var(--settings-section-gap,1.25rem)]");
   color["switch-track"] = token("switch-control-bg", switchNode);
   color["switch-track-hover"] = token("switch-control-bg-hover", switchNode);
@@ -433,6 +456,13 @@ function extract({ display, theme, densities: steps, assets }) {
     textSamples.form_area = live.area;
     textSamples.form_select = live.selectValue;
     const metrics = {
+      mark_opacity: Number(statuses.inactive.opacity),
+      avatar_md_side: px(getComputedStyle(live.avatar).width),
+      avatar_xs_side: px(getComputedStyle(live.smallAvatar).width),
+      avatar_md_radius: px(getComputedStyle(live.avatar).borderTopLeftRadius),
+      avatar_xs_radius: px(getComputedStyle(live.smallAvatar).borderTopLeftRadius),
+      avatar_edge: Number(avatarEdge[1]),
+      avatar_gradient_alpha: Number(avatarGradient[1]),
       disabled_opacity: Number(getComputedStyle(live.disabled).opacity),
       composer_control_height: px(getComputedStyle(live.composer).height),
       button_radius: px(getComputedStyle(controls[0]).borderTopLeftRadius),
