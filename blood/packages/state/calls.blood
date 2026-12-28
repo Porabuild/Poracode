@@ -5,6 +5,10 @@ namespace state
 pub struct Receipt {
     pub http: bool = false
     pub discarded: bool = false
+    /// The caller submitted a write but has since left the screen.
+    /// Keep its single auth retry until the request reaches a terminal
+    /// response. The closed form cannot consume or retain that reply.
+    pub detached_write:bool=false
     pub no_retry: bool = false
     pub prompt_opened:u64=0
     pub token: u64
@@ -84,6 +88,17 @@ pub fn Connection.receipt(mut s: Connection, token: u64) -> Option<Receipt> {
     .None
 }
 
+fn Connection.detach_project_write(mut s:Connection,token:u64) {
+    if token==0 || s.receipt(token).is_some() {return}
+    for job in mut s.jobs {
+        if job.token==token && job.epoch==s.epoch && !job.discarded &&
+            (job.name=="project-command" || job.name=="updateProjectRepository") {
+            job.detached_write=true
+            break
+        }
+    }
+}
+
 /// Cancel the consumer without invalidating the in-flight response route.
 /// The transport may still be rotating credentials for this request.
 pub fn Connection.release_read(mut s:Connection, token:u64) {
@@ -97,7 +112,11 @@ pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data:
     fails { protocol.Rejection } {
     for job in mut s.jobs {
         if job.serial != serial || job.completed { continue }
-        if job.discarded { job.completed = true; return }
+        if job.discarded || job.detached_write {
+            job.discarded=true
+            job.completed=true
+            return
+        }
         job.code = code
         job.completed = true
         if code != 200 {

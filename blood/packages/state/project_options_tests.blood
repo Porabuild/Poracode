@@ -527,3 +527,32 @@ test "project overrides respect host false entries, locked rows and pending proj
     assert exclude.get_field("**/node_modules")?.is_none()
     assert c.take().is_none()
 }
+
+test "project-options submitted field saves survive closing behind a read and one access-token rotation" {
+    let c=provide {std.sys.Host} {po_connection()?}
+    c.workspace.projects[0].raw=po_project_raw("Fixture Project")
+    c.socket=17
+    c.grant.refresh="refresh"
+    let page=ProjectOptions {}
+    page.open(mut c,"project-fixture-001")
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.body.contains("listProjectRepositories")
+    page.edit_setup("prepare")
+    assert page.commit_setup(mut c)
+    assert c.take().is_none()
+    page.close(mut c)
+    assert !page.open && page.pending_ops.is_empty()
+    assert c.accept(read,200,po_result(po_repos_single()),"")
+    let .Some(save)=c.take() else {assert false;return}
+    assert save.operation=="project-command" && save.body.contains("prepare")
+    assert c.accept(save,401,"{}","")
+    let .Some(rotate)=c.take() else {assert false;return}
+    assert rotate.operation=="token-exchange"
+    assert c.accept(rotate,200,r#"{"tokenType":"Bearer","accessToken":"new","expiresAt":"soon","scopes":["session:read","session:operate","projects:manage"]}"#,"")
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.body==save.body && retry.bearer=="new" && retry.serial!=save.serial
+    assert c.accept(retry,200,"{\"projects\":[${po_project_raw("After Close")}]}", "")
+    page.reconcile(mut c)
+    assert !page.open && page.setup_draft.is_empty()
+    assert c.jobs.is_empty() && c.take().is_none() && c.retained==0
+}

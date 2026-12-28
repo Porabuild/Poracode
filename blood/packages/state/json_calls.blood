@@ -26,7 +26,7 @@ pub fn Connection.complete_json(mut s: Connection, serial: u64, code: u64, data:
     for job in mut s.jobs {
         if job.serial != serial || !job.http || job.completed { continue }
         job.completed = true
-        if job.discarded { return true }
+        if job.discarded || job.detached_write {job.discarded=true;return true}
         job.code = code
         let .Some(spec) = protocol.route(job.name) else { job.error = "invalid-route"; return true }
         if code != spec.status {

@@ -13,10 +13,7 @@ pub fn ProjectOptions.open(mut s: ProjectOptions, mut c: Connection, project_id:
 }
 
 pub fn ProjectOptions.close(mut s: ProjectOptions, mut c: Connection) {
-    let ops = std.mem.replace(mut s.pending_ops, [])
-    for op in ops {
-        if op.host_id == c.host_id && op.epoch == c.epoch { let _ = c.retract(op.token) }
-    }
+    s.release_pending(mut c)
     let generation = s.generation + 1
     s = ProjectOptions { generation }
 }
@@ -24,7 +21,15 @@ pub fn ProjectOptions.close(mut s: ProjectOptions, mut c: Connection) {
 priv fn ProjectOptions.release_pending(mut s: ProjectOptions, mut c: Connection) {
     let ops = std.mem.replace(mut s.pending_ops, [])
     for op in ops {
-        if op.host_id == c.host_id && op.epoch == c.epoch { let _ = c.retract(op.token) }
+        if op.host_id!=c.host_id || op.epoch!=c.epoch {continue}
+        // A blur may enqueue a save behind another request just before
+        // navigation. Release the old consumer, preserving the submitted
+        // edit only for the same project, host and connection generation.
+        let scripts=op.kind==.Update && (op.field is .Setup | .Cleanup | .CopyFiles)
+        let repository=op.kind==.Repository && op.operation=="updateProjectRepository"
+        if (scripts || repository) && op.project_id==s.project_id && op.generation==s.generation {
+            c.detach_project_write(op.token)
+        } else {let _=c.retract(op.token)}
     }
 }
 
