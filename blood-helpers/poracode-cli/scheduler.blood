@@ -24,12 +24,6 @@ pub fn task_answer(bytes: [u8]) -> TaskAnswer fails { Failure } {
         wrapper: (task.count("wrapperPid") ?? 0).to_u32(), host: (task.count("hostPid") ?? 0).to_u32() }) }
 }
 
-priv fn utf16_len(text: str) -> u64 {
-    let count: u64 = 0
-    for c in text.chars() { let code: u32 = c; count += if code > 65535 { 2 } else { 1 } }
-    count
-}
-
 pub fn run_script(script: str, request: str) -> std.bytes.Bytes needs { Sys } fails { Failure } {
     if request.len() > 65536 { fail Failure { text: "Windows scheduler request is too large." } }
     let command = "[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${std.enc.base64_str(std.bytes.of_str(script), .Standard)}'))).Invoke()"
@@ -37,7 +31,7 @@ pub fn run_script(script: str, request: str) -> std.bytes.Bytes needs { Sys } fa
     let folder = join_all(system, ["WindowsPowerShell", "v1.0"])
     let path = join(folder, "powershell.exe")
     // The complete command line has a limit of 32,767 UTF-16 units.
-    if utf16_len(command) + utf16_len(path) + 128 >= 32767 { fail Failure { text: "Windows scheduler script exceeds the command limit." } }
+    if units(command) + units(path) + 128 >= 32767 { fail Failure { text: "Windows scheduler script exceeds the command limit." } }
     let program = Program { path, args: ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", command], env: ["PSModulePath=${join(folder, "Modules")}"],
         input: .Pipe, output: .Pipe, errors: .Null, creation: NO_WINDOW }
     let result = exchange(program, request, .Some(30000), 65536) catch { Fault { .. } => fail Failure { text: "Cannot start Windows PowerShell." } }

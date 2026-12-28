@@ -1,0 +1,69 @@
+namespace poracode_cli
+
+// Options in the grammar of Node's parseArgs, which the commands for the
+// running host have always used: flags may stand anywhere, `--` ends them.
+@derive(Copy, Eq)
+pub enum Takes { Nothing, Text, Texts }
+pub struct Flag { pub name: str, pub takes: Takes }
+
+pub struct Given { pub flags: Vec<str>, pub texts: Vec<(str, str)>, pub plain: Vec<str> }
+
+pub fn switch(name: str) -> Flag { Flag { name: name.clone(), takes: .Nothing } }
+pub fn takes_text(name: str) -> Flag { Flag { name: name.clone(), takes: .Text } }
+pub fn takes_texts(name: str) -> Flag { Flag { name: name.clone(), takes: .Texts } }
+
+pub fn Given.on(given: Given, name: str) -> bool { given.flags.contains(name) }
+pub fn Given.text(given: Given, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for (key, value) in given.texts { if key == name { found = .Some(value.clone()) } }
+    found
+}
+pub fn Given.all(given: Given, name: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for (key, value) in given.texts { if key == name { found.push(value.clone()) } }
+    found
+}
+pub fn Given.has(given: Given, name: str) -> bool { given.on(name) || given.text(name).is_some() }
+
+priv fn unknown_option(raw: str) -> Failure {
+    Failure { text: "Unknown option '$raw'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"$raw\"" }
+}
+
+pub fn node_args(args: Vec<str>, known: Vec<Flag>) -> Given fails { Failure } {
+    let given = Given { flags: [], texts: [], plain: [] }
+    let at: u64 = 0
+    while at < args.len() {
+        let word = args[at].clone()
+        at += 1
+        if word == "--" { for i in at..args.len() { given.plain.push(args[i].clone()) }; break }
+        if !word.starts_with("-") || word == "-" { given.plain.push(word); continue }
+        // No command here has a flag of one letter.
+        if !word.starts_with("--") {
+            let first = std.text.decode_char_bounded(word, 1, word.len())
+            fail unknown_option("-${word[1..1 + first.len]}")
+        }
+        let mark = std.bytes.find_byte(word, std.num.min(3, word.len()), word.len(), 61)
+        let name = word[2..mark].clone()
+        let inline: Option<str> = if mark < word.len() { .Some(word[mark + 1..word.len()].clone()) } else { .None }
+        let takes: Option<Takes> = .None
+        for flag in known { if flag.name == name { takes = .Some(flag.takes) } }
+        let .Some(kind) = takes else { fail unknown_option("--$name") }
+        if kind == .Nothing {
+            if inline.is_some() { fail Failure { text: "Option '--$name' does not take an argument" } }
+            given.flags.push(name)
+            continue
+        }
+        let value: Option<str> = inline.clone()
+        if value.is_none() && at < args.len() {
+            value = .Some(args[at].clone())
+            at += 1
+        }
+        let text = need(value, "Option '--$name <value>' argument missing")?
+        if inline.is_none() && text.starts_with("-") && text.len() > 1 {
+            fail Failure { text: "Option '--$name' argument is ambiguous.\nDid you forget to specify the option argument for '--$name'?\nTo specify an option argument starting with a dash use '--$name=-XYZ'." }
+        }
+        if kind == .Text { given.texts = given.texts.filter(|item| item.0 != name) }
+        given.texts.push((name, text))
+    }
+    given
+}

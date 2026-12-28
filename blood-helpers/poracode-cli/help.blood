@@ -1,0 +1,12 @@
+namespace poracode_cli
+
+priv const BASE_DIR_HELP: str = "  --base-dir PATH selects the same profile for every command.\n"
+priv const OWNER_HELP: str = "  Requires the running owner of this profile. Start it with serve or inspect doctor using the same --base-dir.\n"
+
+// Help for `sessions --help` or `sessions list --help`. It needs no profile.
+pub fn show_help(args: Vec<str>) needs { Os } fails { Failure } {
+    let group = args[0].clone()
+    let action = if args.len() > 1 && !args[1].starts_with("-") { args[1].clone() } else { "" }
+    if action.is_empty() { say("${help_topic(group) ?? ""}$BASE_DIR_HELP"); return }
+    say("${need(help_topic("$group $action"), "Unknown subcommand. Run poracode $group --help.")?}$OWNER_HELP$BASE_DIR_HELP")
+}

@@ -1,0 +1,154 @@
+namespace poracode_cli
+
+// The form of a reply or a request. `fit` returns the value with its members
+// in the order of the form, or nothing when the value has another form.
+pub enum Shape {
+    Text(u64, u64), Trimmed(u64, u64), OneOf(Vec<str>), Matches(Pattern), Number(u64), Count(u64, u64), Amount, Flag, True, False, Any, Nothing, Texts,
+    List(Vec<Shape>, u64), Named(Pattern, Vec<Shape>), Maybe(Vec<Shape>), Fields(Vec<Part>), Open(Vec<Part>), Either(str, Vec<(str, Shape)>)
+}
+pub struct Part { pub name: str, pub shape: Shape, pub optional: bool }
+
+@derive(Copy, Eq)
+pub enum Pattern { Uuid, Digest, Token, Variable, Profile, Driver, Plugin }
+
+pub const NO_LIMIT: u64 = 18446744073709551615
+
+pub fn some_text() -> Shape { .Text(1, NO_LIMIT) }
+pub fn any_text() -> Shape { .Text(0, NO_LIMIT) }
+pub fn list_of(move shape: Shape) -> Shape { .List([shape], NO_LIMIT) }
+pub fn few_of(move shape: Shape, most: u64) -> Shape { .List([shape], most) }
+pub fn maybe_of(move shape: Shape) -> Shape { .Maybe([shape]) }
+pub fn exactly(text: str) -> Shape { .OneOf([text.clone()]) }
+pub fn part(name: str, move shape: Shape) -> Part { Part { name: name.clone(), shape, optional: false } }
+pub fn optional(name: str, move shape: Shape) -> Part { Part { name: name.clone(), shape, optional: true } }
+
+// The length that JavaScript reports.
+pub fn units(text: str) -> u64 {
+    let count: u64 = 0
+    for c in text.chars() { count += if c > 0xffff { 2 } else { 1 } }
+    count
+}
+
+priv fn hex(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) }
+priv fn word(c: u8) -> bool { c == 95 || std.text.is_ascii_alpha(c) || (c >= 48 && c <= 57) }
+
+priv fn is_uuid(text: str) -> bool {
+    if text.len() != 36 { return false }
+    if text == "00000000-0000-0000-0000-000000000000" || std.text.ascii_lower_str(text) == "ffffffff-ffff-ffff-ffff-ffffffffffff" { return true }
+    for i in 0..36 {
+        let c = text.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return false } } else if !hex(c) { return false }
+    }
+    let version = text.byte(14)
+    let variant = text.byte(19)
+    version >= 49 && version <= 56 && (variant == 56 || variant == 57 || variant == 97 || variant == 98 || variant == 65 || variant == 66)
+}
+
+// Names of plugins: no joint at an end, and never the same one twice in a row.
+priv fn is_plugin(text: str) -> bool {
+    if text.is_empty() || text.len() > 64 { return false }
+    let before: u8 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let joint = c == 45 || c == 46
+        if joint && (c == before || i == 0 || i + 1 == text.len()) { return false }
+        if !joint && !((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) { return false }
+        before = c
+    }
+    true
+}
+
+pub fn matches(pattern: Pattern, text: str) -> bool {
+    match pattern {
+        .Uuid => return is_uuid(text),
+        .Plugin => return is_plugin(text),
+        .Digest => {
+            if text.len() != 64 { return false }
+            for c in std.bytes.of_str(text) { if !hex(c) || (c >= 65 && c <= 70) { return false } }
+            return true
+        },
+        .Token => {
+            if text.len() != 43 { return false }
+            for c in std.bytes.of_str(text) { if !word(c) && c != 45 { return false } }
+            return "AEIMQUYcgkosw048".contains(text[42..43])
+        },
+        .Variable => {
+            if text.is_empty() || (text.byte(0) >= 48 && text.byte(0) <= 57) { return false }
+            for c in std.bytes.of_str(text) { if !word(c) { return false } }
+            return true
+        },
+        _ => {}
+    }
+    if text.is_empty() || text.len() > (if pattern == .Driver { 64 } else { 120 }) || !word(text.byte(0)) || text.byte(0) == 95 { return false }
+    for c in std.bytes.of_str(text) { if !word(c) && c != 45 && c != 58 && c != 46 { return false } }
+    true
+}
+
+priv fn sized(text: str, least: u64, most: u64) -> bool { let size = units(text); size >= least && size <= most }
+
+priv fn fit_parts(parts: Vec<Part>, value: Json, strict: bool) -> Option<Json> {
+    let .Object(given) = value else { return .None }
+    let found: Vec<(str, Json)> = []
+    for item in parts {
+        if !value.has(item.name) { if item.optional { continue } else { return .None } }
+        found.push((item.name.clone(), fit(item.shape, value.at(item.name))?))
+    }
+    if strict && found.len() != given.len() { return .None }
+    .Some(object(found))
+}
+
+pub fn fit(shape: Shape, value: Json) -> Option<Json> {
+    let good = match shape {
+        .Any => true,
+        .Nothing => value.is_null(),
+        .Flag => value.as_bool().is_some(),
+        .True => value.as_bool() == Option.Some(true),
+        .False => value.as_bool() == Option.Some(false),
+        .Text(least, most) => if value.as_str() is .Some(text) { sized(text, least, most) } else { false },
+        .Trimmed(least, most) => {
+            let text = script_trim(value.as_str()?)
+            return if sized(text, least, most) { .Some(.Str(text)) } else { .None }
+        },
+        .OneOf(names) => if value.as_str() is .Some(text) { names.contains(text) } else { false },
+        .Matches(pattern) => if value.as_str() is .Some(text) { matches(pattern, text) } else { false },
+        .Number(expected) => value.as_u64() == Option.Some(expected),
+        .Count(least, most) => if value.as_u64() is .Some(n) { n >= least && n <= most } else { false },
+        .Amount => value is .Num(_),
+        .Maybe(inner) => return if value.is_null() { .Some(.Null) } else { fit(inner[0], value) },
+        .List(inner, most) => {
+            let .List(items) = value else { return .None }
+            if items.len() > most { return .None }
+            let found: Vec<Json> = []
+            for item in items { found.push(fit(inner[0], item)?) }
+            return .Some(.List(found))
+        },
+        // Names of any form to texts.
+        .Texts => {
+            let .Object(members) = value else { return .None }
+            for member in members { if member.key == "__proto__" || member.value.as_str().is_none() { return .None } }
+            true
+        },
+        .Named(pattern, inner) => {
+            let .Object(members) = value else { return .None }
+            let found: Vec<(str, Json)> = []
+            for member in members {
+                if !matches(pattern, member.key) || member.key == "__proto__" { return .None }
+                found.push((member.key.clone(), fit(inner[0], member.value)?))
+            }
+            return .Some(object(found))
+        },
+        .Fields(parts) => return fit_parts(parts, value, true),
+        .Open(parts) => return fit_parts(parts, value, false),
+        .Either(key, kinds) => {
+            let kind = value.text(key) ?? if value.is_true(key) { "true" } else { "false" }
+            for (name, inner) in kinds { if name == kind { return fit(inner, value) } }
+            return .None
+        }
+    }
+    if good { .Some(value.clone()) } else { .None }
+}
+
+// The words of one refusal for every reply of an unexpected form.
+pub fn expect(shape: Shape, value: Json) -> Json fails { Failure } {
+    need(fit(shape, value), "The owner returned an unexpected reply. Check that this CLI and the running server have the same version.")?
+}

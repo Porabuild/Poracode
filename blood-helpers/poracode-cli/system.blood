@@ -55,6 +55,14 @@ pub extern service Os {
     fn watch_close(watch: i64) -> i64 = "pc_cli_watch_close"
     fn system_folder(mut out: [u8]) -> i64 = "pc_cli_system_folder"
     fn supported() -> i64 = "pc_cli_supported"
+    fn exchange(port: u16, request: [u8], mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_exchange"
+    fn watch_stop(on: u8) -> i64 = "pc_cli_watch_stop"
+    fn stop_requested() -> i64 = "pc_cli_stop_requested"
+    fn answer(mut out: [u8], hidden: u8) -> i64 = "pc_cli_answer"
+    fn clear_stop() = "pc_cli_clear_stop"
+    fn input() -> i64 = "pc_cli_input"
+    fn raw(on: u8) -> i64 = "pc_cli_raw"
+    fn keys(mut out: [u8], wait_ms: u32) -> i64 = "pc_cli_keys"
 }
 
 pub bundle Sys = { Os, oscrypto.Native, std.sys.Env, std.sys.Clock }

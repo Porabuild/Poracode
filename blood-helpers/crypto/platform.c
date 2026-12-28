@@ -2,6 +2,7 @@
 // mode 1 is reserved for the RFC 6455 handshake, 2 is SHA-256, 3 is HMAC.
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
@@ -36,40 +37,73 @@ static int64_t read_file(int64_t file, uint8_t *out, size_t size) {
 #endif
 }
 
+// A running SHA-256. The caller ends every state that it opened.
+struct running {
+#ifdef __APPLE__
+    CC_SHA256_CTX state;
+#elif defined(_WIN32)
+    BCRYPT_ALG_HANDLE alg;
+    BCRYPT_HASH_HANDLE state;
+#else
+    EVP_MD_CTX *state;
+#endif
+};
+
+int64_t pc_digest_open(void) {
+    struct running *run = calloc(1, sizeof *run);
+    if (!run) return 0;
+#ifdef __APPLE__
+    int ok = CC_SHA256_Init(&run->state);
+#elif defined(_WIN32)
+    int ok = BCryptOpenAlgorithmProvider(&run->alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0;
+    if (ok && BCryptCreateHash(run->alg, &run->state, NULL, 0, NULL, 0, 0) < 0) { BCryptCloseAlgorithmProvider(run->alg, 0); ok = 0; }
+#else
+    int ok = (run->state = EVP_MD_CTX_new()) && EVP_DigestInit_ex(run->state, EVP_sha256(), NULL) == 1;
+    if (!ok) EVP_MD_CTX_free(run->state);
+#endif
+    if (!ok) { free(run); return 0; }
+    return (int64_t)(intptr_t)run;
+}
+
+int32_t pc_digest_add(int64_t handle, const uint8_t *data, size_t size) {
+    struct running *run = (struct running *)(intptr_t)handle;
+    if (!run || size > INT32_MAX) return 0;
+    if (!size) return 1;
+#ifdef __APPLE__
+    return CC_SHA256_Update(&run->state, data, (CC_LONG)size);
+#elif defined(_WIN32)
+    return BCryptHashData(run->state, (PUCHAR)data, (ULONG)size, 0) >= 0;
+#else
+    return EVP_DigestUpdate(run->state, data, size) == 1;
+#endif
+}
+
+int32_t pc_digest_end(int64_t handle, uint8_t *out, size_t size) {
+    struct running *run = (struct running *)(intptr_t)handle;
+    if (!run) return 0;
+#ifdef __APPLE__
+    int32_t ok = size == 32 && CC_SHA256_Final(out, &run->state);
+#elif defined(_WIN32)
+    int32_t ok = size == 32 && BCryptFinishHash(run->state, out, (ULONG)size, 0) >= 0;
+    BCryptDestroyHash(run->state);
+    BCryptCloseAlgorithmProvider(run->alg, 0);
+#else
+    unsigned written = 0;
+    int32_t ok = size == 32 && EVP_DigestFinal_ex(run->state, out, &written) == 1 && written == size;
+    EVP_MD_CTX_free(run->state);
+#endif
+    free(run);
+    return ok;
+}
+
 // SHA-256 of an open file from its position to its end.
 int32_t pc_digest_file(int64_t file, uint8_t *out, size_t size) {
     uint8_t buffer[65536];
-    int64_t count = -1;
-    int32_t ok = 0;
-    if (size != 32) return 0;
-#ifdef __APPLE__
-    CC_SHA256_CTX state;
-    if (!CC_SHA256_Init(&state)) return 0;
+    int64_t count = -1, run = pc_digest_open();
+    if (!run) return 0;
     while ((count = read_file(file, buffer, sizeof(buffer))) > 0)
-        if (!CC_SHA256_Update(&state, buffer, (CC_LONG)count)) return 0;
-    ok = count == 0 && CC_SHA256_Final(out, &state);
-#elif defined(_WIN32)
-    BCRYPT_ALG_HANDLE alg = NULL;
-    BCRYPT_HASH_HANDLE state = NULL;
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0) return 0;
-    if (BCryptCreateHash(alg, &state, NULL, 0, NULL, 0, 0) >= 0) {
-        while ((count = read_file(file, buffer, sizeof(buffer))) > 0)
-            if (BCryptHashData(state, buffer, (ULONG)count, 0) < 0) { count = -1; break; }
-        ok = count == 0 && BCryptFinishHash(state, out, (ULONG)size, 0) >= 0;
-        BCryptDestroyHash(state);
-    }
-    BCryptCloseAlgorithmProvider(alg, 0);
-#else
-    unsigned written = 0;
-    EVP_MD_CTX *state = EVP_MD_CTX_new();
-    if (state && EVP_DigestInit_ex(state, EVP_sha256(), NULL) == 1) {
-        while ((count = read_file(file, buffer, sizeof(buffer))) > 0)
-            if (EVP_DigestUpdate(state, buffer, (size_t)count) != 1) { count = -1; break; }
-        ok = count == 0 && EVP_DigestFinal_ex(state, out, &written) == 1 && written == size;
-    }
-    EVP_MD_CTX_free(state);
-#endif
-    return ok;
+        if (!pc_digest_add(run, buffer, (size_t)count)) { count = -1; break; }
+    return pc_digest_end(run, out, size) && count == 0;
 }
 
 int32_t pc_random(uint8_t *out, size_t count) {

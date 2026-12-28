@@ -1,0 +1,106 @@
+namespace poracode_cli
+
+// Questions for a saved provider profile and for a new MCP server. The host
+// checks the target before any secret is asked, and again when it saves.
+pub struct Collected { pub id: str, pub revision: Option<str>, pub environment: Option<Json> }
+
+priv fn choose_profile(profiles: Vec<Json>) -> str needs { Os } fails { Failure } {
+    if profiles.is_empty() { fail Failure { text: "No saved provider profiles. Run providers drivers for supported driver IDs, then providers add <id> --driver <driver> with its config, or setup --start --new-profile <id> --driver <driver> --profile-config-file JSON --prompt-env NAME. Registry installations are separate from saved profiles." } }
+    for i in 0..profiles.len() {
+        let p = profiles[i].clone()
+        let id = p.text("id") ?? ""
+        let driver = if p.text("driver") is .Some(name) { "; ${terminal_text(name)}" } else { "" }
+        warn_text("${i + 1}. ${terminal_text(p.text("displayName") ?? id)} (${terminal_text(id)}$driver${if p.at("enabled").as_bool() == Option.Some(false) { "; disabled" } else { "" }})\n")
+    }
+    let at = need(chosen(ask("Profile number: ")?, profiles.len()), "Invalid profile selection; nothing was saved.")?
+    need(profiles[at].text("id"), UNEXPECTED)?
+}
+
+priv fn prepare_profile(link: Link, id: str, selected: Json) -> str needs { Sys } fails { Failure } {
+    let shape = Shape.Fields([part("profileId", .Matches(.Profile)), part("driver", .Matches(.Driver)), optional("displayName", .Text(1, 120)), part("profileRevision", .Matches(.Digest))])
+    let found = expect(shape, link.ask(object([("action", quoted("providers-prepare-configuration")), ("instanceId", quoted(id))]))?)?
+    let same = found.is("profileId", id) && (!selected.has("driver") || selected.at("driver").same(found.at("driver"))) && (!selected.has("displayName") || selected.at("displayName").same(found.at("displayName")))
+    if !same { fail Failure { text: "The selected profile changed. No values were collected or saved; run providers configure again." } }
+    found.text("profileRevision") ?? ""
+}
+
+priv fn check_new_profile(call: AdminCall, link: Link, id: str, config: Option<Json>, names: Vec<str>) needs { Sys } fails { Failure } {
+    let profile = admin_request(call, .None, config)?.at("profile")
+    let request = object([("action", quoted("providers-check-add")), ("profile", profile.clone()), ("environmentNames", .List(names.map(|name| quoted(name))))])
+    let found = expect(.Fields([part("checked", .True), part("profileId", .Matches(.Profile)), part("driver", .Matches(.Driver))]), link.ask(request)?)?
+    if !found.is("profileId", id) || !found.at("driver").same(profile.at("driver")) { fail Failure { text: "The owner did not check the requested profile/driver. No values were collected or saved." } }
+}
+
+pub fn collect_profile(call: AdminCall, link: Link, config: Option<Json>, asks_names: bool) -> Collected needs { Sys } fails { Failure } {
+    let names: Vec<str> = if call.given.has("prompt-env") { checked_names(call.given.all("prompt-env"))? } else { [] }
+    let id = (call.id ?? "").clone()
+    let revision: Option<str> = .None
+    if call.action == "add" { check_new_profile(call, link, id, config, names)? } else {
+        let profiles = link.ask(object([("action", quoted("providers-list"))]))?.at("profiles").items()
+        if id.is_empty() { id = choose_profile(profiles)? }
+        if !matches(.Profile, id) { fail Failure { text: "The selected profile ID is not supported by this CLI; no values were collected or saved." } }
+        let same = profiles.filter(|profile| profile.is("id", id))
+        if same.is_empty() { fail Failure { text: "Profile not found. Run providers list; no other profile was selected." } }
+        revision = .Some(prepare_profile(link, id, same[0])?)
+    }
+    if asks_names { names = checked_names(ask("Environment variable names (comma-separated; values will be hidden): ")?.split(",").map(|name| script_trim(name)))? }
+    if names.is_empty() { return Collected { id, revision, environment: .None } }
+    let values: Vec<(str, Json)> = []
+    for name in names {
+        let value = ask_hidden("$name (hidden): ")?
+        if value.is_empty() || units(value) > 16384 { fail Failure { text: "Environment values must contain 1–16384 characters. Nothing was saved." } }
+        values.push((name.clone(), .Str(value)))
+    }
+    Collected { id, revision, environment: .Some(object(values)) }
+}
+
+// The definition that is replaced is confirmed by its name before it goes.
+pub fn replacement(call: AdminCall, link: Link, server: Json) -> Json needs { Sys } fails { Failure } {
+    let id = call.id ?? ""
+    let found = expect(prepared_server_shape(), link.ask(object([("action", quoted("mcp-prepare-configuration")), ("serverId", quoted(id))]))?)?
+    if !found.is("id", id) { fail Failure { text: "The owner did not prepare the requested MCP server. No definition was submitted." } }
+    if !call.given.on("yes") {
+        confirm_exact("Replace the full saved definition for ${terminal_text(found.text("name") ?? "")} (${terminal_text(id)})? Omitted optional values take their defaults. Type its exact ID to confirm: ", id, "MCP configuration replacement cancelled.")?
+    }
+    object([("action", quoted("mcp-configure-checked")), ("server", server.clone()), ("expectedServerRevision", found.at("serverRevision"))])
+}
+
+priv fn hidden_json(question: str, fallback: Json) -> Json needs { Os } fails { Failure } {
+    let text = ask_hidden(question)?
+    if script_trim(text).is_empty() { return fallback.clone() }
+    parse(text) catch { Failure { .. } => fail Failure { text: "MCP input must be valid JSON; nothing was saved. Use --config-file or --config-stdin for a complete definition." } }
+}
+
+pub fn guided_server(link: Link, given: Option<str>) -> Json needs { Sys } fails { Failure } {
+    let id = if given is .Some(name) { name.clone() } else { script_trim(ask("Server ID: ")?) }
+    if id.is_empty() || id.len() > REQUEST_LIMIT { fail Failure { text: "Enter a nonempty server ID within the local request limit; nothing was saved." } }
+    let typed = script_trim(ask("Server name [${terminal_text(id)}]: ")?)
+    let name = if typed.is_empty() { id.clone() } else { typed }
+    if !valid_server_name(name) { fail Failure { text: "Choose a non-reserved MCP name using letters, digits, dots, underscores or hyphens; nothing was saved." } }
+    let reply = link.ask(object([("action", quoted("mcp-check-add")), ("serverId", quoted(id)), ("name", quoted(name))])) catch {
+        Failure { text } => fail Failure { text: "Guided MCP creation requires local-admin v9. The check failed before transport input; nothing was saved. $text" }
+    }
+    let found = expect(.Fields([part("formatVersion", .Number(1)), part("scope", exactly("saved-user")), part("checked", .True), part("serverId", some_text()), part("name", some_text())]), reply)?
+    if !found.is("serverId", id) || !found.is("name", name) { fail Failure { text: "The owner checked a different MCP definition. No transport values were collected or saved." } }
+    let picked = std.text.ascii_lower_str(script_trim(ask("Transport (stdio/http/sse) [stdio]: ")?))
+    let kind = if picked.is_empty() { "stdio" } else { picked }
+    if kind != "stdio" && kind != "http" && kind != "sse" { fail Failure { text: "Choose stdio, http or sse; nothing was saved." } }
+    warn_text("Transport values use hidden input and the existing MCP configuration store, separate from sealed provider profiles and MCP OAuth. This step does not connect or authenticate a server.\n")
+    let transport: Vec<(str, Json)> = [("type", quoted(kind))]
+    if kind == "stdio" {
+        transport.push(("command", .Str(ask_hidden("Executable command (literal, hidden): ")?)))
+        transport.push(("args", hidden_json("Arguments as a JSON array; blank means [] (hidden): ", .List([]))?))
+        transport.push(("env", hidden_json("Environment JSON object; blank means {} (hidden): ", object([]))?))
+        let folder = ask_hidden("Working directory; blank uses the normal provider context (hidden): ")?
+        if !folder.is_empty() { transport.push(("cwd", .Str(folder))) }
+    } else {
+        transport.push(("url", .Str(ask_hidden("Server URL (hidden): ")?)))
+        transport.push(("headers", hidden_json("Headers JSON object; blank means {} (hidden): ", object([]))?))
+    }
+    let given_server = object([("id", quoted(id)), ("name", quoted(name)), ("transport", object(transport))])
+    if given_server.compact().len() > REQUEST_LIMIT { fail Failure { text: "MCP definition exceeds the local request limit; nothing was saved." } }
+    let server = mcp_definition(given_server, id)?
+    warn_text("New saved user MCP server: ${terminal_text(name)} (${terminal_text(id)}), transport $kind.\n")
+    confirm_exact("Type the exact server ID to save: ", id, "MCP definition creation cancelled; nothing was saved.")?
+    server
+}

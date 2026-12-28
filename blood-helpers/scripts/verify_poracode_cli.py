@@ -9,6 +9,7 @@ import subprocess as sp
 import time
 
 from cli_lab import EXT, OWN, SHARED, difference, laboratory, script, steady, tree, write
+import verify_admin_cli
 from cli_units import internals, units
 from cli_upgrades import archives, interruptions, journals, update, upgrades
 from lab import SYSTEM, WINDOWS, Pair, digest, require
@@ -813,6 +814,11 @@ def fallbacks(suite):
     backends(suite, True)
 
 
+def administration(suite):
+    """The commands for the running host, against the recorded answers of the server CLI in Node."""
+    suite.pair.record("administration", verify_admin_cli.compare(suite.pair.blood, jobs=4))
+
+
 def uninstall(suite):
     def removals(stage):
         command = stage.install()
@@ -928,7 +934,7 @@ def benchmark(binary, root, env):
     return "commands_per_s", rounds * len(lines) * 1e9 / spent
 
 
-GROUPS = (internals, units, arguments, status, service, backup, logs, doctor, serve, backends, fallbacks, server_cli, requests, up, uninstall, update, upgrades, interruptions, archives, journals)
+GROUPS = (internals, units, arguments, status, service, backup, logs, doctor, serve, backends, fallbacks, server_cli, requests, administration, up, uninstall, update, upgrades, interruptions, archives, journals)
 
 
 def measured(name, alone):

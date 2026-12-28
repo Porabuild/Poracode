@@ -71,4 +71,12 @@ int64_t pc_cli_watch_wait(int64_t watch, uint32_t wait_ms);
 int64_t pc_cli_watch_close(int64_t watch);
 int64_t pc_cli_system_folder(uint8_t *out, size_t size);
 int64_t pc_cli_supported(void);
+int64_t pc_cli_exchange(uint16_t port, const uint8_t *request, size_t size, uint8_t *out, size_t most, uint32_t wait_ms);
+int64_t pc_cli_watch_stop(uint8_t on);
+int64_t pc_cli_stop_requested(void);
+void pc_cli_clear_stop(void);
+int64_t pc_cli_answer(uint8_t *out, size_t size, uint8_t hidden);
+int64_t pc_cli_input(void);
+int64_t pc_cli_raw(uint8_t on);
+int64_t pc_cli_keys(uint8_t *out, size_t size, uint32_t wait_ms);
 #endif

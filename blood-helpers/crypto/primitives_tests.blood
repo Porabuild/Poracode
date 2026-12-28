@@ -6,6 +6,9 @@ test "RFC 6455 websocket accept and SHA-256" {
         let hash = sha256("abc") ?? []
         assert std.enc.hex_str(hash) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         assert sha256_file(-1).is_none()
+        let run = sha256_begin() ?? 0
+        assert sha256_add(run, "a") && sha256_add(run, "") && sha256_add(run, "bc")
+        assert sha256_end(run) == .Some(hash)
     }
 }
 

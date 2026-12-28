@@ -1,0 +1,639 @@
+"""Compare the commands for the running host with the server CLI in Node, which they replace.
+
+Both programs run against the same scripted host. With `--node` the Node CLI
+runs too, and `--record` keeps its answers in fixtures/admin_cli.json. Without
+it the Blood CLI must give the answers that are recorded there.
+ Their text, exit codes and
+the exact requests that they send must agree. Two differences are wanted and
+have no case: the Node runtime takes a missing `--env-file` for its own option
+and ends with code 9, and it accepts `1.0` for the first choice of a list. Where Node prints the raw report
+of its validator, the Blood CLI prints a sentence instead; those cases name
+that sentence, and still must send the same requests.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import itertools
+import json
+import os
+import random
+import shutil
+import subprocess as sp
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from admin_host import Fail, Host
+from lab import WINDOWS, isolated, require
+
+UUID = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
+DIGEST = "ab" * 32
+NODE = os.environ.get("PORACODE_NODE_PATH") or shutil.which("node")
+
+
+RECORD = Path(__file__).parent / "fixtures" / "admin_cli.json"
+
+
+class Lab:
+    def __init__(self, base, node_cli, blood, recorded):
+        self.base, self.node_cli, self.blood, self.recorded = base, node_cli, blood, recorded
+        self.failures, self.answers = [], {}
+
+    def commands(self):
+        return {"node": [NODE, str(self.node_cli)], "blood": [str(self.blood)]}
+
+    def answer(self, key, *case):
+        """What Node answers, now or when it was recorded."""
+        if self.node_cli:
+            return self.once(key, "node", *case)
+        require(key in self.recorded, "no recorded answer. Run with --node and --record")
+        return json.loads(json.dumps(self.recorded[key]))
+
+    def once(self, name, arm, args, replies, fault, data, keys, files, env):
+        with tempfile.TemporaryDirectory(dir=self.base) as folder:
+            folder = Path(folder).resolve()
+            work = folder / "work"
+            work.mkdir()
+            for path, content in (files or {}).items():
+                (work / path).parent.mkdir(parents=True, exist_ok=True)
+                (work / path).write_text(content if isinstance(content, str) else json.dumps(content))
+            profile = folder / "profile"
+            merged = isolated(folder)
+            merged.update({"PORACODE_BASE_DIR": str(profile), "PORACODE_APP_VERSION": "1.0.0", "NODE_NO_WARNINGS": "1", "TERM": "dumb"})
+            merged.pop("ELECTRON_RUN_AS_NODE", None)
+            for key, value in (env or {}).items():
+                if value is None:
+                    merged.pop(key, None)
+                else:
+                    merged[key] = value.replace("@", str(folder))
+            line = self.commands()[arm] + [a.replace("@", str(folder)) for a in args]
+            with Host(profile, dict((replies() if callable(replies) else replies) or {}), fault) as host:
+                if keys is None:
+                    done = sp.run(line, input=data, capture_output=True, cwd=work, env=merged, timeout=60)
+                    code, out, err = done.returncode, done.stdout, done.stderr
+                else:
+                    code, out, err = terminal(line, keys, work, merged, host)
+                require(not host.problems, f"{name}: {arm} sent {host.problems}")
+                sent = host.commands
+            tidy = lambda text: text.decode("utf-8", "backslashreplace").replace(str(folder), "@")
+            made = {str(p.relative_to(work)): p.read_text() for p in sorted(work.rglob("*")) if p.is_file()}
+            return {"code": code, "out": tidy(out), "err": tidy(err) if keys is None else "", "sent": json.loads(json.dumps(sent).replace(str(folder), "@")), "files": made}
+
+    def case(self, name, args, replies=None, *, number=0, fault=None, data=b"", keys=None, files=None, env=None, says=None, instead=None):
+        """`says` is the sentence of the Blood CLI where Node prints a validator report.
+        `instead` is what the Blood CLI prints where Node fails for no good reason."""
+        try:
+            key = f"{number:04} {name}: {' '.join(args)}"[:120]
+            case = (args, replies, fault, data, keys, files, env)
+            node, blood = self.answer(key, *case), self.once(key, "blood", *case)
+            for run in (node, blood):
+                run["sent"] = settled(run["sent"])
+                for operation in {c["operationId"] for _, c in run["sent"] if "operationId" in c}:
+                    run.update(json.loads(json.dumps(run).replace(operation, "OPERATION")))
+            if self.node_cli:
+                self.answers[key] = brief(node)
+            else:
+                blood = brief(blood)
+            if instead is not None:
+                require(node["code"] == 1 and blood["code"] == 0 and instead in blood["out"], f"expected {instead!r}, got {node} and {blood}")
+                return
+            if says is not None:
+                report = node["out"] + node["err"]
+                require('"code":' in report.replace('\\"', '"') or '"code": ' in report, f"Node has a plain sentence now: {report[:300]}")
+                require(says in blood["out"] + blood["err"], f"expected {says!r}, got {blood['out'] + blood['err']!r}")
+                node["out"] = node["err"] = blood["out"] = blood["err"] = ""
+            for key in node:
+                if node[key] != blood[key]:
+                    raise AssertionError(f"{key} differs\n  Node  {node[key]!r:.1400}\n  Blood {blood[key]!r:.1400}")
+        except Exception as error:  # noqa: BLE001 - every case reports
+            self.failures.append(f"{name} {args}: {error}")
+
+
+def settled(sent):
+    """The requests without the repeated questions for more output, and with the typed keys as one text."""
+    out = []
+    for version, command in sent:
+        last = out[-1][1] if out else {}
+        if command["action"] == "auth-write" and last.get("action") == "auth-write":
+            last["data"] += command["data"]
+        elif command["action"] != "auth-read" or last != command:
+            out.append([version, dict(command)])
+    if any(command["action"] == "auth-write" for _, command in out):
+        out = [item for item in out if item[1]["action"] != "auth-read"]
+    return out
+
+
+def brief(value):
+    """The value with long texts as their digest, which keeps the record small."""
+    if isinstance(value, str):
+        return value if len(value) < 700 else f"{value[:200]}... {len(value)} characters, {hashlib.sha256(value.encode()).hexdigest()}"
+    if isinstance(value, (list, tuple)):
+        return [brief(item) for item in value]
+    return {key: brief(item) for key, item in value.items()} if isinstance(value, dict) else value
+
+
+def terminal(line, keys, cwd, env, host):
+    """Answer each question of a program at a terminal. Its output stream stays a pipe.
+    A question like `@run-read` is the moment when the host gets that command."""
+    import pty
+    import select
+    ours, theirs = pty.openpty()
+    child = sp.Popen(line, stdin=theirs, stdout=sp.PIPE, stderr=theirs, cwd=cwd, env=env, start_new_session=True, preexec_fn=lambda: __import__("fcntl").ioctl(0, __import__("termios").TIOCSCTTY, 0))
+    os.close(theirs)
+    shown, waiting, at = b"", list(keys), 0
+    deadline = time.monotonic() + 30
+    try:
+        while time.monotonic() < deadline:
+            asked = waiting and (any(c["action"] == waiting[0][0][1:] for _, c in host.commands) if waiting[0][0].startswith("@") else waiting[0][0].encode() in shown[at:])
+            if asked:
+                at = len(shown)
+                time.sleep(0.05)
+                answer = waiting.pop(0)[1]
+                os.write(ours, answer if isinstance(answer, bytes) else answer.encode() + b"\r")
+            if select.select([ours], [], [], 0.03)[0]:
+                try:
+                    block = os.read(ours, 65536)
+                except OSError:
+                    break
+                if not block:
+                    break
+                shown += block
+            elif child.poll() is not None:
+                break
+        out = child.stdout.read()
+        code = child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        child.stdout.close()
+        os.close(ours)
+    require(not waiting, f"no question {waiting}, got {shown!r}")
+    for _, answer in keys:
+        if isinstance(answer, str) and answer.startswith("s3cret") and answer.encode() in shown:
+            raise AssertionError(f"a hidden answer was shown: {shown!r}")
+    return code, out, shown
+
+
+def session(id="thread-1", **more):
+    return {"id": id, "projectId": "project-1", "title": "Über \u0007 title", "agentKind": "codex", "presentationMode": "gui", "storedStatus": "idle", "archived": False, "done": True,
+            "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-02T00:00:00.000Z", **more}
+
+
+KEPT = {"formatVersion": 1, "scope": "persisted-profile"}
+SAVED = {"formatVersion": 1, "scope": "saved-user"}
+SERVER = {"id": "docs", "name": "Docs", "enabled": True, "transport": "http", "timeoutMs": 30000, "disabledToolCount": 1}
+PROFILE = {"id": "work", "driver": "claude", "displayName": "Work", "enabled": True, "environmentNames": ["KEY_A", "KEY_B"]}
+PROVIDER = {"runtimes": ["sdk", "cli"], "kind": "claude", "label": "Claude", "installed": True, "version": "2.1.0", "authState": "authenticated", "envKind": "posix",
+            "providerMetadata": {"plan": "max", "authenticatedAs": "someone@example.com", "unknownMember": 1, "connectedProviders": [{"id": "x", "label": "X"}]}}
+BARE = {"kind": "codex", "label": "Codex 🚀", "installed": False, "authState": "missing", "runtimes": [], "envKind": "wsl", "envDistro": "Ubuntu"}
+PROVIDERS = {"providers": [PROVIDER, BARE, {**PROVIDER, "version": None, "kind": "pi"}], "profiles": [PROFILE, {**PROFILE, "id": "off", "enabled": False, "environmentNames": []}]}
+
+
+def inventory(source="saved-cache", place=None, **observation):
+    seen = {"source": "refresh"} if source == "refresh" else {"source": source, "state": "available", "version": 3, **observation}
+    return {"profiles": PROVIDERS["profiles"], "configurationScope": "host", "providers": [PROVIDER, BARE], "observation": seen, "environment": place or {"kind": "native"}, "formatVersion": 1}
+
+
+def updated(command):
+    change = command["change"]
+    row = session(command["threadId"], done=change["kind"] == "done", archived=change["kind"] == "archive")
+    return {**KEPT, "change": change, "session": {**row, **({"title": change["title"]} if change["kind"] == "rename" else {})}, "runtime": "retired" if change["kind"] in ("archive", "done") else "unchanged"}
+
+
+PLUGINS = {"formatVersion": 1, "scope": "global", "plugins": [{"name": "alpha", "version": None, "source": "user", "installed": True, "enabled": False, "hostSupported": True, "skillCount": 2, "mcpServerNames": ["one", "two"], "errorCount": 0, "warningCount": 1},
+                                                              {"name": "beta", "version": "1.2", "source": "bundled", "installed": False, "enabled": True, "hostSupported": False, "skillCount": 0, "mcpServerNames": [], "errorCount": 3, "warningCount": 0}]}
+CLIENTS = {"clients": [{"id": "c1", "scopes": ["session:read", "terminal:read"], "client": {"label": "Phone\u2028x", "deviceType": "mobile"}, "issuedAt": "a", "expiresAt": "2027", "connected": True}, {"id": "c2", "scopes": [], "issuedAt": "a", "expiresAt": "2028"}]}
+METHODS = {"methods": [{"id": "oauth", "name": "Browser", "type": "agent"}, {"id": "key", "name": "Key", "type": "env_var", "variables": [{"name": "API_KEY"}, {"name": "ORG"}]}], "terminalLogin": False, "logout": True, "provider": {"kind": "claude", "n": 1.5}}
+REPLIES = {
+    "sessions-list": {"sessions": [session(), session("thread-2", archived=True, title="x" * 60)], "nextCursor": "next\ncursor", **KEPT},
+    "sessions-inspect": lambda c: {**KEPT, "session": session(c["threadId"])},
+    "sessions-stop": lambda c: {**KEPT, "threadId": c["threadId"], "retired": True},
+    "sessions-update": updated,
+    "providers-list": PROVIDERS,
+    "providers-inventory": lambda c: inventory("refresh" if c["refresh"] else "saved-cache", {"kind": "wsl", "distro": c["wslDistro"]} if "wslDistro" in c else None),
+    "providers-catalog": {"agents": [{"id": "goose", "name": "Goose", "description": "An agent\nof two lines", "extra": 1}]},
+    "providers-drivers": {"formatVersion": 1, "scope": "saved-profile-drivers", "drivers": [{"id": "claude", "credentialEnvironmentName": "KEY"}, {"id": "codex", "credentialEnvironmentName": None}]},
+    "plugins-list": PLUGINS, "plugins-refresh": PLUGINS,
+    "mcp-list": {**SAVED, "servers": [SERVER, {**SERVER, "id": "b", "enabled": False, "transport": "stdio"}]},
+    "mcp-inspect": lambda c: {**SAVED, "server": {"disabledTools": ["t1"], "headerNames": [], "environmentNames": ["A", "B\t"], **SERVER, "id": c["serverId"]}},
+    "mcp-set-enabled": lambda c: {**SAVED, "change": "set-enabled", "serverId": c["serverId"], "enabled": c["enabled"]},
+    "mcp-remove": lambda c: {**SAVED, "change": "remove", "serverId": c["serverId"]},
+    "mcp-add": lambda c: {**SAVED, "formatVersion": 2, "change": "add", "serverId": c["server"]["id"]},
+    "mcp-configure-checked": lambda c: {**SAVED, "formatVersion": 2, "change": "configure", "serverId": c["server"]["id"]},
+    "mcp-prepare-configuration": lambda c: {**SERVER, "id": c["serverId"], "serverRevision": DIGEST},
+    "mcp-check-add": lambda c: {**SAVED, "checked": True, "serverId": c["serverId"], "name": c["name"]},
+    "clients-list": CLIENTS, "clients-revoke": {"revoked": True},
+    "pairings-list": {"pairings": [{"id": "p1", "label": "Tablet", "expiresAt": "soon", "scopes": ["session:read"]}, {"id": "p2", "expiresAt": "later", "scopes": []}]}, "pairings-revoke": {"revoked": True, "list": [], "none": {}},
+    "pairings-create": {"id": "p9", "pairingUrl": "https://box.example/pair#token=" + "k" * 43, "expiresAt": "2027-01-01T00:00:00.000Z", "scopes": ["session:read", "session:operate"], "label": 'My "phone"', "extra": 2},
+    "auth-methods": METHODS,
+    "auth-accounts": lambda c: {"agentKind": c["agentKind"], "environment": {"kind": "wsl", "distro": c["wslDistro"]} if "wslDistro" in c else {"kind": "native"}, "providers": [{"label": "GitHub", "id": "gh"}, {"label": "Other", "detail": "x"}]},
+    "auth-login": {"authenticated": True}, "auth-logout": {"loggedOut": True},
+    "providers-install": {"installed": True}, "providers-add": {"created": "work"}, "providers-configure": {"updated": True}, "providers-configure-checked": {"updated": True, "checked": True}, "providers-remove": {"removed": True}, "providers-unset-environment": {"names": ["A"]},
+    "providers-check-add": lambda c: {"checked": True, "profileId": c["profile"]["id"], "driver": c["profile"]["driver"]},
+    "providers-prepare-configuration": lambda c: {"profileId": c["instanceId"], "driver": "claude", "displayName": "Work", "profileRevision": DIGEST},
+}
+ODD = "The owner returned an unexpected reply."
+
+
+def reading(lab, run):
+    for args in (["sessions", "list"], ["sessions", "list", "--limit", "5", "--cursor", "abc", "--project", "project-1"], ["sessions", "inspect", "thread-1"], ["sessions", "inspect", "x" * 200], ["providers", "list"], ["providers", "list", "--refresh"],
+                 ["providers", "list", "--wsl", "Ubuntu"], ["providers", "list", "--wsl", ""], ["providers", "catalog"], ["providers", "catalog", "--wsl", "Ubuntu"], ["providers", "drivers"], ["auth", "list"], ["auth", "list", "--wsl", "Ubuntu"], ["auth", "methods", "claude"],
+                 ["auth", "methods", "claude", "--runtime", "sdk", "--wsl", "Ubuntu"], ["auth", "accounts", "claude"], ["auth", "accounts", "claude", "--wsl", "Ubuntu"], ["clients", "list"], ["pairings", "list"], ["plugins", "list"], ["plugins", "refresh"], ["mcp", "list"], ["mcp", "inspect", "docs"]):
+        for json_flag in ([], ["--json"]):
+            run("read", args + json_flag, REPLIES)
+    empty = {"sessions-list": {**KEPT, "sessions": [], "nextCursor": None}, "providers-list": {"providers": [], "profiles": []}, "clients-list": {"clients": []}, "pairings-list": {"pairings": []}, "mcp-list": {**SAVED, "servers": []}, "plugins-list": {**PLUGINS, "plugins": []}, "providers-catalog": {"agents": []},
+             "auth-methods": {"methods": [], "terminalLogin": True, "logout": False}, "auth-accounts": {"agentKind": "a", "environment": {"kind": "native"}, "providers": []}, "providers-drivers": {**REPLIES["providers-drivers"], "drivers": []}}
+    for args in (["sessions", "list"], ["auth", "list"], ["clients", "list"], ["pairings", "list"], ["mcp", "list"], ["plugins", "list"], ["providers", "catalog"], ["auth", "methods", "a"], ["auth", "accounts", "a"], ["providers", "drivers"]):
+        run("empty", args, empty)
+    for state in ("missing", "invalid", "incompatible", "unavailable"):
+        for version in (None, 7):
+            run("cache", ["providers", "list"], {"providers-inventory": inventory(state=state, version=version)})
+
+
+def wrong_replies(lab, run):
+    for args, action, reply in ((["sessions", "list", "--limit", "1"], "sessions-list", REPLIES["sessions-list"]), (["sessions", "list", "--project", "other"], "sessions-list", REPLIES["sessions-list"]), (["sessions", "inspect", "a"], "sessions-inspect", {**KEPT, "session": session("b")}),
+                                (["sessions", "stop", "a", "--yes"], "sessions-stop", {**KEPT, "threadId": "b", "retired": True}), (["sessions", "rename", "a", "--title", "New"], "sessions-update", {**KEPT, "change": {"kind": "rename", "title": "Old"}, "session": session("a"), "runtime": "unchanged"}),
+                                (["sessions", "archive", "a", "--yes"], "sessions-update", {**KEPT, "change": {"kind": "archive"}, "session": session("a"), "runtime": "retired"}), (["sessions", "done", "a", "--yes"], "sessions-update", {**KEPT, "change": {"kind": "done"}, "session": session("a"), "runtime": "unchanged"}),
+                                (["mcp", "enable", "a"], "mcp-set-enabled", {**SAVED, "change": "set-enabled", "serverId": "a", "enabled": False}), (["mcp", "enable", "a"], "mcp-set-enabled", {**SAVED, "change": "remove", "serverId": "a"}), (["mcp", "remove", "a", "--yes"], "mcp-remove", {**SAVED, "change": "remove", "serverId": "b"}),
+                                (["providers", "list"], "providers-inventory", inventory("refresh")), (["providers", "list", "--refresh"], "providers-inventory", inventory()), (["providers", "list", "--wsl", "A"], "providers-inventory", inventory(place={"kind": "wsl", "distro": "B"})), (["providers", "list"], "providers-inventory", inventory(place={"kind": "wsl", "distro": "B"}))):
+        for json_flag in ([], ["--json"]):
+            run("other target", args + json_flag, {action: reply})
+    for args, action, reply in ((["sessions", "list"], "sessions-list", {**REPLIES["sessions-list"], "more": 1}), (["sessions", "list"], "sessions-list", {**KEPT, "sessions": [session(id="")], "nextCursor": None}), (["sessions", "inspect", "a"], "sessions-inspect", {**KEPT, "scope": "other", "session": session("a")}),
+                                (["mcp", "list"], "mcp-list", {**SAVED, "servers": [{**SERVER, "timeoutMs": 0}]}), (["mcp", "list"], "mcp-list", []), (["plugins", "list"], "plugins-list", 5), (["clients", "list"], "clients-list", {}), (["providers", "catalog"], "providers-catalog", {"agents": [{"id": 1}]}),
+                                (["auth", "list"], "providers-list", {"providers": [{}], "profiles": []}), (["auth", "methods", "a"], "auth-methods", {"methods": []}), (["pairings", "list"], "pairings-list", {"pairings": [{"id": "x"}]}), (["providers", "list"], "providers-inventory", {**inventory(), "formatVersion": 2})):
+        run("odd reply", args, {action: reply}, says=ODD)
+
+
+def changing(lab, run):
+    for args in (["sessions", "stop", "t", "--yes"], ["sessions", "rename", "t", "--title", "  New é  "], ["sessions", "archive", "t", "--yes"], ["sessions", "unarchive", "t"], ["sessions", "done", "t", "--yes"], ["sessions", "reopen", "t"], ["providers", "install", "goose"], ["providers", "install", "goose", "--wsl", "U"],
+                 ["providers", "add", "work", "--driver", "claude"], ["providers", "add", "work", "--driver", "claude", "--name", "My work", "--config-file", "config.json", "--env-file", "env.json"], ["providers", "configure", "work", "--name", " Name "], ["providers", "configure", "work", "--enable"],
+                 ["providers", "configure", "work", "--disable", "--config-file", "config.json"], ["providers", "configure", "work", "--env-file", "env.json"], ["providers", "configure", "work"], ["providers", "remove", "work", "--yes"], ["providers", "unset-env", "work", "A", "B"], ["mcp", "enable", "d"], ["mcp", "disable", "d"], ["mcp", "remove", "d", "--yes"],
+                 ["mcp", "add", "d", "--config-file", "stdio.json"], ["mcp", "add", "h", "--config-file", "http.json"], ["mcp", "configure", "d", "--config-file", "stdio.json", "--yes"], ["clients", "revoke", "c"], ["clients", "remove", "c"], ["pairings", "revoke", "p"], ["pairings", "create"],
+                 ["pairings", "create", "--preset", "viewer", "--label", " Phone ", "--ttl", "1h"], ["pairings", "create", "--scope", "session:read", "--scope=ports:forward", "--ttl", "1000ms"], ["auth", "login", "claude", "--method", "oauth"], ["auth", "login", "claude"], ["auth", "logout", "claude"], ["auth", "logout", "claude", "--credential", "c", "--runtime", "r"]):
+        for json_flag in ([], ["--json"]):
+            run("change", args + json_flag, REPLIES, files={"config.json": {"a": [1, 2.5, None], "b": {"c": "é"}}, "env.json": {"A": "1", "B": "secret"}, "stdio.json": {"transport": {"command": "run", "type": "stdio"}, "name": "D", "id": "d"},
+                                                                  "http.json": {"id": "h", "name": "H.h", "enabled": False, "timeoutMs": 5, "description": "x", "disabledTools": ["t"], "transport": {"type": "http", "url": "https://h.example/mcp?x=1", "headers": {"X-A": "b"}}}})
+    run("input", ["providers", "configure", "work", "--env-stdin"], REPLIES, data=b'{"A":"x\\u00e9"}')
+    run("input", ["mcp", "add", "d", "--config-stdin"], REPLIES, data=json.dumps({"id": "d", "name": "D", "transport": {"type": "sse", "url": "http://a/"}}).encode())
+    for data in (b"", b"[]", b"{", b'{"A":1}', b'{"1A":"x"}', b'{"__proto__":"x"}', b"\xff", b'{"A":"' + b"x" * 70000 + b'"}', b'{"A":"' + b"x" * 16385 + b'"}'):
+        run("input", ["providers", "configure", "work", "--env-stdin"], REPLIES, data=data)
+    good = {"id": "d", "name": "D", "transport": {"type": "stdio", "command": "run"}}
+    for change in ({"id": "e"}, {"name": "poracode"}, {"name": "-x"}, {"name": "a b"}, {"extra": 1}, {"enabled": 1}, {"timeoutMs": 0}, {"timeoutMs": 1.5}, {"disabledTools": [""]}, {"transport": {"type": "stdio", "command": ""}}, {"transport": {"type": "stdio", "command": "x", "cwd": ""}}, {"transport": {"type": "stdio", "command": "x", "args": [1]}},
+                   {"transport": {"type": "stdio", "command": "x", "env": {"A": 1}}}, {"transport": {"type": "http", "url": "ftp://x"}}, {"transport": {"type": "http", "url": "https://u:p@x"}}, {"transport": {"type": "http", "url": "https://x#f"}}, {"transport": {"type": "sse", "url": "x"}}, {"transport": {"type": "stdio", "command": "x", "env": {"A": "«redacted»"}}}, {"transport": {"type": "other"}}):
+        run("definition", ["mcp", "add", "d", "--config-stdin"], REPLIES, data=json.dumps({**good, **change}).encode())
+    for data in (b"", b"{", b"\xff", b" " * 65537, b"[]", b"null"):
+        run("definition", ["mcp", "add", "d", "--config-stdin"], REPLIES, data=data)
+    run("missing file", ["mcp", "add", "d", "--config-file", "none.json"], REPLIES)
+    run("missing file", ["providers", "add", "w", "--driver", "d", "--config-file", "none.json"], REPLIES)
+    run("odd file", ["providers", "configure", "w", "--env-file", "e.json"], REPLIES, files={"e.json": {"A": 1}}, says="Invalid environment JSON file.")
+
+
+def confirming(lab, run):
+    for args, question in ((["sessions", "stop", "thread-1"], "confirm: "), (["sessions", "archive", "thread-1"], "confirm: "), (["sessions", "done", "thread-1"], "confirm: "), (["mcp", "remove", "thread-1"], "confirm: "), (["providers", "remove", "thread-1"], "confirm: "), (["mcp", "configure", "thread-1", "--config-file", "s.json"], "confirm: ")):
+        files = {"s.json": {"id": "thread-1", "name": "D", "transport": {"type": "stdio", "command": "run"}}}
+        run("without terminal", args, REPLIES, files=files)
+        run("without terminal", args + ["--json"], REPLIES, files=files)
+        for answer in ("thread-1", "other", " thread-1 ", "thread-12\x7f", b"\x03", b"\x04", "th\x15thread-1", "thread\x1b[D-1"[:0] + "thread-1"):
+            run("question", args, REPLIES, keys=[(question, answer)], files=files)
+    single = {**REPLIES, "auth-methods": {**METHODS, "methods": METHODS["methods"][:1]}}
+    preferred = {**REPLIES, "auth-methods": {**METHODS, "terminalPreferred": True}}
+    for answer in ("1", "3", "0", "x", "", "4"):
+        run("choose", ["auth", "logout"], REPLIES, keys=[("Provider number: ", answer)])
+    run("choose", ["auth", "methods"], {**REPLIES, "providers-list": {"providers": [], "profiles": []}}, keys=[])
+    for replies in (single, preferred):
+        run("choose", ["auth", "login", "claude"], replies, keys=[])
+    for answer in ("1", "2", "3", ""):
+        run("choose", ["auth", "login", "claude", "--wsl", "U"], REPLIES, keys=[("method number: ", answer)])
+    run("hidden", ["providers", "add", "work", "--driver", "claude", "--prompt-env", "A", "--prompt-env", "B"], REPLIES, keys=[("A (hidden): ", "s3cret-1"), ("B (hidden): ", "s3cret-é-2")])
+    run("hidden", ["providers", "add", "work", "--driver", "claude", "--prompt-env", "A"], REPLIES, keys=[("A (hidden): ", "")])
+    run("hidden", ["providers", "add", "work", "--driver", "claude", "--prompt-env", "A"], REPLIES, keys=[("A (hidden): ", "s3cret" + "y" * 3000)])
+    run("hidden", ["providers", "add", "work", "--driver", "claude", "--prompt-env", "A"], REPLIES, keys=[("A (hidden): ", b"abc\x03")])
+    run("hidden", ["providers", "configure", "work", "--prompt-env", "A", "--name", "N"], REPLIES, keys=[("A (hidden): ", "s3cret-1")])
+    run("hidden", ["providers", "configure"], REPLIES, keys=[("Profile number: ", "1"), ("will be hidden): ", "A, B"), ("A (hidden): ", "s3cret-1"), ("B (hidden): ", "s3cret-2")])
+    run("hidden", ["providers", "configure"], REPLIES, keys=[("Profile number: ", "9")])
+    run("hidden", ["providers", "configure"], {**REPLIES, "providers-list": {"providers": [], "profiles": []}}, keys=[])
+    run("hidden", ["providers", "configure", "work"], REPLIES, keys=[("will be hidden): ", "A,A")])
+    run("hidden", ["providers", "configure", "gone", "--prompt-env", "A"], REPLIES, keys=[])
+    run("hidden", ["providers", "configure", "work", "--prompt-env", "A"], {**REPLIES, "providers-prepare-configuration": {"profileId": "work", "driver": "codex", "displayName": "Work", "profileRevision": DIGEST}}, keys=[])
+    stdio = [("Transport (", ""), ("command (literal", "s3cret-run"), ("Arguments", '["a"]'), ("Environment JSON", '{"K":"s3cret"}'), ("Working directory", "")]
+    run("guided", ["mcp", "add"], REPLIES, keys=[("Server ID: ", "files"), ("Server name [files]: ", ""), *stdio, ("ID to save: ", "files")])
+    run("guided", ["mcp", "add", "files"], REPLIES, keys=[("Server name [files]: ", "Files"), *stdio, ("ID to save: ", "no")])
+    run("guided", ["mcp", "add", "web"], REPLIES, keys=[("Server name [web]: ", ""), ("Transport (", "HTTP"), ("Server URL", "https://s3cret.example/"), ("Headers", ""), ("ID to save: ", "web")])
+    run("guided", ["mcp", "add", "web"], REPLIES, keys=[("Server name [web]: ", ""), ("Transport (", "ftp")])
+    run("guided", ["mcp", "add", "web"], REPLIES, keys=[("Server name [web]: ", ""), ("Transport (", "sse"), ("Server URL", "s3cret"), ("Headers", "{")])
+    run("guided", ["mcp", "add", "web"], REPLIES, keys=[("Server name [web]: ", "chrome")])
+    run("guided", ["mcp", "add", "web"], {**REPLIES, "mcp-check-add": Fail("It exists already.")}, keys=[("Server name [web]: ", "")])
+
+
+def logging_in(lab, run):
+    def host(output, code=0, **more):
+        state = {"at": 0, "typed": ""}
+
+        def read(_):
+            step = output[min(state["at"], len(output) - 1)]
+            wants = step[1] if isinstance(step, tuple) else ""
+            if wants and wants not in state["typed"]:
+                return {"data": "", "cursor": state["at"], "finished": False}
+            state["at"] += 1
+            done = state["at"] > len(output) - 1
+            return {"data": step[0] if isinstance(step, tuple) else step, "cursor": state["at"], "finished": done, **({"exitCode": code} if done and code is not None else {})}
+
+        def write(command):
+            state["typed"] += command["data"]
+            return {}
+        return {**REPLIES, "auth-login": {"sessionId": UUID}, "auth-read": read, "auth-write": write, "auth-close": {}, **more}
+    for code in (0, 3, None):
+        for json_flag in ([], ["--json"]):
+            run("login", ["auth", "login", "claude", "--method", "oauth", *json_flag], lambda code=code: host(["open the page\r\n", "bye"], code))
+    run("login", ["auth", "login", "claude", "--method", "oauth"], lambda: host(["x"], **{"auth-close": Fail("busy")}))
+    run("login", ["auth", "login", "claude", "--method", "oauth"], lambda: host(["x"], **{"auth-read": Fail("gone")}))
+
+
+def stopping(lab, run):
+    waits = lambda c: {"data": "" if c["cursor"] else "open the page", "cursor": 1, "finished": False}
+    login = {**REPLIES, "auth-login": {"sessionId": UUID}, "auth-read": waits, "auth-write": {}, "auth-close": {}}
+    run("login", ["auth", "login", "claude", "--method", "oauth"], login, keys=[("open the page", b"\x03")])
+    run("login", ["auth", "login", "claude", "--method", "oauth"], {**login, "auth-close": Fail("busy")}, keys=[("open the page", b"\x03")])
+
+    def typed():
+        state = {"text": ""}
+
+        def write(command):
+            state["text"] += command["data"]
+            return {}
+
+        def read(command):
+            if state["text"].endswith("\r"):
+                return {"data": "done", "cursor": 2, "finished": True, "exitCode": 0}
+            return waits(command)
+        return {**login, "auth-read": read, "auth-write": write}
+    run("login", ["auth", "login", "claude", "--method", "oauth"], typed, keys=[("open the page", "s3cret é🚀")])
+    oauth = {"formatVersion": 1, "scope": "saved-user-oauth", "server": SERVER, "usableCredentials": True, "headerAuthorization": False, "sharedServerIds": ["docs"], "serverRevision": DIGEST}
+
+    def step(name, authorization, pause=0):
+        def reply(c):
+            time.sleep(pause)
+            return {"version": 1, "operationId": c["operationId"], "action": name, "target": {"scope": "saved-user", "serverId": "docs"}, "authorization": authorization}
+        return reply
+    sign_in = {"mcp-auth-status": oauth, "mcp-auth-start": step("start", {"status": "redirect", "flowId": UUID, "authorizationUrl": "https://sso.example/"}), "mcp-auth-wait": step("wait", {"status": "authorized"}, 3), "integration-auth-cancel": lambda c: {"version": 1, "operationId": c["operationId"], "action": "cancel", "cancelled": True}}
+    run("sign in", ["mcp", "auth", "login", "docs"], sign_in, keys=[("Keep this terminal open", b"\x03")])
+    meta = {"formatVersion": 1, "scope": "persisted-thread", "threadId": "t", "exportId": UUID}
+
+    def slow(c):
+        time.sleep(3)
+        raise Fail("late")
+    export = {"sessions-export-start": {**meta, "format": "poracode-session-json", "chunkBytes": 65536, "expiresAt": 5}, "sessions-export-read": slow, "sessions-export-cancel": {**meta, "closed": True}}
+    for output in ([], ["--output", "o"]):
+        run("export", ["sessions", "export", "t", *output], export, keys=[("@sessions-export-read", b"\x03")])
+
+
+def refusals(lab, run):
+    # A host that `serve` started without PORACODE_BASE_DIR. Node cannot find it.
+    run("host unnamed", ["sessions", "list"], REPLIES, fault="unnamed", instead="thread-1")
+    for fault in ("old", "no-admin", "refused", "syntax", "proof", "unsigned", "cut", "version", "request-id"):
+        for json_flag in ([], ["--json"]):
+            run(f"host {fault}", ["sessions", "list", *json_flag], REPLIES, fault=fault)
+    for words in ("Not found.", "bad token=abc Bearer abcdef next", "Authorization: Bearer abc.def", "authorization=abcdefghijklmnop1234 x", "see poracode://pair?x=1 now", "k" * 43 + " " + "k" * 42, "two\nlines\u0085", "PORACODE_SECRET_STORAGE_KEY=abc def", "control is unavailable", "ENOENT: no such file", "the control\nunavailable", "é" * 1999):
+        for json_flag in ([], ["--json"]):
+            run("host words", ["sessions", "list", *json_flag], {"sessions-list": Fail(words)})
+    for base, env in ((["--base-dir", "@/profile"], {"PORACODE_BASE_DIR": None}), (["--base-dir", "@/x/../profile/"], {}), (["--base-dir", "@/none"], {}), (["--base-dir", "@/profile.host-v1"], {}), (["--base-dir", "/"], {}), (["--base-dir", "../profile"], {}), (["--base-dir"], {}), (["--base-dir", "--json"], {}), (["--base-dir", "a", "--base-dir", "b"], {})):
+        run("profile", ["sessions", "list", *base], REPLIES, env=env)
+        run("profile", ["sessions", *base, "list", "--json"], REPLIES, env=env)
+    for env in ({"PORACODE_BASE_DIR": None}, {"PORACODE_BASE_DIR": None, "PORACODE_APP_VERSION": "1.0.0-nightly.5"}, {"PORACODE_BASE_DIR": "  "}, {"PORACODE_BASE_DIR": "relative"}, {"PORACODE_BASE_DIR": "@/home/.poracode-nightly"}, {"PORACODE_BASE_DIR": "@/home/.poracode", "PORACODE_APP_VERSION": "2.0.0-nightly.1"}, {"PORACODE_BASE_DIR": "@/home/.poracode-nightly", "PORACODE_APP_VERSION": "dev"}):
+        run("channel", ["sessions", "list"], REPLIES, env=env)
+
+
+GROUPS = {"providers": "list drivers catalog install add configure remove unset-env", "auth": "list accounts methods login logout", "sessions": "list inspect stop rename archive unarchive done reopen", "plugins": "list refresh", "mcp": "list inspect enable disable remove add configure", "clients": "list revoke remove", "pairings": "list revoke create"}
+WORDS = ["--json", "--json=1", "--yes", "--limit", "--limit=0", "--limit=101", "--limit=5", "--limit=1e1", "--limit=", "--cursor=c", "--cursor=", "--project=p", "--title", "--title=T", "--title=  ", "--wsl=U", "--wsl", "--runtime=r", "--method=m", "--credential=c", "--driver=d", "--driver", "--name=N", "--name=", "--name=-x", "--enable", "--disable", "--refresh",
+         "--config-file=c.json", "--config-file=", "--env-file=e.json", "--env-stdin", "--config-stdin", "--prompt-env=A", "--prompt-env=1", "--preset=viewer", "--preset=admin", "--preset=", "--scope=session:read", "--scope=x", "--label=L", "--label=", "--ttl=5m", "--ttl=1x", "--ttl=0s", "--ttl=25h", "--qr", "--bogus", "-x", "-xyz", "-", "--", "id", "a b", "é", "", "A", "-1", "--=x", "--a=x"]
+
+
+def lines(lab, run):
+    files = {"c.json": {"id": "id", "name": "N", "transport": {"type": "stdio", "command": "x"}}, "e.json": {"A": "1"}}
+    for group in GROUPS:
+        for action in ("", "nothing", "-x", "--json"):
+            run("usage", [group, *([action] if action else [])], REPLIES)
+        for action in GROUPS[group].split():
+            run("bare", [group, action], REPLIES)
+    chance = random.Random(int(os.environ.get("ADMIN_SEED", "7")))
+    pairs = [(g, a) for g in GROUPS for a in GROUPS[g].split() if (g, a) != ("providers", "drivers")]
+    for _ in range(int(os.environ.get("ADMIN_FUZZ", "260"))):
+        group, action = chance.choice(pairs)
+        run("line", [group, action, *chance.choices(WORDS, k=chance.randint(1, 4))], REPLIES, files=files, data=b'{"A":"1"}')
+
+
+def helping(lab, run):
+    for group in [*GROUPS, "projects"]:
+        actions = GROUPS.get(group, "list inspect add").split() + {"sessions": ["export"], "providers": ["custom"], "mcp": ["auth"], "plugins": ["accounts", "catalogs", "inspect", "install"]}.get(group, [])
+        for action in ("", *actions, "nothing", "-x"):
+            for flag in ("--help", "-h"):
+                run("help", [group, *([action] if action else []), flag], env={"PORACODE_BASE_DIR": "relative"})
+
+
+def codes(lab, run):
+    # Lowercase text around every size of the symbol, so that Node packs it as bytes too.
+    for size in (1, 14, 15, 26, 27, 60, 61, 104, 122, 123, 180, 181, 213, 214, 400, 700, 1100, 2000, 2331, 2332):
+        for json_flag in ([], ["--label", "L"]):
+            run("qr", ["pairings", "create", "--qr", *json_flag], {"pairings-create": {**REPLIES["pairings-create"], "pairingUrl": ("https://box.example/" + "ab-_xyz" * 400)[:max(size, 12)]}, "pairings-revoke": {}},
+                **({"says": None} if size else {}))
+
+
+def project(id="p-1", place=None, **more):
+    return {"createdAt": "2026", "id": id, "name": "Näme", "location": place or {"kind": "posix", "path": "/srv/a"}, "disabled": False, **more}
+
+
+def projects(lab, run):
+    wsl = {"kind": "wsl", "distro": "U", "linuxPath": "/home/a", "uncPath": "\\\\wsl$\\U\\home\\a"}
+    replies = {"projects-list": {**KEPT, "projects": [project(), project("p-2", wsl, disabled=True), project("p-3", {"kind": "windows", "path": "C:\\a", "remoteServerId": "r", "more": 1})], "nextCursor": "c\n2"}, "projects-inspect": lambda c: {**KEPT, "project": project(c["projectId"], wsl)}, "projects-add": lambda c: {**KEPT, "created": c["path"].endswith("new"), "project": project(place={"kind": "posix", "path": c["path"]})}}
+    for args in (["list"], ["list", "--limit", "3", "--cursor", "x"], ["inspect", "p-2"], ["add", "new"], ["add", "../old/./b/", "--name", " N "], ["add", "/"], ["list", "x"], ["inspect"], ["inspect", " "], ["add", "a", "b"], ["list", "--limit", "0"], ["list", "--limit", "05"], ["list", "--limit", "x"], [], ["drop"], ["add", "a", "--limit", "1"], ["list", "--limit", "2"]):
+        for json_flag in ([], ["--json"]):
+            run("projects", ["projects", *args, *json_flag], replies)
+    run("projects", ["projects", "list"], {"projects-list": {**KEPT, "projects": [], "nextCursor": None}})
+    run("projects", ["projects", "inspect", "a"], {"projects-inspect": {**KEPT, "project": project("b")}})
+    run("projects", ["projects", "inspect", "a"], {"projects-inspect": {**KEPT, "project": project("a", {"kind": "mac", "path": "/"})}}, says=ODD)
+    run("projects", ["projects", "list", "--limit", "101"], says="Use projects list")
+    run("projects", ["projects", "list", "--cursor", ""], says="Use projects list")
+    run("projects", ["projects", "add", "a", "--name", " "], says="Use an exact project ID")
+
+
+def exports(lab, run):
+    import base64
+    import hashlib
+
+    def host(data, **change):
+        meta = {"formatVersion": 1, "scope": "persisted-thread", "threadId": "t", "exportId": UUID}
+
+        def read(c):
+            at = c["offset"]
+            part = data[at:at + 65536]
+            if "part" in change and at == 65536:
+                return change["part"](meta, at, part)
+            if part:
+                return {**meta, "offset": at, "nextOffset": at + len(part), "data": base64.b64encode(part).decode(), "finished": False}
+            return {**meta, "offset": at, "nextOffset": at, "data": "", "sha256": change.get("sum") or hashlib.sha256(data).hexdigest(), "finished": True}
+        return {"sessions-export-start": {**meta, "format": "poracode-session-json", "chunkBytes": 65536, "expiresAt": 5, **change.get("start", {})}, "sessions-export-read": read, "sessions-export-cancel": change.get("cancel", {**meta, "closed": True})}
+    big = json.dumps({"text": "é" * 100000}).encode()
+    for data in (b"", b"{}", big):
+        for output in ([], ["--output", "-"], ["--output", "out.json"], ["--output", "@/work/out.json"]):
+            run("export", ["sessions", "export", "t", *output], lambda data=data: host(data))
+    run("export", ["sessions", "export", "t", "--output", "there.json"], lambda: host(b"x"), files={"there.json": "old"})
+    run("export", ["sessions", "export", "t", "--output", "none/out.json"], lambda: host(b"x"))
+    run("export", ["sessions", "export", "t", "--output", "o"], lambda: host(b"x", sum=DIGEST))
+    run("export", ["sessions", "export", "t", "--output", "o"], lambda: host(b"x", sum=DIGEST, cancel=Fail("busy")))
+    run("export", ["sessions", "export", "u", "--output", "o"], lambda: host(b"x"))
+    for part in (lambda m, at, p: {**m, "offset": at, "nextOffset": at + 5, "data": "AAAA", "finished": False}, lambda m, at, p: {**m, "exportId": OTHER, "offset": at, "nextOffset": at + 3, "data": "AAAA", "finished": False}, lambda m, at, p: {**m, "offset": 0, "nextOffset": 3, "data": "AAAA", "finished": False}, lambda m, at, p: {**m, "offset": at, "nextOffset": at + 3, "data": "AA-_", "finished": False}):
+        run("export", ["sessions", "export", "t", "--output", "o"], lambda part=part: host(big, part=part))
+    run("export", ["sessions", "export", "t"], {"sessions-export-start": Fail("busy")})
+    for args in ([], ["a", "b"], ["a", "--output", " "], ["a", "--output"], ["a", "--json"]):
+        run("export", ["sessions", "export", *args])
+
+
+AGENT = {"id": "mine", "kind": "acp-generic:mine", "displayName": "Mine", "enabled": True, "revision": DIGEST, "command": {"binary": "agent", "argumentCount": 2, "cwd": "fixed", "fixedCwd": "/x"}, "environmentNames": ["A"], "authMode": "none", "models": []}
+
+
+def agents(lab, run):
+    def reply(command):
+        inner = command["command"]
+        base = {"scope": "custom-native-acp", "version": 1, "action": inner["action"]}
+        more = {"list": {"agents": [AGENT, {**AGENT, "id": "b", "kind": "acp-generic:b", "enabled": False, "command": {"binary": "b", "argumentCount": 0, "cwd": "project"}, "environmentNames": [], "models": ["m", "n"]}]}, "check-add": {"checked": True, "id": inner.get("id")}, "remove": {"removed": True, "id": inner.get("id")}}
+        return {**base, **more.get(inner["action"], {"agent": {**AGENT, "id": inner.get("id"), "kind": f"acp-generic:{inner.get('id')}"}})}
+    replies = {"custom-providers": reply}
+    files = {"a.json": {"binary": "agent", "args": ["--stdio"]}, "full.json": {"binary": "agent", "cwd": "fixed", "fixedCwd": "/x", "authMode": "envVar", "authEnvVar": "KEY", "capabilities": {"models": ["m"], "modes": ["x"]}}, "bad.json": {"binary": ""}, "fixed.json": {"binary": "a", "cwd": "fixed"}, "env.json": {"A": "1"}, "sealed.json": {"A": "lc-safe:v1:x"}, "text.json": "{"}
+    for args in (["list"], ["inspect", "mine"], ["add", "mine", "--config-file", "a.json"], ["add", "mine", "--config-file", "full.json", "--name", "N", "--env-file", "env.json"], ["configure", "mine", "--enable"], ["configure", "mine", "--disable", "--name", "N", "--config-file", "a.json"], ["remove", "mine", "--yes"], ["remove", "mine"], ["add", "mine"], ["configure", "mine"], ["list", "x"], ["inspect"],
+                 ["add", "mine", "--config-file", "text.json"], ["add", "mine", "--config-file", "none.json"], ["configure", "mine", "--enable", "--disable"], ["configure", "mine", "--env-stdin", "--env-file", "env.json"], ["add", "mine", "--config-file", "a.json", "--prompt-env", "A"]):
+        for json_flag in ([], ["--json"]):
+            run("agents", ["providers", "custom", *args, *json_flag], replies, files=files)
+    run("agents", ["providers", "custom", "configure", "mine", "--env-stdin"], replies, data=b'{"A":""}')
+    run("agents", ["providers", "custom", "list"], {"custom-providers": {"scope": "custom-native-acp", "version": 1, "action": "list", "agents": []}})
+    run("agents", ["providers", "custom", "inspect", "mine"], {"custom-providers": {"scope": "custom-native-acp", "version": 1, "action": "inspect", "agent": {**AGENT, "id": "other", "kind": "acp-generic:other"}}})
+    run("agents", ["providers", "custom", "remove", "mine"], replies, keys=[("configuration: ", "mine")])
+    run("agents", ["providers", "custom", "remove", "mine"], replies, keys=[("configuration: ", "no")])
+    run("agents", ["providers", "custom", "add", "mine", "--config-file", "a.json", "--prompt-env", "A", "--prompt-env", "B"], replies, keys=[("A (hidden; empty removes): ", "s3cret-1"), ("B (hidden; empty removes): ", "")], files=files)
+    for name, says in (("bad.json", "Invalid ACP definition."), ("fixed.json", "Invalid ACP definition.")):
+        run("agents", ["providers", "custom", "add", "mine", "--config-file", name], replies, files=files, says=says)
+    run("agents", ["providers", "custom", "configure", "mine", "--env-file", "sealed.json"], replies, files=files, says="Enter plaintext environment values")
+    for args in ([], ["drop"], ["inspect", "x" * 117], ["inspect", "-"], ["inspect", "a b"]):
+        run("agents", ["providers", "custom", *args], replies, says="Run providers custom --help.")
+
+
+ACCOUNT = {"id": UUID, "pluginName": "alpha", "serverName": "one", "label": "Me", "scopes": ["a", "b"], "status": "connected", "selected": True}
+
+
+def accounts(lab, run):
+    def accounts_reply(operation, rows, **more):
+        return {"formatVersion": 1, "scope": "plugin-service-accounts", "pluginName": "alpha", "operation": operation, "accounts": rows, **more}
+    other = {**ACCOUNT, "id": OTHER, "scopes": [], "status": "expired", "selected": False}
+    oauth = {"formatVersion": 1, "scope": "saved-user-oauth"}
+    status = lambda **m: {**oauth, "server": {k: v for k, v in SERVER.items()}, "usableCredentials": True, "headerAuthorization": False, "sharedServerIds": ["docs", "b"], "serverRevision": DIGEST, **m}
+    replies = {"plugin-accounts-list": accounts_reply("list", [ACCOUNT, other]), "plugin-account-select": accounts_reply("select", [ACCOUNT, other]), "plugin-account-logout": accounts_reply("logout", [{**ACCOUNT, "status": "disconnected"}]), "mcp-auth-status": status(), "mcp-auth-logout": {**oauth, "serverId": "docs", "loggedOut": True, "headerAuthorization": True, "sharedServerIds": ["docs"]}}
+    target = ["alpha", "--server", "one", "--account", UUID]
+    for args in (["plugins", "accounts", "list", "alpha"], ["plugins", "accounts", "select", *target], ["plugins", "accounts", "logout", *target, "--yes"], ["plugins", "accounts", "logout", *target], ["mcp", "auth", "status", "docs"], ["mcp", "auth", "logout", "docs", "--yes"], ["mcp", "auth", "logout", "docs"], ["mcp", "auth", "status", "other"], ["mcp", "auth", "logout", "other", "--yes"],
+                 ["plugins", "accounts"], ["plugins", "accounts", "drop"], ["plugins", "accounts", "list"], ["plugins", "accounts", "list", "Bad"], ["plugins", "accounts", "list", "beta"], ["plugins", "accounts", "select", "alpha"], ["plugins", "accounts", "select", "alpha", "--server", "one", "--account", "x"], ["plugins", "accounts", "select", "alpha", "--server", "one", "--account", OTHER], ["mcp", "auth"], ["mcp", "auth", "status"], ["mcp", "auth", "status", "a", "b"], ["mcp", "auth", "status", ""], ["mcp", "auth", "status", "docs", "--yes"]):
+        for json_flag in ([], ["--json"]):
+            run("accounts", [*args, *json_flag], replies)
+    run("accounts", ["plugins", "accounts", "list", "alpha"], {"plugin-accounts-list": accounts_reply("list", [])})
+    run("accounts", ["mcp", "auth", "status", "docs"], {"mcp-auth-status": status(usableCredentials=False, headerAuthorization=True, sharedServerIds=["docs", "docs"])})
+    for answer in ("docs", "no"):
+        run("accounts", ["mcp", "auth", "logout", "docs"], replies, keys=[("OAuth slot: ", answer)])
+    for answer in (UUID, "no"):
+        run("accounts", ["plugins", "accounts", "logout", *target], replies, keys=[("locally: ", answer)])
+
+    def login(begin, end=None, given=None, **more):
+        def step(name, authorization):
+            def reply(c):
+                place = given or ({"scope": "saved-user", "serverId": c["serverId"]} if "serverId" in c else {"scope": "plugin-service", "pluginName": c["pluginName"], "serverName": c["serverName"], "accountId": c.get("accountId", OTHER)})
+                return {"version": 1, "operationId": more.get("operation") or c["operationId"], "action": name, "target": place, "authorization": authorization}
+            return reply
+        cancel = more.get("cancel") or (lambda c: {"version": 1, "operationId": c["operationId"], "action": "cancel", "cancelled": True})
+        return {**replies, "mcp-auth-status": status(headerAuthorization=more.get("header", False)), "mcp-auth-start": step("start", begin), "plugin-account-start": step("start", begin), "mcp-auth-wait": step("wait", end), "plugin-account-wait": step("wait", end), "integration-auth-cancel": cancel}
+    page = {"status": "redirect", "flowId": UUID, "authorizationUrl": "https://sso.example/a?b=c"}
+    done, refused = {"status": "authorized"}, {"status": "error", "message": "It was denied."}
+    for args in (["mcp", "auth", "login", "docs"], ["plugins", "accounts", "login", "alpha", "--server", "one", "--label", " Me "], ["plugins", "accounts", "login", "alpha", "--server", "one", "--label", "Me", "--account", UUID]):
+        for json_flag in ([], ["--json"]):
+            for replies_now in (login(done), login(page, done), login(refused), login(page, refused), login(page, done, operation=OTHER), login(done, given={"scope": "saved-user", "serverId": "x"}), login(refused, cancel=Fail("gone")), login(done, header=True)):
+                run("sign in", [*args, *json_flag], replies_now)
+    for args in (["mcp", "auth", "login"], ["mcp", "auth", "login", ""], ["plugins", "accounts", "login", "alpha"], ["plugins", "accounts", "login", "alpha", "--server", "one"], ["plugins", "accounts", "login", "alpha", "--server", "one", "--label", " "], ["plugins", "accounts", "login", "alpha", "--server", "one", "--label", "x", "--account", "y"]):
+        run("sign in", args)
+
+
+def catalogs(lab, run):
+    git, local = {"type": "git", "url": "https://git.example/a", "ref": "main"}, {"type": "local", "path": "/srv/c"}
+    catalog = {"id": UUID, "name": "Main", "source": git, "revision": "abc", "refreshedAt": 1767225600000, "entryCount": 2, "entries": [{"name": "alpha", "description": "First", "version": "1", "unavailable": []}, {"name": "beta", "description": "", "version": None, "unavailable": ["os", "arch"]}]}
+    installed = {"pluginName": "alpha", "catalogId": UUID, "catalogName": "Main", "entryName": "alpha", "revision": "abc", "digest": DIGEST, "installedAt": 1, "enabled": True}
+    inspection = {"catalogId": UUID, "entryName": "alpha", "digest": DIGEST, "revision": "abc", "name": "alpha", "version": None, "hostSupported": True, "defaultEnabled": False, "skills": ["s"], "mcpServers": [{"name": "m", "transport": "stdio", "environmentNames": ["K"], "headerNames": []}], "diagnostics": [{"severity": "warning", "code": "odd"}]}
+
+    def reply(c, **more):
+        out = {"formatVersion": 1, "scope": "global", "command": c, "catalogs": [catalog, {**{k: v for k, v in catalog.items() if k != "entries"}, "source": local}], "installations": [installed, {**installed, "enabled": None}, {**installed, "enabled": False}]}
+        if "entryName" in c:
+            out["inspection"] = inspection
+        if c["action"] == "plugin-enabled":
+            out["pluginState"] = {"pluginName": c["pluginName"], "enabled": c["enabled"]}
+        return {**out, **more}
+    actions = ["catalogs-list", "catalogs-add", "catalogs-inspect", "catalogs-refresh", "catalogs-remove", "package-inspect", "package-install", "package-update", "package-remove", "plugin-enabled"]
+    replies = {name: reply for name in actions}
+    for args in (["catalogs", "list"], ["catalogs", "add", "--path", "x/../c", "--yes"], ["catalogs", "add", "--url", "HTTPS://Git.Example:443/a/./b/../c d/%7Ex?", "--yes"][:3] + ["https://Git.Example:443/a/./b/../c%20d/~x", "--yes"], ["catalogs", "add", "--url", "https://g.example", "--ref", "v1", "--yes"], ["catalogs", "add", "--url", "https://g.example/é/{x}", "--yes"], ["catalogs", "inspect", UUID], ["catalogs", "refresh", UUID], ["catalogs", "remove", UUID, "--yes"], ["inspect", UUID, "alpha"],
+                 ["install", UUID, "alpha", "--yes", "--review-digest", DIGEST], ["update", UUID, "alpha", "--yes", "--review-digest", DIGEST], ["install", UUID, "alpha", "--yes", "--review-digest", "cd" * 32], ["install", UUID, "alpha", "--yes"], ["install", UUID, "alpha"], ["remove", "alpha", "--yes"], ["enable", "alpha", "--yes"], ["disable", "alpha", "--yes"], ["disable", "alpha"], ["catalogs"], ["catalogs", "drop"], ["catalogs", "add"],
+                 ["catalogs", "add", "--path", "a", "--url", "https://b"], ["catalogs", "add", "--path", "a", "--ref", "x"], ["catalogs", "inspect"], ["install", UUID], ["enable"], ["install", UUID, "alpha", "--review-digest", "x"], ["catalogs", "add", "--url", "http://x", "--yes"], ["catalogs", "add", "--url", "https://u:p@x/", "--yes"], ["catalogs", "add", "--url", "https://x/?q", "--yes"], ["catalogs", "add", "--url", "https://x/#f", "--yes"], ["catalogs", "add", "--url", "nothing", "--yes"], ["inspect", UUID, "beta"]):
+        for json_flag in ([], ["--json"]):
+            run("catalogs", ["plugins", *args, *json_flag], replies)
+    for args, says in ((["catalogs", "inspect", "x"], "Use plugins catalogs list"), (["enable", "Bad", "--yes"], "Use plugins enable"), (["inspect", "x", "alpha"], "Use plugins inspect"), (["catalogs", "add", "--url", "https://x", "--ref", "", "--yes"], "Use a branch")):
+        run("catalogs", ["plugins", *args], replies, says=says)
+    run("catalogs", ["plugins", "catalogs", "list"], {"catalogs-list": lambda c: reply(c, catalogs=[], installations=[])})
+    run("catalogs", ["plugins", "catalogs", "list"], {"catalogs-list": lambda c: reply({"action": "catalogs-inspect", "catalogId": UUID})})
+    run("catalogs", ["plugins", "enable", "alpha", "--yes"], {"plugin-enabled": lambda c: reply(c, pluginState={"pluginName": "alpha", "enabled": False})})
+    for answer in ("alpha", "no"):
+        run("catalogs", ["plugins", "install", UUID, "alpha"], replies, keys=[("reviewed package: ", answer)])
+        run("catalogs", ["plugins", "remove", "alpha"], replies, keys=[("credentials: ", answer)])
+        run("catalogs", ["plugins", "disable", "alpha"], replies, keys=[("launches: ", answer)])
+    run("catalogs", ["plugins", "catalogs", "remove", UUID], replies, keys=[("accounts: ", UUID)])
+    run("catalogs", ["plugins", "catalogs", "add", "--url", "https://g.example"], replies, keys=[("source: ", "https://g.example/")])
+
+
+SUITES = [stopping, projects, exports, agents, accounts, catalogs, codes, reading, wrong_replies, changing, confirming, logging_in, refusals, lines, helping]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("blood", type=Path)
+    parser.add_argument("suites", nargs="*")
+    parser.add_argument("--node", type=Path, help="the bundled server CLI, lib/server.cjs")
+    parser.add_argument("--record", action="store_true", help="keep the answers of Node")
+    parser.add_argument("--jobs", type=int, default=6)
+    args = parser.parse_args()
+    count = compare(args.blood.resolve(), args.node and args.node.resolve(), args.suites, args.jobs, args.record)
+    print(f"{count} comparisons agree")
+
+
+def compare(blood, node_cli=None, suites=(), jobs=6, record=False):
+    recorded = {} if node_cli else json.loads(RECORD.read_text())
+    with tempfile.TemporaryDirectory(prefix="ah-", dir=None if WINDOWS else "/tmp") as folder, ThreadPoolExecutor(jobs) as pool:
+        lab = Lab(Path(folder).resolve(), node_cli, blood, recorded)
+        waiting = []
+        for suite in SUITES:
+            if suites and suite.__name__ not in suites:
+                continue
+            numbers = itertools.count()
+
+            def run(name, line, replies=None, **more):
+                # Windows has no pseudoterminal here, and other paths than the record.
+                places = [*line, *(more.get("env") or {}).values()]
+                if WINDOWS and (more.get("keys") is not None or any("/" in str(p) and "://" not in str(p) for p in places) or line[:2] == ["projects", "add"] or "--output" in line):
+                    next(numbers)
+                    return
+                waiting.append(pool.submit(lab.case, f"{suite.__name__}/{name}", line, replies, number=next(numbers), **more))
+            suite(lab, run)
+        for job in waiting:
+            job.result()
+    if lab.failures:
+        raise AssertionError("\n".join([*lab.failures[:int(os.environ.get("SHOW", "25"))], f"{len(waiting) - len(lab.failures)} comparisons agree, {len(lab.failures)} differ"]))
+    if record:
+        RECORD.write_text(json.dumps(dict(sorted(lab.answers.items())), ensure_ascii=False, indent=0, separators=(",", ":")) + "\n")
+    return len(waiting)
+
+
+if __name__ == "__main__":
+    main()

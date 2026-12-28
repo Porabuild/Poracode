@@ -180,7 +180,7 @@ test "answers of the task script are strict" {
     for bad in ["", "[]", "{\"accountSid\":1,\"task\":null}", "{\"accountSid\":\"S\",\"task\":{}}", "{\"accountSid\":\"S\",\"task\":null,\"x\":1}", "{\"accountSid\":\"S\",\"task\":{\"enabled\":true,\"instances\":4294967296,\"wrapperPid\":1,\"hostPid\":1}}"] {
         assert (try task_answer(bad)).is_err()
     }
-    assert utf16_len("a\u{1f600}é") == 4 && TASK_SCRIPT.contains("accountSid") && !TASK_SCRIPT.starts_with("\n")
+    assert units("a\u{1f600}é") == 4 && TASK_SCRIPT.contains("accountSid") && !TASK_SCRIPT.starts_with("\n")
 }
 
 priv fn sample_record() -> TaskRecord {

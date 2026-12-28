@@ -1,0 +1,118 @@
+namespace poracode_cli
+
+// `sessions export`: one snapshot of a thread, checked before it is complete.
+priv const EXPORT_PART: u64 = 65536
+
+pub struct ExportCall { pub thread: str, pub output: str }
+
+pub fn export_call(args: Vec<str>) -> ExportCall fails { Failure } {
+    let given = node_args(args.slice(2, args.len()), [takes_text("output")])?
+    let usage = "Usage: poracode sessions export THREAD_ID [--output FILE|-]. Run sessions export --help."
+    let output = given.text("output") ?? "-"
+    if given.plain.len() != 1 || script_trim(output).is_empty() { fail Failure { text: usage } }
+    if units(given.plain[0]) < 1 || units(given.plain[0]) > 200 { fail Failure { text: usage } }
+    ExportCall { thread: given.plain[0].clone(), output }
+}
+
+priv fn about(more: Vec<Part>) -> Shape {
+    let parts: Vec<Part> = [part("formatVersion", .Number(1)), part("scope", exactly("persisted-thread")), part("threadId", .Text(1, 200)), part("exportId", .Matches(.Uuid))]
+    parts.append_move(more.clone())
+    .Fields(parts)
+}
+
+priv fn command(action: str, call: ExportCall, id: str, more: Vec<(str, Json)>) -> Json {
+    let members: Vec<(str, Json)> = [("action", quoted("sessions-export-$action")), ("threadId", quoted(call.thread))]
+    if !id.is_empty() { members.push(("exportId", quoted(id))) }
+    members.append_cloned(more)
+    object(members)
+}
+
+// Where the bytes go. A new file has a hidden name until all of it is there.
+priv struct Sink { file: Option<i64>, temporary: str, target: str }
+
+priv fn sink_for(output: str) -> Sink needs { Os, oscrypto.Native } fails { Failure } {
+    if output == "-" { return Sink { file: .None, temporary: "", target: "" } }
+    let whole = resolved_path(output)?
+    let folder = canonical_plain(parent(whole) ?? "") catch { Fault { .. } => fail Failure { text: "The export destination directory is unavailable. Choose an existing writable directory." } }
+    let name = need(file_name(whole), "The export destination directory is unavailable. Choose an existing writable directory.")?
+    let path = join(folder, name)
+    let found = try entry(path)
+    match found { .Ok(_) => fail Failure { text: TAKEN }, .Err(e) => if !e.missing() { fail Failure { text: e.show() } } }
+    let temporary = join(folder, ".$name.${uuid()}.tmp")
+    let file = told(try open(temporary, .Create, 0o600))?
+    Sink { file: .Some(file), temporary, target: path }
+}
+priv const TAKEN: str = "The destination already exists. Choose a new export filename."
+
+priv fn copy_parts(link: Link, call: ExportCall, id: str, sink: Sink) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let run = need(oscrypto.sha256_begin(), "Export checksum mismatch; no complete file was published.")?
+    let outcome = try read_parts(link, call, id, sink, run)
+    let digest = oscrypto.sha256_end(run)
+    let expected = match move outcome { .Ok(text) => text, .Err(Failure { text }) => fail Failure { text } }
+    if digest is .Some(bytes) && std.enc.hex_str(bytes) == expected { return }
+    fail Failure { text: "Export checksum mismatch; no complete file was published." }
+}
+
+// Copies every part and returns the checksum that the host announces.
+priv fn read_parts(link: Link, call: ExportCall, id: str, sink: Sink, run: i64) -> str needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let more = Shape.Either("finished", [("false", about([part("offset", .Count(0, 9007199254740991)), part("nextOffset", .Count(0, 9007199254740991)), part("data", .Text(4, 87384)), part("finished", .False)])),
+        ("true", about([part("offset", .Count(0, 9007199254740991)), part("nextOffset", .Count(0, 9007199254740991)), part("data", exactly("")), part("sha256", .Matches(.Digest)), part("finished", .True)]))])
+    let at: u64 = 0
+    loop {
+        let found = expect(more, link.ask(command("read", call, id, [("offset", number(at))]))?)?
+        if !found.is("threadId", call.thread) || !found.is("exportId", id) || !found.counts("offset", at) { fail Failure { text: "Export identity or offset mismatch; no complete file was published." } }
+        if found.is_true("finished") {
+            if !found.counts("nextOffset", at) { fail Failure { text: "Export checksum mismatch; no complete file was published." } }
+            return found.text("sha256") ?? ""
+        }
+        let bytes = wire.base64_decode(found.text("data") ?? "") catch { wire.Invalid { .. } => fail Failure { text: BAD_PART } }
+        if bytes.is_empty() || bytes.len() > EXPORT_PART || !found.counts("nextOffset", at + bytes.len()) || !oscrypto.sha256_add(run, bytes) { fail Failure { text: BAD_PART } }
+        if sink.file is .Some(file) { told(try write_all(file, bytes))? } else if Os.print(1, bytes) < 0 { fail Failure { text: "Export output closed unexpectedly." } }
+        at += bytes.len()
+    }
+}
+priv const BAD_PART: str = "Invalid export chunk; no complete file was published."
+
+priv fn finish(sink: Sink) needs { Os } fails { Failure } {
+    let .Some(file) = sink.file else { return }
+    told(try sync(file))?
+    if Os.stop_requested() == 1 { fail Failure { text: "Session export cancelled." } }
+    // A link makes the whole file appear at once and never replaces another one.
+    let linked = try hard_link(sink.temporary, sink.target)
+    if linked is .Err(e) { fail Failure { text: if e.occupied() { TAKEN } else { e.show() } } }
+}
+
+// Whether the host still holds the export, and why the file is not there.
+priv struct Outcome { open: bool, reason: Option<str> }
+
+priv fn export_to(link: Link, call: ExportCall, id: str) -> Outcome needs { Os, oscrypto.Native, std.sys.Clock } {
+    let sink = sink_for(call.output) catch { Failure { text } => return Outcome { open: true, reason: .Some(text) } }
+    let copied = try copy_parts(link, call, id, sink)
+    let open = copied.is_err()
+    let outcome: Result<(), Failure> = if open { copied } else { try finish(sink) }
+    if sink.file is .Some(file) { close(file); drop_file(sink.temporary) }
+    Outcome { open, reason: if outcome is .Err(Failure { text }) { .Some(text.clone()) } else { .None } }
+}
+
+pub fn run_export(args: Vec<str>, profile: str) needs { Sys } fails { Failure } {
+    let call = export_call(args)?
+    let link = connect(profile)?
+    let _ = Os.watch_stop(1)
+    let outcome = try export_with(link, call)
+    let _ = Os.watch_stop(0)
+    if outcome is .Err(Failure { text }) { fail Failure { text: text.replace("Host control request was cancelled.", "Session export cancelled.") } }
+}
+
+priv fn export_with(link: Link, call: ExportCall) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
+    let started = expect(about([part("format", exactly("poracode-session-json")), part("chunkBytes", .Number(EXPORT_PART)), part("expiresAt", .Count(1, 9007199254740991))]), link.ask(command("start", call, "", []))?)?
+    if !started.is("threadId", call.thread) { fail Failure { text: "The owner returned a different session; no export was written." } }
+    let id = started.text("exportId") ?? ""
+    let outcome = export_to(link, call, id)
+    let .Some(text) = outcome.reason else { return }
+    if !outcome.open { fail Failure { text } }
+    // The host keeps one export at a time, so an unfinished one is closed.
+    Os.clear_stop()
+    let closed: Option<Json> = try link.ask(command("cancel", call, id, []))
+    let right = if closed is .Some(reply) { fit(about([part("closed", .True)]), reply).is_some() && reply.is("exportId", id) && reply.is("threadId", call.thread) } else { false }
+    fail Failure { text: if right { text } else { "$text Session export cleanup could not be confirmed. Inspect the destination and run doctor before retrying." } }
+}

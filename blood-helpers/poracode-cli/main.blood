@@ -23,6 +23,7 @@ priv fn run_command(command: Command) -> i64 needs { Sys } {
 }
 
 pub fn run(args: Vec<str>) -> i64 needs { Sys } {
+    if run_admin_cli(args) is .Some(code) { return code }
     let headless = setting("PORACODE_HEADLESS_SERVER") == Option.Some("1")
     let command = parse_args(args.clone(), headless) catch {
         Failure { text } => {
