@@ -29,7 +29,7 @@ pub struct NewsEntry {
     pub urgent:bool=false
     pub category:str=""
     pub subject:str=""
-    pub weight:u64=1
+    pub weight:f64=1.0
 }
 
 @derive(std.Json)

@@ -1,0 +1,135 @@
+namespace state
+
+priv fn nr_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn nr_same_json(row: std.json.Cursor, text: str) -> bool fails { std.json.Bad } {
+    row.decode<std.json.Value>()?.encode() == std.json.Value.parse(text)?.encode()
+}
+
+priv fn nr_insight_json(fact: Insight) -> str {
+    match fact {
+        .Streak { current, longest } => "{\"id\":\"insight:streak\",\"current\":$current,\"longest\":$longest}"
+        .Week { prompts, daily, busiest } => "{\"id\":\"insight:week-prompts\",\"prompts\":$prompts,\"daily\":${std.json.encode(daily)},\"busiestDay\":${std.json.encode(busiest)}}"
+        .TopModel { label, percent } => "{\"id\":\"insight:top-model\",\"label\":${std.json.encode(label)},\"percent\":$percent}"
+        .Hour(hour) => "{\"id\":\"insight:active-hour\",\"hour\":$hour}"
+        .Longest(minutes) => "{\"id\":\"insight:longest-task\",\"minutes\":$minutes}"
+    }
+}
+
+test "native news rules: pins personal thresholds, rounding and week ordering to validated profile stats" {
+    let input = provide { std.sys.Host } { nr_fixture("client-news-rules")? }
+    let schema = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let contract = protocol.Schema.load(schema)?
+    let root = std.json.Cursor.new(input)
+    assert root.field("formatVersion")?.as_u64()? == 1u64
+    let stats = root.field("stats")?
+    let count = 0u64
+    while stats.next_elem()? is .Some(row) {
+        let wire = contract.project("route.profile-core-stats.response", protocol.field_json(row, "input")?)?
+        let core = std.json.decode<PersonalStats>(wire)?
+        let actual = insight_facts(.Some(move core))
+        let expected = row.field("expected")?
+        for fact in actual {
+            let .Some(sample) = expected.next_elem()? else { assert false; return }
+            assert nr_same_json(sample, nr_insight_json(fact))?
+        }
+        assert expected.next_elem()?.is_none()
+        count += 1u64
+    }
+    assert count == 3u64
+    let invalid: Option<str> = try contract.project("route.profile-core-stats.response", "{}")
+    assert invalid.is_none()
+}
+
+test "native news rules: pins random draws and shuffled visits" {
+    let input = provide { std.sys.Host } { nr_fixture("client-news-rules")? }
+    let root = std.json.Cursor.new(input)
+    let draws = root.field("randomCases")?
+    let count = 0u64
+    while draws.next_elem()? is .Some(row) {
+        let seed = row.field("seed")?.as_u64()?.to_u32()
+        let rng = NewsRandom { value: seed }
+        let expected = row.field("values")?.decode<Vec<f64>>()?
+        for value in expected {
+            assert rng.next() == value
+            count += 1u64
+        }
+        let shuffled: Vec<str> = ["a", "b", "c", "d", "e"]
+        let visit = NewsRandom { value: seed }
+        shuffle_news(mut shuffled, mut visit)
+        assert shuffled == row.field("shuffled")?.decode<Vec<str>>()?
+    }
+    assert count == 36u64
+}
+
+test "native news rules: pins source ranking, urgent limits and infrequent promotions" {
+    let input = provide { std.sys.Host } { nr_fixture("client-news-rules")? }
+    let root = std.json.Cursor.new(input)
+    let lists = root.field("playlists")?
+    let count = 0u64
+    while lists.next_elem()? is .Some(row) {
+        let source = row.field("sources")?.decode<NewsSources>()?
+        let rng = NewsRandom { value: row.field("seed")?.as_u64()?.to_u32() }
+        let playlist = news_playlist(source, mut rng)
+        let ids: Vec<str> = []
+        for entry in playlist { ids.push(entry.id.clone()) }
+        assert ids == row.field("expected")?.decode<Vec<str>>()?
+        count += 1u64
+    }
+    assert count == 5u64
+}
+
+test "native news rules: pins unicode highlight identity, priority and retirement" {
+    let input = provide { std.sys.Host } { nr_fixture("client-news-rules")? }
+    let source = std.json.Cursor.new(input).field("highlights")?
+    let releases = source.field("releases")?.decode<Vec<protocol.Release>>()?
+    let pool = highlight_pool(releases, source.field("currentVersion")?.as_str()?)
+    let expected = source.field("expectedPool")?
+    for entry in pool {
+        let .Some(row) = expected.next_elem()? else { assert false; return }
+        assert entry.id == row.field("id")?.as_str()?
+        assert entry.version == row.field("version")?.as_str()?
+        assert entry.position == row.field("position")?.as_u64()?
+        assert entry.total == row.field("total")?.as_u64()?
+        let want = row.field("change")?.decode<protocol.ReleaseChange>()?
+        assert std.json.encode(entry.change) == std.json.encode(want)
+    }
+    let cases = source.field("cases")?
+    let count = 0u64
+    while cases.next_elem()? is .Some(row) {
+        let history = HighlightHistory.read(protocol.field_json(row, "history")?)
+        let seed = row.field("seed")?.as_u64()?.to_u32()
+        let pick_rng = NewsRandom { value: seed }
+        let picks = pick_highlights(pool, history, 3u64, mut pick_rng)
+        let ids: Vec<str> = []
+        for i in picks { ids.push(pool[i].id.clone()) }
+        assert ids == row.field("expected")?.decode<Vec<str>>()?
+        count += 1u64
+    }
+    assert count == 2u64
+    let history = HighlightHistory.read("not json")
+    assert history.shown.is_empty() && history.retired.is_empty()
+    let broken = HighlightHistory.read(r#"{"shown":{"a":"x","b":2},"retired":[1,"c"]}"#)
+    assert broken.shown.len() == 1u64 && broken.shown.get("b")? == 2.0 && broken.retired == ["c"]
+    let rng = NewsRandom { value: 42u32 }
+    let seen = Set.new<str>()
+    for i in 0..pool.len() * 2u64 {
+        let picks = pick_highlights(pool, history, 1u64, mut rng)
+        assert picks.len() == 1u64
+        let key = pool[picks[0]].id.clone()
+        if i < pool.len() { assert seen.insert(key.clone()) }
+        history.record(key, pool)
+        let reloaded = HighlightHistory.read(history.json())
+        assert reloaded.shown.len() == history.shown.len()
+    }
+    assert pick_highlights(pool, history, 10u64, mut rng).is_empty()
+    let key = pool[0].id.clone()
+    broken.retire(key)
+    broken.retire(key)
+    assert !pick_highlights(pool, broken, 10u64, mut rng).contains(0u64)
+    broken.record(key, pool)
+    broken.record(key, pool)
+    assert broken.shown.len() == 1u64 && broken.shown.get(key)? == 2.0 && broken.retired == [key]
+}

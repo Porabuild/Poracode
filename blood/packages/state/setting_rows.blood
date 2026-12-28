@@ -66,6 +66,10 @@ pub fn SettingsForm.populate(mut form:SettingsForm,c:Connection,settings:Prefere
             form.options("locale","Language",local,[("system","System"),("en","English"),("de","Deutsch"),("es","Español"),("fr","Français"),("ja","日本語"),("ko","한국어"),("pl","Polski"),("pt-BR","Português"),("ru","Русский"),("tr","Türkçe"),("uk","Українська"),("vi","Tiếng Việt"),("zh-CN","中文")])
             form.options("newThreadMode","Default new thread",local,[("page","Page"),("panel","Panel")])
             form.flag("homeScopeEnabled","Home scope",local,true)
+            form.flag("newsLineEnabled","News line",local,true)
+            if local.bool_or("newsLineEnabled",true)??false {
+                form.flag("newsLineActivity","Activity highlights",local,true)
+            }
         }
         "appearance"=>{
             form.options("themeMode","Color scheme",local,[("dark","Dark"),("light","Light"),("system","System")])

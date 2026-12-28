@@ -4,6 +4,7 @@ namespace ui_app
 pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
+    News {event:NewsAction}
     Notify {allow:bool}
     Quick {action:QuickAction}
     QuickMove {x:f32,y:f32}
@@ -157,6 +158,7 @@ pub struct Model {
     pub git_prefs_ui:GitPrefsUi = GitPrefsUi {}
     pub return_page:Page = .Start
     pub releases:state.Releases = state.Releases {}
+    pub news:state.News=state.News {}
     pub meter: Meter = Meter {}
     pub usage_rail:state.UsageRail=state.UsageRail.new()
     pub usage_press:UsagePress=UsagePress {}
@@ -280,6 +282,7 @@ impl ui.App<Msg> for Model {
             s.ports.close(mut s.connection)
         }
         match msg {
+            .News(event)=>s.news_action(event,mut cmds)
             .Ports(event)=>s.port_action(event)
             .Notify(allow)=>if s.surface==.Browser && s.push.visible {
                 if allow {s.push.allow()} else {s.push.dismiss()}
@@ -322,10 +325,7 @@ impl ui.App<Msg> for Model {
                 }
             }
             .Edit { generation, change } => {
-                if generation == s.composer.generation && s.can_edit() {
-                    let _ = s.composer.current.doc.apply(change)
-                    s.composer.current.invalid = false
-                }
+                if generation==s.composer.generation {let _=s.apply_prompt_edit(change)}
             }
             .Media(event)=>s.media_action(event)
             .Voice(event)=>{
@@ -507,6 +507,7 @@ impl ui.App<Msg> for Model {
             }
             .AllProjects => { s.navigation.filter = ""; s.close_navigation() }
             .NewThread => {
+                if !s.quick_drawing {s.news.fresh_visit()}
                 s.close_navigation()
                 let id = s.selected_project.clone()
                 s.draft(id)

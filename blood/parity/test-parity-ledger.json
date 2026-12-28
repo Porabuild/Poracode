@@ -8435,9 +8435,31 @@
         "extends infinitely in 5-item batches while repeating promotions and surfacing trend insights",
         "shows remaining usage percent in the news line when usageDisplayMode is remaining"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["news-line"],
+        "2": ["news-line"],
+        "3": ["news-line"],
+        "4": ["news-line"],
+        "5": ["news-line"],
+        "6": ["news-line"],
+        "7": ["news-line"],
+        "8": ["news-line"],
+        "9": ["news-line"],
+        "10": ["news-line"],
+        "11": ["news-line"],
+        "12": ["news-line"],
+        "13": ["news-line"],
+        "14": ["news-line"],
+        "15": ["news-line"],
+        "16": ["news-line"],
+        "17": ["news-line"],
+        "18": ["news-line"],
+        "19": ["news-line"],
+        "20": ["news-line"],
+        "21": ["news-line"]
+      },
+      "verifiedCases": 21,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/newsLine/featureCatalog.test.ts",
@@ -8452,9 +8474,17 @@
         "respects closing, the showing cap, and the weekly cooldown",
         "leads with a feature a recent release introduced"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["news-feature-catalog"],
+        "2": ["news-feature-catalog"],
+        "3": ["news-feature-catalog"],
+        "4": ["news-feature-catalog"],
+        "5": ["news-feature-catalog"],
+        "6": ["news-feature-catalog"],
+        "7": ["news-feature-catalog"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/newsLine/newsFacts.test.ts",
@@ -8538,9 +8568,11 @@
       "domain": "src/renderer/components/newsLine",
       "digest": "4f1d7ee6e3118b66f793026a6310b7ad1631de7eec7f9dc49c15d9565b4cc9df",
       "cases": ["starts a remount from the settled schedule count"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["news-schedule-cache"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/pdf/openPdfPreview.test.ts",
@@ -21535,9 +21567,13 @@
         "shares one request between concurrent refreshes",
         "re-validates the cache on load and never trusts a future timestamp"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["news-public-feed"],
+        "4": ["news-public-feed"],
+        "5": ["news-public-feed"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/notesStore.test.ts",

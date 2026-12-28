@@ -268,8 +268,8 @@
     {
       "id": "component:newsLine",
       "source": "src/renderer/components/newsLine",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "component:pdf",
@@ -363,88 +363,88 @@
     },
     {
       "id": "discovery:ai-git",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:browser",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:chrome-extension",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:computer-use",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
     },
     {
       "id": "discovery:crews",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:crossagents",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
     },
     {
       "id": "discovery:custom-themes",
       "status": "verified",
-      "proofs": ["custom-theme-editor"]
+      "proofs": ["custom-theme-editor", "news-discovery-routes"]
     },
     {
       "id": "discovery:mcp-servers",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
     },
     {
       "id": "discovery:plugins",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:pull-requests",
       "status": "partial",
-      "proofs": ["review-workspace"]
+      "proofs": ["news-open-destinations", "review-workspace"]
     },
     {
       "id": "discovery:remote-access",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:schedules",
-      "status": "partial",
-      "proofs": ["automation-workspace"]
+      "status": "verified",
+      "proofs": ["automation-workspace", "news-discovery-routes"]
     },
     {
       "id": "discovery:session-import",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:skills",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["news-discovery-routes"]
     },
     {
       "id": "discovery:voice-input",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:workspaces",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["news-open-destinations"]
     },
     {
       "id": "discovery:worktrees",
-      "status": "partial",
-      "proofs": ["worktree-folders"]
+      "status": "verified",
+      "proofs": ["news-discovery-routes", "worktree-folders"]
     },
     {
       "id": "event:agent-status-updated",

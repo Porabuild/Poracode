@@ -95,8 +95,15 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="terminal" {terminal_prefs_content(s,mut v,width);return}
     if d.active=="worktrees" {tree_prefs_content(s,mut v,width);return}
     if d.active=="usage" {usage_prefs_content(s,mut v,width);return}
-    for i in 0..s.form.rows.len() { setting(s,mut v,i,width) }
-    if d.active=="general" {pin_trigger(s,mut v)}
+    for i in 0..s.form.rows.len() {
+        let field=s.form.rows[i].field
+        if field=="newsLineEnabled" || field=="newsLineActivity" {continue}
+        setting(s,mut v,i,width)
+    }
+    if d.active=="general" {
+        pin_trigger(s,mut v)
+        news_preferences(s,mut v)
+    }
     if d.active=="changelog" { release_history(s,mut v);return }
     if d.active=="shortcuts" {
         for i in 0..s.keys.file.len() {
@@ -118,4 +125,27 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
         }
     }
     if d.index(d.active) is .Some(page) && d.pages[page].agent is .Some(i) { agent_options(s,mut v,i) }
+}
+
+priv fn news_preferences(s:Model,mut v:ui.View<Msg>) {
+    let phone=compact(s.surface,v.width())
+    let t=s.theme
+    let revision=s.form.revision
+    v.col("news-preferences",ui.Box {gap:1.0,style:v.style(scoped_surface(s,t))}) {mut v=>
+        for i in 0..s.form.rows.len() {
+            let field=s.form.rows[i]
+            let master=field.field=="newsLineEnabled"
+            if !master && (field.field!="newsLineActivity" || !news_setting(s,"newsLineEnabled")) {continue}
+            let info=if master {"Show updates and tips below the new-thread composer."}
+                else {"Include your streaks, prompt counts, and usage limits in the news line."}
+            let locked=(!s.managed || s.remote_session) &&
+                !(std.json.Cursor.new(s.connection.settings).bool_or(field.field,true)??false)
+            let label=s.catalog.text(field.label)
+            scoped_setting_row(s,mut v,field.field,label,s.catalog.text(info),phone,false) {mut v=>
+                app_switch(s,mut v,"toggle",label,field.checked && !locked,t,
+                    hero.Choice {compact:true,disabled:locked || s.prefs.pending || field.read_only},
+                    .Options(.Commit {index:i,revision,target:0}))
+            }
+        }
+    }
 }

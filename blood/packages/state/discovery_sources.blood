@@ -1,0 +1,228 @@
+namespace state
+
+/// Live inputs for one news-line build. Everything is a pure snapshot from the
+/// adapter; this package performs no IO, telemetry, settings writes or fetches.
+pub struct DiscoveryNewsWorld {
+    pub news_line_enabled: bool = true
+    pub shared_settings_hydrated: bool = true
+    pub activity_enabled: bool = true
+    pub compact_layout: bool = false
+    pub chat_only: bool = false
+    pub usage_display_mode: str = "used"
+    pub disabled_usage_providers: Vec<str> = []
+    pub dismissed_promotions: Vec<str> = []
+    pub app_version: str = ""
+    pub platform: str = "linux"
+    pub browser_client: bool = false
+    pub locale: str = "en"
+    pub keybinding_platform: str = "linux"
+    pub keybindings: Vec<protocol.Shortcut> = []
+    pub releases: Vec<protocol.Release> = []
+    pub feed: Option<protocol.Feed> = .None
+    pub feed_fetched_at: u64 = 0
+    pub feed_failed_at: u64 = 0
+    pub feed_in_flight: bool = false
+    pub context: DiscoveryContext = DiscoveryContext {}
+    pub tokens: Option<protocol.ProfileTokenStats> = .None
+    pub envs: Vec<ProfileEnvSummary> = []
+    pub usage_snapshots: Vec<UsageSnapshotData> = []
+    pub usage_labels: Vec<UsageIdentity> = []
+    pub start_page_hidden: bool = false
+    pub reduced_motion: bool = false
+    pub animation_available: bool = true
+}
+
+pub struct DiscoveryNewsPool {
+    pub sources: NewsSources = NewsSources {}
+    pub items: Vec<DiscoveryNewsItem> = []
+    pub highlights: Vec<DiscoveryHighlightView> = []
+    pub raw_highlights: Vec<ReleaseHighlight> = []
+}
+
+/// The line only mounts when settings are authoritative, it is enabled, and
+/// the layout is neither compact nor chat-only. An opted-out user never
+/// triggers a feed request or history write.
+pub fn discovery_should_show(world: DiscoveryNewsWorld) -> bool {
+    world.news_line_enabled && world.shared_settings_hydrated &&
+        !world.compact_layout && !world.chat_only
+}
+
+pub fn discovery_pool_find(pool: DiscoveryNewsPool, id: str) -> Option<DiscoveryNewsItem> {
+    for item in pool.items {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn discovery_news_entry(item: DiscoveryNewsItem) -> NewsEntry {
+    NewsEntry {
+        id: item.id.clone(), kind: item.kind.clone(), urgent: item.urgent
+        category: item.category.clone(), subject: item.subject.clone(), weight:item.weight
+    }
+}
+
+pub fn discovery_pool_resolve(pool: DiscoveryNewsPool, slots: Vec<NewsSlot>) -> Vec<DiscoveryNewsResolved> {
+    let out: Vec<DiscoveryNewsResolved> = []
+    for slot in slots {
+        if discovery_pool_find(pool, slot.id) is .Some(item) {
+            out.push(DiscoveryNewsResolved { slot_key: slot.key.clone(), item })
+        }
+    }
+    move out
+}
+
+/// Build the complete eligible source pools for one visit. Highlight and
+/// discovery histories are the visit's frozen snapshots; hidden lists and
+/// dismissed promotions apply live.
+pub fn discovery_build_pool(world: DiscoveryNewsWorld, labels: Catalog, visit: DiscoveryNewsVisit, memory: DiscoveryNewsMemory) -> DiscoveryNewsPool {
+    let pool = DiscoveryNewsPool {}
+    if !discovery_should_show(world) { return move pool }
+    let hidden: Vec<str> = []
+    for id in memory.hidden_ids { hidden.push(id.clone()) }
+    for id in memory.session_hidden_ids { if !hidden.contains(id) { hidden.push(id.clone()) } }
+    let seed = visit.seed
+    let started_at = visit.started_at
+    let insights: Vec<NewsEntry> = []
+    let changelog: Vec<NewsEntry> = []
+    let announcements: Vec<NewsEntry> = []
+    let discovery: Vec<NewsEntry> = []
+    let usage: Vec<NewsEntry> = []
+    let tips: Vec<NewsEntry> = []
+    let promotions: Vec<NewsEntry> = []
+
+    // Full changelog highlight pool, newest first, for the expanded card.
+    let raw_pool = highlight_pool(world.releases, world.app_version)
+    for i in 0..raw_pool.len() { pool.highlights.push(discovery_highlight_view(raw_pool[i])) }
+    pool.raw_highlights = raw_pool.clone()
+
+    // Changelog points rotate from the frozen visit history.
+    let highlight_seed: u32 = seed ^ 0x9e3779b9
+    let highlight_rng = NewsRandom { value: highlight_seed }
+    let picked_highlights = pick_highlights(raw_pool, visit.highlight_history, raw_pool.len(), mut highlight_rng)
+    for index in picked_highlights {
+        let item = discovery_changelog_item(raw_pool[index])
+        if hidden.contains(item.id.clone()) { continue }
+        changelog.push(discovery_news_entry(item))
+        pool.items.push(item.clone())
+    }
+
+    // Keyboard tips only while the command has a binding on this platform.
+    let tip_seed: u32 = seed ^ 0x85ebca6b
+    let tip_rng = NewsRandom { value: tip_seed }
+    let tip_rows = discovery_tips()
+    shuffle_news(mut tip_rows, mut tip_rng)
+    for tip in tip_rows {
+        let keys = protocol.command_hint(world.keybindings, tip.command_id, world.keybinding_platform)
+        let id = "tip:${tip.command_id}"
+        if keys.is_empty() || hidden.contains(id.clone()) { continue }
+        let item = DiscoveryNewsItem {
+            id, kind: "tip", category: "tip", subject: tip.command_id.clone(), weight: 1.0
+            icon: "keyboard", tone: "success", text_key: tip.message_key.clone(), tip_keys: keys
+            command_id: tip.command_id.clone()
+            action: .Some(DiscoveryActionView { label_key: "Try it" })
+        }
+        tips.push(discovery_news_entry(item))
+        pool.items.push(item.clone())
+    }
+
+    // Community promotions share opt-out dismissals everywhere.
+    for item in discovery_promotions(world.dismissed_promotions) {
+        promotions.push(discovery_news_entry(item))
+        pool.items.push(item.clone())
+    }
+
+    if world.activity_enabled {
+        if world.context.stats is .Some(core) {
+            let insight_seed: u32 = seed
+            let insight_rng = NewsRandom { value: insight_seed }
+            let cards = profile_insight_cards(core, world.tokens, world.envs, labels)
+            shuffle_news(mut cards, mut insight_rng)
+            for card in cards {
+                if hidden.contains(card.id.clone()) { continue }
+                let weight = std.f64.clamp(card.priority.to_f64() / 55.0, 0.6, 2.0)
+                let item = DiscoveryNewsItem {
+                    id: card.id.clone(), kind: "insight", category: card.category.clone(), subject: card.kind.clone()
+                    weight, icon: card.icon.clone(), tone: card.tone.clone(), badge: card.badge.clone()
+                    text: card.text.clone()
+                    action: .Some(DiscoveryActionView { label_key: "View profile" })
+                }
+                insights.push(discovery_news_entry(item))
+                pool.items.push(item.clone())
+            }
+        }
+        if discovery_usage_fact(world.usage_snapshots, world.disabled_usage_providers,
+            world.usage_labels) is .Some(fact) {
+            let view = discovery_usage_view(fact, world.usage_display_mode, started_at, labels)
+            if !hidden.contains(fact.id.clone()) {
+                let item = DiscoveryNewsItem {
+                    id: fact.id.clone(), kind: "usage", category: "usage", subject: fact.provider_id.clone()
+                    urgent: fact.urgent, weight: 1.0, icon: "gauge", tone: "muted"
+                    usage: .Some(view)
+                    action: .Some(DiscoveryActionView { label_key: "Usage" })
+                }
+                usage.push(discovery_news_entry(item))
+                pool.items.push(item.clone())
+            }
+        }
+    }
+
+    // Feature discovery uses the catalog, frozen visit history and live setup.
+    let catalog = discovery_catalog()
+    let count = catalog.len()
+    let disc_seed: u32 = seed ^ 0x27d4eb2f
+    let disc_rng = NewsRandom { value: disc_seed }
+    let notes = discovery_new_features(world.releases, world.app_version, started_at)
+    let picks = discovery_pick(catalog, world.context, DiscoveryPickOptions {
+        history: visit.discovery_history.clone(), hidden: hidden.clone(), new_features: notes
+        now_ms: started_at, count
+    }, mut disc_rng)
+    for pick in picks {
+        let feature = pick.feature
+        let item = DiscoveryNewsItem {
+            id: "discover:${feature.id}", kind: "discovery", category: "discovery"
+            subject: feature.id.clone(), weight: 1.0, icon: feature.icon.clone(), tone: "accent"
+            text_key: feature.pitch_key.clone(), feature_id: feature.id.clone()
+            action: .Some(DiscoveryActionView { label_key: feature.action_key.clone() })
+        }
+        if pick.new_in is .Some(note) {
+            item.prefix_key = "New in {version}"
+            item.prefix_arg = note.version.clone()
+            item.text = discovery_highlight_headline(note.change)
+            item.label = note.change.label.clone()
+            item.text_key = ""
+            item.weight = 1.6
+        }
+        if hidden.contains(item.id.clone()) { continue }
+        discovery.push(discovery_news_entry(item))
+        pool.items.push(item.clone())
+    }
+
+    // Remote announcements target the visit start, app version, platform,
+    // locale, and live feature-used state.
+    if world.feed is .Some(feed) {
+        let used: Map<str, bool> = Map.new()
+        for feature in discovery_catalog() {
+            used.insert(feature.id.clone(), discovery_feature_used(feature, world.context))
+        }
+        let audience = protocol.Audience {
+            now: started_at.to_i64(), version: world.app_version.clone()
+            platform: discovery_news_platform(world.browser_client, world.platform)
+            locale: world.locale.clone(), used: move used
+        }
+        let lines = feed.select(audience)
+        for line in lines {
+            let item = discovery_announcement_item(line)
+            if hidden.contains(item.id.clone()) { continue }
+            announcements.push(discovery_news_entry(item))
+            pool.items.push(item.clone())
+        }
+    }
+
+    pool.sources = NewsSources { insights, changelog, announcements, discovery, usage, tips, promotions }
+    move pool
+}
+
+/// Seed a fresh visit stream; zero maps to one like the shared stream RNG.
+pub fn discovery_stream_new(seed: u32) -> NewsStream {
+    NewsStream.new(seed)
+}

@@ -32,6 +32,7 @@ pub fn close_surface(handle: u64) -> bool {
 pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
+    s.model.news.advance(now_ns/1000000)
     let dark = s.model.theme.is_dark()
     s.surface.shell.core.theme = hero.kit(s.model.theme)
     let expanding = !s.model.composer.expanded
@@ -40,6 +41,10 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     // An unchanged header already contains the application labels. Never
     // append them twice, and still forward the revised wakeup deadline.
     if !changed || h.quit {return ui.web.write_header(h, mut header)}
+    if s.model.sync_news(s.surface.win.slab.v.vw,now_ns/1000000) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
     if s.model.resume_wide_settings(s.surface.win) {
         invalidate_frame(mut s)
         h=relayout(mut s,now_ns)
@@ -78,7 +83,12 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     }
     s.model.fit_terminal(s.surface.win)
     let old_mic=s.model.composer.microphone_layout
+    let news=s.model.news.revision
     s.model.track_controls(s.surface.win)
+    if news!=s.model.news.revision {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
     if old_mic!=s.model.composer.microphone_layout && (s.model.voice.active() || !s.model.voice.failure.is_empty()) {
         // Expose the record/discard controls only with their current hit
         // boxes, even on the first frame with an additional Send button.

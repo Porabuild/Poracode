@@ -1,0 +1,67 @@
+namespace state
+
+test "newsline history: persisted discovery history is defensive, bounded by schema and round-trips" {
+    assert discovery_history_read("not json").entries.is_empty()
+    assert discovery_history_read("[]").entries.is_empty()
+    assert discovery_history_read(r#"{"a":1,"b":{"count":1},"c":{"count":"x","lastShownAt":2},"d":{"count":2,"lastShownAt":3}}"#).entries.len() == 1u64
+    let parsed = discovery_history_read(r#"{"d":{"count":2,"lastShownAt":3},"x":{"count":1.5,"lastShownAt":4}}"#)
+    assert parsed.entries.len() == 2u64 && parsed.entries.get("d")?.count == 2.0
+    let history = DiscoveryHistory {}
+    assert discovery_history_record(mut history, "crews", 100u64)
+    assert discovery_history_record(mut history, "crews", 200u64)
+    assert !discovery_history_record(mut history, "", 300u64)
+    let entry = history.entries.get("crews")?
+    assert entry.count == 2.0 && entry.last_shown_at == 200.0
+    let serialized = discovery_history_json(history)
+    assert serialized.contains("\"crews\":{\"count\":2,\"lastShownAt\":200}")
+    let roundtrip = discovery_history_read(serialized)
+    let again = roundtrip.entries.get("crews")?
+    assert again.count == entry.count && again.last_shown_at == entry.last_shown_at
+}
+
+test "newsline history: hidden ids keep the last 256 strings and dismissals stay idempotent" {
+    let invalid = discovery_hidden_read("not json")
+    assert invalid.is_empty() && discovery_hidden_read("{}").is_empty()
+    let mixed = discovery_hidden_read(r#"["a",1,null,"b"]"#)
+    assert mixed == ["a", "b"]
+    let hidden = discovery_hidden_read("[]")
+    let added = discovery_hide_id(hidden, "tip:palette.open")
+    assert added == ["tip:palette.open"]
+    assert discovery_hidden_json(added) == "[\"tip:palette.open\"]"
+    assert discovery_hide_id(added, "tip:palette.open") == added
+    let many: Vec<str> = []
+    for i in 0..300u64 { many.push("id-$i") }
+    let raw = std.json.encode(many)
+    let tail = discovery_hidden_read(raw)
+    assert tail.len() == DISCOVERY_MAX_HIDDEN_IDS && tail[0] == "id-${300u64 - DISCOVERY_MAX_HIDDEN_IDS}"
+    assert tail[tail.len() - 1u64] == "id-299"
+    let rolled = discovery_hide_id(tail, "new-id")
+    assert rolled.len() == DISCOVERY_MAX_HIDDEN_IDS && rolled[0] == "id-${301u64 - DISCOVERY_MAX_HIDDEN_IDS}"
+    assert rolled[rolled.len() - 1u64] == "new-id"
+    let session = discovery_hide_session([], "usage:alpha:weekly")
+    assert discovery_hide_session(session, "usage:alpha:weekly") == session
+    let dismissed = discovery_dismiss_promotion([], "github-star")
+    assert dismissed == ["github-star"]
+    assert discovery_dismiss_promotion(dismissed, "github-star") == dismissed
+}
+
+test "newsline history: memory reads each persisted document independently and serializes round-trip" {
+    let memory = discovery_news_memory_from_storage(
+        r#"{"shown":{"v1:abc":1},"retired":["v1:old"]}"#,
+        r#"{"crews":{"count":2,"lastShownAt":50}}"#,
+        r#"["tip:palette.open","remote:x"]"#
+    )
+    assert memory.highlight_history.shown.get("v1:abc")? == 1.0
+    assert memory.highlight_history.retired == ["v1:old"]
+    assert memory.discovery_history.entries.get("crews")?.count == 2.0
+    assert memory.hidden_ids == ["tip:palette.open", "remote:x"]
+    assert memory.session_hidden_ids.is_empty()
+    let broken = discovery_news_memory_from_storage("bad", "bad", "bad")
+    assert broken.highlight_history.shown.is_empty() && broken.discovery_history.entries.is_empty() && broken.hidden_ids.is_empty()
+    assert memory.highlights_json().contains("v1:abc")
+    assert memory.discovery_json().contains("crews")
+    assert memory.hidden_json() == "[\"tip:palette.open\",\"remote:x\"]"
+    assert discovery_history_record(mut memory.discovery_history, "crews", 900u64)
+    let reloaded = discovery_history_read(discovery_history_json(memory.discovery_history))
+    assert reloaded.entries.get("crews")?.count == 3.0 && reloaded.entries.get("crews")?.last_shown_at == 900.0
+}

@@ -33,7 +33,9 @@ pub fn Model.voice_action(mut s:Model, action:VoiceAction) {
         return
     }
     if !s.can_edit() || !s.voice_can_toggle() {return}
-    let _=s.voice.begin(s.connection,s.composer.current.key,s.composer.generation,s.audio)
+    if s.voice.begin(s.connection,s.composer.current.key,s.composer.generation,s.audio) {
+        s.news.device.record("command:composer.start-dictation",s.news.now)
+    }
 }
 
 pub fn Model.take_voice(mut s:Model) -> u64 {

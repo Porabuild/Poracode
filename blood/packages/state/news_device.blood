@@ -1,0 +1,82 @@
+namespace state
+
+/// Only client-local memories go in the news file. The feed cache is
+/// independent so an invalid download can never erase the last good feed.
+pub struct NewsDevice {
+    pub loaded:bool=false
+    pub dirty:bool=false
+    pub cache_dirty:bool=false
+    pub failed:bool=false
+    pub refresh:bool=false
+    pub seed:u32=1
+    pub hints:DiscoverySignals=DiscoverySignals {}
+    pub cache:DiscoveryFeedCache=DiscoveryFeedCache {}
+    pub document:str=""
+    pub pending_promotions:Vec<str>=[]
+    pub external:str=""
+}
+
+priv fn news_value(source:std.json.Cursor,name:str) -> str {
+    protocol.field_json(source,name)??""
+}
+
+pub fn NewsDevice.load(mut d:NewsDevice,mut line:DiscoveryNewsState,raw:str,cache:str,now:u64,seed:u32) {
+    if d.loaded {return}
+    d.seed=seed
+    if !raw.is_empty() && raw.len()<=1048576 {
+        let doc=std.json.Cursor.new(raw)
+        if (doc.u64_or("version",0)??0u64)==1 {
+            line.memory=discovery_news_memory_from_storage(news_value(doc,"highlights"),
+                news_value(doc,"discovery"),news_value(doc,"hidden"))
+            d.hints=discovery_signals_read(news_value(doc,"signals"))
+        }
+    }
+    if !cache.is_empty() && cache.len()<=1048576 {
+        d.cache=discovery_feed_cache_read(cache,now)
+        if d.cache.feed.is_none() {d.cache.fetched_at=0}
+    }
+    d.loaded=true
+}
+
+pub fn NewsDevice.encode(d:NewsDevice,memory:DiscoveryNewsMemory) -> str {
+    let highlights=memory.highlights_json()
+    let history=memory.discovery_json()
+    let hidden=memory.hidden_json()
+    let signals=d.hints.json()
+    "{\"version\":1,\"highlights\":$highlights,\"discovery\":$history,\"hidden\":$hidden,\"signals\":$signals}"
+}
+
+pub fn NewsDevice.record(mut d:NewsDevice,signal:str,now:u64) {
+    if d.loaded && discovery_signal_record(mut d.hints,signal,now) {d.dirty=true}
+}
+
+pub fn NewsDevice.refresh_if_stale(mut d:NewsDevice,now:u64) {
+    if !discovery_feed_should_refresh(d.cache,now,false) {return}
+    d.refresh=true
+    d.cache.in_flight=true
+}
+
+pub fn NewsDevice.complete(mut d:NewsDevice,data:str,now:u64) -> bool {
+    if !d.cache.in_flight {return false}
+    d.refresh=false
+    let doc:Option<str>=if data.len()<=1000000 {discovery_feed_cache_write(data,now)} else {.None}
+    let .Some(trusted)=doc else {
+        d.cache=discovery_feed_complete(d.cache,.Unusable,now)
+        return false
+    }
+    d.cache=discovery_feed_complete(d.cache,.Usable {raw:data.clone()},now)
+    d.document=move trusted
+    d.cache_dirty=true
+    true
+}
+
+pub fn NewsDevice.save_promotion(mut d:NewsDevice,mut c:Connection,mut p:Preferences) {
+    if p.pending || d.pending_promotions.is_empty() || c.phase!=.Live {return}
+    let pending=std.mem.replace(mut d.pending_promotions,[])
+    let previous=strings(std.json.Cursor.new(p.local),"dismissedPromotions")??Vec.new<str>()
+    let next=previous.clone()
+    for id in pending {
+        if !next.contains(id) {next.push(id.clone())}
+    }
+    if next.len()>32 || (next.len()!=previous.len() && !p.start(mut c,"dismissedPromotions",std.json.encode(next))) {d.failed=true}
+}

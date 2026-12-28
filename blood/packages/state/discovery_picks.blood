@@ -1,0 +1,181 @@
+namespace state
+
+pub const DISCOVERY_MAX_SHOWINGS: u64 = 3
+pub const DISCOVERY_COOLDOWN_MS: u64 = 7u64 * 24u64 * 60u64 * 60u64 * 1000u64
+pub const DISCOVERY_NEW_FEATURE_WINDOW_MS: u64 = 30u64 * 24u64 * 60u64 * 60u64 * 1000u64
+
+@derive(Copy)
+pub struct DiscoveryHistoryEntry {
+    pub count: f64 = 0.0
+    pub last_shown_at: f64 = 0.0
+}
+
+pub struct DiscoveryHistory {
+    pub entries: Map<str, DiscoveryHistoryEntry> = Map.new()
+}
+
+/// Parse stored discovery history defensively: only finite numeric count and
+/// lastShownAt entries survive; malformed shapes start over.
+pub fn discovery_history_read(raw: str) -> DiscoveryHistory {
+    let out = DiscoveryHistory {}
+    if raw.is_empty() { return move out }
+    let root = std.json.Cursor.new(raw)
+    let kind = root.kind() catch { std.json.Bad { .. } => return move out }
+    if kind != .Object { return move out }
+    while (root.next_field() catch { std.json.Bad { .. } => return move out }) is .Some(field) {
+        let key = field.key_str() catch { std.json.Bad { .. } => continue }
+        let raw_field = field.value.raw() catch { std.json.Bad { .. } => continue }
+        let entry_text = std.text.from_utf8_slice(raw_field) ?? ""
+        let row = std.json.Cursor.new(entry_text)
+        let count_opt = row.get_field("count") catch { std.json.Bad { .. } => .None }
+        let last_opt = row.get_field("lastShownAt") catch { std.json.Bad { .. } => .None }
+        let .Some(count_field) = count_opt else { continue }
+        let .Some(last_field) = last_opt else { continue }
+        let count = count_field.as_f64() catch { std.json.Bad { .. } => continue }
+        let last = last_field.as_f64() catch { std.json.Bad { .. } => continue }
+        if count.is_finite() && last.is_finite() {
+            out.entries.insert(key, DiscoveryHistoryEntry { count, last_shown_at: last })
+        }
+    }
+    move out
+}
+
+priv fn discovery_json_number(value: f64) -> str {
+    if value.is_finite() && value == std.f64.floor(value) && std.f64.abs(value) < 9007199254740992.0 {
+        return "${value.to_i64()}"
+    }
+    "$value"
+}
+
+pub fn discovery_history_json(history: DiscoveryHistory) -> str {
+    let text = "{"
+    let first = true
+    history.entries.for_each { id, entry =>
+        if !first { text.push(",") }
+        first = false
+        text.push("${std.json.encode(id)}:{\"count\":${discovery_json_number(entry.count)},\"lastShownAt\":${discovery_json_number(entry.last_shown_at)}}")
+    }
+    text.push("}")
+    move text
+}
+
+pub fn discovery_history_record(mut history: DiscoveryHistory, feature_id: str, now_ms: u64) -> bool {
+    if feature_id.is_empty() { return false }
+    let previous = history.entries.lookup(feature_id.clone()) ?? DiscoveryHistoryEntry {}
+    history.entries.insert(feature_id.clone(), DiscoveryHistoryEntry {
+        count: previous.count + 1.0, last_shown_at: now_ms.to_f64()
+    })
+    true
+}
+
+pub struct DiscoveryNewFeature {
+    pub feature_id: str
+    pub version: str
+    pub change: protocol.ReleaseChange
+}
+
+pub struct DiscoveryPick {
+    pub feature: DiscoveryFeature
+    pub new_in: Option<DiscoveryNewFeature> = .None
+}
+
+pub struct DiscoveryPickOptions {
+    pub history: DiscoveryHistory = DiscoveryHistory {}
+    pub hidden: Vec<str> = []
+    pub new_features: Vec<DiscoveryNewFeature> = []
+    pub now_ms: u64 = 0
+    pub count: u64 = 0
+}
+
+/// Date.parse-compatible epoch milliseconds for release dates: a civil
+/// YYYY-MM-DD date is UTC midnight; RFC3339 timestamps use their offset.
+pub fn discovery_date_ms(value: str) -> Option<i64> {
+    if value.is_empty() { return .None }
+    if value.len() == 10u64 {
+        let date = std.time.parse_date(value) catch { std.Malformed { .. } => return .None }
+        return .Some(std.time.days_from_civil(date) * 86400000)
+    }
+    let .Ok(time) = try std.time.parse_rfc3339(value) else { return .None }
+    .Some(time.ns / 1000000)
+}
+
+pub fn discovery_new_feature(notes: Vec<DiscoveryNewFeature>, id: str) -> Option<DiscoveryNewFeature> {
+    for note in notes {
+        if note.feature_id == id { return .Some(note.clone()) }
+    }
+    .None
+}
+
+/// Features introduced by releases at or below the running version dated
+/// within the 30-day new-feature window. Newest release wins per feature and
+/// the first authored change wins within one release.
+pub fn discovery_new_features(releases: Vec<protocol.Release>, current_version: str, now_ms: u64) -> Vec<DiscoveryNewFeature> {
+    let now = now_ms.to_i64()
+    let eligible: Vec<u64> = []
+    for i in 0..releases.len() {
+        let release = releases[i]
+        if protocol.compare_versions(release.version, current_version) > 0 { continue }
+        let .Some(date) = discovery_date_ms(release.date) else { continue }
+        if date > now || now - date > DISCOVERY_NEW_FEATURE_WINDOW_MS.to_i64() { continue }
+        eligible.push(i)
+    }
+    eligible.sort_by { a, b =>
+        let cmp = protocol.compare_versions(releases[a].version, releases[b].version)
+        if cmp > 0 || (cmp == 0 && a < b) { .Less }
+        else if cmp < 0 || (cmp == 0 && a > b) { .Greater }
+        else { .Equal }
+    }
+    let notes: Vec<DiscoveryNewFeature> = []
+    for index in eligible {
+        let release = releases[index]
+        for change in release.changes {
+            if change.feature.is_empty() || !discovery_feature_id_known(change.feature) { continue }
+            let exists = for note in notes {
+                if note.feature_id == change.feature { break true }
+            } else { false }
+            if exists { continue }
+            notes.push(DiscoveryNewFeature {
+                feature_id: change.feature.clone(), version: release.version.clone(), change: change.clone()
+            })
+        }
+    }
+    move notes
+}
+
+/// Pick up to `count` eligible features: relevant, not used, not hidden,
+/// under the showing cap and out of cooldown. New features lead in catalog
+/// order; remaining candidates shuffle for visit variety.
+pub fn discovery_pick(catalog: Vec<DiscoveryFeature>, context: DiscoveryContext, options: DiscoveryPickOptions, mut rng: NewsRandom) -> Vec<DiscoveryPick> {
+    let fresh: Vec<DiscoveryFeature> = []
+    let rest: Vec<DiscoveryFeature> = []
+    let now = options.now_ms.to_f64()
+    let cooldown = DISCOVERY_COOLDOWN_MS.to_f64()
+    for feature in catalog {
+        if options.hidden.contains("discover:${feature.id}") { continue }
+        if !discovery_feature_relevant(feature, context) { continue }
+        if discovery_feature_used(feature, context) { continue }
+        if options.history.entries.lookup(feature.id) is .Some(shown) {
+            if shown.count >= DISCOVERY_MAX_SHOWINGS.to_f64() { continue }
+            if now - shown.last_shown_at < cooldown { continue }
+        }
+        if discovery_new_feature(options.new_features, feature.id) is .Some(_) {
+            fresh.push(feature.clone())
+        } else {
+            rest.push(feature.clone())
+        }
+    }
+    shuffle_news(mut rest, mut rng)
+    let ordered: Vec<DiscoveryFeature> = []
+    for feature in fresh { ordered.push(feature.clone()) }
+    for feature in rest { ordered.push(feature.clone()) }
+    let limit = std.num.min(options.count, ordered.len())
+    let picks: Vec<DiscoveryPick> = []
+    for i in 0..limit {
+        let feature = ordered[i].clone()
+        picks.push(DiscoveryPick {
+            new_in: discovery_new_feature(options.new_features, feature.id),
+            feature
+        })
+    }
+    move picks
+}

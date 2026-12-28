@@ -39,6 +39,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                 model.connection.advance(std.sys.Clock.now()/1000000)
                 model.connection.wall_ms = std.sys.Clock.wall().ns/1000000
                 model.reconcile()
+                if thread.is_empty() && panel.is_empty() {let _=model.sync_news(1440.0,model.connection.clock())}
                 message_times(mut model)
                 let .Some(next) = model.connection.take() else {
                     if selected && open_settings {

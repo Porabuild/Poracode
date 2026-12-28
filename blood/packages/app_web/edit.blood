@@ -163,7 +163,9 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     if s.model.workflow.open || s.model.automations.open || s.model.gh_actions.open ||
         s.model.page==.Draft || s.model.page==.Start {
         for node in mut s.surface.controls {
-            if node.role==7u8 && (node.flags & ui.SELECTABLE)!=0 &&
+            if node.id==ui_app.news_action_id().bits && s.model.news.view.item is .Some(item) && item.highlight.is_some() {
+                node.reserved=node.reserved|8192u16
+            } else if node.role==7u8 && (node.flags & ui.SELECTABLE)!=0 &&
                 ui_app.presentation_tab(ui.Id {bits:node.id}) {
                 node.reserved=node.reserved|8u16
             } else if node.role == 7u8 && node.label_len == 0 && node.value_len > 0 && (node.flags & ui.SELECTABLE)!=0 {

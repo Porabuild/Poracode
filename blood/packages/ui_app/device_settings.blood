@@ -27,6 +27,10 @@ pub fn Model.device_result(mut s:Model,revision:u64,ok:bool,raw:str) {
 }
 
 pub fn Model.take_external_url(mut s:Model) -> str {
+    if !s.news.device.external.is_empty() {
+        let url=std.mem.replace(mut s.news.device.external,"")
+        if protocol.allowed_news_url(url) {return move url}
+    }
     match std.mem.replace(mut s.directory.link,0) {
         1=>"https://poracode.com/privacy"
         2=>"https://poracode.com/support"

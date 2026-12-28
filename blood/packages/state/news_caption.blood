@@ -1,0 +1,65 @@
+namespace state
+
+/// Prepare localized labels at a change of slot, outside the paint path.
+pub struct NewsCaption {
+    pub body:str=""
+    pub prefix:str=""
+    pub action:str=""
+    pub point:str=""
+    pub position:str=""
+    pub spoken:str=""
+}
+
+priv fn news_highlight_key(kind:str) -> str {
+    match kind {"fixed"=>"Fixed in {version}", "improved"=>"Improved in {version}", _=>"New in {version}"}
+}
+
+priv fn news_template(labels:Catalog,item:DiscoveryNewsItem) -> str {
+    let n=item.template_count
+    match item.template_name {
+        "github-stars-milestone"=>{
+            let count=profile_number(n)
+            labels.text("Poracode just passed {count} stars on GitHub").to_owned().replace("{count}",count)
+        }
+        "good-first-issues"=>profile_render(labels,
+            "{issues, plural, one {# good first issue is} other {# good first issues are}} open. Want to contribute?",
+            [("issues","$n")])
+        _=>item.text.clone()
+    }
+}
+
+pub fn news_caption(view:DiscoveryNewsView,labels:Catalog) -> NewsCaption {
+    let .Some(item)=view.item else {return NewsCaption {}}
+    let result=NewsCaption {}
+    if item.highlight is .Some(note) {
+        result.prefix=labels.text(news_highlight_key(note.kind)).to_owned().replace("{version}",note.version)
+    } else if !item.prefix_key.is_empty() {
+        result.prefix=labels.text(item.prefix_key).to_owned().replace("{version}",item.prefix_arg)
+    }
+    if item.usage is .Some(usage) {
+        let amount=labels.text(usage.percent_key).to_owned().replace("{percent}","${usage.display_percent}")
+        result.body="${usage.provider_label} · ${usage.window_label} · $amount"
+        if !usage.reset_countdown.is_empty() {result.body.push(" · ${usage.reset_countdown}")}
+    } else if !item.template_name.is_empty() {result.body=news_template(labels,item)}
+    else if !item.text.is_empty() {result.body=item.text.clone()}
+    else {result.body=labels.text(item.text_key).to_owned()}
+    if item.action is .Some(action) {
+        result.action=if action.label_text.is_empty() {
+            labels.text(action.label_key).to_owned().replace("{0}",action.label_arg)
+        } else {action.label_text.clone()}
+    }
+    if view.card is .Some(card) {
+        let tag=match card.kind {"fixed"=>"Fixed","improved"=>"Improved",_=>"New"}
+        result.point=std.text.upper(labels.text(tag).to_owned())
+        result.position=labels.text(card.point_key).to_owned().replace("{version}",card.version)
+            .replace("{position}","${card.position}").replace("{total}","${card.total}")
+    }
+    let text=""
+    for segment in [result.prefix.clone(),item.label.clone(),result.body.clone(),item.tip_keys.clone(),result.action.clone()] {
+        if segment.is_empty() {continue}
+        if !text.is_empty() {text.push(" ")}
+        text.push(segment)
+    }
+    result.spoken=move text
+    move result
+}

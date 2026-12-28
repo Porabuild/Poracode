@@ -13,7 +13,14 @@ pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
             s.connection.can_call("writeProjectFile") && s.explorer.edit(change)
     }
     if !s.is_prompt(id) && id!=compact_editor() {return false}
+    s.apply_prompt_edit(change)
+}
+
+/// The native editor and browser IME share this commit point. Only a
+/// content edit extends the typing pause.
+fn Model.apply_prompt_edit(mut s:Model,change:ui.FieldChange) -> bool {
     if !s.can_edit() || !s.composer.current.doc.apply(change) {return false}
+    if !s.quick_drawing && !(change.operation is .Select) {s.news.typing()}
     s.composer.current.invalid=false
     true
 }

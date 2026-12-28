@@ -79,6 +79,7 @@ pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
     if s.directory.index(section).is_none() {return}
     if s.page==.Settings && section!=s.directory.active {s.leave_section()}
     if !s.directory.select(section,direct) {return}
+    if s.news.device.loaded {s.news.device.record("settings:$section",s.news.now)}
     s.directory.detail=direct
     s.directory.paired=false
     s.page=.Settings
@@ -94,6 +95,7 @@ pub fn Model.options_action(mut s:Model, action:OptionsAction) {
             let id=s.directory.pages[index].id.clone()
             if s.directory.active!=id {s.leave_section()}
             let _=s.directory.select(id,false)
+            if s.news.device.loaded {s.news.device.record("settings:$id",s.news.now)}
             s.enter_section()
             if id=="changelog" {s.releases.reload=true}
         }

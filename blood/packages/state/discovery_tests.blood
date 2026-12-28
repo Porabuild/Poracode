@@ -1,0 +1,10 @@
+namespace state
+
+test "discovery smoke: catalog covers every surface once and matches shared feature ids" {
+    assert discovery_coverage_complete()
+    let catalog = discovery_catalog_ids()
+    catalog.sort()
+    let shared = discovery_shared_feature_ids()
+    shared.sort()
+    assert catalog == shared
+}

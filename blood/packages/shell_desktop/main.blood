@@ -16,6 +16,10 @@ priv fn launch() -> u8
     let releases=local_value(local_path(install_dir()?,"changelog.json"),8388608)
     if !model.releases.replace(releases) { fail .Install }
     model.releases.boot(APP_VERSION,"")
+    if model.remote_session {
+        let stamp=std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()
+        model.news.load("","",stamp,(stamp&4294967295).to_u32())
+    }
     let icons = std.sys.Fs.read_regular_bounded_nofollow(local_path(install_dir()?, "artwork.json"),1048576)?.to_str()?
     let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(icons)
     let .Some(pack) = installed else { fail .Install }

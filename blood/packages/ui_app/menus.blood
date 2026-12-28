@@ -52,6 +52,7 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
             }
         }
     }
+    if !s.quick_drawing {s.news_focus(scene)}
     s.keys.focus = scene.focused()
     s.keys.input = scene.field_route(s.keys.focus).is_some()
     if s.composer.menu != .Closed { return }

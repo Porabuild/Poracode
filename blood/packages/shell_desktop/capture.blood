@@ -153,10 +153,20 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                 }
             }
         }
+        if shot.scene=="news-line" {
+            // Drive the real visit rather than supplying a prebuilt item.
+            let _=copy.sync_news(size.width.to_f32(),copy.connection.clock())
+            if !copy.news.act(.Pause,copy.news.sequence) {fail .Bootstrap}
+            for _i in 0..96u64 {
+                if copy.news.view.item is .Some(item) && item.id=="tip:palette.open" {break}
+                if !copy.news.act(.Next,copy.news.sequence) {fail .Bootstrap}
+            }
+            if !(copy.news.view.item is .Some(item) && item.id=="tip:palette.open") {fail .Bootstrap}
+        }
         let section=capture_settings_section(shot.scene)
-        if shot.scene.starts_with("settings-") && shot.scene!="settings-appearance" &&
+        if shot.scene.starts_with("settings-") && shot.scene!="settings-appearance" && shot.scene!="settings-general" &&
             section.is_empty() {fail .Install}
-        if shot.scene=="settings" || shot.scene=="settings-appearance" ||
+        if shot.scene=="settings" || shot.scene=="settings-general" || shot.scene=="settings-appearance" ||
             shot.scene=="whats-new" || !section.is_empty() {
             // The paired capture is a second client of the Electron-owned
             // desktop. Include the same machine-specific destinations.
@@ -181,7 +191,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                     std.sys.Fs.write_atomic("${shot.file}.card.png",png.view_of()) catch {std.sys.IoError {..}=>fail .Install}
                 }
             } else if shot.scene=="whats-new" {copy.release_action(.Open)}
-            else if shot.scene=="settings" {copy.open_options("general",false)}
+            else if shot.scene=="settings" || shot.scene=="settings-general" {copy.open_options("general",shot.scene=="settings-general")}
             else if shot.scene=="settings-appearance" {copy.open_options("appearance",false)}
             if !section.is_empty() && !capture_section_active(copy,section) {fail .Bootstrap}
             if copy.theme.is_dark()!=dark {fail .Bootstrap}

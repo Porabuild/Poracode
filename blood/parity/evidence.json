@@ -15680,5 +15680,274 @@
         "cases": [66, 67, 68, 72, 91, 92, 93, 94, 96, 97, 98]
       }
     }
+  },
+  "news-feature-catalog": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/discovery_catalog.blood",
+      "packages/state/discovery_context.blood",
+      "packages/state/discovery_coverage.blood",
+      "packages/state/discovery_picks.blood",
+      "packages/state/discovery_signals.blood"
+    ],
+    "checks": [
+      "packages/state/discovery_catalog_tests.blood#feature catalog property",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: decides whether to promote every surface exactly once",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: does not list removed surfaces",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: has exactly one catalog entry per shared feature id",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: leads with a feature a recent release introduced",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: only suggests what fits the setup",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: open declarations",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: respects closing, the showing cap, and the weekly cooldown",
+      "packages/state/discovery_catalog_tests.blood#feature catalog: skips features already used or opened",
+      "packages/state/discovery_catalog_tests.blood#feature discovery context: mcp",
+      "packages/state/discovery_catalog_tests.blood#feature discovery signals: allowlist"
+    ],
+    "suites": {
+      "src/renderer/components/newsLine/featureCatalog.test.ts": {
+        "digest": "b24bc9a6f0dc3d1ff4d33a42797e8ab1b89e06b11a431b54cf6586e6f8f732a2",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "news-schedule-cache": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/news.js",
+      "packages/app_web/news.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/state/discovery_context.blood",
+      "packages/state/news_caption.blood",
+      "packages/state/news_device.blood",
+      "packages/state/news_line.blood",
+      "packages/state/news_sources.blood",
+      "packages/state/news_stream.blood",
+      "packages/state/playlist.blood",
+      "packages/ui_app/news.blood",
+      "packages/ui_app/news_view.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/ui_app/workflow.blood"
+    ],
+    "checks": [
+      "packages/state/discovery_catalog_tests.blood#useFeatureContext: starts a remount from the settled schedule count",
+      "tests/news.test.mjs#a disabled line never mounts",
+      "tests/news.test.mjs#compact web defers the feed"
+    ],
+    "suites": {
+      "src/renderer/components/newsLine/useFeatureContext.test.ts": {
+        "digest": "4f1d7ee6e3118b66f793026a6310b7ad1631de7eec7f9dc49c15d9565b4cc9df",
+        "cases": [1]
+      }
+    }
+  },
+  "news-line": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/news.js",
+      "packages/app_web/news.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/state/discovery_catalog.blood",
+      "packages/state/discovery_context.blood",
+      "packages/state/discovery_feed.blood",
+      "packages/state/discovery_history.blood",
+      "packages/state/discovery_items.blood",
+      "packages/state/discovery_news_actions.blood",
+      "packages/state/discovery_news_controller.blood",
+      "packages/state/discovery_news_types.blood",
+      "packages/state/discovery_news_view.blood",
+      "packages/state/discovery_picks.blood",
+      "packages/state/discovery_signals.blood",
+      "packages/state/discovery_sources.blood",
+      "packages/state/news_caption.blood",
+      "packages/state/news_device.blood",
+      "packages/state/news_line.blood",
+      "packages/state/news_sources.blood",
+      "packages/state/news_stream.blood",
+      "packages/state/playlist.blood",
+      "packages/state/profile_insights.blood",
+      "packages/state/usage_prefs_format.blood",
+      "packages/ui_app/news.blood",
+      "packages/ui_app/news_view.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/ui_app/workflow.blood"
+    ],
+    "checks": [
+      "packages/state/discovery_news_basic_tests.blood#newsline: aria live only announces while rotation is stopped",
+      "packages/state/discovery_news_basic_tests.blood#newsline: gives the creator promotion the regular interval",
+      "packages/state/discovery_news_basic_tests.blood#newsline: leaves out personal stats when activity highlights are off",
+      "packages/state/discovery_news_basic_tests.blood#newsline: pauses for a while after a keystroke in the draft's composer",
+      "packages/state/discovery_news_basic_tests.blood#newsline: promotes star differently, opens URLs in the system browser and hides everywhere",
+      "packages/state/discovery_news_basic_tests.blood#newsline: returns focus to the trigger when the release note card closes",
+      "packages/state/discovery_news_basic_tests.blood#newsline: rotates on a timer and stops while paused",
+      "packages/state/discovery_news_basic_tests.blood#newsline: runs a tip's command and remembers a closed tip on this device",
+      "packages/state/discovery_news_basic_tests.blood#newsline: shows an activity insight and opens Profile from it",
+      "packages/state/discovery_news_basic_tests.blood#newsline: shows the short headline, expands the point, and steps to the next one",
+      "packages/state/discovery_news_basic_tests.blood#newsline: suggests an unused feature and stops once it is opened",
+      "packages/state/discovery_news_flow_tests.blood#newsline: counts each showing once per visit across remounts",
+      "packages/state/discovery_news_flow_tests.blood#newsline: extends infinitely in 5-item batches while repeating promotions and surfacing trend insights",
+      "packages/state/discovery_news_flow_tests.blood#newsline: keeps the user's pause across a remount within the visit",
+      "packages/state/discovery_news_flow_tests.blood#newsline: opens announcement URLs in the system browser and hides them",
+      "packages/state/discovery_news_flow_tests.blood#newsline: resumes the item on screen without replaying its entrance when remounted within a visit",
+      "packages/state/discovery_news_flow_tests.blood#newsline: shows remaining usage percent in the news line when usageDisplayMode is remaining",
+      "packages/state/discovery_news_flow_tests.blood#newsline: shows remote announcements, opens their feature, and hides them afterwards",
+      "packages/state/discovery_news_flow_tests.blood#newsline: shows the next item with one entrance when the resumed item is gone",
+      "packages/state/discovery_news_flow_tests.blood#newsline: starts a fresh rotation for a new visit",
+      "packages/state/discovery_playlist_tests.blood#a fractional news weight",
+      "packages/ui_app/news_actions_tests.blood#a keyboard tip dispatches",
+      "packages/ui_app/news_actions_tests.blood#a promotion is consumed",
+      "packages/ui_app/news_actions_tests.blood#discovery settings actions",
+      "packages/ui_app/news_actions_tests.blood#news usage renders",
+      "packages/ui_app/news_actions_tests.blood#personal activity routes",
+      "packages/ui_app/news_tests.blood#news deadlines advance once",
+      "packages/ui_app/news_tests.blood#news waits for hydration",
+      "packages/ui_app/news_tests.blood#preference and network errors",
+      "packages/ui_app/news_tests.blood#release points expand",
+      "packages/ui_app/news_tests.blood#the news line leaves the composer",
+      "tests/news.test.mjs#General controls the draft news",
+      "tests/news.test.mjs#News is polite only during",
+      "tests/news.test.mjs#a disabled line never mounts",
+      "tests/news.test.mjs#a pointer over the news text",
+      "tests/news.test.mjs#a public feature action",
+      "tests/news.test.mjs#compact web defers the feed",
+      "tests/news.test.mjs#release details are an inline"
+    ],
+    "suites": {
+      "src/renderer/components/newsLine/NewsLine.test.tsx": {
+        "digest": "3ad7d74c74f674ffbaff74b2caef91515fbf5cd230c68139c8be99b08b973de5",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+      }
+    }
+  },
+  "news-public-feed": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/discovery_feed.blood",
+      "packages/app_web/browser/news.js",
+      "packages/state/news_device.blood",
+      "packages/protocol/announcements.blood"
+    ],
+    "checks": [
+      "packages/state/discovery_feed_tests.blood#newsline feed: cache revalidation",
+      "packages/state/discovery_feed_tests.blood#newsline feed: refresh throttle",
+      "packages/ui_app/news_tests.blood#preference and network errors",
+      "tests/news.test.mjs#the public feed caches",
+      "tests/news.test.mjs#compact web defers"
+    ],
+    "suites": {
+      "src/renderer/state/newsFeedStore.test.ts": {
+        "digest": "bd599a2908298d2ea53faa8b2969c8009e053e992eb6e3956aad7389847368fb",
+        "cases": [2, 4, 5]
+      }
+    }
+  },
+  "news-discovery-routes": {
+    "complete": true,
+    "features": [
+      "discovery:skills",
+      "discovery:custom-themes",
+      "discovery:mcp-servers",
+      "discovery:worktrees",
+      "discovery:computer-use",
+      "discovery:crossagents",
+      "discovery:schedules"
+    ],
+    "implementation": [
+      "packages/state/news_line.blood",
+      "packages/state/news_caption.blood",
+      "packages/state/news_device.blood",
+      "packages/state/news_sources.blood",
+      "packages/state/playlist.blood",
+      "packages/state/news_stream.blood",
+      "packages/ui_app/news.blood",
+      "packages/ui_app/news_view.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/app_web/news.blood",
+      "packages/app_web/browser/news.js",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/state/discovery_catalog.blood",
+      "packages/state/discovery_context.blood",
+      "packages/state/discovery_picks.blood",
+      "packages/state/discovery_signals.blood"
+    ],
+    "checks": [
+      "packages/state/discovery_catalog_tests.blood#feature catalog: open declarations",
+      "packages/state/discovery_catalog_tests.blood#feature discovery signals: allowlist",
+      "packages/state/discovery_catalog_tests.blood#feature discovery context: mcp",
+      "packages/state/discovery_catalog_tests.blood#feature catalog property",
+      "tests/news.test.mjs#a disabled line never mounts",
+      "tests/news.test.mjs#compact web defers the feed",
+      "tests/news.test.mjs#News is polite only during",
+      "tests/news.test.mjs#a pointer over the news text",
+      "tests/news.test.mjs#General controls the draft news",
+      "tests/news.test.mjs#release details are an inline",
+      "tests/news.test.mjs#a public feature action",
+      "packages/ui_app/news_actions_tests.blood#discovery settings actions",
+      "packages/ui_app/news_actions_tests.blood#personal activity routes",
+      "packages/ui_app/news_actions_tests.blood#news usage renders",
+      "packages/ui_app/news_actions_tests.blood#a keyboard tip dispatches",
+      "packages/ui_app/news_actions_tests.blood#a promotion is consumed"
+    ]
+  },
+  "news-open-destinations": {
+    "complete": false,
+    "features": [
+      "component:newsLine",
+      "discovery:ai-git",
+      "discovery:browser",
+      "discovery:chrome-extension",
+      "discovery:crews",
+      "discovery:plugins",
+      "discovery:pull-requests",
+      "discovery:remote-access",
+      "discovery:session-import",
+      "discovery:voice-input",
+      "discovery:workspaces"
+    ],
+    "implementation": [
+      "packages/state/news_line.blood",
+      "packages/state/news_caption.blood",
+      "packages/state/news_device.blood",
+      "packages/state/news_sources.blood",
+      "packages/state/playlist.blood",
+      "packages/state/news_stream.blood",
+      "packages/ui_app/news.blood",
+      "packages/ui_app/news_view.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/app_web/news.blood",
+      "packages/app_web/browser/news.js",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/state/discovery_catalog.blood",
+      "packages/state/discovery_context.blood",
+      "packages/state/discovery_picks.blood",
+      "packages/state/discovery_signals.blood"
+    ],
+    "checks": [
+      "packages/state/discovery_catalog_tests.blood#feature catalog: open declarations",
+      "packages/state/discovery_catalog_tests.blood#feature discovery signals: allowlist",
+      "packages/state/discovery_catalog_tests.blood#feature discovery context: mcp",
+      "packages/state/discovery_catalog_tests.blood#feature catalog property",
+      "tests/news.test.mjs#a disabled line never mounts",
+      "tests/news.test.mjs#compact web defers the feed",
+      "tests/news.test.mjs#News is polite only during",
+      "tests/news.test.mjs#a pointer over the news text",
+      "tests/news.test.mjs#General controls the draft news",
+      "tests/news.test.mjs#release details are an inline",
+      "tests/news.test.mjs#a public feature action",
+      "packages/ui_app/news_actions_tests.blood#discovery settings actions",
+      "packages/ui_app/news_actions_tests.blood#personal activity routes",
+      "packages/ui_app/news_actions_tests.blood#news usage renders",
+      "packages/ui_app/news_actions_tests.blood#a keyboard tip dispatches",
+      "packages/ui_app/news_actions_tests.blood#a promotion is consumed"
+    ]
   }
 }

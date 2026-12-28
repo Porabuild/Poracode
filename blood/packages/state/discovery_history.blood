@@ -1,0 +1,89 @@
+namespace state
+
+pub const DISCOVERY_HIGHLIGHTS_KEY: str = "poracode-newsline-highlights"
+pub const DISCOVERY_HIDDEN_KEY: str = "poracode-newsline-hidden"
+pub const DISCOVERY_DISCOVERY_KEY: str = "poracode-newsline-discovery"
+pub const DISCOVERY_FEED_CACHE_KEY: str = "poracode-news-feed-cache"
+pub const DISCOVERY_MAX_HIDDEN_IDS: u64 = 256
+
+/// Device-local memory owned by the news line. Highlight and discovery
+/// histories freeze at visit start; hidden lists apply live.
+pub struct DiscoveryNewsMemory {
+    pub highlight_history: HighlightHistory = HighlightHistory {}
+    pub discovery_history: DiscoveryHistory = DiscoveryHistory {}
+    pub hidden_ids: Vec<str> = []
+    pub session_hidden_ids: Vec<str> = []
+}
+
+/// Parse all persisted news-line memory defensively. Invalid documents start
+/// from the corresponding empty value without discarding valid siblings.
+pub fn discovery_news_memory_from_storage(highlights_raw: str, discovery_raw: str, hidden_raw: str) -> DiscoveryNewsMemory {
+    DiscoveryNewsMemory {
+        highlight_history: HighlightHistory.read(highlights_raw)
+        discovery_history: discovery_history_read(discovery_raw)
+        hidden_ids: discovery_hidden_read(hidden_raw)
+        session_hidden_ids: []
+    }
+}
+
+pub fn DiscoveryNewsMemory.highlights_json(memory: DiscoveryNewsMemory) -> str {
+    memory.highlight_history.json()
+}
+
+pub fn DiscoveryNewsMemory.discovery_json(memory: DiscoveryNewsMemory) -> str {
+    discovery_history_json(memory.discovery_history)
+}
+
+pub fn DiscoveryNewsMemory.hidden_json(memory: DiscoveryNewsMemory) -> str {
+    std.json.encode(memory.hidden_ids)
+}
+
+/// Keep only string entries and at most the last 256 device-hidden ids.
+pub fn discovery_hidden_read(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.is_empty() { return move out }
+    let root = std.json.Cursor.new(raw)
+    let kind = root.kind() catch { std.json.Bad { .. } => return move out }
+    if kind != .Array { return move out }
+    while (root.next_elem() catch { std.json.Bad { .. } => break }) is .Some(item) {
+        if (try item.as_str()) is .Ok(value) { out.push(value.clone()) }
+    }
+    if out.len() > DISCOVERY_MAX_HIDDEN_IDS {
+        let start = out.len() - DISCOVERY_MAX_HIDDEN_IDS
+        let tail: Vec<str> = []
+        for i in start..out.len() { tail.push(out[i].clone()) }
+        return move tail
+    }
+    move out
+}
+
+pub fn discovery_hidden_json(hidden: Vec<str>) -> str {
+    std.json.encode(hidden)
+}
+
+/// Device-local hide for tips, insights, features and remote items. Bounded to
+/// the newest 256 ids; hiding an existing id is a no-op.
+pub fn discovery_hide_id(hidden: Vec<str>, id: str) -> Vec<str> {
+    if id.is_empty() || hidden.contains(id) { return hidden.clone() }
+    let out: Vec<str> = []
+    let start = if hidden.len() >= DISCOVERY_MAX_HIDDEN_IDS { hidden.len() - DISCOVERY_MAX_HIDDEN_IDS + 1u64 } else { 0u64 }
+    for i in start..hidden.len() { out.push(hidden[i].clone()) }
+    out.push(id.clone())
+    move out
+}
+
+/// Session-only hide (usage limits and dismissed changelog points).
+pub fn discovery_hide_session(session: Vec<str>, id: str) -> Vec<str> {
+    if id.is_empty() || session.contains(id) { return session.clone() }
+    let out = session.clone()
+    out.push(id.clone())
+    move out
+}
+
+/// Shared promotion dismissal list; idempotent, preserves insertion order.
+pub fn discovery_dismiss_promotion(dismissed: Vec<str>, id: str) -> Vec<str> {
+    if id.is_empty() || dismissed.contains(id) { return dismissed.clone() }
+    let out = dismissed.clone()
+    out.push(id.clone())
+    move out
+}

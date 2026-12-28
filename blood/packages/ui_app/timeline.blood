@@ -120,14 +120,20 @@ pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
     if !draft { timeline(s, mut v, width, inset) }
     v.col("stage", ui.Box {
         h: if draft { .Fill } else { .Hug }, align: .Center, justify: .Center
-        gap: 6.0, pad: ui.Insets { bottom: if small { 12.0 } else if !draft { 8.0 } else if s.git.repo.snapshot.status.repo { 0.0 } else { 28.0 } }
+        gap: 6.0, pad: ui.Insets { bottom: if small { 12.0 } else if !draft { 8.0 } else { 0.0 } }
     }) { mut v =>
         if !draft {
             if small { phone_chat(s, mut v, width); return }
             if !s.git.visible { change_dock(s, mut v, width, false) }
         }
+        let full=draft && !small && !s.quick_drawing
+        if full {v.spacer("upper",.Fixed(width),.Fill)}
         composer(s, mut v, width, draft)
-        if draft { branch_strip(s, mut v, width) }
+        // The asynchronous Git snapshot must not move either the launch
+        // controls or the news line while a pointer is already in flight.
+        if full && !s.git.repo.snapshot.status.repo {v.spacer("branch-room",.Fixed(width),.Fixed(26.0))}
+        else if draft { branch_strip(s, mut v, width) }
+        if full {news_line(s,mut v,width)}
     }
 }
 

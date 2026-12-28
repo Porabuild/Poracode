@@ -34,11 +34,15 @@ pub fn device_zone(handle:u64,bytes:[u8]) -> bool {
 }
 
 @export("poracode_visibility")
-pub fn visibility(handle: u64, visible: bool) -> bool {
+pub fn visibility(handle: u64, visible: bool, clock:u64) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    let before=s.model.news.revision
+    s.model.news.advance(clock)
+    s.model.news.visibility(visible)
+    if before!=s.model.news.revision {invalidate_frame(mut s)}
     s.model.set_gh_actions_hidden(!visible)
-    s.model.connection.browser_visibility(visible)
+    s.model.connection.browser_visibility(visible) || before!=s.model.news.revision
 }
 
 @export("poracode_artwork")
@@ -88,8 +92,9 @@ pub fn tick_reads(handle:u64,now_ms:u64) {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
     defer { std.hot.box_put<State>(handle,move s) }
     let revision=s.model.pullreq.revision
+    let news=s.model.news.revision
     s.model.tick_reads(now_ms)
-    if revision!=s.model.pullreq.revision {invalidate_frame(mut s)}
+    if news!=s.model.news.revision || revision!=s.model.pullreq.revision {invalidate_frame(mut s)}
 }
 
 @export("poracode_next")

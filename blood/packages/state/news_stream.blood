@@ -90,7 +90,7 @@ priv fn penalty(entry:NewsEntry,previous:Vec<NewsSlot>,from:u64) -> f64 {
     cost+=recent.to_f64()*1.4
     cost+=category.to_f64()*2.4
     cost+=subject.to_f64()*3.0
-    cost-std.f64.clamp(entry.weight.to_f64(),0.5,2.0)*0.6
+    cost-std.f64.clamp(entry.weight,0.5,2.0)*0.6
 }
 
 priv fn choose_entry(entries:Vec<NewsEntry>,promo:bool,visit:Visit,slots:Vec<NewsSlot>,from:u64,mut rng:NewsRandom) -> u64 {

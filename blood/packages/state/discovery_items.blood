@@ -1,0 +1,248 @@
+namespace state
+
+pub struct DiscoveryHighlightView {
+    pub id: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+    pub label: str = ""
+    pub text: str = ""
+    pub headline: str = ""
+    pub position: u64 = 0
+    pub total: u64 = 0
+    pub feature: str = ""
+}
+
+pub struct DiscoveryUsageView {
+    pub id: str = ""
+    pub provider_id: str = ""
+    pub provider_label: str = ""
+    pub window_id: str = ""
+    pub window_label: str = ""
+    pub used_percent: f64 = 0.0
+    pub display_percent: u64 = 0
+    pub display_mode: str = "used"
+    pub urgent: bool = false
+    pub percent_key: str = "{percent}% used"
+    pub reset_countdown: str = ""
+}
+
+pub struct DiscoveryActionView {
+    pub label_key: str = ""
+    pub label_arg: str = ""
+    pub label_text: str = ""
+    pub emphasis: bool = false
+    pub external: bool = false
+    pub leading_icon: str = ""
+    pub expanded: bool = false
+}
+
+pub struct DiscoveryNewsItem {
+    pub id: str = ""
+    pub kind: str = ""
+    pub category: str = ""
+    pub subject: str = ""
+    pub urgent: bool = false
+    pub weight: f64 = 1.0
+    pub icon: str = ""
+    pub tone: str = ""
+    pub badge: str = ""
+    pub text: str = ""
+    pub text_key: str = ""
+    pub prefix_key: str = ""
+    pub prefix_arg: str = ""
+    pub label: str = ""
+    pub tip_keys: str = ""
+    pub command_id: str = ""
+    pub feature_id: str = ""
+    pub promotion_id: str = ""
+    pub remote_id: str = ""
+    pub template_name: str = ""
+    pub template_count: u64 = 0
+    pub remote_action_kind: str = ""
+    pub remote_action_destination: str = ""
+    pub long_dwell: bool = false
+    pub rotation_ms: u64 = DISCOVERY_NEWS_ROTATE_MS
+    pub action: Option<DiscoveryActionView> = .None
+    pub highlight: Option<DiscoveryHighlightView> = .None
+    pub usage: Option<DiscoveryUsageView> = .None
+}
+
+pub struct DiscoveryTip {
+    pub command_id: str
+    pub message_key: str
+}
+
+/// Keyboard tips with their exact catalog message keys.
+pub fn discovery_tips() -> Vec<DiscoveryTip> {
+    [
+        DiscoveryTip { command_id: "palette.open", message_key: "Run any command from the command palette" },
+        DiscoveryTip { command_id: "files.open", message_key: "Jump to any file in your project" },
+        DiscoveryTip { command_id: "thread.new.panel", message_key: "Open a new thread side by side" },
+        DiscoveryTip { command_id: "terminal.toggle", message_key: "Show or hide the terminal panel" },
+        DiscoveryTip { command_id: "git.open", message_key: "Review your changes in the Git panel" },
+        DiscoveryTip { command_id: "browser.toggle", message_key: "Open the built-in browser next to your chat" }
+    ]
+}
+
+pub fn discovery_promotion_ids() -> Vec<str> {
+    ["github-star", "x-poracode", "x-creator"]
+}
+
+pub fn discovery_promotion_url(id: str) -> str {
+    match id {
+        "github-star" => "https://github.com/Porabuild/Poracode"
+        "x-poracode" => "https://x.com/poracode"
+        "x-creator" => "https://x.com/serg_vecher"
+        _ => ""
+    }
+}
+
+pub fn discovery_promotion_long_dwell(id: str) -> bool {
+    id == "github-star" || id == "x-poracode"
+}
+
+/// Community promotions in canonical order, excluding shared dismissals.
+pub fn discovery_promotions(dismissed: Vec<str>) -> Vec<DiscoveryNewsItem> {
+    let out: Vec<DiscoveryNewsItem> = []
+    for id in discovery_promotion_ids() {
+        if dismissed.contains(id) { continue }
+        let title_key = if id == "github-star" { "Enjoying Poracode? A star helps others find it" }
+            else if id == "x-poracode" { "Release notes and tips, first on X" }
+            else { "Behind the scenes from the person building Poracode" }
+        let label_key = if id == "github-star" { "Star on GitHub" } else { "Follow {0}" }
+        let label_arg = if id == "x-poracode" { "@poracode" }
+            else if id == "x-creator" { "@serg_vecher" } else { "" }
+        let icon = if id == "github-star" { "github" } else { "x" }
+        let long_dwell = discovery_promotion_long_dwell(id)
+        out.push(DiscoveryNewsItem {
+            id: "promotion:${id}", kind: "promotion", category: "promotion", subject: id.clone()
+            weight: 1.0, icon, tone: "foreground", text_key: title_key, promotion_id: id.clone()
+            long_dwell, rotation_ms: if long_dwell { DISCOVERY_NEWS_LONG_DWELL_MS } else { DISCOVERY_NEWS_ROTATE_MS }
+            action: .Some(DiscoveryActionView {
+                label_key, label_arg, emphasis: true, external: id != "github-star"
+                leading_icon: if id == "github-star" { "star" } else { "" }
+            })
+        })
+    }
+    move out
+}
+
+pub fn discovery_highlight_headline(change: protocol.ReleaseChange) -> str {
+    let trimmed = change.headline.trim()
+    if !trimmed.is_empty() { return trimmed.clone() }
+    change.text.clone()
+}
+
+pub fn discovery_highlight_view(highlight: ReleaseHighlight) -> DiscoveryHighlightView {
+    let change = highlight.change
+    DiscoveryHighlightView {
+        id: highlight.id.clone(), version: highlight.version.clone(), kind: change.kind.clone()
+        label: change.label.clone(), text: change.text.clone(), headline: discovery_highlight_headline(change)
+        position: highlight.position, total: highlight.total, feature: change.feature.clone()
+    }
+}
+
+pub fn discovery_changelog_item(highlight: ReleaseHighlight) -> DiscoveryNewsItem {
+    let view = discovery_highlight_view(highlight)
+    let icon = if view.kind == "added" { "plus" } else if view.kind == "improved" { "arrow-up" } else { "wrench" }
+    let tone = if view.kind == "added" { "success" } else if view.kind == "improved" { "accent" } else { "muted" }
+    DiscoveryNewsItem {
+        id: "changelog:${view.id}", kind: "changelog", category: view.kind.clone(), subject: view.version.clone()
+        weight: 1.0, icon, tone, text: view.headline.clone(), label: view.label.clone()
+        highlight: .Some(view)
+        action: .Some(DiscoveryActionView { label_key: "Show me" })
+    }
+}
+
+pub fn discovery_external_route(url: str, browser_client: bool) -> Option<DiscoveryNewsEffect> {
+    if !protocol.allowed_news_url(url) { return .None }
+    .Some(.OpenExternal { url: url.clone(), browser_client })
+}
+
+pub struct DiscoveryUsageFact {
+    pub id: str
+    pub provider_id: str
+    pub provider_label: str
+    pub window: UsageWindowData
+    pub urgent: bool
+}
+
+priv fn discovery_usage_label(labels: Vec<UsageIdentity>, id: str) -> Option<str> {
+    for item in labels {
+        if item.id == id { return .Some(item.label.clone()) }
+    }
+    .None
+}
+
+/// Most-used valid usage window across enabled providers at or above half;
+/// at or above 80% is urgent. Labels come from the host-declared provider list.
+pub fn discovery_usage_fact(snapshots: Vec<UsageSnapshotData>, disabled: Vec<str>, labels: Vec<UsageIdentity>) -> Option<DiscoveryUsageFact> {
+    let result: Option<DiscoveryUsageFact> = .None
+    let best = 0.0f64
+    for snapshot in snapshots {
+        if snapshot.status != "ok" || disabled.contains(snapshot.provider_id) { continue }
+        let .Some(label) = discovery_usage_label(labels, snapshot.provider_id) else { continue }
+        for window in snapshot.windows {
+            if window.used_percent < 50.0 || window.used_percent <= best { continue }
+            best = window.used_percent
+            result = .Some(DiscoveryUsageFact {
+                id: "usage:${snapshot.provider_id}:${window.id}", provider_id: snapshot.provider_id.clone()
+                provider_label: label.clone(), window: window.clone(), urgent: best >= 80.0
+            })
+        }
+    }
+    move result
+}
+
+pub fn discovery_usage_view(fact: DiscoveryUsageFact, display_mode: str, now_ms: u64, labels: Catalog) -> DiscoveryUsageView {
+    let mode = if display_mode == "remaining" { "remaining" } else { "used" }
+    let percent = usage_display_percent(fact.window.used_percent, mode)
+    let countdown = usage_reset_countdown(fact.window.resets_at, now_ms)
+    DiscoveryUsageView {
+        id: fact.id.clone(), provider_id: fact.provider_id.clone(), provider_label: fact.provider_label.clone()
+        window_id: fact.window.id.clone(), window_label: usage_window_label(fact.window, labels)
+        used_percent: fact.window.used_percent, display_percent: percent, display_mode: mode.clone()
+        urgent: fact.urgent
+        percent_key: if mode == "remaining" { "{percent}% left" } else { "{percent}% used" }
+        reset_countdown: if countdown == "now" { "" } else { countdown }
+    }
+}
+
+/// Build one remote announcement item. Returns none for a feature action whose
+/// feature id is unknown to this app; such a row has no action and is dropped
+/// by the adapter only when the feed parser did not already reject it.
+pub fn discovery_announcement_item(line: protocol.NewsLine) -> DiscoveryNewsItem {
+    let item = DiscoveryNewsItem {
+        id: "remote:${line.id}", kind: "announcement", category: line.kind.clone(), subject: line.id.clone()
+        weight: 1.5, remote_id: line.id.clone(), text: line.text.clone()
+        template_name: line.template.clone(), template_count: line.count
+    }
+    if !line.template.is_empty() {
+        item.icon = if line.template == "github-stars-milestone" { "star" } else { "megaphone" }
+        item.tone = if line.template == "github-stars-milestone" { "warning" } else { "accent" }
+    } else if line.kind == "community" {
+        item.icon = "heart"
+        item.tone = "success"
+    } else {
+        item.icon = "megaphone"
+        item.tone = "accent"
+    }
+    let action = line.action
+    item.remote_action_kind = action.kind.clone()
+    item.remote_action_destination = action.destination.clone()
+    if action.kind == "url" {
+        let caption = if line.caption.is_empty() { "" } else { line.caption.clone() }
+        item.action = .Some(DiscoveryActionView {
+            label_text: caption.clone(), label_key: if caption.is_empty() { "Open" } else { "" }
+            external: true
+        })
+    } else if action.kind == "whats-new" {
+        item.action = .Some(DiscoveryActionView { label_key: "What's New" })
+    } else if action.kind == "feature" {
+        if discovery_find_feature(action.destination) is .Some(feature) {
+            item.feature_id = feature.id.clone()
+            item.action = .Some(DiscoveryActionView { label_key: feature.action_key.clone() })
+        }
+    }
+    move item
+}

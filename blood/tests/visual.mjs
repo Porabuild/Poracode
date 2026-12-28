@@ -124,7 +124,7 @@ function settingsTarget(scene) {
       hint: "Theme and chat font size",
       control: "System",
     };
-  if (scene === "settings")
+  if (scene === "settings" || scene === "settings-general")
     return {
       id: "general",
       label: "General",
@@ -588,6 +588,35 @@ async function readyEditor(page, reference, panel = null) {
   }
 }
 
+// Pause and select the same real shortcut on both implementations. The
+// underlying visit is random, and can never be made deterministic by
+// seeding just the project database.
+async function newsTip(page) {
+  const region = page.getByRole("region", { name: "News", exact: true });
+  await region.waitFor({ state: "attached", timeout: 7000 });
+  const pause = button(page, "Pause news");
+  if (await pause.count()) {
+    await pause.focus();
+    await page.keyboard.press("Enter");
+    await button(page, "Resume news").waitFor({ state: "attached", timeout: 3500 });
+  }
+  for (let i = 0; i < 96; i++) {
+    const current = await region.textContent();
+    if (current.includes("Run any command from the command palette")) {
+      await page.evaluate(() => document.activeElement?.blur());
+      return;
+    }
+    await button(page, "Next").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(
+      (value) => document.querySelector('[aria-roledescription="carousel"]')?.textContent !== value,
+      current,
+      { timeout: 3500 },
+    );
+  }
+  throw Error("The shared palette tip did not appear in the live visit");
+}
+
 async function browserCapture(client, dir, scene, resized = false) {
   const { page, viewport, reference } = client;
   const compact = viewport.width < 768;
@@ -718,6 +747,10 @@ async function browserCapture(client, dir, scene, resized = false) {
   } else if (settingsScene(scene)) {
     if (!settingsScene(client.current)) {
       if (onThread(client.current) && compact) await select("Return to app");
+      if (compact && (await button(page, "Launch thread").isVisible())) {
+        await page.mouse.click(viewport.width / 2, 80);
+        await button(page, "Launch thread").waitFor({ state: "hidden", timeout: 7000 });
+      }
       if (compact) await select("More");
       if (reference) await referenceThread(page, "Settings").click({ timeout: 7000 });
       else await select("Settings");
@@ -868,6 +901,7 @@ async function browserCapture(client, dir, scene, resized = false) {
     await fileAction.waitFor({ timeout: 7000 });
     if (serverMenu(scene)) await openServers(page, reference, scene);
   }
+  if (scene === "news-line" && !compact) await newsTip(page);
   client.current = scene;
   return photograph(client, dir, scene);
 }
@@ -1236,6 +1270,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
         await openServers(electron, true, scene);
       }
     }
+    if (scene === "news-line") await newsTip(electron);
     await electron.mouse.move(viewport.width - 2, 2);
     await electron.evaluate(() => document.fonts.ready.then(() => true));
     await electron.waitForTimeout(360);

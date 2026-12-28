@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      216 of 813 |     140 |     457 |
-| Reference suites                       |    174 of 1,510 |     115 |   1,221 |
-| Individual test declarations           | 2,051 of 14,739 |         |         |
+| Feature inventory                      |      222 of 813 |     148 |     443 |
+| Reference suites                       |    177 of 1,510 |     116 |   1,217 |
+| Individual test declarations           | 2,083 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ On macOS arm64, `cd blood && blood pkg fetch --offline --frozen && blood load . 
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- The new-thread NewsLine is shared between native desktop and wide browsers and stays off compact and quick surfaces. It uses host-scoped profile, schedule and limit reads, a separate anonymous allowlisted public feed, and device-local visit and dismissal history. The latest run in `tmp/blood/news26-release-b.log` passed 165 guarded cases, lint with no findings, 46 browser checks, six managed checks and `python3 blood/tests/managed_draft.py`. The macOS executable is 19,238,005 bytes and Wasm is 14,674,771 bytes. I reviewed the 48 full comparisons and 16 first-pass comparisons at `tmp/pr-shots/blood-news/` and documented remaining findings in `review.md`. The general settings page still needs the Commit & PR language, panel-following and desktop system controls. Some feature suggestions still lead to unfinished pages and the news stats are scoped to one owner. See the partial entries in the ledger.
 
 - Shared floating surfaces in 17 menus and hover cards now use the same overlay token as dialogs. The model picker uses the renderer’s 20% dark and 11% light active-row foreground. App surfaces, custom colors and compact sheets stay independent. The focused guard passed 103 tests with zero lint findings and 24 browser tests passed. The two full sets of 48 native `uidiff` reports and the 3× phone and 2× desktop sheets are in `tmp/pr-shots/blood-draft-selection/`. See `review.md` for measured colors, remaining shell and geometry differences and the light tolerant pixel count increase. The gate remains open for whole-screen parity.
 

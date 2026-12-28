@@ -2,6 +2,9 @@ import { composerValues, saveComposerEntries } from "./composer-settings.js";
 
 const key = "poracode-shared-settings";
 const localFields = [
+  "newsLineEnabled",
+  "newsLineActivity",
+  "dismissedPromotions",
   "audio",
   "themeMode",
   "themePreset",

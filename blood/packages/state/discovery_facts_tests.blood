@@ -1,0 +1,104 @@
+namespace state
+
+priv fn facts_stats(prompts: u64, current: u64, longest: u64, minutes: u64) -> PersonalStats {
+    PersonalStats {
+        totals: ActivityTotals {
+            totalPrompts: prompts, currentStreakDays: current, longestStreakDays: longest
+            longestTaskMs: minutes * 60000u64
+        }
+        insights: Metrics {}
+        promptHeatmap: ActivityMap { metric: "prompts", cells: [] }
+    }
+}
+
+priv fn facts_daily(values: Vec<u64>) -> Vec<DailyValue> {
+    let cells: Vec<DailyValue> = []
+    cells.push(DailyValue { day: "2026-10-26", count: 99u64 })
+    for i in 0..values.len() {
+        cells.push(DailyValue { day: "2026-10-${27u64 + i}", count: values[i] })
+    }
+    move cells
+}
+
+priv fn facts_insight_json(fact: Insight) -> str {
+    match fact {
+        .Streak { current, longest } => "{\"id\":\"insight:streak\",\"current\":$current,\"longest\":$longest}"
+        .Week { prompts, daily, busiest } => "{\"id\":\"insight:week-prompts\",\"prompts\":$prompts,\"daily\":${std.json.encode(daily)},\"busiestDay\":${std.json.encode(busiest)}}"
+        .TopModel { label, percent } => "{\"id\":\"insight:top-model\",\"label\":${std.json.encode(label)},\"percent\":$percent}"
+        .Hour(hour) => "{\"id\":\"insight:active-hour\",\"hour\":$hour}"
+        .Longest(minutes) => "{\"id\":\"insight:longest-task\",\"minutes\":$minutes}"
+    }
+}
+
+priv fn facts_agents() -> Vec<Agent> fails { std.json.Bad, protocol.Rejection } {
+    let result: Vec<Agent> = []
+    for (id, name) in [("one", "One"), ("two", "Two")] {
+        let wire = "{\"kind\":\"$id\",\"installed\":true,\"label\":\"$name\",\"capabilities\":{\"presentationMode\":\"gui\"}}"
+        result.push(agent(std.json.Cursor.new(wire))?)
+    }
+    move result
+}
+
+test "news facts: returns nothing without stats or when nothing is worth celebrating" {
+    assert insight_facts(.None).is_empty()
+    assert insight_facts(.Some(facts_stats(0u64, 1u64, 0u64, 0u64))).is_empty()
+}
+
+test "news facts: reports the streak, this week's prompts from the last seven days, and the busiest day" {
+    let stats = facts_stats(0u64, 6u64, 11u64, 0u64)
+    stats.promptHeatmap.cells = facts_daily([1u64, 2u64, 9u64, 0u64, 3u64, 4u64, 5u64])
+    let facts = insight_facts(.Some(stats))
+    assert facts.len() == 2u64
+    assert facts_insight_json(facts[0].clone()) == r#"{"id":"insight:streak","current":6,"longest":11}"#
+    assert facts_insight_json(facts[1].clone()) == r#"{"id":"insight:week-prompts","prompts":24,"daily":[1,2,9,0,3,4,5],"busiestDay":"2026-10-29"}"#
+}
+
+test "news facts: needs enough history before naming a top model or active hour" {
+    let stats = facts_stats(5u64, 0u64, 0u64, 0u64)
+    stats.insights.topModel = .Some(RankedStat { key: "m", label: "Model X", count: 9.0, percent: 64.4 })
+    stats.insights.mostActiveHour = .Some(ActiveHour { hour: 22u64, label: "10 PM", count: 9u64 })
+    assert insight_facts(.Some(stats.clone())).is_empty()
+    stats.totals.totalPrompts = 40u64
+    let facts = insight_facts(.Some(stats))
+    assert facts.len() == 2u64
+    assert facts_insight_json(facts[0].clone()) == r#"{"id":"insight:top-model","label":"Model X","percent":64}"#
+    assert facts_insight_json(facts[1].clone()) == r#"{"id":"insight:active-hour","hour":22}"#
+}
+
+test "news facts: mentions the longest task only when it ran at least ten minutes" {
+    assert insight_facts(.Some(facts_stats(0u64, 0u64, 0u64, 9u64))).is_empty()
+    let facts = insight_facts(.Some(facts_stats(0u64, 0u64, 0u64, 47u64)))
+    assert facts.len() == 1u64 && facts_insight_json(facts[0].clone()) == r#"{"id":"insight:longest-task","minutes":47}"#
+    let below = facts_stats(0u64, 0u64, 0u64, 9u64)
+    below.totals.longestTaskMs = 9u64 * 60000u64 + 29999u64
+    assert insight_facts(.Some(below)).is_empty()
+    let at_minimum = facts_stats(0u64, 0u64, 0u64, 0u64)
+    at_minimum.totals.longestTaskMs = 9u64 * 60000u64 + 30000u64
+    let rounded = insight_facts(.Some(at_minimum))
+    assert rounded.len() == 1u64 && facts_insight_json(rounded[0].clone()) == r#"{"id":"insight:longest-task","minutes":10}"#
+}
+
+test "news facts: picks the most-used window at or above half, marking 80% as urgent" {
+    let data = Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"one","fetchedAt":10,"status":"ok","windows":[{"id":"weekly","label":"Week","usedPercent":55}]},{"providerId":"two","fetchedAt":10,"status":"ok","windows":[{"id":"session-5h","label":"Session","usedPercent":30},{"id":"weekly","label":"Week","usedPercent":85}]}]}"#)?
+    let .Some(fact) = quota_fact(data, [], facts_agents()?) else { assert false; return }
+    assert fact.id == "usage:two:weekly" && fact.label == "Two" && fact.urgent && fact.window.used == 85.0
+    data.accounts[1].windows[1].used = 80.0
+    let .Some(urgent) = quota_fact(data, [], facts_agents()?) else { assert false; return }
+    assert urgent.urgent && urgent.window.used == 80.0
+    data.accounts[1].windows[1].used = 79.0
+    let .Some(almost) = quota_fact(data, [], facts_agents()?) else { assert false; return }
+    assert !almost.urgent && almost.window.used == 79.0
+    data.accounts[1].windows[1].used = 50.0
+    let .Some(low) = quota_fact(data, ["one"], facts_agents()?) else { assert false; return }
+    assert !low.urgent && low.window.used == 50.0
+}
+
+test "news facts: ignores disabled, unknown, failed, and lightly used providers" {
+    let data = Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"one","fetchedAt":10,"status":"ok","windows":[{"id":"weekly","label":"Week","usedPercent":90}]},{"providerId":"unknown","fetchedAt":10,"status":"ok","windows":[{"id":"weekly","label":"Week","usedPercent":90}]},{"providerId":"two","fetchedAt":10,"status":"error","windows":[{"id":"weekly","label":"Week","usedPercent":90}]}]}"#)?
+    assert quota_fact(data, ["one"], facts_agents()?).is_none()
+    data.accounts[0].windows[0].used = 49.0
+    assert quota_fact(data, [], facts_agents()?).is_none()
+    data.accounts[0].windows[0].used = 50.0
+    let .Some(low) = quota_fact(data, [], facts_agents()?) else { assert false; return }
+    assert low.id == "usage:one:weekly" && !low.urgent
+}

@@ -1,0 +1,170 @@
+namespace state
+
+/// Declarative destination for a catalog entry. The adapter executes the
+/// typed effect; this package never navigates or opens a provider surface.
+pub enum DiscoveryOpen {
+    Settings { section: str }
+    Command { command_id: str }
+    Schedules
+    PullRequests
+}
+
+pub struct DiscoveryFeature {
+    pub id: str
+    pub covers: Vec<str>
+    pub icon: str
+    pub pitch_key: str
+    pub action_key: str
+    pub open: DiscoveryOpen
+}
+
+/// Product feature catalog. Every id matches the shared wire feature list and
+/// every pitch/action string is an existing catalog msgid.
+pub fn discovery_catalog() -> Vec<DiscoveryFeature> {
+    let out: Vec<DiscoveryFeature> = []
+    out.push(DiscoveryFeature {
+        id: "crews", covers: ["settings:crews"], icon: "users"
+        pitch_key: "Let several agents split one task with a crew", action_key: "Try a crew"
+        open: .Settings { section: "crews" }
+    })
+    out.push(DiscoveryFeature {
+        id: "chrome-extension", covers: ["mcp:chrome"], icon: "globe"
+        pitch_key: "Let agents work in your real Chrome with the Poracode extension"
+        action_key: "Get the extension", open: .Settings { section: "plugins" }
+    })
+    out.push(DiscoveryFeature {
+        id: "computer-use", covers: ["mcp:computer-use"], icon: "monitor-cog"
+        pitch_key: "Let agents use desktop apps in the background with Computer Use"
+        action_key: "Set it up", open: .Settings { section: "mcpServers" }
+    })
+    out.push(DiscoveryFeature {
+        id: "browser", covers: ["mcp:browser", "settings:browser"], icon: "app-window"
+        pitch_key: "Test web apps with agents in the built-in browser"
+        action_key: "Open the browser", open: .Command { command_id: "browser.toggle" }
+    })
+    out.push(DiscoveryFeature {
+        id: "crossagents", covers: ["mcp:crossagents"], icon: "network"
+        pitch_key: "Have one agent hand work to another with Crossagents"
+        action_key: "See how", open: .Settings { section: "mcpServers" }
+    })
+    out.push(DiscoveryFeature {
+        id: "worktrees", covers: ["settings:worktrees"], icon: "git-branch"
+        pitch_key: "Give each thread its own worktree so agents never collide"
+        action_key: "Set it up", open: .Settings { section: "worktrees" }
+    })
+    out.push(DiscoveryFeature {
+        id: "schedules", covers: ["sidebar:schedules"], icon: "calendar-clock"
+        pitch_key: "Run agents on a schedule, like a nightly test fix"
+        action_key: "Create an automation", open: .Schedules
+    })
+    out.push(DiscoveryFeature {
+        id: "pull-requests", covers: ["sidebar:pullRequests"], icon: "git-pull-request"
+        pitch_key: "Review and merge pull requests without leaving Poracode"
+        action_key: "Open pull requests", open: .PullRequests
+    })
+    out.push(DiscoveryFeature {
+        id: "skills", covers: ["settings:skills"], icon: "sparkles"
+        pitch_key: "Teach your agents reusable procedures with skills"
+        action_key: "Browse skills", open: .Settings { section: "skills" }
+    })
+    out.push(DiscoveryFeature {
+        id: "mcp-servers", covers: ["settings:mcpServers"], icon: "plug"
+        pitch_key: "Connect agents to your own tools with MCP servers"
+        action_key: "Add a server", open: .Settings { section: "mcpServers" }
+    })
+    out.push(DiscoveryFeature {
+        id: "plugins", covers: ["settings:plugins"], icon: "puzzle"
+        pitch_key: "Extend Poracode with plugins", action_key: "Browse plugins"
+        open: .Settings { section: "plugins" }
+    })
+    out.push(DiscoveryFeature {
+        id: "custom-themes", covers: ["settings:appearance"], icon: "palette"
+        pitch_key: "Make Poracode yours with a custom theme", action_key: "Create a theme"
+        open: .Settings { section: "appearance" }
+    })
+    out.push(DiscoveryFeature {
+        id: "remote-access", covers: ["settings:remoteAccess", "settings:remoteServers"], icon: "smartphone"
+        pitch_key: "Check on your agents from your phone", action_key: "Pair a phone"
+        open: .Settings { section: "remoteAccess" }
+    })
+    out.push(DiscoveryFeature {
+        id: "session-import", covers: ["settings:import"], icon: "import"
+        pitch_key: "Bring your existing CLI agent conversations into Poracode"
+        action_key: "Import", open: .Settings { section: "import" }
+    })
+    out.push(DiscoveryFeature {
+        id: "workspaces", covers: ["settings:workspaces"], icon: "layers"
+        pitch_key: "Group projects into workspaces, like work and side projects"
+        action_key: "Create a workspace", open: .Settings { section: "workspaces" }
+    })
+    out.push(DiscoveryFeature {
+        id: "ai-git", covers: ["settings:git"], icon: "git-commit-horizontal"
+        pitch_key: "Let an agent write your commit message and pull request"
+        action_key: "Open Git", open: .Command { command_id: "git.open" }
+    })
+    out.push(DiscoveryFeature {
+        id: "voice-input", covers: ["settings:audio"], icon: "mic"
+        pitch_key: "Dictate prompts instead of typing them", action_key: "Set up voice"
+        open: .Settings { section: "audio" }
+    })
+    move out
+}
+
+pub fn discovery_find_feature(id: str) -> Option<DiscoveryFeature> {
+    for feature in discovery_catalog() {
+        if feature.id == id { return .Some(feature.clone()) }
+    }
+    .None
+}
+
+pub fn discovery_catalog_ids() -> Vec<str> {
+    let out: Vec<str> = []
+    for feature in discovery_catalog() { out.push(feature.id.clone()) }
+    move out
+}
+
+pub fn discovery_feature_id_known(id: str) -> bool {
+    discovery_find_feature(id).is_some()
+}
+
+/// Feature ids declared by the shared wire contract, in wire order.
+pub fn discovery_shared_feature_ids() -> Vec<str> {
+    std.json.decode<Vec<str>>(protocol.DISCOVERABLE_FEATURE_IDS) ?? []
+}
+
+/// A feature is done once used or opened. Generic device signals stop
+/// promotion without any provider-specific branch.
+pub fn discovery_feature_used(feature: DiscoveryFeature, context: DiscoveryContext) -> bool {
+    match feature.id {
+        "crews" => context.saved_crews > 0u64 || context.threads_with_crew || discovery_seen(context, "settings:crews")
+        "chrome-extension" => discovery_used_mcp(context, "chrome")
+        "computer-use" => discovery_used_mcp(context, "computer_use")
+        "browser" => discovery_used_mcp(context, "browser") || discovery_seen(context, "panel:browser") ||
+            discovery_seen(context, "command:browser.toggle")
+        "crossagents" => discovery_subagent_used(context) || discovery_used_mcp(context, "crossagents")
+        "worktrees" => context.threads_in_worktree || discovery_seen(context, "settings:worktrees")
+        "schedules" => (context.schedules ?? 0u64) > 0u64 || discovery_seen(context, "view:schedules")
+        "pull-requests" => context.threads_with_pull_request || discovery_seen(context, "view:pullRequests")
+        "skills" => discovery_skills_explored(context) || discovery_seen(context, "settings:skills")
+        "mcp-servers" => context.mcp_servers > 0u64 || discovery_seen(context, "settings:mcpServers")
+        "plugins" => context.installed_plugins > 0u64 || discovery_seen(context, "settings:plugins")
+        "custom-themes" => context.custom_themes > 0u64
+        "remote-access" => context.remote_access_enabled || context.remote_servers > 0u64 ||
+            discovery_seen(context, "settings:remoteAccess")
+        "session-import" => discovery_seen(context, "settings:import")
+        "workspaces" => context.workspaces > 0u64 || discovery_seen(context, "settings:workspaces")
+        "ai-git" => discovery_ai_git_used(context)
+        "voice-input" => discovery_seen(context, "command:composer.start-dictation") ||
+            discovery_seen(context, "settings:audio")
+        _ => false
+    }
+}
+
+/// Whether a feature is worth suggesting in this setup.
+pub fn discovery_feature_relevant(feature: DiscoveryFeature, context: DiscoveryContext) -> bool {
+    match feature.id {
+        "crews" | "crossagents" => context.ready_agents >= 2u64
+        "chrome-extension" | "computer-use" | "remote-access" | "session-import" => context.desktop_host
+        _ => true
+    }
+}

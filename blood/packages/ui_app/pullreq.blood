@@ -69,6 +69,7 @@ pub enum PullRequestsAction {
 }
 
 pub fn Model.open_pullreq(mut s: Model) {
+    s.news.device.record("view:pullRequests",s.news.now)
     if s.connection.phase!=.Live {return}
     s.close_navigation()
     s.git.dialog=.Closed

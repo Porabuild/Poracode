@@ -1,0 +1,90 @@
+namespace state
+
+pub const DISCOVERY_FEED_URL: str = "https://poracode.com/news.json"
+pub const DISCOVERY_FEED_VERSION: u64 = 1
+pub const DISCOVERY_FEED_REFRESH_MS: u64 = 6u64 * 60u64 * 60u64 * 1000u64
+pub const DISCOVERY_FEED_RETRY_MS: u64 = 60u64 * 60u64 * 1000u64
+
+pub struct DiscoveryFeedCache {
+    pub feed: Option<protocol.Feed> = .None
+    pub fetched_at: u64 = 0
+    pub failed_at: u64 = 0
+    pub in_flight: bool = false
+}
+
+pub enum DiscoveryFeedReply {
+    Usable { raw: str }
+    Unusable
+    Failed
+}
+
+/// Read the device feed cache defensively: validate the stored feed document,
+/// start empty on corruption, and never trust a timestamp from the future.
+pub fn discovery_feed_cache_read(raw: str, now_ms: u64) -> DiscoveryFeedCache {
+    let out = DiscoveryFeedCache {}
+    if raw.is_empty() { return move out }
+    let root = std.json.Cursor.new(raw)
+    let kind = root.kind() catch { std.json.Bad { .. } => return move out }
+    if kind != .Object { return move out }
+    if (root.get_field("fetchedAt") catch { std.json.Bad { .. } => .None }) is .Some(stamp) {
+        let value = stamp.as_f64() catch { std.json.Bad { .. } => 0.0 }
+        if value.is_finite() && value > 0.0 {
+            let fetched = value.to_u64()
+            out.fetched_at = std.num.min(fetched, now_ms)
+        }
+    }
+    if (root.get_field("feed") catch { std.json.Bad { .. } => .None }) is .Some(feed_field) {
+        let .Ok(raw_feed) = try feed_field.raw() else { return move out }
+        let text = std.text.from_utf8_slice(raw_feed) ?? ""
+        let parsed: Option<protocol.Feed> = try protocol.Feed.parse(text)
+        if parsed is .Some(feed) { out.feed = .Some(feed) }
+    }
+    move out
+}
+
+/// Serialize a validated feed document with its fetch time for device storage.
+pub fn discovery_feed_cache_write(raw_feed: str, now_ms: u64) -> Option<str> {
+    let parsed: Option<protocol.Feed> = try protocol.Feed.parse(raw_feed)
+    if parsed.is_none() { return .None }
+    .Some("{\"fetchedAt\":$now_ms,\"feed\":$raw_feed}")
+}
+
+/// Whether a mount should request one anonymous feed fetch. Fresh caches,
+/// failure backoff and an already running request all decline; force skips
+/// only the throttle, never joins a second request.
+pub fn discovery_feed_should_refresh(cache: DiscoveryFeedCache, now_ms: u64, force: bool) -> bool {
+    if cache.in_flight { return false }
+    if force { return true }
+    let now = now_ms.to_i64()
+    let fetched_age = now - cache.fetched_at.to_i64()
+    let failed_age = now - cache.failed_at.to_i64()
+    if fetched_age < DISCOVERY_FEED_REFRESH_MS.to_i64() ||
+        failed_age < DISCOVERY_FEED_RETRY_MS.to_i64() { return false }
+    true
+}
+
+/// Apply one completed refresh reply. An unusable or failed reply keeps the
+/// cached feed and starts the retry backoff; a usable reply replaces it.
+pub fn discovery_feed_complete(cache: DiscoveryFeedCache, reply: DiscoveryFeedReply, now_ms: u64) -> DiscoveryFeedCache {
+    let next = cache.clone()
+    next.in_flight = false
+    let parsed: Option<protocol.Feed> = match reply {
+        .Usable { raw } => try protocol.Feed.parse(raw)
+        _ => .None
+    }
+    if parsed is .Some(feed) {
+        next.feed = .Some(feed)
+        next.fetched_at = now_ms
+    } else {
+        next.failed_at = now_ms
+    }
+    move next
+}
+
+/// Feed targeting platform: browser clients are "web"; native clients map
+/// darwin/win32 explicitly and everything else to linux.
+pub fn discovery_news_platform(browser_client: bool, platform: str) -> str {
+    if browser_client || platform == "web" { return "web" }
+    if platform == "darwin" || platform == "win32" { return platform.clone() }
+    "linux"
+}

@@ -7,6 +7,7 @@ import { terminalMetrics } from "./terminal-measure.js";
 import { pushBridge } from "./push-bridge.js";
 import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
+import { newsLine } from "./news.js";
 import { finishThreadTarget } from "./thread-path.js";
 import { sessionCustody } from "./session-custody.js";
 const limit = 64 * 1024 * 1024;
@@ -334,7 +335,35 @@ export function bridge(exports, handle, guard, reserve) {
       );
     },
     visible(visible) {
-      return guard(() => exports.poracode_visibility(handle, visible));
+      return guard(() =>
+        exports.poracode_visibility(handle, visible, BigInt(Math.floor(performance.now()))),
+      );
+    },
+    newsKey() {
+      return guard(() =>
+        exports.poracode_news_input(handle, 3, 0, BigInt(Math.floor(performance.now())), 0, 0),
+      );
+    },
+    newsInput(mode, seed, bytes) {
+      return transfer(bytes, (ptr, n) =>
+        exports.poracode_news_input(handle, mode, seed, BigInt(Date.now()), ptr, n),
+      );
+    },
+    newsOutput(mode) {
+      return guard(() => {
+        const n = exports.poracode_news_output(handle, mode, 0, 0) >>> 0;
+        if (!mode || !n) return n;
+        if (n > 2097152) throw Error("Invalid news storage size");
+        const ptr = reserve(n);
+        if (exports.poracode_news_output(handle, mode, ptr, n) !== n)
+          throw Error("Stale news update");
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      });
     },
     releaseDocument(mode, bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_release_document(handle, mode, ptr, n));
@@ -534,6 +563,13 @@ export async function transport(port, redraw, options) {
     if (closed || !e.key || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     const mods = (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0);
     const field = editing(e);
+    if (
+      field &&
+      e.target instanceof HTMLTextAreaElement &&
+      e.target.hasAttribute("data-composer") &&
+      port.newsKey()
+    )
+      redraw();
     if (
       e.key === "Enter" &&
       (e.ctrlKey || e.metaKey) &&
@@ -809,6 +845,7 @@ export async function transport(port, redraw, options) {
   if (!changes.ok || !port.releaseDocument(1, await bounded(changes, 8388608)))
     throw Error("Invalid packaged changelog");
   const updates = releases(port, redraw, bounded);
+  const news = newsLine(port, redraw, bounded);
   const localFiles = selectedFiles(port, redraw);
   const voice = dictation(
     (serial, kind, text) => {
@@ -899,6 +936,7 @@ export async function transport(port, redraw, options) {
       serverIO.frame();
       scheduleRead();
       updates.frame();
+      news.frame();
       if (checkingThread && port.notificationOpened()) {
         checkingThread = false;
         finishThreadTarget(target, window);
@@ -951,6 +989,7 @@ export async function transport(port, redraw, options) {
       themeIO.close();
       serverIO.close();
       updates.close();
+      news.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);
       pointer.removeEventListener("change", appearance);

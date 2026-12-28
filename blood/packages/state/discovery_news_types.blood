@@ -1,0 +1,157 @@
+namespace state
+
+pub const DISCOVERY_NEWS_ROTATE_MS: u64 = 5000
+pub const DISCOVERY_NEWS_LONG_DWELL_MS: u64 = 20000
+pub const DISCOVERY_NEWS_TYPING_PAUSE_MS: u64 = 15000
+
+/// Typed effects the adapter executes. This package never navigates, opens a
+/// browser, runs a command, writes settings/storage, or requests the network.
+pub enum DiscoveryNewsEffect {
+    OpenExternal { url: str, browser_client: bool }
+    OpenSettings { section: str }
+    RunAppCommand { command_id: str }
+    OpenSchedules
+    OpenPullRequests
+    OpenWhatsNew
+    OpenUsage { provider_id: str }
+    DismissPromotion { promotion_id: str }
+    Entrance { slot_key: str }
+    FocusActionTrigger
+    RefreshNewsFeed
+    MarkHighlightShown { id: str, pool_ids: Vec<str> }
+    MarkDiscoveryShown { feature_id: str }
+    RetireHighlight { id: str }
+    HideItem { id: str, persisted: bool }
+    HideItemForSession { id: str }
+    PersistHighlights { json: str }
+    PersistDiscovery { json: str }
+    PersistHidden { json: str }
+}
+
+pub struct DiscoveryNewsCursor {
+    pub id: Option<str> = .None
+    pub slot_key: Option<str> = .None
+    pub index: u64 = 0
+}
+
+/// One visit to the new-thread page. Frozen histories fix the visit's choices;
+/// cursor, pause, showing counts and stream survive a remount in the visit.
+pub struct DiscoveryNewsVisit {
+    pub seed: u32 = 0
+    pub started_at: u64 = 0
+    pub highlight_history: HighlightHistory = HighlightHistory {}
+    pub discovery_history: DiscoveryHistory = DiscoveryHistory {}
+    pub on_screen: DiscoveryNewsCursor = DiscoveryNewsCursor {}
+    pub highest_viewed_index: u64 = 0
+    pub paused: bool = false
+    pub counted: Vec<str> = []
+    pub stream: NewsStream = NewsStream.new(1)
+}
+
+pub struct DiscoveryNewsRemembered {
+    pub key: u64
+    pub visit: DiscoveryNewsVisit
+}
+
+pub struct DiscoveryNewsResolved {
+    pub slot_key: str
+    pub item: DiscoveryNewsItem
+}
+
+pub struct DiscoveryNewsCardView {
+    pub id: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+    pub label: str = ""
+    pub text: str = ""
+    pub headline: str = ""
+    pub position: u64 = 0
+    pub total: u64 = 0
+    pub next_id: str = ""
+    pub has_next: bool = false
+    pub feature_id: str = ""
+    pub feature_action_key: str = ""
+    pub point_key: str = "Point {position} of {total} in {version}"
+    pub card_label_key: str = "Release note"
+    pub close_key: str = "Close"
+    pub all_notes_key: str = "All release notes"
+    pub next_point_key: str = "Next point"
+}
+
+pub struct DiscoveryNewsView {
+    pub enabled: bool = false
+    pub has_item: bool = false
+    pub item: Option<DiscoveryNewsItem> = .None
+    pub slot_key: str = ""
+    pub index: u64 = 0
+    pub entry_count: u64 = 0
+    pub dot_count: u64 = 0
+    pub position: u64 = 0
+    pub can_prev: bool = false
+    pub show_controls: bool = false
+    pub pause_pressed: bool = false
+    pub pause_label_key: str = "Pause news"
+    pub paused: bool = false
+    pub aria_live: str = "off"
+    pub section_label_key: str = "News"
+    pub roledescription_key: str = "carousel"
+    pub previous_label_key: str = "Previous"
+    pub next_label_key: str = "Next"
+    pub hide_label_key: str = "Hide this"
+    pub rotate_ms: u64 = DISCOVERY_NEWS_ROTATE_MS
+    pub deadline_ms: Option<u64> = .None
+    pub card: Option<DiscoveryNewsCardView> = .None
+    pub focus_request: u64 = 0
+    pub entrance_count: u64 = 0
+}
+
+pub struct DiscoveryNewsState {
+    pub memory: DiscoveryNewsMemory = DiscoveryNewsMemory {}
+    pub remembered: Option<DiscoveryNewsRemembered> = .None
+    pub mounted: bool = false
+    pub visit_key: Option<u64> = .None
+    pub visit: DiscoveryNewsVisit = DiscoveryNewsVisit {}
+    /// React cursor state; visit.on_screen holds the last recorded position.
+    pub cursor: DiscoveryNewsCursor = DiscoveryNewsCursor {}
+    pub highest_viewed: u64 = 0
+    pub world: DiscoveryNewsWorld = DiscoveryNewsWorld {}
+    pub labels: Catalog = Catalog.source()
+    pub pool: DiscoveryNewsPool = DiscoveryNewsPool {}
+    pub base_stream: NewsStream = NewsStream.new(1)
+    pub active_stream: NewsStream = NewsStream.new(1)
+    pub entries: Vec<DiscoveryNewsResolved> = []
+    pub current_index: u64 = 0
+    pub current: Option<DiscoveryNewsItem> = .None
+    pub current_slot_key: str = ""
+    pub pointer_inside: bool = false
+    pub focus_inside: bool = false
+    pub interacting: bool = false
+    pub typing: bool = false
+    pub typing_deadline: u64 = 0
+    pub page_hidden: bool = false
+    pub open_highlight: Option<str> = .None
+    pub rotation_deadline: u64 = 0
+    pub has_rotation_deadline: bool = false
+    pub timer_key: str = ""
+    pub focus_request: u64 = 0
+    pub entrance_count: u64 = 0
+    pub enabled: bool = false
+    pub effects: Vec<DiscoveryNewsEffect> = []
+}
+
+/// Map a catalog open declaration to its typed adapter effect.
+pub fn discovery_open_effect(open: DiscoveryOpen) -> DiscoveryNewsEffect {
+    match open {
+        .Settings { section } => .OpenSettings { section: section.clone() }
+        .Command { command_id } => .RunAppCommand { command_id: command_id.clone() }
+        .Schedules => .OpenSchedules
+        .PullRequests => .OpenPullRequests
+    }
+}
+
+pub fn discovery_feature_effect(feature_id: str) -> Option<DiscoveryNewsEffect> {
+    if discovery_find_feature(feature_id) is .Some(feature) {
+        return .Some(discovery_open_effect(feature.open))
+    }
+    .None
+}
