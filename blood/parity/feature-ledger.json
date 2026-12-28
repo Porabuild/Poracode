@@ -1611,7 +1611,12 @@
       "method": "POST",
       "path": "/api/projects/command",
       "status": "partial",
-      "proofs": ["concurrent-projects", "project-options", "project-search-overrides"]
+      "proofs": [
+        "concurrent-projects",
+        "project-folder-panel",
+        "project-options",
+        "project-search-overrides"
+      ]
     },
     {
       "id": "http:project-list",
@@ -2155,8 +2160,8 @@
     {
       "id": "procedure:cloneRepo",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
     },
     {
       "id": "procedure:connectThreadVoice",
@@ -2185,8 +2190,8 @@
     {
       "id": "procedure:createProjectFromFolders",
       "scope": "projects:manage",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
     },
     {
       "id": "procedure:createRepositoryWorktree",
@@ -2215,8 +2220,8 @@
     {
       "id": "procedure:detectSetupScript",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
     },
     {
       "id": "procedure:disconnectThreadVoice",
@@ -2666,7 +2671,7 @@
       "id": "procedure:ghListAccounts",
       "scope": "session:read",
       "status": "partial",
-      "proofs": ["actions-tree"]
+      "proofs": ["actions-tree", "project-folder-panel"]
     },
     {
       "id": "procedure:ghListPrs",
@@ -2683,8 +2688,8 @@
     {
       "id": "procedure:ghListRepos",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-folder-workspace"]
     },
     {
       "id": "procedure:ghListWorkflowRuns",
@@ -3020,7 +3025,7 @@
       "id": "procedure:listProjectRepositories",
       "scope": "session:read",
       "status": "partial",
-      "proofs": ["project-options"]
+      "proofs": ["project-folder-panel", "project-options"]
     },
     {
       "id": "procedure:listProjectTree",
@@ -5311,8 +5316,8 @@
     },
     {
       "id": "shortcut:project.add",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-launcher"]
     },
     {
       "id": "shortcut:project.settings.open",
@@ -5538,7 +5543,7 @@
       "id": "view:WelcomeOverlay",
       "source": "src/renderer/views/WelcomeOverlay.tsx",
       "status": "partial",
-      "proofs": ["concurrent-projects"]
+      "proofs": ["concurrent-projects", "project-folder-panel"]
     },
     {
       "id": "view:WhatsNewOverlay",

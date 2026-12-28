@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { chromium } from "playwright";
+import { chooseFolder, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 import { makeRepository } from "./git-fixture.mjs";
 
@@ -50,21 +51,17 @@ for (const width of [1440, 390])
             await page.goto(host.pair());
             assert.equal((await ready).status(), 200);
             await press("Add Project");
+            await chooseFolder(page, phone ? "touch" : "mouse");
             await field(page, "Folder path on the server").fill(repository);
-            await hit(
-              page,
-              page
-                .getByRole("button", { name: "Add Project", exact: true, disabled: false })
-                .last(),
-              phone,
+            await registerFolder(page, repository, () =>
+              hit(
+                page,
+                page
+                  .getByRole("button", { name: "Add Project", exact: true, disabled: false })
+                  .last(),
+                phone,
+              ),
             );
-            const snap = page.waitForResponse(
-              (r) =>
-                new URL(r.url()).pathname === "/api/git/call" &&
-                r.request().postDataJSON().procedure === "gitProjectSnapshot",
-            );
-            await press("garden");
-            assert.equal((await snap).status(), 200);
             const text = "Please revise this patch";
             await field(page, "Send a message...").fill(text);
             if (phone) await page.setViewportSize({ width, height: 844 });

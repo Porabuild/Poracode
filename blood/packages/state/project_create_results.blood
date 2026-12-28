@@ -1,0 +1,171 @@
+namespace state
+
+priv fn pc_merge_project(mut c: Connection, project: Project) {
+    let found = for i in 0..c.workspace.projects.len() {
+        if c.workspace.projects[i].id == project.id {
+            c.workspace.projects[i] = project.clone()
+            break true
+        }
+    } else { false }
+    if !found { c.workspace.projects.push(project.clone()) }
+    c.workspace.index_threads()
+    c.revision += 1
+}
+
+priv fn pc_location_of_project(project: Project) -> Option<protocol.ProjectOptionsLocation> {
+    if project.location.is_empty() { return .None }
+    let parsed: Option<protocol.ProjectOptionsLocation> = try protocol.project_options_location(std.json.Cursor.new(project.location))
+    parsed
+}
+
+priv fn pc_open_mirrored_draft(mut s: ProjectCreateState, projected_id: str, now_ms: u64) {
+    if s.mirrored_ids.contains(projected_id) {
+        s.effects.push(ProjectCreateEffect { kind: .OpenDraft, project_id: projected_id.clone() })
+        return
+    }
+    if s.has_mirror_watch(projected_id) { return }
+    if s.mirror_watches.len() >= 64 { return }
+    s.mirror_watches.push(ProjectCreateMirrorWatch {
+        project_id: projected_id.clone(), deadline_ms: now_ms + PROJECT_CREATE_MIRROR_WAIT_MS
+    })
+}
+
+priv fn pc_remote_registered(
+    mut s: ProjectCreateState, request: ProjectCreateRequest, project_id: str,
+    created: Option<bool>, now_ms: u64,
+) {
+    s.effects.push(ProjectCreateEffect {
+        kind: .SetRemoteProjectSynced, connection_key: request.connection_key.clone(),
+        remote_id: project_id.clone(), synced: true
+    })
+    if created is .Some(value) && !value {
+        s.effects.push(ProjectCreateEffect {
+            kind: .ToastInfo, message: protocol.PROJECT_CREATE_LOCATION_CONFLICT
+        })
+    }
+    let projected = sidebar_rows_remote_project_id(request.connection_key, project_id)
+    pc_open_mirrored_draft(mut s, projected, now_ms)
+}
+
+priv fn pc_parse_command_projects(data: str) -> Vec<Project> fails { std.json.Bad, protocol.Rejection } {
+    let outer = std.json.Cursor.new("{\"rows\":$data}")
+    let rows = outer.field("rows")?
+    project_list(rows)?
+}
+
+priv fn pc_apply_command_projects(mut c: Connection, result: protocol.ProjectCreateCommandResult, seq: u64) -> bool {
+    if result.projects_raw.is_empty() { return true }
+    let parsed_opt: Option<Vec<Project>> = try pc_parse_command_projects(result.projects_raw)
+    let .Some(rows) = parsed_opt else { return false }
+    if c.project_seq <= seq {
+        c.workspace.projects = rows
+        c.workspace.index_threads()
+        c.revision += 1
+    }
+    true
+}
+
+fn pc_finish_local_command(
+    mut s: ProjectCreateState, mut c: Connection, request: ProjectCreateRequest,
+    result: protocol.ProjectCreateCommandResult, seq: u64,
+) -> bool {
+    let parsed: Option<Project> = if result.has_project {
+        try project(std.json.Cursor.new(result.project_raw))
+    } else { .None }
+    if result.has_project && parsed.is_none() {
+        pc_failure(mut s, request, "Invalid response")
+        return false
+    }
+    if !pc_apply_command_projects(mut c, result, seq) {
+        pc_failure(mut s, request, "Invalid response")
+        return false
+    }
+    if !request.last_used_dir.is_empty() {
+        s.effects.push(ProjectCreateEffect {
+            kind: .SetLastUsedDir, runtime_key: request.last_used_key.clone(), dir: request.last_used_dir.clone()
+        })
+    }
+    s.effects.push(pc_effect(.RefreshCatalog))
+    if !result.has_project { return true }
+    let .Some(project_row) = parsed else { return true }
+    if !result.projects_present && c.project_seq<=seq {pc_merge_project(mut c,project_row)}
+    let project = project_row
+    let created = if result.created is .Some(value) { value } else { true }
+    if created {
+        let kind = if pc_location_of_project(project) is .Some(loc) { loc.kind.clone() } else { request.location_kind.clone() }
+        s.effects.push(ProjectCreateEffect {
+            kind: .AutoDetectSetup, project_id: project.id.clone()
+        })
+        s.effects.push(ProjectCreateEffect {
+            kind: .ProjectAdded, location_kind: kind, source: request.source.clone()
+        })
+    } else {
+        s.effects.push(ProjectCreateEffect {
+            kind: .ToastInfo, message: protocol.PROJECT_CREATE_LOCATION_CONFLICT
+        })
+    }
+    s.effects.push(ProjectCreateEffect { kind: .OpenDraft, project_id: project.id.clone() })
+    true
+}
+
+fn pc_finish_remote_command(
+    mut s: ProjectCreateState, mut c: Connection, request: ProjectCreateRequest,
+    result: protocol.ProjectCreateCommandResult, seq: u64, now_ms: u64,
+) -> bool {
+    let parsed: Option<Project> = if result.has_project {
+        try project(std.json.Cursor.new(result.project_raw))
+    } else { .None }
+    if result.has_project && parsed.is_none() {
+        pc_failure(mut s, request, "Invalid response")
+        return false
+    }
+    if !pc_apply_command_projects(mut c, result, seq) {
+        pc_failure(mut s, request, "Invalid response")
+        return false
+    }
+    s.effects.push(pc_effect(.RefreshCatalog))
+    if !result.has_project { return true }
+    let .Some(project) = parsed else { return true }
+    let created: Option<bool> = if result.created is .Some(value) { .Some(value) } else { .None }
+    pc_remote_registered(mut s, request, project.id, created, now_ms)
+    true
+}
+
+fn pc_finish_from_folders_local(
+    mut s: ProjectCreateState, mut c: Connection, request: ProjectCreateRequest, data: str,
+) -> bool {
+    let parsed: Option<Project> = try project(std.json.Cursor.new(data))
+    let .Some(project) = parsed else {
+        pc_failure(mut s, request, "Invalid response")
+        return false
+    }
+    let kind = if pc_location_of_project(project) is .Some(loc) { loc.kind.clone() } else { "" }
+    pc_merge_project(mut c, project)
+    s.effects.push(pc_effect(.RefreshCatalog))
+    s.effects.push(ProjectCreateEffect {
+        kind: .ProjectAdded, location_kind: kind, source: request.source.clone()
+    })
+    s.effects.push(ProjectCreateEffect { kind: .OpenDraft, project_id: project.id.clone() })
+    true
+}
+
+fn pc_finish_from_folders_remote(
+    mut s: ProjectCreateState, request: ProjectCreateRequest, data: str, now_ms: u64,
+) -> bool {
+    let parsed: Option<Project> = try project(std.json.Cursor.new(data))
+    let .Some(project) = parsed else {
+        pc_failure(mut s, request, "Invalid response")
+        return false
+    }
+    pc_remote_registered(mut s, request, project.id, .Some(true), now_ms)
+    true
+}
+
+fn pc_finish_home_picker(mut s: ProjectCreateState, choice: protocol.ProjectCreateChoice, data: str) {
+    let parsed: Option<protocol.HostDirectoryListing> = try protocol.host_directory_listing(data)
+    if parsed is .Some(listing) {
+        pc_open_picker(mut s, choice, listing.home_path)
+        return
+    }
+    pc_open_picker(mut s, choice, "")
+}

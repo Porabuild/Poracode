@@ -1,0 +1,74 @@
+namespace state
+
+/// A host may finish setup detection after a project has moved, been
+/// removed, or received scripts from another client. Publish only to
+/// the exact unchanged project that triggered detection.
+pub struct ProjectSetup {
+    pub owner:TreeAuthority=TreeAuthority {}
+    pub token:u64=0
+    pub project:str=""
+    pub original:str=""
+    pub writing:bool=false
+    pub failed:bool=false
+}
+
+priv fn available_for_setup(row:Project) -> bool {
+    if row.location.is_empty() || row.raw.is_empty() {return false}
+    let scripts=protocol.field_json(std.json.Cursor.new(row.raw),"scripts")??"invalid"
+    if scripts.is_empty() || scripts=="null" || scripts=="{}" {return true}
+    let obj=std.json.Cursor.new(scripts)
+    if (obj.str_or("setupScript","")??"invalid")!="" || (obj.str_or("cleanupScript","")??"invalid")!="" {return false}
+    for key in ["actions","worktreeCopyPatterns"] {
+        let data=protocol.field_json(obj,key)??"invalid"
+        if !data.is_empty() && data!="[]" {return false}
+    }
+    true
+}
+
+pub fn ProjectSetup.begin(mut task:ProjectSetup,mut c:Connection,id:str) {
+    if task.token!=0 || !c.permits("project-command") || !c.can_call("detectSetupScript") {return}
+    let .Some(index)=c.workspace.projects.find_index {entry=>entry.id==id} else {return}
+    let project=c.workspace.projects[index]
+    if !available_for_setup(project) {return}
+    let original=project.raw.clone()
+    let payload="{\"projectLocation\":${project.location}}"
+    let sent:Option<u64> =try c.call("detectSetupScript",payload)
+    let .Some(token)=sent else {return}
+    task=ProjectSetup {token,project:id.clone(),original:move original,owner:tree_authority_capture(c)}
+}
+
+pub fn ProjectSetup.update(mut task:ProjectSetup,mut c:Connection) {
+    if task.token==0 {return}
+    if !tree_authority_matches(task.owner,c) {
+        retire_project_read(mut c,task.owner,task.token)
+        task=ProjectSetup {}
+        return
+    }
+    let .Some(reply)=c.receipt(task.token) else {return}
+    let previous=std.mem.replace(mut task,ProjectSetup {})
+    if !reply.ok() || c.phase!=.Live {return}
+    if previous.writing {
+        if (try c.refresh_projects(c.cursor)).is_err() {task.failed=true}
+        return
+    }
+    if !(c.workspace.projects.any {row=>row.id==previous.project && row.raw==previous.original}) {return}
+    let script=std.json.Cursor.new(reply.data).str_or("setupScript","")??""
+    if script.trim_view().is_empty() {return}
+    let patch:Option<str> =try protocol.project_options_scripts_patch(.Some(move script),.None,[],[])
+    let .Some(fields)=patch else {return}
+    let payload:Option<str> =try protocol.project_options_update_body(previous.project,fields)
+    let .Some(body)=payload else {return}
+    let sent:Option<u64> =try c.request_json("project-command",Command {body:move body})
+    if sent is .Some(token) {
+        task=ProjectSetup {token,owner:tree_authority_capture(c),writing:true}
+    }
+}
+
+pub fn Preferences.remember_project_dir(mut prefs:Preferences,mut c:Connection,key:str,path:str) {
+    if key.is_empty() || path.is_empty() || key.len()>512 || path.len()>32768 || prefs.pending {return}
+    if last_project_dir(prefs.local,key)==path {return}
+    let stored=protocol.field_json(std.json.Cursor.new(prefs.local),"lastUsedProjectDirs")??""
+    let patch="{${std.json.encode(key)}:${std.json.encode(path)}}"
+    let value=if stored.is_empty() {patch.clone()} else {merge(stored,patch)??""}
+    let _=prefs.start(mut c,"lastUsedProjectDirs",value)
+}

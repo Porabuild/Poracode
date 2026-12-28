@@ -163,7 +163,7 @@ pub fn Model.quick_reveal(mut s:Model) -> bool {
             s.title=s.catalog.text("New thread").to_owned()
         }
     } else {
-        s.add_project=true
+        s.open_create_menu()
     }
     true
 }

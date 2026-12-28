@@ -1,0 +1,313 @@
+namespace state
+
+priv fn pcr_test_project_raw(id: str, name: str, location_json: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location_json,\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+}
+
+priv fn pcr_test_command_response(rows: str, project_raw: str, created: str) -> str {
+    "{\"projects\":[$rows],\"project\":$project_raw,\"created\":$created}"
+}
+
+priv fn pcr_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "mac-host"
+    c.epoch = 9
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace.projects = projects.clone()
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn pcr_test_count(effects: Vec<ProjectCreateEffect>, kind: ProjectCreateEffectKind) -> u64 {
+    let count = 0u64
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn pcr_test_find(effects: Vec<ProjectCreateEffect>, kind: ProjectCreateEffectKind) -> Option<ProjectCreateEffect> {
+    for effect in effects {
+        if effect.kind == kind { return .Some(effect.clone()) }
+    }
+    .None
+}
+
+priv fn pcr_test_open_ids(effects: Vec<ProjectCreateEffect>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for effect in effects {
+        if effect.kind == .OpenDraft { ids.push(effect.project_id.clone()) }
+    }
+    move ids
+}
+
+priv fn pcr_test_is_command_request(req: protocol.Request) -> bool {
+    req.operation == "project-command" && req.path == "/api/projects/command" && req.method == "POST"
+}
+
+priv fn pcr_test_reborn(source: Connection, epoch: u64) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(schema)
+    c.phase = .Live
+    c.host_id = source.host_id.clone()
+    c.epoch = epoch
+    c.nonce = source.nonce.clone()
+    c.endpoint = source.endpoint.clone()
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+test "registers the folder on the paired machine and opens its mirrored draft" {
+    let location = r#"{"kind":"posix","path":"/srv/app"}"#
+    let row = pcr_test_project_raw("host-p1", "app", location)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let mirrored: Vec<str> = ["remote:mac:project:host-p1"]
+    assert s.sync_mirror(mut c, mirrored, 1000u64)
+    assert s.take_effects().is_empty()
+    assert s.add_remote_existing(mut c, "mac", "/srv/app")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command" && req.path == "/api/projects/command" && req.method == "POST"
+    assert req.body == r#"{"kind":"add-existing","path":"/srv/app"}"#
+    assert c.accept(req, 200, pcr_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    let .Some(synced) = pcr_test_find(effects, .SetRemoteProjectSynced) else { assert false; return }
+    assert synced.connection_key == "mac" && synced.remote_id == "host-p1" && synced.synced
+    assert pcr_test_open_ids(effects) == ["remote:mac:project:host-p1"]
+    assert pcr_test_count(effects, .ToastInfo) == 0
+    assert pcr_test_count(effects, .SetLastUsedDir) == 0
+    assert pcr_test_count(effects, .AutoDetectSetup) == 0
+    assert pcr_test_count(effects, .ProjectAdded) == 0
+    assert c.take().is_none()
+}
+
+test "reopens a folder the machine already registered" {
+    let location = r#"{"kind":"posix","path":"/srv/app"}"#
+    let row = pcr_test_project_raw("host-p1", "app", location)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let mirrored: Vec<str> = ["remote:mac:project:host-p1"]
+    assert s.sync_mirror(mut c, mirrored, 1000u64)
+    assert s.add_remote_existing(mut c, "mac", "/srv/app")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pcr_test_command_response(row, row, "false"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    let .Some(toast) = pcr_test_find(effects, .ToastInfo) else { assert false; return }
+    assert toast.message == protocol.PROJECT_CREATE_LOCATION_CONFLICT
+    assert pcr_test_open_ids(effects) == ["remote:mac:project:host-p1"]
+    assert pcr_test_count(effects, .SetRemoteProjectSynced) == 1
+}
+
+test "opens the draft once the catalog refresh mirrors the new row" {
+    let location = r#"{"kind":"posix","path":"/srv/app"}"#
+    let row = pcr_test_project_raw("host-p1", "app", location)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let empty: Vec<str> = []
+    assert s.sync_mirror(mut c, empty, 1000u64)
+    assert s.add_remote_existing(mut c, "mac", "/srv/app")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pcr_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let first = s.take_effects()
+    assert pcr_test_count(first, .OpenDraft) == 0
+    assert s.has_mirror_watch("remote:mac:project:host-p1")
+    assert s.mirror_watches.len() == 1 && s.mirror_watches[0].deadline_ms == 6000u64
+    let still_empty: Vec<str> = []
+    assert !s.sync_mirror(mut c, still_empty, 1500u64)
+    assert s.take_effects().is_empty() && s.has_mirror_watch("remote:mac:project:host-p1")
+    let mirrored: Vec<str> = ["remote:mac:project:host-p1"]
+    assert s.sync_mirror(mut c, mirrored, 2000u64)
+    let arrived = s.take_effects()
+    assert pcr_test_open_ids(arrived) == ["remote:mac:project:host-p1"]
+    assert pcr_test_count(arrived, .OpenDraft) == 1
+    assert s.mirror_watches.is_empty()
+    let again = s.sync_mirror(mut c, mirrored, 2500u64)
+    assert !again && s.take_effects().is_empty()
+}
+
+test "surfaces a refused registration as a toast" {
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    assert s.add_remote_existing(mut c, "mac", "/srv/missing")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, r#"{"code":"host_error","message":"registration refused"}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    let .Some(toast) = pcr_test_find(effects, .ToastDanger) else { assert false; return }
+    assert toast.message == "registration refused"
+    assert pcr_test_count(effects, .SetRemoteProjectSynced) == 0
+    assert pcr_test_count(effects, .OpenDraft) == 0
+    assert s.error.is_empty() && s.retry.is_none() && !s.is_busy()
+    assert c.workspace.projects.is_empty()
+}
+
+test "clones and registers on the paired machine, then opens the mirrored draft" {
+    let row = pcr_test_project_raw("host-repo", "repo", r#"{"kind":"posix","path":"/srv/code/repo"}"#)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let mirrored: Vec<str> = ["remote:mac:project:host-repo"]
+    assert s.sync_mirror(mut c, mirrored, 1000u64)
+    let source = protocol.project_create_clone_source_url("https://github.com/owner/repo.git")
+    assert s.remote_clone(mut c, "mac", "/srv/code", " repo ", source)
+    let .Some(req) = c.take() else { assert false; return }
+    assert pcr_test_is_command_request(req)
+    assert req.body == r#"{"kind":"clone","parentPath":"/srv/code","name":"repo","source":{"kind":"url","url":"https://github.com/owner/repo.git"}}"#
+    assert c.accept(req, 200, pcr_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pcr_test_open_ids(effects) == ["remote:mac:project:host-repo"]
+    assert pcr_test_count(effects, .SetRemoteProjectSynced) == 1
+    assert pcr_test_count(effects, .SetLastUsedDir) == 0
+    assert pcr_test_count(effects, .ProjectAdded) == 0
+    assert c.take().is_none()
+}
+
+test "propagates a failed clone to the modal" {
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let source = protocol.project_create_clone_source_url("https://github.com/owner/private.git")
+    assert s.remote_clone(mut c, "mac", "/srv/code", "repo", source)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, r#"{"code":"host_error","message":"Authentication failed"}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error == "Authentication failed"
+    assert s.take_effects().is_empty()
+    assert !s.is_busy()
+    assert s.retry is .Some(prepared) && prepared.flow == .RemoteCommand
+}
+
+test "creates and registers the folder on the paired machine, then opens its draft" {
+    let row = pcr_test_project_raw("host-new", "my-app", r#"{"kind":"posix","path":"/srv/code/my-app"}"#)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let mirrored: Vec<str> = ["remote:mac:project:host-new"]
+    assert s.sync_mirror(mut c, mirrored, 1000u64)
+    assert s.remote_create(mut c, "mac", "/srv/code", " my-app ")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command"
+    assert req.body == r#"{"kind":"create","parentPath":"/srv/code","name":"my-app"}"#
+    assert c.accept(req, 200, pcr_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pcr_test_open_ids(effects) == ["remote:mac:project:host-new"]
+    assert pcr_test_count(effects, .SetRemoteProjectSynced) == 1
+    assert pcr_test_count(effects, .SetLastUsedDir) == 0
+    assert pcr_test_count(effects, .AutoDetectSetup) == 0
+    assert pcr_test_count(effects, .ProjectAdded) == 0
+    assert c.take().is_none()
+}
+
+test "propagates a refused create to the modal" {
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    assert s.remote_create(mut c, "mac", "/srv/code", "my-app")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, r#"{"code":"host_error","message":"Folder already exists."}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error == "Folder already exists."
+    assert s.take_effects().is_empty()
+    assert !s.is_busy() && s.retry is .Some(prepared) && prepared.flow == .RemoteCommand
+}
+
+test "project create remote mirror: the five-second wait expires without opening a draft" {
+    let row = pcr_test_project_raw("host-p1", "app", r#"{"kind":"posix","path":"/srv/app"}"#)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let empty: Vec<str> = []
+    assert s.sync_mirror(mut c, empty, 1000u64)
+    assert s.add_remote_existing(mut c, "mac", "/srv/app")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pcr_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let _ = s.take_effects()
+    assert s.has_mirror_watch("remote:mac:project:host-p1")
+    let mirrored: Vec<str> = ["remote:mac:project:host-p1"]
+    let _ = s.sync_mirror(mut c, mirrored, 6000u64)
+    assert s.mirror_watches.is_empty()
+    let timed_out = s.take_effects()
+    assert pcr_test_count(timed_out, .OpenDraft) == 0
+    let late: Vec<str> = ["remote:mac:project:host-p1"]
+    assert !s.sync_mirror(mut c, late, 7000u64)
+    assert s.take_effects().is_empty()
+}
+
+test "project create remote authority: epoch change rejects the late reply and retries on the new authority" {
+    let row = pcr_test_project_raw("host-new", "my-app", r#"{"kind":"posix","path":"/srv/code/my-app"}"#)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let mirrored: Vec<str> = ["remote:mac:project:host-new"]
+    assert s.sync_mirror(mut c, mirrored, 1000u64)
+    assert s.remote_create(mut c, "mac", "/srv/code", "my-app")
+    let .Some(old_req) = c.take() else { assert false; return }
+    assert old_req.epoch == 9u64
+    c.epoch = 10
+    assert s.reconcile(mut c, 1000u64)
+    assert s.pending.is_none() && s.epoch == 10 && s.error == "Connection changed"
+    assert s.stale_rejected == 1
+    assert s.take_effects().is_empty()
+    assert s.retry is .Some(prepared) && prepared.flow == .RemoteCommand
+    let body = pcr_test_command_response(row, row, "true")
+    assert !c.accept(old_req, 200, body, "")
+    assert s.take_effects().is_empty()
+    let resume = provide { std.sys.Host } { pcr_test_reborn(c, 10u64)? }
+    assert s.retry(mut resume)
+    let .Some(fresh_req) = resume.take() else { assert false; return }
+    assert fresh_req.epoch == 10u64 && fresh_req.body.contains(r#""kind":"create""#)
+    assert resume.accept(fresh_req, 200, body, "")
+    assert s.reconcile(mut resume, 1000u64)
+    assert s.error.is_empty() && s.retry.is_none()
+    let effects = s.take_effects()
+    assert pcr_test_open_ids(effects) == ["remote:mac:project:host-new"]
+    assert pcr_test_count(effects, .SetRemoteProjectSynced) == 1
+}
+
+test "project create remote single folder: registers with optional name and reports reuse" {
+    let row = pcr_test_project_raw("host-app", "Server app", r#"{"kind":"posix","path":"/srv/app"}"#)
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    let mirrored: Vec<str> = ["remote:mac:project:host-app"]
+    assert s.sync_mirror(mut c, mirrored, 1000u64)
+    let paths: Vec<str> = ["/srv/app"]
+    assert s.project_from_folders(mut c, "mac", protocol.project_create_choice_native(), " Server app ", paths, "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command"
+    assert req.body == r#"{"kind":"add-existing","path":"/srv/app","name":"Server app"}"#
+    assert c.accept(req, 200, pcr_test_command_response(row, row, "false"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    let .Some(toast) = pcr_test_find(effects, .ToastInfo) else { assert false; return }
+    assert toast.message == protocol.PROJECT_CREATE_LOCATION_CONFLICT
+    assert pcr_test_open_ids(effects) == ["remote:mac:project:host-app"]
+}
+
+test "project create remote permission: toast for add-existing and modal error for create" {
+    let c = provide { std.sys.Host } { pcr_test_connection([])? }
+    let s = ProjectCreateState.new()
+    c.scopes = protocol.scope_bit("session:read")
+    assert !s.add_remote_existing(mut c, "mac", "/srv/app")
+    assert c.take().is_none()
+    let denied = s.take_effects()
+    let .Some(toast) = pcr_test_find(denied, .ToastDanger) else { assert false; return }
+    assert toast.message == "Permission denied"
+    assert !s.remote_create(mut c, "mac", "/srv/code", "my-app")
+    assert s.error == "Permission denied" && c.take().is_none()
+    assert s.retry is .Some(prepared) && prepared.flow == .RemoteCommand
+    c.scopes = protocol.ALL_SCOPES
+    assert s.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.body.contains(r#""kind":"create""#)
+    assert pcr_test_is_command_request(retry_req)
+}

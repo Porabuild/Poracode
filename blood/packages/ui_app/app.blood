@@ -65,8 +65,9 @@ pub enum Msg {
     ProjectChoice {index:u64,revision:u64}
     NewThread
     AddProject
-    AddFolder
-    Folder { path: str }
+    OpenFolder
+    ProjectForm {action:ProjectFormAction}
+    ProjectFolder {action:TreePrefsAction}
     Dismiss
     Home
     Sidebar
@@ -185,7 +186,10 @@ pub struct Model {
     pub selected_project: str = ""
     pub preferences: str = ""
     pub terminal_open: bool = false
-    pub folder: str = ""
+    pub clone_tabs:Vec<hero.Item>=[]
+    pub project_form:state.ProjectForm=state.ProjectForm.new()
+    pub project_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub setup_read:state.ProjectSetup=state.ProjectSetup {}
     pub link: str = ""
     pub manual: bool = false
     pub invalid: bool = false
@@ -477,6 +481,7 @@ impl ui.App<Msg> for Model {
             }
             .ExpandRail => s.navigation.expanded_overlay = true
             .Navigate(menu) => {
+                s.navigation.expanded_overlay=false
                 s.navigation.menu=menu
                 s.navigation.query=""
                 s.navigation.project_settings=true
@@ -502,13 +507,22 @@ impl ui.App<Msg> for Model {
                 s.draft(id)
             }
             .Sidebar => s.sidebar = !s.sidebar
-            .AddProject => { s.close_navigation(); s.composer.menu = .Closed; s.add_project = true; s.invalid = false }
-            .Folder(path) => { s.folder = path.clone(); s.invalid = false }
-            .AddFolder => {
-                if s.connection.add_folder(s.folder) { s.add_project = false; s.folder = ""; s.page = .Home }
-                else { s.invalid = true }
+            .AddProject => s.open_create_menu()
+            .OpenFolder => s.open_existing_folder()
+            .ProjectForm(action)=>{
+                if action is .ChangeSource {url} && s.project_form.page==.Clone && !s.project_form.submitted {
+                    cmds.focus(project_source_id(if url {1u64} else {0u64}))
+                }
+                s.create_action(action)
             }
-            .Dismiss => { s.git.dialog = .Closed; s.git.removal = .None; s.close_navigation(); s.add_project = false; s.composer.menu = .Closed }
+            .ProjectFolder(action)=>s.create_folder_action(action)
+            .Dismiss => {
+                if s.add_project {s.close_create_menu();return}
+                s.git.dialog = .Closed
+                s.git.removal = .None
+                s.close_navigation()
+                s.composer.menu = .Closed
+            }
             .Home => { s.git.visible = false; s.connection.focus_git(""); s.close_navigation(); s.terminal_open = false; s.page = .Home; s.title = "Home" }
             .Settings => s.open_options("general",false)
             .Project(i) => {

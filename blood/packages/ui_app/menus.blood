@@ -1,6 +1,12 @@
 namespace ui_app
 
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
+    if !s.quick_drawing {
+        if s.navigation.expanded_overlay && (scene.slab.v.vw>=890.0 || compact(s.surface,scene.slab.v.vw)) {
+            s.navigation.expanded_overlay=false
+        }
+        s.track_add_project(scene)
+    }
     if s.server_page.import.open {
         let root=ui.Id.root().child("surface").child("server-page-import").child("place").child("panel")
         if scene.rect_of(root.child("scope").child("source").child("action")) is .Some(rect) {s.import_source_anchor=rect}

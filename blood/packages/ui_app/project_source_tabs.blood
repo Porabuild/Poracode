@@ -1,0 +1,52 @@
+namespace ui_app
+
+pub fn project_source_id(index:u64) -> ui.Id {
+    ui.Id.root().child("surface").child("project-dialog").child("place").child("panel")
+        .child("fields").child("source").child("tabs").child("items").index(index).child("tab")
+}
+
+pub fn project_source_tab(id:ui.Id) -> bool {
+    id==project_source_id(0) || id==project_source_id(1)
+}
+
+/// The source tabs combine the bundled forge mark and a link icon with
+/// the same keyboard navigation and selectable semantics as the form tabs.
+fn repository_source_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let source=s.project_form.sources
+    let label=s.catalog.text("Repository source")
+    let active=if source.by_url {1u64} else {0u64}
+    let skin=ui.Style {bg:.Some(hero.ink(t.field)),radius:6.0}
+    let room=std.f32.max(1.0,v.width()-88.0)
+    v.row("tabs",ui.Box {w:.Hug,max_w:room,h:.Fixed(40.0),pad:ui.Insets.all(4.0),style:v.style(skin)}) {mut v=>
+        hero.button_group(mut v,"items",.Horizontal) {mut v=>
+            let items=s.clone_tabs.view_of()
+            for i in 0..items.len() {
+                let item=items[i]
+                let width=std.f32.min(advance(s,mut v,item.label,ui.Font {size_pt:14.0,face:ui.FACE_MEDIUM})+52.0,(room-8.0)*0.5)
+                let ink=if i==active {t.foreground} else {t.muted}
+                let plate=if i==active {hero.ink(if t.is_dark() {t.default} else {t.background})} else {ui.Color.clear()}
+                let style=v.style(ui.Style {
+                    bg:.Some(plate),hover_bg:.Some(hero.ink(t.default)),
+                    pressed_bg:.Some(hero.ink(t.pressed(.Default))),color:.Some(ui.Color.clear()),
+                    radius:4.0,pad:ui.Insets.zero()
+                })
+                v.stack_ix(i,ui.Box {w:.Fixed(width),h:.Fixed(32.0)}) {mut v=>
+                    v.button_box("tab",item.label,.Fill,.Fill,style,.ProjectForm(.ChangeSource(i==1)))
+                    v.describe(ui.SELECTABLE | (if i==active {ui.SELECTED} else {0u8}),label)
+                    for key in [ui.KeyIn.Left,.Right,.Home,.End] {
+                        let arrow=if v.rtl() && key==.Left {ui.KeyIn.Right} else if v.rtl() && key==.Right {ui.KeyIn.Left} else {key}
+                        if hero.next_enabled(items,i,arrow) is .Some(next) {
+                            v.on_key(key,ui.Mods {},.ProjectForm(.ChangeSource(next==1)))
+                        }
+                    }
+                    v.row("label",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:6.0}) {mut v=>
+                        v.decorative()
+                        if i==0 {artwork_mark(s,mut v,"brand","brand/github",.GitBranch,14.0,ink)}
+                        else {hero.hero_icon(mut v,"link",.Link2,14.0,ink,"")}
+                        hero.text(mut v,"name",item.label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,color:.Some(ink)})
+                    }
+                }
+            }
+        }
+    }
+}

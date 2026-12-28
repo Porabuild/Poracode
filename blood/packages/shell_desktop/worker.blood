@@ -15,6 +15,7 @@ priv struct Delivery {
     preferences:bool = false
     learning:bool=false
     wsls:bool=false
+    clone_parent:bool=false
     memory_command:bool=false
     skill_command:bool=false
     font_inventory:bool=false
@@ -141,6 +142,11 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         let changed=out.len()>0
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
+            if reply.clone_parent {
+                if model.managed && !model.remote_session && model.project_form.accept_clone_parent(
+                    model.connection,reply.serial,reply.epoch,reply.data) {scene.invalidate()}
+                continue
+            }
             if reply.wsls {
                 if model.managed && !model.remote_session && model.connection.epoch==reply.epoch &&
                     model.wsls.receive(model.connection,reply.serial,reply.data) {
@@ -272,12 +278,21 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             }
         }
         if model.platform=="win32" && jobs.len()<16 {
-            let wants=model.managed && !model.remote_session && (model.server_page.import.open ||
+            let wants=model.managed && !model.remote_session && (model.add_project || model.server_page.import.open ||
                 (model.skill_page.active && model.skill_page.owns(model.connection)))
             if model.wsls.pending(model.connection,wants) is .Some(id) {
                 if jobs.try_send(.WslSources {id,epoch:model.connection.epoch}).is_err() {
                     let _=model.wsls.receive(model.connection,id,"[]")
                 }
+            }
+        }
+        if jobs.len()<16 && model.managed && !model.remote_session && model.add_project &&
+            model.project_form.take_clone_parent(model.connection) is .Some(check) {
+            let epoch=check.epoch
+            let id=check.id
+            if jobs.try_send(.CloneParent(move check)).is_err() {
+                let _=model.project_form.accept_clone_parent(model.connection,id,epoch,"")
+                scene.invalidate()
             }
         }
         if jobs.len()<16 && model.take_skill_device() is .Some(job) {

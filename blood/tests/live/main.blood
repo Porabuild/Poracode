@@ -118,6 +118,7 @@ pub fn main() -> u8 {
             else if request.get_field("catalog")?.is_some() { catalog(request)? }
             else if request.get_field("upload")?.is_some() { upload(request)? }
             else if request.get_field("pty")?.is_some() { pty(request)? }
+            else if request.get_field("projectRoot")?.is_some() { projects(request)? }
             else if request.get_field("repository")?.is_some() { repository(request)? }
             else { converge(request)? }
             0u8

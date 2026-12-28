@@ -169,7 +169,7 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
         } else {.None}
         "changelog.open"=>.Some(.Releases(.History))
         "sidebar.toggle" => .Some(.Sidebar)
-        "project.add" => .Some(.AddProject)
+        "project.add" => .Some(.OpenFolder)
         "project.settings.open" => if repo && s.selected_project!="__lightcode_home__" {.Some(.ProjectOptions(.Open))} else {.None}
         "thread.new" => if repo { .Some(.NewThread) } else { .None }
         "thread.next" | "thread.recent.next" => next_thread(s, true)

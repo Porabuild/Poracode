@@ -14834,5 +14834,273 @@
       "tests/push-browser.test.mjs#Cancel dismisses for this launch",
       "tests/push-browser.test.mjs#device opt-out blocks"
     ]
+  },
+  "project-creation-commands": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_create_paths.blood",
+      "packages/protocol/project_create_payloads.blood",
+      "packages/state/project_create.blood",
+      "packages/state/project_create_dispatch.blood",
+      "packages/state/project_create_local.blood",
+      "packages/state/project_create_receipts.blood",
+      "packages/state/project_create_remote.blood",
+      "packages/state/project_create_results.blood"
+    ],
+    "checks": [
+      "packages/state/project_create_tests.blood#propagates a refused host registration to the modal instead of completing",
+      "packages/state/project_create_tests.blood#existing folder: adds the project and records its parent as last-used",
+      "packages/state/project_create_tests.blood#scratch: creates the directory, then adds the project at the returned path",
+      "packages/state/project_create_tests.blood#reopens a reused project without running setup detection again",
+      "packages/state/project_create_tests.blood#scratch failure propagates and does not add a project",
+      "packages/state/project_create_tests.blood#several folders become one project the host creates",
+      "packages/state/project_create_tests.blood#one folder is added as any other folder",
+      "packages/state/project_create_tests.blood#a paired machine makes the project itself",
+      "packages/state/project_create_tests.blood#github source: clones, then adds the project at the returned path",
+      "packages/state/project_create_tests.blood#url source: passes the url through and opens the clone",
+      "packages/state/project_create_tests.blood#clone failure propagates and does not add a project",
+      "packages/state/project_create_tests.blood#opens the picker at home when no last-used dir, then adds the picked folder",
+      "packages/state/project_create_tests.blood#opens the picker at the last-used native dir when present",
+      "packages/state/project_create_tests.blood#adds a WSL project selected through the shared folder picker",
+      "packages/state/project_create_tests.blood#opens the WSL picker in the selected distro",
+      "packages/state/project_create_tests.blood#does nothing when the picker is cancelled",
+      "packages/state/project_create_remote_tests.blood#registers the folder on the paired machine and opens its mirrored draft",
+      "packages/state/project_create_remote_tests.blood#reopens a folder the machine already registered",
+      "packages/state/project_create_remote_tests.blood#opens the draft once the catalog refresh mirrors the new row",
+      "packages/state/project_create_remote_tests.blood#surfaces a refused registration as a toast",
+      "packages/state/project_create_remote_tests.blood#clones and registers on the paired machine, then opens the mirrored draft",
+      "packages/state/project_create_remote_tests.blood#propagates a failed clone to the modal",
+      "packages/state/project_create_remote_tests.blood#creates and registers the folder on the paired machine, then opens its draft",
+      "packages/state/project_create_remote_tests.blood#propagates a refused create to the modal",
+      "packages/state/project_create_tests.blood#uses the machine's reported platform",
+      "packages/state/project_create_tests.blood#a machine with a POSIX path and no reported platform retains its remote owner",
+      "packages/state/project_create_tests.blood#a machine with a WSL path and no reported platform retains its distribution and owner",
+      "packages/state/project_create_tests.blood#returns the machine's home as a location that machine owns",
+      "packages/state/project_create_tests.blood#recognizes a Windows home when the pairing record predates platform reporting",
+      "packages/state/project_create_tests.blood#project create partial application",
+      "packages/state/project_create_tests.blood#project create invalid response",
+      "packages/state/project_create_tests.blood#project create cannot replay",
+      "packages/state/project_create_tests.blood#project create cancellation retires",
+      "packages/state/project_setup_tests.blood#setup detection requests",
+      "packages/state/project_setup_tests.blood#setup detection cannot replace",
+      "tests/live/projects.blood#settle_project",
+      "tests/create-project.test.mjs#a real owner creates and clones",
+      "tests/project-browser.test.mjs#the paired folder chooser",
+      "tests/convergence.test.mjs#one live host converges",
+      "tests/project-session.mjs#registerFolder"
+    ],
+    "suites": {
+      "src/renderer/actions/createProjectActions.test.ts": {
+        "digest": "4e95564810202f532d2712b2372700bdcbae682daf336e6187dca47a6308d467",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29
+        ]
+      }
+    }
+  },
+  "project-folder-workspace": {
+    "complete": true,
+    "features": [
+      "procedure:createProjectFromFolders",
+      "procedure:cloneRepo",
+      "procedure:detectSetupScript",
+      "procedure:ghListRepos"
+    ],
+    "implementation": [
+      "packages/protocol/project_create_paths.blood",
+      "packages/protocol/project_create_payloads.blood",
+      "packages/state/project_create.blood",
+      "packages/state/project_create_dispatch.blood",
+      "packages/state/project_create_local.blood",
+      "packages/state/project_create_receipts.blood",
+      "packages/state/project_create_remote.blood",
+      "packages/state/project_create_results.blood",
+      "packages/state/project_form.blood",
+      "packages/state/project_setup.blood",
+      "packages/state/project_sources.blood",
+      "packages/protocol/project_sources.blood",
+      "packages/ui_app/project_form.blood",
+      "packages/ui_app/project_form_view.blood",
+      "packages/ui_app/project_repositories.blood",
+      "packages/ui_app/project_source_tabs.blood",
+      "packages/ui_app/host_folders.blood",
+      "packages/ui_app/controls.blood",
+      "packages/shell_desktop/folder.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/server_distributions.blood"
+    ],
+    "checks": [
+      "packages/state/project_form_tests.blood#new project keeps",
+      "packages/state/project_form_tests.blood#adding folders de-duplicates",
+      "packages/state/project_form_tests.blood#a multi-folder project sends",
+      "packages/state/project_form_tests.blood#clone reads the active account",
+      "packages/state/project_form_tests.blood#a user-selected source survives",
+      "packages/state/project_form_tests.blood#paired and read-only clients",
+      "packages/state/project_form_tests.blood#clone progress names",
+      "packages/state/project_setup_tests.blood#Windows clone waits",
+      "packages/state/project_setup_tests.blood#a stale WSL parent check",
+      "packages/state/project_setup_tests.blood#setup detection requests",
+      "packages/state/project_setup_tests.blood#setup detection cannot replace",
+      "packages/ui_app/project_form_tests.blood#managed add menu opens",
+      "packages/ui_app/project_form_tests.blood#managed clone modal falls back",
+      "packages/ui_app/project_form_tests.blood#paired add menu selects",
+      "packages/ui_app/project_form_tests.blood#the only native target opens",
+      "packages/ui_app/project_form_tests.blood#remote environments remains available",
+      "packages/ui_app/project_form_tests.blood#Enter in an add folder",
+      "packages/ui_app/project_form_tests.blood#clone keeps the dialog",
+      "tests/live/projects.blood#settle_project",
+      "tests/create-project.test.mjs#a real owner creates and clones",
+      "tests/project-browser.test.mjs#the paired folder chooser",
+      "tests/convergence.test.mjs#one live host converges",
+      "tests/project-session.mjs#registerFolder"
+    ]
+  },
+  "project-launcher": {
+    "complete": true,
+    "features": ["shortcut:project.add"],
+    "implementation": [
+      "packages/ui_app/project_form.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/app.blood",
+      "packages/shell_desktop/folder.blood"
+    ],
+    "checks": [
+      "packages/ui_app/project_runtime_tests.blood#managed Add folder groups",
+      "packages/ui_app/project_runtime_tests.blood#a stale project menu",
+      "packages/ui_app/project_runtime_tests.blood#Open Folder is a global chord",
+      "packages/ui_app/project_runtime_tests.blood#narrow desktop reveals",
+      "packages/ui_app/project_form_tests.blood#the only native target opens"
+    ]
+  },
+  "project-selection-views": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_create_paths.blood",
+      "packages/protocol/project_create_payloads.blood",
+      "packages/state/project_create.blood",
+      "packages/state/project_create_dispatch.blood",
+      "packages/state/project_create_local.blood",
+      "packages/state/project_create_receipts.blood",
+      "packages/state/project_create_remote.blood",
+      "packages/state/project_create_results.blood",
+      "packages/state/project_form.blood",
+      "packages/state/project_setup.blood",
+      "packages/state/project_sources.blood",
+      "packages/protocol/project_sources.blood",
+      "packages/ui_app/project_form.blood",
+      "packages/ui_app/project_form_view.blood",
+      "packages/ui_app/project_repositories.blood",
+      "packages/ui_app/project_source_tabs.blood",
+      "packages/ui_app/host_folders.blood",
+      "packages/ui_app/controls.blood",
+      "packages/shell_desktop/folder.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/server_distributions.blood"
+    ],
+    "checks": [
+      "packages/ui_app/project_form_tests.blood#managed add menu opens",
+      "packages/ui_app/project_form_tests.blood#managed clone modal falls back",
+      "packages/ui_app/project_form_tests.blood#paired add menu selects",
+      "packages/ui_app/project_form_tests.blood#the only native target opens",
+      "packages/ui_app/project_form_tests.blood#remote environments remains available",
+      "packages/ui_app/project_form_tests.blood#Enter in an add folder",
+      "packages/ui_app/project_form_tests.blood#clone keeps the dialog",
+      "packages/ui_app/project_runtime_tests.blood#managed Add folder groups",
+      "packages/ui_app/project_runtime_tests.blood#a stale project menu",
+      "packages/ui_app/project_runtime_tests.blood#Open Folder is a global chord",
+      "packages/ui_app/project_runtime_tests.blood#narrow desktop reveals",
+      "packages/state/project_form_tests.blood#new project keeps",
+      "packages/state/project_form_tests.blood#adding folders de-duplicates",
+      "packages/state/project_form_tests.blood#a multi-folder project sends",
+      "packages/state/project_form_tests.blood#clone reads the active account",
+      "packages/state/project_form_tests.blood#a user-selected source survives",
+      "packages/state/project_form_tests.blood#paired and read-only clients",
+      "packages/state/project_form_tests.blood#clone progress names",
+      "packages/state/project_setup_tests.blood#Windows clone waits",
+      "packages/state/project_setup_tests.blood#a stale WSL parent check",
+      "tests/live/projects.blood#settle_project",
+      "tests/create-project.test.mjs#a real owner creates and clones",
+      "tests/project-browser.test.mjs#the paired folder chooser",
+      "tests/convergence.test.mjs#one live host converges",
+      "tests/project-session.mjs#registerFolder"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/CreateProject/AddRemoteFolderModal.test.tsx": {
+        "digest": "06a9dc57566c8dbb6c9d43ba3086d29bf41911cb6dbecfad35fc6378c535b6a3",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.chromium.test.tsx": {
+        "digest": "417900dc2a7dcdddae44096db05e2e6af488ce1eb66eadf8ec09e726fb8fdff9",
+        "cases": [1, 2]
+      },
+      "src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.test.tsx": {
+        "digest": "a3c26f3505c6b89e64508d6ed9ac118eb6834590961c4bd1063d77baa6627e73",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.test.tsx": {
+        "digest": "d601e5a2b36eabe547269ba6addcf4f7f3392650843e5ee8b77cf13e78c0e093",
+        "cases": [1, 2, 3, 4, 7, 8, 9]
+      },
+      "src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.test.tsx": {
+        "digest": "f7feb938c9c8c0e6ea480036fcf4bc1352d396d2da489bfacbfd9e116b090904",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "project-folder-panel": {
+    "complete": false,
+    "features": [
+      "http:project-command",
+      "procedure:ghListAccounts",
+      "procedure:listProjectRepositories",
+      "view:WelcomeOverlay"
+    ],
+    "implementation": [
+      "packages/protocol/project_create_paths.blood",
+      "packages/protocol/project_create_payloads.blood",
+      "packages/state/project_create.blood",
+      "packages/state/project_create_dispatch.blood",
+      "packages/state/project_create_local.blood",
+      "packages/state/project_create_receipts.blood",
+      "packages/state/project_create_remote.blood",
+      "packages/state/project_create_results.blood",
+      "packages/state/project_form.blood",
+      "packages/state/project_setup.blood",
+      "packages/state/project_sources.blood",
+      "packages/protocol/project_sources.blood",
+      "packages/ui_app/project_form.blood",
+      "packages/ui_app/project_form_view.blood",
+      "packages/ui_app/project_repositories.blood",
+      "packages/ui_app/project_source_tabs.blood",
+      "packages/ui_app/host_folders.blood",
+      "packages/ui_app/controls.blood",
+      "packages/shell_desktop/folder.blood",
+      "packages/shell_desktop/device.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/shell_desktop/server_distributions.blood"
+    ],
+    "checks": [
+      "packages/state/project_form_tests.blood#new project keeps",
+      "packages/state/project_form_tests.blood#adding folders de-duplicates",
+      "packages/state/project_form_tests.blood#a multi-folder project sends",
+      "packages/state/project_form_tests.blood#clone reads the active account",
+      "packages/state/project_form_tests.blood#a user-selected source survives",
+      "packages/state/project_form_tests.blood#paired and read-only clients",
+      "packages/state/project_form_tests.blood#clone progress names",
+      "tests/live/projects.blood#settle_project",
+      "tests/create-project.test.mjs#a real owner creates and clones",
+      "tests/project-browser.test.mjs#the paired folder chooser",
+      "tests/convergence.test.mjs#one live host converges",
+      "tests/project-session.mjs#registerFolder",
+      "packages/ui_app/project_runtime_tests.blood#managed Add folder groups",
+      "packages/ui_app/project_runtime_tests.blood#a stale project menu",
+      "packages/ui_app/project_runtime_tests.blood#Open Folder is a global chord",
+      "packages/ui_app/project_runtime_tests.blood#narrow desktop reveals"
+    ]
   }
 }

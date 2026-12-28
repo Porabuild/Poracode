@@ -231,6 +231,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
 
 pub fn Model.reconcile(mut s: Model) {
     s.voice_tick()
+    s.update_create_menu()
     if s.composer.host != s.connection.host_id {
         s.media.clear(mut s.connection)
         s.additions=state.ToolMenu {learning:state.ThreadLearning {serial:s.additions.learning.serial+1}}

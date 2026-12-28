@@ -1,0 +1,107 @@
+namespace state
+
+test "setup detection requests the created project's location and writes only the detected script" {
+    let location=r#"{"kind":"posix","path":"/projects/one"}"#
+    let row=pc_test_project("id","One",location,"")?
+    let c=provide {std.sys.Host} {pc_test_connection([row])?}
+    let task=ProjectSetup {}
+    task.begin(mut c,"id")
+    task.begin(mut c,"id")
+    let read=form_read(mut c,"detectSetupScript")?
+    assert protocol.field_json(std.json.Cursor.new(read.body).field("payload")?,"projectLocation")?==location
+    assert c.take().is_none()
+    assert c.accept(read,200,r#"{"result":{"setupScript":"make bootstrap"}}"#,"")
+    task.update(mut c)
+    let .Some(command)=c.take() else {assert false;return}
+    assert command.operation=="project-command" && task.writing
+    assert command.body==r#"{"kind":"update","projectId":"id","patch":{"scripts":{"actions":[],"setupScript":"make bootstrap"}}}"#
+    assert c.accept(command,200,r#"{"ok":true}"#,"")
+    task.update(mut c)
+    assert !task.writing && task.token==0 && c.receipts_idle()
+}
+
+test "setup detection cannot replace existing scripts, a later edit or another owner's project" {
+    let location=r#"{"kind":"posix","path":"/projects/one"}"#
+    let clean=pc_test_project("id","One",location,"")?
+    let edited=pc_test_project("id","One",location,r#","scripts":{"setupScript":"edited"}"#)?
+    for changed in ["existing","changed","deleted","owner","empty","failed"] {
+        let c=provide {std.sys.Host} {pc_test_connection([clean.clone()])?}
+        let task=ProjectSetup {}
+        if changed=="existing" {c.workspace.projects[0]=edited.clone()}
+        task.begin(mut c,"id")
+        if changed=="existing" {assert c.take().is_none();continue}
+        let read=form_read(mut c,"detectSetupScript")?
+        let data=if changed=="empty" {r#"{"result":{"setupScript":" "}}"#}
+            else if changed=="failed" {r#"{"code":"refused"}"#}
+            else {r#"{"result":{"setupScript":"make test"}}"#}
+        assert c.accept(read,if changed=="failed" {409} else {200},data,"")
+        if changed=="changed" {c.workspace.projects[0]=edited.clone()}
+        if changed=="deleted" {c.workspace.projects.clear()}
+        if changed=="owner" {c.host_id="replacement"}
+        task.update(mut c)
+        assert !task.writing && task.token==0 && c.take().is_none()
+    }
+}
+
+test "Windows clone waits for the selected distribution's confirmed user home and ignores superseded parents" {
+    let c=provide {std.sys.Host} {pc_test_connection([])?}
+    let prefs=Preferences {}
+    assert prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"C:\\work","Dev":"\\\\wsl.localhost\\Dev\\home\\old\\work"}}"#)
+    let form=ProjectForm {}
+    form.open(mut c,true,"win32")
+    assert form.begin(mut c,.Clone,prefs)
+    let first=protocol.project_create_choice_wsl("Dev")
+    assert form.change_runtime(mut c,first,prefs)
+    let .Some(job)=form.take_clone_parent(c) else {assert false;return}
+    assert job.distro=="Dev" && job.epoch==c.epoch && job.saved=="\\\\wsl.localhost\\Dev\\home\\old\\work"
+    assert form.take_clone_parent(c).is_none() && form.parent.is_empty()
+    form.sources.mode(true)
+    form.edit_url("https://example.test/owner/One.git")
+    assert !form.valid && !form.submit(mut c,"")
+    let home="\\\\wsl.localhost\\Dev\\home\\worker"
+    assert !form.accept_clone_parent(c,job.id,job.epoch+1,std.json.encode(home))
+    assert form.accept_clone_parent(c,job.id,job.epoch,std.json.encode(home))
+    assert form.valid && form.parent==home && form.name=="One"
+    assert !form.accept_clone_parent(c,job.id,job.epoch,std.json.encode(job.saved))
+    assert form.submit(mut c,"")
+    let accounts=form_read(mut c,"ghListAccounts")?
+    assert c.accept(accounts,200,r#"{"result":{"accounts":[]}}"#,"")
+    form.tick(mut c)
+    let req=form_read(mut c,"cloneRepo")?
+    let parent=std.json.Cursor.new(req.body).field("payload")?.field("parentLocation")?
+    assert parent.field("kind")?.as_str()?=="wsl" && parent.field("distro")?.as_str()?=="Dev"
+    assert parent.field("linuxPath")?.as_str()?=="/home/worker"
+    assert !req.body.contains("old")
+}
+
+test "a stale WSL parent check cannot move a clone after browsing, switching distribution or changing host" {
+    for reason in ["browse","host","distribution","mismatch","unavailable"] {
+        let c=provide {std.sys.Host} {pc_test_connection([])?}
+        let prefs=Preferences {}
+        let f=ProjectForm {}
+        f.open(mut c,true,"win32")
+        assert f.begin(mut c,.Clone,prefs)
+        assert f.change_runtime(mut c,protocol.project_create_choice_wsl("Dev"),prefs)
+        let .Some(job)=f.take_clone_parent(c) else {assert false;return}
+        let stale=std.json.encode("\\\\wsl.localhost\\Dev\\home\\previous")
+        if reason=="mismatch" || reason=="unavailable" {
+            let raw=if reason=="mismatch" {std.json.encode("\\\\wsl.localhost\\Other\\home\\someone")} else {""}
+            assert f.accept_clone_parent(c,job.id,job.epoch,raw)
+            assert f.parent.is_empty() && !f.valid
+        }
+        if reason=="browse" {
+            f.browse(mut c,.Parent)
+            let .Some(dialog)=std.mem.replace(mut f.dialog,.None) else {assert false;return}
+            f.folder_result(mut c,dialog,.Some("\\\\wsl.localhost\\Dev\\chosen"))
+        }
+        if reason=="host" {c.host_id="other"}
+        if reason=="distribution" {
+            assert f.change_runtime(mut c,protocol.project_create_choice_wsl("Other"),prefs)
+            let .Some(new)=f.take_clone_parent(c) else {assert false;return}
+            assert new.distro=="Other" && new.id!=job.id
+        }
+        assert !f.accept_clone_parent(c,job.id,job.epoch,stale)
+        if reason=="browse" {assert f.parent=="\\\\wsl.localhost\\Dev\\chosen"}
+        else {assert f.parent.is_empty() && !f.valid}
+    }
+}

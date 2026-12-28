@@ -201,6 +201,20 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
             }
         }
     }
+    if s.model.add_project && s.model.project_form.page==.Clone {
+        for node in mut s.surface.controls {
+            if node.role==7u8 && ui_app.project_source_tab(ui.Id {bits:node.id}) {
+                node.reserved=node.reserved|8u16
+            }
+        }
+    }
+    if s.model.add_project && s.model.project_form.page==.Menu {
+        for node in mut s.surface.controls {
+            if node.role==7u8 && ui_app.project_menu_command(ui.Id {bits:node.id}) {
+                node.reserved=node.reserved|32768u16
+            }
+        }
+    }
     let menu=s.model.composer.menu
     // A compact sheet uses pressed buttons. Only a desktop popover
     // publishes permission choices through the option list.

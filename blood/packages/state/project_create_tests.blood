@@ -1,0 +1,745 @@
+namespace state
+
+priv fn pc_test_same_json(row: std.json.Cursor, text: str) -> bool fails { std.json.Bad } {
+    row.decode<std.json.Value>()?.encode() == std.json.Value.parse(text)?.encode()
+}
+
+priv fn pc_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace.projects = projects.clone()
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn pc_test_project(id: str, name: str, location_json: str, extra: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location_json,\"createdAt\":\"2026-08-12T10:00:00.000Z\"$extra}"
+    project(std.json.Cursor.new(raw))?
+}
+
+priv fn pc_test_project_raw(id: str, name: str, location_json: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location_json,\"createdAt\":\"2026-08-12T10:00:00.000Z\"}"
+}
+
+priv fn pc_test_command_response(projects_raw: str, project_raw: str, created: str) -> str {
+    "{\"projects\":[$projects_raw],\"project\":$project_raw,\"created\":$created}"
+}
+
+priv fn pc_test_listing(path: str, home_path: str) -> str {
+    "{\"path\":${std.json.encode(path)},\"parentPath\":null,\"homePath\":${std.json.encode(home_path)},\"entries\":[],\"truncated\":false}"
+}
+
+priv fn pc_test_reborn(source: Connection, epoch: u64) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(schema)
+    c.phase = .Live
+    c.host_id = source.host_id.clone()
+    c.epoch = epoch
+    c.nonce = source.nonce.clone()
+    c.endpoint = source.endpoint.clone()
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn pc_test_count(effects: Vec<ProjectCreateEffect>, kind: ProjectCreateEffectKind) -> u64 {
+    let count = 0u64
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn pc_test_find(effects: Vec<ProjectCreateEffect>, kind: ProjectCreateEffectKind) -> Option<ProjectCreateEffect> {
+    for effect in effects {
+        if effect.kind == kind { return .Some(effect.clone()) }
+    }
+    .None
+}
+
+priv fn pc_test_open_id(effects: Vec<ProjectCreateEffect>) -> str {
+    let .Some(effect) = pc_test_find(effects, .OpenDraft) else { return "" }
+    effect.project_id
+}
+
+priv fn pc_test_pick_dir(effects: Vec<ProjectCreateEffect>) -> str {
+    let .Some(effect) = pc_test_find(effects, .PickFolder) else { return "" }
+    effect.default_dir
+}
+
+test "propagates a refused host registration to the modal instead of completing" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "Repo", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command" && req.path == "/api/projects/command" && req.method == "POST"
+    assert req.body == r#"{"kind":"add-existing","path":"/repo","name":"Repo","workspaceId":"ws-active"}"#
+    assert c.accept(req, 500, r#"{"code":"host_error","message":"registration refused"}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error == "registration refused" && !s.is_busy()
+    assert s.take_effects().is_empty()
+    assert s.retry is .Some(retry) && retry.flow == .Register
+    assert c.workspace.projects.is_empty()
+}
+
+test "existing folder: adds the project and records its parent as last-used" {
+    let row = pc_test_project_raw("p1", "app", r#"{"kind":"posix","path":"/Users/me/code/app"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/Users/me/code/app", "app", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command"
+    assert req.body == r#"{"kind":"add-existing","path":"/Users/me/code/app","name":"app","workspaceId":"ws-active"}"#
+    assert c.accept(req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pc_test_count(effects, .SetLastUsedDir) == 1
+    let .Some(last_used) = pc_test_find(effects, .SetLastUsedDir) else { assert false; return }
+    assert last_used.runtime_key == "native" && last_used.dir == "/Users/me/code"
+    assert pc_test_open_id(effects) == "p1"
+    assert pc_test_count(effects, .AutoDetectSetup) == 1
+    let .Some(added) = pc_test_find(effects, .ProjectAdded) else { assert false; return }
+    assert added.location_kind == "posix" && added.source == "existing"
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].location == r#"{"kind":"posix","path":"/Users/me/code/app"}"#
+}
+
+test "scratch: creates the directory, then adds the project at the returned path" {
+    let row = pc_test_project_raw("p1", "new", r#"{"kind":"posix","path":"/Users/me/code/new"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "scratch", protocol.project_create_choice_native(), "/Users/me/code", "new", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert pc_test_same_json(std.json.Cursor.new(req.body), r#"{"kind":"create","parentPath":"/Users/me/code","name":"new"}"#)?
+    assert c.accept(req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    let .Some(last_used) = pc_test_find(effects, .SetLastUsedDir) else { assert false; return }
+    assert last_used.runtime_key == "native" && last_used.dir == "/Users/me/code"
+    assert pc_test_open_id(effects) == "p1"
+    let .Some(added) = pc_test_find(effects, .ProjectAdded) else { assert false; return }
+    assert added.source == "scratch" && added.location_kind == "posix"
+    assert c.workspace.projects.len() == 1
+    assert c.workspace.projects[0].id == "p1" && c.workspace.projects[0].name == "new"
+    assert c.workspace.projects[0].location == r#"{"kind":"posix","path":"/Users/me/code/new"}"#
+    assert c.take().is_none()
+}
+
+test "reopens a reused project without running setup detection again" {
+    let row = pc_test_project_raw("existing", "Existing", r#"{"kind":"posix","path":"/repo"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "Repo", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pc_test_command_response(row, row, "false"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pc_test_count(effects, .AutoDetectSetup) == 0
+    let .Some(toast) = pc_test_find(effects, .ToastInfo) else { assert false; return }
+    assert toast.message == protocol.PROJECT_CREATE_LOCATION_CONFLICT
+    assert pc_test_open_id(effects) == "existing"
+}
+
+test "scratch failure propagates and does not add a project" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "scratch", protocol.project_create_choice_native(), "/Users/me/code", "new", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, r#"{"code":"host_error","message":"A folder named \"new\" already exists here."}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error == "A folder named \"new\" already exists here."
+    assert s.take_effects().is_empty()
+    assert c.workspace.projects.is_empty()
+    assert s.retry is .Some(retry) && retry.flow == .CreateLocal
+}
+
+test "several folders become one project the host creates" {
+    let row = pc_test_project_raw("p2", "Libraries", r#"{"kind":"posix","path":"/data/projects/libraries"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    let paths: Vec<str> = ["/work/api", "/work/web-app"]
+    assert s.project_from_folders(mut c, "", protocol.project_create_choice_native(), " Libraries ", paths, "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.path == "/api/git/call"
+    assert pc_test_same_json(std.json.Cursor.new(req.body),
+        r#"{"procedure":"createProjectFromFolders","payload":{"name":"Libraries","paths":["/work/api","/work/web-app"],"workspaceId":"ws-active"}}"#)?
+    assert c.accept(req, 200, "{\"result\":$row}", "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pc_test_open_id(effects) == "p2"
+    assert pc_test_count(effects, .RefreshCatalog) == 1
+    let .Some(added) = pc_test_find(effects, .ProjectAdded) else { assert false; return }
+    assert added.source == "existing" && added.location_kind == "posix"
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].id == "p2"
+    assert c.take().is_none()
+}
+
+test "one folder is added as any other folder" {
+    let row = pc_test_project_raw("p1", "api", r#"{"kind":"posix","path":"/work/api"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    let paths: Vec<str> = ["/work/api"]
+    assert s.project_from_folders(mut c, "", protocol.project_create_choice_native(), "", paths, "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command"
+    assert req.body == r#"{"kind":"add-existing","path":"/work/api","workspaceId":"ws-active"}"#
+    assert c.accept(req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pc_test_open_id(effects) == "p1"
+    assert c.workspace.projects.len() == 1
+    assert c.workspace.projects[0].location == r#"{"kind":"posix","path":"/work/api"}"#
+    assert c.take().is_none()
+}
+
+test "a paired machine makes the project itself" {
+    let row = pc_test_project_raw("p3", "Libraries", r#"{"kind":"posix","path":"/data/projects/libraries"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    let mirrored: Vec<str> = ["remote:mac:project:p3"]
+    assert s.sync_mirror(mut c, mirrored, 1000u64)
+    let paths: Vec<str> = ["/work/api", "/work/web-app"]
+    assert s.project_from_folders(mut c, "mac", protocol.project_create_choice_native(), "Libraries", paths, "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert pc_test_same_json(std.json.Cursor.new(req.body),
+        r#"{"procedure":"createProjectFromFolders","payload":{"name":"Libraries","paths":["/work/api","/work/web-app"]}}"#)?
+    assert c.accept(req, 200, "{\"result\":$row}", "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pc_test_count(effects, .SetRemoteProjectSynced) == 1
+    let .Some(synced) = pc_test_find(effects, .SetRemoteProjectSynced) else { assert false; return }
+    assert synced.connection_key == "mac" && synced.remote_id == "p3" && synced.synced
+    assert pc_test_open_id(effects) == "remote:mac:project:p3"
+    assert pc_test_count(effects, .ProjectAdded) == 0
+    assert pc_test_count(effects, .SetLastUsedDir) == 0
+    assert c.workspace.projects.is_empty()
+}
+
+test "github source: clones, then adds the project at the returned path" {
+    let row = pc_test_project_raw("p1", "poracode", r#"{"kind":"posix","path":"/Users/me/code/poracode"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    let source = protocol.project_create_clone_source_github("poracode/poracode", "github.com", "poracode")
+    assert s.clone_project(mut c, protocol.project_create_choice_native(), "/Users/me/code", "poracode", source, "ws-active")
+    let .Some(clone_req) = c.take() else { assert false; return }
+    assert clone_req.operation == "procedure-call" && clone_req.path == "/api/git/call"
+    assert pc_test_same_json(std.json.Cursor.new(clone_req.body),
+        r#"{"procedure":"cloneRepo","payload":{"parentLocation":{"kind":"posix","path":"/Users/me/code"},"name":"poracode","source":{"kind":"github","nameWithOwner":"poracode/poracode","account":{"host":"github.com","login":"poracode"}}}}"#)?
+    assert c.accept(clone_req, 200, r#"{"result":{"path":"/Users/me/code/poracode"}}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.take_effects().is_empty()
+    assert s.pending is .Some(pending) && pending.request.flow == .Register
+    let .Some(add_req) = c.take() else { assert false; return }
+    assert add_req.operation == "project-command" && add_req.body == r#"{"kind":"add-existing","path":"/Users/me/code/poracode","name":"poracode","workspaceId":"ws-active"}"#
+    assert c.accept(add_req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    let .Some(last_used) = pc_test_find(effects, .SetLastUsedDir) else { assert false; return }
+    assert last_used.runtime_key == "native" && last_used.dir == "/Users/me/code"
+    let .Some(added) = pc_test_find(effects, .ProjectAdded) else { assert false; return }
+    assert added.source == "clone" && added.location_kind == "posix"
+    assert pc_test_open_id(effects) == "p1"
+    assert c.workspace.projects.len() == 1
+    assert c.workspace.projects[0].location == r#"{"kind":"posix","path":"/Users/me/code/poracode"}"#
+}
+
+test "url source: passes the url through and opens the clone" {
+    let row = pc_test_project_raw("p1", "repo", r#"{"kind":"posix","path":"/Users/me/code/repo"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    let source = protocol.project_create_clone_source_url("https://github.com/owner/repo.git")
+    assert s.clone_project(mut c, protocol.project_create_choice_native(), "/Users/me/code", "repo", source, "ws-active")
+    let .Some(clone_req) = c.take() else { assert false; return }
+    assert pc_test_same_json(std.json.Cursor.new(clone_req.body),
+        r#"{"procedure":"cloneRepo","payload":{"parentLocation":{"kind":"posix","path":"/Users/me/code"},"name":"repo","source":{"kind":"url","url":"https://github.com/owner/repo.git"}}}"#)?
+    assert c.accept(clone_req, 200, r#"{"result":{"path":"/Users/me/code/repo"}}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    let .Some(add_req) = c.take() else { assert false; return }
+    assert add_req.body == r#"{"kind":"add-existing","path":"/Users/me/code/repo","name":"repo","workspaceId":"ws-active"}"#
+    assert c.accept(add_req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pc_test_open_id(effects) == "p1"
+    assert pc_test_count(effects, .SetLastUsedDir) == 1
+    assert c.workspace.projects.len() == 1
+    assert c.workspace.projects[0].location == r#"{"kind":"posix","path":"/Users/me/code/repo"}"#
+}
+
+test "clone failure propagates and does not add a project" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    let source = protocol.project_create_clone_source_url("bad")
+    assert s.clone_project(mut c, protocol.project_create_choice_native(), "/Users/me/code", "repo", source, "ws-active")
+    let .Some(clone_req) = c.take() else { assert false; return }
+    assert c.accept(clone_req, 500, r#"{"code":"host_error","message":"Authentication failed"}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error == "Authentication failed"
+    assert s.take_effects().is_empty()
+    assert c.take().is_none() && c.workspace.projects.is_empty()
+    assert s.retry is .Some(retry) && retry.operation == "cloneRepo"
+}
+
+test "opens the picker at home when no last-used dir, then adds the picked folder" {
+    let row = pc_test_project_raw("p1", "app", r#"{"kind":"posix","path":"/Users/me/code/app"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.add_existing(mut c, protocol.project_create_choice_native(), .None)
+    let .Some(home_req) = c.take() else { assert false; return }
+    assert home_req.operation == "procedure-call"
+    assert pc_test_same_json(std.json.Cursor.new(home_req.body), r#"{"procedure":"browseHostDirectory","payload":{"path":""}}"#)?
+    assert c.accept(home_req, 200, "{\"result\":${pc_test_listing("/Users/me", "/Users/me")}}", "")
+    assert s.reconcile(mut c, 1000u64)
+    let effects = s.take_effects()
+    assert pc_test_pick_dir(effects) == "/Users/me" && s.picker_open
+    assert c.take().is_none()
+    let picked: Option<str> = .Some("/Users/me/code/app")
+    assert s.pick_folder_result(mut c, picked, "ws-active")
+    let .Some(add_req) = c.take() else { assert false; return }
+    assert add_req.operation == "project-command" && add_req.body == r#"{"kind":"add-existing","path":"/Users/me/code/app","workspaceId":"ws-active"}"#
+    assert c.accept(add_req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let applied = s.take_effects()
+    let .Some(last_used) = pc_test_find(applied, .SetLastUsedDir) else { assert false; return }
+    assert last_used.runtime_key == "native" && last_used.dir == "/Users/me/code"
+    assert pc_test_open_id(applied) == "p1"
+}
+
+test "opens the picker at the last-used native dir when present" {
+    let row = pc_test_project_raw("p1", "app", r#"{"kind":"posix","path":"/Users/me/projects/app"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.add_existing(mut c, protocol.project_create_choice_native(), .Some("/Users/me/projects"))
+    assert c.take().is_none()
+    let opening = s.take_effects()
+    assert pc_test_pick_dir(opening) == "/Users/me/projects"
+    let picked: Option<str> = .Some("/Users/me/projects/app")
+    assert s.pick_folder_result(mut c, picked, "ws-active")
+    let .Some(add_req) = c.take() else { assert false; return }
+    assert add_req.body == r#"{"kind":"add-existing","path":"/Users/me/projects/app","workspaceId":"ws-active"}"#
+    assert c.accept(add_req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let applied = s.take_effects()
+    let .Some(last_used) = pc_test_find(applied, .SetLastUsedDir) else { assert false; return }
+    assert last_used.runtime_key == "native" && last_used.dir == "/Users/me/projects"
+    assert pc_test_open_id(applied) == "p1"
+}
+
+test "adds a WSL project selected through the shared folder picker" {
+    let location = r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/demo/app","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\demo\\app"}"#
+    let row = pc_test_project_raw("p1", "app", location)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.add_existing(mut c, protocol.project_create_choice_native(), .None)
+    let .Some(home_req) = c.take() else { assert false; return }
+    assert c.accept(home_req, 200, "{\"result\":${pc_test_listing("/Users/me", "/Users/me")}}", "")
+    assert s.reconcile(mut c, 1000u64)
+    assert pc_test_pick_dir(s.take_effects()) == "/Users/me"
+    let picked: Option<str> = .Some("\\\\wsl.localhost\\Ubuntu\\home\\demo\\app")
+    assert s.pick_folder_result(mut c, picked, "ws-active")
+    let .Some(add_req) = c.take() else { assert false; return }
+    assert add_req.body == r#"{"kind":"add-existing","path":"\\\\wsl.localhost\\Ubuntu\\home\\demo\\app","workspaceId":"ws-active"}"#
+    let expected = protocol.project_options_location(std.json.Cursor.new(location))?
+    assert expected.kind == "wsl" && expected.distro == "Ubuntu" && expected.linux_path == "/home/demo/app" &&
+        expected.unc_path == "\\\\wsl.localhost\\Ubuntu\\home\\demo\\app"
+    assert c.accept(add_req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let applied = s.take_effects()
+    let .Some(last_used) = pc_test_find(applied, .SetLastUsedDir) else { assert false; return }
+    assert last_used.runtime_key == "Ubuntu" && last_used.dir == "\\\\wsl.localhost\\Ubuntu\\home\\demo"
+    assert pc_test_open_id(applied) == "p1"
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].location == location
+}
+
+test "opens the WSL picker in the selected distro" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("win32")
+    assert s.add_existing(mut c, protocol.project_create_choice_wsl("Ubuntu"), .None)
+    assert c.take().is_none()
+    let opening = s.take_effects()
+    assert pc_test_pick_dir(opening) == "\\\\wsl.localhost\\Ubuntu\\home"
+    assert s.picker_open && s.picker_default_dir == "\\\\wsl.localhost\\Ubuntu\\home"
+    assert s.pick_folder_result(mut c, .None, "ws-active")
+    assert !s.is_busy() && s.take_effects().is_empty() && c.take().is_none()
+}
+
+test "does nothing when the picker is cancelled" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.add_existing(mut c, protocol.project_create_choice_native(), .None)
+    let .Some(home_req) = c.take() else { assert false; return }
+    assert c.accept(home_req, 200, "{\"result\":${pc_test_listing("/Users/me", "/Users/me")}}", "")
+    assert s.reconcile(mut c, 1000u64)
+    assert pc_test_pick_dir(s.take_effects()) == "/Users/me"
+    assert s.pick_folder_result(mut c, .None, "ws-active")
+    assert s.take_effects().is_empty() && c.take().is_none() && !s.is_busy()
+}
+
+test "uses the machine's reported platform" {
+    let .Some(loc) = protocol.project_create_machine_location("pc", "D:\\code", .Some("win32")) else { assert false; return }
+    assert loc.kind == "windows" && loc.path == "D:\\code" && loc.remote_server_id == "pc"
+    assert loc.distro.is_empty() && loc.linux_path.is_empty() && loc.unc_path.is_empty()
+    assert pc_test_same_json(std.json.Cursor.new(loc.raw), r#"{"kind":"windows","path":"D:\\code","remoteServerId":"pc"}"#)?
+}
+
+test "a machine with a POSIX path and no reported platform retains its remote owner" {
+    let .Some(loc) = protocol.project_create_machine_location("box", "/home/me/code", .None) else { assert false; return }
+    assert loc.kind == "posix" && loc.path == "/home/me/code" && loc.remote_server_id == "box"
+    assert pc_test_same_json(std.json.Cursor.new(loc.raw), r#"{"kind":"posix","path":"/home/me/code","remoteServerId":"box"}"#)?
+}
+
+test "a machine with a WSL path and no reported platform retains its distribution and owner" {
+    let .Some(loc) = protocol.project_create_machine_location("pc", "\\\\wsl.localhost\\Ubuntu\\home\\me", .None) else { assert false; return }
+    assert loc.kind == "wsl" && loc.distro == "Ubuntu" && loc.linux_path == "/home/me" &&
+        loc.unc_path == "\\\\wsl.localhost\\Ubuntu\\home\\me" && loc.remote_server_id == "pc"
+    assert pc_test_same_json(std.json.Cursor.new(loc.raw),
+        r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/me","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\me","remoteServerId":"pc"}"#)?
+}
+
+test "returns the machine's home as a location that machine owns" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    c.descriptor = .Some(protocol.Environment {
+        id: "mac", label: "Mac", mode: "desktop", version: "1", platform: "darwin"
+        scopes: ["projects:manage"], terminal_input: false, terminal_sync: 0u64, tool_presentation: ""
+    })
+    let s = ProjectCreateState.new()
+    assert s.resolve_machine_home(mut c, "mac", .None)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert pc_test_same_json(std.json.Cursor.new(req.body), r#"{"procedure":"browseHostDirectory","payload":{"path":""}}"#)?
+    assert c.accept(req, 200, "{\"result\":${pc_test_listing("/Users/me", "/Users/me")}}", "")
+    assert s.reconcile(mut c, 1000u64)
+    let .Some(location) = s.machine_home else { assert false; return }
+    assert location.kind == "posix" && location.path == "/Users/me" && location.remote_server_id == "mac"
+    assert pc_test_same_json(std.json.Cursor.new(location.raw),
+        r#"{"kind":"posix","path":"/Users/me","remoteServerId":"mac"}"#)?
+}
+
+test "recognizes a Windows home when the pairing record predates platform reporting" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    assert s.resolve_machine_home(mut c, "pc", .None)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"result\":${pc_test_listing("C:\\Users\\me", "C:\\Users\\me")}}", "")
+    assert s.reconcile(mut c, 1000u64)
+    let .Some(location) = s.machine_home else { assert false; return }
+    assert location.kind == "windows" && location.path == "C:\\Users\\me" && location.remote_server_id == "pc"
+    assert pc_test_same_json(std.json.Cursor.new(location.raw),
+        r#"{"kind":"windows","path":"C:\\Users\\me","remoteServerId":"pc"}"#)?
+}
+
+test "project create fresh authority: epoch change rejects the late reply and retries on the new authority" {
+    let row = pc_test_project_raw("p1", "app", r#"{"kind":"posix","path":"/repo"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    let .Some(old_req) = c.take() else { assert false; return }
+    assert old_req.epoch == 7u64
+    c.epoch = 8
+    assert s.reconcile(mut c, 1000u64)
+    assert s.pending.is_none() && s.epoch == 8 && s.error == "Connection changed"
+    assert s.stale_rejected == 1
+    assert s.take_effects().is_empty()
+    assert s.retry is .Some(prepared) && prepared.flow == .Register
+    let late_body = pc_test_command_response(row, row, "true")
+    assert !c.accept(old_req, 200, late_body, "")
+    assert s.take_effects().is_empty()
+    let resume = provide { std.sys.Host } { pc_test_reborn(c, 8u64)? }
+    assert s.retry(mut resume)
+    let .Some(fresh_req) = resume.take() else { assert false; return }
+    assert fresh_req.epoch == 8u64 && fresh_req.body == old_req.body
+    assert resume.accept(fresh_req, 200, late_body, "")
+    assert s.reconcile(mut resume, 1000u64)
+    assert s.error.is_empty() && s.retry.is_none()
+    let effects = s.take_effects()
+    assert pc_test_open_id(effects) == "p1" && pc_test_count(effects, .SetLastUsedDir) == 1
+}
+
+test "project create fresh authority: host switch never consumes a colliding receipt of another owner" {
+    let c1 = provide { std.sys.Host } { pc_test_connection([])? }
+    let c2 = Connection.new()
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    assert c2.install_contract(source)
+    c2.phase = .Live
+    c2.host_id = "host-2"
+    c2.epoch = 1
+    c2.grant.access = "token-2"
+    c2.scopes = protocol.ALL_SCOPES
+    c2.settings = "{}"
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c1, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    let .Some(old_req) = c1.take() else { assert false; return }
+    assert old_req.serial == 1u64
+    // A new host completes its own first request under the colliding token 1.
+    let row = pc_test_project_raw("other", "Other", r#"{"kind":"posix","path":"/other"}"#)
+    let body = pc_test_command_response(row, row, "true")
+    let sent: Option<u64> = try c2.request_json("project-command", Command { body: r#"{"kind":"add-existing","path":"/other"}"# })
+    let .Some(token) = sent else { assert false; return }
+    assert token == 1u64
+    let .Some(other_req) = c2.take() else { assert false; return }
+    assert c2.accept(other_req, 200, body, "")
+    // Telling the controller about the new host must not release token 1 on c2.
+    assert s.reconcile(mut c2, 1000u64)
+    assert s.host_id == "host-2" && s.pending.is_none()
+    let .Some(other_receipt) = c2.receipt(token) else { assert false; return }
+    assert other_receipt.ok() && c2.receipts_idle()
+}
+
+test "project create retry: host failure keeps the modal request and permission denial blocks before enqueue" {
+    let row = pc_test_project_raw("p1", "new", r#"{"kind":"posix","path":"/Users/me/code/new"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "scratch", protocol.project_create_choice_native(), "/Users/me/code", "new", "ws-active")
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert c.accept(first_req, 500, r#"{"code":"host_error","message":"Host refused"}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error == "Host refused" && s.retry is .Some(prepared) && prepared.error_mode == .Modal
+    c.scopes = protocol.scope_bit("session:read")
+    assert !s.retry(mut c)
+    assert s.error == "Permission denied" && c.take().is_none()
+    assert s.retry is .Some(denied) && denied.flow == .CreateLocal
+    c.scopes = protocol.ALL_SCOPES
+    assert s.retry(mut c)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert retry_req.operation == "project-command"
+    assert pc_test_same_json(std.json.Cursor.new(retry_req.body), r#"{"kind":"create","parentPath":"/Users/me/code","name":"new"}"#)?
+    assert c.accept(retry_req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error.is_empty() && s.retry.is_none()
+    assert pc_test_open_id(s.take_effects()) == "p1"
+}
+
+test "project create cleanup: cancel on another owner leaves its colliding receipt untouched" {
+    let c1 = provide { std.sys.Host } { pc_test_connection([])? }
+    let c2 = Connection.new()
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    assert c2.install_contract(source)
+    c2.phase = .Live
+    c2.host_id = "host-2"
+    c2.epoch = 1
+    c2.grant.access = "token-2"
+    c2.scopes = protocol.ALL_SCOPES
+    c2.settings = "{}"
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c1, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    let .Some(_) = c1.take() else { assert false; return }
+    let sent: Option<u64> = try c2.request_json("project-command", Command { body: r#"{"kind":"add-existing","path":"/other"}"# })
+    let .Some(token) = sent else { assert false; return }
+    let .Some(other_req) = c2.take() else { assert false; return }
+    let row = pc_test_project_raw("other", "Other", r#"{"kind":"posix","path":"/other"}"#)
+    assert c2.accept(other_req, 200, pc_test_command_response(row, row, "true"), "")
+    s.cancel(mut c2)
+    assert s.pending.is_none() && s.host_id == "host-1"
+    let .Some(receipt) = c2.receipt(token) else { assert false; return }
+    assert receipt.ok() && c2.receipts_idle()
+}
+
+test "project create cleanup: cancel releases its own receipt and a late reply is ignored" {
+    let row = pc_test_project_raw("p1", "app", r#"{"kind":"posix","path":"/repo"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    s.cancel(mut c)
+    assert !s.is_busy() && s.pending.is_none() && s.retry.is_none()
+    assert c.accept(req, 200, pc_test_command_response(row, row, "true"), "")
+    assert c.receipts_idle()
+    assert !s.reconcile(mut c, 1000u64)
+    assert s.take_effects().is_empty() && s.error.is_empty()
+}
+
+test "project create cleanup: cancel before dispatch retracts the queued mutation" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "scratch", protocol.project_create_choice_native(), "/Users/me/code", "new", "ws-active")
+    assert s.pending is .Some(pending) && pending.token != 0
+    s.cancel(mut c)
+    assert s.pending.is_none() && !s.is_busy()
+    assert c.take().is_none() && c.receipts_idle()
+    assert !s.reconcile(mut c, 1000u64)
+    assert s.take_effects().is_empty() && s.error.is_empty() && s.retry.is_none()
+}
+
+test "project create cleanup: cancel never retracts another owner's coincident token" {
+    for different in 0..4 {
+        let c = provide { std.sys.Host } { pc_test_connection([])? }
+        let other = Connection.new()
+        let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+        assert other.install_contract(source)
+        other.phase = .Live
+        other.host_id = "host-1"
+        other.epoch = 7
+        other.grant.access = "token"
+        other.scopes = protocol.ALL_SCOPES
+        other.settings = "{}"
+        if different == 0 { other.host_id = "host-2" }
+        if different == 1 { other.endpoint = "https://another.example.test/path" }
+        if different == 2 { other.nonce = "second-client" }
+        if different == 3 { other.epoch = 8 }
+        let s = ProjectCreateState.new()
+        s.set_platform("darwin")
+        assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+        let .Some(_) = c.take() else { assert false; return }
+        let sent: Option<u64> = try other.request_json("project-command", Command { body: r#"{"kind":"add-existing","path":"/other"}"# })
+        let .Some(token) = sent else { assert false; return }
+        let .Some(other_req) = other.take() else { assert false; return }
+        let row = pc_test_project_raw("other", "Other", r#"{"kind":"posix","path":"/other"}"#)
+        assert other.accept(other_req, 200, pc_test_command_response(row, row, "true"), "")
+        s.cancel(mut other)
+        assert s.pending.is_none()
+        let .Some(receipt) = other.receipt(token) else { assert false; return }
+        assert receipt.ok() && other.receipts_idle()
+    }
+}
+
+test "project create reconnect: an epoch change retires the completed receipt and keeps the modal retry" {
+    let row = pc_test_project_raw("p1", "app", r#"{"kind":"posix","path":"/repo"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, pc_test_command_response(row, row, "true"), "")
+    assert !c.receipts_idle()
+    c.reconnect(false)?
+    assert s.reconcile(mut c, 1000u64)
+    assert s.pending.is_none() && s.epoch == 8u64 && s.error == "Connection changed"
+    assert s.stale_rejected == 1 && s.take_effects().is_empty()
+    assert c.receipts_idle()
+    assert s.retry is .Some(prepared) && prepared.flow == .Register
+}
+
+test "project create disconnect: authority loss clears pending retry watches and machine home" {
+    let row = pc_test_project_raw("host-p1", "app", r#"{"kind":"posix","path":"/srv/app"}"#)
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.resolve_machine_home(mut c, "mac", .None)
+    let .Some(home_req) = c.take() else { assert false; return }
+    assert c.accept(home_req, 200, "{\"result\":${pc_test_listing("/srv/home", "/srv/home")}}", "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.machine_home is .Some(_)
+    let _ = s.take_effects()
+    let empty: Vec<str> = []
+    let _ = s.sync_mirror(mut c, empty, 1000u64)
+    assert s.add_remote_existing(mut c, "mac", "/srv/app")
+    let .Some(app_req) = c.take() else { assert false; return }
+    assert c.accept(app_req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    let _ = s.take_effects()
+    assert s.has_mirror_watch("remote:mac:project:host-p1")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    assert s.pending.is_some()
+    c.disconnect()
+    assert s.reconcile(mut c, 2000u64)
+    assert s.pending.is_none() && s.retry.is_none() && s.error.is_empty()
+    assert s.mirror_watches.is_empty() && s.machine_home is .None
+    assert !s.is_busy() && s.take_effects().is_empty()
+    assert s.stale_rejected == 1
+}
+
+test "project create partial application: a newer catalog snapshot is never overwritten by a stale reply" {
+    let row = pc_test_project_raw("p1", "app", r#"{"kind":"posix","path":"/repo"}"#)
+    let snap = pc_test_project("snap", "Snapshot", r#"{"kind":"posix","path":"/snap"}"#, "")?
+    let projects: Vec<Project> = [snap]
+    let c = provide { std.sys.Host } { pc_test_connection(projects)? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    c.project_seq = 1
+    assert c.accept(req, 200, pc_test_command_response(row, row, "true"), "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error.is_empty() && s.retry.is_none()
+    assert c.workspace.projects.len() == 1 && c.workspace.projects[0].id == "snap"
+    let effects = s.take_effects()
+    assert pc_test_open_id(effects) == "p1" && pc_test_count(effects, .SetLastUsedDir) == 1
+}
+
+test "project create invalid response: a malformed host payload keeps workspace untouched and prepares retry" {
+    let c = provide { std.sys.Host } { pc_test_connection([])? }
+    let s = ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.commit_create(mut c, "existing", protocol.project_create_choice_native(), "/repo", "app", "ws-active")
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, r#"{"projects":"not-an-array"}"#, "")
+    assert s.reconcile(mut c, 1000u64)
+    assert s.error == "Invalid response" && s.retry is .Some(prepared) &&
+        prepared.flow == .Register && prepared.error_mode == .Modal
+    assert s.take_effects().is_empty() && !s.is_busy()
+    assert c.workspace.projects.is_empty() && c.receipts_idle()
+}
+
+test "project create cannot replay a pending change into a new pairing of the same host" {
+    for different_endpoint in [true,false] {
+        let c=provide {std.sys.Host} {pc_test_connection([])?}
+        c.endpoint="https://first.example"
+        c.nonce="source"
+        let s=ProjectCreateState.new()
+        s.set_platform("darwin")
+        assert s.commit_create(mut c,"existing",protocol.project_create_choice_native(),"/repo","app","")
+        let current=provide {std.sys.Host} {pc_test_reborn(c,7)?}
+        if different_endpoint {current.endpoint="https://second.example"} else {current.nonce="next"}
+        let body=r#"{"kind":"add-existing","path":"/other"}"#
+        let pending=current.request_json("project-command",Command {body:body.clone()})?
+        s.effects.push(ProjectCreateEffect {kind:.PickFolder,default_dir:"/before"})
+        s.mirrored_ids=["prior"]
+        assert s.reconcile(mut current,1)
+        assert s.pending.is_none() && s.retry.is_none() && !s.retry(mut current)
+        assert s.mirrored_ids.is_empty() && s.take_effects().is_empty()
+        let .Some(req)=current.take() else {assert false;continue}
+        assert req.serial==pending && req.body==body
+        let .Some(own)=c.take() else {assert false;continue}
+        assert own.body.contains("/repo") && req.serial==own.serial
+    }
+}
+
+test "project create cancellation retires a previous epoch without delivering native picker side effects" {
+    let c=provide {std.sys.Host} {pc_test_connection([])?}
+    let s=ProjectCreateState.new()
+    s.set_platform("darwin")
+    assert s.add_existing(mut c,protocol.project_create_choice_native(),.Some("/test"))
+    assert s.picker_open
+    s.cancel(mut c)
+    assert s.take_effects().is_empty() && !s.picker_open
+    assert s.commit_create(mut c,"existing",protocol.project_create_choice_native(),"/repo","app","")
+    let .Some(req)=c.take() else {assert false;return}
+    let row=pc_test_project_raw("p","app",r#"{"kind":"posix","path":"/repo"}"#)
+    assert c.accept(req,200,pc_test_command_response(row,row,"true"),"")
+    assert !c.receipts_idle()
+    c.reconnect(false)?
+    s.cancel(mut c)
+    assert c.receipts_idle() && !s.is_busy() && s.take_effects().is_empty()
+}

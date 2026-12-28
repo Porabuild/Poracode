@@ -242,7 +242,7 @@ pub fn TreePrefs.select_base(mut s: TreePrefs, mut p: Preferences, mut c: Connec
     tree_prefs_save(mut p, mut c, "worktreeBasePath", path)
 }
 
-priv fn tree_release_owned(mut c: Connection, authority: TreeAuthority, token: u64) {
+fn tree_release_owned(mut c: Connection, authority: TreeAuthority, token: u64) {
     if token == 0 { return }
     if tree_authority_matches(authority, c) {
         c.release_read(token)

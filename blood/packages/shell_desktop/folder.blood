@@ -13,7 +13,18 @@ priv fn single_selection(buffer:[u8],count:u64)->Option<str> {
 /// Native dialogs run on the foreground thread and only for a user
 /// gesture in local desktop settings. A remote host browses its own tree.
 priv fn folder_io(mut model:ui_app.Model)->bool needs {Installation} {
-    if model.surface!=.Desktop || model.remote_session || model.page!=.Settings ||
+    if model.surface!=.Desktop || model.remote_session {return false}
+    if model.managed && model.add_project && model.project_form.local &&
+        std.mem.replace(mut model.project_form.dialog,.None) is .Some(job) {
+        if !state.tree_authority_matches(job.owner,model.connection) || job.generation!=model.project_form.generation {return false}
+        let bytes=Vec.filled<u8>(131072,0)
+        let count=Installation.folder(mut bytes,job.initial).to_u64()
+        let path=single_selection(bytes.view_of(),count)
+        model.project_form.folder_result(mut model.connection,job,path)
+        model.update_create_menu()
+        return true
+    }
+    if model.page!=.Settings ||
         model.directory.active!="worktrees" || model.directory.suspended {return false}
     let .Some(request)=model.tree_prefs.take_local(model.connection) else {return false}
     let bytes=Vec.filled<u8>(131072,0)

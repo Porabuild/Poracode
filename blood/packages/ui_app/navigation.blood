@@ -32,12 +32,10 @@ priv fn filter_body(s: Model, mut v: ui.View<Msg>) {
 pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     if s.navigation.expanded_overlay {
-        hero.drawer(mut v, "rail", s.catalog.text("Threads"), .Left, t,
-            hero.Panel { width: 350.0, header_icon: .Some(.PanelLeft) }, Msg.Dismiss) { mut v =>
-                v.scroll("threads", ui.Box { h: .Fill, gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
-                let button = hero.Button { variant: .Tertiary, full_width: true }
-                hero.button(mut v, "new", s.catalog.text("New thread"), t, button, .NewThread)
-                hero.button(mut v, "settings", s.catalog.text("Settings"), t, button, .Settings)
+        let width=std.f32.min(350.0,std.f32.max(1.0,v.width()-32.0))
+        hero.drawer(mut v,"rail","",.Left,t,
+            hero.Panel {width,close_button:false,padding:0.0,gap:0.0},Msg.Dismiss) {mut v=>
+            expanded_sidebar(s,mut v,width,true)
         }
         return
     }

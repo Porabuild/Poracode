@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import sharp from "sharp";
+import { chooseFolder, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 import { makeRepository } from "./git-fixture.mjs";
 
@@ -51,11 +52,9 @@ async function openProject(run, width = 1280) {
       await page.goto(host.pair());
       assert.ok((await loaded).ok());
       await press("Add Project");
+      await chooseFolder(page, "mouse");
       await named("Folder path on the server", "textbox").fill(repository);
-      await press("Add Project");
-      const snap = reply("gitProjectSnapshot");
-      await press("garden");
-      assert.ok((await snap).ok());
+      await registerFolder(page, repository, () => press("Add Project"));
       const prompt = named("Send a message...", "textbox");
       await prompt.fill("Preserve the chat draft");
       await press("Review changes");

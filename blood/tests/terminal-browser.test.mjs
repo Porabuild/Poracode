@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { chooseFolder, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 
 async function activate(page, label) {
@@ -39,9 +40,9 @@ await test("Wasm opens a real shell, accepts focused keys and returns an ACK bef
       });
       await page.goto(link);
       await activate(page, "Add Project");
+      await chooseFolder(page);
       await page.getByRole("textbox", { name: "Folder path on the server" }).fill(project);
-      await activate(page, "Add Project");
-      await activate(page, "Harbor");
+      await registerFolder(page, project, () => activate(page, "Add Project"));
       const resize = page.waitForResponse((r) => r.url().endsWith("/terminal/resize"));
       await activate(page, "Open terminal");
       assert.equal((await resize).status(), 200);

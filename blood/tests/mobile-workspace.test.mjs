@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { chooseFolder, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 import { makeRepository } from "./git-fixture.mjs";
 
@@ -43,14 +44,14 @@ async function start(page, host, project) {
   await page.goto(host.pair());
   await settings;
   await hit(page, button(page, "Add Project"));
+  await chooseFolder(page, "touch");
   await page.getByRole("textbox", { name: "Folder path on the server" }).fill(project);
-  await hit(
-    page,
-    page.getByRole("button", { name: "Add Project", exact: true, disabled: false }).last(),
+  await registerFolder(page, project, () =>
+    hit(
+      page,
+      page.getByRole("button", { name: "Add Project", exact: true, disabled: false }).last(),
+    ),
   );
-  const loaded = rpc(page, "gitProjectSnapshot");
-  await hit(page, button(page, "garden"));
-  assert.equal((await loaded).status(), 200);
   await button(page, "Review changes").waitFor();
 }
 

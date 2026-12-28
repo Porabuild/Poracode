@@ -169,6 +169,12 @@ priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
 pub fn rail(s: Model, mut v: ui.View<Msg>) {
     let width = sidebar_width(v.width(), s.sidebar)
     if width == 48.0 { slim_rail(s, mut v); return }
+    expanded_sidebar(s,mut v,width,false)
+}
+
+/// Both desktop widths use the same commands and project rows when the
+/// sidebar is expanded. The overlay has a separate dismiss action.
+fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
     let t = s.theme
     let fill=sidebar_color(s)
     v.col("sidebar", ui.Box {
@@ -211,6 +217,6 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
         action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
             ActionStyle { icon: .Some(.SlidersHorizontal), ..entry }, .Settings)
         action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), t,
-            ActionStyle { icon: .Some(.PanelLeft), ..entry }, .Sidebar)
+            ActionStyle { icon: .Some(.PanelLeft), ..entry }, if floating {.Dismiss} else {.Sidebar})
     }
 }

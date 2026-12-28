@@ -110,6 +110,23 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                     buffer.exchange(mut copy)
                     if !copy.quick_drawing || !copy.quick.visible || copy.selected_project.is_empty() {fail .Bootstrap}
                 }
+                "project-add"=>{
+                    if !protocol.loopback(copy.connection.endpoint) {fail .Bootstrap}
+                    let project=copy.selected_project.clone()
+                    copy.draft(project)
+                    copy.managed=true
+                    copy.remote_session=false
+                    if size.width<890 {copy.navigation.expanded_overlay=true}
+                    prime_layout(mut copy,size)?
+                    copy.open_create_menu()
+                    if !copy.add_project || !copy.project_form.local || copy.project_form.page!=.Menu {fail .Bootstrap}
+                }
+                "project-new" | "project-clone"=>{
+                    let expected:state.ProjectFormPage=if shot.scene=="project-new" {.New} else {.Clone}
+                    if !copy.add_project || !copy.project_form.local || copy.project_form.page!=expected ||
+                        copy.project_form.submitted || copy.project_form.sources.pending() ||
+                        copy.project_form.parent!="/projects" {fail .Bootstrap}
+                }
                 "automations"=>if !copy.automations.open {fail .Bootstrap}
                 "thread" | "thread-open" | "tools" | "tools-add" | "tools-servers" | "workflow"=>()
                 _=>{

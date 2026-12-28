@@ -29,19 +29,6 @@ priv fn welcome(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn project_dialog(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
-    modal(s, mut v, "add-project", s.catalog.text("Add folder"), t, hero.Panel { header_icon: .Some(.FolderPlus) }, Msg.Dismiss) { mut v =>
-        hero.input(mut v, "folder", s.catalog.text("Folder path on the server"), s.folder, t, hero.Input { invalid: s.invalid }) { move value => .Folder(move value) }
-        if s.invalid { hero.field_error(mut v, "invalid", s.catalog.text("Enter a valid absolute project path."), t) }
-        v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
-            hero.button(mut v, "add", s.catalog.text("Add Project"), t,
-                hero.Button { disabled: s.folder.is_empty(), pending: s.connection.mutating }, .AddFolder)
-        }
-    }
-}
-
 priv fn home(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let small = compact(s.surface, v.width())
@@ -182,7 +169,10 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     else if s.releases.open { whats_new(s,mut v) }
     else if s.meter.detail { usage_dialog(s,mut v) }
     else if s.fork.stage != .Closed { fork_dialog(s,mut v) }
-    else if s.add_project { project_dialog(s, mut v) }
+    else if s.add_project {
+        if s.navigation.expanded_overlay && s.project_form.page==.Menu {navigation_menu(s,mut v)}
+        project_dialog(s, mut v)
+    }
     else if s.explorer.dialog != .Closed { file_dialog(s, mut v) }
     else if s.git.dialog != .Closed { git_dialog(s, mut v) }
     else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }

@@ -21,6 +21,7 @@ def window(source, replace):
         familyInput: field && !!(reserved & 4096),
         callbackInput: field && !!(reserved & 16384),
         progressImage: !field && !!(reserved & 2) && !!(reserved & 16384),
+        menuCommand: !field && !!(reserved & 32768),
         menuRadio: !field && !(reserved & 2) && !!(reserved & 16384),
         expandable: !field && !!(reserved & 8192),
         choiceOption: !field && !!(reserved & 2048),
@@ -78,11 +79,12 @@ def host(source, replace):
           b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
           b.tabIndex=c.flags & A11Y_FLAG.selected ? 0 : -1
         }
-        if(c.menuRadio){
+        if(c.menuRadio || c.menuCommand){
           b.id='project-option-'+c.id.toString(16)
-          b.role='menuitemradio'
+          b.role=c.menuCommand?'menuitem':'menuitemradio'
           b.removeAttribute('aria-pressed')
-          b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
+          if(c.menuRadio) b.ariaChecked=String(!!(c.flags & A11Y_FLAG.selected))
+          else b.removeAttribute('aria-checked')
         }
         if(c.choiceOption||c.workspaceTab){
           b.id = (c.choiceOption?'choice-option-':'workspace-tab-')+c.id.toString(16)
@@ -175,7 +177,7 @@ def host(source, replace):
           group.setAttribute('aria-owns',members.map(c=>'appearance-choice-'+c.id.toString(16)).join(' '))
         }
       }
-      const projects=frame.controls.filter(c=>c.menuRadio)
+      const projects=frame.controls.filter(c=>c.menuRadio || c.menuCommand)
       projectMenu.hidden=!projects.length
       if(projects.length)projectMenu.setAttribute('aria-owns',projects.map(item=>'project-option-'+item.id.toString(16)).join(' '))
       const choices=frame.controls.filter(c=>c.choiceOption)

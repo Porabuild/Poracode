@@ -1,0 +1,125 @@
+namespace ui_app
+
+fn clone_sources(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,list_h:f32) {
+    let source=s.project_form.sources
+    let current=source.account
+    let revision=source.revision
+    v.row("source",ui.Box {h:.Fixed(40.0),gap:12.0,align:.Center}) {mut v=>
+        repository_source_tabs(s,mut v,t)
+        v.spacer("space",.Fill,.Hug)
+        if !source.by_url && current is .Some(i) && i<source.accounts.len() {
+            let item=source.accounts[i]
+            if source.accounts.len()==1 {
+                hero.text(mut v,"account",item.login,t,hero.Text {muted:true,size:12.0})
+            } else {
+                action(mut v,"account",s.catalog.text("Account"),item.login,t,ActionStyle {
+                    width:146.0,muted:true,trailing:.Some(.ChevronDown),expanded:s.project_form.selecting_account
+                },.ProjectForm(.ToggleAccount))
+            }
+        }
+    }
+    if s.project_form.selecting_account {
+        v.scroll("accounts",ui.Box {max_h:166.0,gap:2.0}) {mut v=>
+            for i in 0..source.accounts.len() {
+                let item=source.accounts[i]
+                let on=current==.Some(i)
+                v.row_ix(i,ui.Box {}) {mut v=>
+                    hinted_action(mut v,"choice",item.login,t,item.login,item.host,ActionStyle {
+                        toggle:.Some(on),active:on,trailing:if on {.Some(.Check)} else {.None},..row_style(false)
+                    },true,.ProjectForm(.UseAccount {index:i,revision}))
+                }
+            }
+        }
+        return
+    }
+    if source.by_url {
+        let field=v.scope_id().child("url").child("edit")
+        hero.input(mut v,"url",s.catalog.text("Repository URL"),source.url,t,hero.Input {}) {move value=>
+            .ProjectForm(.CloneUrl(move value))
+        }
+        dialog_control_size(s,mut v,"url","edit",.Md)
+        if source.url.is_empty() {label_control(mut v,field,"https://github.com/owner/repo.git")}
+        input_enter(mut v,"url",.ProjectForm(.Submit))
+    } else {
+        hero.input(mut v,"search",s.catalog.text("Search repositories"),source.query,t,
+            hero.Input {disabled:source.rows.is_empty(),icon:.Some(.Search),clearable:true}) {move value=>
+            .ProjectForm(.Filter(move value))
+        }
+        dialog_control_size(s,mut v,"search","edit",.Md)
+    }
+    let frame=ui.Style {
+        bg:.Some(hero.ink(t.surface)),border:.Some(hero.ink(surface_edge(s,t.surface,t.foreground,true))),
+        border_w:1.0,radius:8.0,clip_children:true
+    }
+    v.col("repos",ui.Box {w:.Fill,h:.Fixed(list_h),style:v.style(frame),align:.Center,
+        justify:.Center,pad:if source.by_url {ui.Insets.xy(24.0,4.0)} else {ui.Insets.all(4.0)},gap:8.0}) {mut v=>
+        let caption=hero.Text {muted:true,size:12.0,line_height:16.0,align:.Center,width:.Fill}
+        if source.by_url {
+            hero.hero_icon(mut v,"link",.Link2,20.0,t.muted,"")
+            hero.text(mut v,"note",s.catalog.text("Works with HTTPS and SSH URLs from any Git host."),t,caption)
+        } else if s.project_form.home!=0 || source.pending() {
+            let label=if source.repo_request!=0 {"Loading…"} else {"Loading accounts…"}
+            hero.text(mut v,"busy",s.catalog.text(label),t,caption)
+        } else if source.accounts.is_empty() {
+            let message=s.catalog.text("No GitHub CLI accounts found. Sign in with <0>gh auth login</0>, or <1>paste a clone URL</1>.").to_owned()
+                .replace("<0>","").replace("</0>","").replace("<1>","").replace("</1>","")
+            hero.text(mut v,"empty",message,t,caption)
+            hero.button(mut v,"link",s.catalog.text("Clone URL"),t,hero.Button {variant:.Ghost,size:.Sm},.ProjectForm(.ChangeSource(true)))
+        } else if source.failed {
+            hero.field_error(mut v,"error",s.catalog.text("Couldn't list repositories."),t)
+            if current is .Some(index) {
+                hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},
+                    .ProjectForm(.UseAccount {index,revision}))
+            }
+        } else if source.matches.is_empty() {
+            let label=if source.rows.is_empty() {"No repositories found."} else {"No matches."}
+            hero.text(mut v,"empty",s.catalog.text(label),t,caption)
+        } else {
+            clone_list(s,mut v,t,list_h-8.0)
+        }
+    }
+}
+
+priv fn clone_list(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,height:f32) {
+    let source=s.project_form.sources
+    let count=source.matches.len()
+    let pitch=46.0f32
+    let maximum=std.f32.max(0.0,pitch*count.to_f32()-height)
+    let offset=std.f32.clamp(source.offset,0.0,maximum)
+    let anchor=(offset/pitch).to_u64()
+    let revision=source.revision
+    let at=ui.ListAt {
+        first:anchor.saturating_sub(1),end:std.num.min(count,anchor+(height/pitch).to_u64()+3),count,anchor,
+        top:anchor.to_f32()*pitch-offset,sticky:.None
+    }
+    v.list("rows",ui.Box {w:.Fill,h:.Fixed(height),style:v.style(ui.Style {clip_children:true})},at) {mut v=>
+        for i in at.first..at.end {
+            let index=source.matches[i]
+            let row=source.rows[index]
+            let selected=source.selected==.Some(index)
+            v.stack_at("repo",index,ui.Box {h:.Fixed(pitch)}) {mut v=>
+                let style=ui.Style {bg:.Some(if selected {hero.ink(t.default)} else {ui.Color.clear()}),
+                    color:.Some(ui.Color.clear()),hover_bg:.Some(hero.ink(t.default)),radius:10.0,pad:ui.Insets.zero()}
+                v.button_box("select",row.full_name,.Fill,.Fill,v.style(style),.ProjectForm(.PickRepo {index,revision}))
+                v.describe(ui.SELECTABLE | if selected {ui.SELECTED} else {0u8},row.description)
+                v.on_input {move e=>
+                    if e.kind is .Wheel {dy,..} {
+                        let next=std.f32.clamp(offset+dy,0.0,maximum)
+                        if next!=offset {return .Send(.ProjectForm(.ScrollRepos {offset:next,revision}))}
+                    }
+                    .Pass
+                }
+                v.col("body",ui.Box {h:.Fill,gap:2.0,pad:ui.Insets.xy(10.0,6.0)}) {mut v=>
+                    v.decorative()
+                    v.row("title",ui.Box {align:.Center,gap:6.0,h:.Fixed(16.0)}) {mut v=>
+                        hero.text(mut v,"name",row.full_name,t,hero.Text {size:12.0,face:ui.FACE_MEDIUM,width:.Fill})
+                        if row.is_private {hero.hero_icon(mut v,"private",.Lock,12.0,t.muted,"")}
+                        if !row.age.is_empty() {hero.text(mut v,"time",row.age,t,hero.Text {muted:true,size:10.0})}
+                    }
+                    let summary:view str=if row.description.is_empty() {s.catalog.text("No description")} else {row.description}
+                    hero.text(mut v,"summary",summary,t,hero.Text {size:11.0,muted:true,width:.Fill,line_height:15.0})
+                }
+            }
+        }
+    }
+}

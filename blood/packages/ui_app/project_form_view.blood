@@ -1,0 +1,231 @@
+namespace ui_app
+
+/// Project entry points keep the same capability rules across the
+/// welcome page, sidebar and global shortcut.
+fn project_dialog(s:Model,mut v:ui.View<Msg>) {
+    let form=s.project_form
+    let busy=form.submitted
+    let t=s.theme
+    if form.page==.Closed {return}
+    if form.page==.Menu {
+        let local=form.local
+        let folders=form.available(s.connection)
+        let targets=form.selecting_runtime && local
+        let rows=if targets {s.wsls.names.len()+1} else {1u64+(if folders {1u64} else {0u64})+(if folders && local {2u64} else {0u64})}
+        if compact(s.surface,v.width()) {
+            compact_layer(s,mut v,"project-menu",s.catalog.text("Add project options"),t,
+                hero.Panel {height:70.0+rows.to_f32()*46.0},true,.ProjectForm(.Abort)) {mut v=>
+                project_entries(s,mut v,t,true)
+            }
+        } else {
+            let anchor=if s.project_anchor.w>0.0 {s.project_anchor}
+                else {ui.Rect.new(v.width()*0.5-1.0,v.height()*0.5,2.0,2.0)}
+            let height=std.f32.min(30.0*rows.to_f32()+6.0,v.height()-24.0)
+            let popover=hero.theme.Theme {radius:3.2,overlay_hairline:t.overlay,..t}
+            hero.popover(mut v,"project-menu",popover,hero.Popover {
+                anchor,width:std.f32.min(270.0,v.width()-24.0),height,padding:4.0,offset:if s.surface==.Desktop {11.0} else {8.0},placement:.BottomStart
+            },.ProjectForm(.Abort)) {mut v=>
+                v.scroll("choices",ui.Box {max_h:height-8.0,gap:2.0}) {mut v=>project_entries(s,mut v,t,false)}
+            }
+        }
+        return
+    }
+    if form.page==.Existing && form.browser.open {
+        let label=protocol.workspace_picker_desktop_title(s.connection.label)
+        let title=s.catalog.text("Choose a folder on {machine}").to_owned().replace("{machine}",label)
+        host_folder_browser(s,mut v,form.browser,title,true)
+        return
+    }
+    let cloning=form.page==.Clone
+    let title=if cloning {if busy {"Cloning…"} else {"Clone a repository"}}
+        else if form.page==.New {"New project"} else {"Add folder"}
+    let small=compact(s.surface,v.width())
+    let clone_h=std.f32.min(v.height()*0.85,640.0)
+    let panel=hero.Panel {width:560.0,gap:0.0,padding:24.0,
+        dismiss_outside:!busy,close_button:!busy}
+    modal(s,mut v,"project-dialog",s.catalog.text(title),t,panel,.ProjectForm(.Abort)) {mut v=>
+        // An asynchronous source or error may change how much content
+        // scrolls. It must not move the checkout fields or footer.
+        if cloning && !small && v.decl.find(v.scope_id()) is .Some(container) {
+            v.decl.h[container.to_u64()]=.Fixed(clone_h)
+        }
+        if form.page==.Existing {
+            if form.controller.error.is_empty() {hero.description(mut v,"pending",s.catalog.text("Loading…"),t)}
+            else {hero.field_error(mut v,"error",s.catalog.text(form.controller.error),t)}
+            v.row("actions",ui.Box {justify:.End,gap:8.0}) {mut v=>
+                dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost},.ProjectForm(.Abort))
+                if !form.controller.error.is_empty() {
+                    dialog_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {},.ProjectForm(.Submit))
+                }
+            }
+            return
+        }
+        if cloning && busy {
+            let workload=form.sources.progress_target(form.name)
+            let label=s.catalog.text("Cloning {cloneTarget}").to_owned().replace("{cloneTarget}",workload)
+            let note=s.catalog.text("Downloading into “{0}”. This can take a moment for large repositories.").to_owned().replace("{0}",form.name)
+            v.col("working",ui.Box {h:.Fixed(std.f32.max(80.0,clone_h-136.0)),gap:4.0,align:.Center,justify:.Center}) {mut v=>
+                utility_loader(mut v,"busy",label,t,false)
+                hero.text(mut v,"target",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,align:.Center})
+                hero.text(mut v,"note",note,t,hero.Text {muted:true,size:12.0,width:.Fill,align:.Center})
+            }
+            dialog_button(s,mut v,"progress",s.catalog.text("Cloning…"),t,hero.Button {pending:true,disabled:true},.ProjectForm(.Submit))
+            return
+        }
+        let message=if cloning {"Browse your GitHub repositories or paste a clone URL."}
+            else if !form.members.is_empty() {"Threads can work in every folder you add."}
+            else {"Name your project and choose where to create it."}
+        let colors=dialog_theme(s,t)
+        let field=dialog_input_theme(s,t)
+        let inner=if small {v.width()-22.4} else {std.f32.min(560.0,v.width()-32.0)-48.0}
+        let description=s.catalog.text(message)
+        let description_w=std.f32.max(1.0,inner-(if small {44.0} else {36.0}))
+        let wraps=advance(s,mut v,description,ui.Font {size_pt:12.0,face:ui.FACE_REGULAR})>description_w
+        hero.text(mut v,"description",description,colors,hero.Text {
+            width:.Fixed(description_w),size:12.0,line_height:16.0,muted:true
+        })
+        v.spacer("after-summary",.Hug,.Fixed(19.0))
+        let available=std.f32.max(96.0,v.height()-176.0)
+        let area:ui.Sizing=if small || cloning {.Fill} else {.Hug}
+        let columns=cloning && v.width()>=640.0 && !small
+        let runtime=form.local && !s.wsls.names.is_empty() && s.wsls.live_for(s.connection)
+        let location_width=if columns {(inner-12.0)*0.5} else {inner}
+        let gap:f32=if cloning {8.0} else {12.0}
+        v.scroll("fields",ui.Box {gap,max_h:available,h:area}) {mut v=>
+            if cloning {
+                let stacked:f32=if columns {0.0} else {66.0}
+                let reserve:f32=if runtime {66.0} else {0.0}
+                let extra=dialog_control_height(s,mut v,.Md)-36.0
+                let controls=if columns {3.0f32} else {4.0f32}
+                let header=if wraps {16.0f32} else {0.0f32}
+                let list_h=std.f32.max(160.0,clone_h-328.0-stacked-reserve-extra*controls-header)
+                clone_sources(s,mut v,field,list_h)
+            }
+            if runtime {project_runtime(s,mut v,t)}
+            let group=if columns {v.open_row("destination",ui.Box {gap:12.0})}
+                else {v.open_col("destination",ui.Box {gap})}
+            let name=s.catalog.text(if cloning {"Folder name"} else {"Project name"})
+            let placeholder=s.catalog.text(if cloning {"repository"} else {"New project"})
+            dialog_field(mut v,"name",name,colors) {mut v=>
+                let edit=v.scope_id().child("edit").child("edit")
+                hero.input(mut v,"edit",name,form.name,field,hero.Input {disabled:busy}) {move value=>.ProjectForm(.Name(move value))}
+                dialog_control_size(s,mut v,"edit","edit",.Md)
+                if form.name.is_empty() {label_control(mut v,edit,placeholder)}
+                input_enter(mut v,"edit",.ProjectForm(.Submit))
+            }
+            if form.members.is_empty() {
+                dialog_field(mut v,"path",s.catalog.text("Location"),colors) {mut v=>
+                    project_parent(s,mut v,field,location_width)
+                }
+            }
+            v.end(group)
+            if !form.members.is_empty() {
+                for i in 0..form.members.len() {
+                    v.row_at("member",i,ui.Box {gap:8.0,align:.Center}) {mut v=>
+                        hero.hero_icon(mut v,"dir",.Folder,16.0,t.muted,"")
+                        hero.text(mut v,"path",form.members[i],t,hero.Text {width:.Fill,size:12.0})
+                        let part=protocol.project_create_split_path_leaf(form.members[i])
+                        let leaf:view str=if part.tail.starts_with("/") || part.tail.starts_with("\\") {part.tail[1..part.tail.len()]} else {part.tail}
+                        let label=s.catalog.text("Remove {name}").to_owned().replace("{name}",leaf)
+                        compact_action(mut v,"remove",label,.X,t,28.0,.ProjectForm(.Remove(i)))
+                    }
+                }
+            }
+            if !cloning {
+                dialog_button(s,mut v,"more",s.catalog.text("Add folder"),t,hero.Button {
+                    variant:.Ghost,size:.Sm,icon:.Some(.Plus),disabled:busy
+                },.ProjectForm(.Browse(.Member)))
+            }
+            let error=view_project_error(form)
+            if !error.is_empty() {hero.field_error(mut v,"error",s.catalog.text(error),t)}
+        }
+        v.spacer("before-actions",.Hug,.Fixed(23.0))
+        v.row("actions",ui.Box {justify:.End,gap:8.0}) {mut v=>
+            dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,disabled:busy},.ProjectForm(.Abort))
+            dialog_button(s,mut v,"commit",s.catalog.text(if cloning {"Clone"} else {"Create project"}),t,
+                hero.Button {disabled:!form.valid || busy,pending:busy},.ProjectForm(.Submit))
+        }
+    }
+}
+
+priv fn view_project_error(form:state.ProjectForm) -> view str from {form} {
+    if !form.controller.error.is_empty() {return form.controller.error}
+    form.location_error
+}
+
+priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+    let form=s.project_form
+    let row=row_style(small)
+    if form.available(s.connection) {
+        if form.local && form.selecting_runtime {
+            runtime_entries(s,mut v,t)
+            return
+        }
+        if form.local {
+            for (key,name,icon,page) in [("new","New project",hero.theme.IconName.FilePlus,state.ProjectFormPage.New),
+                ("clone","Clone a repository",.GitBranch,.Clone)] {
+                let label=s.catalog.text(name)
+                action(mut v,key,label,label,t,ActionStyle {icon:.Some(icon),muted_icon:true,..row},.ProjectForm(.Begin(page)))
+            }
+        }
+        let label=s.catalog.text("Add folder")
+        let detail=if form.local {""} else {protocol.workspace_picker_desktop_title(s.connection.label)}
+        let multiple=form.local && !s.wsls.names.is_empty() && s.wsls.live_for(s.connection)
+        let spoken=if small || detail.is_empty() {label.to_owned()} else {"$label $detail"}
+        hinted_action(mut v,"existing",spoken,t,label,detail,ActionStyle {icon:.Some(.FolderOpen),muted_icon:true,
+            trailing:if multiple {.Some(.ChevronRight)} else {.None},..row},false,.ProjectForm(.Begin(.Existing)))
+    }
+    let remote=s.catalog.text("Add remote connection")
+    action(mut v,"remote",remote,remote,t,ActionStyle {icon:.Some(.Server),muted_icon:true,..row},.ProjectForm(.Environments))
+}
+
+priv fn project_parent(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
+    let f=s.project_form
+    let path=f.preview
+    let color=if f.parent.is_empty() {t.muted} else {t.foreground}
+    let height=dialog_control_height(s,mut v,.Md)
+    v.stack("parent",ui.Box {h:.Fixed(height)}) {mut v=>
+        let field=v.style(ui.Style {bg:.Some(hero.ink(t.field)),hover_bg:.Some(hero.ink(t.field_hover())),
+            color:.Some(ui.Color.clear()),radius:t.field_radius,pad:ui.Insets.zero()})
+        v.button_box("action",s.catalog.text("Browse for parent folder"),.Fill,.Fill,field,.ProjectForm(.Browse(.Parent)))
+        v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(12.0,0.0)}) {mut v=>
+            v.decorative()
+            hero.hero_icon(mut v,"folder",.FolderOpen,16.0,t.muted,"")
+            if f.parent.is_empty() {
+                hero.text(mut v,"placeholder",s.catalog.text("Choose a folder…"),t,hero.Text {muted:true,width:.Fill})
+            } else {
+                v.row("path",ui.Box {w:.Fill,align:.Center}) {mut v=>
+                    let font=ui.Font {size_pt:14.0,explicit_face:true,face:ui.FACE_REGULAR}
+                    let space=std.f32.max(0.0,width-48.0)
+                    let leaf=tree_fit_head(mut v,path.tail,font,space)
+                    let remaining=space-advance(s,mut v,leaf,font)
+                    let head=tree_fit_tail(mut v,path.head,font,remaining)
+                    let spec=hero.Text {size:14.0,line_height:20.0,color:.Some(color)}
+                    if !head.is_empty() {hero.text(mut v,"head",head,t,spec)}
+                    hero.text(mut v,"leaf",leaf,t,spec)
+                }
+            }
+        }
+    }
+}
+
+priv fn runtime_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let n=if s.wsls.live_for(s.connection) {s.wsls.names.len()} else {0u64}
+    for i in 0..(n+1) {
+        let label:view str=if i==0 {s.catalog.text("Local")} else {s.wsls.names[i-1]}
+        v.row_ix(i,ui.Box {}) {mut v=>
+            action(mut v,"runtime",label,label,t,ActionStyle {icon:.Some(.Monitor),..row_style(false)},.ProjectForm(.UseRuntime(i)))
+        }
+    }
+}
+
+priv fn project_runtime(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let choice=s.project_form.runtime
+    let current:view str=if choice.kind=="wsl" {choice.distro} else {s.catalog.text("Local")}
+    let title=s.catalog.text("Runtime")
+    hero.field(mut v,"runtime",title,false,t) {mut v=>
+        action(mut v,"choose",title,current,t,ActionStyle {height:40.0,icon:.Some(.Monitor),trailing:.Some(.ChevronDown),
+            active:true,expanded:s.project_form.selecting_runtime},.ProjectForm(.SwitchRuntime))
+        if s.project_form.selecting_runtime {runtime_entries(s,mut v,t)}
+    }
+}

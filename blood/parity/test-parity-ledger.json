@@ -3006,9 +3006,39 @@
         "returns the machine's home as a location that machine owns",
         "recognizes a Windows home when the pairing record predates platform reporting"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-creation-commands"],
+        "2": ["project-creation-commands"],
+        "3": ["project-creation-commands"],
+        "4": ["project-creation-commands"],
+        "5": ["project-creation-commands"],
+        "6": ["project-creation-commands"],
+        "7": ["project-creation-commands"],
+        "8": ["project-creation-commands"],
+        "9": ["project-creation-commands"],
+        "10": ["project-creation-commands"],
+        "11": ["project-creation-commands"],
+        "12": ["project-creation-commands"],
+        "13": ["project-creation-commands"],
+        "14": ["project-creation-commands"],
+        "15": ["project-creation-commands"],
+        "16": ["project-creation-commands"],
+        "17": ["project-creation-commands"],
+        "18": ["project-creation-commands"],
+        "19": ["project-creation-commands"],
+        "20": ["project-creation-commands"],
+        "21": ["project-creation-commands"],
+        "22": ["project-creation-commands"],
+        "23": ["project-creation-commands"],
+        "24": ["project-creation-commands"],
+        "25": ["project-creation-commands"],
+        "26": ["project-creation-commands"],
+        "27": ["project-creation-commands"],
+        "28": ["project-creation-commands"],
+        "29": ["project-creation-commands"]
+      },
+      "verifiedCases": 29,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/crossHostThreadMention.test.ts",
@@ -27527,9 +27557,14 @@
         "searches the listed folders and opens the first match with Enter",
         "cannot choose a folder that failed to open and recovers to the listed one"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-selection-views"],
+        "2": ["project-selection-views"],
+        "3": ["project-selection-views"],
+        "4": ["project-selection-views"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.chromium.test.tsx",
@@ -27539,9 +27574,12 @@
         "keeps the dialog and its fields in place at %i px wide",
         "fits a phone-width compact layout without sideways overflow"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-selection-views"],
+        "2": ["project-selection-views"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.test.tsx",
@@ -27558,9 +27596,16 @@
         "browses a connected machine's folders with its own folder picker",
         "shows a remote clone error and keeps the populated dialog ready to retry"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-selection-views"],
+        "2": ["project-selection-views"],
+        "3": ["project-selection-views"],
+        "4": ["project-selection-views"],
+        "5": ["project-selection-views"],
+        "6": ["project-selection-views"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.test.tsx",
@@ -27577,9 +27622,17 @@
         "routes browser-hosted project creation to the paired environment",
         "adds a folder on a browser client's only paired machine without a submenu"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-selection-views"],
+        "2": ["project-selection-views"],
+        "3": ["project-selection-views"],
+        "4": ["project-selection-views"],
+        "7": ["project-selection-views"],
+        "8": ["project-selection-views"],
+        "9": ["project-selection-views"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.test.tsx",
@@ -27596,9 +27649,16 @@
         "browses a connected machine's folders with its own folder picker",
         "shows a machine's refusal inline and keeps the dialog open"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-selection-views"],
+        "2": ["project-selection-views"],
+        "3": ["project-selection-views"],
+        "4": ["project-selection-views"],
+        "5": ["project-selection-views"],
+        "6": ["project-selection-views"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/MainRightPanel.test.tsx",

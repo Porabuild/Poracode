@@ -1,3 +1,4 @@
+import { chooseFolder } from "./project-session.mjs";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -47,6 +48,7 @@ await test("one live host converges native, desktop browser and compact Wasm pro
       const [desktop] = pages;
       await desktop.getByRole("button", { name: "Add Project", exact: true }).first().focus();
       await desktop.keyboard.press("Enter");
+      await chooseFolder(desktop);
       await desktop.getByRole("textbox", { name: "Folder path on the server" }).fill(web);
       await desktop.getByRole("button", { name: "Add Project", exact: true }).last().focus();
       const executable = liveDriver();
@@ -74,6 +76,25 @@ await test("one live host converges native, desktop browser and compact Wasm pro
       const [status] = await exit;
       assert.equal(status, 0, error.slice(0, 200));
       assert.ok(out.includes("PASS live projection and authoritative recovery"));
+      // Registration opens a draft only on the initiating client.
+      // Its project picker and both home screens must reflect both writes.
+      const picker = desktop.getByRole("button", { name: "Switch project", exact: true });
+      await picker.focus();
+      await desktop.keyboard.press("Enter");
+      for (const [name, current] of [
+        ["Harbor", false],
+        ["Magnolia", true],
+      ]) {
+        const option = desktop.getByRole("menuitemradio", {
+          name: new RegExp("^" + name + " ", "u"),
+        });
+        await option.waitFor();
+        assert.equal(await option.getAttribute("aria-checked"), String(current));
+      }
+      await desktop.keyboard.press("Escape");
+      await desktop.getByRole("menu").waitFor({ state: "detached" });
+      await desktop.getByRole("button", { name: "Poracode", exact: true }).focus();
+      await desktop.keyboard.press("Enter");
       for (const page of pages) {
         for (const name of ["Harbor", "Magnolia"]) {
           await page.getByRole("button", { name, exact: true }).first().waitFor();

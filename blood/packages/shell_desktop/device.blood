@@ -13,6 +13,7 @@ priv enum DeviceJob {
     WriteTheme {ticket:u64,path:str,data:str}
     Learning {job:state.LearningJob}
     WslSources {id:u64,epoch:u64}
+    CloneParent {request:state.CloneParent}
     Memory {job:state.MemoryDeviceRequest}
     Skills {job:ui_app.SkillDeviceJob}
 }
@@ -69,6 +70,9 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
                 if picture.is_some() {
                     let _=emit(window,out,Delivery {epoch:0,serial:id.to_u64(),status:200,quick_picture:quick,picture:move picture})
                 }
+            }
+            .CloneParent(check)=>{
+                if !jobs.is_closed() {let _=emit(window,out,resolve_clone_parent(control,check))}
             }
             .WslSources {id,epoch}=>{
                 if !jobs.is_closed() {let _=emit(window,out,distributions(control,id,epoch))}

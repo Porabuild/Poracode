@@ -3,7 +3,7 @@ namespace ui_app
 // Worktrees settings page view and host folder browser modal. All state lives
 // in state.TreePrefs; drawing performs no I/O and reads no host data directly.
 
-priv fn tree_font_mono() -> ui.Font {
+fn tree_font_mono() -> ui.Font {
     ui.Font { size_pt: 12.0, face: ui.FACE_MONO, explicit_face: true }
 }
 
@@ -15,7 +15,7 @@ priv fn tree_wsl_font(phone: bool) -> ui.Font {
     ui.Font { size_pt: if phone { 11.0 } else { 12.0 }, face: ui.FACE_MONO, explicit_face: true }
 }
 
-priv fn tree_fit_tail(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+fn tree_fit_tail(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
     if width <= 0.0 { return "" }
     if v.measure_text(text, font) <= width { return text.clone() }
     let out = ""
@@ -33,7 +33,7 @@ priv fn tree_fit_tail(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32)
     move out
 }
 
-priv fn tree_fit_head(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+fn tree_fit_head(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
     if width <= 0.0 { return "" }
     if v.measure_text(text, font) <= width { return text.clone() }
     let ell_w = v.measure_text("…", font)
@@ -281,182 +281,6 @@ pub fn tree_prefs_modals(s: Model, mut v: ui.View<Msg>) {
         }
     }
     if s.tree_prefs.browser.open {
-        tree_folder_browser_modal(s, mut v)
-    }
-}
-
-priv fn tree_search_field(s: Model, mut v: ui.View<Msg>, value: str, t: hero.theme.Theme) {
-    let h = hero.control_height(.Sm)
-    let rest = t.field
-    let hover_bg = t.field_hover()
-    let edge = if t.field_border.a == 0.0 { t.surface_ring() } else { t.field_border }
-    let hover_edge = hero.for_blend(t.field_edge(false), rest)
-    let pressed_edge = hero.for_blend(t.field_edge(true), rest)
-    let drop = t.elevation(false)[0]
-    let base = ui.Style {
-        font: ui.Font { size_pt: t.font_xs, face: ui.FACE_REGULAR, explicit_face: true }
-        color: .Some(hero.ink(t.field_foreground))
-        caret_ink: .Some(hero.ink(t.accent))
-        bg: .Some(hero.ink(rest)), hover_bg: .Some(hero.ink(hover_bg)), pressed_bg: .Some(hero.ink(rest))
-        border: .Some(hero.ink(edge)), border_w: t.field_border_width
-        hover_border: .Some(hero.ink(hover_edge)), pressed_border: .Some(hero.ink(pressed_edge))
-        pad: ui.Insets { left: 36.0, right: 12.0 }
-        radius: t.field_radius
-        shadow_alpha: drop.opacity, shadow_blur: drop.blur, shadow_dy: drop.y
-        transition: .Curve(motion.SNAP.enter)
-    }
-    let hint = s.catalog.text("Search this folder")
-    v.stack("input", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
-        let control = ui.Style {
-            color: .Some(hero.ink(if value.is_empty() { t.field_placeholder } else { t.field_foreground }))
-            ..base
-        }
-        v.field("edit", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(h), style: v.style(control) }) { move next =>
-            .TreePrefs(.Search { value: move next })
-        }
-        v.row("leading", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0 }, align: .Center, justify: .Start }) { mut v =>
-            v.decorative()
-            hero.hero_icon(mut v, "icon", .Search, 16.0, t.field_placeholder, "")
-        }
-        v.key(.Enter, ui.Mods {}, .TreePrefs(.OpenFirstMatch))
-    }
-}
-
-priv fn tree_folder_browser_modal(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
-    let b = s.tree_prefs.browser
-    let phone = compact(s.surface, v.width())
-    let title = s.catalog.text("Choose worktree base folder")
-    let btn = if phone { 44.0 } else { 32.0 }
-    let row_h = if phone { 44.0 } else { 28.0 }
-    let panel_w = std.f32.min(560.0, v.width() - 32.0)
-    let inner = if phone { v.width() - 24.0 } else { panel_w - 40.0 }
-    let path_w = std.f32.max(1.0, inner - 2.0 * btn - 16.0)
-    modal(s, mut v, "tree-folder-browser", title, t,
-        hero.Panel { width: 560.0, padding: 20.0, gap: 10.0 }, .TreePrefs(.CloseBrowser)) { mut v =>
-        v.col("body", ui.Box { gap: 10.0, w: .Fill }) { mut v =>
-            let listing_ready = b.listing is .Some(_)
-            let drives = if b.listing is .Some(current) { protocol.host_directory_is_drives(current.path) } else { false }
-            let bar_text = if listing_ready {
-                if drives { s.catalog.text("Drives").to_owned() }
-                else if b.listing is .Some(current) { current.path.clone() }
-                else { s.catalog.text("…").to_owned() }
-            } else { s.catalog.text("…").to_owned() }
-            let bar_shown = if phone { tree_fit_tail(mut v, bar_text, tree_font_mono(), path_w) }
-                else { tree_fit_head(mut v, bar_text, tree_font_mono(), path_w) }
-            let can_up = protocol.host_directory_up_path(b.listing, b.failed && !b.loading).is_some()
-            v.row("nav", ui.Box { gap: 4.0, align: .Center, w: .Fill }) { mut v =>
-                action(mut v, "up", s.catalog.text("Up one level"), "", t, ActionStyle {
-                    icon: .Some(.ArrowUpLeft), width: btn, height: btn, inset: 0.0,
-                    label: false, center: true, muted: true, glyph: 14.0, disabled: !can_up
-                }, .TreePrefs(.GoUp))
-                action(mut v, "home", s.catalog.text("Home folder"), "", t, ActionStyle {
-                    icon: .Some(.House), width: btn, height: btn, inset: 0.0,
-                    label: false, center: true, muted: true, glyph: 14.0
-                }, .TreePrefs(.GoHome))
-                v.col("path", ui.Box { w: .Fill, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
-                    hero.text(mut v, "label", bar_shown, t, hero.Text {
-                        size: 12.0, face: ui.FACE_MONO, muted: true, width: .Fill, line_height: 16.0
-                    })
-                }
-                if b.loading && listing_ready {
-                    hero.spinner(mut v, "busy", s.catalog.text("Loading…"), t, .Default, 14.0)
-                }
-            }
-            v.row("search-row", ui.Box { gap: 6.0, align: .Center, w: .Fill }) { mut v =>
-                v.col("search", ui.Box { w: .Fill }) { mut v =>
-                    tree_search_field(s, mut v, b.query, t)
-                }
-                if !b.query.is_empty() {
-                    hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
-                        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
-                        .TreePrefs(.Search { value: "" }))
-                }
-            }
-            let results_h: ui.Sizing = if phone { .Fill } else { .Fixed(340.0) }
-            v.col("results", ui.Box {
-                h: results_h, w: .Fill
-                style: v.style(ui.Style {
-                    bg: .Some(hero.ink(t.surface))
-                    border: .Some(hero.ink(surface_edge(s, t.surface, t.foreground, true)))
-                    border_w: 1.0, radius: 8.0, clip_children: true
-                })
-            }) { mut v =>
-                if !b.loading && b.failed {
-                    let message = if b.error.is_empty() { s.catalog.text("Folder not found").to_owned() } else { b.error.clone() }
-                    v.col("error", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: 8.0,
-                        pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v =>
-                        hero.text(mut v, "message", message, t, hero.Text {
-                            size: 12.0, line_height: 16.0, color: .Some(t.danger), align: .Center, width: .Fill
-                        })
-                        hero.button(mut v, "retry", s.catalog.text("Retry"), t,
-                            hero.Button { variant: .Tertiary, size: .Sm }, .TreePrefs(.Retry))
-                    }
-                } else if b.listing is .None {
-                    v.col("loading", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
-                        hero.spinner(mut v, "spinner", "", t, .Default, 16.0)
-                        hero.text(mut v, "label", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
-                    }
-                } else if b.listing is .Some(current) {
-                    let listing = current.clone()
-                    let view = protocol.host_directory_view(listing, b.query)
-                    if view.directories.is_empty() && view.files.is_empty() {
-                        v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: 2.0,
-                            pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v =>
-                            let empty_label = if listing.entries.is_empty() { "This folder is empty." } else { "No matches." }
-                            hero.text(mut v, "message", s.catalog.text(empty_label), t,
-                                hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
-                            if listing.truncated {
-                                hero.text(mut v, "truncated", s.catalog.text("Showing the first 4,000 entries."), t,
-                                    hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
-                            }
-                        }
-                    } else {
-                        v.scroll("list", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.all(4.0) }) { mut v =>
-                            for i in 0..view.directories.len() {
-                                let entry = view.directories[i]
-                                v.col_at("dir", i, ui.Box {}) { mut v =>
-                                    action(mut v, "item", entry.name.clone(), entry.name.clone(), t, ActionStyle {
-                                        height: row_h, size: 12.0, inset: 8.0, radius: 8.0, face: ui.FACE_REGULAR,
-                                        icon: .Some(.Folder), muted_icon: true, glyph: 14.0,
-                                        trailing: if phone { .Some(.ChevronRight) } else { .None },
-                                        trailing_size: 14.0, disabled: b.loading
-                                    }, .TreePrefs(.Browse { path: entry.path.clone() }))
-                                }
-                            }
-                            for i in 0..view.files.len() {
-                                let entry = view.files[i]
-                                v.row_at("file", i, ui.Box {
-                                    h: .Fixed(row_h), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 }
-                                }) { mut v =>
-                                    v.decorative()
-                                    hero.hero_icon(mut v, "icon", .File, 14.0, t.muted, "")
-                                    hero.text(mut v, "name", entry.name.clone(), t, hero.Text {
-                                        size: 12.0, line_height: 16.0, width: .Fill,
-                                        color: .Some(hero.core.with_alpha(t.muted, 0.7))
-                                    })
-                                }
-                            }
-                            if listing.truncated {
-                                v.row("truncated", ui.Box {
-                                    pad: ui.Insets { left: 8.0, right: 8.0, top: 6.0, bottom: 6.0 }
-                                }) { mut v =>
-                                    hero.text(mut v, "label", s.catalog.text("Showing the first 4,000 entries."), t,
-                                        hero.Text { size: 12.0, muted: true, width: .Fill })
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let phase = if b.loading { protocol.HostDirectoryPhase.Loading } else if b.failed { protocol.HostDirectoryPhase.Failed } else { protocol.HostDirectoryPhase.Ready }
-            let selectable = protocol.host_directory_selectable(b.listing, phase)
-            v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center, w: .Fill }) { mut v =>
-                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
-                    hero.Button { variant: .Ghost }, .TreePrefs(.CloseBrowser))
-                hero.button(mut v, "use", s.catalog.text("Use this folder"), t,
-                    hero.Button { disabled: selectable.is_none() }, .TreePrefs(.UseFolder))
-            }
-        }
+        host_folder_browser(s,mut v,s.tree_prefs.browser,s.catalog.text("Choose worktree base folder"),false)
     }
 }

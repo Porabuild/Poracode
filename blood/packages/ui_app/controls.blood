@@ -191,3 +191,16 @@ fn hinted_action(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:st
         }
     }
 }
+
+/// HeroUI wraps the editable node in a stack. Route Enter to the
+/// focused edit leaf, leaving the dialog's other actions independent.
+fn input_enter(mut v:ui.View<Msg>,key:str,move event:Msg) {
+    let owner=v.scope_id().child(key).child("edit")
+    if v.decl.find(owner).is_none() {return}
+    let i=v.decl.keys.len()
+    v.on_key(.Enter,ui.Mods {},move event)
+    if i<v.decl.keys.len() {
+        v.decl.keys[i].owner=owner
+        v.decl.keys[i].scope=owner
+    }
+}

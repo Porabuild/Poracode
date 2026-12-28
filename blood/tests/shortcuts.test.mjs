@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { chromium } from "playwright";
+import { chooseFolder, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 import { makeRepository } from "./git-fixture.mjs";
 
@@ -93,14 +94,13 @@ await test("desktop PWA uses the saved chord, respects input focus and dispatche
       page.on("pageerror", (err) => errors.push(err.name));
       await button(page, "Add Project").focus();
       await page.keyboard.press("Enter");
+      await chooseFolder(page);
       await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
       await page
         .getByRole("button", { name: "Add Project", disabled: false, exact: true })
         .last()
         .focus();
-      await page.keyboard.press("Enter");
-      await button(page, "garden").focus();
-      await page.keyboard.press("Enter");
+      await registerFolder(page, repository, () => page.keyboard.press("Enter"));
       await button(page, "Review changes").waitFor();
       await page.getByRole("textbox", { name: "Send a message..." }).focus();
       await page.keyboard.press("Control+Shift+j");

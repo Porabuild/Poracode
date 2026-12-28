@@ -1,0 +1,171 @@
+namespace state
+
+/// Register a folder picked in a paired machine's browser. A refused add is
+/// reported as a danger toast; success opens the mirrored draft when present.
+pub fn ProjectCreateState.add_remote_existing(
+    mut s: ProjectCreateState, mut c: Connection, connection_key: str, path: str,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    s.error = ""
+    if connection_key.is_empty() || path.is_empty() {
+        s.effects.push(ProjectCreateEffect { kind: .ToastDanger, message: "Invalid request" })
+        return false
+    }
+    let body_opt: Option<str> = try protocol.project_create_add_existing_body(path, "", "")
+    let .Some(body) = body_opt else {
+        s.effects.push(ProjectCreateEffect { kind: .ToastDanger, message: "Invalid request" })
+        return false
+    }
+    let request = ProjectCreateRequest {
+        flow: .RemoteCommand, operation: "project-command", body, error_mode: .Toast,
+        source: "existing", connection_key: connection_key.clone(), platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Create and register a folder on a paired machine in one `project-command`.
+pub fn ProjectCreateState.remote_create(
+    mut s: ProjectCreateState, mut c: Connection, connection_key: str, parent_dir: str, name: str,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    s.error = ""
+    if connection_key.is_empty() {
+        s.error = "Invalid request"
+        return false
+    }
+    let trimmed = protocol.trim_js(name)
+    let name_error = protocol.project_create_validate_name(trimmed)
+    if name_error is .Some(message) {
+        s.error = message.clone()
+        return false
+    }
+    if parent_dir.is_empty() {
+        s.error = "Choose a parent folder."
+        return false
+    }
+    let body_opt: Option<str> = try protocol.project_create_create_body(parent_dir, trimmed)
+    let .Some(body) = body_opt else {
+        s.error = "Invalid request"
+        return false
+    }
+    let request = ProjectCreateRequest {
+        flow: .RemoteCommand, operation: "project-command", body, error_mode: .Modal,
+        source: "scratch", connection_key: connection_key.clone(), name: trimmed, platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Clone and register a repository on a paired machine in one `project-command`.
+pub fn ProjectCreateState.remote_clone(
+    mut s: ProjectCreateState, mut c: Connection, connection_key: str,
+    parent_dir: str, name: str, source: protocol.ProjectCreateCloneSource,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    s.error = ""
+    if connection_key.is_empty() {
+        s.error = "Invalid request"
+        return false
+    }
+    let trimmed = protocol.trim_js(name)
+    let name_error = protocol.project_create_validate_name(trimmed)
+    if name_error is .Some(message) {
+        s.error = message.clone()
+        return false
+    }
+    if parent_dir.is_empty() {
+        s.error = "Choose a parent folder."
+        return false
+    }
+    let body_opt: Option<str> = try protocol.project_create_clone_body(parent_dir, trimmed, source)
+    let .Some(body) = body_opt else {
+        s.error = "Invalid request"
+        return false
+    }
+    let request = ProjectCreateRequest {
+        flow: .RemoteCommand, operation: "project-command", body, error_mode: .Modal,
+        source: "clone", connection_key: connection_key.clone(), name: trimmed, platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Resolve a paired machine's home folder through `browseHostDirectory` as a
+/// location owned by that machine. `platform` is the machine's reported
+/// platform; when absent the connection descriptor's platform is used, and
+/// then the path shape decides.
+pub fn ProjectCreateState.resolve_machine_home(
+    mut s: ProjectCreateState, mut c: Connection, connection_key: str, platform: Option<str>,
+) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    s.error = ""
+    if connection_key.is_empty() {
+        s.error = "Invalid request"
+        return false
+    }
+    let reported: Option<str> = if platform is .Some(value) {
+        if !value.is_empty() { .Some(value.clone()) } else { .None }
+    } else if c.descriptor is .Some(env) {
+        if !env.platform.is_empty() { .Some(env.platform.clone()) } else { .None }
+    } else { .None }
+    let request = ProjectCreateRequest {
+        flow: .ResolveHome
+        operation: "browseHostDirectory"
+        body: protocol.project_create_browse_payload("")
+        error_mode: .Modal
+        connection_key: connection_key.clone()
+        reported_platform: reported
+        platform: s.platform.clone()
+    }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Retry the last modal-failed request on the current connection authority.
+pub fn ProjectCreateState.retry(mut s: ProjectCreateState, mut c: Connection) -> bool {
+    let _ = pc_bind(mut s, mut c)
+    if !pc_can_start(s) { return false }
+    let .Some(request) = std.mem.replace(mut s.retry, .None) else { return false }
+    pc_dispatch(mut s, mut c, request)
+}
+
+/// Cancel any pending request, picker, mirror wait and retry, releasing only
+/// this controller's own receipt when it still belongs to the current authority.
+pub fn ProjectCreateState.cancel(mut s: ProjectCreateState, mut c: Connection) {
+    if s.pending is .Some(pending) {
+        if pending.generation==s.generation {pc_retire_pending(pending,mut c)}
+        s.pending = .None
+    }
+    s.effects.clear()
+    s.picker_open = false
+    s.picker_default_dir = ""
+    s.retry = .None
+    s.error = ""
+    s.mirror_watches.clear()
+    s.generation += 1
+}
+
+/// Observe the client's mirrored project catalog, opening any waiting remote
+/// drafts once and expiring watches after `PROJECT_CREATE_MIRROR_WAIT_MS`.
+pub fn ProjectCreateState.sync_mirror(
+    mut s: ProjectCreateState, mut c: Connection, ids: Vec<str>, now_ms: u64,
+) -> bool {
+    let changed = pc_bind(mut s, mut c)
+    s.mirrored_ids = ids.clone()
+    let watches = std.mem.replace(mut s.mirror_watches, [])
+    let remaining: Vec<ProjectCreateMirrorWatch> = []
+    let opened = false
+    for watch in watches {
+        if now_ms >= watch.deadline_ms { continue }
+        if s.mirrored_ids.contains(watch.project_id.clone()) {
+            s.effects.push(ProjectCreateEffect { kind: .OpenDraft, project_id: watch.project_id.clone() })
+            opened = true
+            continue
+        }
+        remaining.push(watch.clone())
+    }
+    s.mirror_watches = move remaining
+    if opened { s.applied_count += 1 }
+    changed || opened
+}

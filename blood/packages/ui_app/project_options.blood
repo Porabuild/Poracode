@@ -69,7 +69,7 @@ pub fn Model.open_project_options(mut s: Model) {
     if s.workflow.open { s.workflow_action(.Close) }
     s.close_navigation()
     s.composer.menu = .Closed
-    s.add_project = false
+    if s.add_project {s.close_create_menu()}
     s.project_options.open(mut s.connection, id)
 }
 

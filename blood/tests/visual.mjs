@@ -28,6 +28,7 @@ const profileScene = (scene) =>
   scene === "settings-profile" ||
   scene === "settings-profile-costs" ||
   scene === "settings-profile-share";
+const projectCreation = (scene) => ["project-add", "project-new", "project-clone"].includes(scene);
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
   "settings-usage": {
@@ -200,7 +201,7 @@ async function nativeCapture(thread, selected) {
   const plans = [];
   if (selected.some(onThread) || selected.some(projectScene))
     env.PORACODE_CAPTURE_THREAD_ID = thread;
-  const pane = selected.find((name) => utilityScenes.includes(name));
+  const pane = selected.find((name) => projectCreation(name) || utilityScenes.includes(name));
   if (pane) env.PORACODE_CAPTURE_PANE = pane;
   if (selected.some(profileScene)) env.PORACODE_CAPTURE_PANE = "settings-profile";
   const section = selected.find((scene) => hostSections[scene]);
@@ -1016,6 +1017,57 @@ async function readyActions(page, reference, compact) {
   if (!reference && compact) await button(page, "Project").waitFor({ timeout: 7000 });
 }
 
+// A previous narrow capture may leave the desktop rail collapsed. Restore
+// the application header through its own control before measuring an action.
+async function showProjectHeader(page) {
+  const expand = button(page, "Show sidebar");
+  const filter = button(page, "Filter by project");
+  await expand.or(filter).first().waitFor({ timeout: 7000 });
+  if (await expand.isVisible()) await expand.click({ timeout: 7000 });
+  await filter.waitFor({ timeout: 7000 });
+  await button(page, "Add project").waitFor({ timeout: 7000 });
+}
+
+async function addProjectMenu(page, reference) {
+  const trigger = button(page, reference ? "Add project" : "Add Project");
+  if (reference) {
+    await showProjectHeader(page);
+    await trigger.click({ timeout: 7000 });
+  } else {
+    await trigger.focus({ timeout: 7000 });
+    await page.keyboard.press("Enter");
+  }
+  await page
+    .getByRole("menuitem", { name: "Add remote connection", exact: true })
+    .first()
+    .waitFor({ timeout: 7000 });
+}
+
+async function openCreation(page, scene) {
+  if (scene === "project-add") return addProjectMenu(page, true);
+  // One display-only on-device folder preference keeps workstation paths
+  // out of the evidence. Neither reference dialog is submitted.
+  await page.evaluate((clone) => {
+    const { sharedSettings, panel } = window.__poracodeDev.stores;
+    sharedSettings.getState().setLastUsedProjectDir("native", "/projects");
+    if (clone) panel.getState().openCloneProjectModal();
+    else panel.getState().openCreateProjectModal();
+  }, scene === "project-clone");
+  const clone = scene === "project-clone";
+  if (clone) {
+    const tab = page.getByRole("tab", { name: "Clone URL", exact: true });
+    await tab.waitFor({ timeout: 7000 });
+    if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click({ timeout: 7000 });
+  }
+  await page
+    .getByRole("textbox", { name: clone ? "Repository URL" : "Project name", exact: true })
+    .waitFor({ timeout: 7000 });
+  await button(page, "Browse for parent folder")
+    .getByText("projects", { exact: false })
+    .first()
+    .waitFor({ timeout: 7000 });
+}
+
 async function referenceCapture(dir, viewport, mode, scene) {
   const cdp = await electron.context().newCDPSession(electron);
   try {
@@ -1162,6 +1214,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
           navigation.openNewThread("smoke-project");
         });
       await launch.waitFor({ timeout: 7000 });
+      if (projectCreation(scene)) {
+        if (scene !== "project-add" && viewport.width >= 890) await showProjectHeader(electron);
+        await openCreation(electron, scene);
+      }
       if (buttons[scene]) await button(electron, buttons[scene][0]).click({ timeout: 7000 });
       if (scene === "draft-servers") {
         await button(electron, "Add attachment or capability").click({ timeout: 7000 });
@@ -1220,6 +1276,14 @@ async function referenceCapture(dir, viewport, mode, scene) {
     } else {
       if (serverMenu(scene)) await electron.keyboard.press("Escape");
       await electron.keyboard.press("Escape");
+      if (scene === "project-add" && viewport.width < 890) {
+        const hide = button(electron, "Hide sidebar");
+        if (await hide.isVisible()) {
+          await hide.focus();
+          await electron.keyboard.press("Enter");
+          await button(electron, "Show sidebar").waitFor({ timeout: 7000 });
+        }
+      }
     }
     await cdp.send("Emulation.clearDeviceMetricsOverride");
     await cdp.detach();
@@ -1230,6 +1294,9 @@ async function main() {
   profile = await mkdtemp(join(session.root, "visual-guest-"));
   const prior = await electron.evaluate(
     () => window.__poracodeDev.stores.sharedSettings.getState().themeMode,
+  );
+  const priorFolders = await electron.evaluate(
+    () => window.__poracodeDev.stores.sharedSettings.getState().lastUsedProjectDirs,
   );
   const thread = await electron.evaluate(
     () =>
@@ -1247,7 +1314,11 @@ async function main() {
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
     const requested = scenes.split(",");
-    const selected = requested.filter((scene) => scene !== "notification-prompt");
+    const creation = requested.filter(projectCreation);
+    const selected = requested.filter(
+      (scene) => scene !== "notification-prompt" && !projectCreation(scene),
+    );
+    for (const scene of creation) await nativeCapture("", [scene]);
     if (selected.some(profileScene)) {
       // Only a validated disposable mock owner can receive this synthetic
       // identity. Never render a workstation account in the visual evidence.
@@ -1303,6 +1374,44 @@ async function main() {
         })),
     ];
     for (const mode of themes.split(",")) {
+      for (const scene of creation) {
+        for (const size of dimensions.split(",")) {
+          const [width, height] = size.split("x").map(Number);
+          const viewport = { width, height };
+          const dir = join(root, scene, mode, size);
+          const captures = [
+            await referenceCapture(dir, viewport, mode, scene),
+            { label: "Blood Desktop", file: join(dir, "desktop.png") },
+          ];
+          // Local creation and cloning require the managed desktop. The
+          // compact React PWA does not mount SidebarHeaderControls.
+          if (scene === "project-add" && width >= 768) {
+            for (const reference of [true, false]) {
+              const client = await pair(() => browserClient(browser, viewport, mode, reference));
+              try {
+                const launch = button(client.page, "New thread");
+                if (reference) await launch.click({ timeout: 7000 });
+                else await press(client.page, launch);
+                await button(client.page, "Launch thread").waitFor({ timeout: 7000 });
+                await addProjectMenu(client.page, reference);
+                captures.push(await photograph(client, dir, scene));
+              } finally {
+                await client.page.close();
+              }
+            }
+          }
+          const title = [scene, mode, size].join(" · ");
+          console.log(
+            title,
+            JSON.stringify(
+              await sheet(dir, title, captures, mode, {
+                ...viewport,
+                centeredDialog: scene !== "project-add",
+              }),
+            ),
+          );
+        }
+      }
       if (requested.includes("notification-prompt")) {
         const name = "notification-prompt";
         for (const size of dimensions.split(",")) {
@@ -1405,6 +1514,11 @@ async function main() {
     }
   } finally {
     if (seed) await writeFile(hello, original);
+    if (scenes.split(",").some(projectCreation)) {
+      await electron.evaluate((lastUsedProjectDirs) => {
+        window.__poracodeDev.stores.sharedSettings.setState({ lastUsedProjectDirs });
+      }, priorFolders);
+    }
     await browser.close();
     await electron.evaluate(
       (theme) => window.__poracodeDev.stores.sharedSettings.getState().setThemeMode(theme),

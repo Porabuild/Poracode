@@ -60,17 +60,48 @@ fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
     }
 }
 
-/// Keep HeroUI's pending, disabled, focus and press behavior. Only the
-/// phone hit target grows, retaining the regular font and horizontal padding.
+/// The shared size scale increases by four points below 768, including
+/// native desktop. Compact web keeps its larger minimum tap target.
+fn dialog_control_height(s:Model,mut v:ui.View<Msg>,size:hero.core.Size) -> f32 {
+    if compact(s.surface,v.width()) {return 44.0}
+    hero.control_height(size)+(if v.width()<768.0 {4.0} else {0.0})
+}
+
+fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:hero.core.Size) {
+    if v.width()>=768.0 {return}
+    let height=dialog_control_height(s,mut v,size)
+    let id=v.scope_id().child(key)
+    for target in [id,id.child(leaf)] {
+        if v.decl.find(target) is .Some(i) {v.decl.min_h[i.to_u64()]=height}
+    }
+}
+
+/// Keep HeroUI's pending, disabled, focus and press behavior. Only
+/// the hit target grows. Font size and horizontal padding stay constant.
 fn dialog_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
     spec:hero.Button,move click:Msg) {
     let colors=dialog_theme(s,t)
     let variant:hero.core.Variant=if spec.variant==.Primary {.Tertiary} else {spec.variant}
-    let id=v.scope_id().child(key)
     hero.button(mut v,key,label,colors,hero.Button {variant,radius:.Lg,..spec},move click)
-    if compact(s.surface,v.width()) {
-        for target in [id,id.child("action")] {
-            if v.decl.find(target) is .Some(i) {v.decl.min_h[i.to_u64()]=44.0}
+    dialog_control_size(s,mut v,key,"action",spec.size)
+}
+
+/// Standard text and folder fields resolve on top of the dialog, even
+/// when the underlying page is a tinted workspace or a compact sheet.
+fn dialog_input_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
+    let colors=dialog_theme(s,t)
+    let alpha:f64=if colors.is_dark() {0.065} else {0.075}
+    let fill=control_tint(colors.overlay,colors.foreground,alpha)
+    hero.theme.Theme {field:fill,field_border_width:0.0,field_radius:4.0,field_placeholder:colors.muted,..colors}
+}
+
+/// Match the dialog's 16-point label line and six-point field gap,
+/// independent of the platform font's trimmed cap metrics.
+fn dialog_field(mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,body:(mut ui.View<Msg>)->()) {
+    v.col(key,ui.Box {gap:6.0}) {mut v=>
+        v.row("caption",ui.Box {align:.Center,h:.Fixed(16.0)}) {mut v=>
+            hero.label(mut v,"label",title,false,hero.theme.Theme {font_sm:12.0,foreground:t.muted,..t})
         }
+        body(mut v)
     }
 }

@@ -1,0 +1,104 @@
+namespace state
+
+/// Consume a completed receipt for the active request, fence it to its
+/// authority snapshot, and run any chained registration step.
+pub fn ProjectCreateState.reconcile(
+    mut s: ProjectCreateState, mut c: Connection, now_ms: u64,
+) -> bool {
+    let changed = pc_bind(mut s, mut c)
+    let pending_opt = s.pending.clone()
+    let .Some(pending) = pending_opt else { return changed }
+    if !pc_snapshot_matches(pending, c) || pending.generation != s.generation { return changed }
+    let .Some(reply) = c.receipt(pending.token) else { return changed }
+    s.pending = .None
+    let request = pending.request
+    if !reply.ok() {
+        pc_failure(mut s, request, pc_receipt_error(reply))
+        return true
+    }
+    match request.flow {
+        .HomeForPicker => {
+            pc_finish_home_picker(mut s, s.picker_choice.clone(), reply.data)
+            true
+        }
+        .ResolveHome => {
+            let parsed: Option<protocol.HostDirectoryListing> = try protocol.host_directory_listing(reply.data)
+            if parsed is .Some(listing) {
+                let location_opt = protocol.project_create_machine_location(
+                    request.connection_key, listing.home_path, request.reported_platform
+                )
+                if location_opt is .Some(location) {
+                    s.machine_home = .Some(location)
+                    s.applied_count += 1
+                    return true
+                }
+            }
+            pc_failure(mut s, request, "Invalid response")
+            true
+        }
+        .Register | .CreateLocal => {
+            let result_opt: Option<protocol.ProjectCreateCommandResult> = try protocol.project_create_command_result(reply.data)
+            let .Some(result) = result_opt else {
+                pc_failure(mut s, request, "Invalid response")
+                return true
+            }
+            if pc_finish_local_command(mut s, mut c, request, result, pending.seq) { s.applied_count += 1 }
+            true
+        }
+        .RemoteCommand => {
+            let result_opt: Option<protocol.ProjectCreateCommandResult> = try protocol.project_create_command_result(reply.data)
+            let .Some(result) = result_opt else {
+                pc_failure(mut s, request, "Invalid response")
+                return true
+            }
+            if pc_finish_remote_command(mut s, mut c, request, result, pending.seq, now_ms) { s.applied_count += 1 }
+            true
+        }
+        .CloneRepo => {
+            let path_opt: Option<str> = try protocol.project_create_clone_result(reply.data)
+            let .Some(path) = path_opt else {
+                pc_failure(mut s, request, "Invalid response")
+                return true
+            }
+            let location_opt = protocol.project_create_derive_location(path, request.platform)
+            let .Some(location) = location_opt else {
+                pc_failure(mut s, request, "Invalid response")
+                return true
+            }
+            let fs_path = protocol.project_create_fs_path(location)
+            let body_opt: Option<str> = try protocol.project_create_add_existing_body(fs_path, request.name, request.workspace_id)
+            let .Some(body) = body_opt else {
+                pc_failure(mut s, request, "Invalid response")
+                return true
+            }
+            let register = ProjectCreateRequest {
+                flow: .Register
+                operation: "project-command"
+                body
+                error_mode: .Modal
+                source: "clone"
+                connection_key: ""
+                name: request.name.clone()
+                workspace_id: request.workspace_id.clone()
+                last_used_key: protocol.project_create_runtime_key_location(location)
+                last_used_dir: request.last_used_dir.clone()
+                location_kind: location.kind
+                platform: request.platform.clone()
+            }
+            let _ = pc_dispatch(mut s, mut c, register)
+            true
+        }
+        .FromFoldersLocal => {
+            if pc_finish_from_folders_local(mut s, mut c, request, reply.data) {
+                s.applied_count += 1
+            }
+            true
+        }
+        .FromFoldersRemote => {
+            if pc_finish_from_folders_remote(mut s, request, reply.data, now_ms) {
+                s.applied_count += 1
+            }
+            true
+        }
+    }
+}

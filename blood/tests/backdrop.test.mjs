@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { chromium } from "playwright";
+import { chooseFolder, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 import { makeRepository } from "./git-fixture.mjs";
 
@@ -34,15 +35,9 @@ for (const theme of ["light", "dark"])
           await page.goto(host.pair());
           assert.equal((await ready).status(), 200);
           await press(page, "Add Project");
+          await chooseFolder(page);
           await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
-          await press(page, "Add Project");
-          const snap = page.waitForResponse(
-            (r) =>
-              new URL(r.url()).pathname === "/api/git/call" &&
-              r.request().postDataJSON().procedure === "gitProjectSnapshot",
-          );
-          await press(page, "garden");
-          assert.equal((await snap).status(), 200);
+          await registerFolder(page, repository, () => press(page, "Add Project"));
           await press(page, "Git");
           await page.getByRole("button", { name: filename, exact: true }).first().waitFor();
           const colors = await page.evaluate(async () => {

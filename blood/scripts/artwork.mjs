@@ -112,6 +112,22 @@ async function spans(asset) {
   return Buffer.from(data).toString("hex");
 }
 
+// The shared toolbar mark is bundled through the same bounded vector
+// rasterizer. Read a literal path, never evaluate JSX or resolve imports.
+function repositoryBrand() {
+  const declaration = parse(join(root, "../common/BrandIcons.tsx")).find(
+    (node) => node.type === "ExportNamedDeclaration" && node.declaration?.id?.name === "GitHubMark",
+  )?.declaration;
+  const svg = declaration?.body?.body?.find((node) => node.type === "ReturnStatement")?.argument;
+  const path = svg?.children?.find((node) => node.openingElement?.name?.name === "path");
+  function value(node, key) {
+    const attribute = node?.openingElement?.attributes?.find((attr) => attr.name?.name === key);
+    if (attribute?.value?.type !== "StringLiteral") throw Error("Missing repository mark");
+    return attribute.value.value;
+  }
+  return { id: "brand/github", path: value(path, "d"), viewBox: value(svg, "viewBox") };
+}
+
 export async function artwork() {
   const entries = [];
   for (const child of readdirSync(root, { withFileTypes: true })
@@ -121,7 +137,9 @@ export async function artwork() {
     const item = registered(join(root, child));
     if (item) entries.push({ kind: item.id, mask: await spans(item) });
   }
-  if (!entries.length || new Set(entries.map((row) => row.kind)).size !== entries.length)
+  const brand = repositoryBrand();
+  entries.push({ kind: brand.id, mask: await spans(brand) });
+  if (entries.length < 2 || new Set(entries.map((row) => row.kind)).size !== entries.length)
     throw Error("Invalid artwork registry");
   return entries;
 }

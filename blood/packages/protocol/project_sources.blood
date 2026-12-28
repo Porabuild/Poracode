@@ -1,0 +1,37 @@
+namespace protocol
+
+/// A display row is not a clone URL. The owner resolves the selected
+/// account and repository again when it receives the clone request.
+pub struct CloneRepository {
+    pub full_name:str
+    pub description:str
+    pub is_private:bool
+    pub is_fork:bool
+    pub pushed:str
+    pub age:str=""
+    pub search:str
+}
+
+pub fn clone_repositories(raw:str) -> Vec<CloneRepository> fails {std.json.Bad,Rejection} {
+    let list=std.json.Cursor.new(raw).field("repos")?
+    let rows:Vec<CloneRepository>=[]
+    while list.next_elem()? is .Some(row) {
+        if rows.len()>=10000 {fail .Limit}
+        let full_name=required(row,"nameWithOwner")?
+        let description=row.field("description")?.as_str()?
+        let owner=required(row,"owner")?
+        let name=required(row,"name")?
+        if full_name.len()>1024 || full_name!="$owner/$name" || owner.contains("/") || name.contains("/") {fail .Invalid}
+        let search=std.text.lower("$full_name\n$description")
+        rows.push(CloneRepository {
+            pushed:row.str_or("pushedAt","")?,full_name:move full_name,description:move description,search:move search
+            is_private:row.field("isPrivate")?.as_bool()?,is_fork:row.field("isFork")?.as_bool()?
+        })
+    }
+    move rows
+}
+
+pub fn clone_account_payload(location:ProjectOptionsLocation,account:Account) -> str {
+    let value="{\"host\":${std.json.encode(account.host)},\"login\":${std.json.encode(account.login)}}"
+    "{\"runtime\":${location.raw},\"account\":$value}"
+}

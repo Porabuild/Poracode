@@ -1,0 +1,151 @@
+namespace state
+
+/// Repository discovery is scoped to the current host and runtime. An
+/// account switch retires only its repository read, preserving the URL tab.
+pub struct ProjectSources {
+    pub owner:TreeAuthority=TreeAuthority {}
+    pub location:Option<protocol.ProjectOptionsLocation> = .None
+    pub accounts:Vec<protocol.Account>=[]
+    pub account:Option<u64> = .None
+    pub rows:Vec<protocol.CloneRepository>=[]
+    pub matches:Vec<u64>=[]
+    pub selected:Option<u64> = .None
+    pub revision:u64=0
+    pub query:str=""
+    pub offset:f32=0.0
+    pub account_request:u64=0
+    pub repo_request:u64=0
+    pub unavailable:bool=false
+    pub failed:bool=false
+    pub url:str=""
+    pub by_url:bool=false
+    pub mode_chosen:bool=false
+}
+
+/// A queued read for an obsolete runtime must never be dispatched.
+/// Once in flight, release just the receipt belonging to this authority.
+fn retire_project_read(mut c:Connection,owner:TreeAuthority,token:u64) {
+    if token==0 || owner.client!=c.nonce || owner.endpoint!=c.endpoint || owner.host!=c.host_id {return}
+    if owner.epoch==c.epoch {let _=c.retract(token)}
+    else {c.retire_epoch(token,owner.epoch)}
+}
+
+fn ProjectSources.leave(mut s:ProjectSources,mut c:Connection) {
+    for token in [s.account_request,s.repo_request] {retire_project_read(mut c,s.owner,token)}
+    s=ProjectSources {revision:s.revision+1}
+}
+
+pub fn ProjectSources.mode(mut s:ProjectSources,by_url:bool) {
+    s.mode_chosen=true
+    s.by_url=by_url
+}
+
+pub fn ProjectSources.pending(s:ProjectSources) -> bool {s.repo_request!=0 || s.account_request!=0}
+
+pub fn ProjectSources.open(mut s:ProjectSources,mut c:Connection,context:protocol.ProjectOptionsLocation) {
+    let url=std.mem.replace(mut s.url,"")
+    let chosen=s.mode_chosen
+    let by_url=s.by_url
+    s.leave(mut c)
+    s.url=move url
+    s.mode_chosen=chosen
+    s.by_url=by_url
+    s.owner=tree_authority_capture(c)
+    let payload="{\"runtime\":${context.raw}}"
+    s.location=.Some(context.clone())
+    let token:Option<u64> =try c.call("ghListAccounts",payload)
+    if token is .Some(id) {s.account_request=id}
+    else {s.unavailable=true}
+}
+
+pub fn ProjectSources.filter(mut s:ProjectSources,query:str) {
+    s.query=query.clone()
+    s.offset=0.0
+    let needle=std.text.lower(protocol.trim_js(query))
+    s.matches.clear()
+    for i in 0..s.rows.len() {
+        if needle.is_empty() || s.rows[i].search.contains(needle) {s.matches.push(i)}
+    }
+    s.revision+=1
+}
+
+pub fn ProjectSources.use_account(mut s:ProjectSources,mut c:Connection,index:u64,revision:u64) -> bool {
+    if !tree_authority_matches(s.owner,c) || c.phase!=.Live || index>=s.accounts.len() || s.revision!=revision {return false}
+    let .Some(runtime)=s.location else {return false}
+    if s.account==.Some(index) && !s.failed {return true}
+    let payload=protocol.clone_account_payload(runtime,s.accounts[index])
+    retire_project_read(mut c,s.owner,s.repo_request)
+    s.account=.Some(index)
+    s.rows.clear()
+    s.matches.clear()
+    s.query=""
+    s.selected=.None
+    s.revision+=1
+    let token:Option<u64> =try c.call("ghListRepos",payload)
+    s.failed=token.is_none()
+    s.repo_request=token??0
+    !s.failed
+}
+
+pub fn ProjectSources.pick(mut s:ProjectSources,index:u64,revision:u64) -> bool {
+    if s.revision!=revision || s.by_url || !s.matches.contains(index) || index>=s.rows.len() {return false}
+    s.selected=.Some(index)
+    true
+}
+
+pub fn ProjectSources.update(mut s:ProjectSources,mut c:Connection) {
+    if s.location.is_none() {return}
+    if !tree_authority_matches(s.owner,c) {s.leave(mut c);return}
+    if s.account_request!=0 {
+        let .Some(reply)=c.receipt(s.account_request) else {return}
+        s.account_request=0
+        let rows:Option<Vec<protocol.Account>>=if reply.ok() {try protocol.accounts(reply.data)} else {.None}
+        let .Some(accounts)=rows else {s.unavailable=true;return}
+        s.accounts=move accounts
+        if s.accounts.is_empty() {
+            if !s.mode_chosen {s.by_url=true}
+            return
+        }
+        let index=s.accounts.find_index {a=>a.active}??0
+        let revision=s.revision
+        let _=s.use_account(mut c,index,revision)
+    }
+    if s.repo_request!=0 {
+        let .Some(reply)=c.receipt(s.repo_request) else {return}
+        s.repo_request=0
+        let rows:Option<Vec<protocol.CloneRepository>>=if reply.ok() {try protocol.clone_repositories(reply.data)} else {.None}
+        let .Some(list)=rows else {s.failed=true;return}
+        for entry in mut list {
+            if !entry.pushed.is_empty() {entry.age=relative_time(entry.pushed,c.wall_ms)}
+        }
+        s.rows=move list
+        let query=s.query.clone()
+        s.filter(query)
+    }
+}
+
+pub fn ProjectSources.source(s:ProjectSources) -> Option<protocol.ProjectCreateCloneSource> {
+    if s.by_url {
+        let url=protocol.trim_js(s.url)
+        if url.is_empty() {return .None}
+        return .Some(.Url {url:move url})
+    }
+    let .Some(i)=s.account else {return .None}
+    let .Some(index)=s.selected else {return .None}
+    if i>=s.accounts.len() || index>=s.rows.len() || s.failed || s.unavailable || s.pending() {return .None}
+    let account=s.accounts[i]
+    .Some(protocol.project_create_clone_source_github(s.rows[index].full_name,account.host,account.login))
+}
+
+/// Show a human-readable clone target while the owner works. A URL may
+/// contain credentials or a signed query. Never repeat those in status text.
+pub fn ProjectSources.progress_target(s:ProjectSources,fallback:str) -> str {
+    if !s.by_url {
+        if s.selected is .Some(i) && i<s.rows.len() {return s.rows[i].full_name.clone()}
+        return fallback.clone()
+    }
+    let raw=protocol.trim_js(s.url)
+    if raw.is_empty() || raw.contains("?") || raw.contains("#") ||
+        (raw.contains("://") && raw.contains("@")) {return fallback.clone()}
+    move raw
+}

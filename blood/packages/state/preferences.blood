@@ -41,7 +41,7 @@ pub fn host_field(key:str) -> bool {
 
 pub fn device_field(key:str) -> bool {
     match key {
-        "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |
+        "lastUsedProjectDirs" | "audio" | "themeMode" | "themePreset" | "customThemes" | "codeWordWrap" | "guiChatFontSize" |
         "chatWidth" | "uiDensity" | "interfaceContrast" | "uiFontFamily" | "codeFontFamily" |
         "colorfulProjectBadges" | "sidebarTranslucency" | "sidebarGlassTint" |
         "locale" | "usageDisplayMode" | "usageDisplay" | "gitReviewMode" | "prCreateMode" |
