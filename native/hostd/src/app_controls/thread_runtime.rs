@@ -457,11 +457,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let prompt = json!({ "type": "string", "minLength": 1, "maxLength": PROMPT_MAX });
     let item = json!({ "threadId": text(), "id": text() });
     let segments = json!({ "type": "array", "items": { "type": "object" } });
-    let config = json!({
-        "type": "object",
-        "required": ["model"],
-        "properties": { "model": { "type": "string" } },
-    });
+    let config = super::thread_launch::minimal_thread_config_schema();
     let variant = |action: &str, required: &[&str], mut properties: Value| {
         properties["action"] = json!({ "type": "string", "const": action });
         properties["threadId"] = text();

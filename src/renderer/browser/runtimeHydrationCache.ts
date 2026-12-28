@@ -1,6 +1,7 @@
 import { remoteThreadId } from "@/renderer/state/remoteProjection";
 import type { Thread } from "@/shared/contracts";
 import { remoteThreadSnapshotSchema, type RemoteThreadSnapshot } from "@/shared/remote";
+import { normalizeInboundThreadSnapshotBody } from "@/shared/remote/clientBoundedReads";
 import { readCachedBrowserThreadSnapshot } from "./offlineThreadCache";
 
 /** A provisional browser tail; the live host remains authoritative on reconnect. */
@@ -14,7 +15,7 @@ export async function readBrowserRuntimeHydrationCache(
   )
     return null;
   const cached = await readCachedBrowserThreadSnapshot(owner.id);
-  const parsed = remoteThreadSnapshotSchema.safeParse(cached);
+  const parsed = remoteThreadSnapshotSchema.safeParse(normalizeInboundThreadSnapshotBody(cached));
   if (!parsed.success) return null;
   const snapshot = parsed.data;
   if (

@@ -1,4 +1,5 @@
 import { remoteThreadSnapshotSchema, type RemoteThreadSnapshot } from "@/shared/remote";
+import { normalizeInboundThreadSnapshotBody } from "@/shared/remote/clientBoundedReads";
 import { stripVolatileSessionConfigOptions } from "@/renderer/state/volatileSessionConfigOptions";
 import { mergeCachedThreadSnapshot, prependCachedRuntimePage } from "./offlineThreadHistoryWindow";
 
@@ -148,7 +149,9 @@ async function updateCachedSnapshot(
         if (settled) return;
         try {
           const current = (request.result as CachedThreadSnapshot | undefined)?.snapshot ?? null;
-          const parsed = remoteThreadSnapshotSchema.safeParse(current);
+          const parsed = remoteThreadSnapshotSchema.safeParse(
+            normalizeInboundThreadSnapshotBody(current),
+          );
           const snapshot = update(parsed.success ? parsed.data : null);
           if (!snapshot) return;
           const sanitized = stripVolatileSessionConfigOptionsFromSnapshot(snapshot);

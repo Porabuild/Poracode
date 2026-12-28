@@ -27,6 +27,7 @@ import {
 } from "@/shared/remote";
 import { RemoteClientMediaApi } from "./clientApiMedia";
 import { RemoteClientError } from "./clientErrors";
+import { normalizeInboundProjectCommandBody } from "./clientBoundedReads";
 import { parseResponse } from "./clientParse";
 import { CLONE_REMOTE_REQUEST_TIMEOUT_MS, endpointUrl } from "./clientTypes";
 import {
@@ -127,12 +128,14 @@ export abstract class RemoteClientWorkspaceApi extends RemoteClientMediaApi {
     };
     const response = parseResponse(
       remoteProjectCommandResponseSchema,
-      await this.requestJson("/api/projects/command", {
-        method: "POST",
-        ...(Object.keys(headers).length > 0 ? { mutation: true, headers } : {}),
-        body: command,
-        ...(command.kind === "clone" ? { timeoutMs: CLONE_REMOTE_REQUEST_TIMEOUT_MS } : {}),
-      }),
+      normalizeInboundProjectCommandBody(
+        await this.requestJson("/api/projects/command", {
+          method: "POST",
+          ...(Object.keys(headers).length > 0 ? { mutation: true, headers } : {}),
+          body: command,
+          ...(command.kind === "clone" ? { timeoutMs: CLONE_REMOTE_REQUEST_TIMEOUT_MS } : {}),
+        }),
+      ),
       "project command",
     );
     if (bounded && "projects" in response) {

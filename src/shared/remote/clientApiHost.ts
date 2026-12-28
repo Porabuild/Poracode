@@ -43,6 +43,8 @@ import {
   parseBoundedMembershipResponse,
   parseBoundedProjectListPage,
   parseBoundedShellSnapshot,
+  parseLegacyShellSnapshot,
+  parseLegacyThreadListPage,
   performRemoteBoundedRead,
   type RemoteBoundedProjectListPage,
   type RemoteBoundedProjectPageOptions,
@@ -59,8 +61,6 @@ import {
   remoteAutomationsSnapshotSchema,
   remoteScheduleRunCommandResponseSchema,
   remoteScheduleRunsResponseSchema,
-  remoteShellSnapshotSchema,
-  remoteThreadListPageSchema,
   type RemoteAgentSlashCommands,
   type RemoteAgentStatuses,
   type RemoteBrowserCommand,
@@ -249,12 +249,10 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
    */
   async snapshot(options: { threadListPageLimit?: number } = {}): Promise<RemoteShellSnapshot> {
     const limit = options.threadListPageLimit;
-    let snapshot = parseResponse(
-      remoteShellSnapshotSchema,
+    let snapshot = parseLegacyShellSnapshot(
       await this.requestJson(
         limit === undefined ? "/api/snapshot" : `/api/snapshot?threadLimit=${limit}`,
       ),
-      "snapshot",
     );
     let cursor: string | null = snapshot.threadsNextCursor ?? null;
     if (cursor === null) return snapshot;
@@ -274,12 +272,10 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
       }
       seenCursors.add(cursor);
       const nextCursor: string = cursor;
-      const page: RemoteThreadListPage = parseResponse(
-        remoteThreadListPageSchema,
+      const page: RemoteThreadListPage = parseLegacyThreadListPage(
         await this.requestJson(
           `/api/threads?limit=${limit}&cursor=${encodeURIComponent(nextCursor)}`,
         ),
-        "thread list page",
       );
       threads.push(...page.threads);
       Object.assign(runtimeSummariesByThread, page.runtimeSummariesByThread);

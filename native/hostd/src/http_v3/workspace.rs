@@ -2846,7 +2846,7 @@ fn handle_procedure_call(
     if let Err(resp) = super::require_runtime_route(launch.then_some(&payload), versioned) {
         return resp;
     }
-    if (launch || procedure == "sendThreadInput")
+    if (launch || matches!(procedure, "sendThreadInput" | "queueThreadFollowUp"))
         && let Err(resp) = super::require_config_model(&payload, false)
     {
         return resp;

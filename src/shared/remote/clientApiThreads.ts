@@ -71,6 +71,7 @@ import {
   boundedReadProtocolError,
   boundedTimelineEntryCount,
   invalidReadsRequest,
+  normalizeInboundThreadSnapshotBody,
   parseBoundedHistoryItemsPage,
   parseBoundedThreadHistoryPage,
   parseBoundedThreadListPage,
@@ -204,9 +205,11 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
       ...(options.noticesCapable ? { notices: REMOTE_RUNTIME_HISTORY_NOTICES_DECLARATION } : {}),
     });
     return remoteThreadSnapshotSchema.parse(
-      await this.requestJson(`/api/threads/${encodeURIComponent(threadId)}/history?${search}`, {
-        ...(options.signal ? { signal: options.signal } : {}),
-      }),
+      normalizeInboundThreadSnapshotBody(
+        await this.requestJson(`/api/threads/${encodeURIComponent(threadId)}/history?${search}`, {
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      ),
     );
   }
 
