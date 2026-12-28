@@ -100,8 +100,8 @@ priv fn sk_delete_dialog(s:Model, mut v:ui.View<Msg>) {
     sk_modal(s, mut v, "skill-delete", "Delete skill", t, hero.Panel { width:448.0, padding:24.0, gap:16.0, close_button:true }, .SkillPage(.DeleteCancel)) { mut v =>
         hero.text(mut v,"message",body,t,hero.Text { size:14.0, line_height:20.0, muted:true, width:.Fill })
         v.row("actions", ui.Box { gap:8.0, justify:.End, w:.Fill }) { mut v =>
-            hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Tertiary},.SkillPage(.DeleteCancel))
-            hero.button(mut v,"confirm",s.catalog.text("Delete"),t,hero.Button {variant:.Danger,disabled:p.pending_delete_busy()},.SkillPage(.DeleteConfirm))
+            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Tertiary},.SkillPage(.DeleteCancel))
+            app_button(s,mut v,"confirm",s.catalog.text("Delete"),t,hero.Button {variant:.Danger,disabled:p.pending_delete_busy()},.SkillPage(.DeleteConfirm))
         }
     }
 }
@@ -146,15 +146,15 @@ priv fn sk_view_dialog(s:Model, mut v:ui.View<Msg>) {
         }
         v.row("footer", ui.Box { gap:8.0, align:.Center, justify:.End, w:.Fill }) { mut v =>
             if view.editing {
-                hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,disabled:view.saving},.SkillPage(.ViewCancelEdit))
-                hero.button(mut v,"save",s.catalog.text("Save"),t,hero.Button {disabled:view.saving || view.modified_at_ms.is_empty(),pending:view.saving},.SkillPage(.ViewSave))
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,disabled:view.saving},.SkillPage(.ViewCancelEdit))
+                app_button(s,mut v,"save",s.catalog.text("Save"),t,hero.Button {disabled:view.saving || view.modified_at_ms.is_empty(),pending:view.saving},.SkillPage(.ViewSave))
             } else {
                 if view.skill.mutable && view.loaded {
-                    hero.button(mut v,"edit-button",s.catalog.text("Edit"),t,hero.Button {variant:.Ghost},.SkillPage(.ViewEdit))
+                    app_button(s,mut v,"edit-button",s.catalog.text("Edit"),t,hero.Button {variant:.Ghost},.SkillPage(.ViewEdit))
                 }
-                hero.button(mut v,"raw-toggle",s.catalog.text(if view.raw {"View rendered"} else {"View raw"}),t,hero.Button {variant:.Ghost},.SkillPage(.ViewRaw))
+                app_button(s,mut v,"raw-toggle",s.catalog.text(if view.raw {"View rendered"} else {"View raw"}),t,hero.Button {variant:.Ghost},.SkillPage(.ViewRaw))
             }
-            hero.button(mut v,"close",s.catalog.text("Close"),t,hero.Button {variant:.Ghost},.SkillPage(.ViewClose))
+            app_button(s,mut v,"close",s.catalog.text("Close"),t,hero.Button {variant:.Ghost},.SkillPage(.ViewClose))
         }
     }
 }

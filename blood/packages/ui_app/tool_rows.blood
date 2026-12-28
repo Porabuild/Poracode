@@ -33,7 +33,7 @@ priv fn full_text(mut v: ui.View<Msg>, key: str, text: str, code: bool, t: hero.
 }
 
 priv fn more(s: Model, mut v: ui.View<Msg>, index: u64) {
-    hero.button(mut v, "more", s.catalog.text("Show more"), s.theme, hero.Button { variant: .Ghost, full_width: true },
+    app_button(s,mut v, "more", s.catalog.text("Show more"), s.theme, hero.Button { variant: .Ghost, full_width: true },
         Msg.ToolRows { position: index, revision: s.connection.timeline.revision, row: .None })
 }
 

@@ -102,7 +102,7 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
                                 if !skill.weekly.is_empty() {
                                     hero.text(mut v,"weekly","$recent",t,hero.Text { size:12.0, muted:true })
                                 }
-                                hero.button(mut v,"install",s.catalog.text(if installed {"Installed"} else {"Install"}),t,hero.Button {
+                                app_button(s,mut v,"install",s.catalog.text(if installed {"Installed"} else {"Install"}),t,hero.Button {
                                     variant:if installed {.Tertiary} else {.Secondary}, size:.Sm,
                                     disabled:installed || !p.market_installing.is_empty(), pending:installing
                                 }, .SkillPage(.MarketInstall { id:skill.id.clone() }))

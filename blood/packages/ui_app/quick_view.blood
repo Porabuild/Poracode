@@ -5,7 +5,7 @@ priv fn quick_message(s:Model,mut v:ui.View<Msg>,message:str,empty:bool) {
     v.row("status",ui.Box {min_h:92.0,align:.Center,justify:.Center,gap:12.0,pad:ui.Insets.all(18.0)}) {mut v=>
         hero.text(mut v,"message",s.catalog.text(message),t,hero.Text {size:14.0,muted:true,width:.Fill})
         if empty {
-            hero.button(mut v,"project",s.catalog.text("Add a project"),t,hero.Button {size:.Sm,variant:.Tertiary},.Quick(.AddProject))
+            app_button(s,mut v,"project",s.catalog.text("Add a project"),t,hero.Button {size:.Sm,variant:.Tertiary},.Quick(.AddProject))
         }
     }
 }
@@ -54,7 +54,7 @@ fn quick_view(s:Model,mut v:ui.View<Msg>) {
                         if s.quick.verify_failed {
                             v.row("verification",ui.Box {align:.Center,gap:12.0}) {mut v=>
                                 hero.field_error(mut v,"error",s.catalog.text("Connection failed."),t)
-                                hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {
+                                app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {
                                     size:.Sm,variant:.Tertiary
                                 },.Quick(.CheckLaunch))
                             }

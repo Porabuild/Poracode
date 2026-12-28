@@ -48,10 +48,10 @@ pub fn fork_dialog(s: Model, mut v: ui.View<Msg>) {
             hero.field_error(mut v,"warning",s.catalog.text(text),t)
         }
         v.row("buttons",ui.Box { gap:8.0,justify:.End }) { mut v =>
-            hero.button(mut v,"dismiss",s.catalog.text("Cancel"),t,hero.Button { variant:.Ghost, disabled:busy },.Fork(.Dismiss))
+            app_button(s,mut v,"dismiss",s.catalog.text("Cancel"),t,hero.Button { variant:.Ghost, disabled:busy },.Fork(.Dismiss))
             let disabled = busy || fork.title.trim_view().is_empty() || fork.stage == .Unsupported ||
                 (fork.target.is_empty() && !s.connection.forkable())
-            hero.button(mut v,"create",s.catalog.text("Create fork"),t,hero.Button { disabled,pending:busy },.Fork(.Submit))
+            app_button(s,mut v,"create",s.catalog.text("Create fork"),t,hero.Button { disabled,pending:busy },.Fork(.Submit))
         }
     }
 }

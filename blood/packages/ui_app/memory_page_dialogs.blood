@@ -19,7 +19,7 @@ priv fn mp_search_field(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 }
             }
             if !query.is_empty() {
-                hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
+                app_button(s,mut v, "clear", s.catalog.text("Clear search"), t,
                     hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
                     .MemoryPage(.CatalogClearSearch))
             }
@@ -125,19 +125,19 @@ priv fn mp_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, pos: u64,
                 mp_row_meta(s, mut v, t, entry.clone(), compact_mode)
             }
             if compact_mode {
-                hero.button(mut v, "menu", s.catalog.text("Memory actions"), t,
+                app_button(s,mut v, "menu", s.catalog.text("Memory actions"), t,
                     hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Ellipsis) },
                     .MemoryPage(.CatalogActions { id: id.clone() }))
             } else {
                 v.row("actions", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
                     let pin_label = if entry.pinned { s.catalog.text("Unpin") } else { s.catalog.text("Pin to top") }
-                    hero.button(mut v, "pin", pin_label, t,
+                    app_button(s,mut v, "pin", pin_label, t,
                         hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Pin) },
                         .MemoryPage(.CatalogRowPin { id: id.clone() }))
-                    hero.button(mut v, "edit", s.catalog.text("Edit"), t,
+                    app_button(s,mut v, "edit", s.catalog.text("Edit"), t,
                         hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Pencil) },
                         .MemoryPage(.CatalogRowEdit { id: id.clone() }))
-                    hero.button(mut v, "delete", s.catalog.text("Delete"), t,
+                    app_button(s,mut v, "delete", s.catalog.text("Delete"), t,
                         hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.Trash2) },
                         .MemoryPage(.CatalogRowDelete { id: id.clone() }))
                 }
@@ -161,7 +161,7 @@ priv fn mp_empty_state(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 s.catalog.text("Save preferences, workflows, or project conventions to share across threads."), t,
                 hero.Text { size: 12.0, muted: true, width: .Fixed(280.0), align: .Center, line_height: 16.0 })
         }
-        hero.button(mut v, "add", s.catalog.text("Add a memory"), t,
+        app_button(s,mut v, "add", s.catalog.text("Add a memory"), t,
             hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Plus) }, .MemoryPage(.CatalogAdd))
     }
 }
@@ -179,10 +179,10 @@ priv fn mp_no_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         hero.text(mut v, "title", s.catalog.text("No results"), t,
             hero.Text { size: 14.0, face: ui.FACE_MEDIUM, width: .Fill, align: .Center })
         if clear_all {
-            hero.button(mut v, "clear", s.catalog.text("Clear filters"), t,
+            app_button(s,mut v, "clear", s.catalog.text("Clear filters"), t,
                 hero.Button { size: .Sm, variant: .Tertiary }, .MemoryPage(.CatalogClearFilters))
         } else {
-            hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
+            app_button(s,mut v, "clear", s.catalog.text("Clear search"), t,
                 hero.Button { size: .Sm, variant: .Tertiary }, .MemoryPage(.CatalogClearSearch))
         }
     }
@@ -200,7 +200,7 @@ priv fn mp_catalog_rows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, comp
         }
         if st.chunked() {
             v.row("more-row", ui.Box { justify: .Center, pad: ui.Insets { top: 4.0, bottom: 2.0 } }) { mut v =>
-                hero.button(mut v, "more", s.catalog.text("Show more"), t,
+                app_button(s,mut v, "more", s.catalog.text("Show more"), t,
                     hero.Button { size: .Sm, variant: .Tertiary }, .MemoryPage(.CatalogShowMore))
             }
         }

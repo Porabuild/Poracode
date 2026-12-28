@@ -126,6 +126,7 @@ pub struct ThemePaint {
     pub button_bg_hover:u32
     pub button_bg_pressed:u32
     pub button_fg:u32
+    pub ghost_button_fg:u32
     pub ghost_button_bg_hover:u32
     pub ghost_button_bg_pressed:u32
     pub white:u32
@@ -157,6 +158,10 @@ pub struct ThemeType {
 
 pub struct ThemeMetrics {
     pub disabled_opacity:f32
+    pub composer_control_height:f32
+    pub button_radius:f32
+    pub tight_gap:f32
+    pub toolbar_width:f32
     pub switch_hit_height:f32
     pub switch_thumb_width:f32
     pub switch_thumb_height:f32
@@ -173,20 +178,29 @@ pub struct ThemeMetrics {
     pub unit:f32
     pub radius:f32
     pub field_radius:f32
+    pub button_sm_press:f32
     pub button_sm_height:f32
     pub button_sm_inset:f32
+    pub glyph_sm_side:f32
+    pub glyph_sm_margin:f32
     pub icon_sm_width:f32
     pub input_sm_height:f32
     pub input_sm_inset:f32
     pub button_sm_gap:f32
+    pub button_md_press:f32
     pub button_md_height:f32
     pub button_md_inset:f32
+    pub glyph_md_side:f32
+    pub glyph_md_margin:f32
     pub icon_md_width:f32
     pub input_md_height:f32
     pub input_md_inset:f32
     pub button_md_gap:f32
+    pub button_lg_press:f32
     pub button_lg_height:f32
     pub button_lg_inset:f32
+    pub glyph_lg_side:f32
+    pub glyph_lg_margin:f32
     pub icon_lg_width:f32
     pub input_lg_height:f32
     pub input_lg_inset:f32
@@ -343,6 +357,7 @@ priv fn css_paint_0() -> ThemePaint {
         button_bg_hover:0xFAFAFA2Bu32
         button_bg_pressed:0xFAFAFA33u32
         button_fg:0xFAFAFAFFu32
+        ghost_button_fg:0xFCFCFCFFu32
         ghost_button_bg_hover:0xFAFAFA17u32
         ghost_button_bg_pressed:0xFAFAFA21u32
         white:0xFFFFFFFFu32
@@ -486,6 +501,7 @@ priv fn css_paint_1() -> ThemePaint {
         button_bg_hover:0x00000029u32
         button_bg_pressed:0x00000033u32
         button_fg:0x18181BFFu32
+        ghost_button_fg:0x18181BFFu32
         ghost_button_bg_hover:0x00000014u32
         ghost_button_bg_pressed:0x0000001Fu32
         white:0xFFFFFFFFu32
@@ -629,6 +645,7 @@ priv fn css_paint_2() -> ThemePaint {
         button_bg_hover:0xFAFAFA2Bu32
         button_bg_pressed:0xFAFAFA33u32
         button_fg:0xFAFAFAFFu32
+        ghost_button_fg:0xFCFCFCFFu32
         ghost_button_bg_hover:0xFAFAFA17u32
         ghost_button_bg_pressed:0xFAFAFA21u32
         white:0xFFFFFFFFu32
@@ -772,6 +789,7 @@ priv fn css_paint_3() -> ThemePaint {
         button_bg_hover:0x00000029u32
         button_bg_pressed:0x00000033u32
         button_fg:0x18181BFFu32
+        ghost_button_fg:0x18181BFFu32
         ghost_button_bg_hover:0x00000014u32
         ghost_button_bg_pressed:0x0000001Fu32
         white:0xFFFFFFFFu32
@@ -797,6 +815,10 @@ priv fn css_paint_3() -> ThemePaint {
 priv fn css_metrics_0() -> ThemeMetrics {
     ThemeMetrics {
         disabled_opacity:0.5
+        composer_control_height:36.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:28.0
         switch_hit_height:20.0
         switch_thumb_width:22.0
         switch_thumb_height:16.0
@@ -813,20 +835,29 @@ priv fn css_metrics_0() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
         icon_sm_width:32.0
         input_sm_height:32.0
         input_sm_inset:12.0
         button_sm_gap:8.0
+        button_md_press:0.97
         button_md_height:36.0
         button_md_inset:16.0
+        glyph_md_side:16.0
+        glyph_md_margin:-2.0
         icon_md_width:36.0
         input_md_height:36.0
         input_md_inset:12.0
         button_md_gap:8.0
+        button_lg_press:0.96
         button_lg_height:40.0
         button_lg_inset:16.0
+        glyph_lg_side:16.0
+        glyph_lg_margin:-2.0
         icon_lg_width:40.0
         input_lg_height:40.0
         input_lg_inset:12.0
@@ -860,6 +891,10 @@ priv fn css_metrics_0() -> ThemeMetrics {
 priv fn css_metrics_1() -> ThemeMetrics {
     ThemeMetrics {
         disabled_opacity:0.5
+        composer_control_height:36.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:28.0
         switch_hit_height:20.0
         switch_thumb_width:22.0
         switch_thumb_height:16.0
@@ -876,20 +911,29 @@ priv fn css_metrics_1() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
         icon_sm_width:32.0
         input_sm_height:32.0
         input_sm_inset:12.0
         button_sm_gap:8.0
+        button_md_press:0.97
         button_md_height:36.0
         button_md_inset:16.0
+        glyph_md_side:16.0
+        glyph_md_margin:-2.0
         icon_md_width:36.0
         input_md_height:36.0
         input_md_inset:12.0
         button_md_gap:8.0
+        button_lg_press:0.96
         button_lg_height:40.0
         button_lg_inset:16.0
+        glyph_lg_side:16.0
+        glyph_lg_margin:-2.0
         icon_lg_width:40.0
         input_lg_height:40.0
         input_lg_inset:12.0
@@ -923,6 +967,10 @@ priv fn css_metrics_1() -> ThemeMetrics {
 priv fn css_metrics_2() -> ThemeMetrics {
     ThemeMetrics {
         disabled_opacity:0.5
+        composer_control_height:36.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:28.0
         switch_hit_height:20.0
         switch_thumb_width:22.0
         switch_thumb_height:16.0
@@ -939,20 +987,29 @@ priv fn css_metrics_2() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
         icon_sm_width:32.0
         input_sm_height:32.0
         input_sm_inset:12.0
         button_sm_gap:8.0
+        button_md_press:0.97
         button_md_height:36.0
         button_md_inset:16.0
+        glyph_md_side:16.0
+        glyph_md_margin:-2.0
         icon_md_width:36.0
         input_md_height:36.0
         input_md_inset:12.0
         button_md_gap:8.0
+        button_lg_press:0.96
         button_lg_height:40.0
         button_lg_inset:16.0
+        glyph_lg_side:16.0
+        glyph_lg_margin:-2.0
         icon_lg_width:40.0
         input_lg_height:40.0
         input_lg_inset:12.0
@@ -986,6 +1043,10 @@ priv fn css_metrics_2() -> ThemeMetrics {
 priv fn css_metrics_3() -> ThemeMetrics {
     ThemeMetrics {
         disabled_opacity:0.5
+        composer_control_height:32.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:44.0
         switch_hit_height:20.0
         switch_thumb_width:22.0
         switch_thumb_height:16.0
@@ -1002,20 +1063,29 @@ priv fn css_metrics_3() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        button_sm_press:0.98
         button_sm_height:44.0
         button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
         icon_sm_width:44.0
         input_sm_height:44.0
         input_sm_inset:12.0
         button_sm_gap:8.0
+        button_md_press:0.97
         button_md_height:44.0
         button_md_inset:16.0
+        glyph_md_side:20.0
+        glyph_md_margin:-2.0
         icon_md_width:44.0
         input_md_height:44.0
         input_md_inset:12.0
         button_md_gap:8.0
+        button_lg_press:0.96
         button_lg_height:44.0
         button_lg_inset:16.0
+        glyph_lg_side:20.0
+        glyph_lg_margin:-2.0
         icon_lg_width:44.0
         input_lg_height:44.0
         input_lg_inset:12.0
@@ -1049,6 +1119,10 @@ priv fn css_metrics_3() -> ThemeMetrics {
 priv fn css_metrics_4() -> ThemeMetrics {
     ThemeMetrics {
         disabled_opacity:0.5
+        composer_control_height:32.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:44.0
         switch_hit_height:20.0
         switch_thumb_width:22.0
         switch_thumb_height:16.0
@@ -1065,20 +1139,29 @@ priv fn css_metrics_4() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        button_sm_press:0.98
         button_sm_height:44.0
         button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
         icon_sm_width:44.0
         input_sm_height:44.0
         input_sm_inset:12.0
         button_sm_gap:8.0
+        button_md_press:0.97
         button_md_height:44.0
         button_md_inset:16.0
+        glyph_md_side:20.0
+        glyph_md_margin:-2.0
         icon_md_width:44.0
         input_md_height:44.0
         input_md_inset:12.0
         button_md_gap:8.0
+        button_lg_press:0.96
         button_lg_height:44.0
         button_lg_inset:16.0
+        glyph_lg_side:20.0
+        glyph_lg_margin:-2.0
         icon_lg_width:44.0
         input_lg_height:44.0
         input_lg_inset:12.0
@@ -1112,6 +1195,10 @@ priv fn css_metrics_4() -> ThemeMetrics {
 priv fn css_metrics_5() -> ThemeMetrics {
     ThemeMetrics {
         disabled_opacity:0.5
+        composer_control_height:32.0
+        button_radius:6.0
+        tight_gap:4.0
+        toolbar_width:44.0
         switch_hit_height:20.0
         switch_thumb_width:22.0
         switch_thumb_height:16.0
@@ -1128,20 +1215,29 @@ priv fn css_metrics_5() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        button_sm_press:0.98
         button_sm_height:44.0
         button_sm_inset:12.0
+        glyph_sm_side:16.0
+        glyph_sm_margin:0.0
         icon_sm_width:44.0
         input_sm_height:44.0
         input_sm_inset:12.0
         button_sm_gap:8.0
+        button_md_press:0.97
         button_md_height:44.0
         button_md_inset:16.0
+        glyph_md_side:20.0
+        glyph_md_margin:-2.0
         icon_md_width:44.0
         input_md_height:44.0
         input_md_inset:12.0
         button_md_gap:8.0
+        button_lg_press:0.96
         button_lg_height:44.0
         button_lg_inset:16.0
+        glyph_lg_side:20.0
+        glyph_lg_margin:-2.0
         icon_lg_width:44.0
         input_lg_height:44.0
         input_lg_inset:12.0

@@ -218,3 +218,38 @@ await test("a font that resolves during contract loading cannot send a frame bef
     }
   });
 });
+
+// Proportional labels use pair advances. The monospaced terminal and
+// device-specific faces keep their independent width contracts.
+await test("browser pair adjustments follow the actual family and weight once per binding", () => {
+  const calls = [];
+  const measure = {
+    font: "",
+    measureText(text) {
+      const offset = this.font.includes("Second") ? 4 : 2;
+      const weight = this.font.startsWith("500 ") ? 1 : 0;
+      const width = text === "AV" ? 100 - offset - weight : text.length * 50;
+      return { width };
+    },
+  };
+  const port = {
+    advances(values) {
+      assert.equal(values.length, 570);
+      return true;
+    },
+    pairs(values) {
+      calls.push(values);
+      return true;
+    },
+  };
+  assert.equal(measureFaces(port, measure, "First", "Mono"), true);
+  assert.equal(measureFaces(port, measure, "First", "Mono"), false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].length, 45125);
+  const position = (65 - 32) * 95 + 86 - 32;
+  assert.ok(Math.abs(calls[0][position] + 0.02) < 0.000001);
+  assert.ok(Math.abs(calls[0][9025 + position] + 0.03) < 0.000001);
+  assert.equal(calls[0][position + 1], 0);
+  assert.equal(measureFaces(port, measure, "Second", "Mono"), true);
+  assert.ok(Math.abs(calls[1][position] + 0.04) < 0.000001);
+});

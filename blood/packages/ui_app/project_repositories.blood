@@ -64,11 +64,11 @@ fn clone_sources(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,list_h:f32) {
             let message=s.catalog.text("No GitHub CLI accounts found. Sign in with <0>gh auth login</0>, or <1>paste a clone URL</1>.").to_owned()
                 .replace("<0>","").replace("</0>","").replace("<1>","").replace("</1>","")
             hero.text(mut v,"empty",message,t,caption)
-            hero.button(mut v,"link",s.catalog.text("Clone URL"),t,hero.Button {variant:.Ghost,size:.Sm},.ProjectForm(.ChangeSource(true)))
+            app_button(s,mut v,"link",s.catalog.text("Clone URL"),t,hero.Button {variant:.Ghost,size:.Sm},.ProjectForm(.ChangeSource(true)))
         } else if source.failed {
             hero.field_error(mut v,"error",s.catalog.text("Couldn't list repositories."),t)
             if current is .Some(index) {
-                hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},
+                app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},
                     .ProjectForm(.UseAccount {index,revision}))
             }
         } else if source.matches.is_empty() {

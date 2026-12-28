@@ -97,7 +97,7 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                     folder_search(s,mut v,b.query,t,project)
                 }
                 if !b.query.is_empty() {
-                    hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
+                    app_button(s,mut v, "clear", s.catalog.text("Clear search"), t,
                         hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
                         folder_event(project,.Search { value: "" }))
                 }
@@ -118,7 +118,7 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                         hero.text(mut v, "message", message, t, hero.Text {
                             size: 12.0, line_height: 16.0, color: .Some(t.danger), align: .Center, width: .Fill
                         })
-                        hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                        app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
                             hero.Button { variant: .Tertiary, size: .Sm }, folder_event(project,.Retry))
                     }
                 } else if b.listing is .None {

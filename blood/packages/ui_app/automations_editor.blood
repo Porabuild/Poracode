@@ -15,9 +15,9 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         hero.text(mut v,"title",s.catalog.text(if draft.id.is_empty() {"New automation"} else {"Edit automation"}),t,
             hero.Text {size:20.0,line_height:27.5,face:ui.FACE_SEMIBOLD,width:.Fill})
         v.row("actions",ui.Box {gap:8.0,align:.Center,w:if small {.Fill} else {.Hug}}) {mut v=>
-            hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,
+            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,
                 hero.Button {size:.Sm,variant:.Ghost,disabled:data.saving},.Automations(.Cancel))
-            hero.button(mut v,"save",s.catalog.text(if draft.id.is_empty() {"Create automation"} else {"Save changes"}),t,
+            app_button(s,mut v,"save",s.catalog.text(if draft.id.is_empty() {"Create automation"} else {"Save changes"}),t,
                 hero.Button {size:.Sm,variant:.Tertiary,disabled:!can_save,pending:data.saving},.Automations(.Save))
         }
         v.end(header)
@@ -29,9 +29,9 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         }
         if data.supports_options {
             v.row("actions", ui.Box { gap: 4.0 }) { mut v =>
-                hero.button(mut v, "agent", s.catalog.text("Agent"), t,
+                app_button(s,mut v, "agent", s.catalog.text("Agent"), t,
                     hero.Button { full_width:true,size: .Sm, variant: if !shell { .Secondary } else { .Tertiary } }, .Automations(.Action { action: "agent" }))
-                hero.button(mut v, "shell", s.catalog.text("Shell command"), t,
+                app_button(s,mut v, "shell", s.catalog.text("Shell command"), t,
                     hero.Button { full_width:true,size: .Sm, variant: if shell { .Secondary } else { .Tertiary } }, .Automations(.Action { action: "shell" }))
             }
         }

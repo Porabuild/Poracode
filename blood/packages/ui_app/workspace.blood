@@ -3,10 +3,10 @@ namespace ui_app
 @derive(Copy, Eq)
 pub enum Page { Start, Home, Draft, Conversation, Settings }
 
-pub fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: hero.theme.IconName,
+pub fn icon_button(s:Model,mut v: ui.View<Msg>, key: str, label: str, icon: hero.theme.IconName,
     t: hero.theme.Theme, move event: Msg) {
-    hero.button(mut v, key, label, t,
-        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(icon) }, move event)
+    app_button(s,mut v, key, label, t,
+        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(icon) }, move event,.Toolbar)
 }
 
 priv fn welcome(s: Model, mut v: ui.View<Msg>) {
@@ -22,8 +22,8 @@ priv fn welcome(s: Model, mut v: ui.View<Msg>) {
             }
             v.row("actions", ui.Box { w: .Fixed(std.f32.min(width, 460.0)), gap: 12.0, justify: .Center }) { mut v =>
                 let button = hero.Button { size: .Lg, variant: .Tertiary, full_width: true }
-                hero.button(mut v, "ask", s.catalog.text("Ask Question"), t, hero.Button { icon: .Some(.MessageSquare), ..button }, .NewThread)
-                hero.button(mut v, "add", s.catalog.text("Add Project"), t, hero.Button { icon: .Some(.FolderPlus), ..button }, .AddProject)
+                app_button(s,mut v, "ask", s.catalog.text("Ask Question"), t, hero.Button { icon: .Some(.MessageSquare), ..button }, .NewThread)
+                app_button(s,mut v, "add", s.catalog.text("Add Project"), t, hero.Button { icon: .Some(.FolderPlus), ..button }, .AddProject)
             }
         }
     }
@@ -38,14 +38,14 @@ priv fn home(s: Model, mut v: ui.View<Msg>) {
         hero.text(mut v, "projects-title", s.catalog.text("Projects"), t, hero.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD })
         for i in 0..data.projects.len() {
             v.col_at("project", i, ui.Box {}) { mut v =>
-                hero.button(mut v, "open", data.projects[i].name, t, hero.Button { icon: .Some(.Folder), ..entry }, .Project(i))
+                app_button(s,mut v, "open", data.projects[i].name, t, hero.Button { icon: .Some(.Folder), ..entry }, .Project(i))
             }
         }
-        hero.button(mut v, "add", s.catalog.text("Add Project"), t, hero.Button { icon: .Some(.FolderPlus), ..entry }, .AddProject)
+        app_button(s,mut v, "add", s.catalog.text("Add Project"), t, hero.Button { icon: .Some(.FolderPlus), ..entry }, .AddProject)
         hero.text(mut v, "recent-title", s.catalog.text("Recent threads"), t, hero.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD })
         for i in 0..std.num.min(30u64, data.threads.len()) {
             v.col_at("thread", i, ui.Box {}) { mut v =>
-                hero.button(mut v, "open", data.threads[i].title, t, entry, .Thread(i))
+                app_button(s,mut v, "open", data.threads[i].title, t, entry, .Thread(i))
             }
         }
     }
@@ -62,7 +62,7 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     let t = page_theme(s)
     let inset = if small { 6.0 } else { std.f32.max(12.0, (width - s.appearance.column(width)) * 0.5) }
     v.row("top", ui.Box { h: .Fixed(if small { 48.0 } else { 32.0 }), pad: ui.Insets.xy(inset, 0.0), align: .Center, gap: 6.0 }) { mut v =>
-        if small { icon_button(mut v, "menu", s.catalog.text("Home"), .ChevronLeft, t, .Home) }
+        if small { icon_button(s,mut v, "menu", s.catalog.text("Home"), .ChevronLeft, t, .Home) }
         else if s.page == .Conversation && s.project_index() is .Some(i) {
             let project = s.connection.workspace.projects[i]
             action(mut v, "project", project.name, project.name, t,

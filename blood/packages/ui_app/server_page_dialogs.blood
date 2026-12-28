@@ -35,7 +35,7 @@ priv fn server_page_project_modal(s: Model, mut v: ui.View<Msg>) {
                 }
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-                hero.button(mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.ToggleProjectMenu))
+                app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.ToggleProjectMenu))
             }
         }
 }
@@ -90,10 +90,10 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
             hero.field_error(mut v, "editor-error", p.error_message(s.catalog, editor.error.clone()), t)
         }
         v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.EditorCancel))
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.EditorCancel))
             let saving = p.write.active && p.write.is_editor
             let save_label = if editor.original.is_some() { s.catalog.text("Save") } else { s.catalog.text("Add") }
-            hero.button(mut v, "save", save_label, t, hero.Button { size: .Sm, pending: saving }, .ServerPage(.EditorSave))
+            app_button(s,mut v, "save", save_label, t, hero.Button { size: .Sm, pending: saving }, .ServerPage(.EditorSave))
         }
     }
 }
@@ -130,7 +130,7 @@ priv fn server_page_editor_form(s: Model, mut v: ui.View<Msg>, t: hero.theme.The
             hero.input(mut v, "args", s.catalog.text("MCP server arguments"), e.form.args_text, t, hero.Input {}) { move value => .ServerPage(.EditorArgs { value: move value }) }
         }
         let open = e.env_open || (show && !e.errors.env.is_empty())
-        hero.button(mut v, "env-toggle", s.catalog.text("Environment variables (optional)"), t,
+        app_button(s,mut v, "env-toggle", s.catalog.text("Environment variables (optional)"), t,
             hero.Button { variant: .Ghost, size: .Sm, icon: .Some(if open { .ChevronDown } else { .ChevronRight }), trailing: false }, .ServerPage(.EditorEnvToggle))
         if open {
             hero.field(mut v, "env-field", s.catalog.text("Environment variables"), false, t) { mut v =>
@@ -177,7 +177,7 @@ priv fn server_page_builtin_tools_modal(s: Model, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { justify: .End }) { mut v =>
-            hero.button(mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
+            app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
         }
     }
 }
@@ -193,8 +193,8 @@ priv fn server_page_crossagent_modal(s: Model, mut v: ui.View<Msg>) {
                 crew_page_routing_content(s, mut v, inner_w)
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
-                hero.button(mut v, "crews", s.catalog.text("Crews"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.OpenCrews))
-                hero.button(mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
+                app_button(s,mut v, "crews", s.catalog.text("Crews"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.OpenCrews))
+                app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
             }
         }
 }
@@ -222,7 +222,7 @@ priv fn server_page_tools_modal(s: Model, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { justify: .End }) { mut v =>
-            hero.button(mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
+            app_button(s,mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))
         }
     }
 }

@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { i18n } from "@lingui/core";
 import { I18nProvider } from "@lingui/react";
 import { applyAppearancePreferences } from "../../../../src/renderer/theme/applyAppearancePrefs";
+import { Buttons } from "./buttons";
 import { Tokens } from "./tokens";
 
 const params = new URLSearchParams(location.search);
@@ -45,6 +46,7 @@ window.addEventListener(
 i18n.loadAndActivate({ locale: "en", messages: {} });
 const scenes = {
   "kit-tokens": Tokens,
+  "kit-buttons": Buttons,
 };
 const Scene = scenes[params.get("scene")];
 if (!Scene) throw Error("Unknown kit scene");

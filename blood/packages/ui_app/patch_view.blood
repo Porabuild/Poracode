@@ -58,7 +58,7 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
             Msg.Git(.ScrollPatch {revision,top,column})
         },{mut v,move row=>note_markers(s,mut v,layout,row,width,metrics,t)},
         panel,{mut v=>note_editor(s,mut v,t)}) {mut v,gap=>
-            hero.button(mut v,"expand",s.catalog.text("Expand"),t,
+            app_button(s,mut v,"expand",s.catalog.text("Expand"),t,
                 hero.Button {variant:.Ghost,size:.Sm,full_width:true},
                 .Git(.ExpandGap {revision,gap,version:doc.revision}))
         }
@@ -69,7 +69,7 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
         let .Some(row)=doc.view.row(layout,i) else {continue}
         if row.gap is .Some(gap) {
             v.row_ix(i,ui.Box {}) {mut v=>
-                hero.button(mut v,"expand",s.catalog.text("Expand"),t,
+                app_button(s,mut v,"expand",s.catalog.text("Expand"),t,
                     hero.Button {variant:.Ghost,size:.Sm,full_width:true},
                     .Git(.ExpandGap {revision:s.git.repo.revision,gap,version:doc.revision}))
             }
@@ -91,7 +91,7 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
         }
     }
     if n<count {
-        hero.button(mut v,if phone {"more"} else {"continue"},s.catalog.text("Show more"),t,
+        app_button(s,mut v,if phone {"more"} else {"continue"},s.catalog.text("Show more"),t,
             hero.Button {variant:.Ghost,full_width:true},.Git(.ContinueDiff))
     } else if count==0 {
         let label=if phone {"Binary file or no diff available"} else {"No changes to display"}

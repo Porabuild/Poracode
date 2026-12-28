@@ -28,6 +28,7 @@ The [patch](003-paragraph-layout.patch) uses the declared line height and whole 
 
 - [`packages/app_web/browser/text.js`](../../packages/app_web/browser/text.js) — paintLine and paintParagraph segment words and graphemes and elide overflow.
 - [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — render replaces the atlas and fallback paragraph painters together.
+- [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — render snaps centered control baselines to the CSS line box before device scaling.
 
 <!-- /sites -->
 

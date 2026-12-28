@@ -26,16 +26,16 @@ fn automation_detail(s: Model, mut v: ui.View<Msg>, task: protocol.ScheduledTask
                 hero.text(mut v, "sub", subtitle, t, hero.Text { size: 12.0, muted: true, width: .Fill })
             }
             v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                hero.button(mut v, "run", s.catalog.text("Run now"), t,
+                app_button(s,mut v, "run", s.catalog.text("Run now"), t,
                     hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Play), disabled: running }, .Automations(.RunNow { id: task.id.clone() }))
                 if group != "finished" {
-                    hero.button(mut v, "toggle", s.catalog.text(if task.enabled { "Pause" } else { "Resume" }), t,
+                    app_button(s,mut v, "toggle", s.catalog.text(if task.enabled { "Pause" } else { "Resume" }), t,
                         hero.Button { size: .Sm, variant: .Ghost, icon: .Some(if task.enabled { .Pause } else { .Play }) },
                         .Automations(.Toggle { id: task.id.clone() }))
                 }
-                hero.button(mut v, "edit", s.catalog.text("Edit"), t,
+                app_button(s,mut v, "edit", s.catalog.text("Edit"), t,
                     hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Pencil) }, .Automations(.Edit { id: task.id.clone() }))
-                hero.button(mut v, "delete", s.catalog.text("Delete automation"), t,
+                app_button(s,mut v, "delete", s.catalog.text("Delete automation"), t,
                     hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Trash2), icon_only: true }, .Automations(.Delete { id: task.id.clone() }))
             }
         }
@@ -74,7 +74,7 @@ fn automation_detail(s: Model, mut v: ui.View<Msg>, task: protocol.ScheduledTask
                 if !data.history_error.is_empty() && !data.history_loaded {
                     v.row("failure", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                         hero.text(mut v, "message", data.history_error, t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
-                        hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Ghost, size: .Sm }, .Automations(.RefreshHistory))
+                        app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Ghost, size: .Sm }, .Automations(.RefreshHistory))
                     }
                 } else if !data.history_loaded {
                     hero.text(mut v, "loading", s.catalog.text("Loading previous runs"), t, hero.Text { size: 12.0, muted: true, width: .Fill })

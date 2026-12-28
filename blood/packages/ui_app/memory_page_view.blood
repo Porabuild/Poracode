@@ -95,7 +95,7 @@ priv fn mp_model_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, descri
     mp_row_frame(s, mut v, key, title, description, disabled, compact, true) { mut v =>
         v.row("controls", ui.Box {w:.Hug,gap:8.0,align:.Center}) {mut v=>
             if show_reset {
-                hero.button(mut v, "reset", reset_label, t,
+                app_button(s,mut v, "reset", reset_label, t,
                     hero.Button { size: .Sm, variant: .Ghost, disabled },
                     Msg.MemoryPage(reset_msg.clone()))
             }
@@ -173,11 +173,11 @@ priv fn mp_capture(s: Model, mut v: ui.View<Msg>, width: f32, compact: bool) {
                 mp_row_frame(s, mut v, "minutes", s.catalog.text("Custom idle minutes"),
                     s.catalog.text("Wait this long after a turn finishes."), child, compact, true) { mut v =>
                     v.row("controls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        hero.button(mut v, "minus", minutes_label, t,
+                        app_button(s,mut v, "minus", minutes_label, t,
                             hero.Button { variant: .Tertiary, icon: .Some(.Minus), icon_only: true, size: .Sm, disabled: child || minutes <= 1 },
                             .MemoryPage(.SetCaptureMinutes { delta: -1 }))
                         hero.text(mut v, "value", minutes_value, t, hero.Text { size: 13.0, width: .Fixed(28.0), align: .Center })
-                        hero.button(mut v, "plus", increase_label, t,
+                        app_button(s,mut v, "plus", increase_label, t,
                             hero.Button { variant: .Tertiary, icon: .Some(.Plus), icon_only: true, size: .Sm, disabled: child || minutes >= 240 },
                             .MemoryPage(.SetCaptureMinutes { delta: 1 }))
                     }
@@ -229,23 +229,24 @@ priv fn mp_catalog(s: Model, mut v: ui.View<Msg>, width: f32) {
         let card_style = mp_card_style(mut v, t)
         v.col("card", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0), style: card_style }) { mut v =>
             v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                hero.button(mut v, "manage", s.catalog.text("Manage memories"), t,
-                    hero.Button {size:if compact(s.surface,v.width()) {.Md} else {.Sm},radius:.Sm,variant:.Tertiary},.MemoryPage(.OpenCatalog))
+                let compact_view=compact(s.surface,v.width())
+                app_button(s,mut v, "manage", s.catalog.text("Manage memories"), t,
+                    hero.Button {size:if compact_view {.Md} else {.Sm},radius:.Sm,variant:.Tertiary},.MemoryPage(.OpenCatalog))
                 v.spacer("space", .Fill, .Hug)
                 if st.local {
                     v.row("local", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                         if st.status is .Some(status) && !status.last_dream_run_id.is_empty() {
-                            hero.button(mut v, "undo",
+                            app_button(s,mut v, "undo",
                                 if st.undoing { s.catalog.text("Undoing…") } else { s.catalog.text("Undo") },
                                 t, hero.Button { size: .Sm, variant: .Ghost, pending: st.undoing,
                                     disabled: st.undoing || st.dreaming }, .MemoryPage(.UndoDream))
                         }
-                        hero.button(mut v, "sync",
+                        app_button(s,mut v, "sync",
                             if st.syncing { s.catalog.text("Syncing…") } else { s.catalog.text("Sync now") },
                             t, hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.RefreshCw), pending: st.syncing,
                                 disabled: st.child_disabled() || !st.settings.sync_enabled || st.syncing },
                             .MemoryPage(.SyncNow))
-                        hero.button(mut v, "dream",
+                        app_button(s,mut v, "dream",
                             if st.dreaming { s.catalog.text("Dreaming…") } else { s.catalog.text("Dream now") },
                             t, hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Sparkles), pending: st.dreaming,
                                 disabled: st.child_disabled() || st.dreaming || st.undoing }, .MemoryPage(.DreamNow))
@@ -300,7 +301,7 @@ pub fn memory_page_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                 line_height: if compact_mode { 15.0 } else { 16.0 } })
         v.spacer("head-gap", .Hug, .Fixed(if compact_mode { 12.0 } else { 20.0 }))
         if memory_project_view(s) {
-            hero.button(mut v,"global",s.catalog.text("Memory settings"),t,
+            app_button(s,mut v,"global",s.catalog.text("Memory settings"),t,
                 hero.Button {size:if compact_mode {.Md} else {.Sm},radius:.Sm,variant:.Tertiary},.MemoryPage(.Global))
         } else if st.settings_loading(s.connection) {
             v.row("loading", ui.Box { gap: 8.0, align: .Center }) { mut v =>

@@ -88,13 +88,13 @@ priv fn po_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
             let button = s.catalog.text("Add action")
             let enabled = !p.new_action_name.trim_view().is_empty() && !p.new_action_command.trim_view().is_empty()
             v.row("add-row", ui.Box { justify: .Center }) { mut v =>
-                hero.button(mut v, "add", button, t, hero.Button { variant: .Ghost, full_width: true, disabled: !enabled, icon: .Some(.Plus) }, .ProjectOptions(.AddAction))
+                app_button(s,mut v, "add", button, t, hero.Button { variant: .Ghost, full_width: true, disabled: !enabled, icon: .Some(.Plus) }, .ProjectOptions(.AddAction))
             }
         } else {
             let button = s.catalog.text("Add action")
             let enabled = !p.new_action_name.trim_view().is_empty() && !p.new_action_command.trim_view().is_empty()
             v.row("add-row", ui.Box { justify: .End }) { mut v =>
-                hero.button(mut v, "add", button, t, hero.Button { variant: .Tertiary, disabled: !enabled, icon: .Some(.Plus), size: .Sm }, .ProjectOptions(.AddAction))
+                app_button(s,mut v, "add", button, t, hero.Button { variant: .Tertiary, disabled: !enabled, icon: .Some(.Plus), size: .Sm }, .ProjectOptions(.AddAction))
             }
         }
     }

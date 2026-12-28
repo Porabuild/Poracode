@@ -39,7 +39,7 @@ fn automation_run_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sma
     v.col("run-detail", ui.Box { gap: 12.0 }) { mut v =>
         v.row("header", ui.Box { gap: 8.0, align: .Start }) { mut v =>
             if !small && data.section == "scheduled" {
-                hero.button(mut v, "back", s.catalog.text("Back"), t,
+                app_button(s,mut v, "back", s.catalog.text("Back"), t,
                     hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.ArrowLeft), icon_only: true }, .Automations(.CloseRun))
             }
             v.col("title", ui.Box { gap: 2.0 }) { mut v =>
@@ -51,27 +51,27 @@ fn automation_run_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sma
                     let exists = for thread in s.connection.workspace.threads {
                         if thread.id == run.thread_id { break true }
                     } else { false }
-                    hero.button(mut v, "thread", s.catalog.text("Open conversation"), t,
+                    app_button(s,mut v, "thread", s.catalog.text("Open conversation"), t,
                         hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.ExternalLink), disabled: !exists }, .Automations(.OpenThread))
                 }
                 if protocol.run_cancellable(run) {
-                    hero.button(mut v, "cancel", s.catalog.text("Cancel run"), t,
+                    app_button(s,mut v, "cancel", s.catalog.text("Cancel run"), t,
                         hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Square) }, .Automations(.CancelRun))
                 }
                 if can_run_again {
-                    hero.button(mut v, "again", s.catalog.text("Run again"), t,
+                    app_button(s,mut v, "again", s.catalog.text("Run again"), t,
                         hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.RotateCcw) }, .Automations(.RunAgain))
                 }
                 if run.result is .Some(result) {
                     if !result.unread {
-                        hero.button(mut v, "unread", s.catalog.text("Mark as unread"), t,
+                        app_button(s,mut v, "unread", s.catalog.text("Mark as unread"), t,
                             hero.Button { size: .Sm, variant: .Ghost, icon: .Some(.Mail) }, .Automations(.MarkUnread))
                     }
                     if archived {
-                        hero.button(mut v, "archive", s.catalog.text("Restore result"), t,
+                        app_button(s,mut v, "archive", s.catalog.text("Restore result"), t,
                             hero.Button { size: .Sm, variant: .Ghost }, .Automations(.RestoreResult))
                     } else {
-                        hero.button(mut v, "archive", s.catalog.text("Archive result"), t,
+                        app_button(s,mut v, "archive", s.catalog.text("Archive result"), t,
                             hero.Button { size: .Sm, variant: .Ghost }, .Automations(.ArchiveResult))
                     }
                 }

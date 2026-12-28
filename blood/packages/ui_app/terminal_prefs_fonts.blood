@@ -122,7 +122,7 @@ priv fn terminal_font_row(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
                 if phone {
                     action(mut v,"load",text,text,t,ActionStyle {height:44.0,size:12.0,width:135.0,center:true,disabled:loading},.TerminalPrefs(.FontLoad))
                 } else {
-                    hero.button(mut v,"load",text,t,hero.Button {variant:.Ghost,size:.Sm,disabled:loading},.TerminalPrefs(.FontLoad))
+                    app_button(s,mut v,"load",text,t,hero.Button {variant:.Ghost,size:.Sm,disabled:loading},.TerminalPrefs(.FontLoad))
                 }
             }
             if !families.capabilities.supported {

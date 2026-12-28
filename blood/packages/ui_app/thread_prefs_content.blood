@@ -148,7 +148,7 @@ pub fn thread_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                     s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
                 if s.thread_prefs.retry && !s.thread_prefs.write_active {
                     v.row("actions", ui.Box {}) { mut v =>
-                        hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                        app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
                             hero.Button { variant: .Tertiary, size: .Sm }, .ThreadPrefs(.RetryHost))
                     }
                 }

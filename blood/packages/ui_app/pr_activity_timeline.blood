@@ -112,7 +112,7 @@ priv fn timeline_tab(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
         }
     }
     if count<list.rows.len() {
-        hero.button(mut v,"more",s.catalog.text("Show more"),t,
+        app_button(s,mut v,"more",s.catalog.text("Show more"),t,
             hero.Button {variant:.Ghost,full_width:true},.PullRequests(.TimelineMore))
     }
 }

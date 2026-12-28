@@ -73,7 +73,7 @@ priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
             height:32.0,width:std.f32.min(available_width,natural),size:12.0,muted:true,
             trailing:.Some(.ChevronDown),disabled:imp.busy
         },.ServerPage(.ImportMenu {menu:.Source}))
-        hero.button(mut v,"refresh",s.catalog.text("Refresh MCP server sources"),t,
+        app_button(s,mut v,"refresh",s.catalog.text("Refresh MCP server sources"),t,
             hero.Button {variant:.Ghost,size:.Sm,icon:.Some(.RefreshCw),icon_only:true,disabled:imp.busy || imp.status=="loading"},
             .ServerPage(.ImportRefresh))
     }
@@ -108,8 +108,8 @@ priv fn server_import_footer(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         hero.text(mut v,"found",note,t,hero.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
     } else if !stacked {v.spacer("empty",.Fill,.Hug)}
     hero.button_group(mut v,"destination",.Horizontal) {mut v=>
-        hero.button(mut v,"submit",name,t,hero.Button {variant:.Tertiary,size:.Sm,disabled},.ServerPage(.ImportSubmit))
-        hero.button(mut v,"choose",s.catalog.text("Choose import destination"),t,
+        app_button(s,mut v,"submit",name,t,hero.Button {variant:.Tertiary,size:.Sm,disabled},.ServerPage(.ImportSubmit))
+        app_button(s,mut v,"choose",s.catalog.text("Choose import destination"),t,
             hero.Button {variant:.Tertiary,size:.Sm,disabled,icon_only:true,icon:.Some(.ChevronDown)},
             .ServerPage(.ImportMenu {menu:.Destination}))
     }

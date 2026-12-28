@@ -56,7 +56,7 @@ priv fn detail_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
     if !p.load_error.is_empty() && p.details is .None {
         v.col("load-error", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
             hero.text(mut v, "message", p.load_error, t, hero.Text { size: 12.0, color: .Some(t.danger), align: .Center })
-            hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RefreshDetail))
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RefreshDetail))
         }
         return
     }

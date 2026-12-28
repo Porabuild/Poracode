@@ -105,7 +105,7 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
             let hint = s.catalog.text("Leave a comment")
             hero.input(mut v, "comment", hint, p.comment_draft.clone(), t, hero.Input { size: .Sm, disabled: p.busy() || p.read_only() }) { move value => .PullRequests(.CommentDraft { value }) }
             let label = s.catalog.text("Comment")
-            hero.button(mut v, "comment-submit", label, t, hero.Button {
+            app_button(s,mut v, "comment-submit", label, t, hero.Button {
                 size: .Sm, variant: .Tertiary, disabled: p.comment_draft.trim_view().is_empty() || p.busy() || p.read_only()
                 pending: p.action_kind == "comment"
             }, .PullRequests(.SubmitComment))

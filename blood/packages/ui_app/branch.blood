@@ -25,7 +25,7 @@ priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
     let repo = s.git.repo
     let t = page_theme(s)
     let can = !repo.loading && s.connection.can_call("gitSwitchBranch")
-    hero.button(mut v, "new", s.catalog.text("Create new branch"), t, hero.Button {
+    app_button(s,mut v, "new", s.catalog.text("Create new branch"), t, hero.Button {
         variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true, disabled: !can
     }, .Git(.Show(.CreateBranch)))
     v.scroll("branches", ui.Box { gap: 2.0, max_h: v.height() * 0.52 }) { mut v =>
@@ -44,7 +44,7 @@ priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
 priv fn tree_list(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
     let repo = s.git.repo
-    hero.button(mut v, "new", s.catalog.text("New worktree"), t, hero.Button {
+    app_button(s,mut v, "new", s.catalog.text("New worktree"), t, hero.Button {
         variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true
         disabled: repo.loading || !s.connection.can_call("gitAddWorktree")
     }, .Git(.Show(.CreateWorktree)))
@@ -107,8 +107,8 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
                 hero.input(mut v, "name", s.catalog.text("Branch"), s.git.names, t,
                     hero.Input { invalid: s.git.invalid }) { move name => .Git(.Name(move name)) }
                 v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
-                    hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
-                    hero.button(mut v, "confirm", s.catalog.text("Create"), t,
+                    app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
+                    app_button(s,mut v, "confirm", s.catalog.text("Create"), t,
                         hero.Button { disabled: s.git.names.trim_view().is_empty() || s.git.repo.loading }, .Git(.Create))
                 }
             }
@@ -117,8 +117,8 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
                     hero.text(mut v, "branch", tree.name, t, hero.Text { width: .Fill, face: ui.FACE_MEDIUM })
                     hero.text(mut v, "path", tree.path, t, hero.Text { width: .Fill, muted: true, size: 12.0 })
                     v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
-                        hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
-                        hero.button(mut v, "confirm", s.catalog.text("Remove"), t,
+                        app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
+                        app_button(s,mut v, "confirm", s.catalog.text("Remove"), t,
                             hero.Button { variant: .Danger, disabled: s.git.repo.loading }, .Git(.ConfirmRemoval))
                     }
                 }

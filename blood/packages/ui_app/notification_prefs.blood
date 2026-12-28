@@ -136,7 +136,7 @@ priv fn np_permission_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
         let title = s.catalog.text("System notifications")
         scoped_setting_row(s, mut v, "system-notifications", title, s.catalog.text(description), phone, false) { mut v =>
             if allow {
-                hero.button(mut v, "allow", s.catalog.text("Allow"), t,
+                app_button(s,mut v, "allow", s.catalog.text("Allow"), t,
                     hero.Button { size: .Sm, variant: .Secondary }, .NotificationPrefs(.AllowPermission))
             }
         }

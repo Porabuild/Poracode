@@ -75,7 +75,7 @@ priv fn port_empty(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,title:str,hint:
     }) {mut v=>
         if loading {hero.spinner(mut v,"progress","",t,.Default,16.0)}
         if kind==.Notice {
-            hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {
+            app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {
                 size:.Sm,variant:.Secondary,disabled:s.ports.header.refresh.loading
             },port_message(s,.Retry))
         }

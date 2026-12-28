@@ -13,7 +13,7 @@ priv fn server_page_import_modal(s: Model, mut v: ui.View<Msg>) {
             hero.text(mut v, "scanning", s.catalog.text("Scanning provider configurations…"), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
         } else if imp.status == "error" {
             hero.field_error(mut v, "scan-error", p.error_message(s.catalog, "discover-error"), t)
-            hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary, size: .Sm }, .ServerPage(.ImportRefresh))
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary, size: .Sm }, .ServerPage(.ImportRefresh))
         } else {
             let rows = p.import_candidate_rows(s.connection)
             if rows.is_empty() {
@@ -111,7 +111,7 @@ priv fn server_page_oauth_modal(s: Model, mut v: ui.View<Msg>) {
     modal(s, mut v, "server-page-oauth", title, t, hero.Panel { width: 448.0, padding: 20.0, gap: 12.0, close_button:!flow.pending, dismiss_outside:!flow.pending }, .ServerPage(.OAuthClose)) { mut v =>
         hero.text(mut v, "instructions", s.catalog.text("After authorizing, copy the full URL from the browser address bar and paste it here, even if the page fails to load."), t,
             hero.Text { size: 13.0, line_height: 20.0, muted: true, width: .Fill })
-        hero.button(mut v,"open",s.catalog.text("Open in browser"),t,
+        app_button(s,mut v,"open",s.catalog.text("Open in browser"),t,
             hero.Button {variant:if s.surface==.Browser {.Ghost} else {.Tertiary},size:.Sm,disabled:flow.pending},.ServerPage(.OAuthOpen))
         hero.field(mut v, "callback-field", s.catalog.text("Callback URL"), false, t) { mut v =>
             hero.input(mut v, "callback", s.catalog.text("Callback URL"), flow.callback, t,
@@ -121,8 +121,8 @@ priv fn server_page_oauth_modal(s: Model, mut v: ui.View<Msg>) {
             hero.field_error(mut v, "error", if flow.error=="save-failed" {p.error_message(s.catalog,flow.error)} else {flow.error.clone()}, t)
         }
         v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: flow.pending }, .ServerPage(.OAuthClose))
-            hero.button(mut v, "continue", s.catalog.text("Continue"), t,
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: flow.pending }, .ServerPage(.OAuthClose))
+            app_button(s,mut v, "continue", s.catalog.text("Continue"), t,
                 hero.Button { size: .Sm, disabled: flow.callback.trim_view().is_empty(), pending: flow.pending }, .ServerPage(.OAuthComplete))
         }
     }

@@ -1,0 +1,86 @@
+--- a/src/states.blood
++++ b/src/states.blood
+@@ -62,4 +62,37 @@
+         },
+     }
++}
++
++// Include a one-CSS-pixel inset only where a changed click pixel matches
++// the keyboard-focus sample. A button can legitimately change its fill on
++// activation, so do not simply classify the entire inside as a ring.
++fn matched_inset(
++    mask: view uidiff.diff.FastDiffMask, focus: view image.Image, clicked: view image.Image,
++    target: uidiff.diff.CropRect, thickness: u32,
++) -> u64 {
++    if mask.w != focus.w || mask.h != focus.h || mask.w != clicked.w || mask.h != clicked.h ||
++        mask.active.is_empty() || thickness >= target.w / 2 || thickness >= target.h / 2 { return 0u64 }
++    let width = mask.w.to_u64()
++    let x0 = target.x.to_u64()
++    let y0 = target.y.to_u64()
++    let x1 = x0 + target.w.to_u64()
++    let y1 = y0 + target.h.to_u64()
++    let pad = thickness.to_u64()
++    let n = 0u64
++    for y in y0..std.num.min(y1, mask.h.to_u64()) {
++        for x in x0..std.num.min(x1, width) {
++            if x >= x0 + pad && x + pad < x1 && y >= y0 + pad && y + pad < y1 { continue }
++            let at = y * width + x
++            if mask.active[at] == 0u8 { continue }
++            let pixel = at * 4u64
++            if focus.pixels[pixel] == clicked.pixels[pixel] &&
++                focus.pixels[pixel+1] == clicked.pixels[pixel+1] &&
++                focus.pixels[pixel+2] == clicked.pixels[pixel+2] &&
++                focus.pixels[pixel+3] == clicked.pixels[pixel+3] {
++                n += 1
++            }
++        }
++    }
++    n
+ }
+
+@@ -183,12 +216,15 @@
+             let res = uidiff.diff.compare_fast_mask(rest, cimg, strict_cfg, ignore_rects, mask_opts)?
+             let (inside, outside, ring) = split_active_counts(res, target, ring_margin)
+-            let leak_px = if target is .Some(_) { ring } else { res.active_diff_px }
++            let inset = if target is .Some(tr) && focus is .Some(keys) {
++                matched_inset(res, keys, cimg, tr, std.num.max(1u32, (sc + 0.5).to_u32()))
++            } else { 0u64 }
++            let leak_px = if target is .Some(_) { ring + inset } else { res.active_diff_px }
+             let ok_no_ring = leak_px < 12u64
+             checks.push(StateCheck {
+                 check: "MOUSE_FOCUS_RING_LEAK",
+                 status: if ok_no_ring { "PASS" } else { "FAIL" },
+-                inside_px: inside,
+-                outside_px: outside,
+-                ring_px: ring,
++                inside_px: inside - inset,
++                outside_px: outside,
++                ring_px: ring + inset,
+                 oklab_de: res.oklab_fg_mae,
+                 fix_hint: if ok_no_ring { "" } else { "mouse click painted focus ring (${leak_px}px perimeter delta); gate focus ring on keyboard navigation only" },
+--- a/src/diff_tests.blood
++++ b/src/diff_tests.blood
+@@ -623,3 +623,23 @@
+     assert res.missing_count == 0u32
+     assert res.extra_count == 0u32
++}
++
++test "states mode identifies retained inset keyboard rings at 2x and accepts a changed button fill" {
++    let rest = solid_canvas(120u32, 60u32, 14u8, 14u8, 18u8)
++    let target = uidiff.diff.CropRect { x: 20u32, y: 16u32, w: 40u32, h: 24u32 }
++    let keys = uidiff.diff.clone_image(rest)
++    uidiff.font.stroke_rect(mut keys, 20i64, 16i64, 40i64, 24i64, 2i64, uidiff.font.Rgb {r: 230, g: 230, b: 230})
++    let empty: Option<image.Image> = .None
++    let ignore = Vec.new<uidiff.diff.CropRect>()
++    for leak in [true, false] {
++        let clicked = uidiff.diff.clone_image(keys)
++        if !leak {
++            uidiff.font.fill_rect(mut clicked, 20i64, 16i64, 40i64, 24i64, uidiff.font.Rgb {r: 80, g: 80, b: 80})
++        }
++        let result = uidiff.states.evaluate_states(
++            rest, empty, empty, .Some(keys.clone()), .Some(move clicked), empty, empty,
++            .Some(target), uidiff.diff.default_config(), ignore.view_of(), 2.0,
++        )?
++        assert result.failed == if leak { 1u32 } else { 0u32 }
++    }
+ }

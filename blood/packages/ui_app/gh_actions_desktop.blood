@@ -239,10 +239,10 @@ priv fn gh_ui_workflow_page(s: Model, mut v: ui.View<Msg>, workflow: protocol.Wo
                         let def = a.selected_definition()
                         let openable = !a.definition_error.is_empty() || a.dispatch_open || (def is .Some(value) && value.dispatchable)
                         if openable && s.connection.can_call("ghDispatchWorkflow") {
-                            hero.button(mut v, "dispatch", s.catalog.text("Run workflow"), t,
+                            app_button(s,mut v, "dispatch", s.catalog.text("Run workflow"), t,
                                 hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Play) }, Msg.GitHubActions(.OpenDispatchSelected))
                         } else if openable || a.loading_definition || def.is_none() {
-                            hero.button(mut v, "dispatch", s.catalog.text("Run workflow"), t,
+                            app_button(s,mut v, "dispatch", s.catalog.text("Run workflow"), t,
                                 hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Play), disabled: true }, Msg.GitHubActions(.OpenDispatchSelected))
                         } else {
                             hero.text(mut v, "workflow-note", s.catalog.text("This workflow cannot be started manually."), t,
@@ -347,7 +347,7 @@ priv fn gh_ui_run_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small
                 glyph(mut v,"icon",.Workflow,26.0,t.muted)
                 hero.text(mut v, "title", s.catalog.text("No matching workflow runs."), t, hero.Text { size: 14.0, face: ui.FACE_MEDIUM, align: .Center })
                 hero.text(mut v, "detail", s.catalog.text("Try adjusting your search or filter criteria."), t, hero.Text { size: 12.0, muted: true, align: .Center })
-                hero.button(mut v, "clear", s.catalog.text("Clear filters"), t, hero.Button { variant: .Tertiary, size: .Sm }, Msg.GitHubActions(.ClearFilters))
+                app_button(s,mut v, "clear", s.catalog.text("Clear filters"), t, hero.Button { variant: .Tertiary, size: .Sm }, Msg.GitHubActions(.ClearFilters))
             }
             return
         }

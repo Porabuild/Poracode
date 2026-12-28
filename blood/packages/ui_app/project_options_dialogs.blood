@@ -76,8 +76,8 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
                 po_icon_catalog(mut v, "grid", s.project_options.icon_query.clone(), t)
             }
             v.row("footer", ui.Box { gap: 6.0 }) { mut v =>
-                hero.button(mut v, "auto", s.catalog.text("Automatic"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "", clear: true }))
-                hero.button(mut v, "default", s.catalog.text("Default"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "none", clear: false }))
+                app_button(s,mut v, "auto", s.catalog.text("Automatic"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "", clear: true }))
+                app_button(s,mut v, "default", s.catalog.text("Default"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.PickIcon { value: "none", clear: false }))
             }
         }
     }
@@ -151,8 +151,8 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
                 .ProjectOptions(.EditAddRepo { value })
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CloseAddRepo))
-                hero.button(mut v, "confirm", title, t, hero.Button { variant: .Primary, disabled: p.add_repo_path.trim_view().is_empty() }, .ProjectOptions(.ConfirmAddRepo))
+                app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CloseAddRepo))
+                app_button(s,mut v, "confirm", title, t, hero.Button { variant: .Primary, disabled: p.add_repo_path.trim_view().is_empty() }, .ProjectOptions(.ConfirmAddRepo))
             }
         }
     }
@@ -164,8 +164,8 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
                 .ProjectOptions(.EditRelocate { value })
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CloseRelocate))
-                hero.button(mut v, "confirm", s.catalog.text("Change project folder"), t, hero.Button { variant: .Primary, disabled: p.relocate_path.trim_view().is_empty() }, .ProjectOptions(.ConfirmRelocate))
+                app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CloseRelocate))
+                app_button(s,mut v, "confirm", s.catalog.text("Change project folder"), t, hero.Button { variant: .Primary, disabled: p.relocate_path.trim_view().is_empty() }, .ProjectOptions(.ConfirmRelocate))
             }
         }
     }
@@ -176,8 +176,8 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
         modal(s, mut v, "project-remove-repository", title, t, hero.Panel { width: 420.0 }, .ProjectOptions(.CancelRemoveRepo)) { mut v =>
             hero.text(mut v, "body", s.catalog.text("The folder stays on disk."), t, hero.Text { size: 13.0, muted: true, width: .Fill })
             v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CancelRemoveRepo))
-                hero.button(mut v, "confirm", s.catalog.text("Remove"), t, hero.Button { variant: .Danger }, .ProjectOptions(.RemoveRepo { index: i }))
+                app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .ProjectOptions(.CancelRemoveRepo))
+                app_button(s,mut v, "confirm", s.catalog.text("Remove"), t, hero.Button { variant: .Danger }, .ProjectOptions(.RemoveRepo { index: i }))
             }
         }
         break

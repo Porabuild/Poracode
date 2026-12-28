@@ -97,6 +97,9 @@ def render(cache, src, replace):
     src = replace(src, """ink.font = (FACES[face] ?? FACES[0]).replace('{s}', String(size))""",
                   """ink.font = (FACES[face] ?? FACES[0]).split(' ', 1)[0] + ' ' + size + 'px ' +
         faceStack(face === FACE.mono || face === FACE.tabularMono, face)""")
+    # UPSTREAM(bloodheroui/paragraph-layout): render snaps centered control baselines to the CSS line box before device scaling.
+    src = replace(src, """(r.trimCap && cap > 0) ? y + (h + cap) / 2 : y + (h + asc - desc) / 2""",
+                  """r.trimCap ? y + h / 2 + Math.floor((asc - desc) / 2) : y + (h + asc - desc) / 2""")
     # UPSTREAM(bloodheroui/font-generation): render compares UI, code and terminal families before preparing the atlas.
     # The atlas tracks face indices. A local family change can keep those
     # indices (and every layout rectangle) unchanged.

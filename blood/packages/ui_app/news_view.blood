@@ -182,13 +182,13 @@ priv fn news_note(s:Model,mut v:ui.View<Msg>,width:f32) {
                 if width>=490.0 {
                     hero.text(mut v,"position",s.news.caption.position,t,hero.Text {size:11.0,muted:true,width:.Fill})
                 }
-                hero.button(mut v,"history",s.catalog.text(card.all_notes_key),t,hero.Button {size:.Sm,variant:.Ghost},news_intent(s,.AllNotes))
+                app_button(s,mut v,"history",s.catalog.text(card.all_notes_key),t,hero.Button {size:.Sm,variant:.Ghost},news_intent(s,.AllNotes))
                 if card.has_next {
-                    hero.button(mut v,"next",s.catalog.text(card.next_point_key),t,hero.Button {size:.Sm,variant:.Tertiary,icon:.Some(.ChevronRight)},news_intent(s,.NextNote))
+                    app_button(s,mut v,"next",s.catalog.text(card.next_point_key),t,hero.Button {size:.Sm,variant:.Tertiary,icon:.Some(.ChevronRight)},news_intent(s,.NextNote))
                 }
             }
             if !card.feature_action_key.is_empty() {
-                hero.button(mut v,"feature",s.catalog.text(card.feature_action_key),t,hero.Button {size:.Sm,variant:.Secondary},news_intent(s,.Feature))
+                app_button(s,mut v,"feature",s.catalog.text(card.feature_action_key),t,hero.Button {size:.Sm,variant:.Secondary},news_intent(s,.Feature))
             }
         }
     }

@@ -5,16 +5,17 @@ import { join } from "node:path";
 import { shots, buildDir, serve } from "./server.mjs";
 import { browserFor, kitPage, mount, native, screenshot, urlFor, windowFor } from "./capture.mjs";
 import { compare } from "./compare.mjs";
+import { publishIndex } from "./gallery.mjs";
+import { browserStates, nativeStates, webStates } from "./states.mjs";
 
 const requested = JSON.parse(process.argv[2]);
-const cases = {
-  "kit-tokens": ["main"],
-};
+import registry from "./registry.json" with { type: "json" };
+
 function scenarios() {
   const casesToRun = [];
   for (const scene of requested.scenes) {
-    assert.ok(Object.hasOwn(cases, scene), "No kit scenario " + scene);
-    for (const variant of cases[scene])
+    assert.ok(Object.hasOwn(registry, scene), "No kit scenario " + scene);
+    for (const variant of Object.keys(registry[scene]))
       for (const theme of requested.themes)
         for (const surface of requested.surfaces) {
           const desktop = surface === "electron";
@@ -65,6 +66,10 @@ async function live(jobs, temp) {
           for (const job of row) {
             await mount(electron.page, http.url, job, "electron");
             await screenshot(electron.page, job.ref, true);
+            job.states = [
+              ...(await browserStates(electron.page, http.url, job, "electron")),
+              ...(await nativeStates(job, temp)),
+            ];
           }
         } finally {
           await electron.close();
@@ -85,6 +90,7 @@ async function live(jobs, temp) {
           } finally {
             await page.close();
           }
+          job.states = await webStates(browser, http.url, job);
         }
       } finally {
         await browser.close();
@@ -102,7 +108,13 @@ try {
   const results = [];
   for (const job of jobs) results.push(await compare(job));
   await writeFile(join(buildDir, "latest.json"), JSON.stringify(results, null, 2) + "\n");
-  if (results.some((row) => row.visualExit !== 0)) process.exitCode = 2;
+  await publishIndex();
+  if (
+    results.some(
+      (row) => row.visualExit !== 0 || row.stateExit !== 0 || row.unknownReferenceFailure,
+    )
+  )
+    process.exitCode = 2;
 } finally {
   await rm(temp, { recursive: true, force: true });
 }

@@ -106,6 +106,14 @@ export async function compare(job) {
   const summary = report.perceptual.summary;
   const maxSwatchDelta = scene === "kit-tokens" ? await swatches(job) : null;
   const exit = maxSwatchDelta !== null && maxSwatchDelta > 1 ? 2 : report.status;
+  const states = job.states;
+  assert.ok(Array.isArray(states));
+  const candidates = states.filter((row) => row.source === "blood");
+  const references = states.filter((row) => row.source === "ref");
+  assert.equal(candidates.length, references.length);
+  const stateExit = candidates.some((row) => row.status !== 0) ? 2 : 0;
+  const referenceStateExit = references.some((row) => row.status !== 0) ? 2 : 0;
+  const unknownReferenceFailure = references.some((row) => row.status !== 0 && !row.referenceIssue);
   const result = {
     scene,
     variant,
@@ -116,6 +124,10 @@ export async function compare(job) {
     backend,
     dpr,
     visualExit: exit,
+    stateExit,
+    referenceStateExit,
+    unknownReferenceFailure,
+    states,
     maxSwatchDelta,
     colorExit: report.colors.colorExit,
     contrastExit: report.colors.contrastExit,
@@ -133,7 +145,15 @@ export async function compare(job) {
       surface,
       backend,
       theme,
-      exit === 0 ? "PASS" : "FAIL",
+      exit === 0 && stateExit === 0 && !unknownReferenceFailure ? "PASS" : "FAIL",
+      "Blood-states=" +
+        candidates.reduce((total, row) => total + row.passed, 0) +
+        "/" +
+        candidates.length * 7,
+      "reference-states=" +
+        references.reduce((total, row) => total + row.passed, 0) +
+        "/" +
+        references.length * 7,
       "IoU=" + summary.fg_iou,
       "strict=" + report.perceptualExit,
       "colors=" + report.colors.colorExit,

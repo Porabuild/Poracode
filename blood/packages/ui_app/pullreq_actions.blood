@@ -24,7 +24,7 @@ priv fn merge_control(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compac
     let in_queue = ready.is_in_merge_queue && ready.supports_merge_queue
     if in_queue {
         let label = s.catalog.text("Remove from merge queue")
-        hero.button(mut v, "dequeue", label, t, hero.Button {
+        app_button(s,mut v, "dequeue", label, t, hero.Button {
             size: .Sm, variant: .Tertiary, disabled: p.busy() || p.read_only(), pending: p.action_kind == "dequeue", full_width: compact_mode
         }, .PullRequests(.Dequeue))
         return
@@ -37,13 +37,13 @@ priv fn merge_control(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compac
     let pending = p.action_kind == "merge" || p.action_kind == "enqueue"
     v.row("merge-split", ui.Box { gap: 1.0, align: .Center, w: if compact_mode { .Fill } else { .Hug } }) { mut v =>
         let main_msg = if uses_queue { Msg.PullRequests(.AskEnqueue) } else { Msg.PullRequests(.Merge { method: ready.preferred.clone() }) }
-        hero.button(mut v, "merge", main_label.clone(), t, hero.Button {
+        app_button(s,mut v, "merge", main_label.clone(), t, hero.Button {
             size: .Sm, variant: .Tertiary, disabled, pending, icon: if uses_queue { .Some(.CircleDot) } else { .Some(.GitMerge) }
             full_width: compact_mode
         }, main_msg)
         if !queue_only {
             let menu_label = s.catalog.text("More merge options")
-            hero.button(mut v, "merge-menu", menu_label, t, hero.Button {
+            app_button(s,mut v, "merge-menu", menu_label, t, hero.Button {
                 size: .Sm, variant: .Tertiary, icon: .Some(.ChevronDown), icon_only: true
                 disabled: p.merge_trigger_disabled() && p.enqueue_disabled()
             }, .PullRequests(.OpenMenu { menu: "merge" }))
@@ -74,7 +74,7 @@ priv fn notice_area(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             hero.hero_icon(mut v, "icon", .CircleAlert, 14.0, t.danger, "")
             hero.text(mut v, "text", review_message(s,p.action_error), t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
             if p.retry_admin {
-                hero.button(mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
+                app_button(s,mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
                     hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
             }
         }

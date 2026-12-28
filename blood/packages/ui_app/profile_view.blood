@@ -226,7 +226,7 @@ priv fn pv_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, content_w:f3
             hero.text(mut v, "message", message, t, hero.Text {
                 size:14.0, muted:true, align:.Center, width:.Fixed(std.f32.min(content_w - 48.0, 420.0))
             })
-            hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
                 hero.Button { variant:.Secondary, size:.Sm }, .Profile(.Retry))
         }
         return

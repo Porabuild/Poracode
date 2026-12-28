@@ -81,7 +81,7 @@ pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         if !status.repo {
             if repo.loading { hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true }) }
             else if !repo.location.is_empty() && s.connection.can_call("gitInit") && repo.failure.is_empty() {
-                hero.button(mut v, "init", s.catalog.text("Initialize Repository"), t,
+                app_button(s,mut v, "init", s.catalog.text("Initialize Repository"), t,
                     hero.Button { full_width: true, variant: .Tertiary }, .Git(.Sync(4)))
             }
             return

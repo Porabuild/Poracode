@@ -79,12 +79,13 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
         }
         return cells.to_f32() * face.size_pt * 0.6
     }
-    if s.surface == .Desktop { return v.measure_text(text,face) }
+    if s.surface == .Desktop { return v.measure_text(text,native_typeface(s,face)) }
     let extent=0.0f32
     let at=0u64
     while at<text.len() {
         let c=std.text.decode_char(text,at)
         extent+=s.metrics.advance(c.c,face)
+        if at>0 && c.c<128 {extent+=s.metrics.pair(text.byte(at-1),c.c.to_u8(),face)}
         at+=c.len
     }
     extent

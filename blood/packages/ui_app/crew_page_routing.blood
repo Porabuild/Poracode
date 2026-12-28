@@ -236,7 +236,7 @@ priv fn crp_tag_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, entry
                 }
             }
             let add_label = s.catalog.text("Add tag")
-            hero.button(mut v, "add-tag", add_label, t, hero.Button {
+            app_button(s,mut v, "add-tag", add_label, t, hero.Button {
                 size: .Sm, variant: .Secondary, icon_only: true, icon: .Some(.Plus),
                 disabled: protocol.trim_js(draft).is_empty() || busy || !can_private
             }, .CrewPage(.RoutingTagAdd { index }))

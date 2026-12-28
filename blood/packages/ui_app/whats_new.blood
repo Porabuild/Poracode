@@ -85,7 +85,7 @@ pub fn release_history(s:Model,mut v:ui.View<Msg>) {
     let count=std.num.min(available,s.directory.limit)
     for i in 0..count { release_block(s,mut v,i) }
     if count<available {
-        hero.button(mut v,"more",s.catalog.text("Show more"),s.theme,hero.Button {variant:.Tertiary},.Releases(.More))
+        app_button(s,mut v,"more",s.catalog.text("Show more"),s.theme,hero.Button {variant:.Tertiary},.Releases(.More))
     }
 }
 
@@ -101,8 +101,8 @@ pub fn whats_new(s:Model,mut v:ui.View<Msg>) {
             else { for index in s.releases.unseen { release_block(s,mut v,index) } }
         }
         v.row("footer",ui.Box { gap:8.0,justify:.End }) { mut v =>
-            hero.button(mut v,"all",s.catalog.text("View full changelog"),t,hero.Button {variant:.Tertiary},.Releases(.History))
-            hero.button(mut v,"got",s.catalog.text("Got it"),t,hero.Button {},.Releases(.Dismiss))
+            app_button(s,mut v,"all",s.catalog.text("View full changelog"),t,hero.Button {variant:.Tertiary},.Releases(.History))
+            app_button(s,mut v,"got",s.catalog.text("Got it"),t,hero.Button {},.Releases(.Dismiss))
         }
     }
 }

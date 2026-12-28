@@ -37,6 +37,7 @@ Apply patches 002 through 007 together on a disposable v0.2.0 checkout. Copy [th
 
 <!-- sites -->
 
+- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — app_button ties the root and actual child to measured CSS heights and inset.
 - [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — app_switch centralizes size and appearance pending independent track dimensions.
 - [`packages/ui_app/dialog_controls.blood`](../../packages/ui_app/dialog_controls.blood) — control_height adjusts both wrapper and interactive child minimum heights.
 

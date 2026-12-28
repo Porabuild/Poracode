@@ -662,7 +662,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
             }
             if role.fallbacks.len() < protocol.CREW_POLICY_MAX_FALLBACKS {
                 let label = s.catalog.text("Add fallback")
-                hero.button(mut v, "add-fallback", label, t, hero.Button {
+                app_button(s,mut v, "add-fallback", label, t, hero.Button {
                     size: .Sm, variant: .Ghost, icon: .Some(.Plus)
                 }, .CrewPage(.EditorFallbackAdd { role_id: role_id.clone() }))
             }

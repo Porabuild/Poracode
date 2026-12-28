@@ -133,8 +133,8 @@ priv fn plan_comment(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         v.on_key(.Enter,ui.Mods {ctrl:true},request_msg(s,.Save))
         v.on_key(.Enter,ui.Mods {cmd:true},request_msg(s,.Save))
         v.row("actions",ui.Box {gap:4.0,justify:.End}) {mut v=>
-            hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {size:.Sm,variant:.Ghost},request_msg(s,.Cancel))
-            hero.button(mut v,"save",s.catalog.text(if plan.editing_id.is_empty() {"Comment"} else {"Save"}),t,
+            app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {size:.Sm,variant:.Ghost},request_msg(s,.Cancel))
+            app_button(s,mut v,"save",s.catalog.text(if plan.editing_id.is_empty() {"Comment"} else {"Save"}),t,
                 hero.Button {size:.Sm,variant:.Tertiary,disabled:plan.body.trim_view().is_empty()},request_msg(s,.Save))
         }
     }

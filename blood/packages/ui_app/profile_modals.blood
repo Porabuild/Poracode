@@ -121,9 +121,9 @@ priv fn pv_edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             hero.field_error(mut v, "error", s.profile.edit_error, t)
         }
         v.row("actions", ui.Box { gap:8.0, justify:.End }) { mut v =>
-            hero.button(mut v, "cancel", labels.text("Cancel"), t,
+            app_button(s,mut v, "cancel", labels.text("Cancel"), t,
                 hero.Button { variant:.Ghost, disabled:saving }, .Profile(.CloseEdit))
-            hero.button(mut v, "save", labels.text("Save"), t,
+            app_button(s,mut v, "save", labels.text("Save"), t,
                 hero.Button { pending:saving, disabled:saving || s.profile.edit_name.trim_view().is_empty() }, .Profile(.SaveEdit))
         }
     }

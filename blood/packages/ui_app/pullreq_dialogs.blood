@@ -52,14 +52,14 @@ priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         if !p.action_error.is_empty() {
             hero.field_error(mut v, "error", p.action_error, t)
             if p.retry_admin {
-                hero.button(mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
+                app_button(s,mut v, "retry-admin", s.catalog.text("Retry with admin"), t,
                     hero.Button { size: .Sm, variant: .Tertiary }, .PullRequests(.RetryWithAdmin))
             }
         }
         v.row("actions", ui.Box { gap: 8.0, justify: .End, align: .Center }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .PullRequests(.DismissMerge))
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm }, .PullRequests(.DismissMerge))
             let confirm_label = if enqueue { s.catalog.text("Add to merge queue") } else { s.catalog.text("Confirm merge") }
-            hero.button(mut v, "confirm", confirm_label, t, hero.Button {
+            app_button(s,mut v, "confirm", confirm_label, t, hero.Button {
                 variant: .Primary, size: .Sm, disabled: p.confirm_disabled(), pending: p.busy()
             }, .PullRequests(.ConfirmMerge))
         }
@@ -79,8 +79,8 @@ priv fn edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
         }
         if !p.action_error.is_empty() { hero.field_error(mut v, "error", p.action_error, t) }
         v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.CancelEdit))
-            hero.button(mut v, "save", s.catalog.text("Save"), t, hero.Button {
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.CancelEdit))
+            app_button(s,mut v, "save", s.catalog.text("Save"), t, hero.Button {
                 variant: .Primary, size: .Sm, pending: p.busy()
                 disabled: p.busy() || (editing_title && p.edit_title.trim_view().is_empty())
             }, .PullRequests(.SaveEdit))
@@ -119,9 +119,9 @@ priv fn review_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
         }
         if !p.action_error.is_empty() { hero.field_error(mut v, "error", p.action_error, t) }
         v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.ToggleReview))
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost, size: .Sm, disabled: p.busy() }, .PullRequests(.ToggleReview))
             let disabled = p.busy() || p.read_only() || (requires_body && p.review_body.trim_view().is_empty())
-            hero.button(mut v, "submit", s.catalog.text("Submit review"), t, hero.Button {
+            app_button(s,mut v, "submit", s.catalog.text("Submit review"), t, hero.Button {
                 variant: .Primary, size: .Sm, disabled, pending: p.action_kind == "review"
             }, .PullRequests(.SubmitReview))
         }

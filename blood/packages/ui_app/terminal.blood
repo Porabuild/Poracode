@@ -127,8 +127,8 @@ pub fn terminal(s: Model, mut v: ui.View<Msg>, pane: state.Tape) {
             hero.hero_icon(mut v, "icon", .Terminal, 16.0, t.muted, "")
             hero.text(mut v, "label", s.catalog.text("Terminal"), t, hero.Text { face: ui.FACE_MEDIUM, size: 13.0 })
             v.spacer("space", .Fill, .Hug)
-            icon_button(mut v, "new", s.catalog.text("New terminal"), .Plus, t, .NewTerminal)
-            icon_button(mut v, "close", s.catalog.text("Close terminal"), .X, t, .CloseTerminal)
+            icon_button(s,mut v, "new", s.catalog.text("New terminal"), .Plus, t, .NewTerminal)
+            icon_button(s,mut v, "close", s.catalog.text("Close terminal"), .X, t, .CloseTerminal)
         }
         v.stack("grid", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             v.col("rows", ui.Box { h: .Fill }) { mut v =>

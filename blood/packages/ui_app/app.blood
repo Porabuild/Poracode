@@ -4,6 +4,7 @@ namespace ui_app
 pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
+    HoldButton {owner:ui.Id}
     Runtime {event:RequestEvent}
     News {event:NewsAction}
     Notify {allow:bool}
@@ -261,12 +262,12 @@ impl ui.App<Msg> for Model {
                         hero.Text { size: 14.0, line_height: 24.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
                 }
                 if small && !s.manual {
-                    hero.button(mut v, "manual", s.catalog.text("Other ways to connect"), t, hero.Button { variant: .Secondary, full_width: true }, Msg.Manual)
+                    app_button(s,mut v, "manual", s.catalog.text("Other ways to connect"), t, hero.Button { variant: .Secondary, full_width: true }, Msg.Manual)
                 } else {
                     v.row("link", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         let busy = s.connection.phase == .Discovering || s.connection.phase == .Pairing
                         hero.input(mut v, "url", s.catalog.text("Paste pairing URL…"), s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
-                        hero.button(mut v, "connect", if busy { s.catalog.text("Pairing…") } else { s.catalog.text("Connect") }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim_view().is_empty(), pending: busy }, Msg.Connect)
+                        app_button(s,mut v, "connect", if busy { s.catalog.text("Pairing…") } else { s.catalog.text("Connect") }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim_view().is_empty(), pending: busy }, Msg.Connect)
                     }
                     if s.invalid { hero.field_error(mut v, "error", s.catalog.text("Enter the pairing URL shown on your desktop."), t) }
                     else if s.connection.phase == .Refused { hero.field_error(mut v, "error", s.catalog.text("Connection failed."), t) }
@@ -278,6 +279,8 @@ impl ui.App<Msg> for Model {
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if msg is .HoldButton(owner) {s.appearance_ui.held=owner;return}
+        s.appearance_ui.held=ui.Id.none()
         if s.surface==.Browser && s.push.visible && !(msg is .Notify {..}) {return}
         if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
             && !(msg is .Quick {..}) {return}
@@ -297,6 +300,7 @@ impl ui.App<Msg> for Model {
             s.ports.close(mut s.connection)
         }
         match msg {
+            .HoldButton {..}=>()
             .Runtime(event)=>s.request_event(event,mut cmds)
             .News(event)=>s.news_action(event,mut cmds)
             .Ports(event)=>s.port_action(event)

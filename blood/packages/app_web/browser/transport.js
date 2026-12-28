@@ -62,6 +62,13 @@ export function bridge(exports, handle, guard, reserve) {
         ),
       );
     },
+    pairs(values) {
+      return guard(() => {
+        const ptr = reserve(values.byteLength);
+        new Float32Array(exports.memory.buffer, ptr, values.length).set(values);
+        return exports.poracode_pairs(handle, ptr, values.length);
+      });
+    },
     advances(widths) {
       return guard(() => {
         const ptr = reserve(widths.byteLength);

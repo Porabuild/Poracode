@@ -96,7 +96,7 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
             }
             if data.last_error == "history" {
                 hero.field_error(mut v, "error", failure_label(s), t)
-                hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry)
+                app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry)
             }
             if !data.warning.is_empty() { hero.text(mut v, "warning", data.warning, t, hero.Text { color: .Some(t.warning), width: .Fill }) }
             if data.pending_steer is .Some(entry) {

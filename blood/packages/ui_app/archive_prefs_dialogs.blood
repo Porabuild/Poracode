@@ -46,9 +46,9 @@ pub fn archive_prefs_dialogs(s: Model, mut v: ui.View<Msg>) {
                         t, hero.Text { size: 13.0, line_height: 20.0, muted: true, width: .Fill })
                 }
                 v.row("actions", ui.Box { justify: .End, gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
-                    hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
+                    app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
                         hero.Button { variant: .Ghost, size: .Sm }, .ArchivePrefs(.CancelConfirm))
-                    hero.button(mut v, "delete", s.catalog.text("Delete"), t,
+                    app_button(s,mut v, "delete", s.catalog.text("Delete"), t,
                         hero.Button { variant: .Danger, size: .Sm }, .ArchivePrefs(.ConfirmDelete))
                 }
             }

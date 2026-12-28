@@ -131,7 +131,7 @@ priv fn pv_cost_pricing(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, costs
     let labels = s.catalog
     v.col("pricing", ui.Box { w:.Fixed(width), gap:6.0 }) { mut v =>
         v.row("heading", ui.Box { align:.Center, gap:8.0 }) { mut v =>
-            hero.button(mut v, "toggle", labels.text("Pricing provenance"), t,
+            app_button(s,mut v, "toggle", labels.text("Pricing provenance"), t,
                 hero.Button { variant:.Ghost, size:.Sm, icon:.Some(if s.profile.pricing_open { .ChevronUp } else { .ChevronDown }) },
                 .Profile(.Pricing))
             hero.text(mut v, "count", "${costs.pricing.len()}", t, hero.Text { size:12.0, muted:true })

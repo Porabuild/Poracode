@@ -210,7 +210,7 @@ priv fn contrast_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool
             v.spacer("lead",.Fill,.Hug)
             hero.text(mut v,"output","${s.appearance.contrast}%",t,hero.Text {size:12.0,muted:true})
             if s.appearance.contrast!=100 {
-                hero.button(mut v,"reset",s.catalog.text("Reset contrast to default"),t,hero.Button {
+                app_button(s,mut v,"reset",s.catalog.text("Reset contrast to default"),t,hero.Button {
                     variant:.Ghost,icon:.Some(.RotateCcw),icon_only:true,size:.Sm,disabled:busy
                 },.Appearance(.Contrast {value:100.0}))
             } else {
@@ -230,7 +230,7 @@ priv fn frosting_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,busy:bool
             v.spacer("lead",.Fill,.Hug)
             hero.text(mut v,"output","${s.appearance.effective_tint(dark,s.platform)}%",t,hero.Text {size:12.0,muted:true})
             if s.appearance.tint_for(dark) is .Some(_) {
-                hero.button(mut v,"reset",s.catalog.text("Reset sidebar frosting to default"),t,hero.Button {
+                app_button(s,mut v,"reset",s.catalog.text("Reset sidebar frosting to default"),t,hero.Button {
                     variant:.Ghost,icon:.Some(.RotateCcw),icon_only:true,size:.Sm,disabled:busy
                 },.Appearance(.ResetTint))
             } else {
@@ -265,7 +265,7 @@ pub fn appearance_content(s:Model,mut v:ui.View<Msg>,width:f32) {
             v.row("header",ui.Box {align:.Center,gap:10.0,pad:ui.Insets {bottom:4.0}}) { mut v =>
                 hero.text(mut v,"title",s.catalog.text("Appearance"),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill})
                 if customized {
-                    hero.button(mut v,"restore",s.catalog.text("Restore defaults"),t,hero.Button {
+                    app_button(s,mut v,"restore",s.catalog.text("Restore defaults"),t,hero.Button {
                         variant:.Ghost,icon:.Some(.RotateCcw),size:.Sm,disabled:busy
                     },.Appearance(.Restore))
                 }

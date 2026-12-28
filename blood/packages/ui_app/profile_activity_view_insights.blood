@@ -76,10 +76,10 @@ priv fn pv_insights_section(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, c
                 v.row("nav", ui.Box { align:.Center, gap:8.0 }) { mut v =>
                     hero.text(mut v, "page", "${mut_page + 1u64} / $pages", t, hero.Text { size:11.0, muted:true })
                     pv_spacer_h(mut v, "space")
-                    hero.button(mut v, "previous", labels.text("Previous"), t,
+                    app_button(s,mut v, "previous", labels.text("Previous"), t,
                         hero.Button { variant:.Secondary, size:.Sm, icon:.Some(.ChevronLeft), icon_only:true, disabled:mut_page == 0u64 },
                         .Profile(.InsightPage { page: if mut_page > 0u64 { mut_page - 1u64 } else { 0u64 }, motion:-1 }))
-                    hero.button(mut v, "next", labels.text("Next"), t,
+                    app_button(s,mut v, "next", labels.text("Next"), t,
                         hero.Button { variant:.Secondary, size:.Sm, icon:.Some(.ChevronRight), icon_only:true, disabled:mut_page + 1u64 >= pages },
                         .Profile(.InsightPage { page: mut_page + 1u64, motion:1 }))
                 }

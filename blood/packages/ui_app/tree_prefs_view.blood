@@ -238,7 +238,7 @@ pub fn tree_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                     muted: true, width: .Fill
                 })
                 if s.tree_prefs.remote && s.tree_prefs.read_failed {
-                    hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                    app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
                         hero.Button { variant: .Tertiary, size: .Sm }, .TreePrefs(.Retry))
                 }
             }

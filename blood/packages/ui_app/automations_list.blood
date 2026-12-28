@@ -142,7 +142,7 @@ fn automation_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small:
         }
     }
     if data.has_more {
-        hero.button(mut v, "more", s.catalog.text("Load older results"), t,
+        app_button(s,mut v, "more", s.catalog.text("Load older results"), t,
             hero.Button { variant: .Ghost, size: .Sm, pending: data.loading }, .Automations(.LoadMore))
     }
 }

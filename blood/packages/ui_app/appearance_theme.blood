@@ -273,6 +273,11 @@ pub fn code_font_stack(s:Model) -> str {
     protocol.resolve_code_font_stack(s.appearance.code_font)
 }
 
+fn native_typeface(s:Model,font:ui.Font) -> ui.Font {
+    if font.face>ui.FACE_TABULAR_MONO || (s.appearance_ui.faces & (1u8<<font.face))==0 {return font}
+    ui.Font {face:ui.FACE_USER+font.face,explicit_face:true,..font}
+}
+
 /// Apply registered faces to declared text before host measurement. Keep
 /// explicit nonstandard slots and all unregistered fallbacks intact.
 @budget(max_heap_allocs:0)

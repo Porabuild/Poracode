@@ -89,7 +89,7 @@ fn profile_share_modal(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         hero.Panel {width:width+48.0,padding:24.0,gap:16.0},.Profile(.CloseShare)) {mut v=>
         profile_share_card(s,mut v,width)
         v.row("footer",ui.Box {justify:.Center}) {mut v=>
-            hero.button(mut v,"copy",s.catalog.text(if copied {"Copied to clipboard"} else {"Copy image"}),t,
+            app_button(s,mut v,"copy",s.catalog.text(if copied {"Copied to clipboard"} else {"Copy image"}),t,
                 hero.Button {variant:.Secondary, radius:.Sm,icon:.Some(if copied {.Check} else {.Copy}),disabled:!s.can_share_profile(),pending:s.profile.copy_pending},.Profile(.CopyShare))
         }
     }

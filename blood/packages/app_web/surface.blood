@@ -145,7 +145,11 @@ pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     let len = out.len()
-    s.surface.copy_quads(mut out[0..len])
+    let copied=s.surface.copy_quads(mut out[0..len])
+    if copied>0 && copied.to_u64()<=len {
+        ui_app.align_button_paint(mut out[0..copied.to_u64()],s.surface.controls.view_of())
+    }
+    copied
 }
 
 @export("read_surface_tris")

@@ -38,6 +38,7 @@ Apply patches 002 through 007 together on a disposable v0.2.0 checkout. Copy [th
 
 <!-- sites -->
 
+- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — app_button centers the leading icon and its label together with the CSS gap.
 - [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — label_control writes the child name into the declaration text storage.
 
 <!-- /sites -->

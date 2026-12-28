@@ -443,6 +443,10 @@ export async function inspectStates(files, dir, dpr, target) {
   const args = [
     "states",
     "--json",
+    // The difference between the renderer's hover and press washes is
+    // three percent. Detect those pixels and sibling/focus leaks equally.
+    "--diff-thresh",
+    "4",
     ...names.flatMap((name) => ["--" + name, files[name]]),
     "--target",
     target.join(","),
@@ -481,4 +485,48 @@ export async function inspectStates(files, dir, dpr, target) {
   assert.equal(task.status, summary.failed === 0 ? 0 : 2);
   assert.equal(summary.status, summary.failed === 0 ? "PASS" : "FAIL");
   return { status: task.status, summary };
+}
+
+// UPSTREAM(uidiff/inset-focus): inspectInsetFocus also checks the inside perimeter on momentary buttons.
+// A toggle may deliberately change its entire fill after activation, so the
+// extra perimeter test is reserved for controls with a stable resting state.
+export async function inspectInsetFocus(files, dir, dpr, target) {
+  const cli = await tool();
+  const inset = Math.ceil(dpr);
+  const [x, y, w, h] = target;
+  assert.ok(dpr > 0 && w > inset * 2 && h > inset * 2);
+  assert.ok(target.every(Number.isSafeInteger));
+  const rect = [x + inset, y + inset, w - inset * 2, h - inset * 2];
+  const out = join(dir, "inset");
+  await mkdir(out, { recursive: true });
+  const args = [
+    "states",
+    "--json",
+    "--rest",
+    files.rest,
+    "--click-after",
+    files["click-after"],
+    "--target",
+    rect.join(","),
+    "--scale",
+    String(dpr),
+    "--out",
+    out,
+    "--fail-on",
+    "any",
+    "--diff-thresh",
+    "4",
+  ];
+  const proc = spawnSync(cli.executable, args, { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 });
+  if (proc.error) throw proc.error;
+  assert.ok(
+    proc.status === 0 || proc.status === 2,
+    "uidiff inset focus failed: " + proc.stderr.slice(-300),
+  );
+  const report = JSON.parse(proc.stdout);
+  assert.deepEqual(JSON.parse(await readFile(join(out, "states-summary.json"), "utf8")), report);
+  assert.equal(report.checks.length, 1);
+  assert.equal(report.checks[0].check, "MOUSE_FOCUS_RING_LEAK");
+  assert.equal(proc.status, report.checks[0].status === "PASS" ? 0 : 2);
+  return { status: proc.status, summary: report };
 }

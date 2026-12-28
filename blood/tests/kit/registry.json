@@ -1,0 +1,22 @@
+{
+  "kit-tokens": {
+    "main": []
+  },
+  "kit-buttons": {
+    "main": [
+      "Primary",
+      "Secondary",
+      "Ghost",
+      "Delete",
+      "Add folder",
+      "Small",
+      "Medium",
+      "Large",
+      "Save",
+      "Search",
+      "New item",
+      "Commit",
+      "Commit options"
+    ]
+  }
+}

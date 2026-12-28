@@ -107,9 +107,7 @@ fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:hero.cor
 fn dialog_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
     spec:hero.Button,move click:Msg) {
     let colors=dialog_theme(s,t)
-    let variant:hero.core.Variant=if spec.variant==.Primary {.Tertiary} else {spec.variant}
-    hero.button(mut v,key,label,colors,hero.Button {variant,radius:.Lg,..spec},move click)
-    dialog_control_size(s,mut v,key,"action",spec.size)
+    app_button(s,mut v,key,label,colors,spec,move click)
 }
 
 /// Standard text and folder fields resolve on top of the dialog, even

@@ -136,18 +136,18 @@ priv fn gh_ui_mobile_runs(s: Model, mut v: ui.View<Msg>, workflow: protocol.Work
         h: .Fixed(64.0), align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 8.0)
     }) { mut v =>
         v.spacer("air", .Fill, .Hug)
-        hero.button(mut v, "refresh-runs", s.catalog.text("Refresh workflow runs"), t, hero.Button {
+        app_button(s,mut v, "refresh-runs", s.catalog.text("Refresh workflow runs"), t, hero.Button {
             variant: .Tertiary, size: .Lg, radius: .Full, icon: .Some(.RefreshCw), icon_only: true
             disabled: a.loading_runs, pending: a.loading_runs && !a.runs.is_empty()
-        }, Msg.GitHubActions(.RefreshRuns))
+        }, Msg.GitHubActions(.RefreshRuns),.Circle)
         if openable && s.connection.can_call("ghDispatchWorkflow") {
-            hero.button(mut v, "dispatch", s.catalog.text("Run workflow"), t, hero.Button {
+            app_button(s,mut v, "dispatch", s.catalog.text("Run workflow"), t, hero.Button {
                 variant: .Tertiary, size: .Lg, radius: .Full, icon: .Some(.Play), icon_only: true
-            }, Msg.GitHubActions(.OpenDispatchSelected))
+            }, Msg.GitHubActions(.OpenDispatchSelected),.Circle)
         } else if openable || a.loading_definition || def.is_none() {
-            hero.button(mut v, "dispatch", s.catalog.text("Run workflow"), t, hero.Button {
+            app_button(s,mut v, "dispatch", s.catalog.text("Run workflow"), t, hero.Button {
                 variant: .Tertiary, size: .Lg, radius: .Full, icon: .Some(.Play), icon_only: true, disabled: true
-            }, Msg.GitHubActions(.OpenDispatchSelected))
+            }, Msg.GitHubActions(.OpenDispatchSelected),.Circle)
         }
     }
 }

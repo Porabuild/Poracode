@@ -38,12 +38,12 @@ priv fn gh_ui_run_detail(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: he
                 }, Msg.GitHubActions(.RunActions { run: run.id }))
             } else {
                 if !completed {
-                    hero.button(mut v, "cancel", s.catalog.text("Cancel workflow"), t,
+                    app_button(s,mut v, "cancel", s.catalog.text("Cancel workflow"), t,
                         hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.CircleMinus)
                             disabled: pending || !s.connection.can_call("ghCancelWorkflowRun") },
                         Msg.GitHubActions(.Cancel { run: run.id }))
                 } else {
-                    hero.button(mut v, "rerun", s.catalog.text("Re-run all jobs"), t,
+                    app_button(s,mut v, "rerun", s.catalog.text("Re-run all jobs"), t,
                         hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.RotateCcw)
                             disabled: pending || !s.connection.can_call("ghRerunWorkflowRun") },
                         Msg.GitHubActions(.Rerun { run: run.id, failedOnly: false }))
@@ -191,7 +191,7 @@ priv fn gh_ui_run_jobs(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero
             }
             if expandable > 1 {
                 let all = a.all_jobs_expanded()
-                hero.button(mut v, "expand-all", if all { s.catalog.text("Collapse all") } else { s.catalog.text("Expand all") }, t,
+                app_button(s,mut v, "expand-all", if all { s.catalog.text("Collapse all") } else { s.catalog.text("Expand all") }, t,
                     hero.Button { size: .Sm, variant: .Ghost }, Msg.GitHubActions(.ToggleExpandAll))
             }
         }

@@ -43,11 +43,11 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
                 },.Options(.Pick {index,revision}))
             }
             .Number=>{
-                hero.button(mut v,"minus",s.catalog.text("Decrease"),t,
+                app_button(s,mut v,"minus",s.catalog.text("Decrease"),t,
                     hero.Button { variant:.Tertiary,icon:.Some(.Minus),icon_only:true,size:.Sm,disabled:disabled || field.selected<=8 },
                     .Options(.Commit {index,revision,target:field.selected-1}))
                 hero.text(mut v,"value",field.value,t,hero.Text { width:.Fixed(24.0),size:13.0,align:.Center })
-                hero.button(mut v,"plus",s.catalog.text("Increase"),t,
+                app_button(s,mut v,"plus",s.catalog.text("Increase"),t,
                     hero.Button {variant:.Tertiary,icon:.Some(.Plus),icon_only:true,size:.Sm,disabled:disabled || field.selected>=20},
                     .Options(.Commit {index,revision,target:field.selected+1}))
             }

@@ -57,3 +57,26 @@ test "shared hairlines use the configured CSS contrast on their actual surface" 
         }
     }
 }
+
+test "CSS button paint rounds both edges while preserving the original hit target and all sibling geometry" {
+    let control=ui.engine.A11yNode {
+        id:1,parent:0,role:ui.engine.Role.Button.raw(),flags:0,reserved:0,pad:0
+        x:71.58,y:430.0,w:55.66,h:44.0,label_at:0,label_len:0,value_at:0,value_len:0,pos_in_set:0,set_size:0
+    }
+    let controls=[control,ui.engine.A11yNode {id:2,w:32.0,..control}]
+    let area=ui.Rect.new(control.x,control.y,control.w,control.h)
+    let q=ui.engine.quad(area,ui.Rect.zero(),ui.engine.QUAD_RECT,0,6.0,0.0,ui.Color.clear(),ui.Color.clear(),0.0,0.0,0.0,1.0)
+    let quads=[q;3]
+    quads[1].rect=std.simd.f32x4.from_array([control.x,control.y,32.0,control.h])
+    quads[2].rect=std.simd.f32x4.from_array([control.x,control.y,4.0,control.h])
+    let before=std.perf.heap_allocs()
+    align_button_paint(mut quads,controls)
+    assert std.perf.heap_allocs()==before
+    let box=std.simd.f32x4.to_array(quads[0].rect)
+    let other=std.simd.f32x4.to_array(quads[1].rect)
+    let icon=std.simd.f32x4.to_array(quads[2].rect)
+    assert box[0]==72.0 && box[2]==55.0 && box[1]==430.0 && box[3]==44.0
+    assert other[0]==72.0 && other[2]==32.0
+    assert icon[0]==71.58 && icon[2]==4.0
+    assert controls[0].x==71.58 && controls[0].w==55.66
+}

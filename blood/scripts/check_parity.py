@@ -13,6 +13,7 @@ import sys
 
 import catalogs
 import libraries
+import kit_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -124,6 +125,8 @@ def audit_ui_tokens(name, code, label):
     for line, text in enumerate(code.splitlines(), 1):
         if THEME_LITERAL.search(text.partition("//")[0]):
             yield f"hand-set theme color in {label}:{line}, use the generated CSS role"
+        if name != "controls.blood" and re.search(r"\bhero\.(?:button|pressable)\s*\(", text.partition("//")[0]):
+            yield f"raw button in {label}:{line}, use the shared app_button adapter"
         if re.search(r"UPSTREAM\(bloodheroui/", text) and name not in HERO_ADAPTERS:
             yield f"move the HeroUI workaround at {label}:{line} to a shared adapter"
 
@@ -268,6 +271,7 @@ def main():
             findings.append(f"stale inventory: {path.name}")
     rows = features["features"]
     suites = tests["suites"]
+    findings.extend(kit_gate.verify_receipt())
     for title, subset in (("features", rows), ("suites", suites),
                           ("JSON fixtures", [r for r in rows if r["id"].startswith("fixture:")]),
                           ("TLS certificates", [r for r in rows if r["id"].startswith("certificate:")])):

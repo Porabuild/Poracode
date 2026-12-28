@@ -5,6 +5,7 @@ namespace ui_app
 /// and for scalars outside the local font sample.
 pub struct GlyphTable {
     priv widths:Vec<f32>=[]
+    priv pairs:Vec<f32>=[]
 }
 
 pub fn GlyphTable.install(mut t:GlyphTable,widths:[f32]) -> bool {
@@ -13,7 +14,28 @@ pub fn GlyphTable.install(mut t:GlyphTable,widths:[f32]) -> bool {
         if !width.is_finite() || width<=0.0 || width>3.0 {return false}
     }
     t.widths=widths.to_vec()
+    t.pairs.clear()
     true
+}
+
+/// Bounded printable-ASCII pair deltas, measured by the same browser
+/// and family as the corresponding advance table. Monospace is fixed.
+pub fn GlyphTable.install_pairs(mut t:GlyphTable,values:[f32]) -> bool {
+    if values.len()!=45125 || t.widths.len()!=570 {return false}
+    for adjustment in values {
+        if !adjustment.is_finite() || adjustment.abs()>3.0 {return false}
+    }
+    t.pairs=values.to_vec()
+    true
+}
+
+@budget(max_heap_allocs:0)
+fn GlyphTable.pair(t:GlyphTable,first:u8,second:u8,font:ui.Font) -> f32 {
+    if t.pairs.len()!=45125 || first<32 || first>126 || second<32 || second>126 ||
+        font.face==ui.FACE_MONO || font.face>ui.FACE_LIGHT {return 0.0}
+    let slot=if font.face==ui.FACE_LIGHT {4u64} else {font.face.to_u64()}
+    let offset=slot*9025+(first.to_u64()-32)*95+second.to_u64()-32
+    t.pairs[offset]*13.0*font.effective_scale()
 }
 
 @budget(max_heap_allocs:0)
@@ -62,8 +84,9 @@ priv fn WrappedWidth.finish(mut row:WrappedWidth) {
 priv fn GlyphTable.consume(t:GlyphTable,font:ui.Font,bytes:[u8],mut at:u64) -> f32 {
     let first=bytes[at]
     if first<128 {
+        let delta=if at==0 {0.0} else {t.pair(bytes[at-1],first,font)}
         at+=1
-        return t.advance(first.to_u32(),font)
+        return t.advance(first.to_u32(),font)+delta
     }
     let decoded:Option<std.text.Decoded>=try std.bytes.decode_utf8_at(bytes,at)
     if decoded is .Some(value) {

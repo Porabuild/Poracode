@@ -32,7 +32,7 @@ priv fn mp_catalog_modal(s: Model, mut v: ui.View<Msg>) {
                             width: scope_width, height: 32.0, size: 13.0, active: true, trailing: .Some(.ChevronDown)
                         }, .MemoryPage(.OpenPicker { kind: "catalog-scope" }))
                     }
-                    hero.button(mut v, "add", s.catalog.text("Add"), t,
+                    app_button(s,mut v, "add", s.catalog.text("Add"), t,
                         hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Plus) }, .MemoryPage(.CatalogAdd))
                 }
             } else {
@@ -51,7 +51,7 @@ priv fn mp_catalog_modal(s: Model, mut v: ui.View<Msg>) {
                         style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }) }) { mut v =>
                         hero.text(mut v, "label", label, t,
                             hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 16.0 })
-                        hero.button(mut v, "clear", s.catalog.text("Clear search"), t,
+                        app_button(s,mut v, "clear", s.catalog.text("Clear search"), t,
                             hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(.X) },
                             .MemoryPage(.CatalogClearSearch))
                     }
@@ -73,10 +73,10 @@ priv fn mp_catalog_modal(s: Model, mut v: ui.View<Msg>) {
             }
             if compact_mode {
                 v.row("toolbar", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-                    hero.button(mut v, "search", s.catalog.text("Search memories"), t,
+                    app_button(s,mut v, "search", s.catalog.text("Search memories"), t,
                         hero.Button { variant: .Tertiary, size: .Sm, icon_only: true, icon: .Some(.Search) },
                         .MemoryPage(.CatalogToggleSearch { open: true }))
-                    hero.button(mut v, "add", s.catalog.text("Add a memory"), t,
+                    app_button(s,mut v, "add", s.catalog.text("Add a memory"), t,
                         hero.Button { variant: .Tertiary, size: .Sm, icon_only: true, icon: .Some(.Plus) },
                         .MemoryPage(.CatalogAdd))
                 }
@@ -92,9 +92,9 @@ priv fn mp_delete_modal(s: Model, mut v: ui.View<Msg>) {
         hero.text(mut v, "detail", s.catalog.text("This memory will be permanently removed."), t,
             hero.Text { size: 13.0, muted: true, width: .Fill, line_height: 18.0 })
         v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
                 hero.Button { size: .Sm, variant: .Ghost }, .MemoryPage(.CatalogDeleteCancel))
-            hero.button(mut v, "confirm", s.catalog.text("Delete"), t,
+            app_button(s,mut v, "confirm", s.catalog.text("Delete"), t,
                 hero.Button { size: .Sm, variant: .Danger }, .MemoryPage(.CatalogDeleteConfirm))
         }
     }
@@ -138,9 +138,9 @@ priv fn mp_actions_sheet(s: Model, mut v: ui.View<Msg>) {
                     hero.text(mut v, "detail", s.catalog.text("This memory will be permanently removed."), t,
                         hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 16.0 })
                     v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-                        hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
+                        app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
                             hero.Button { size: .Sm, variant: .Ghost }, .MemoryPage(.CatalogMobileDeleteCancel))
-                        hero.button(mut v, "confirm", s.catalog.text("Delete"), t,
+                        app_button(s,mut v, "confirm", s.catalog.text("Delete"), t,
                             hero.Button { size: .Sm, variant: .Danger }, .MemoryPage(.CatalogMobileDeleteConfirm))
                     }
                 }

@@ -7,7 +7,7 @@ priv fn pv_cost_categories(s: Model, mut v: ui.View<Msg>, t:hero.theme.Theme, to
     v.col("categories", ui.Box { w:.Fixed(width), gap:8.0 }) { mut v =>
         v.row("head", ui.Box { align:.Center, gap:8.0 }) { mut v =>
             hero.text(mut v, "title", labels.text("Recorded token categories"), t, hero.Text { size:14.0, face:ui.FACE_SEMIBOLD })
-            hero.button(mut v, "info", labels.text("About recorded token categories"), t,
+            app_button(s,mut v, "info", labels.text("About recorded token categories"), t,
                 hero.Button { variant:.Ghost, size:.Sm, icon:.Some(.Info), icon_only:true }, .Profile(.ToggleInfo { key:"categories" }))
             pv_spacer_h(mut v, "space")
             if totals.categorized_tokens > 0u64 && totals.categorized_tokens < totals.tokens {

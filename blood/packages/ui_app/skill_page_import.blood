@@ -77,7 +77,7 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
                                     hero.text(mut v,"count",sk_count(s,group.skills.len()),t,hero.Text { size:12.0, muted:true })
                                 }
                                 let toggle_label = if expanded { "Hide skills from ${first.provider_label}" } else { "Show skills from ${first.provider_label}" }
-                                hero.button(mut v,"expand",toggle_label,t,hero.Button {
+                                app_button(s,mut v,"expand",toggle_label,t,hero.Button {
                                     variant:.Ghost, size:.Sm, icon:.Some(.ChevronRight), icon_only:true
                                 }, .SkillPage(.ImportGroup { key:group.key.clone() }))
                             }
@@ -129,7 +129,7 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
         v.row("footer", ui.Box { gap:8.0, align:.Center, justify:.End, w:.Fill }) { mut v =>
             let found = if selectable_count == 1 { "Found 1 importable skill" } else { "Found $selectable_count importable skills" }
             hero.text(mut v,"found",found,t,hero.Text { size:12.0, muted:true, width:.Fill })
-            hero.button(mut v,"submit",s.catalog.text("Import selected"),t,hero.Button {
+            app_button(s,mut v,"submit",s.catalog.text("Import selected"),t,hero.Button {
                 disabled:!can_import, pending:p.import_busy
             }, .SkillPage(.ImportSubmit))
         }

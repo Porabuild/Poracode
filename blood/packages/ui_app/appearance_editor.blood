@@ -150,7 +150,7 @@ priv fn color_panel(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
         hero.color_field(mut v,"hex",s.catalog.text("Hex color"),color_state,t,hero.Input {width:.Fill,disabled},
             { move event => .Appearance(.ColorHex {key:key.clone(),event:move event}) })
         if !required {
-            hero.button(mut v,"automatic",s.catalog.text("Automatic"),t,hero.Button {
+            app_button(s,mut v,"automatic",s.catalog.text("Automatic"),t,hero.Button {
                 variant:.Ghost,size:.Sm,disabled:disabled || raw.is_empty()
             },.Appearance(.EditorColor {key:key.clone(),value:""}))
         }
@@ -245,9 +245,9 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
     }
     v.row("footer",ui.Box {gap:8.0,align:.Center}) { mut v =>
         v.spacer("space",.Fill,.Hug)
-        hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.EditorClose))
-        hero.button(mut v,"export",s.catalog.text("Export theme"),t,hero.Button {variant:.Secondary,size:.Sm,disabled:!valid},.Appearance(.EditorExport))
-        hero.button(mut v,"save",s.catalog.text("Save and apply"),t,hero.Button {size:.Sm,disabled:!valid || busy},.Appearance(.EditorSave))
+        app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.EditorClose))
+        app_button(s,mut v,"export",s.catalog.text("Export theme"),t,hero.Button {variant:.Secondary,size:.Sm,disabled:!valid},.Appearance(.EditorExport))
+        app_button(s,mut v,"save",s.catalog.text("Save and apply"),t,hero.Button {size:.Sm,disabled:!valid || busy},.Appearance(.EditorSave))
     }
 }
 
@@ -301,8 +301,8 @@ pub fn appearance_modals(s:Model,mut v:ui.View<Msg>) {
             hero.text(mut v,"body",s.catalog.text("Delete this custom theme? If it is active, Poracode will use the default theme."),s.theme,
                 hero.Text {size:14.0,muted:true,width:.Fill,line_height:22.0})
             v.row("actions",ui.Box {justify:.End,gap:8.0}) { mut v =>
-                hero.button(mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.DeleteClose))
-                hero.button(mut v,"confirm",s.catalog.text("Delete"),s.theme,hero.Button {variant:.Danger,size:.Sm},.Appearance(.DeleteConfirm))
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.DeleteClose))
+                app_button(s,mut v,"confirm",s.catalog.text("Delete"),s.theme,hero.Button {variant:.Danger,size:.Sm},.Appearance(.DeleteConfirm))
             }
         }
     }
@@ -317,8 +317,8 @@ pub fn appearance_modals(s:Model,mut v:ui.View<Msg>) {
                 hero.field_error(mut v,"invalid",s.catalog.text("Enter a font family of up to 256 characters without control characters."),s.theme)
             }
             v.row("actions",ui.Box {justify:.End,gap:8.0}) { mut v =>
-                hero.button(mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.FontClose))
-                hero.button(mut v,"save",s.catalog.text("Save"),s.theme,hero.Button {size:.Sm},.Appearance(.FontSave))
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),s.theme,hero.Button {variant:.Ghost,size:.Sm},.Appearance(.FontClose))
+                app_button(s,mut v,"save",s.catalog.text("Save"),s.theme,hero.Button {size:.Sm},.Appearance(.FontSave))
             }
         }
     }

@@ -105,14 +105,14 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
             if !repo.failure.is_empty() || git.invalid {
                 v.row("failure", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     hero.field_error(mut v, "error", s.catalog.text("Failed to load"), t)
-                    hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                    app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
                         hero.Button { variant: .Ghost, size: .Sm }, .Git(.Refresh))
                 }
             }
             if !status.repo {
                 if repo.loading { hero.text(mut v, "busy", s.catalog.text("Loading…"), t, hero.Text { muted: true }) }
                 else if s.connection.can_call("gitInit") && !repo.location.is_empty() && repo.failure.is_empty() {
-                    hero.button(mut v, "init", s.catalog.text("Initialize Repository"), t,
+                    app_button(s,mut v, "init", s.catalog.text("Initialize Repository"), t,
                         hero.Button { variant: .Tertiary, full_width: true }, .Git(.Sync(4)))
                 }
                 return

@@ -8,7 +8,7 @@ priv fn archive_error_banner(s: Model, mut v: ui.View<Msg>) {
             s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."), t)
         if s.archive_actions.retry_available {
             v.row("actions", ui.Box {}) { mut v =>
-                hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
                     hero.Button { variant: .Tertiary, size: .Sm }, .ArchivePrefs(.Retry))
             }
         }
@@ -97,7 +97,7 @@ priv fn archive_empty_state(s: Model, mut v: ui.View<Msg>, width: f32, phone: bo
 
 priv fn archive_clear_all_button(s: Model, mut v: ui.View<Msg>, view: state.ArchiveView) {
     let disabled = view.total == 0u64 || !view.can_operate
-    hero.button(mut v, "clear-all", s.catalog.text("Clear all"), settings_controls(s),
+    app_button(s,mut v, "clear-all", s.catalog.text("Clear all"), settings_controls(s),
         hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Trash2), disabled },
         .ArchivePrefs(.ClearAll))
 }

@@ -28,7 +28,224 @@ pub struct ActionStyle {
 /// Match a small renderer button at each density. Only compact web uses
 /// the larger touch target. Narrow native windows keep desktop controls.
 fn small_action_size(surface: Surface, viewport: f32) -> f32 {
-    if compact(surface, viewport) { 44.0 } else if viewport < 768.0 { 36.0 } else { 32.0 }
+    let small=compact(surface,viewport)
+    let m=protocol.theme_metrics(theme_surface(surface,small),"comfortable")
+    if !small && viewport<768.0 {m.narrow_button_sm_height} else {m.button_sm_height}
+}
+
+/// Layout and material options shared by the toolbar, form pickers and
+/// regular text actions. The renderer applies one neutral primary scale.
+@derive(Copy, Eq)
+pub enum ButtonUse { Standard, Tight, Toolbar, Field, Composer, Circle }
+
+/// Resolve the actual container. The same CSS wash can occur on a page,
+/// a card and a dialog in one frame. Do not mix in overlays from siblings.
+@budget(max_heap_allocs:0)
+fn button_ground(mut v:ui.View<Msg>,fallback:hero.core.RgbaColor) -> hero.core.RgbaColor {
+    let count=v.open.len()
+    while count>0 {
+        count-=1
+        let i=v.open[count].to_u64()
+        let slot=v.decl.style[i].to_u64()
+        if slot>=v.decl.styles.len() {continue}
+        if v.decl.styles[slot].bg is .Some(color) && color.a>=1.0 {
+            return hero.core.RgbaColor {r:color.r,g:color.g,b:color.b,a:color.a}
+        }
+    }
+    fallback
+}
+
+@derive(Copy)
+priv struct ButtonPaint {
+    bg:hero.core.RgbaColor
+    hover:hero.core.RgbaColor
+    down:hero.core.RgbaColor
+    ink:hero.core.RgbaColor
+}
+
+priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
+    spec:hero.Button,usage:ButtonUse) -> ButtonPaint {
+    let p=s.appearance_ui.css.paint
+    let fill=hero.core.rgba32(p.button_bg)
+    let hover=hero.core.rgba32(p.button_bg_hover)
+    let down=hero.core.rgba32(p.button_bg_pressed)
+    let ink=t.foreground
+    if usage==.Composer && spec.variant==.Primary {
+        fill=t.accent
+        ink=t.accent_foreground
+        hover=t.hover(.Accent)
+        down=t.pressed(.Accent)
+    } else if usage==.Field {
+        fill=t.field
+        hover=hero.core.rgba32(p.picker_button_bg_hover)
+        down=hero.core.rgba32(p.picker_button_bg_pressed)
+        ink=t.field_foreground
+    } else if spec.variant==.Ghost || spec.variant==.Outline {
+        fill=hero.core.with_alpha(t.foreground,0.0)
+        hover=hero.core.rgba32(if usage==.Toolbar {p.row_hover} else {p.ghost_button_bg_hover})
+        down=hero.core.rgba32(p.ghost_button_bg_pressed)
+        ink=if usage==.Toolbar {t.muted} else {hero.core.rgba32(p.ghost_button_fg)}
+    } else if spec.variant==.Danger {
+        fill=t.danger
+        hover=hero.core.rgba32(p.danger_button_bg_hover)
+        down=hero.core.rgba32(p.danger_button_bg_pressed)
+        ink=hero.core.rgba32(p.danger_button_fg)
+    } else if spec.variant==.DangerSoft {
+        fill=t.soft(.Danger,false)
+        hover=t.soft(.Danger,true)
+        down=hover
+        ink=t.soft_foreground(.Danger)
+    } else if spec.variant==.Primary && spec.color!=.Accent && spec.color!=.Default {
+        let role=t.role(spec.color)
+        fill=role.color
+        hover=t.hover(spec.color)
+        down=t.pressed(spec.color)
+        ink=role.foreground
+    }
+    if spec.disabled {
+        let alpha=t.disabled_opacity.to_f64()
+        let muted=control_tint(base,css_over(base,fill),alpha)
+        return ButtonPaint {bg:muted,hover:muted,down:muted,ink:control_tint(base,ink,alpha)}
+    }
+    ButtonPaint {bg:css_over(base,fill),hover:css_over(base,hover),down:css_over(base,down),ink}
+}
+
+/// HeroUI owns the event receiver, semantic state, icon, pending indicator
+/// and grouping. Adapt the child style once before layout and hit testing.
+pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
+    spec:hero.Button,move click:Msg,usage:ButtonUse=ButtonUse.Standard) {
+    let m=control_metrics(s,v.width())
+    let base=button_ground(mut v,t.background)
+    let paint=button_paint(s,t,base,spec,usage)
+    let theme=hero.theme.Theme {
+        radius:m.button_radius,foreground:paint.ink,default_foreground:paint.ink,default:paint.bg
+        surface:base,default_hover:.Some(paint.hover),disabled_opacity:1.0,..t
+    }
+    let kind:hero.core.Variant=if spec.variant==.Outline {hero.core.Variant.Outline} else {.Tertiary}
+    let shape:hero.core.Radius=if usage==.Circle || (usage==.Composer && spec.radius==.Full) {.Full}
+        else if spec.radius==.None {.None} else {.Lg}
+    let id=v.scope_id().child(key)
+    let start=v.decl.len()
+    let held=s.appearance_ui.held==id && !spec.disabled && !spec.pending
+    let button=hero.Button {variant:kind,radius:shape,..spec}
+    if spec.disabled || spec.pending {
+        hero.button(mut v,key,label,theme,button,move click)
+    } else {
+        hero.pressable(mut v,key,label,held,theme,button) {event=>
+            match event {
+                .Activate=>click.clone()
+                .Down=>.HoldButton(id)
+                .Cancel=>.HoldButton(ui.Id.none())
+            }
+        }
+    }
+    let .Some(owner)=v.decl.find(id.child("action")) else {return}
+    let leaf=owner.to_u64()
+    let h=if usage==.Toolbar {m.toolbar_width}
+        else if usage==.Composer && compact(s.surface,v.width()) {m.composer_control_height}
+        else {shared_button_height(s,v.width(),spec.size)}
+    let (inset,gap,glyph,margin)=match spec.size {
+        .Sm=>(m.button_sm_inset,m.button_sm_gap,m.glyph_sm_side,m.glyph_sm_margin)
+        .Md=>(m.button_md_inset,m.button_md_gap,m.glyph_md_side,m.glyph_md_margin)
+        .Lg=>(m.button_lg_inset,m.button_lg_gap,m.glyph_lg_side,m.glyph_lg_margin)
+    }
+    let with_icon=spec.pending || spec.icon.is_some()
+    let only=spec.icon_only && with_icon
+    let separation=if usage==.Tight {m.tight_gap} else {gap}
+    let extra=if !only && with_icon {glyph+separation+margin*2.0} else {0.0}
+    let pad=if only {ui.Insets.zero()} else {ui.Insets {
+        left:if spec.trailing {inset} else {inset+extra},right:if spec.trailing {inset+extra} else {inset}
+    }}
+    // UPSTREAM(bloodheroui/control-sizing): app_button ties the root and actual child to measured CSS heights and inset.
+    for i in [start,leaf] {
+        v.decl.h[i]=.Fixed(h)
+        if only {v.decl.w[i]=.Fixed(h)}
+    }
+    let blocked=spec.disabled || spec.pending
+    let style=v.decl.styles[v.decl.style[leaf].to_u64()]
+    style.bg=.Some(hero.ink(if held {paint.down} else {paint.bg}))
+    style.hover_bg=.Some(hero.ink(if blocked {paint.bg} else {paint.hover}))
+    // UPSTREAM(blood/button-focus): app_button distinguishes keyboard focus from a held pointer in the shared pressed paint slot.
+    style.pressed_bg=.Some(hero.ink(if held {paint.down} else {paint.bg}))
+    if !blocked && spec.edge==.Alone && spec.variant!=.Outline {
+        style.focus_for=ui.Id.none()
+        style.border_w=m.card_border
+        style.border=.Some(hero.ink(paint.bg))
+        style.hover_border=.Some(hero.ink(paint.hover))
+        style.pressed_border=.Some(hero.ink(if held {paint.down} else {css_over(paint.bg,t.focus)}))
+    }
+    style.color=if only {.Some(ui.Color.clear())} else {.Some(hero.ink(paint.ink))}
+    style.opacity=1.0
+    style.pad=pad
+    v.decl.pad[leaf]=pad
+    if held && spec.edge==.Alone && !spec.expanded {
+        // Reduced motion still shows the pressed endpoint. Keep a single
+        // physical hit rect and never scale an attached button group.
+        let wrapper=v.decl.styles[v.decl.style[start].to_u64()]
+        wrapper.scale=match spec.size {
+            .Sm=>m.button_sm_press
+            .Md=>m.button_md_press
+            .Lg=>m.button_lg_press
+        }
+        let scaled=v.decl.intern_style(ui.engine.NO_SLOT,wrapper)
+        v.decl.style[start]=scaled
+    }
+    let at=v.decl.intern_style(owner,style)
+    v.decl.style[leaf]=at
+    // UPSTREAM(bloodheroui/composite-labels): app_button centers the leading icon and its label together with the CSS gap.
+    if with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
+        let n=mark.to_u64()
+        let face=v.decl.font[leaf]
+        let extent=advance(s,mut v,label,face)+separation
+        v.decl.justify[n]=.Center
+        v.decl.pad[n]=if spec.trailing {ui.Insets {left:extent}} else {ui.Insets {right:extent}}
+    }
+}
+
+/// Chromium rounds each outer edge of a CSS box before applying the
+/// backing scale. Keep subpixel layout for labels, icons and hit testing.
+/// The renderer may also supply unrelated quads and transformed panes.
+/// Only adjust an exact control body in the outgoing web frame.
+@budget(max_heap_allocs:0)
+pub fn align_button_paint(mut quads:[ui.engine.QuadInst],controls:[ui.engine.A11yNode]) {
+    let ids=[0u32;512]
+    let active=false
+    for i in 0..controls.len() {
+        let c=controls[i]
+        if c.role!=ui.engine.Role.Button.raw() || c.w<1.0 || c.h<1.0 {continue}
+        if c.x==std.f32.floor(c.x) && c.y==std.f32.floor(c.y) &&
+            c.w==std.f32.floor(c.w) && c.h==std.f32.floor(c.h) {continue}
+        active=true
+        let key=button_bucket(c.x,c.y)
+        ids[key]=if ids[key]==0 {i.to_u32()+1} else {std.u32.MAX}
+    }
+    if !active {return}
+    for quad in mut quads {
+        if quad.kind!=ui.engine.QUAD_RECT {continue}
+        let b=std.simd.f32x4.to_array(quad.rect)
+        let hit=ids[button_bucket(b[0],b[1])]
+        if hit==0 {continue}
+        let start=if hit==std.u32.MAX {0u64} else {hit.to_u64()-1}
+        let end=if hit==std.u32.MAX {controls.len()} else {start+1}
+        for j in start..end {
+            let item=controls[j]
+            if item.role!=ui.engine.Role.Button.raw() || item.x!=b[0] || item.y!=b[1] ||
+                item.w!=b[2] || item.h!=b[3] || item.w<1.0 || item.h<1.0 {continue}
+            let x=std.f32.floor(item.x+0.5)
+            let y=std.f32.floor(item.y+0.5)
+            let w=std.f32.floor(item.x+item.w+0.5)-x
+            let h=std.f32.floor(item.y+item.h+0.5)-y
+            quad.rect=std.simd.f32x4.from_array([x,y,w,h])
+            break
+        }
+    }
+}
+
+@budget(max_heap_allocs:0)
+priv fn button_bucket(x:f32,y:f32) -> u64 {
+    let a=x.to_bits()
+    let b=y.to_bits()
+    (((a>>12)^(b>>11)^(a>>18)^(b>>17))&511u32).to_u64()
 }
 
 /// A single accessible hit target with a leading icon, start-aligned text

@@ -1,7 +1,7 @@
 namespace ui_app
 
 fn more_review(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,section:state.ReviewSection) {
-    hero.button(mut v,"continue",s.catalog.text("Show more"),t,
+    app_button(s,mut v,"continue",s.catalog.text("Show more"),t,
         hero.Button {variant:.Ghost,full_width:true},
         .PullRequests(.Reveal {section,generation:s.pullreq.detail_generation}))
 }
@@ -17,12 +17,12 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 let name=if target.commit.is_empty() {target.file} else {target.commit}
                 hero.text(mut v,"label",name,t,hero.Text {width:.Fill,face:ui.FACE_MONO,size:12.0})
                 if target.side=="LEFT" {hero.text(mut v,"old",s.catalog.text("Old side"),t,hero.Text {size:11.0,muted:true})}
-                hero.button(mut v,"all",s.catalog.text("All changes"),t,hero.Button {size:.Sm,variant:.Tertiary,radius:.Sm},.PullRequests(.ClearFocus))
+                app_button(s,mut v,"all",s.catalog.text("All changes"),t,hero.Button {size:.Sm,variant:.Tertiary,radius:.Sm},.PullRequests(.ClearFocus))
             }
             if p.focus.loading {utility_loader(mut v,"loading",s.catalog.text("Loading"),t,false);return}
             if p.focus.failed {
                 hero.field_error(mut v,"failure",s.catalog.text("Unable to load diff."),t)
-                hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {size:.Sm,variant:.Tertiary},
+                app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {size:.Sm,variant:.Tertiary},
                     .PullRequests(.RetryFocus(p.detail_generation)))
                 return
             }
@@ -31,7 +31,7 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 hero.text(mut v, "label", s.catalog.text("Files"), t, hero.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD, width: .Fill })
                 if !small && can_review(s) {
                     let label = s.catalog.text("Review changes")
-                    hero.button(mut v, "review", label, t, hero.Button {
+                    app_button(s,mut v, "review", label, t, hero.Button {
                         size: .Sm, variant: .Tertiary, disabled: p.read_only() || p.busy()
                     }, .PullRequests(.ToggleReview))
                 }

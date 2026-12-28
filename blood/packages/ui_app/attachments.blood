@@ -168,13 +168,13 @@ pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) 
         if s.media.transfer.busy() {
             v.row("upload",ui.Box {align:.Center,gap:6.0}) {mut v=>
                 hero.text(mut v,"label",s.catalog.text("Attachments"),t,hero.Text {muted:true,size:12.0,width:.Fill})
-                hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.Cancel))
+                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.Cancel))
             }
         } else if staged.failed {
             v.row("failure",ui.Box {align:.Center,gap:6.0}) {mut v=>
                 hero.text(mut v,"message",s.catalog.text("Could not read file."),t,hero.Text {size:12.0,width:.Fill,color:.Some(t.danger)})
                 if !staged.files.is_empty() {
-                    hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.Retry))
+                    app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.Retry))
                 }
             }
         }

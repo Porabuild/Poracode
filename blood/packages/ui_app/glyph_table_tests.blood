@@ -61,3 +61,30 @@ test "browser measure uses line pitch, explicit breaks and bounded UTF-8 bytes w
     assert blank.h==80.0 && blank.w==11.375
     assert multi.h==40.0 && multi.w>0.0 && truncated>0.0
 }
+
+test "browser typesetting applies measured pair adjustments once per boundary without stale font data" {
+    let table=GlyphTable {}
+    let widths=glyph_sample()
+    let adjust=Vec.filled<f32>(45125,0.0)
+    // The pair is specific to the medium-weight face and these two letters.
+    adjust[9025+(87-32)*95+105-32]=-0.05
+    assert !table.install_pairs(adjust.view_of())
+    assert table.install(widths.view_of())
+    let face=ui.Font {size_pt:20.0,face:ui.FACE_MEDIUM}
+    let run:Vec<u8>=[87,105,87,105]
+    let before=table.span(face,run.view_of())
+    let normal=table.span(ui.Font {size_pt:20.0},run.view_of())
+    assert table.install_pairs(adjust.view_of())
+    let alloc=std.perf.heap_allocs()
+    let measured=table.span(face,run.view_of())
+    let wrapped=table.wrapped(face,run.view_of(),before-0.5)
+    assert std.perf.heap_allocs()==alloc
+    assert (before-measured-2.0).abs()<0.001 && (wrapped.w-measured).abs()<0.001
+    assert table.span(ui.Font {size_pt:20.0},run.view_of())==normal
+    adjust[0]=4.0
+    assert !table.install_pairs(adjust.view_of())
+    assert !table.install_pairs(adjust.view_of()[1..adjust.len()])
+    assert table.span(face,run.view_of())==measured
+    assert table.install(widths.view_of())
+    assert table.span(face,run.view_of())==before
+}

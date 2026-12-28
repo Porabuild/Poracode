@@ -203,7 +203,7 @@ priv fn request_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:boo
             for k in from..v.decl.keys.len() {v.decl.keys[k].owner=owner;v.decl.keys[k].scope=owner}
         }
         if custom && f.can_add {
-            hero.button(mut v,"add",s.catalog.text("Add"),t,
+            app_button(s,mut v,"add",s.catalog.text("Add"),t,
                 hero.Button {size:.Sm,variant:.Tertiary,icon:.Some(.Plus)},request_msg(s,.Add))
         }
     }

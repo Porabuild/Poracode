@@ -59,9 +59,9 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
                 }
             }
             v.spacer("space", .Fill, .Hug)
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
                 hero.Button { size: .Sm, variant: .Ghost, disabled: saving }, .MemoryPage(.EditorClose))
-            hero.button(mut v, "submit", s.catalog.text(if editor.mode == "add" { "Add" } else { "Save" }), t,
+            app_button(s,mut v, "submit", s.catalog.text(if editor.mode == "add" { "Add" } else { "Save" }), t,
                 hero.Button { size: .Sm, pending: saving, disabled: !can_submit }, .MemoryPage(.EditorSubmit))
         }
     }

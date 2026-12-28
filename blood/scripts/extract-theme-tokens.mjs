@@ -292,6 +292,7 @@ function extract({ display, theme, densities: steps, assets }) {
   color["section-label"] = paint(getComputedStyle(section).color);
   for (const key of ["button-bg", "button-bg-hover", "button-bg-pressed", "button-fg"])
     color[key] = token(key, controls[0]);
+  color["ghost-button-fg"] = paint(getComputedStyle(ghost).color);
   for (const key of ["button-bg-hover", "button-bg-pressed"])
     color["ghost-" + key] = token(key, ghost);
   color.white = paint("white");
@@ -308,6 +309,10 @@ function extract({ display, theme, densities: steps, assets }) {
     const item = getComputedStyle(row);
     const metrics = {
       disabled_opacity: Number(getComputedStyle(live.disabled).opacity),
+      composer_control_height: px(getComputedStyle(live.composer).height),
+      button_radius: px(getComputedStyle(controls[0]).borderTopLeftRadius),
+      tight_gap: px(getComputedStyle(live.tight).columnGap),
+      toolbar_width: live.toolbar.getBoundingClientRect().width,
       switch_hit_height: switchNode.getBoundingClientRect().height,
       switch_thumb_width: thumb.getBoundingClientRect().width,
       switch_thumb_height: thumb.getBoundingClientRect().height,
@@ -328,8 +333,17 @@ function extract({ display, theme, densities: steps, assets }) {
     for (const [index, name] of ["sm", "md", "lg"].entries()) {
       const control = controls[index];
       const values = getComputedStyle(control);
+      const pressed = control.cloneNode(true);
+      pressed.style.transition = "none";
+      pressed.setAttribute("data-pressed", "true");
+      control.parentElement.append(pressed);
+      metrics["button_" + name + "_press"] = new DOMMatrix(getComputedStyle(pressed).transform).a;
+      pressed.remove();
       metrics["button_" + name + "_height"] = control.getBoundingClientRect().height;
       metrics["button_" + name + "_inset"] = px(values.paddingLeft);
+      const glyph = getComputedStyle(live.leading[index]);
+      metrics["glyph_" + name + "_side"] = px(glyph.width);
+      metrics["glyph_" + name + "_margin"] = px(glyph.marginLeft);
       metrics["icon_" + name + "_width"] = live.icons[index].getBoundingClientRect().width;
       metrics["input_" + name + "_height"] = live.inputs[index].getBoundingClientRect().height;
       metrics["input_" + name + "_inset"] = px(getComputedStyle(live.inputs[index]).paddingLeft);
@@ -375,6 +389,7 @@ export async function collectRendererTokens() {
         assert.equal(metrics.modal_radius, display === "MobilePwa" ? 0 : metrics.modal_radius_base);
         assert.equal(metrics.switch_width, 40);
         assert.equal(metrics.switch_height, 20);
+        if (display === "MobilePwa") assert.equal(metrics.composer_control_height, 32);
         for (const size of ["sm", "md", "lg"]) {
           assert.equal(metrics["button_" + size + "_height"], metrics["input_" + size + "_height"]);
           if (display === "MobilePwa") {

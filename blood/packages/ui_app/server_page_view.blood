@@ -50,7 +50,7 @@ priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bo
             hero.Text { size: server_page_body_text(small) - 1.0, line_height: 20.0, color: .Some(t.danger), width: .Fill })
         v.describe(hero.INVALID | ui.READ_ONLY,"")
         v.row("retry-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary, size: .Sm }, .ServerPage(.Retry))
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary, size: .Sm }, .ServerPage(.Retry))
         }
         return
     }
@@ -199,7 +199,7 @@ priv fn server_page_configured_controls(s: Model, mut v: ui.View<Msg>, scope: st
         else { s.catalog.text("Check {serverName} again").to_owned().replace("{serverName}", name) }
     v.row("controls", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
         if supported && !authenticated && status == "auth-required" {
-            hero.button(mut v, "auth", s.catalog.text("Authenticate"), t,
+            app_button(s,mut v, "auth", s.catalog.text("Authenticate"), t,
                 hero.Button { variant: .Tertiary, size: .Sm, disabled: oauth_busy }, .ServerPage(.OAuthBegin { scope: scope.clone(), server_id: server.id.clone() }))
         }
         if authenticated && supported {

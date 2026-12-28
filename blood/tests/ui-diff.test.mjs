@@ -6,6 +6,7 @@ import sharp from "sharp";
 import { sheet, webScale } from "./compare.mjs";
 import {
   inspectStates,
+  inspectInsetFocus,
   inspectCapture,
   inspectColors,
   inspectPair,
@@ -528,4 +529,38 @@ await test("interaction checks reject the mouse focus ring and keep all seven st
     leak.summary.checks.filter((row) => row.status === "FAIL").map((row) => row.check),
     ["MOUSE_FOCUS_RING_LEAK"],
   );
+});
+
+await test("an inset focus wash left by a pointer click cannot escape the button leak gate", async (t) => {
+  const { dir } = await pair(t, 180, 120);
+  await mkdir(dir, { recursive: true });
+  const files = {};
+  for (const name of ["rest", "hover", "pressed", "focus", "disabled-rest", "disabled-hover"]) {
+    const src = fixture(180, 120);
+    const bg = name.startsWith("disabled")
+      ? 0x202020
+      : name === "hover"
+        ? 0x363636
+        : name === "pressed"
+          ? 0x3e3e3e
+          : 0x303030;
+    src.paint(40, 30, 100, 60, bg);
+    if (name === "focus") {
+      src.paint(40, 30, 100, 60, 0xb0b0b0);
+      src.paint(42, 32, 96, 56, bg);
+    }
+    const path = join(dir, name + ".png");
+    await src.save(path);
+    files[name] = path;
+  }
+  const rect = [40, 30, 100, 60];
+  const leak = { ...files, "click-after": files.focus };
+  // This legitimate six-step hover change must stay detectable.
+  const baseline = await inspectStates(leak, dir, 2, rect);
+  assert.equal(baseline.summary.checks.find((c) => c.check === "HOVER_LIVENESS").status, "PASS");
+  const failed = await inspectInsetFocus(leak, dir, 2, rect);
+  assert.equal(failed.status, 2);
+  assert.equal(failed.summary.checks[0].status, "FAIL");
+  const clean = await inspectInsetFocus({ ...files, "click-after": files.rest }, dir, 2, rect);
+  assert.equal(clean.status, 0);
 });

@@ -92,7 +92,7 @@ pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGr
     let over = group.segments.len() > 8 && group.shared.is_empty()
     if over {
         v.row_at("more", group.first, ui.Box { align: .Center }) { mut v =>
-            hero.button(mut v,"toggle",s.catalog.text(if group.all { "Show less" } else { "Show all" }),s.theme,
+            app_button(s,mut v,"toggle",s.catalog.text(if group.all { "Show less" } else { "Show all" }),s.theme,
                 hero.Button { variant: .Ghost, size: .Sm }, Msg.AllSegments { index, revision: s.connection.timeline.revision })
         }
     }

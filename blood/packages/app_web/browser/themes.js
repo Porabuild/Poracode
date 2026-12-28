@@ -186,6 +186,29 @@ export function applyTheme(port, ink, measures) {
   return measureFaces(port, ink, next, code);
 }
 
+// Canvas shapes adjacent letters as a pair. Glyph advances alone are wider
+// than the DOM for common labels, enough to move a whole toolbar at 3x.
+// Install each face once, outside the retained layout and drawing loops.
+export function pairAdjustments(context, family, widths) {
+  const block = 95 * 95;
+  const values = new Float32Array(5 * block);
+  const chars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(i + 32));
+  for (const [slot, weight] of [400, 500, 600, 700, 300].entries()) {
+    context.font = weight + " 100px " + family;
+    const glyphs = (slot === 4 ? 5 : slot) * 95;
+    for (let first = 0; first < 95; first++) {
+      const row = slot * block + first * 95;
+      const prefix = chars[first];
+      for (let second = 0; second < 95; second++) {
+        const pair = context.measureText(prefix + chars[second]).width / 100;
+        const delta = pair - widths[glyphs + first] - widths[glyphs + second];
+        values[row + second] = Math.abs(delta) < 0.00001 ? 0 : delta;
+      }
+    }
+  }
+  return values;
+}
+
 export function measureFaces(port, ink, next, code) {
   const prior = measured.get(port);
   if (prior?.ui === next && prior.mono === code) return false;
@@ -198,6 +221,7 @@ export function measureFaces(port, ink, next, code) {
       widths.push(ink.measureText(String.fromCharCode(codePoint)).width / 100);
   }
   if (!port.advances(new Float32Array(widths))) return false;
+  if (port.pairs && !port.pairs(pairAdjustments(ink, next, widths))) return false;
   measured.set(port, { ui: next, mono: code });
   return true;
 }

@@ -46,7 +46,7 @@ pub fn usage_rail_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
 pub fn usage_rail_overlay(s:Model,mut v:ui.View<Msg>) {
     let t=s.theme
     modal(s,mut v,"usage-accounts",s.catalog.text("Usage"),t,hero.Panel {width:420.0,padding:16.0},.UsageRail(.Close)) {mut v=>
-        hero.button(mut v,"refresh",s.catalog.text("Refresh"),t,hero.Button {variant:.Tertiary,pending:s.connection.usage.token!=0},.Meter(.Refresh))
+        app_button(s,mut v,"refresh",s.catalog.text("Refresh"),t,hero.Button {variant:.Tertiary,pending:s.connection.usage.token!=0},.Meter(.Refresh))
         let width=std.f32.min(v.width()-32.0,388.0)
         let height=std.f32.max(1.0,v.height()-200.0)
         usage_accounts(s,mut v,width,height)

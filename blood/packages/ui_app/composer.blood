@@ -180,14 +180,14 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                 if !small && s.media.available {plus_button(s,mut v,t,false)}
                 if s.voice.enabled {mic_control(s,mut v,t)}
                 if !s.voice.active() && s.composer.current.files.empty() && s.working() && doc.value().trim_view().is_empty() {
-                    hero.button(mut v, "stop", s.catalog.text("Stop"), t,
-                        hero.Button { variant: .Tertiary, icon_only: true, icon: .Some(.Square), radius: .Lg }, .Interrupt)
+                    app_button(s,mut v, "stop", s.catalog.text("Stop"), t,
+                        hero.Button { variant: .Tertiary, icon_only: true, icon: .Some(.Square), radius: .Lg }, .Interrupt,.Composer)
                 } else {
                     let allowed = s.can_submit()
                     let button = hero.theme.Theme { accent: t.foreground, accent_foreground: t.background, default: t.border, ..t }
-                    hero.button(mut v, "send", s.catalog.text(if draft { "Launch thread" } else { "Send message" }), button,
+                    app_button(s,mut v, "send", s.catalog.text(if draft { "Launch thread" } else { "Send message" }), button,
                         hero.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: sending, radius: if small { .Full } else { .Lg }, size: if small { .Sm } else { .Md }, icon_only: true
-                            variant: if allowed { .Primary } else { .Tertiary } }, .Submit)
+                            variant: if allowed { .Primary } else { .Tertiary } }, .Submit,.Composer)
                 }
             }
         }

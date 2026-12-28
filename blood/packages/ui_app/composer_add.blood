@@ -146,7 +146,7 @@ priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayou
     }
     if !plugins && !m.active && s.servers.failed {
         hero.field_error(mut v,"error",s.catalog.text("Couldn't load this project's MCP server settings, so the change was not saved."),t)
-        hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.ReloadServers))
+        app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.ReloadServers))
     } else if !plugins && !m.active && s.servers.busy() && items.is_empty() {
         menu_note(mut v,"loading",s.catalog.text("Loading…"),t)
     } else if items.is_empty() {

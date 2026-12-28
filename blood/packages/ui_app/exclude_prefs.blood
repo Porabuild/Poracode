@@ -453,7 +453,7 @@ pub fn exclude_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                 hero.field_error(mut v, "message", s.catalog.text(state.EXCLUDE_PREFS_SAVE_ERROR), t)
                 if view.retry && !view.pending {
                     v.row("actions", ui.Box {}) { mut v =>
-                        hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                        app_button(s,mut v, "retry", s.catalog.text("Retry"), t,
                             hero.Button { variant: .Tertiary, size: .Sm }, .ExcludePrefs(.Retry))
                     }
                 }

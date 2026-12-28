@@ -32,7 +32,7 @@ pub fn file_browser(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         if !tree.invalid.is_empty() {
             hero.field_error(mut v, "failed", s.catalog.text("Failed to load"), t)
-            hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Files(.Refresh))
+            app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Files(.Refresh))
         }
         v.scroll("directory",ui.Box {h:.Fill,gap:if small {4.0} else {0.0}}) { mut v =>
             for i in 0..tree.rows.len() {
@@ -100,10 +100,11 @@ pub fn file_dialog(s: Model, mut v: ui.View<Msg>) {
             hero.text(mut v, "name", e.open_path, t, hero.Text { width: .Fill })
         }
         v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Files(.Dismiss))
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Files(.Dismiss))
             let label = match e.dialog { .Delete => "Delete", .Rename => "Rename", .NewFile | .NewFolder => "Create", _ => "Discard" }
-            hero.button(mut v, "confirm", s.catalog.text(label), t,
-                hero.Button { variant: if input { .Primary } else { .Danger }, disabled: input && e.name.trim_view().is_empty() }, .Files(.Confirm(compact(s.surface,v.width()))))
+            let compact_view=compact(s.surface,v.width())
+            app_button(s,mut v, "confirm", s.catalog.text(label), t,
+                hero.Button { variant: if input { .Primary } else { .Danger }, disabled: input && e.name.trim_view().is_empty() }, .Files(.Confirm(compact_view)))
         }
     }
 }

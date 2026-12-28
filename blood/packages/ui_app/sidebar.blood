@@ -94,7 +94,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
             if !s.navigation.filter.is_empty() && row.project != s.navigation.filter { continue }
         }
         if count == s.navigation.visible {
-            hero.button(mut v, "more", s.catalog.text("See more"), t, hero.Button { variant: .Ghost, full_width: true }, .MoreThreads)
+            app_button(s,mut v, "more", s.catalog.text("See more"), t, hero.Button { variant: .Ghost, full_width: true }, .MoreThreads)
             break
         }
         thread_link(s, mut v, i, small)

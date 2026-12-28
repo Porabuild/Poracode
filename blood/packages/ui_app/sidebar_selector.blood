@@ -127,9 +127,9 @@ pub fn sidebar_selector(s:Model,mut v:ui.View<Msg>) {
     },Msg.Pins(.Close)) {mut v=>
         v.row("header",ui.Box {h:.Fixed(24.0),gap:6.0,align:.Center,pad:ui.Insets.xy(6.0,0.0)}) {mut v=>
             hero.text(mut v,"count",s.links.summary,t,hero.Text {size:10.0,muted:true,width:.Fill})
-            hero.button(mut v,"all",s.catalog.text("Show all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
+            app_button(s,mut v,"all",s.catalog.text("Show all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
                 .Pins(.Change {generation:s.links.generation,action:.ShowAll}))
-            hero.button(mut v,"none",s.catalog.text("Hide all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
+            app_button(s,mut v,"none",s.catalog.text("Hide all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
                 .Pins(.Change {generation:s.links.generation,action:.HideAll}))
         }
         hero.text(mut v,"caption",s.catalog.text("Select pages to show. Drag or use Alt + ↑ / ↓ to reorder."),t,

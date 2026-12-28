@@ -16,5 +16,6 @@
 - Use only the approved library names `poradiff`, `miramath`, `poracron`, `poraintl`, `strumdown`, `poradrag`, `koralist`, `poraedit`, `novatext`, `taktnum`, `vidalens`, `maskaglob` (core only), `kodaqr` and `poraicons`. Track each package and future extraction in `HANDOVER.md`.
 - Treat full-screen visual evidence and native UI diff crops for control groups as independent histories. A large changed region can conceal missing icons and field alignment.
 - Trace visual discrepancies to the shared component first. Fix shared causes once and verify affected callers across desktop, desktop PWA and compact PWA, retaining intentional platform differences.
+- Route buttons through `app_button` with the generated color and sizing roles. Verify hover, down, keyboard focus, pointer release and disabled states, including the inside perimeter on momentary buttons.
 - Use the shared `modal` or `modal_tone` and `dialog_button` for dialog headers, dismissal and footer actions, keeping picker sheets separate.
 - Run Windows and Linux QA through `blood/scripts/qa_vm.py` on a disposable copy-on-write SwiftVM clone. Keep shared base machines stopped, clean up guest processes and files, and verify clone removal.

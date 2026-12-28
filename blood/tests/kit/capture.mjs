@@ -92,13 +92,13 @@ export function browserFor(backend) {
   return chromium.launch({ args });
 }
 
-export async function kitPage(browser, job) {
+export async function kitPage(browser, job, finePointer = false) {
   const page = await browser.newPage({
     viewport: { width: job.width, height: job.height },
     deviceScaleFactor: job.dpr,
     reducedMotion: "reduce",
     serviceWorkers: "block",
-    hasTouch: job.surface === "mobile-pwa",
+    hasTouch: !finePointer && job.surface === "mobile-pwa",
   });
   if (job.backend === "canvas")
     await page.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined }));

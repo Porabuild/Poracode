@@ -30,11 +30,12 @@ priv fn sk_toolbar(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:bool, 
     let p = s.skill_page
     let label=state.skill_destination_label(p.target,p.platform)
     let icons=width<544.0
-    let stack=width<264.0
-    let large=small && width>=308.0
-    let button_size:hero.core.Size=if large {.Md} else {.Sm}
-    let height:f32=if large {40.0} else {32.0}
-    let available=if stack {width} else {width-height*4.0-36.0}
+    let button_size:hero.core.Size=if small && width>=308.0 {.Md} else {.Sm}
+    let height=shared_button_height(s,v.width(),button_size)
+    // Four square controls, three internal gaps and two toolbar gaps.
+    let reserved=height*4.0+3.0*4.0+2.0*12.0
+    let stack=width<std.f32.max(264.0,reserved+70.0)
+    let available=if stack {width} else {width-reserved}
     let location_width=std.f32.clamp(available,70.0,192.0)
     let bar=if stack {v.open_col("toolbar",ui.Box {gap:8.0})}
         else {v.open_row("toolbar",ui.Box {align:.Center,gap:12.0})}
@@ -44,17 +45,17 @@ priv fn sk_toolbar(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:bool, 
     },.SkillPage(.Picker {pick:.Some(.Destination)}))
     if !stack {v.spacer("air",.Fill,.Hug)}
     v.row("actions",ui.Box {w:.Hug,align:.Center,gap:4.0}) {mut v=>
-            hero.button(mut v, "marketplace", s.catalog.text("Marketplace"), t, hero.Button {
+            app_button(s,mut v, "marketplace", s.catalog.text("Marketplace"), t, hero.Button {
                 variant:.Tertiary,radius:.Sm,size:button_size,icon:.Some(.ShoppingBag),icon_only:icons
             }, .SkillPage(.MarketOpen))
-            hero.button(mut v, "add", s.catalog.text("Add skill"), t, hero.Button {
+            app_button(s,mut v, "add", s.catalog.text("Add skill"), t, hero.Button {
                 variant:.Tertiary,radius:.Sm,size:button_size,icon:.Some(.Plus),icon_only:icons
             }, .SkillPage(.Picker { pick:.Some(.AddDestination) }))
             let import_off = p.scan.is_none() || p.external_count() == 0
-            hero.button(mut v, "import", s.catalog.text("Import external skills"), t, hero.Button {
+            app_button(s,mut v, "import", s.catalog.text("Import external skills"), t, hero.Button {
                 variant:.Tertiary,radius:.Sm,size:button_size,icon:.Some(.Download), icon_only:true, disabled:import_off
             }, .SkillPage(.ImportOpen))
-            hero.button(mut v, "refresh", s.catalog.text("Refresh skills"), t, hero.Button {
+            app_button(s,mut v, "refresh", s.catalog.text("Refresh skills"), t, hero.Button {
                 variant:.Tertiary,radius:.Sm,size:button_size,icon:.Some(.RefreshCw), icon_only:true, disabled:p.loading
             }, .SkillPage(.Refresh))
     }
@@ -122,13 +123,13 @@ priv fn sk_suggestions(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:bo
                         hero.text(mut v,"why",item.why,t,hero.Text { size:12.0, muted:true, width:.Fill })
                         v.row("actions", ui.Box { gap:4.0, align:.Center, justify:.End, w:.Fill }) { mut v =>
                             if editing {
-                                hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:busy},.SkillPage(.SuggestionCancel))
+                                app_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:busy},.SkillPage(.SuggestionCancel))
                             } else {
-                                hero.button(mut v,"edit",s.catalog.text("Edit"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:busy},.SkillPage(.SuggestionEdit { id:item.id.clone() }))
+                                app_button(s,mut v,"edit",s.catalog.text("Edit"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:busy},.SkillPage(.SuggestionEdit { id:item.id.clone() }))
                             }
                             let can_approve = p.suggestion_approve_valid(item.id)
-                            hero.button(mut v,"approve",s.catalog.text("Approve"),t,hero.Button {variant:.Tertiary,size:.Sm,disabled:busy || !can_approve},.SkillPage(.SuggestionApprove { id:item.id.clone() }))
-                            hero.button(mut v,"dismiss",s.catalog.text("Dismiss"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:busy},.SkillPage(.SuggestionDismiss { id:item.id.clone() }))
+                            app_button(s,mut v,"approve",s.catalog.text("Approve"),t,hero.Button {variant:.Tertiary,size:.Sm,disabled:busy || !can_approve},.SkillPage(.SuggestionApprove { id:item.id.clone() }))
+                            app_button(s,mut v,"dismiss",s.catalog.text("Dismiss"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:busy},.SkillPage(.SuggestionDismiss { id:item.id.clone() }))
                         }
                     }
                 }

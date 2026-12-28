@@ -174,10 +174,10 @@ priv fn gh_ui_dispatch_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
         }
         v.row("footer", ui.Box { justify: .End, align: .Center, gap: 8.0 }) { mut v =>
             if !small {
-                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t,
+                app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t,
                     hero.Button { variant: .Ghost, disabled: a.dispatching }, Msg.GitHubActions(.CloseDispatch))
             }
-            hero.button(mut v, "run", s.catalog.text("Run"), t,
+            app_button(s,mut v, "run", s.catalog.text("Run"), t,
                 hero.Button { variant: .Tertiary, icon: .Some(.Play), pending: a.dispatching, disabled: !usable },
                 Msg.GitHubActions(.SubmitDispatch))
         }
@@ -213,9 +213,9 @@ priv fn gh_ui_delete_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, 
         hero.text(mut v, "body", gh_ui_text_arg(s, "This permanently deletes run #{0} and its logs from GitHub.", "${run.number}"), t,
             hero.Text { size: 13.0, muted: true, width: .Fill })
         v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, Msg.GitHubActions(.DismissDelete))
+            app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, Msg.GitHubActions(.DismissDelete))
             let allowed = a.pending_run == 0 && s.connection.can_call("ghDeleteWorkflowRun")
-            hero.button(mut v, "confirm", s.catalog.text("Delete run"), t,
+            app_button(s,mut v, "confirm", s.catalog.text("Delete run"), t,
                 hero.Button { variant: .Danger, disabled: !allowed, pending: a.pending_run == run.id },
                 Msg.GitHubActions(.ConfirmDelete))
         }
