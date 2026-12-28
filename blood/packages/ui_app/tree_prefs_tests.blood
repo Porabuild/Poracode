@@ -160,7 +160,7 @@ test "worktree settings render scoped rows with localized copy on desktop and co
     assert narrow.find("$page/header/title").is_some()
     let .Some(n_select) = narrow.find(select) else { assert false; return }
     let .Some(n_choose) = narrow.find(choose) else { assert false; return }
-    assert n_select.h == 36.0 && n_choose.h == 36.0
+    assert n_select.h == 40.0 && n_choose.h == 36.0
     assert n_select.x >= 0.0 && n_select.x + n_select.w <= 390.0
     assert n_choose.x >= 0.0 && n_choose.x + n_choose.w <= 390.0
     let .Some(n_text) = narrow.find("$page/group/storage/text") else { assert false; return }

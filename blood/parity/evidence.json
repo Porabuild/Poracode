@@ -16723,5 +16723,47 @@
       "tests/kit/ui_app/surfaces.blood#isolated kit surfaces render",
       "tests/kit/ui_app/buttons.blood#isolated kit"
     ]
+  },
+  "switch-interactive-track": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/controls.blood",
+      "scripts/web_controls.py",
+      "scripts/extract-theme-tokens.mjs"
+    ],
+    "checks": [
+      "tests/kit/inputs.mjs#pointer activation of the visible track",
+      "tests/kit/ui_app/inputs.blood#isolated kit inputs edit, select, toggle, check, and activate live controls"
+    ],
+    "suites": {
+      "src/renderer/components/common/ToggleSwitch.test.tsx": {
+        "digest": "219d0b0565c7e8ba4c703db6289fa0d36fb4ae92a387884e8d852095182fc967",
+        "cases": [1]
+      }
+    }
+  },
+  "shared-input-owners": {
+    "complete": false,
+    "features": ["component:common"],
+    "implementation": [
+      "packages/ui_app/controls.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/form_documents.blood",
+      "packages/ui_app/project_area.blood",
+      "packages/app_web/edit.blood",
+      "scripts/extract-theme-tokens.mjs"
+    ],
+    "checks": [
+      "packages/ui_app/theme_defaults_tests.blood#CSS foundation resolves select and input breakpoints independently from the compact client",
+      "tests/kit/narrow-select.test.mjs#native Select sizes follow the renderer independently of compact web",
+      "tests/kit/ui_app/inputs.blood#isolated kit Tab skips the resize decoration in both directions",
+      "tests/kit/ui_app/inputs.blood#isolated kit inputs keep disabled controls inert",
+      "packages/ui_app/automations_tests.blood#form document delivery rejects old automation editors",
+      "packages/ui_app/project_options_tests.blood#script buffer keeps its textarea selection and undo history",
+      "packages/ui_app/project_options_tests.blood#script buffer rejects foreign repository identities",
+      "packages/state/project_options_tests.blood#project-options submitted field saves survive closing behind a read",
+      "tests/kit/inputs.mjs#UTF-16 selection replacement"
+    ]
   }
 }

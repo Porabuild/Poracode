@@ -6,6 +6,7 @@ import { I18nProvider } from "@lingui/react";
 import { applyAppearancePreferences } from "../../../../src/renderer/theme/applyAppearancePrefs";
 import { Buttons } from "./buttons";
 import { Surfaces } from "./surfaces";
+import { Inputs } from "./inputs";
 import { Tokens } from "./tokens";
 
 const params = new URLSearchParams(location.search);
@@ -47,6 +48,7 @@ window.addEventListener(
 i18n.loadAndActivate({ locale: "en", messages: {} });
 const scenes = {
   "kit-tokens": Tokens,
+  "kit-inputs": Inputs,
   "kit-surfaces": Surfaces,
   "kit-buttons": Buttons,
 };

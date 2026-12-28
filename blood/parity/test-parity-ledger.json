@@ -5765,9 +5765,11 @@
       "domain": "src/renderer/components/common",
       "digest": "219d0b0565c7e8ba4c703db6289fa0d36fb4ae92a387884e8d852095182fc967",
       "cases": ["changes through its interactive control and keeps the default cursor"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["switch-interactive-track"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/WelcomeAppIcon.styles.test.ts",

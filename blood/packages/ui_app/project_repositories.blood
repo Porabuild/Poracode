@@ -34,14 +34,14 @@ fn clone_sources(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,list_h:f32) {
     }
     if source.by_url {
         let field=v.scope_id().child("url").child("edit")
-        hero.input(mut v,"url",s.catalog.text("Repository URL"),source.url,t,hero.Input {}) {move value=>
+        app_input(s,mut v,"url",s.catalog.text("Repository URL"),source.url,t,hero.Input {}) {move value=>
             .ProjectForm(.CloneUrl(move value))
         }
         dialog_control_size(s,mut v,"url","edit",.Md)
         if source.url.is_empty() {label_control(mut v,field,"https://github.com/owner/repo.git")}
         input_enter(mut v,"url",.ProjectForm(.Submit))
     } else {
-        hero.input(mut v,"search",s.catalog.text("Search repositories"),source.query,t,
+        app_input(s,mut v,"search",s.catalog.text("Search repositories"),source.query,t,
             hero.Input {disabled:source.rows.is_empty(),icon:.Some(.Search),clearable:true}) {move value=>
             .ProjectForm(.Filter(move value))
         }

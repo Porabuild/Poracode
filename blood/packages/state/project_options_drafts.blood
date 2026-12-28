@@ -30,6 +30,11 @@ priv fn po_owns(s:ProjectOptions,c:Connection) -> bool {
         (c.workspace.projects.any {row=>row.id==s.project_id})
 }
 
+/// Keep local editing subject to the same current-owner scope as the eventual save.
+pub fn ProjectOptions.script_access(p:ProjectOptions,c:Connection,repository:bool) -> bool {
+    po_owns(p,c) && (if repository {c.can_call("updateProjectRepository")} else {c.permits("project-command")})
+}
+
 priv fn po_edit_revision(s:ProjectOptions,field:ProjectField) -> u64 {
     match field {
         .Other | .Search=>0

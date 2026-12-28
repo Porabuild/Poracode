@@ -25,6 +25,10 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(len(list(parity.audit_ui_tokens("view.blood", "hero.button(mut v,", "view"))), 1)
         self.assertEqual(list(parity.audit_ui_tokens("view.blood", "app_button(s,mut v,", "view")), [])
         self.assertEqual(list(parity.audit_ui_tokens("controls.blood", "hero.pressable(mut v,", "controls")), [])
+        for control in ("input", "search_field", "checkbox", "switch", "select"):
+            source = f"hero.{control}(mut v,"
+            self.assertEqual(len(list(parity.audit_ui_tokens("view.blood", source, "view"))), 1)
+            self.assertEqual(list(parity.audit_ui_tokens("controls.blood", source, "controls")), [])
         marked = "// UPSTREAM" + "(bloodheroui/panel-geometry): keep it shared"
         self.assertEqual(list(parity.audit_ui_tokens("panels.blood", marked, "panels")), [])
         self.assertEqual(len(list(parity.audit_ui_tokens("page.blood", marked, "page"))), 1)

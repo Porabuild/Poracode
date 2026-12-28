@@ -103,7 +103,7 @@ priv fn color_field_block(s:Model,mut v:ui.View<Msg>,index:u64,key:str,raw:str,c
     v.col_ix(index,ui.Box {gap:4.0,w:.Fixed(cell_w)}) { mut v =>
         hero.label(mut v,"label",label,required,t)
         v.row("row",ui.Box {gap:4.0,align:.Center}) { mut v =>
-            hero.input(mut v,"input",label,raw,t,hero.Input {invalid}) { move value => .Appearance(.EditorColor {key:key.clone(),value:move value}) }
+            app_input(s,mut v,"input",label,raw,t,hero.Input {invalid}) { move value => .Appearance(.EditorColor {key:key.clone(),value:move value}) }
             v.stack("choose",ui.Box {w:.Fixed(34.0),h:.Fixed(34.0)}) { mut v =>
                 let choose_label=s.catalog.text("Choose color for {label}").to_owned().replace("{label}",label)
                 let open=s.appearance_ui.color_key==key
@@ -164,7 +164,7 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
     let hidden_invalid=editor.other_invalid()
     v.scroll("form",ui.Box {max_h:body_h,gap:12.0}) { mut v =>
         hero.field(mut v,"name",s.catalog.text("Theme name"),true,t) { mut v =>
-            hero.input(mut v,"input",s.catalog.text("Theme name"),editor.name,t,hero.Input {
+            app_input(s,mut v,"input",s.catalog.text("Theme name"),editor.name,t,hero.Input {
                 invalid:protocol.trim_js(editor.name).is_empty()
             }) { move value => .Appearance(.EditorName {value:move value}) }
         }
@@ -311,7 +311,7 @@ pub fn appearance_modals(s:Model,mut v:ui.View<Msg>) {
         let title=if is_ui {s.catalog.text("Interface & chat font").to_owned()} else {s.catalog.text("Code font").to_owned()}
         modal(s,mut v,"font-dialog",title,s.theme,hero.Panel {width:420.0,padding:24.0,gap:14.0,close_button:false},Msg.Appearance(.FontClose)) { mut v =>
             hero.field(mut v,"family",title,false,s.theme) { mut v =>
-                hero.input(mut v,"input",title,s.appearance.font_draft,s.theme,hero.Input {invalid:s.appearance.font_error}) { move value => .Appearance(.FontEdit {value:move value}) }
+                app_input(s,mut v,"input",title,s.appearance.font_draft,s.theme,hero.Input {invalid:s.appearance.font_error}) { move value => .Appearance(.FontEdit {value:move value}) }
             }
             if s.appearance.font_error {
                 hero.field_error(mut v,"invalid",s.catalog.text("Enter a font family of up to 256 characters without control characters."),s.theme)

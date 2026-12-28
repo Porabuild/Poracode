@@ -77,7 +77,7 @@ priv fn server_page_editor_modal(s: Model, mut v: ui.View<Msg>) {
         }
         if editor.mode == "json" {
             hero.field(mut v, "json-field", s.catalog.text("Full configuration"), false, t) { mut v =>
-                hero.input(mut v, "json", s.catalog.text("MCP server JSON configuration"), editor.json_text, t,
+                app_input(s,mut v, "json", s.catalog.text("MCP server JSON configuration"), editor.json_text, t,
                     hero.Input { invalid: !editor.json_error.is_empty() }) { move value => .ServerPage(.EditorJson { value: move value }) }
             }
             server_page_field_error(s, mut v, "json-error", editor.json_error.clone())
@@ -102,7 +102,7 @@ priv fn server_page_editor_form(s: Model, mut v: ui.View<Msg>, t: hero.theme.The
     let e = s.server_page.editor
     let show = e.show_errors
     hero.field(mut v, "name-field", s.catalog.text("Name"), false, t) { mut v =>
-        hero.input(mut v, "name", s.catalog.text("MCP server name"), e.form.name, t,
+        app_input(s,mut v, "name", s.catalog.text("MCP server name"), e.form.name, t,
             hero.Input { invalid: show && !e.errors.name.is_empty() }) { move value => .ServerPage(.EditorName { value: move value }) }
     }
     if show { server_page_field_error(s, mut v, "name-error", e.errors.name) }
@@ -116,43 +116,43 @@ priv fn server_page_editor_form(s: Model, mut v: ui.View<Msg>, t: hero.theme.The
         }
     }
     hero.field(mut v, "timeout-field", s.catalog.text("Timeout (ms)"), false, t) { mut v =>
-        hero.input(mut v, "timeout", s.catalog.text("MCP server timeout in milliseconds"), e.form.timeout_text, t,
+        app_input(s,mut v, "timeout", s.catalog.text("MCP server timeout in milliseconds"), e.form.timeout_text, t,
             hero.Input { invalid: show && !e.errors.timeout.is_empty() }) { move value => .ServerPage(.EditorTimeout { value: move value }) }
     }
     if show { server_page_field_error(s, mut v, "timeout-error", e.errors.timeout) }
     if e.form.kind == "stdio" {
         hero.field(mut v, "command-field", s.catalog.text("Command"), false, t) { mut v =>
-            hero.input(mut v, "command", s.catalog.text("MCP server command"), e.form.command, t,
+            app_input(s,mut v, "command", s.catalog.text("MCP server command"), e.form.command, t,
                 hero.Input { invalid: show && !e.errors.command.is_empty() }) { move value => .ServerPage(.EditorCommand { value: move value }) }
         }
         if show { server_page_field_error(s, mut v, "command-error", e.errors.command) }
         hero.field(mut v, "args-field", s.catalog.text("Arguments"), false, t) { mut v =>
-            hero.input(mut v, "args", s.catalog.text("MCP server arguments"), e.form.args_text, t, hero.Input {}) { move value => .ServerPage(.EditorArgs { value: move value }) }
+            app_input(s,mut v, "args", s.catalog.text("MCP server arguments"), e.form.args_text, t, hero.Input {}) { move value => .ServerPage(.EditorArgs { value: move value }) }
         }
         let open = e.env_open || (show && !e.errors.env.is_empty())
         app_button(s,mut v, "env-toggle", s.catalog.text("Environment variables (optional)"), t,
             hero.Button { variant: .Ghost, size: .Sm, icon: .Some(if open { .ChevronDown } else { .ChevronRight }), trailing: false }, .ServerPage(.EditorEnvToggle))
         if open {
             hero.field(mut v, "env-field", s.catalog.text("Environment variables"), false, t) { mut v =>
-                hero.input(mut v, "env", s.catalog.text("MCP server environment variables"), e.form.env_text, t,
+                app_input(s,mut v, "env", s.catalog.text("MCP server environment variables"), e.form.env_text, t,
                     hero.Input { invalid: show && !e.errors.env.is_empty() }) { move value => .ServerPage(.EditorEnv { value: move value }) }
             }
             if show { server_page_field_error(s, mut v, "env-error", e.errors.env) }
         }
     } else {
         hero.field(mut v, "url-field", s.catalog.text("URL"), false, t) { mut v =>
-            hero.input(mut v, "url", s.catalog.text("MCP server URL"), e.form.url, t,
+            app_input(s,mut v, "url", s.catalog.text("MCP server URL"), e.form.url, t,
                 hero.Input { invalid: show && !e.errors.url.is_empty() }) { move value => .ServerPage(.EditorUrl { value: move value }) }
         }
         if show { server_page_field_error(s, mut v, "url-error", e.errors.url) }
         hero.field(mut v, "headers-field", s.catalog.text("Headers"), false, t) { mut v =>
-            hero.input(mut v, "headers", s.catalog.text("MCP server headers"), e.form.headers_text, t,
+            app_input(s,mut v, "headers", s.catalog.text("MCP server headers"), e.form.headers_text, t,
                 hero.Input { invalid: show && !e.errors.headers.is_empty() }) { move value => .ServerPage(.EditorHeaders { value: move value }) }
         }
         if show { server_page_field_error(s, mut v, "headers-error", e.errors.headers) }
     }
     hero.field(mut v, "description-field", s.catalog.text("Description"), false, t) { mut v =>
-        hero.input(mut v, "description", s.catalog.text("MCP server description"), e.form.description, t, hero.Input {}) { move value => .ServerPage(.EditorDescription { value: move value }) }
+        app_input(s,mut v, "description", s.catalog.text("MCP server description"), e.form.description, t, hero.Input {}) { move value => .ServerPage(.EditorDescription { value: move value }) }
     }
 }
 

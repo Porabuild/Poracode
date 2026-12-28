@@ -102,7 +102,7 @@ priv fn resolved_palette(source:protocol.ThemeDefaults,dark:bool,contrast:u64) -
     t.radius=m.radius
     t.field_radius=m.field_radius
     t.border_width=m.card_border
-    t.field_border_width=m.card_border
+    t.field_border_width=m.input_border
     t.spacing=m.unit
     t.disabled_opacity=m.disabled_opacity
     if contrast!=protocol.INTERFACE_CONTRAST_DEFAULT {
@@ -160,6 +160,15 @@ priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bo
     p.field_background=hero.core.with_alpha(fg,hero.core.rgba32(p.field_background).a).packed()
     p.field_foreground=p.foreground
     p.field_placeholder=tokens.field_placeholder.rgba()
+    p.search_placeholder=hero.core.with_alpha(fg,hero.core.rgba32(p.search_placeholder).a).packed()
+    p.search_glyph=p.field_placeholder
+    p.trigger_glyph=p.field_placeholder
+    p.checkbox_fill=p.surface_secondary
+    p.checkbox_edge=p.hairline_strong
+    p.field_edge_hover=hero.core.mix_oklab(rgb_color(tokens.border),fg,0.12).packed()
+    p.field_edge_active=hero.core.mix_oklab(rgb_color(tokens.border),fg,0.24).packed()
+    p.field_fill_hover=p.field_background
+    p.field_fill_active=p.field_background
     p.field_border=rgb_alpha(tokens.border,179).packed()
     p.segment=p.surface
     p.border=tokens.border.rgba()
@@ -213,6 +222,7 @@ pub fn Model.theme_viewport(mut s:Model,width:f32) -> bool {
     let small=compact(s.surface,width)
     if small==s.appearance_ui.phone {return false}
     s.appearance_ui.phone=small
+    if s.project_options.open {s.sync_project_areas()}
     s.apply_theme()
     true
 }

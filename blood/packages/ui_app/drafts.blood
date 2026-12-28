@@ -312,6 +312,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.sync_draft_history()
     s.git_prefs_reconcile()
     s.project_options.reconcile(mut s.connection)
+    s.sync_project_areas()
     s.update_automations()
     s.update_pullreq()
     s.update_server_page()

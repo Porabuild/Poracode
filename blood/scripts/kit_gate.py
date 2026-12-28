@@ -41,6 +41,45 @@ def dimensions(file):
     return struct.unpack(">II", header[16:24])
 
 
+def original_response(scene, label, failures):
+    """Literal only. A source interaction finding can never stand in for a candidate result."""
+    same_press = {"PRESS_DISTINCT_FROM_HOVER"}
+    if scene == "kit-buttons" and label == "Commit options" and failures == same_press:
+        return "grouped-trigger-identical-press", ("hover","pressed")
+    if scene == "kit-inputs":
+        if label == "Enable alerts" and failures == same_press:
+            return "switch-identical-press", ("hover","pressed")
+        if label == "Collapsed" and failures == {"HOVER_LIVENESS"}:
+            return "select-identical-hover", ("rest","hover")
+        if label in {"Name", "Search repositories", "Description", "Include changes", "Collapsed"} and failures == {
+            "HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER"
+        }:
+            return "form-identical-hover-and-press", ("rest","hover","pressed")
+    raise ValueError(f"unrecognized reference finding on {label}: {sorted(failures)}")
+
+
+def verify_unchanged_response(folder, scene, label, failures, record, rest):
+    require(record["source"] == "ref", "reference evidence cannot excuse the candidate")
+    name, states = original_response(scene, label, failures)
+    require(record["referenceIssue"] == name, f"wrong source diagnostic on {label}")
+    files = [folder / f"{state}.png" for state in states]
+    # The reference viewport is mounted once for the unmodified rest state.
+    if "rest" in states:
+        files[0] = rest
+    require(all(dimensions(file) == dimensions(files[0]) for file in files), label)
+    require(len({file.read_bytes() for file in files}) == 1, f"source changed on {label}")
+
+
+def verify_selection(directory):
+    choices = read(directory / "open.json")
+    selected = read(directory / "click-after.json")
+    require((directory / "open.png").is_file(), "missing open select capture")
+    require(sum(c["label"] == "Expanded" and c["role"] in ("button","option") for c in choices) == 1,
+            "select option absent or duplicated")
+    require(sum(c["label"] == "Expanded" and c["role"] == "button" for c in selected) == 1 and
+            not any(c["label"] == "Collapsed" for c in selected), "select did not commit or close")
+
+
 def verify_pair(folder, expected, scale, targets):
     gate = read(folder / "gate.json")
     require(gate["visualExit"] == gate["colorExit"] == gate["strictExit"] == 0, "red paired gate")
@@ -72,7 +111,11 @@ def verify_pair(folder, expected, scale, targets):
                 "masked, rescaled or incomplete frame")
         require(summary["missing_count"] == summary["extra_count"] ==
                 summary["missing_ctrl_count"] == summary["extra_ctrl_count"] == 0, "missing or extra")
-        require((directory / "boxes.png").is_file() and any(directory.glob("crops*.png")), "missing inspection images")
+        require((directory / "boxes.png").is_file(), "missing bounding box sheet")
+        # uidiff emits no crop file when the complete comparison has zero regions.
+        if not any(directory.glob("crops*.png")):
+            require(summary["boxes"] == [] and all(summary[k] == 0 for k in (
+                "missing_count","extra_count","shifted_count","changed_count")), "missing inspection crops")
         if profile == "strict-ui":
             require(args == ["--profile","strict-ui","--oklab-thresh","2.5"], "incorrect strict flags")
             require(all(summary[k] == 0 for k in GEOMETRY), "strict geometry")
@@ -88,6 +131,9 @@ def verify_pair(folder, expected, scale, targets):
             require(len(row["reference"]) == len(row["candidate"]) == 3, "missing channels")
             require(max(abs(a-b) for a,b in zip(row["reference"],row["candidate"])) <= 1, row["name"])
     require(gate["stateExit"] == 0 and not gate["unknownReferenceFailure"], "interaction failure")
+    if gate["scene"] == "kit-inputs":
+        sources = ("electron",) if gate["surface"] == "electron" else ("react","wasm")
+        require(gate["inputChecks"] == {s:"PASS" for s in sources}, "form editing or resize failure")
     expected_states = {(source,label) for source in ("ref","blood") for label in targets}
     observed = [(record["source"],record["label"]) for record in gate["states"]]
     require(len(observed) == len(expected_states) and set(observed) == expected_states, "incomplete state coverage")
@@ -95,14 +141,17 @@ def verify_pair(folder, expected, scale, targets):
         state = read(folder / "states" / source / label.lower().replace(" ","-") / "states-summary.json")
         checks = {c["check"]: c["status"] for c in state["checks"]}
         require(checks.keys() == STATES and len(state["checks"]) == len(STATES), label)
+        directory = folder / "states" / source / label.lower().replace(" ","-")
+        record = next(r for r in gate["states"] if r["source"] == source and r["label"] == label)
+        failed = {k for k,v in checks.items() if v != "PASS"}
+        require(record["passed"] == state["passed"] == len(STATES)-len(failed) and
+                record["failed"] == [c["check"] for c in state["checks"] if c["status"] != "PASS"] and
+                state["failed"] == len(failed), "state totals disagree")
+        if gate["scene"] == "kit-inputs" and label == "Collapsed":
+            verify_selection(directory)
         if source == "ref" and state["status"] == "FAIL":
-            # The original grouped icon trigger has no press transform.
-            # Its diagnostic remains red. Only accept that exact, documented
-            # reference condition, never a failure in either Blood client.
-            require(gate["scene"] == "kit-buttons" and label == "Commit options", label)
-            require({k for k,v in checks.items() if v != "PASS"} == {"PRESS_DISTINCT_FROM_HOVER"}, label)
-            base = folder / "states/ref/commit-options"
-            require((base/"hover.png").read_bytes() == (base/"pressed.png").read_bytes(), label)
+            rest = folder / "states/ref" / targets[0].lower().replace(" ","-") / "rest.png"
+            verify_unchanged_response(directory,gate["scene"],label,failed,record,rest)
         else:
             require(state["status"] == "PASS" and state["failed"] == 0 and state["passed"] == len(STATES), label)
             require(all(v == "PASS" for v in checks.values()), label)
@@ -150,6 +199,7 @@ def receipt_inputs():
         ROOT / "scripts/hero_runtime.py", ROOT / "scripts/web_controls.py",
         ROOT / "scripts/visual_parity.py",
         ROOT / "scripts/extract-theme-tokens.mjs", ROOT / "scripts/theme-controls.jsx",
+        ROOT / "scripts/renderer-probes.mjs",
         ROOT / "tests/ui-diff.mjs", ROOT / "tests/visual-controls.mjs", ROOT / "tests/metal-capture.mjs",
         ROOT / "upstream/bloodheroui/010-capture-fonts.patch",
         ROOT / "packages/shell_desktop/control_tree.blood", ROOT / "packages/shell_desktop/fonts.blood",

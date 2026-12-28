@@ -49,9 +49,7 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
                 _ => "Marketplace rank"
             })
             v.row("filters", ui.Box { gap:8.0, align:.Center, w:.Fill }) { mut v =>
-                hero.search_field(mut v,"query",s.catalog.text("Search marketplace skills"),p.market_query,t,hero.Input { size:.Sm }) { move value =>
-                    .SkillPage(.MarketQuery { value:move value })
-                }
+                app_search(s,mut v,"query",s.catalog.text("Search marketplace skills"),p.market_query,t,hero.Input { size:.Sm },"") {move edit=>.QueryField {field:.Marketplace,edit:move edit}}
                 sk_select(s, mut v, "source-filter", "Filter marketplace by source", source_label, t, 208.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketSource) }))
                 sk_select(s, mut v, "sort-filter", "Sort marketplace skills", sort_label, t, 176.0, 36.0, .SkillPage(.Picker { pick:.Some(.MarketSort) }))
             }

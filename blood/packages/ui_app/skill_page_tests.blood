@@ -110,7 +110,7 @@ test "skill-page-ui-desktop: real settings navigation renders scope, search, sec
     assert h.speak("$page/body/toolbar/actions/add/action").contains("Add skill")
     assert h.speak("$page/body/toolbar/actions/import/action").contains("Import external skills")
     assert h.speak("$page/body/toolbar/actions/refresh/action").contains("Refresh skills")
-    assert h.find("$page/body/search/query/edit").is_some()
+    assert h.find("$page/body/search/query/search-input/edit").is_some()
     assert h.find("$page/body/search/filter/control/action").is_some()
     assert h.find("$page/body/reload-note").is_some() && h.find("$page/body/disable-note").is_some()
     // Sections: Browser (plugin group), Shared, Cedar Code.
@@ -127,7 +127,7 @@ test "skill-page-ui-desktop: real settings navigation renders scope, search, sec
     // Linked row is not labeled Already imported.
     assert h.find("$page/body/section/#2/rows/row/#1/info/line/imported").is_none()
     // Search narrows rows to the localized plugin copy and description.
-    let search = "$page/body/search/query/edit"
+    let search = "$page/body/search/query/search-input/edit"
     h.input(.Focus(hero.scene.id(search)))
     h.input(.Commit { text: "in-app Browser MCP" })
     h.redraw()
@@ -333,7 +333,7 @@ test "skill-page-ui-import-marketplace: modals send exact payloads and report fa
     assert h.find("$market/metrics/metric/#0/value").is_some()
     assert h.find("$market/list/skills/skill/#0/info/line/name").is_some()
     assert h.speak("$market/list/skills/skill/#0/install/action").contains("Install")
-    let search = "$market/filters/query/edit"
+    let search = "$market/filters/query/search-input/edit"
     h.input(.Focus(hero.scene.id(search)))
     h.input(.Commit { text: "find" })
     h.redraw()

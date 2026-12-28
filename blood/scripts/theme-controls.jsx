@@ -4,6 +4,12 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Button } from "../../src/renderer/components/common/Button";
 import { Plus } from "lucide-react";
+import { Checkbox, SearchField } from "@heroui/react";
+import { i18n } from "@lingui/core";
+import { I18nProvider } from "@lingui/react";
+import { TextArea } from "../../src/renderer/components/common/TextArea";
+import { Select } from "../../src/renderer/components/common/Select";
+export { resetAdaptiveLayoutForTest } from "../../src/renderer/adaptiveLayout";
 import { IconButton, iconButtonClass } from "../../src/renderer/components/common/IconButton";
 import { ContentSurface } from "../../src/renderer/components/common/ContentSurface";
 import { InlineAlert } from "../../src/renderer/components/common/InlineAlert";
@@ -13,6 +19,7 @@ import { ToggleSwitch } from "../../src/renderer/components/common/ToggleSwitch"
 export { applyAppearancePreferences } from "../../src/renderer/theme/applyAppearancePrefs";
 
 export function mountControls(element) {
+  i18n.loadAndActivate({ locale: "en", messages: {} });
   const view = createRoot(element);
   flushSync(() =>
     view.render(
@@ -57,6 +64,7 @@ export function mountControls(element) {
         </Button>
         <Button variant="danger">Remove</Button>
         <Button variant="tertiary" className="form-field">
+          <Plus />
           Folder
         </Button>
         <div className="m-thread-compose-dock">
@@ -95,6 +103,31 @@ export function mountControls(element) {
             action="Retry"
           />
         ))}
+        <div className="text-sm" data-probe-form="">
+          <SearchField aria-label="Search">
+            <SearchField.Group>
+              <SearchField.SearchIcon />
+              <SearchField.Input placeholder="Search…" />
+              <SearchField.ClearButton aria-label="Clear" />
+            </SearchField.Group>
+          </SearchField>
+          <TextArea rows={3} autoSize={false} aria-label="Description" placeholder="Description" />
+          <I18nProvider i18n={i18n}>
+            <Select
+              value="choice"
+              onChange={() => {}}
+              options={[{ id: "choice", label: "Choice" }]}
+            />
+          </I18nProvider>
+          <Checkbox aria-label="Toggle option">
+            <Checkbox.Content className="w-full min-w-0 items-center gap-3">
+              <Checkbox.Control className="shrink-0 border border-[var(--hairline-strong)] bg-surface-secondary shadow-none">
+                <Checkbox.Indicator />
+              </Checkbox.Control>
+              <span>Toggle option</span>
+            </Checkbox.Content>
+          </Checkbox>
+        </div>
         <ToggleSwitch aria-label="Toggle" />
       </>,
     ),
@@ -130,6 +163,17 @@ export function mountControls(element) {
     track: get(".switch__control"),
     thumb: get(".switch__thumb"),
     switchNode: get(".switch"),
+    searchGroup: get('[data-slot="search-field-group"]'),
+    searchIcon: get('[data-slot="search-field-search-icon"]'),
+    searchEdit: get('[data-slot="search-field-input"]'),
+    searchClear: get('[data-slot="search-field-clear-button"]'),
+    area: get('[data-slot="textarea"]'),
+    checkbox: get('[data-slot="checkbox-content"]'),
+    checkboxTrack: get('[data-slot="checkbox-control"]'),
+    trigger: get('[data-slot="select-trigger"]'),
+    selectValue: get('[data-slot="select-value"]'),
+    chevron: get('[data-slot="select-default-indicator"]'),
+    pickerGlyph: get(".form-field svg"),
     ghost: get(".button--ghost"),
     picker: get(".form-field"),
     danger: get(".button--danger"),

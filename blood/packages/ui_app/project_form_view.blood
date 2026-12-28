@@ -105,7 +105,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             let placeholder=s.catalog.text(if cloning {"repository"} else {"New project"})
             dialog_field(mut v,"name",name,colors) {mut v=>
                 let edit=v.scope_id().child("edit").child("edit")
-                hero.input(mut v,"edit",name,form.name,field,hero.Input {disabled:busy}) {move value=>.ProjectForm(.Name(move value))}
+                app_input(s,mut v,"edit",name,form.name,field,hero.Input {disabled:busy}) {move value=>.ProjectForm(.Name(move value))}
                 dialog_control_size(s,mut v,"edit","edit",.Md)
                 if form.name.is_empty() {label_control(mut v,edit,placeholder)}
                 input_enter(mut v,"edit",.ProjectForm(.Submit))

@@ -101,6 +101,12 @@ def fixture(root):
     source = build.replace(source, "            .Runtime(event)=>s.request_event(event,mut cmds)",
                            "            .Kit(action)=>s.kit_on(action,mut cmds)\n            .Runtime(event)=>s.request_event(event,mut cmds)")
     app.write_text(source)
+    # The fixture has its own document, like any new view with a
+    # multiline owner. Keep its dispatch out of the shipping application.
+    docs=ui/"documents.blood"
+    entry="pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {"
+    docs.write_text(build.replace(docs.read_text(),entry,
+        entry+"\n    if !s.kit.spec.scene.is_empty() {return s.kit_document(id,change)}"))
     shutil.copyfile(KIT / "desktop/main.blood", root / "packages/shell_desktop/kit_entry.blood")
     entry = root / "packages/shell_desktop/main.blood"
     entry.write_text(build.replace(entry.read_text(), "        launch() catch {",

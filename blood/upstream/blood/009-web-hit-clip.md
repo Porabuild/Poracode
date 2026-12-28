@@ -14,6 +14,8 @@ The transparent DOM edit target spans its entire canvas field. A clear, pick or 
 
 Draw an input with a 24pt icon button inset at its trailing edge. Click the center of the button, click the adjacent input and repeat with RTL and a partially clipped field. Inspect the active control id each time.
 
+Repeat with a 16pt trailing resize grip on a multiline field. Drag vertically, release, and type into the same field. Only a pointer in the lower trailing corner may resize. Confirm that selection, line breaks and emoji in the field survive the gesture.
+
 ## Proposed fix
 
 Project the effective edit hit region, including covered rectangles, into the frame ABI. Clip the transparent input without shifting text or selection. Distinguish overlaid layers from ordinary siblings.

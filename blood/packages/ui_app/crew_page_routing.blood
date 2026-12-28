@@ -230,7 +230,7 @@ priv fn crp_tag_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, entry
         v.row("add", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
             let draft = s.crew_page.routing.tag_draft.clone()
             v.col("input", ui.Box { w: .Fill }) { mut v =>
-                hero.input(mut v, "tag-input", s.catalog.text("Add tag"), draft.clone(), t,
+                app_input(s,mut v, "tag-input", s.catalog.text("Add tag"), draft.clone(), t,
                     hero.Input { size: .Sm, disabled: busy || !can_private }) { move value =>
                     .CrewPage(.RoutingTagDraft { value: move value })
                 }
@@ -385,7 +385,7 @@ priv fn crp_filter_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, wid
         v.row("search-row", ui.Box { w: .Fill, h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             hero.hero_icon(mut v, "icon", .Search, 14.0, t.muted, "")
             v.col("field", ui.Box { w: .Fill }) { mut v =>
-                hero.input(mut v, "search", s.catalog.text("Search models"), routing.filter_query.clone(), t,
+                app_input(s,mut v, "search", s.catalog.text("Search models"), routing.filter_query.clone(), t,
                     hero.Input { size: .Sm }) { move value =>
                     .CrewPage(.RoutingFilterQuery { value: move value })
                 }

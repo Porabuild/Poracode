@@ -333,12 +333,7 @@ pub fn Model.crew_page_action(mut s: Model, action: CrewPageAction) {
         .RoutingRemoveOverride { index } => {
             let _ = s.crew_page.routing.remove_override(mut s.connection, index)
         }
-        .RoutingGuideChange { change } => {
-            if s.crew_page.guide_doc.apply(change) {
-                let value = s.crew_page.guide_doc.value().to_owned()
-                s.crew_page.routing.set_guide_draft(value.clone())
-            }
-        }
+        .RoutingGuideChange { change } => {let _=s.guide_text(change)}
         .RoutingGuideCommit => {
             let _ = s.crew_page.routing.commit_guide(mut s.connection)
         }

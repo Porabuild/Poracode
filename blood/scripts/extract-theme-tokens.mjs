@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildSync } from "esbuild";
+import { renderBundle } from "./renderer-probes.mjs";
 import { chromium } from "playwright";
 import postcss from "postcss";
 
@@ -39,17 +39,12 @@ export async function rendererStyles() {
 
 // Use the same function that writes --hairline-*, density and font stacks
 // in the renderer. The settings import in that module is type-only.
-function preferencesScript() {
-  return buildSync({
-    entryPoints: [join(bloodRoot, "scripts", "theme-controls.jsx")],
-    jsx: "automatic",
-    define: { "process.env.NODE_ENV": JSON.stringify("production") },
-    bundle: true,
-    platform: "browser",
-    format: "iife",
-    globalName: "rendererAppearance",
-    write: false,
-  }).outputFiles[0].text;
+async function preferencesScript() {
+  const script = await renderBundle(
+    join(bloodRoot, "scripts", "theme-controls.jsx"),
+    "rendererAppearance",
+  );
+  return new TextDecoder().decode(script);
 }
 
 async function setup(page, css) {
@@ -69,7 +64,7 @@ async function setup(page, css) {
   });
   await page.goto("https://theme.test/index.html");
   await page.addStyleTag({ content: css });
-  await page.addScriptTag({ content: preferencesScript() });
+  await page.addScriptTag({ content: await preferencesScript() });
   await page.evaluate(async () => {
     await document.fonts.load('14px "Geist"');
     await document.fonts.ready;
@@ -78,6 +73,7 @@ async function setup(page, css) {
 }
 
 function extract({ display, theme, densities: steps, assets }) {
+  window.rendererAppearance.resetAdaptiveLayoutForTest();
   const root = document.documentElement;
   const compact = display === "MobilePwa";
   const native = display === "Electron";
@@ -265,7 +261,7 @@ function extract({ display, theme, densities: steps, assets }) {
   const live = window.rendererAppearance.mountControls(element("div"));
   const { buttons: controls, switchNode, track, thumb, ghost, danger, picker } = live;
   const type = (node) => {
-    node.textContent = "Ab";
+    if (!node.hasChildNodes() && !node.matches("input,textarea")) node.textContent = "Ab";
     const computed = getComputedStyle(node);
     const line =
       computed.lineHeight === "normal"
@@ -285,6 +281,24 @@ function extract({ display, theme, densities: steps, assets }) {
   color["switch-track"] = token("switch-control-bg", switchNode);
   color["switch-track-hover"] = token("switch-control-bg-hover", switchNode);
   color["switch-thumb"] = paint(getComputedStyle(thumb).backgroundColor);
+  color["search-placeholder"] = paint(getComputedStyle(live.searchEdit, "::placeholder").color);
+  color["search-glyph"] = paint(getComputedStyle(live.searchIcon).color);
+  color["trigger-glyph"] = paint(getComputedStyle(live.chevron).color);
+  color["checkbox-edge"] = paint(getComputedStyle(live.checkboxTrack).borderColor);
+  color["checkbox-fill"] = paint(getComputedStyle(live.checkboxTrack).backgroundColor);
+  for (const [state, attr] of [
+    ["hover", "data-hovered"],
+    ["active", "data-focused"],
+  ]) {
+    const probe = live.inputs[1].cloneNode();
+    probe.style.transition = "none";
+    probe.setAttribute(attr, "true");
+    live.inputs[1].parentNode.append(probe);
+    const fieldStyle = getComputedStyle(probe);
+    color["field-edge-" + state] = paint(fieldStyle.borderColor);
+    color["field-fill-" + state] = paint(fieldStyle.backgroundColor);
+    probe.remove();
+  }
   for (const key of ["button-bg", "button-bg-hover", "button-bg-pressed", "button-fg"]) {
     color["picker-" + key] = token(key, picker);
     color["danger-" + key] = token(key, danger);
@@ -308,6 +322,18 @@ function extract({ display, theme, densities: steps, assets }) {
   for (const density of steps) {
     applied(density, 100);
     const item = getComputedStyle(row);
+    const search = live.searchGroup.getBoundingClientRect();
+    const searchEdit = live.searchEdit.getBoundingClientRect();
+    const searchGlyph = live.searchIcon.getBoundingClientRect();
+    const trigger = live.trigger.getBoundingClientRect();
+    const chevron = live.chevron.getBoundingClientRect();
+    const toggle = track.getBoundingClientRect();
+    const check = getComputedStyle(live.checkboxTrack);
+    const area = getComputedStyle(live.area);
+    textSamples.form_input = live.inputs[1];
+    textSamples.form_search = live.searchEdit;
+    textSamples.form_area = live.area;
+    textSamples.form_select = live.selectValue;
     const metrics = {
       disabled_opacity: Number(getComputedStyle(live.disabled).opacity),
       composer_control_height: px(getComputedStyle(live.composer).height),
@@ -318,7 +344,33 @@ function extract({ display, theme, densities: steps, assets }) {
       switch_thumb_width: thumb.getBoundingClientRect().width,
       switch_thumb_height: thumb.getBoundingClientRect().height,
       switch_width: track.getBoundingClientRect().width,
-      switch_height: track.getBoundingClientRect().height,
+      switch_height: toggle.height,
+      switch_thumb_inset: (toggle.height - thumb.getBoundingClientRect().height) / 2,
+      checkbox_side: px(check.width),
+      checkbox_radius: px(check.borderTopLeftRadius),
+      checkbox_border: px(check.borderLeftWidth),
+      checkbox_row_height: live.checkbox.getBoundingClientRect().height,
+      checkbox_gap: px(getComputedStyle(live.checkbox).columnGap),
+      input_border: px(getComputedStyle(live.inputs[1]).borderTopWidth),
+      search_height: search.height,
+      search_overflow: Math.max(0, search.top - searchEdit.top),
+      search_leading: searchEdit.left - search.left,
+      search_end: search.right - searchEdit.right,
+      search_inset: px(getComputedStyle(live.searchEdit).paddingLeft),
+      search_icon_side: searchGlyph.width,
+      search_icon_start: searchGlyph.left - search.left,
+      search_clear_side: px(getComputedStyle(live.searchClear).width),
+      area_px: px(area.paddingLeft),
+      area_py: px(area.paddingTop),
+      area_min_height: px(area.minHeight),
+      area_grip_size: px(area.paddingTop) + px(area.paddingBottom),
+      trigger_height: trigger.height,
+      trigger_inset: px(getComputedStyle(live.trigger).paddingLeft),
+      trigger_top: px(getComputedStyle(live.trigger).paddingTop),
+      trigger_trailing: px(getComputedStyle(live.trigger).paddingRight),
+      trigger_glyph_side: chevron.width,
+      trigger_glyph_end: trigger.right - chevron.right,
+      picker_glyph_side: live.pickerGlyph.getBoundingClientRect().width,
       settings_section_gap: px(getComputedStyle(settingsSection).rowGap),
       settings_row_px: px(item.paddingLeft),
       settings_row_py: px(item.paddingTop),
@@ -402,6 +454,12 @@ function extract({ display, theme, densities: steps, assets }) {
   return { color, containers, contrast, avatars, series };
 }
 
+function responsiveControl(key) {
+  return /^(?:(?:button|input)_(?:sm|md|lg)_height|icon_(?:sm|md|lg)_width|form_(?:input|search|area|select)|search_(?:height|overflow)|trigger_(?:height|top|glyph_side|glyph_end)|picker_glyph_side)$/u.test(
+    key,
+  );
+}
+
 export async function collectRendererTokens() {
   const css = await rendererStyles();
   const assets = await authoredPaint();
@@ -440,27 +498,29 @@ export async function collectRendererTokens() {
         rows.push({ display, theme, ...data });
       }
     }
-    // A native window responds to md: sizing at phone width without
-    // activating the compact web rules. Measure that cascade independently.
-    await page.setViewportSize({ width: 390, height: 844 });
+    // Native windows preserve the desktop shell. The small and medium
+    // CSS breakpoints still act independently on type and hit geometry.
     for (const theme of modes) {
       await page.emulateMedia({ colorScheme: theme });
-      const { containers } = await page.evaluate(extract, {
-        display: "Electron",
-        theme,
-        densities,
-        assets,
-      });
+      const measure = async (display, width) => {
+        await page.setViewportSize({ width, height: 844 });
+        return (await page.evaluate(extract, { display, theme, densities, assets })).containers;
+      };
+      const narrow = await measure("Electron", 390);
+      const medium = await measure("Electron", 640);
+      const widePhone = await measure("MobilePwa", 640);
       for (const row of rows.filter((entry) => entry.theme === theme)) {
         for (const density of densities) {
-          const nativeMetrics = containers[density].metrics;
-          for (const size of ["sm", "md", "lg"]) {
-            for (const key of [
-              "button_" + size + "_height",
-              "icon_" + size + "_width",
-              "input_" + size + "_height",
-            ]) {
-              row.containers[density].metrics["narrow_" + key] = nativeMetrics[key];
+          const values = row.containers[density];
+          for (const [name, source] of [
+            ["narrow", narrow],
+            ["medium", row.display === "MobilePwa" ? widePhone : medium],
+          ]) {
+            for (const section of ["metrics", "types"]) {
+              const data = source[density][section];
+              for (const key of Object.keys(data)) {
+                if (responsiveControl(key)) values[section][name + "_" + key] = data[key];
+              }
             }
           }
         }
@@ -676,6 +736,21 @@ export function bloodSource(rows) {
     "}",
     "",
   );
+  const responsive = [...Object.keys(metrics), ...Object.keys(types)].filter(responsiveControl);
+  lines.push(
+    "/// Select the measured form controls without changing the enclosing shell.",
+    "pub fn control_metrics(surface:ThemeSurface,width:f32,density:str) -> ThemeMetrics {",
+    "    let m=theme_metrics(surface,density)",
+    "    if width>=768.0 {return m}",
+    "    if width>=640.0 {",
+    ...responsive.map((k) => "        m." + k + "=m.medium_" + k),
+    "    } else if surface!=.MobilePwa {",
+    ...responsive.map((k) => "        m." + k + "=m.narrow_" + k),
+    "    }",
+    "    m",
+    "}",
+    "",
+  );
   const { avatars, series } = rows[0];
   lines.push(
     "pub fn profile_avatar_palette() -> Vec<str> {",
@@ -713,6 +788,7 @@ export function bootStyles(rows) {
     for (const key of ["content-background", "foreground", "field-placeholder", "syntax-text"]) {
       lines.push(indent + "  --" + key + ": #" + color[key].slice(0, 6) + ";");
     }
+    lines.push(indent + "  --search-placeholder: #" + color["search-placeholder"] + ";");
     const names = ["hairline-soft", "hairline", "hairline-strong"];
     for (const [i, alpha] of contrast[20].entries()) {
       lines.push(
@@ -725,13 +801,33 @@ export function bootStyles(rows) {
       );
     }
     const type = containers.default.types;
-    for (const key of ["text_xs", "text_sm", "text_base"]) {
+    for (const key of [
+      "text_xs",
+      "text_sm",
+      "text_base",
+      "form_area",
+      "form_search",
+      "form_input",
+    ]) {
       const prefix = indent + "  --" + ident(key).replaceAll("_", "-");
       lines.push(prefix + ": " + type[key].size + "px;");
       lines.push(prefix + "--line-height: " + type[key].line_height + "px;");
     }
     lines.push(indent + "}");
-    if (compact) lines.push("}");
+    if (compact) {
+      lines.push("}");
+      lines.push(
+        "@media (640px <= width < 768px) {",
+        theme === "dark" ? "  :root {" : "  :root.light {",
+      );
+      for (const key of ["form_area", "form_search", "form_input"]) {
+        const prefix = "    --" + ident(key).replaceAll("_", "-");
+        const mid = type["medium_" + key];
+        lines.push(prefix + ": " + mid.size + "px;");
+        lines.push(prefix + "--line-height: " + mid.line_height + "px;");
+      }
+      lines.push("  }", "}");
+    }
   }
   return lines.join("\n") + "\n";
 }

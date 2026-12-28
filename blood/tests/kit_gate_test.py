@@ -47,6 +47,32 @@ class KitGateTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 kit.verify_receipt_data(doc,self.registry,"inputs")
 
+    def test_original_state_diagnostics_require_identical_pictures_and_do_not_apply_to_blood(self):
+        import tempfile
+        prefix=b"\x89PNG\r\n\x1a\n"+bytes(4)+b"IHDR"+bytes([0,0,0,1,0,0,0,1])
+        failures={"PRESS_DISTINCT_FROM_HOVER"}
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)
+            rest=folder/"rest.png"
+            for name in ("rest","hover","pressed"):
+                (folder/(name+".png")).write_bytes(prefix)
+            record={"source":"ref","referenceIssue":"switch-identical-press"}
+            verify=lambda:kit.verify_unchanged_response(folder,"kit-inputs","Enable alerts",failures,record,rest)
+            verify()
+            (folder/"pressed.png").write_bytes(prefix+b"changed")
+            with self.assertRaises(ValueError):
+                verify()
+            (folder/"pressed.png").write_bytes(prefix)
+            record["source"]="blood"
+            with self.assertRaises(ValueError):
+                verify()
+            record["source"]="ref"
+            failures.add("MOUSE_FOCUS_RING_LEAK")
+            with self.assertRaises(ValueError):
+                verify()
+        with self.assertRaises(ValueError):
+            kit.original_response("kit-inputs","Name",{"DISABLED_SILENCE"})
+
     def test_interactions_are_required_per_owner(self):
         for field in ("stateChecks","comparedControls"):
             doc=copy.deepcopy(self.snapshot)

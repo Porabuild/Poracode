@@ -204,11 +204,14 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Them
     let h=if usage is .Icon(options) {icon_material(s,t,options,false).side}
         else if usage==.Composer && compact(s.surface,v.width()) {m.composer_control_height}
         else {shared_button_height(s,v.width(),spec.size)}
-    let (inset,gap,glyph,margin)=match spec.size {
+    let (inset,gap,regular_glyph,margin)=match spec.size {
         .Sm=>(m.button_sm_inset,m.button_sm_gap,m.glyph_sm_side,m.glyph_sm_margin)
         .Md=>(m.button_md_inset,m.button_md_gap,m.glyph_md_side,m.glyph_md_margin)
         .Lg=>(m.button_lg_inset,m.button_lg_gap,m.glyph_lg_side,m.glyph_lg_margin)
     }
+    let glyph=if usage==.Field && spec.icon.is_some() {
+        m.picker_glyph_side
+    } else {regular_glyph}
     let with_icon=spec.pending || spec.icon.is_some()
     let only=spec.icon_only && with_icon
     let separation=if usage==.Tight {m.tight_gap} else {gap}
@@ -258,6 +261,10 @@ pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Them
         let face=v.decl.font[leaf]
         let extent=advance(s,mut v,label,face)+separation
         v.decl.justify[n]=.Center
+        if usage==.Field && v.decl.find(id.child("mark").child("icon")) is .Some(icon) {
+            v.decl.w[icon.to_u64()]=.Fixed(glyph)
+            v.decl.h[icon.to_u64()]=.Fixed(glyph)
+        }
         v.decl.pad[n]=if spec.trailing {ui.Insets {left:extent}} else {ui.Insets {right:extent}}
     }
 }
@@ -399,10 +406,364 @@ priv fn switch_theme(s: Model, t: hero.theme.Theme) -> hero.theme.Theme {
     }
 }
 
-// UPSTREAM(bloodheroui/control-sizing): app_switch centralizes size and appearance pending independent track dimensions.
+/// Use the actual layout surface. A narrow Electron window keeps its
+/// desktop input rules even at the same width as the compact browser.
+priv fn input_height(s:Model,width:f32,size:hero.core.Size) -> f32 {
+    let m=control_metrics(s,width)
+    match size {.Sm=>m.input_sm_height,.Md=>m.input_md_height,.Lg=>m.input_lg_height}
+}
+
+priv fn control_height_at(mut v:ui.View<Msg>,id:ui.Id,height:f32) {
+    if v.decl.find(id) is .Some(i) {v.decl.h[i.to_u64()]=.Fixed(height)}
+}
+
+priv fn field_surface(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,font:f32) -> hero.theme.Theme {
+    let m=s.appearance_ui.css.metrics
+    let base=control_ground(mut v,t.background)
+    let field=css_over(base,t.field)
+    hero.theme.Theme {
+        font_sm:font,surface:base,field,field_border:css_over(field,t.field_border),
+        field_border_width:m.input_border,..t
+    }
+}
+
+/// Preserve HeroUI's editor, selection, clear affordance and validation.
+/// A transparent rest hairline reserves the same geometry for hover and
+/// keyboard focus. Update the declaration's slot without changing peers.
+// UPSTREAM(bloodheroui/control-sizing): field_material applies measured input pitch and padding without replacing the edit owner.
+priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:hero.theme.Theme,spec:hero.Input,
+    inset:ui.Insets,height:f32,plain:bool=false) {
+    let .Some(index)=v.decl.find(id) else {return}
+    let i=index.to_u64()
+    let p=s.appearance_ui.css.paint
+    let m=s.appearance_ui.css.metrics
+    let style=v.decl.styles[v.decl.style[i].to_u64()]
+    style.shadow_alpha=0.0
+    style.shadow_blur=0.0
+    style.shadow_dy=0.0
+    style.pad=inset
+    if !spec.invalid {
+        let fill=if spec.secondary {css_over(t.surface,t.fill)} else {t.field}
+        style.bg=.Some(hero.ink(fill))
+        style.hover_bg=style.bg
+        style.pressed_bg=style.bg
+        let edge=if plain || spec.disabled {fill} else {css_over(fill,hero.core.rgba32(p.field_edge_hover))}
+        style.border=.Some(hero.ink(fill))
+        style.hover_border=.Some(hero.ink(edge))
+        style.pressed_border=.Some(hero.ink(if spec.disabled || plain {fill} else {css_over(fill,t.focus)}))
+        style.border_w=if plain {0.0} else {m.card_border}
+        style.focus_for=ui.Id.none()
+    }
+    v.decl.pad[i]=inset
+    v.decl.h[i]=.Fixed(height)
+    v.decl.style[i]=v.decl.intern_style(index,style)
+}
+
+pub fn app_input(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,
+    spec:hero.Input,send:(move str)->Msg) {
+    let width=v.width()
+    let m=control_metrics(s,width)
+    let font=m.form_input
+    let theme=field_surface(s,mut v,t,font.size)
+    let h=input_height(s,width,spec.size)
+    let base=v.scope_id().child(key)
+    hero.input(mut v,key,label,value,theme,spec,send)
+    control_height_at(mut v,base,h)
+    let id=base.child("edit")
+    if v.decl.find(id) is .Some(index) {
+        let original=v.decl.styles[v.decl.style[index.to_u64()].to_u64()].pad
+        let inset=match spec.size {.Sm=>m.input_sm_inset,.Md=>m.input_md_inset,.Lg=>m.input_lg_inset}
+        let pad=if spec.icon.is_some() || spec.clearable {original} else {ui.Insets.xy(inset,0.0)}
+        let trailing=spec.clearable && !spec.disabled && !value.is_empty()
+        field_material(s,mut v,id,theme,spec,pad,h,trailing)
+        if trailing {field_material(s,mut v,base,theme,spec,ui.Insets.zero(),h)}
+    }
+}
+
+@derive(Copy, Eq)
+pub enum QueryField { Options, PullRequests, Skills, Marketplace }
+
+/// A clear action removes its own button. Restore focus to the edit
+/// owner in the same dispatch, for pointer and keyboard activation.
+pub struct SearchChange {
+    pub value:str
+    pub restore:ui.Id=ui.Id.none()
+}
+
+fn SearchChange.focus(change:SearchChange,mut cmds:ui.Cmds<Msg>) {
+    if !change.restore.is_none() {cmds.focus(change.restore)}
+}
+
+/// The magnifier and clear button live outside the editor hit box. Keep
+/// their slots stable when text appears, clears, or arrives from the host.
+pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme.Theme,
+    spec:hero.Input,hint:str,send:(move SearchChange)->Msg) {
+    let width=v.width()
+    let m=control_metrics(s,width)
+    let p=s.appearance_ui.css.paint
+    let font=m.form_search
+    let h=if spec.size!=.Md {input_height(s,width,spec.size)}
+        else {m.search_height}
+    let ft=field_surface(s,mut v,t,font.size)
+    let placeholder=css_over(ft.field,hero.core.rgba32(p.search_placeholder))
+    let base=v.scope_id().child(key)
+    let id=base.child("search-input").child("edit")
+    let root=ui.Style {bg:.Some(hero.ink(ft.field)),radius:ft.field_radius}
+    v.row(key,ui.Box {w:spec.width,h:.Fixed(h),align:.Center,style:v.style(root)}) {mut v=>
+        v.row("leading",ui.Box {w:.Fixed(m.search_leading),h:.Fill,align:.Center,justify:.End,
+            pad:ui.Insets {left:m.search_icon_start}}) {mut v=>
+            v.decorative()
+            hero.hero_icon(mut v,"icon",.Search,m.search_icon_side,hero.core.rgba32(p.search_glyph),"")
+        }
+        let editor=hero.theme.Theme {field_placeholder:placeholder,field_radius:0.0,..ft}
+        let config=hero.Input {width:.Fill,icon:.None,clearable:false,..spec}
+        hero.input(mut v,"search-input",label,value,editor,config) {move next=>send(SearchChange {value:move next})}
+        control_height_at(mut v,base.child("search-input"),h)
+        // The clipped search input can extend above its 36px group when
+        // narrow. Keep its painted baseline aligned with the visible hit.
+        let overflow=m.search_overflow
+        let inset=ui.Insets {left:m.search_inset,right:m.search_inset,bottom:overflow}
+        field_material(s,mut v,id,editor,config,inset,h)
+        // UPSTREAM(bloodheroui/composite-labels): app_search changes only the empty display hint and preserves the persistent field label.
+        if value.is_empty() && !hint.is_empty() && label!=hint {label_control(mut v,id,hint)}
+        if !spec.disabled && !value.is_empty() {v.on_key(.Escape,ui.Mods {},send(SearchChange {value:"",restore:id}))}
+        v.row("trailing",ui.Box {w:.Fixed(m.search_end),h:.Fill,align:.Center}) {mut v=>
+            if !spec.disabled && !value.is_empty() {
+                icon_button(s,mut v,"clear",s.catalog.text("Clear search"),.X,ft,send(SearchChange {value:"",restore:id}),
+                    IconOptions {size:.Xs,tone:.Muted})
+            }
+        }
+    }
+}
+
+/// A drag belongs to a mounted field, independently of its document.
+@derive(Copy)
+pub struct AreaSize {
+    pub owner:ui.Id
+    pub current:f32
+    pub start:f32
+    pub origin:f32
+    pub active:bool=false
+}
+
+fn Model.resize_area(mut s:Model,id:ui.Id,kind:ui.DragKind,y:f32,initial:f32) {
+    if !initial.is_finite() || !y.is_finite() {return}
+    let hit=s.area_sizes.len()
+    for i in 0..hit {if s.area_sizes[i].owner==id {hit=i;break}}
+    if kind==.Start {
+        let next=AreaSize {owner:id,current:initial,start:initial,origin:y,active:true}
+        if hit==s.area_sizes.len() {s.area_sizes.push(next)} else {s.area_sizes[hit]=next}
+        return
+    }
+    if hit==s.area_sizes.len() || !s.area_sizes[hit].active {return}
+    let anchor=s.area_sizes[hit].start
+    let height=anchor+y-s.area_sizes[hit].origin
+    s.area_sizes[hit].current=if kind==.Cancel {anchor}
+        else {std.f32.max(s.appearance_ui.css.metrics.area_min_height,height)}
+    s.area_sizes[hit].active=kind==.Move
+}
+
+priv fn resize_gesture(s:Model,id:ui.Id,ev:ui.InputEvent) -> Option<ui.DragKind> {
+    let edge=s.appearance_ui.css.metrics.area_grip_size
+    if ev.kind is .Down {button:.Left,..} && ev.x>=ev.rect.w-edge && ev.y>=ev.rect.h-edge {
+        return .Some(.Start)
+    }
+    if !(s.area_sizes.any {extent=>extent.active && extent.owner==id}) {return .None}
+    match ev.kind {
+        .Move=>.Some(.Move)
+        .Up {..}=>.Some(.End)
+        .Cancel | .Blur=>.Some(.Cancel)
+        _=>.None
+    }
+}
+
+priv fn area_grip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let metric=s.appearance_ui.css.metrics
+    let size=metric.area_grip_size
+    v.row("resize",ui.Box {w:.Fill,h:.Fill,align:.End,justify:.End}) {mut v=>
+        v.canvas_static("grip",ui.Size {w:size,h:size}) {mut ctx=>
+            let pen=ui.canvas.StrokeStyle {width:metric.card_border,ink:hero.ink(t.field_placeholder)}
+            let edge=size-2.5*metric.card_border
+            for n in [2.0f32,1.0] {
+                let from=size-metric.unit*n
+                ctx.line(ui.canvas.Pt.new(edge,from),ui.canvas.Pt.new(from,edge),pen)
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// Stable field identity is separate from the text revision. Changing
+/// the record resets its resize state and rejects late browser edits.
+@derive(Copy)
+pub struct AreaOptions {
+    pub rows:u64=3
+    pub stamp:Option<u64>=.None
+    pub mono:bool=false
+    pub commit_blur:bool=false
+    pub input:hero.Input=hero.Input {}
+}
+
+pub fn app_area(s:Model,mut v:ui.View<Msg>,key:str,label:str,area:hero.TextAreaState,
+    t:hero.theme.Theme,options:AreaOptions,send:(move ui.FieldChange)->Msg) {
+    let m=control_metrics(s,v.width())
+    let spec=options.input
+    let font=if spec.size==.Sm && !s.appearance_ui.phone && v.width()>=640.0 {m.text_xs} else {m.form_area}
+    let group=v.scope_id().child(key)
+    let id=if options.stamp is .Some(stamp) {group.index(stamp).child("field")} else {group.child("field")}
+    let h=std.f32.max(m.area_min_height,options.rows.to_f32()*font.line_height+2.0*m.area_py)
+    for size in s.area_sizes {if size.owner==id {h=std.f32.max(size.current,m.area_min_height);break}}
+    let theme=field_surface(s,mut v,t,font.size)
+    let box=ui.Box {w:spec.width,h:.Fixed(h)}
+    let start=if options.stamp is .Some(stamp) {v.open_stack_at(key,stamp,box)} else {v.open_stack(key,box)}
+    // The text area is the single keyboard, IME and resize owner.
+    // A separate decorative drag node still enters Blood's Tab cycle.
+    // UPSTREAM(bloodheroui/textarea-events): app_area offers corner gestures and blur to the field before the built-in editor consumes its input.
+    let resize=if !spec.disabled && v.input_request is .Some(request) && request.key==id.bits {
+        resize_gesture(s,id,request.event)
+    } else {Option<ui.DragKind>.None}
+    let blur=options.commit_blur && !spec.disabled && v.input_request is .Some(request) &&
+        request.key==id.bits && (request.event.kind is .Blur)
+    let pending:Option<ui.engine.InputRequest>=if resize.is_some() || blur {v.input_request.take()} else {.None}
+    hero.text_area(mut v,"field",label,area,h,theme,hero.Input {width:.Fill,..spec},send)
+    if pending.is_some() {
+        v.input_request=move pending
+        v.on_input {move ev=>
+            if resize is .Some(gesture) {
+                return .Send(.AreaSize {owner:id,kind:gesture,y:ev.rect.y+ev.y,initial:h})
+            }
+            .Send(.CommitArea(id))
+        }
+    }
+    field_material(s,mut v,id,theme,spec,ui.Insets.xy(m.area_px,m.area_py),h)
+    if options.mono && v.decl.find(id) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.font=ui.Font {size_pt:font.size,line_height:font.line_height,face:ui.FACE_MONO,explicit_face:true}
+        v.decl.font[i]=style.font
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
+    if !spec.disabled {area_grip(s,mut v,t)}
+    v.end(start)
+}
+
+/// The selected item and the indicator are both inside the same control.
+/// HeroUI owns keyboard traversal, expansion, selection and dismissal.
+pub fn app_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.PickerState,
+    t:hero.theme.Theme,spec:hero.Picker,send:(move hero.PickerEvent)->Msg) {
+    let m=control_metrics(s,v.width())
+    let font=m.form_select
+    let h=m.trigger_height
+    let offset=m.trigger_glyph_end
+    let ft=field_surface(s,mut v,t,font.size)
+    let theme=hero.theme.Theme {muted:hero.core.rgba32(s.appearance_ui.css.paint.trigger_glyph),..ft}
+    let base=v.scope_id().child(key)
+    let control=base.child("field").child("control")
+    hero.select(mut v,key,label,picker,theme,spec,send)
+    control_height_at(mut v,base,h)
+    control_height_at(mut v,control,h)
+    let remaining=std.f32.max(0.0,h-2.0*m.trigger_top-font.line_height)
+    let pad=ui.Insets {left:m.trigger_inset,right:m.trigger_trailing,bottom:remaining}
+    field_material(s,mut v,control.child("action"),theme,hero.Input {disabled:spec.disabled,invalid:spec.invalid},pad,h)
+    if v.decl.find(control.child("icon")) is .Some(icon) {
+        v.decl.pad[icon.to_u64()]=ui.Insets {right:offset}
+    }
+}
+
+// UPSTREAM(bloodheroui/control-sizing): app_switch measures the thumb inset and track separately from its keyboard and pointer owner.
 priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked: bool,
     t: hero.theme.Theme, spec: hero.Choice, move change: Msg) {
+    let m=control_metrics(s,v.width())
+    let id=v.scope_id().child(key)
     hero.switch(mut v, key, label, checked, switch_theme(s, t), spec, move change)
+    let track=id.child("indicator").child("track")
+    let .Some(index)=v.decl.find(track) else {return}
+    let i=index.to_u64()
+    let style=v.decl.styles[v.decl.style[i].to_u64()]
+    style.radius=m.switch_height*0.5
+    style.corners=.Capsule
+    if spec.compact && !spec.disabled && !spec.invalid && v.decl.find(id.child("action")) is .Some(action) {
+        // The entire track is the compact action. Paint its material on
+        // that action so the thumb stays above pointer and focus feedback.
+        let a=action.to_u64()
+        let hit=v.decl.styles[v.decl.style[a].to_u64()]
+        let track_ink=style.bg??ui.Color.clear()
+        hit.corners=.Capsule
+        hit.radius=m.switch_height*0.5
+        hit.bg=style.bg
+        hit.pressed_bg=style.bg
+        hit.border_w=m.card_border
+        hit.border=.Some(track_ink)
+        hit.pressed_border=.Some(hero.ink(css_over(t.surface,t.focus)))
+        hit.focus_for=ui.Id.none()
+        v.decl.style[a]=v.decl.intern_style(action,hit)
+        style.bg=.Some(ui.Color.clear())
+        style.focus_for=ui.Id.none()
+    }
+    v.decl.style[i]=v.decl.intern_style(index,style)
+    v.decl.h[i]=.Fixed(m.switch_height)
+    v.decl.w[i]=.Fixed(m.switch_width)
+    control_height_at(mut v,id,m.switch_hit_height)
+    if spec.compact {
+        for target in [id,id.child("indicator")] {
+            if v.decl.find(target) is .Some(at) {v.decl.w[at.to_u64()]=.Fixed(m.switch_width)}
+        }
+    }
+    let .Some(thumb)=v.decl.find(track.child("thumb")) else {return}
+    let ix=thumb.to_u64()
+    let paint=v.decl.styles[v.decl.style[ix].to_u64()]
+    paint.shadow_alpha=0.0
+    paint.shadow_blur=0.0
+    paint.shadow_dy=0.0
+    v.decl.style[ix]=v.decl.intern_style(thumb,paint)
+    let stretch=if spec.disabled || !v.is_hovered(id.child("action")) {0.0} else {m.switch_thumb_inset}
+    let width=m.switch_thumb_width+stretch
+    v.decl.w[ix]=.Fixed(width)
+    v.decl.h[ix]=.Fixed(m.switch_thumb_height)
+    let tail=m.switch_width-width-m.switch_thumb_inset
+    let x=v.spring(key,if checked {tail} else {m.switch_thumb_inset},motion.SWIFT)
+    if v.decl.find(track.child("lead")) is .Some(lead) {v.decl.w[lead.to_u64()]=.Fixed(x)}
+}
+
+/// Checkbox.Content owns the entire label row. Compact icon-only
+/// checkboxes keep their own natural width and their accessible label.
+priv fn app_checkbox(s:Model,mut v:ui.View<Msg>,key:str,label:str,checked:bool,t:hero.theme.Theme,
+    spec:hero.Choice,move change:Msg,full_width:bool=false) {
+    let m=control_metrics(s,v.width())
+    let p=s.appearance_ui.css.paint
+    let id=v.scope_id().child(key)
+    let fill=hero.core.rgba32(p.checkbox_fill)
+    let theme=hero.theme.Theme {
+        field:fill,border:css_over(fill,hero.core.rgba32(p.checkbox_edge)),border_width:m.checkbox_border,..t
+    }
+    hero.checkbox(mut v,key,label,checked,theme,spec,move change)
+    control_height_at(mut v,id,m.checkbox_row_height)
+    let indicator=id.child("indicator")
+    if full_width && !spec.compact {
+        for target in [id,indicator] {
+            if v.decl.find(target) is .Some(at) {v.decl.w[at.to_u64()]=.Fill}
+        }
+    }
+    if v.decl.find(indicator.child("track")) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.radius=m.checkbox_radius
+        v.decl.style[i]=v.decl.intern_style(index,style)
+        v.decl.w[i]=.Fixed(m.checkbox_side)
+        v.decl.h[i]=.Fixed(m.checkbox_side)
+    }
+    if !spec.compact && v.decl.find(id.child("action")) is .Some(index) {
+        let i=index.to_u64()
+        let style=v.decl.styles[v.decl.style[i].to_u64()]
+        style.pad.left=m.checkbox_side+m.checkbox_gap
+        if !spec.disabled {
+            let base=control_ground(mut v,t.background)
+            style.pressed_bg=.Some(hero.ink(css_over(base,hero.core.rgba32(p.row_active))))
+            style.radius=m.field_radius
+        }
+        v.decl.pad[i]=style.pad
+        v.decl.style[i]=v.decl.intern_style(index,style)
+    }
 }
 
 /// Validation for an actively edited field is announced immediately.

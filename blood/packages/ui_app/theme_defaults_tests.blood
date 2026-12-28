@@ -144,3 +144,21 @@ test "CSS foundation applies one dimming wash over the whole scene while preserv
         assert !glass_enabled(model) && appearance_remote(model)
     }
 }
+
+test "CSS foundation resolves select and input breakpoints independently from the compact client" {
+    for width in [390.0f32,639.0,640.0,767.0,768.0,1280.0] {
+        let desktop=protocol.control_metrics(.Electron,width,"comfortable")
+        let browser=protocol.control_metrics(if width<768.0 {.MobilePwa} else {.DesktopPwa},width,"comfortable")
+        let size:f32=if width<640.0 {16.0} else {14.0}
+        assert desktop.form_input.size==size && desktop.form_select.size==size
+        assert browser.form_select.size==size
+        if width<640.0 {assert desktop.trigger_height==40.0} else {assert desktop.trigger_height==36.0}
+        if width<768.0 {
+            assert desktop.input_md_height==40.0
+            assert browser.trigger_height==44.0 && browser.input_md_height==44.0 && browser.form_input.size==16.0
+        } else {
+            assert desktop.input_md_height==36.0
+            assert browser.trigger_height==36.0 && browser.input_md_height==36.0 && browser.form_input.size==14.0
+        }
+    }
+}

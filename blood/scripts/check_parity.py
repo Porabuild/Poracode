@@ -127,6 +127,8 @@ def audit_ui_tokens(name, code, label):
             yield f"hand-set theme color in {label}:{line}, use the generated CSS role"
         if name != "controls.blood" and re.search(r"\bhero\.(?:button|pressable)\s*\(", text.partition("//")[0]):
             yield f"raw button in {label}:{line}, use the shared app_button adapter"
+        if name != "controls.blood" and re.search(r"\bhero\.(?:input|search_field|checkbox|switch|select)\s*\(", text.partition("//")[0]):
+            yield f"raw form control in {label}:{line}, use the shared control adapter"
         if re.search(r"UPSTREAM\(bloodheroui/", text) and name not in HERO_ADAPTERS:
             yield f"move the HeroUI workaround at {label}:{line} to a shared adapter"
 

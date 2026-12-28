@@ -113,6 +113,15 @@ pub struct ThemePaint {
     pub switch_track:u32
     pub switch_track_hover:u32
     pub switch_thumb:u32
+    pub search_placeholder:u32
+    pub search_glyph:u32
+    pub trigger_glyph:u32
+    pub checkbox_edge:u32
+    pub checkbox_fill:u32
+    pub field_edge_hover:u32
+    pub field_fill_hover:u32
+    pub field_edge_active:u32
+    pub field_fill_active:u32
     pub picker_button_bg:u32
     pub danger_button_bg:u32
     pub picker_button_bg_hover:u32
@@ -168,6 +177,32 @@ pub struct ThemeMetrics {
     pub switch_thumb_height:f32
     pub switch_width:f32
     pub switch_height:f32
+    pub switch_thumb_inset:f32
+    pub checkbox_side:f32
+    pub checkbox_radius:f32
+    pub checkbox_border:f32
+    pub checkbox_row_height:f32
+    pub checkbox_gap:f32
+    pub input_border:f32
+    pub search_height:f32
+    pub search_overflow:f32
+    pub search_leading:f32
+    pub search_end:f32
+    pub search_inset:f32
+    pub search_icon_side:f32
+    pub search_icon_start:f32
+    pub search_clear_side:f32
+    pub area_px:f32
+    pub area_py:f32
+    pub area_min_height:f32
+    pub area_grip_size:f32
+    pub trigger_height:f32
+    pub trigger_inset:f32
+    pub trigger_top:f32
+    pub trigger_trailing:f32
+    pub trigger_glyph_side:f32
+    pub trigger_glyph_end:f32
+    pub picker_glyph_side:f32
     pub settings_section_gap:f32
     pub settings_row_px:f32
     pub settings_row_py:f32
@@ -234,6 +269,13 @@ pub struct ThemeMetrics {
     pub empty_icon_size:f32
     pub empty_action_margin:f32
     pub empty_description_limit:f32
+    pub narrow_search_height:f32
+    pub narrow_search_overflow:f32
+    pub narrow_trigger_height:f32
+    pub narrow_trigger_top:f32
+    pub narrow_trigger_glyph_side:f32
+    pub narrow_trigger_glyph_end:f32
+    pub narrow_picker_glyph_side:f32
     pub narrow_button_sm_height:f32
     pub narrow_icon_sm_width:f32
     pub narrow_input_sm_height:f32
@@ -243,6 +285,22 @@ pub struct ThemeMetrics {
     pub narrow_button_lg_height:f32
     pub narrow_icon_lg_width:f32
     pub narrow_input_lg_height:f32
+    pub medium_search_height:f32
+    pub medium_search_overflow:f32
+    pub medium_trigger_height:f32
+    pub medium_trigger_top:f32
+    pub medium_trigger_glyph_side:f32
+    pub medium_trigger_glyph_end:f32
+    pub medium_picker_glyph_side:f32
+    pub medium_button_sm_height:f32
+    pub medium_icon_sm_width:f32
+    pub medium_input_sm_height:f32
+    pub medium_button_md_height:f32
+    pub medium_icon_md_width:f32
+    pub medium_input_md_height:f32
+    pub medium_button_lg_height:f32
+    pub medium_icon_lg_width:f32
+    pub medium_input_lg_height:f32
     pub label:ThemeType
     pub description:ThemeType
     pub section:ThemeType
@@ -254,6 +312,10 @@ pub struct ThemeMetrics {
     pub text_lg:ThemeType
     pub text_xl:ThemeType
     pub text_2xl:ThemeType
+    pub form_input:ThemeType
+    pub form_search:ThemeType
+    pub form_area:ThemeType
+    pub form_select:ThemeType
     pub button_sm:ThemeType
     pub button_md:ThemeType
     pub button_lg:ThemeType
@@ -261,6 +323,14 @@ pub struct ThemeMetrics {
     pub alert_compact:ThemeType
     pub empty_title:ThemeType
     pub empty_description:ThemeType
+    pub narrow_form_input:ThemeType
+    pub narrow_form_search:ThemeType
+    pub narrow_form_area:ThemeType
+    pub narrow_form_select:ThemeType
+    pub medium_form_input:ThemeType
+    pub medium_form_search:ThemeType
+    pub medium_form_area:ThemeType
+    pub medium_form_select:ThemeType
 }
 
 pub struct ThemeDefaults {
@@ -377,6 +447,15 @@ priv fn css_paint_0() -> ThemePaint {
         switch_track:0x4A4A50FFu32
         switch_track_hover:0x4A4A50CCu32
         switch_thumb:0xFFFFFFFFu32
+        search_placeholder:0xFAFAFA80u32
+        search_glyph:0x99999CFFu32
+        trigger_glyph:0x99999CFFu32
+        checkbox_edge:0xFAFAFA26u32
+        checkbox_fill:0x1A1A1EFFu32
+        field_edge_hover:0x4C4C4FD8u32
+        field_fill_hover:0xFAFAFA11u32
+        field_edge_active:0x656568D8u32
+        field_fill_active:0xFAFAFA11u32
         picker_button_bg:0xFAFAFA11u32
         danger_button_bg:0xED4A4AFFu32
         picker_button_bg_hover:0xFAFAFA17u32
@@ -522,6 +601,15 @@ priv fn css_paint_1() -> ThemePaint {
         switch_track:0x727275FFu32
         switch_track_hover:0x67676AFFu32
         switch_thumb:0xFFFFFFFFu32
+        search_placeholder:0x18181B80u32
+        search_glyph:0x565659FFu32
+        trigger_glyph:0x565659FFu32
+        checkbox_edge:0x18181B26u32
+        checkbox_fill:0xF0F0F2FFu32
+        field_edge_hover:0xAEAEB2B7u32
+        field_fill_hover:0x18181B13u32
+        field_edge_active:0x8F8F93BCu32
+        field_fill_active:0x18181B13u32
         picker_button_bg:0x18181B13u32
         danger_button_bg:0xB30018FFu32
         picker_button_bg_hover:0x18181B17u32
@@ -667,6 +755,15 @@ priv fn css_paint_2() -> ThemePaint {
         switch_track:0x4A4A50FFu32
         switch_track_hover:0x4A4A50CCu32
         switch_thumb:0xFFFFFFFFu32
+        search_placeholder:0xFAFAFA80u32
+        search_glyph:0x99999CFFu32
+        trigger_glyph:0x99999CFFu32
+        checkbox_edge:0xFAFAFA26u32
+        checkbox_fill:0x1A1A1EFFu32
+        field_edge_hover:0x4C4C4FD8u32
+        field_fill_hover:0xFAFAFA11u32
+        field_edge_active:0x656568D8u32
+        field_fill_active:0xFAFAFA11u32
         picker_button_bg:0xFAFAFA11u32
         danger_button_bg:0xED4A4AFFu32
         picker_button_bg_hover:0xFAFAFA17u32
@@ -812,6 +909,15 @@ priv fn css_paint_3() -> ThemePaint {
         switch_track:0x727275FFu32
         switch_track_hover:0x67676AFFu32
         switch_thumb:0xFFFFFFFFu32
+        search_placeholder:0x18181B80u32
+        search_glyph:0x565659FFu32
+        trigger_glyph:0x565659FFu32
+        checkbox_edge:0x18181B26u32
+        checkbox_fill:0xF0F0F2FFu32
+        field_edge_hover:0xAEAEB2B7u32
+        field_fill_hover:0x18181B13u32
+        field_edge_active:0x8F8F93BCu32
+        field_fill_active:0x18181B13u32
         picker_button_bg:0x18181B13u32
         danger_button_bg:0xB30018FFu32
         picker_button_bg_hover:0x18181B17u32
@@ -861,6 +967,32 @@ priv fn css_metrics_0() -> ThemeMetrics {
         switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:0.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:36.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:16.0
         settings_section_gap:14.0
         settings_row_px:14.0
         settings_row_py:9.0
@@ -927,6 +1059,13 @@ priv fn css_metrics_0() -> ThemeMetrics {
         empty_icon_size:20.0
         empty_action_margin:8.0
         empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
         narrow_button_sm_height:36.0
         narrow_icon_sm_width:36.0
         narrow_input_sm_height:36.0
@@ -936,6 +1075,22 @@ priv fn css_metrics_0() -> ThemeMetrics {
         narrow_button_lg_height:44.0
         narrow_icon_lg_width:44.0
         narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:0.0
+        medium_trigger_height:36.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:36.0
+        medium_icon_sm_width:36.0
+        medium_input_sm_height:36.0
+        medium_button_md_height:40.0
+        medium_icon_md_width:40.0
+        medium_input_md_height:40.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -947,6 +1102,10 @@ priv fn css_metrics_0() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
         button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
@@ -954,6 +1113,14 @@ priv fn css_metrics_0() -> ThemeMetrics {
         alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
         empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
     }
 }
 
@@ -969,6 +1136,32 @@ priv fn css_metrics_1() -> ThemeMetrics {
         switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:0.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:36.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:16.0
         settings_section_gap:20.0
         settings_row_px:16.0
         settings_row_py:12.0
@@ -1035,6 +1228,13 @@ priv fn css_metrics_1() -> ThemeMetrics {
         empty_icon_size:20.0
         empty_action_margin:8.0
         empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
         narrow_button_sm_height:36.0
         narrow_icon_sm_width:36.0
         narrow_input_sm_height:36.0
@@ -1044,6 +1244,22 @@ priv fn css_metrics_1() -> ThemeMetrics {
         narrow_button_lg_height:44.0
         narrow_icon_lg_width:44.0
         narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:0.0
+        medium_trigger_height:36.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:36.0
+        medium_icon_sm_width:36.0
+        medium_input_sm_height:36.0
+        medium_button_md_height:40.0
+        medium_icon_md_width:40.0
+        medium_input_md_height:40.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1055,6 +1271,10 @@ priv fn css_metrics_1() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
         button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
@@ -1062,6 +1282,14 @@ priv fn css_metrics_1() -> ThemeMetrics {
         alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
         empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
     }
 }
 
@@ -1077,6 +1305,32 @@ priv fn css_metrics_2() -> ThemeMetrics {
         switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:0.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:36.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:16.0
         settings_section_gap:28.0
         settings_row_px:18.0
         settings_row_py:15.0
@@ -1143,6 +1397,13 @@ priv fn css_metrics_2() -> ThemeMetrics {
         empty_icon_size:20.0
         empty_action_margin:8.0
         empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
         narrow_button_sm_height:36.0
         narrow_icon_sm_width:36.0
         narrow_input_sm_height:36.0
@@ -1152,6 +1413,22 @@ priv fn css_metrics_2() -> ThemeMetrics {
         narrow_button_lg_height:44.0
         narrow_icon_lg_width:44.0
         narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:0.0
+        medium_trigger_height:36.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:36.0
+        medium_icon_sm_width:36.0
+        medium_input_sm_height:36.0
+        medium_button_md_height:40.0
+        medium_icon_md_width:40.0
+        medium_input_md_height:40.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
         label:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1163,6 +1440,10 @@ priv fn css_metrics_2() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
         button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
@@ -1170,6 +1451,14 @@ priv fn css_metrics_2() -> ThemeMetrics {
         alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
         empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
     }
 }
 
@@ -1185,6 +1474,32 @@ priv fn css_metrics_3() -> ThemeMetrics {
         switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:2.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:44.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:20.0
         settings_section_gap:14.0
         settings_row_px:14.0
         settings_row_py:11.0
@@ -1251,6 +1566,13 @@ priv fn css_metrics_3() -> ThemeMetrics {
         empty_icon_size:20.0
         empty_action_margin:8.0
         empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
         narrow_button_sm_height:36.0
         narrow_icon_sm_width:36.0
         narrow_input_sm_height:36.0
@@ -1260,6 +1582,22 @@ priv fn css_metrics_3() -> ThemeMetrics {
         narrow_button_lg_height:44.0
         narrow_icon_lg_width:44.0
         narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:1.42188
+        medium_trigger_height:44.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:44.0
+        medium_icon_sm_width:44.0
+        medium_input_sm_height:44.0
+        medium_button_md_height:44.0
+        medium_icon_md_width:44.0
+        medium_input_md_height:44.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1271,6 +1609,10 @@ priv fn css_metrics_3() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
         button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
@@ -1278,6 +1620,14 @@ priv fn css_metrics_3() -> ThemeMetrics {
         alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
         empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
     }
 }
 
@@ -1293,6 +1643,32 @@ priv fn css_metrics_4() -> ThemeMetrics {
         switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:2.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:44.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:20.0
         settings_section_gap:20.0
         settings_row_px:14.0
         settings_row_py:11.0
@@ -1359,6 +1735,13 @@ priv fn css_metrics_4() -> ThemeMetrics {
         empty_icon_size:20.0
         empty_action_margin:8.0
         empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
         narrow_button_sm_height:36.0
         narrow_icon_sm_width:36.0
         narrow_input_sm_height:36.0
@@ -1368,6 +1751,22 @@ priv fn css_metrics_4() -> ThemeMetrics {
         narrow_button_lg_height:44.0
         narrow_icon_lg_width:44.0
         narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:1.42188
+        medium_trigger_height:44.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:44.0
+        medium_icon_sm_width:44.0
+        medium_input_sm_height:44.0
+        medium_button_md_height:44.0
+        medium_icon_md_width:44.0
+        medium_input_md_height:44.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1379,6 +1778,10 @@ priv fn css_metrics_4() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
         button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
@@ -1386,6 +1789,14 @@ priv fn css_metrics_4() -> ThemeMetrics {
         alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
         empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
     }
 }
 
@@ -1401,6 +1812,32 @@ priv fn css_metrics_5() -> ThemeMetrics {
         switch_thumb_height:16.0
         switch_width:40.0
         switch_height:20.0
+        switch_thumb_inset:2.0
+        checkbox_side:16.0
+        checkbox_radius:1.5
+        checkbox_border:1.0
+        checkbox_row_height:20.0
+        checkbox_gap:12.0
+        input_border:0.0
+        search_height:36.0
+        search_overflow:2.0
+        search_leading:28.0
+        search_end:28.0
+        search_inset:8.0
+        search_icon_side:16.0
+        search_icon_start:12.0
+        search_clear_side:20.0
+        area_px:12.0
+        area_py:8.0
+        area_min_height:38.0
+        area_grip_size:16.0
+        trigger_height:44.0
+        trigger_inset:12.0
+        trigger_top:8.0
+        trigger_trailing:28.0
+        trigger_glyph_side:16.0
+        trigger_glyph_end:8.0
+        picker_glyph_side:20.0
         settings_section_gap:28.0
         settings_row_px:14.0
         settings_row_py:11.0
@@ -1467,6 +1904,13 @@ priv fn css_metrics_5() -> ThemeMetrics {
         empty_icon_size:20.0
         empty_action_margin:8.0
         empty_description_limit:448.0
+        narrow_search_height:36.0
+        narrow_search_overflow:2.0
+        narrow_trigger_height:40.0
+        narrow_trigger_top:8.0
+        narrow_trigger_glyph_side:16.0
+        narrow_trigger_glyph_end:8.0
+        narrow_picker_glyph_side:20.0
         narrow_button_sm_height:36.0
         narrow_icon_sm_width:36.0
         narrow_input_sm_height:36.0
@@ -1476,6 +1920,22 @@ priv fn css_metrics_5() -> ThemeMetrics {
         narrow_button_lg_height:44.0
         narrow_icon_lg_width:44.0
         narrow_input_lg_height:44.0
+        medium_search_height:36.0
+        medium_search_overflow:1.42188
+        medium_trigger_height:44.0
+        medium_trigger_top:8.0
+        medium_trigger_glyph_side:16.0
+        medium_trigger_glyph_end:8.0
+        medium_picker_glyph_side:16.0
+        medium_button_sm_height:44.0
+        medium_icon_sm_width:44.0
+        medium_input_sm_height:44.0
+        medium_button_md_height:44.0
+        medium_icon_md_width:44.0
+        medium_input_md_height:44.0
+        medium_button_lg_height:44.0
+        medium_icon_lg_width:44.0
+        medium_input_lg_height:44.0
         label:ThemeType {size:13.0,line_height:16.25,tracking:0.0,weight:500}
         description:ThemeType {size:11.0,line_height:14.85,tracking:0.0,weight:400}
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
@@ -1487,6 +1947,10 @@ priv fn css_metrics_5() -> ThemeMetrics {
         text_lg:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:400}
         text_xl:ThemeType {size:20.0,line_height:28.0,tracking:0.0,weight:400}
         text_2xl:ThemeType {size:24.0,line_height:32.0,tracking:0.0,weight:400}
+        form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
         button_sm:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:500}
         button_md:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         button_lg:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
@@ -1494,6 +1958,14 @@ priv fn css_metrics_5() -> ThemeMetrics {
         alert_compact:ThemeType {size:12.0,line_height:16.5,tracking:0.0,weight:500}
         empty_title:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:500}
         empty_description:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        narrow_form_input:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_search:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_area:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        narrow_form_select:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
+        medium_form_input:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_search:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_area:ThemeType {size:16.0,line_height:22.8571,tracking:0.0,weight:400}
+        medium_form_select:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
     }
 }
 
@@ -1602,6 +2074,56 @@ pub fn ThemePaint.apply_hairlines(mut p:ThemePaint,lines:(f64,f64,f64)) {
     p.hairline_soft=ink|((soft*255.0/100.0)+0.5).to_u32()
     p.hairline=ink|((regular*255.0/100.0)+0.5).to_u32()
     p.hairline_strong=ink|((strong*255.0/100.0)+0.5).to_u32()
+}
+
+/// Select the measured form controls without changing the enclosing shell.
+pub fn control_metrics(surface:ThemeSurface,width:f32,density:str) -> ThemeMetrics {
+    let m=theme_metrics(surface,density)
+    if width>=768.0 {return m}
+    if width>=640.0 {
+        m.search_height=m.medium_search_height
+        m.search_overflow=m.medium_search_overflow
+        m.trigger_height=m.medium_trigger_height
+        m.trigger_top=m.medium_trigger_top
+        m.trigger_glyph_side=m.medium_trigger_glyph_side
+        m.trigger_glyph_end=m.medium_trigger_glyph_end
+        m.picker_glyph_side=m.medium_picker_glyph_side
+        m.button_sm_height=m.medium_button_sm_height
+        m.icon_sm_width=m.medium_icon_sm_width
+        m.input_sm_height=m.medium_input_sm_height
+        m.button_md_height=m.medium_button_md_height
+        m.icon_md_width=m.medium_icon_md_width
+        m.input_md_height=m.medium_input_md_height
+        m.button_lg_height=m.medium_button_lg_height
+        m.icon_lg_width=m.medium_icon_lg_width
+        m.input_lg_height=m.medium_input_lg_height
+        m.form_input=m.medium_form_input
+        m.form_search=m.medium_form_search
+        m.form_area=m.medium_form_area
+        m.form_select=m.medium_form_select
+    } else if surface!=.MobilePwa {
+        m.search_height=m.narrow_search_height
+        m.search_overflow=m.narrow_search_overflow
+        m.trigger_height=m.narrow_trigger_height
+        m.trigger_top=m.narrow_trigger_top
+        m.trigger_glyph_side=m.narrow_trigger_glyph_side
+        m.trigger_glyph_end=m.narrow_trigger_glyph_end
+        m.picker_glyph_side=m.narrow_picker_glyph_side
+        m.button_sm_height=m.narrow_button_sm_height
+        m.icon_sm_width=m.narrow_icon_sm_width
+        m.input_sm_height=m.narrow_input_sm_height
+        m.button_md_height=m.narrow_button_md_height
+        m.icon_md_width=m.narrow_icon_md_width
+        m.input_md_height=m.narrow_input_md_height
+        m.button_lg_height=m.narrow_button_lg_height
+        m.icon_lg_width=m.narrow_icon_lg_width
+        m.input_lg_height=m.narrow_input_lg_height
+        m.form_input=m.narrow_form_input
+        m.form_search=m.narrow_form_search
+        m.form_area=m.narrow_form_area
+        m.form_select=m.narrow_form_select
+    }
+    m
 }
 
 pub fn profile_avatar_palette() -> Vec<str> {

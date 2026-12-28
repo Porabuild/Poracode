@@ -4,6 +4,15 @@
 // UPSTREAM(blood/web-hit-clip): fieldHitClip excludes overlapping actionable children from the DOM field.
 export function fieldHitClip(field, controls, buttonRole, scale) {
   if (!field.pad) return "";
+  if (field.resizableArea) {
+    // Let the canvas own exactly the same resize corner as Desktop.
+    // The rest of the text area remains a real DOM editor for selection and IME.
+    const edge = (field.pad[0] + field.pad[2]) * scale;
+    const inset = "calc(100% - " + edge + "px)";
+    return (
+      "polygon(0 0,100% 0,100% " + inset + "," + inset + " " + inset + "," + inset + " 100%,0 100%)"
+    );
+  }
   const [, right, , left] = field.pad;
   if (right < 12 && left < 12) return "";
   const [x, y, w, h] = field.rect;

@@ -35,7 +35,7 @@ priv fn server_page_import_modal(s: Model, mut v: ui.View<Msg>) {
                         let group_selected = importable_rows.len() > 0 && selected_count == importable_rows.len()
                         v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
                             v.row("group", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                                hero.checkbox(mut v, "pick-all", s.catalog.text("Select all MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()),
+                                app_checkbox(s,mut v, "pick-all", s.catalog.text("Select all MCP servers from {providerLabel}").to_owned().replace("{providerLabel}", group.provider_label.clone()),
                                     group_selected, t, hero.Choice { compact:true, mixed:selected_count>0 && !group_selected, disabled:imp.busy || importable_rows.is_empty() },
                                     .ServerPage(.ImportProvider { provider_id: group.provider_id.clone(), select: !group_selected }))
                                 hero.text(mut v,"label",group.provider_label,t,hero.Text {size:14.0,line_height:20.0,face:ui.FACE_MEDIUM})
@@ -65,7 +65,7 @@ priv fn server_page_import_modal(s: Model, mut v: ui.View<Msg>) {
                                         let label=state.profile_render(s.catalog,template,[("serverName",name.clone()),
                                             ("providerLabel",row.provider_label.clone()),("disabledLabel",reason_text.clone())])
                                         v.row_ix(j, ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 20.0, top: 2.0, bottom: 2.0 } }) { mut v =>
-                                        hero.checkbox(mut v, "pick", label, selected, t, hero.Choice { compact: true, disabled: imp.busy || !reason.is_empty() },
+                                        app_checkbox(s,mut v, "pick", label, selected, t, hero.Choice { compact: true, disabled: imp.busy || !reason.is_empty() },
                                             .ServerPage(.ImportPick { provider_id: row.provider_id.clone(), candidate_id: row.candidate.id.clone() }))
                                         hero.text(mut v, "name", name, t, hero.Text { size: 13.0, line_height: 18.0, width: .Fill })
                                         if !reason_text.is_empty() {
@@ -114,7 +114,7 @@ priv fn server_page_oauth_modal(s: Model, mut v: ui.View<Msg>) {
         app_button(s,mut v,"open",s.catalog.text("Open in browser"),t,
             hero.Button {variant:if s.surface==.Browser {.Ghost} else {.Tertiary},size:.Sm,disabled:flow.pending},.ServerPage(.OAuthOpen))
         hero.field(mut v, "callback-field", s.catalog.text("Callback URL"), false, t) { mut v =>
-            hero.input(mut v, "callback", s.catalog.text("Callback URL"), flow.callback, t,
+            app_input(s,mut v, "callback", s.catalog.text("Callback URL"), flow.callback, t,
                 hero.Input { disabled: flow.pending }) { move value => .ServerPage(.OAuthCallback { value: move value }) }
         }
         if !flow.error.is_empty() {

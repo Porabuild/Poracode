@@ -424,7 +424,8 @@ export function strictKitExit(summary) {
 
 // State checks always cover the whole interaction, including the disabled
 // control and focus after pointer activation. A partial set cannot pass.
-export async function inspectStates(files, dir, dpr, target) {
+export async function inspectStates(files, dir, dpr, target, sensitivity = 4) {
+  assert.ok(Number.isInteger(sensitivity) && sensitivity >= 1 && sensitivity <= 4);
   const cli = await tool();
   assert.ok(Number.isFinite(dpr) && dpr > 0);
   assert.ok(Array.isArray(target) && target.length === 4 && target.every(Number.isSafeInteger));
@@ -443,10 +444,10 @@ export async function inspectStates(files, dir, dpr, target) {
   const args = [
     "states",
     "--json",
-    // The difference between the renderer's hover and press washes is
-    // three percent. Detect those pixels and sibling/focus leaks equally.
+    // Field controls can differ by only three sRGB steps. Use the
+    // tighter threshold for all changes, including sibling and ring leaks.
     "--diff-thresh",
-    "4",
+    String(sensitivity),
     ...names.flatMap((name) => ["--" + name, files[name]]),
     "--target",
     target.join(","),

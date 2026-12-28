@@ -37,7 +37,7 @@ pub fn fork_dialog(s: Model, mut v: ui.View<Msg>) {
         let name = s.catalog.text("Thread name")
         v.col("field",ui.Box { gap:6.0 }) { mut v =>
             hero.text(mut v,"label",name,t,hero.Text { size:13.0,face:ui.FACE_MEDIUM })
-            hero.input(mut v,"name",name,fork.title,t,
+            app_input(s,mut v,"name",name,fork.title,t,
                 hero.Input { disabled:busy || !fork.target.is_empty() }) { move title => .Fork(.Title(move title)) }
             v.on_key(.Enter,ui.Mods {},.Fork(.Submit))
         }

@@ -88,7 +88,7 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,s
         if ed.tabs.show_project_tree() {
             v.row("filters",ui.Box {align:.Center,gap:4.0}) {mut v=>
                 let query=ed.tree_query()
-                hero.input(mut v,"search",s.catalog.text("Search files"),query,t,
+                app_input(s,mut v,"search",s.catalog.text("Search files"),query,t,
                     hero.Input {icon:.Some(.Search),clearable:true,size:if small {.Lg} else {.Sm}}) {move value=>
                     .Files(.Editor(.Query {text:move value}))
                 }

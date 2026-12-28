@@ -84,14 +84,14 @@ priv fn pv_edit_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         v.col("name-field", ui.Box { gap:6.0 }) { mut v =>
             hero.text(mut v, "label", labels.text("Name"), t, hero.Text { size:12.0, muted:true })
-            hero.input(mut v, "name", labels.text("Your name"), s.profile.edit_name, t,
+            app_input(s,mut v, "name", labels.text("Your name"), s.profile.edit_name, t,
                 hero.Input { disabled:saving, invalid:!s.profile.edit_error.is_empty() }) { move value =>
                 .Profile(.EditName { value:move value })
             }
         }
         v.col("handle-field", ui.Box { gap:6.0 }) { mut v =>
             hero.text(mut v, "label", labels.text("Handle"), t, hero.Text { size:12.0, muted:true })
-            hero.input(mut v, "handle", labels.text("handle"), s.profile.edit_handle, t,
+            app_input(s,mut v, "handle", labels.text("handle"), s.profile.edit_handle, t,
                 hero.Input { disabled:saving }) { move value =>
                 .Profile(.EditHandle { value:move value })
             }

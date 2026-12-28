@@ -23,7 +23,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         v.end(header)
         v.col("name", ui.Box { gap: 4.0 }) { mut v =>
             hero.text(mut v, "label", s.catalog.text("Name"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
-            hero.input(mut v, "input", s.catalog.text("Daily brief"), draft.name, t, hero.Input { disabled: data.saving }) { move value =>
+            app_input(s,mut v, "input", s.catalog.text("Daily brief"), draft.name, t, hero.Input { disabled: data.saving }) { move value =>
                 .Automations(.Name { value: move value })
             }
         }
@@ -38,16 +38,18 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         if shell {
             v.col("command", ui.Box { gap: 4.0 }) { mut v =>
                 hero.text(mut v, "label", s.catalog.text("Command"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
-                hero.text_area(mut v, "input", "bun run test", s.automations.command_doc, 140.0, t,
-                    hero.Input { disabled: data.saving }) { move change => .Automations(.Command { change: move change }) }
+                app_area(s,mut v,"input","bun run test",s.automations.command_doc,t,AreaOptions {
+                    rows:8,mono:true,stamp:.Some(data.form_id),input:hero.Input {disabled:data.saving}
+                }) { move change => .Automations(.Command { change: move change }) }
                 hero.text(mut v, "hint", s.catalog.text("Runs in the project folder without asking for approval."), t,
                     hero.Text { size: 11.0, muted: true, width: .Fill })
             }
         } else {
             v.col("instructions", ui.Box { gap: 4.0 }) { mut v =>
                 hero.text(mut v, "label", s.catalog.text("Instructions"), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, width:.Fill })
-                hero.text_area(mut v, "input", s.catalog.text("Describe what the agent should do"), s.automations.prompt_doc, 140.0, t,
-                    hero.Input { disabled: data.saving }) { move change => .Automations(.Prompt { change: move change }) }
+                app_area(s,mut v,"input",s.catalog.text("Describe what the agent should do"),s.automations.prompt_doc,t,AreaOptions {
+                    rows:8,stamp:.Some(data.form_id),input:hero.Input {disabled:data.saving}
+                }) { move change => .Automations(.Prompt { change: move change }) }
             }
             let blank = draft.id.is_empty() && draft.name.is_empty() && draft.prompt.is_empty() && !agents.is_empty()
             if blank { automation_presets(s, mut v, t, agents.is_empty(), false) }
@@ -112,14 +114,14 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             }
             if draft.repeat_mode == "once" {
                 automation_row(mut v, s, "run-at", s.catalog.text("Run at"), "", t) { mut v =>
-                    hero.input(mut v, "input", s.catalog.text("Run at"), draft.run_at, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Run at"), draft.run_at, t, hero.Input {}) { move value =>
                         .Automations(.RunAt { value: move value })
                     }
                 }
             } else if draft.repeat_mode == "interval" {
                 automation_row(mut v, s, "every", s.catalog.text("Every"), "", t) { mut v =>
                     v.row("row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                        hero.input(mut v, "amount", s.catalog.text("Interval amount"), draft.interval_every, t, hero.Input {}) { move value =>
+                        app_input(s,mut v, "amount", s.catalog.text("Interval amount"), draft.interval_every, t, hero.Input {}) { move value =>
                             .Automations(.IntervalEvery { value: move value })
                         }
                         automation_dropdown(mut v, s, "select", "interval_unit", t)
@@ -128,7 +130,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             } else if draft.repeat_mode == "cron" {
                 automation_row(mut v, s, "cron", s.catalog.text("Cron expression"),
                     s.catalog.text("Minute, hour, day of month, month, and weekday.").to_owned(), t) { mut v =>
-                    hero.input(mut v, "input", s.catalog.text("0 9 * * 1-5"), draft.cron_expression, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("0 9 * * 1-5"), draft.cron_expression, t, hero.Input {}) { move value =>
                         .Automations(.Cron { value: move value })
                     }
                 }
@@ -148,7 +150,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                     v.col("value", ui.Box { gap: 4.0 }) { mut v =>
                         automation_dropdown(mut v, s, "select", "ends", t)
                         if !draft.ends_on.is_empty() {
-                            hero.input(mut v, "end-date", s.catalog.text("Last day"), draft.ends_on, t, hero.Input {}) { move value =>
+                            app_input(s,mut v, "end-date", s.catalog.text("Last day"), draft.ends_on, t, hero.Input {}) { move value =>
                                 .Automations(.EndsOn { value: move value })
                             }
                         }
@@ -192,7 +194,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             }
             automation_row(mut v, s, "time-limit", s.catalog.text("Time limit"),
                 s.catalog.text("Stop the run when this total time is reached.").to_owned(), t) { mut v =>
-                hero.input(mut v, "input", s.catalog.text("Time limit in minutes"), draft.max_runtime_minutes, t, hero.Input {}) { move value =>
+                app_input(s,mut v, "input", s.catalog.text("Time limit in minutes"), draft.max_runtime_minutes, t, hero.Input {}) { move value =>
                     .Automations(.MaxRuntime { value: move value })
                 }
             }
@@ -207,32 +209,32 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             if draft.retry_kind != "none" {
                 automation_row(mut v, s, "attempts", s.catalog.text("Maximum attempts"),
                     s.catalog.text("Includes the first attempt.").to_owned(), t) { mut v =>
-                    hero.input(mut v, "input", s.catalog.text("Maximum attempts"), draft.retry_attempts, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Maximum attempts"), draft.retry_attempts, t, hero.Input {}) { move value =>
                         .Automations(.RetryAttempts { value: move value })
                     }
                 }
             }
             if draft.retry_kind == "fixed" {
                 automation_row(mut v, s, "delay", s.catalog.text("Retry delay"), "", t) { mut v =>
-                    hero.input(mut v, "input", s.catalog.text("Retry delay in seconds"), draft.retry_delay, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Retry delay in seconds"), draft.retry_delay, t, hero.Input {}) { move value =>
                         .Automations(.RetryDelay { value: move value })
                     }
                 }
             } else if draft.retry_kind == "exponential" {
                 automation_row(mut v, s, "initial", s.catalog.text("Initial retry delay"), "", t) { mut v =>
-                    hero.input(mut v, "input", s.catalog.text("Initial retry delay in seconds"), draft.retry_initial, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Initial retry delay in seconds"), draft.retry_initial, t, hero.Input {}) { move value =>
                         .Automations(.RetryInitial { value: move value })
                     }
                 }
                 automation_row(mut v, s, "max-delay", s.catalog.text("Maximum retry delay"), "", t) { mut v =>
-                    hero.input(mut v, "input", s.catalog.text("Maximum retry delay in seconds"), draft.retry_max, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "input", s.catalog.text("Maximum retry delay in seconds"), draft.retry_max, t, hero.Input {}) { move value =>
                         .Automations(.RetryMax { value: move value })
                     }
                 }
             }
             automation_row(mut v, s, "iterations", s.catalog.text("Maximum iterations"),
                 s.catalog.text("Leave blank for no run limit.").to_owned(), t) { mut v =>
-                hero.input(mut v, "input", s.catalog.text("Maximum iterations"), draft.max_iterations, t, hero.Input {}) { move value =>
+                app_input(s,mut v, "input", s.catalog.text("Maximum iterations"), draft.max_iterations, t, hero.Input {}) { move value =>
                     .Automations(.MaxIterations { value: move value })
                 }
             }
@@ -252,13 +254,13 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                 if draft.completion_kind == "ai-evaluated" {
                     automation_row(mut v, s, "stop-when", s.catalog.text("Stop when"),
                         s.catalog.text("Describe the result that completes this heartbeat.").to_owned(), t) { mut v =>
-                        hero.input(mut v, "input", s.catalog.text("Stop when"), draft.stop_when, t, hero.Input {}) { move value =>
+                        app_input(s,mut v, "input", s.catalog.text("Stop when"), draft.stop_when, t, hero.Input {}) { move value =>
                             .Automations(.StopWhen { value: move value })
                         }
                     }
                     automation_row(mut v, s, "confidence", s.catalog.text("Confidence"),
                         s.catalog.text("Required confidence before stopping.").to_owned(), t) { mut v =>
-                        hero.input(mut v, "input", s.catalog.text("Confidence percent"), draft.confidence_percent, t, hero.Input {}) { move value =>
+                        app_input(s,mut v, "input", s.catalog.text("Confidence percent"), draft.confidence_percent, t, hero.Input {}) { move value =>
                             .Automations(.Confidence { value: move value })
                         }
                     }

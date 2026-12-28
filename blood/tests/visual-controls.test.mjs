@@ -104,7 +104,7 @@ await test("the reference retains partially exposed controls and raw evidence be
   ]);
 });
 
-await test("HeroUI native inputs use the visible switch and range bounds without exporting form values", async (t) => {
+await test("HeroUI native inputs use the visible switch, checkbox and range bounds without exporting form values", async (t) => {
   const root = new URL("../../tmp/blood/", import.meta.url);
   await mkdir(root, { recursive: true });
   const dir = await mkdtemp(new URL("wrapped-controls-", root));
@@ -128,14 +128,25 @@ await test("HeroUI native inputs use the visible switch and range bounds without
     <div data-slot="slider-thumb"><div class="hidden-input"><input type="range" aria-labelledby="range-number" value="99"></div>
         <span id="range-number">99%</span></div>
   </div></div>
+  <label data-slot="checkbox-content" style="top:160px;width:416px"><span class="hidden-input">
+    <input type="checkbox" value="sensitive-value">
+  </span><span>Include changes</span></label>
+  <label data-slot="checkbox-content" style="top:830px"><span class="hidden-input">
+    <input type="checkbox" aria-label="Hidden check">
+  </span></label>
   <label data-slot="switch-content" style="top:830px"><span class="hidden-input"><input role="switch" type="checkbox" aria-label="Hidden"></span></label>`);
   await captureControls(page, join(dir, "visible.png"), true);
   const raw = await readFile(join(dir, "visible.raw.json"), "utf8");
   assert.ok(!raw.includes("sensitive-value") && !raw.includes('"99"'));
+  const original = JSON.parse(raw).find(
+    (c) => c.role === "checkbox" && c.label === "Include changes",
+  );
+  assert.ok(original && original.w < 416);
   const painted = JSON.parse(await readFile(join(dir, "visible.json"), "utf8"));
   assert.deepEqual(painted, [
     { role: "switch", label: "Colorful project badges", text: "", x: 300, y: 80, w: 40, h: 20 },
     { role: "slider", label: "Contrast", text: "", x: 300, y: 120, w: 220, h: 20 },
+    { role: "checkbox", label: "Include changes", text: "", x: 300, y: 160, w: 416, h: 20 },
   ]);
 });
 

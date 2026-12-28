@@ -94,10 +94,10 @@ priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, comp
                     }
                     if !repo.id.is_empty() {
                         po_repo_field(mut v, "setup", s.catalog.text("Setup script"), t) { mut v =>
-                            po_repo_textarea(s, mut v, "setup", s.catalog.text("Setup script"), repo.setup_draft, i, "setup", t, 56.0)
+                            script_area(s,mut v,.RepoSetup(i),s.catalog.text("Setup script"),t)
                         }
                         po_repo_field(mut v, "copy", s.catalog.text("Copy ignored files"), t) { mut v =>
-                            po_repo_textarea(s, mut v, "copy", s.catalog.text("Copy ignored files"), repo.copy_draft, i, "copy", t, 56.0)
+                            script_area(s,mut v,.RepoCopy(i),s.catalog.text("Copy ignored files"),t)
                         }
                     }
                     v.row("hidden-row", ui.Box { gap: 16.0, align: .Center }) { mut v =>

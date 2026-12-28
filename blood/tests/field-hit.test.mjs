@@ -24,3 +24,23 @@ await test("field actions reserve the exact left and right targets without clipp
   assert.equal(fieldHitClip(field, [], 7, 1), "");
   assert.equal(fieldHitClip({ ...field, pad: null }, [last], 7, 1), "");
 });
+
+await test("resizable areas reserve only the scaled lower corner and keep ordinary text areas intact", () => {
+  const area = { role: 8, overlay: false, pad: [8, 12, 8, 12], rect: [50, 26, 300, 76] };
+  assert.equal(fieldHitClip(area, [], 7, 1), "");
+  for (const scale of [1, 1.5, 2]) {
+    const inset = "calc(100% - " + 16 * scale + "px)";
+    assert.equal(
+      fieldHitClip({ ...area, resizableArea: true }, [], 7, scale),
+      "polygon(0 0,100% 0,100% " +
+        inset +
+        "," +
+        inset +
+        " " +
+        inset +
+        "," +
+        inset +
+        " 100%,0 100%)",
+    );
+  }
+});

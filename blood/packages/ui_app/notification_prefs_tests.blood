@@ -400,7 +400,7 @@ test "notification browser permission distinguishes blocked, unsupported, undeci
 
 test "notification settings stay inside the viewport across phone PWA, desktop web and narrow Electron rail" {
     for surface in [Surface.Desktop, Surface.Browser] {
-        for width in [390.0f32, 767.0f32, 768.0f32, 1280.0f32] {
+        for width in [390.0f32,639.0,640.0,767.0,768.0,1280.0] {
             let height: f32 = if width < 768.0 { 844.0 } else { 800.0 }
             let h = provide { std.sys.Host } { np_open(surface, false, width, height, true, "default")? }
             np_settle(mut h)
@@ -429,7 +429,8 @@ test "notification settings stay inside the viewport across phone PWA, desktop w
                 assert h.find("$root/header/title").is_none()
                 assert h.find("surface/settings/detail/header/back/nav/action").is_some()
             } else {
-                assert std.f32.abs(trigger_box.h - 36.0) < 0.5
+                let expected:f32=if width<640.0 {40.0} else {36.0}
+                assert std.f32.abs(trigger_box.h-expected)<0.5
                 assert h.speak("$root/header/title").contains("Notifications")
                 let .Some(sidebar) = h.find("surface/settings/sidebar") else { assert false; continue }
                 if surface == .Desktop && width < 890.0 { assert sidebar.w == 48.0 }

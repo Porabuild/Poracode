@@ -131,7 +131,7 @@ test "pullreq desktop list filters, reference search and detail navigation" {
     let row0 = "surface/pullreq/desktop/sidebar/list/entries-scroll/entries/section/#0/row/#0/open"
     assert h.speak(row0).contains("#1 Fix the pixel renderer")
     // Search qualifier hides non-matching rows.
-    let search = "surface/pullreq/desktop/sidebar/list/controls/search/edit"
+    let search = "surface/pullreq/desktop/sidebar/list/controls/search/search-input/edit"
     assert h.find(search).is_some()
     ui_pr_replace(mut h, search, "label:bug")
     h.redraw()
@@ -422,13 +422,13 @@ test "pullreq compact phone list bottom bar, review detail, more menu and back f
     ui_pr_accept_list(mut h, ui_pr_vlist([ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "[{\"name\":\"bug\"}]")]))
     let row = "surface/pullreq/compact/list/entries-scroll/entries/section/#0/row/#0/open"
     assert h.speak(row).contains("#1 Fix the pixel renderer")
-    assert h.find("surface/pullreq/compact/list/searchbar/search/edit").is_none()
+    assert h.find("surface/pullreq/compact/list/searchbar/search/search-input/edit").is_none()
     assert h.click("surface/pullreq/compact/bar/search/action")
     h.redraw()
-    assert h.find("surface/pullreq/compact/list/searchbar/search/edit").is_some()
+    assert h.find("surface/pullreq/compact/list/searchbar/search/search-input/edit").is_some()
     assert h.click("surface/pullreq/compact/list/searchbar/close-search/action")
     h.redraw()
-    assert h.find("surface/pullreq/compact/list/searchbar/search/edit").is_none()
+    assert h.find("surface/pullreq/compact/list/searchbar/search/search-input/edit").is_none()
     assert h.click("surface/pullreq/compact/bar/filter-hold/filter/action")
     h.redraw()
     ui_pr_settle(mut h)

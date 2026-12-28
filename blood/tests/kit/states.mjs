@@ -3,6 +3,8 @@
 import { strict as assert } from "node:assert";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { exerciseInputs } from "./inputs.mjs";
+import { captureControls } from "../visual-controls.mjs";
 import { native, mount, kitPage } from "./capture.mjs";
 import { inspectStates, inspectInsetFocus } from "../ui-diff.mjs";
 
@@ -40,16 +42,60 @@ async function targetsFor(job, which) {
     const dir = controlDir(job, which, name);
     await mkdir(dir, { recursive: true });
     const files = Object.fromEntries(names.map((k) => [k, join(dir, k + ".png")]));
-    list.push({ which, dir, files, name, index, x: x + w / 2, y: y + h / 2, rect });
+    const select = job.scene === "kit-inputs" && name === "Collapsed";
+    list.push({ which, dir, files, name, index, x: x + w / 2, y: y + h / 2, rect, select });
   }
   return list;
+}
+
+// An absent visual response in the original is evidence only when the
+// complete pair of source PNGs is identical. All measured responses and
+// every candidate, focus, layout and disabled check remain mandatory.
+export async function referenceFinding(scene, row, failed) {
+  if (row.which !== "ref" || !failed.length) return null;
+  const has = (...expected) =>
+    failed.length === expected.length && expected.every((name) => failed.includes(name));
+  const identical = async (a, b) =>
+    (await readFile(row.files[a])).equals(await readFile(row.files[b]));
+  if (
+    scene === "kit-buttons" &&
+    row.name === "Commit options" &&
+    has("PRESS_DISTINCT_FROM_HOVER") &&
+    (await identical("hover", "pressed"))
+  )
+    return "grouped-trigger-identical-press";
+  if (scene !== "kit-inputs") return null;
+  if (
+    row.name === "Enable alerts" &&
+    has("PRESS_DISTINCT_FROM_HOVER") &&
+    (await identical("hover", "pressed"))
+  )
+    return "switch-identical-press";
+  if (row.name === "Collapsed" && has("HOVER_LIVENESS") && (await identical("rest", "hover")))
+    return "select-identical-hover";
+  if (
+    ["Name", "Search repositories", "Description", "Include changes", "Collapsed"].includes(
+      row.name,
+    ) &&
+    has("HOVER_LIVENESS", "PRESS_LIVENESS", "PRESS_DISTINCT_FROM_HOVER") &&
+    (await identical("rest", "hover")) &&
+    (await identical("hover", "pressed"))
+  )
+    return "form-identical-hover-and-press";
+  return null;
 }
 
 async function evaluate(job, rows) {
   if (!rows.length) return [];
   const scores = [];
   for (const row of rows) {
-    const base = await inspectStates(row.files, row.dir, job.dpr, row.rect);
+    const base = await inspectStates(
+      row.files,
+      row.dir,
+      job.dpr,
+      row.rect,
+      job.scene === "kit-inputs" ? 2 : 4,
+    );
     // UPSTREAM(uidiff/inset-focus): evaluate checks the inner perimeter of controls expected to return to rest.
     const inset =
       job.scene === "kit-buttons"
@@ -59,20 +105,7 @@ async function evaluate(job, rows) {
     const { summary } = base;
     const failed = summary.checks.filter((c) => c.status === "FAIL").map((c) => c.check);
     if (inset?.status) failed.push("INSET_MOUSE_FOCUS_RING_LEAK");
-    // Keep a failing original visible without requiring Blood to duplicate
-    // an invisible press. This is diagnostic only and never exempts a
-    // candidate or a reference geometry, color or focus failure.
-    let referenceIssue = null;
-    if (
-      row.which === "ref" &&
-      job.scene === "kit-buttons" &&
-      row.name === "Commit options" &&
-      failed.length === 1 &&
-      failed[0] === "PRESS_DISTINCT_FROM_HOVER" &&
-      (await readFile(row.files.hover)).equals(await readFile(row.files.pressed))
-    ) {
-      referenceIssue = "grouped-trigger-identical-press";
-    }
+    const referenceIssue = await referenceFinding(job.scene, row, failed);
     if (status !== 0)
       console.log(
         "State",
@@ -97,6 +130,28 @@ async function evaluate(job, rows) {
   return scores;
 }
 
+// An open dropdown, shadow or phone scrim covers the perimeter around
+// the field. Keep the actual open capture and finish the pointer gesture
+// by selecting an item before testing the closed field for a leaked ring.
+async function menuOption(row) {
+  const tree = JSON.parse(await readFile(join(row.dir, "open.json"), "utf8"));
+  const matches = tree.filter(
+    (c) => c.label === "Expanded" && (c.role === "option" || c.role === "button"),
+  );
+  assert.equal(matches.length, 1, "Select must expose exactly one Expanded option");
+  const { x, y, w, h } = matches[0];
+  return { x: x + w / 2, y: y + h / 2 };
+}
+
+async function verifySelection(row) {
+  const tree = JSON.parse(await readFile(join(row.dir, "click-after.json"), "utf8"));
+  const selected = tree.filter((c) => c.label === "Expanded" && c.role === "button");
+  assert.equal(selected.length, 1, "The new selection must appear on the closed trigger");
+  assert.ok(!tree.some((c) => c.label === "Collapsed"), "Select did not close");
+  assert.equal(selected[0].x + selected[0].w / 2, row.x);
+  assert.equal(selected[0].y + selected[0].h / 2, row.y);
+}
+
 export async function nativeStates(job, temp) {
   const rows = await targetsFor(job, "blood");
   if (!rows.length) return [];
@@ -117,10 +172,37 @@ export async function nativeStates(job, temp) {
     for (const [name, events] of Object.entries(gestures)) {
       const script = join(row.dir, name + ".script.json");
       await writeFile(script, JSON.stringify({ events }));
-      batch.push({ ...job, disabled: name === "disabled-hover", after: files[name], script });
+      const opening = row.select && name === "click-after";
+      batch.push({
+        ...job,
+        disabled: name === "disabled-hover",
+        after: opening ? join(row.dir, "open.png") : files[name],
+        script,
+      });
     }
   }
   await native(batch, join(temp, "native-states"));
+  for (const row of rows.filter((r) => r.select)) {
+    const option = await menuOption(row);
+    const script = join(row.dir, "select.script.json");
+    await writeFile(
+      script,
+      JSON.stringify({
+        events: [
+          { t: 0, type: "move", x: row.x, y: row.y },
+          { t: 0.02, type: "tap", x: row.x, y: row.y },
+          { t: 0.05, type: "move", ...option },
+          { t: 0.08, type: "tap", ...option },
+          { t: 0.11, type: "move", x: 2, y: 2 },
+        ],
+      }),
+    );
+    await native(
+      [{ ...job, after: row.files["click-after"], script }],
+      join(temp, "native-selected"),
+    );
+    await verifySelection(row);
+  }
   return evaluate(job, rows);
 }
 
@@ -164,6 +246,13 @@ export async function browserStates(page, host, job, source) {
     row.files.rest = rest;
     await page.keyboard.press("Tab");
     await paint(page, row.files.focus);
+    if (job.scene === "kit-inputs") {
+      const active = await page.evaluate(() => {
+        const el = document.activeElement;
+        return el.ariaLabel || el.textContent.trim();
+      });
+      assert.equal(active, row.name, source + " Tab owner at position " + (row.index + 1));
+    }
   }
   // Chromium retains the text-compositing layer on a previously scaled
   // button. Start each independent mouse sequence with a fresh document.
@@ -175,7 +264,30 @@ export async function browserStates(page, host, job, source) {
     await paint(page, row.files.pressed);
     await page.mouse.up();
     await page.mouse.move(2, 2);
+    if (row.select) {
+      const opened = join(row.dir, "open.png");
+      await paint(page, opened);
+      await captureControls(page, opened, source !== "wasm");
+      const option = await menuOption(row);
+      await page.mouse.click(option.x, option.y);
+      await page.mouse.move(2, 2);
+    }
     await paint(page, row.files["click-after"]);
+    if (row.select) {
+      await captureControls(page, row.files["click-after"], source !== "wasm");
+      await verifySelection(row);
+    }
+  }
+  if (job.scene === "kit-inputs") {
+    await mount(page, host, job, source);
+    job.inputChecks ??= {};
+    try {
+      await exerciseInputs(page, source);
+      job.inputChecks[source] = "PASS";
+    } catch (error) {
+      job.inputChecks[source] = "FAIL";
+      console.error("Input checks", source, job.surface, job.theme, error.message);
+    }
   }
   await mount(page, host, { ...job, disabled: true }, source);
   const disabled = rows[0].files["disabled-rest"];

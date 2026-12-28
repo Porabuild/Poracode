@@ -3,52 +3,13 @@
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, resolve } from "node:path";
-import { build } from "esbuild";
-import { transformAsync } from "@babel/core";
+import { renderBundle } from "../../scripts/renderer-probes.mjs";
 import { rendererStyles } from "../../scripts/extract-theme-tokens.mjs";
 
 export const repo = resolve(import.meta.dirname, "../../..");
 export const buildDir = join(repo, "tmp/blood/kit");
 export const shots = join(repo, "tmp/pr-shots/blood-kit");
 
-async function bundle() {
-  const result = await build({
-    entryPoints: [join(import.meta.dirname, "reference/root.jsx")],
-    bundle: true,
-    format: "esm",
-    platform: "browser",
-    target: "chrome130",
-    jsx: "automatic",
-    define: {
-      "process.env.NODE_ENV": JSON.stringify("production"),
-      "import.meta.env.DEV": "false",
-    },
-    write: false,
-    plugins: [
-      {
-        name: "renderer-translations",
-        setup(buildContext) {
-          buildContext.onLoad({ filter: /\/src\/renderer\/.*\.tsx?$/ }, async ({ path }) => {
-            const contents = await readFile(path, "utf8");
-            if (!contents.includes("/macro")) return;
-            const output = await transformAsync(contents, {
-              filename: path,
-              babelrc: false,
-              configFile: false,
-              parserOpts: {
-                sourceType: "module",
-                plugins: path.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
-              },
-              plugins: ["@lingui/babel-plugin-lingui-macro"],
-            });
-            return { contents: output.code, loader: path.endsWith(".tsx") ? "tsx" : "ts" };
-          });
-        },
-      },
-    ],
-  });
-  return result.outputFiles[0].contents;
-}
 const mime = {
   ".js": "text/javascript",
   ".css": "text/css",
@@ -66,7 +27,7 @@ export async function serve() {
   const content = new Map([
     ["/ref/index.html", page],
     ["/ref/renderer.css", await rendererStyles()],
-    ["/ref/root.js", await bundle()],
+    ["/ref/root.js", await renderBundle(join(import.meta.dirname, "reference/root.jsx"))],
   ]);
   async function respond(req, res) {
     try {

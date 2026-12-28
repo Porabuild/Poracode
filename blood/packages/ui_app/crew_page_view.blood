@@ -532,7 +532,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
         v.row("head", ui.Box { gap: 8.0, align: .End, w: .Fill }) { mut v =>
             v.col("name-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
                 hero.text(mut v, "label", s.catalog.text("Role name"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
-                hero.input(mut v, "role-name", s.catalog.text("Role name"), role.label.clone(), t, hero.Input { size: .Sm, secondary: true }) { move value =>
+                app_input(s,mut v, "role-name", s.catalog.text("Role name"), role.label.clone(), t, hero.Input { size: .Sm, secondary: true }) { move value =>
                     .CrewPage(.EditorRoleLabel { role_id: role_id.clone(), value: move value })
                 }
             }
@@ -576,7 +576,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
         }
         v.col("brief-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
             hero.text(mut v, "label", s.catalog.text("When to use"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
-            hero.input(mut v, "role-brief", s.catalog.text("When to use"), if role.brief is .Some(value) { value.clone() } else { "" }, t,
+            app_input(s,mut v, "role-brief", s.catalog.text("When to use"), if role.brief is .Some(value) { value.clone() } else { "" }, t,
                 hero.Input { size: .Sm, secondary: true }) { move value =>
                 .CrewPage(.EditorRoleBrief { role_id: role_id.clone(), value: move value })
             }
@@ -584,7 +584,7 @@ priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEd
         v.row("read-only", ui.Box { h: .Fixed(24.0), justify: .SpaceBetween, align: .Center, w: .Fill, gap: 12.0 }) { mut v =>
             hero.text(mut v, "label", s.catalog.text("Read-only"), t, hero.Text { size: 12.0, line_height: 16.0 })
             let label = s.catalog.text("Read-only")
-            hero.switch(mut v, "toggle", label, role.no_edits, t, hero.Choice { compact: true, size: .Sm },
+            app_switch(s,mut v, "toggle", label, role.no_edits, t, hero.Choice { compact: true, size: .Sm },
                 .CrewPage(.EditorRoleNoEdits { role_id: role_id.clone(), value: !role.no_edits }))
         }
         v.col("fallbacks", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
@@ -653,7 +653,7 @@ priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEdi
         }
         v.col("name-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
             hero.text(mut v, "label", s.catalog.text("Name"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
-            hero.input(mut v, "name", s.catalog.text("Crew name"), editor.draft.name.clone(), t,
+            app_input(s,mut v, "name", s.catalog.text("Crew name"), editor.draft.name.clone(), t,
                 hero.Input { size: .Sm, secondary: true }) { move value =>
                 .CrewPage(.EditorName { value: move value })
             }

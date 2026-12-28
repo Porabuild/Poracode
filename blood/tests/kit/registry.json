@@ -21,5 +21,16 @@
   },
   "kit-surfaces": {
     "main": []
+  },
+  "kit-inputs": {
+    "main": [
+      "Name",
+      "Search repositories",
+      "Description",
+      "Collapsed",
+      "Enable alerts",
+      "Include changes",
+      "Choose folder"
+    ]
   }
 }

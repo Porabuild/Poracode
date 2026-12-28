@@ -4,6 +4,7 @@
   --foreground: #fafafa;
   --field-placeholder: #99999c;
   --syntax-text: #e1e4e8;
+  --search-placeholder: #fafafa80;
   --hairline-soft: color-mix(in oklab, var(--foreground) 3%, transparent);
   --hairline: color-mix(in oklab, var(--foreground) 9%, transparent);
   --hairline-strong: color-mix(in oklab, var(--foreground) 15%, transparent);
@@ -13,12 +14,19 @@
   --text-sm--line-height: 20px;
   --text-base: 16px;
   --text-base--line-height: 24px;
+  --form-area: 14px;
+  --form-area--line-height: 20px;
+  --form-search: 14px;
+  --form-search--line-height: 20px;
+  --form-input: 14px;
+  --form-input--line-height: 20px;
 }
 :root.light {
   --content-background: #f6f6f9;
   --foreground: #18181b;
   --field-placeholder: #565659;
   --syntax-text: #24292e;
+  --search-placeholder: #18181b80;
   --hairline-soft: color-mix(in oklab, var(--foreground) 3%, transparent);
   --hairline: color-mix(in oklab, var(--foreground) 9%, transparent);
   --hairline-strong: color-mix(in oklab, var(--foreground) 15%, transparent);
@@ -28,6 +36,12 @@
   --text-sm--line-height: 20px;
   --text-base: 16px;
   --text-base--line-height: 24px;
+  --form-area: 14px;
+  --form-area--line-height: 20px;
+  --form-search: 14px;
+  --form-search--line-height: 20px;
+  --form-input: 14px;
+  --form-input--line-height: 20px;
 }
 @media (width < 768px) {
   :root {
@@ -35,6 +49,7 @@
     --foreground: #fafafa;
     --field-placeholder: #99999c;
     --syntax-text: #e1e4e8;
+    --search-placeholder: #fafafa80;
     --hairline-soft: color-mix(in oklab, var(--foreground) 3%, transparent);
     --hairline: color-mix(in oklab, var(--foreground) 9%, transparent);
     --hairline-strong: color-mix(in oklab, var(--foreground) 15%, transparent);
@@ -44,6 +59,22 @@
     --text-sm--line-height: 20px;
     --text-base: 16px;
     --text-base--line-height: 24px;
+    --form-area: 16px;
+    --form-area--line-height: 24px;
+    --form-search: 16px;
+    --form-search--line-height: 24px;
+    --form-input: 16px;
+    --form-input--line-height: 24px;
+  }
+}
+@media (640px <= width < 768px) {
+  :root {
+    --form-area: 16px;
+    --form-area--line-height: 22.8571px;
+    --form-search: 16px;
+    --form-search--line-height: 22.8571px;
+    --form-input: 16px;
+    --form-input--line-height: 22.8571px;
   }
 }
 @media (width < 768px) {
@@ -52,6 +83,7 @@
     --foreground: #18181b;
     --field-placeholder: #565659;
     --syntax-text: #24292e;
+    --search-placeholder: #18181b80;
     --hairline-soft: color-mix(in oklab, var(--foreground) 3%, transparent);
     --hairline: color-mix(in oklab, var(--foreground) 9%, transparent);
     --hairline-strong: color-mix(in oklab, var(--foreground) 15%, transparent);
@@ -61,5 +93,21 @@
     --text-sm--line-height: 20px;
     --text-base: 16px;
     --text-base--line-height: 24px;
+    --form-area: 16px;
+    --form-area--line-height: 24px;
+    --form-search: 16px;
+    --form-search--line-height: 24px;
+    --form-input: 16px;
+    --form-input--line-height: 24px;
+  }
+}
+@media (640px <= width < 768px) {
+  :root.light {
+    --form-area: 16px;
+    --form-area--line-height: 22.8571px;
+    --form-search: 16px;
+    --form-search--line-height: 22.8571px;
+    --form-input: 16px;
+    --form-input--line-height: 22.8571px;
   }
 }

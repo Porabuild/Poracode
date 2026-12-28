@@ -44,7 +44,7 @@ priv fn po_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
                 po_action_icon_button(s, mut v, "icon", action.icon, t, false, i)
                 v.stack("name", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
                     let label = s.catalog.text("Action name")
-                    hero.input(mut v, "edit", label, action.name, t, hero.Input {}) { move value =>
+                    app_input(s,mut v, "edit", label, action.name, t, hero.Input {}) { move value =>
                         .ProjectOptions(.EditActionName { index: i, value })
                     }
                 }
@@ -59,7 +59,7 @@ priv fn po_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
             }
             v.col("command", ui.Box { w: .Fill }) { mut v =>
                 let label = s.catalog.text("Action command")
-                hero.input(mut v, "edit", label, action.command, t, hero.Input {}) { move value =>
+                app_input(s,mut v, "edit", label, action.command, t, hero.Input {}) { move value =>
                     .ProjectOptions(.EditActionCommand { index: i, value })
                 }
             }
@@ -73,14 +73,14 @@ priv fn po_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
             po_action_icon_button(s, mut v, "icon", p.new_action_icon.clone(), t, true, 0)
             v.col("name", ui.Box { w: .Fill }) { mut v =>
                 let label = s.catalog.text("New action name")
-                hero.input(mut v, "name", label, p.new_action_name, t, hero.Input {}) { move value =>
+                app_input(s,mut v, "name", label, p.new_action_name, t, hero.Input {}) { move value =>
                     .ProjectOptions(.EditNewActionName { value })
                 }
             }
         }
         v.col("command", ui.Box { w: .Fill }) { mut v =>
             let placeholder = s.catalog.text("New action command")
-            hero.input(mut v, "edit", placeholder, p.new_action_command, t, hero.Input {}) { move value =>
+            app_input(s,mut v, "edit", placeholder, p.new_action_command, t, hero.Input {}) { move value =>
                 .ProjectOptions(.EditNewActionCommand { value })
             }
         }

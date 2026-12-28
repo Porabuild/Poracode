@@ -169,9 +169,9 @@ priv fn options_list(s:Model,mut v:ui.View<Msg>,small:bool) {
     if expanded {
         let field=if s.surface==.Desktop {hero.theme.Theme {field:hero.core.with_alpha(t.background,0.0),field_border_width:0.0,field_radius:5.0,..t}}
             else {hero.theme.Theme {field:hero.core.with_alpha(t.surface,0.0),field_border_width:0.0,field_radius:5.0,..t}}
-        hero.search_field(mut v,"search",s.catalog.text("Search settings"),d.query,field,hero.Input {
+        app_search(s,mut v,"search",s.catalog.text("Search settings"),d.query,field,hero.Input {
             size:if small {.Lg} else {.Sm}
-        }) { move query=>.Options(.Search(move query)) }
+        },"") {move edit=>.QueryField {field:.Options,edit:move edit}}
     }
     v.scroll("sections",ui.Box { h:.Fill,gap:2.0 }) { mut v =>
         let shown=0u64

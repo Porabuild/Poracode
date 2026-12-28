@@ -80,6 +80,20 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             for input in mut s.surface.controls {
                 if input.id==entry.id.bits {
                     project_field_style(mut input,style,decl.font[i].align)
+                    // Empty search fields have their own visual placeholder.
+                    // Keep the accessible name unchanged and never send a
+                    // document value or an unrelated field as the hint.
+                    let parent=decl.parent[i].to_u64()
+                    if parent<i && decl.parent[parent].to_u64()<parent && entry.value_len==0 &&
+                        decl.id[parent]==decl.id[decl.parent[parent].to_u64()].child("search-input") {
+                        let at=decl.text_at[i]
+                        let length=decl.text_len[i]
+                        if length>0 && at<=frame.text_bytes && length<=frame.text_bytes-at {
+                            input.reserved=input.reserved | PLACEHOLDER
+                            input.value_at=at
+                            input.value_len=length
+                        }
+                    }
                     if s.model.server_page.oauth_flow.active && ui_app.server_callback_field(input.id) {
                         input.reserved=input.reserved | 16384u16
                     }
@@ -98,8 +112,16 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             continue
         }
         let .Some(semantic) = s.surface.win.a11y.node(entry.id) else { continue }
+        // Merge multiline owners back into the same hit order as the
+        // single-line fields and buttons. Appending one at the end also
+        // moves its DOM Tab stop to the end of the form.
+        let position=0u64
         for target in s.surface.mirror.hits {
-            if target.id != entry.id || !(target.kind is .Button) { continue }
+            if !(target.kind is .Button) {continue}
+            if target.id!=entry.id {
+                if position<s.surface.controls.len() && s.surface.controls[position].id==target.id.bits {position+=1}
+                continue
+            }
             let control = semantic.to_abi(semantic.label_at, semantic.value_at)
             control.reserved = MULTILINE | (if entry.id == ui_app.compact_editor() {COLLAPSED}
                 else if s.model.is_prompt(entry.id) {COMPOSER}
@@ -126,6 +148,18 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             // The source editor owns its monospace line height and padding
             // in the browser stylesheet. Other multiline widgets use the
             // same field insets as the native HeroUI text area.
+            let parent=decl.parent[i].to_u64()
+            if parent<i && control.reserved==MULTILINE &&
+                entry.id==decl.id[parent].child("field") &&
+                decl.find(decl.id[parent].child("resize").child("grip")).is_some() {
+                control.reserved=control.reserved|4096u16
+                if decl.font[i].face==ui.FACE_MONO {
+                    control.reserved=control.reserved|128u16
+                    if decl.font[i].size_pt==s.model.appearance_ui.css.metrics.text_xs.size {
+                        control.reserved=control.reserved|SECONDARY
+                    }
+                }
+            }
             if control.reserved & DOCUMENT == 0 {
                 project_field_style(mut control,style,decl.font[i].align)
             }
@@ -134,7 +168,13 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
             control.w = target.at.w
             control.h = target.at.h
             if target.overlay { control.flags = control.flags | 128u8 }
+            let end_control=s.surface.controls.len()
             s.surface.controls.push(control)
+            while end_control>position {
+                s.surface.controls[end_control]=s.surface.controls[end_control-1]
+                end_control-=1
+            }
+            s.surface.controls[position]=control
             if frame.focus == entry.id.bits {
                 frame.focus_rev = entry.text_rev
                 frame.selection_caret = entry.selection.caret.to_u32()

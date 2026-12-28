@@ -111,7 +111,10 @@ export async function compare(job) {
   const candidates = states.filter((row) => row.source === "blood");
   const references = states.filter((row) => row.source === "ref");
   assert.equal(candidates.length, references.length);
-  const stateExit = candidates.some((row) => row.status !== 0) ? 2 : 0;
+  const formSources = scene === "kit-inputs" ? (native ? ["electron"] : ["react", "wasm"]) : [];
+  const inputChecks = job.inputChecks ?? {};
+  const formFailure = formSources.some((source) => inputChecks[source] !== "PASS");
+  const stateExit = formFailure || candidates.some((row) => row.status !== 0) ? 2 : 0;
   const referenceStateExit = references.some((row) => row.status !== 0) ? 2 : 0;
   const unknownReferenceFailure = references.some((row) => row.status !== 0 && !row.referenceIssue);
   const result = {
@@ -126,6 +129,7 @@ export async function compare(job) {
     visualExit: exit,
     stateExit,
     referenceStateExit,
+    inputChecks,
     unknownReferenceFailure,
     states,
     maxSwatchDelta,

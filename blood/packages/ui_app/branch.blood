@@ -104,7 +104,7 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
             .Worktrees => tree_list(s, mut v)
             .Options => sync_options(s, mut v)
             .CreateBranch | .CreateWorktree => {
-                hero.input(mut v, "name", s.catalog.text("Branch"), s.git.names, t,
+                app_input(s,mut v, "name", s.catalog.text("Branch"), s.git.names, t,
                     hero.Input { invalid: s.git.invalid }) { move name => .Git(.Name(move name)) }
                 v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
                     app_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)

@@ -31,6 +31,7 @@ Expose typed heading levels, role/subrole, description, selected/expanded state,
 - [`packages/shell_desktop/notice_reader.blood`](../../packages/shell_desktop/notice_reader.blood) — announce only authored live labels until Access provides native status and alert announcements.
 - [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — notice_role preserves alert and status intent absent from the native semantic role set.
 - [`scripts/web_controls.py`](../../scripts/web_controls.py) — host exposes headings, alerts and progress images from the passive labels.
+- [`scripts/web_controls.py`](../../scripts/web_controls.py) — host keeps the renderer's default switch cursor even when links use the pointer cursor.
 - [`scripts/web_controls.py`](../../scripts/web_controls.py) — host restores typed group, tab, slider and option semantics.
 
 <!-- /sites -->

@@ -6,7 +6,7 @@ priv fn forward_form(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let target=port_message(s,.Submit)
     let disabled=!entry.valid || s.ports.data.forward.busy_port!=0
     hero.text(mut v,"hint",entry.hint,t,hero.Text {muted:true,size:12.0,width:.Fill,line_height:16.0})
-    hero.input(mut v,"port",entry.port_label,entry.value,settings_field(t,false),hero.Input {}) {move value=>
+    app_input(s,mut v,"port",entry.port_label,entry.value,settings_field(t,false),hero.Input {}) {move value=>
         .Ports(.Edit(move value))
     }
     input_enter(mut v,"port",target.clone())

@@ -103,7 +103,7 @@ priv fn summary_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
         // Comment composer.
         v.row("comment-form", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             let hint = s.catalog.text("Leave a comment")
-            hero.input(mut v, "comment", hint, p.comment_draft.clone(), t, hero.Input { size: .Sm, disabled: p.busy() || p.read_only() }) { move value => .PullRequests(.CommentDraft { value }) }
+            app_input(s,mut v, "comment", hint, p.comment_draft.clone(), t, hero.Input { size: .Sm, disabled: p.busy() || p.read_only() }) { move value => .PullRequests(.CommentDraft { value }) }
             let label = s.catalog.text("Comment")
             app_button(s,mut v, "comment-submit", label, t, hero.Button {
                 size: .Sm, variant: .Tertiary, disabled: p.comment_draft.trim_view().is_empty() || p.busy() || p.read_only()

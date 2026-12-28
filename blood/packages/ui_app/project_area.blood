@@ -1,0 +1,151 @@
+namespace ui_app
+
+/// A document's revision, selection and undo stack survive normal redraws.
+/// The host draft remains the source when the host rehydrates a project.
+@derive(Copy, Eq)
+pub enum ProjectText { Setup, Cleanup, Copy, RepoSetup {index:u64}, RepoCopy {index:u64} }
+
+pub struct ScriptBuffer {
+    pub field:ProjectText
+    pub stamp:u64
+    pub doc:hero.TextAreaState
+    pub modified:bool=false
+}
+
+priv fn script_key(field:ProjectText) -> str {
+    match field {
+        .Setup | .RepoSetup {..}=>"setup"
+        .Copy | .RepoCopy {..}=>"copy"
+        .Cleanup=>"cleanup"
+    }
+}
+
+priv fn script_value(p:state.ProjectOptions,field:ProjectText) -> view str {
+    match field {
+        .Setup=>p.setup_draft
+        .Cleanup=>p.cleanup_draft
+        .Copy=>p.copy_draft
+        .RepoSetup(index)=>if index<p.repos.len() {p.repos[index].setup_draft} else {""}
+        .RepoCopy(index)=>if index<p.repos.len() {p.repos[index].copy_draft} else {""}
+    }
+}
+
+priv fn script_stamp(p:state.ProjectOptions,field:ProjectText) -> u64 {
+    let owner=ui.Id.root().child(p.host_id).index(p.epoch).child(p.project_id).index(p.generation)
+    match field {
+        .RepoSetup(index) | .RepoCopy(index)=>if index<p.repos.len() {owner.child(p.repos[index].id).bits} else {0}
+        _=>owner.bits
+    }
+}
+
+priv fn script_visible(p:state.ProjectOptions,field:ProjectText) -> bool {
+    if !p.open || p.data.is_none() {return false}
+    match field {
+        .RepoSetup(index) | .RepoCopy(index)=>p.section==.Repositories && index<p.repos.len() &&
+            !p.repos[index].id.is_empty() && p.repos[index].expanded
+        _=>p.section==.Worktrees
+    }
+}
+
+fn script_field_id(s:Model,field:ProjectText) -> ui.Id {
+    let base=project_options_body_id(s)
+    let key=script_key(field)
+    let parent=match field {
+        .Setup=>base.child("groups").child("environment").child("setup-script")
+        .Cleanup=>base.child("groups").child("environment").child("cleanup-script")
+        .Copy=>base.child("groups").child("shared").child("copy-files")
+        .RepoSetup(index) | .RepoCopy(index)=>base.child("repo").index(index).child("body").child(key)
+    }
+    parent.child(key).index(script_stamp(s.project_options,field)).child("field")
+}
+
+priv fn sync_script(mut fields:Vec<ScriptBuffer>,p:state.ProjectOptions,field:ProjectText) {
+    let stamp=script_stamp(p,field)
+    let current=script_value(p,field)
+    for i in 0..fields.len() {
+        if fields[i].field!=field {continue}
+        if fields[i].stamp!=stamp || fields[i].doc.value()!=current {
+            fields[i]=ScriptBuffer {field,stamp,doc:hero.TextAreaState.new(current.to_owned())}
+        }
+        return
+    }
+    fields.push(ScriptBuffer {field,stamp,doc:hero.TextAreaState.new(current.to_owned())})
+}
+
+fn Model.sync_project_areas(mut s:Model) {
+    let p=s.project_options
+    if !p.open || p.data.is_none() || p.epoch!=s.connection.epoch || p.host_id!=s.connection.host_id ||
+       (s.appearance_ui.phone && !p.compact_section) {
+        s.script_buffers.clear()
+        return
+    }
+    s.script_buffers.retain {b=>script_visible(p,b.field)}
+    if p.section==.Worktrees {
+        for field in [ProjectText.Copy,ProjectText.Setup,ProjectText.Cleanup] {
+            sync_script(mut s.script_buffers,p,field)
+        }
+    } else if p.section==.Repositories {
+        for i in 0..p.repos.len() {
+            if !script_visible(p,.RepoSetup(i)) {continue}
+            sync_script(mut s.script_buffers,p,.RepoSetup(i))
+            sync_script(mut s.script_buffers,p,.RepoCopy(i))
+        }
+    }
+}
+
+priv fn current_script(s:Model,b:ScriptBuffer) -> bool {
+    let p=s.project_options
+    let repo=b.field is .RepoSetup {..} | .RepoCopy {..}
+    script_visible(p,b.field) && b.stamp==script_stamp(p,b.field) &&
+        (!s.appearance_ui.phone || p.compact_section) && p.script_access(s.connection,repo) &&
+        b.doc.value()==script_value(p,b.field)
+}
+
+fn Model.edit_project_area(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
+    for i in 0..s.script_buffers.len() {
+        let field=s.script_buffers[i].field
+        if id!=script_field_id(s,field) {continue}
+        if !current_script(s,s.script_buffers[i]) || !s.script_buffers[i].doc.apply(change) {return false}
+        if change.operation is .Select {return true}
+        let value=s.script_buffers[i].doc.value().to_owned()
+        s.script_buffers[i].modified=true
+        match field {
+            .Setup=>s.project_options.edit_setup(value)
+            .Cleanup=>s.project_options.edit_cleanup(value)
+            .Copy=>s.project_options.edit_copy(value)
+            .RepoSetup(index)=>s.project_options.edit_repo_setup(index,value)
+            .RepoCopy(index)=>s.project_options.edit_repo_copy(index,value)
+        }
+        return true
+    }
+    false
+}
+
+fn Model.commit_project_area(mut s:Model,id:ui.Id) {
+    for i in 0..s.script_buffers.len() {
+        let field=s.script_buffers[i].field
+        if !s.script_buffers[i].modified || id!=script_field_id(s,field) {continue}
+        if !current_script(s,s.script_buffers[i]) {return}
+        s.script_buffers[i].modified=false
+        let _=match field {
+            .Setup=>s.project_options.commit_setup(mut s.connection)
+            .Cleanup=>s.project_options.commit_cleanup(mut s.connection)
+            .Copy=>s.project_options.commit_copy(mut s.connection)
+            .RepoSetup(index)=>s.project_options.commit_repo_setup(mut s.connection,index)
+            .RepoCopy(index)=>s.project_options.commit_repo_copy(mut s.connection,index)
+        }
+        s.sync_project_areas()
+        return
+    }
+}
+
+fn script_area(s:Model,mut v:ui.View<Msg>,field:ProjectText,label:str,t:hero.theme.Theme) {
+    for b in s.script_buffers {
+        if b.field!=field || b.stamp!=script_stamp(s.project_options,field) {continue}
+        let id=script_field_id(s,field)
+        app_area(s,mut v,script_key(field),label,b.doc,t,AreaOptions {
+            stamp:.Some(b.stamp),mono:true,commit_blur:true,input:hero.Input {size:.Sm,disabled:!current_script(s,b)}
+        }) {move edit=>.ScriptEdit {id,change:move edit}}
+        return
+    }
+}

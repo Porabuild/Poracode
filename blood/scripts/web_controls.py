@@ -21,7 +21,8 @@ def window(source, replace):
         requestControl: !field && (padWord >>> 16) === 0x5152,
         requestTabStop: (padWord & 1) !== 0,
         radioGroup: field ? 0 : ((reserved >> 7) & 3) | ((reserved >> 10) & 4),
-        familyInput: field && !(reserved & 8192) && !!(reserved & 4096),
+        familyInput: field && !(reserved & 8193) && !!(reserved & 4096),
+        resizableArea: field && (reserved & 12289) === 4097,
         requestInput: field && !!(reserved & 8192),
         privateAnswer: field && (reserved & 12288) === 12288,
         callbackInput: field && !!(reserved & 16384),
@@ -35,7 +36,8 @@ def window(source, replace):
         choiceOption: !field && !!(reserved & 2048),
         rangeKind: field ? 0 : (reserved >> 9) & 3,
         workspaceTab: !field && !!(reserved & 8),
-        commit: field && !!(reserved & 128),
+        scriptArea: field && (reserved & 12417) === 4225,
+        commit: field && !(reserved & 4096) && !!(reserved & 128),
         editor: field && !!(reserved & 256),
         collapsed: field && !!(reserved & 512),
         composer: field && !!(reserved & 32768),
@@ -65,6 +67,7 @@ def host(source, replace):
     source = replace(source, "          b.placeholder = c.name", """
           const hitClip=fieldHitClip(c,frame.controls,ROLE.button,vx)
           if (b._fieldHitClip !== hitClip) { b.style.clipPath=hitClip; b._fieldHitClip=hitClip }
+          b.toggleAttribute('data-search-hint', !c.multiline && !!c.placeholder)
           b.placeholder = c.commit && !document.documentElement.hasAttribute('data-compact-layout')
             ? c.name + (/Mac|iPhone|iPad/.test(navigator.platform) ? ' (⌘⏎)' : ' (Ctrl+Enter)')
             : c.placeholder || c.name""")
@@ -132,6 +135,7 @@ def host(source, replace):
             b.autocomplete='off'
           }
           b.toggleAttribute('data-commit', c.commit)
+          b.toggleAttribute('data-script-area', c.scriptArea)
           b.toggleAttribute('data-secondary', c.secondary)
           b.toggleAttribute('data-editor', c.editor)
           b.toggleAttribute('data-collapsed', c.collapsed)
@@ -140,6 +144,21 @@ def host(source, replace):
           if(c.multiline&&!c.composer&&!c.collapsed)b.enterKeyHint='enter'
         }
         const desc = isPlainButton""")
+    # UPSTREAM(blood/web-semantic-roles): host keeps the renderer's default switch cursor even when links use the pointer cursor.
+    source = replace(source,
+        "  if (hit.role === ROLE.textField) return 'text'",
+        """  if (hit.role === ROLE.textField) return 'text'
+  if (hit.role === ROLE.switch && hit.value && hit.value !== 'mixed') return 'default'""")
+    # UPSTREAM(blood/web-multiline): host forwards hover to the field paint plane without handing text selection to the canvas.
+    source = replace(source,
+        "      if (isInputElement(e.target)) { cancelMove(); updateCursor(lastFrame); return }",
+        """      if (isInputElement(e.target)) {
+        cancelMove()
+        if (e.isPrimary && !e.buttons && pointer === null && !e.target.isComposing?.())
+          send(ev.move, 0, pt[0], pt[1])
+        updateCursor(lastFrame)
+        return
+      }""")
     # UPSTREAM(blood/web-selection): host defers synchronization until the DOM has established the selection.
     # Chromium can dispatch focus *inside* input.select(), before publishing
     # the new range. Synchronous focus would write the previous caret back

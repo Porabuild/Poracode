@@ -1,0 +1,81 @@
+namespace ui_app
+
+/// Screen and document ownership checks complement the browser's
+/// focused, enabled field check. A delayed IME payload must never fall
+/// through to the active chat prompt.
+fn automation_form_id(s:Model,command:bool) -> ui.Id {
+    let root=ui.Id.root().child("surface").child("automations")
+    let pane=if s.appearance_ui.phone {root.child("page")} else {root.child("layout").child("content")}
+    pane.child("page").child("editor").child(if command {"command"} else {"instructions"})
+        .child("input").index(s.automations.data.form_id).child("field")
+}
+
+fn Model.automation_text(mut s:Model,command:bool,change:ui.FieldChange) -> bool {
+    let current=s.automations.data
+    if !s.automations.open || !current.open || !current.editing || current.saving ||
+        current.leaving || current.host!=s.connection.host_id || current.epoch!=s.connection.epoch ||
+        s.connection.phase!=.Live || command!=(current.draft.action=="shell") {return false}
+    let updated=if command {s.automations.command_doc.apply(change)}
+        else {s.automations.prompt_doc.apply(change)}
+    if !updated || change.operation is .Select {return updated}
+    let draft=s.automations.data.draft.clone()
+    if command {draft.command=s.automations.command_doc.value().to_owned()}
+    else {draft.prompt=s.automations.prompt_doc.value().to_owned()}
+    s.automations.data.update_draft(draft)
+    true
+}
+
+fn routing_guide_id(server:bool) -> ui.Id {
+    ui.Id.root().child("surface").child(if server {"server-page-crossagent"} else {"crew-page-routing"})
+        .child("place").child("panel").child("scroll").child("routing").child("guide-section").child("guide").child("input")
+}
+
+fn Model.guide_text(mut s:Model,change:ui.FieldChange) -> bool {
+    if !state.crew_routing_can_private(s.crew_page.routing,s.connection) ||
+        !(s.crew_page.routing.open_modal || s.server_page.crossagent_modal) {return false}
+    if !s.crew_page.guide_doc.apply(change) {return false}
+    if !(change.operation is .Select) {s.crew_page.routing.set_guide_draft(s.crew_page.guide_doc.value().to_owned())}
+    true
+}
+
+fn project_options_body_id(s:Model) -> ui.Id {
+    let page=ui.Id.root().child("surface").child("project-options")
+    if s.appearance_ui.phone {page.child("compact").child("body")}
+    else {page.child("shell").child("content").child("scroll").child("center").child("inner")}
+}
+
+priv fn suggestion_id(s:Model,index:u64) -> ui.Id {
+    let page=if skill_project_view(s) {project_options_body_id(s)}
+        else {ui.Id.root().child("surface").child("settings").child("detail").child("page")}
+    page.child("skills").child("body").child("suggestions").child("list").child("row").index(index).child("instructions")
+}
+
+fn Model.edit_suggestion(mut s:Model,change:ui.FieldChange) -> bool {
+    if !skill_page_active(s) || !s.skill_page.active || !s.skill_page.owns(s.connection) || s.connection.phase!=.Live ||
+        !s.managed || appearance_remote(s) || s.skill_page.suggestion_editing.is_empty() ||
+        !s.skill_page.suggestion_pending.is_empty() {return false}
+    let .Some(doc)=s.skill_ui.suggestion.take() else {return false}
+    let changed=doc.apply(change)
+    if changed && !(change.operation is .Select) {s.skill_page.set_suggestion_field(2,doc.value().to_owned())}
+    s.skill_ui.suggestion=.Some(move doc)
+    changed
+}
+
+fn Model.edit_form_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
+    if s.automations.open {
+        let shell=s.automations.data.draft.action=="shell"
+        return id==automation_form_id(s,shell) && s.automation_text(shell,change)
+    }
+    if s.crew_page.routing.open_modal || s.server_page.crossagent_modal {
+        return id==routing_guide_id(s.server_page.crossagent_modal) && s.guide_text(change)
+    }
+    if !s.skill_page.suggestion_editing.is_empty() {
+        for i in 0..s.skill_page.suggestions.len() {
+            if s.skill_page.suggestions[i].id==s.skill_page.suggestion_editing && id==suggestion_id(s,i) {
+                return s.edit_suggestion(change)
+            }
+        }
+    }
+    if s.project_options.open {return s.edit_project_area(id,change)}
+    false
+}

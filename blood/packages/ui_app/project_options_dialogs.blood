@@ -69,7 +69,7 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
         let title = s.catalog.text("Project icon")
         modal(s, mut v, "project-icon-picker", title, t, hero.Panel { width: 360.0, header_icon: .Some(.Folder) }, .ProjectOptions(.ToggleIcon)) { mut v =>
             let search = s.catalog.text("Search icons")
-            hero.input(mut v, "search", search, p.icon_query, t, hero.Input { clearable: true }) { move value =>
+            app_input(s,mut v, "search", search, p.icon_query, t, hero.Input { clearable: true }) { move value =>
                 .ProjectOptions(.SearchIcons { value })
             }
             v.scroll("icons", ui.Box { max_h: 260.0, gap: 4.0 }) { mut v =>
@@ -147,7 +147,7 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
         modal(s, mut v, "project-add-repository", title, t, hero.Panel { width: 420.0 }, .ProjectOptions(.CloseAddRepo)) { mut v =>
             hero.text(mut v, "hint", s.catalog.text("Folder path on the project's machine"), t, hero.Text { size: 12.0, muted: true, width: .Fill })
             let label = s.catalog.text("Folder path")
-            hero.input(mut v, "path", label, p.add_repo_path, t, hero.Input {}) { move value =>
+            app_input(s,mut v, "path", label, p.add_repo_path, t, hero.Input {}) { move value =>
                 .ProjectOptions(.EditAddRepo { value })
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
@@ -160,7 +160,7 @@ pub fn project_options_dialogs(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
         let title = s.catalog.text("Change project folder")
         modal(s, mut v, "project-relocate", title, t, hero.Panel { width: 420.0 }, .ProjectOptions(.CloseRelocate)) { mut v =>
             let label = s.catalog.text("Project folder")
-            hero.input(mut v, "path", label, p.relocate_path, t, hero.Input {}) { move value =>
+            app_input(s,mut v, "path", label, p.relocate_path, t, hero.Input {}) { move value =>
                 .ProjectOptions(.EditRelocate { value })
             }
             v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>

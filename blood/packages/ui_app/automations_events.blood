@@ -272,20 +272,8 @@ pub fn Model.automations_action(mut s: Model, event: AutomationsAction) {
             let next = protocol.draft_with_action(draft, action, agent)
             s.automations.data.update_draft(next)
         }
-        .Prompt { change } => {
-            if s.automations.prompt_doc.apply(change) {
-                let draft = s.automations.data.draft.clone()
-                draft.prompt = s.automations.prompt_doc.value().to_owned()
-                s.automations.data.update_draft(draft)
-            }
-        }
-        .Command { change } => {
-            if s.automations.command_doc.apply(change) {
-                let draft = s.automations.data.draft.clone()
-                draft.command = s.automations.command_doc.value().to_owned()
-                s.automations.data.update_draft(draft)
-            }
-        }
+        .Prompt { change } => {let _=s.automation_text(false,change)}
+        .Command { change } => {let _=s.automation_text(true,change)}
         .Enabled { value } => {
             let draft = s.automations.data.draft.clone()
             draft.enabled = value

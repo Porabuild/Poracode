@@ -19,7 +19,6 @@ pub enum ProjectOptionsAction {
     EditRepoSetup { index: u64, value: str }
     CommitRepoSetup { index: u64 }
     EditRepoCopy { index: u64, value: str }
-    EditRepoField { index: u64, field: str, change: ui.FieldChange }
     CommitRepoCopy { index: u64 }
     RepoBase { index: u64 }
     ToggleRepoHidden { index: u64, value: bool }
@@ -34,7 +33,6 @@ pub enum ProjectOptionsAction {
     CloseRelocate
     EditRelocate { value: str }
     ConfirmRelocate
-    EditField { field: str, change: ui.FieldChange }
     CommitField { field: str }
     PickWorktreeBase { value: str }
     PickWorktreeMode { mode: str }
@@ -71,13 +69,16 @@ pub fn Model.open_project_options(mut s: Model) {
     s.composer.menu = .Closed
     if s.add_project {s.close_create_menu()}
     s.project_options.open(mut s.connection, id)
+    s.sync_project_areas()
 }
 
 pub fn Model.close_project_options(mut s: Model) {
     s.project_options.close(mut s.connection)
+    s.script_buffers.clear()
 }
 
 pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
+    defer {s.sync_project_areas()}
     match event {
         .Open => s.open_project_options()
         .Close => s.project_options.close(mut s.connection)
@@ -100,22 +101,6 @@ pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
         .EditRepoSetup { index, value } => s.project_options.edit_repo_setup(index, value)
         .CommitRepoSetup { index } => { let _ = s.project_options.commit_repo_setup(mut s.connection, index) }
         .EditRepoCopy { index, value } => s.project_options.edit_repo_copy(index, value)
-        .EditRepoField { index, field, change } => {
-            if index < s.project_options.repos.len() {
-                let row = s.project_options.repos[index]
-                let current = if field == "setup" { row.setup_draft.clone() }
-                    else if field == "copy" { row.copy_draft.clone() }
-                    else if field == "description" { row.description_draft.clone() }
-                    else { "" }
-                let doc = hero.TextAreaState.new(current)
-                if doc.apply(change) {
-                    let value = doc.value().to_owned()
-                    if field == "setup" { s.project_options.edit_repo_setup(index, value); let _ = s.project_options.commit_repo_setup(mut s.connection, index) }
-                    else if field == "copy" { s.project_options.edit_repo_copy(index, value); let _ = s.project_options.commit_repo_copy(mut s.connection, index) }
-                    else if field == "description" { s.project_options.edit_repo_description(index, value); let _ = s.project_options.commit_repo_description(mut s.connection, index) }
-                }
-            }
-        }
         .CommitRepoCopy { index } => { let _ = s.project_options.commit_repo_copy(mut s.connection, index) }
         .RepoBase { index } => s.project_options.load_repo_branches(mut s.connection, index)
         .ToggleRepoHidden { index, value } => { let _ = s.project_options.set_repo_hidden(mut s.connection, index, value) }
@@ -130,23 +115,6 @@ pub fn Model.update_project_options(mut s: Model, event: ProjectOptionsAction) {
         .CloseRelocate => s.project_options.close_relocate()
         .EditRelocate { value } => s.project_options.edit_relocate(value)
         .ConfirmRelocate => { let _ = s.project_options.confirm_relocate(mut s.connection) }
-        .EditField { field, change } => {
-            let current = if field == "setup" { s.project_options.setup_draft.clone() }
-                else if field == "cleanup" { s.project_options.cleanup_draft.clone() }
-                else if field == "copy" { s.project_options.copy_draft.clone() }
-                else if field == "worktree-path" { s.project_options.worktree_path_draft.clone() }
-                else if field == "new-action-command" { s.project_options.new_action_command.clone() }
-                else { "" }
-            let doc = hero.TextAreaState.new(current)
-            if doc.apply(change) {
-                let value = doc.value().to_owned()
-                if field == "setup" { s.project_options.edit_setup(value); let _ = s.project_options.commit_setup(mut s.connection) }
-                else if field == "cleanup" { s.project_options.edit_cleanup(value); let _ = s.project_options.commit_cleanup(mut s.connection) }
-                else if field == "copy" { s.project_options.edit_copy(value); let _ = s.project_options.commit_copy(mut s.connection) }
-                else if field == "worktree-path" { s.project_options.edit_worktree_path(value); let _ = s.project_options.commit_worktree_path(mut s.connection) }
-                else if field == "new-action-command" { s.project_options.new_action_command(value) }
-            }
-        }
         .CommitField { field } => {
             if field == "setup" { let _ = s.project_options.commit_setup(mut s.connection) }
             else if field == "cleanup" { let _ = s.project_options.commit_cleanup(mut s.connection) }

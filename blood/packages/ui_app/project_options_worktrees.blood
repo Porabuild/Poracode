@@ -20,7 +20,7 @@ priv fn po_worktrees(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compac
             v.col("copy-files", ui.Box { gap: 8.0 }) { mut v =>
                 hero.text(mut v, "title", s.catalog.text("Copy ignored files"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
                 hero.text(mut v, "hint", s.catalog.text("Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., .env.*)."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-                po_textarea(s, mut v, "copy", s.catalog.text("Copy ignored files"), p.copy_draft, t, 72.0)
+                script_area(s,mut v,.Copy,s.catalog.text("Copy ignored files"),t)
             }
         }
         v.col("environment", ui.Box { gap: 24.0 }) { mut v =>
@@ -46,18 +46,12 @@ priv fn po_worktrees(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compac
             v.col("setup-script", ui.Box { gap: 8.0 }) { mut v =>
                 hero.text(mut v, "title", s.catalog.text("Setup script"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
                 hero.text(mut v, "hint", s.catalog.text("Runs in a terminal after a new worktree is created (e.g., pnpm install)."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-                        let doc = hero.TextAreaState.new(p.setup_draft.clone())
-                hero.text_area(mut v, "setup", s.catalog.text("Setup script"), doc, 72.0, t, hero.Input {}) { move change =>
-                    .ProjectOptions(.EditField { field: "setup", change: move change })
-                }
+                script_area(s,mut v,.Setup,s.catalog.text("Setup script"),t)
             }
             v.col("cleanup-script", ui.Box { gap: 8.0 }) { mut v =>
                 hero.text(mut v, "title", s.catalog.text("Cleanup script"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
                 hero.text(mut v, "hint", s.catalog.text("Runs before a worktree is removed (e.g., rm -rf node_modules)."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-                let doc = hero.TextAreaState.new(p.cleanup_draft.clone())
-                hero.text_area(mut v, "cleanup", s.catalog.text("Cleanup script"), doc, 72.0, t, hero.Input {}) { move change =>
-                    .ProjectOptions(.EditField { field: "cleanup", change: move change })
-                }
+                script_area(s,mut v,.Cleanup,s.catalog.text("Cleanup script"),t)
             }
         }
     }

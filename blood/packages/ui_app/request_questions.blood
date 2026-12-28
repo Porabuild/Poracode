@@ -167,7 +167,7 @@ priv fn answer_hint(s:Model) -> view str from {s} {
 priv fn request_field(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool) {
     let f=s.requests.panel.view
     if f.boolean {
-        hero.checkbox(mut v,"yes",s.catalog.text("Yes"),f.checked,t,
+        app_checkbox(s,mut v,"yes",s.catalog.text("Yes"),f.checked,t,
             hero.Choice {compact:true,disabled},request_msg(s,.Toggle))
     }
     if !f.input {return}

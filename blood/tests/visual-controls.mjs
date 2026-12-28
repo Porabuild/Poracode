@@ -83,9 +83,11 @@ export async function captureControls(page, image, reference) {
         const target =
           el.role === "switch"
             ? el.closest('label[data-slot="switch-content"]')
-            : el.type === "range"
-              ? el.closest('[data-slot="slider-track"]')
-              : null;
+            : el.type === "checkbox"
+              ? el.closest('label[data-slot="checkbox-content"]')
+              : el.type === "range"
+                ? el.closest('[data-slot="slider-track"]')
+                : null;
         if (target && visible(target)) painted.set(el, target);
       }
     const clips = await intersections([...new Set([...elements, ...painted.values()])]);
@@ -178,6 +180,7 @@ export async function captureControls(page, image, reference) {
         (role === "slider" ? read(el.closest('[data-slot="slider"]')?.ariaLabel) : "") ||
         read(heading) ||
         read(el.ariaLabel) ||
+        (role === "checkbox" && painted.has(el) && read(paintedText(painted.get(el)))) ||
         (text && childName(el)) ||
         text ||
         read(el.placeholder) ||

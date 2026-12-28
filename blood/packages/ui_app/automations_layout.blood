@@ -48,14 +48,14 @@ fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sm
         }
         if data.section == "results" {
             v.row("search-row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                hero.input(mut v, "query", s.catalog.text("Search results"), data.result_query, t,
+                app_input(s,mut v, "query", s.catalog.text("Search results"), data.result_query, t,
                     hero.Input { size: if small { .Lg } else { .Sm } }) { move value => .Automations(.ResultQuery { value: move value }) }
                 automation_action_button(mut v, "filter", s.catalog.text("Filter results"), "", t, ActionStyle {
                     icon: .Some(.ListFilter), width: 32.0, height: 32.0, center: true, label: false, inset: 0.0, muted: true
                 }, .PickOpen { field: "filter" })
             }
         } else if !data.schedules.is_empty() {
-            hero.input(mut v, "search", s.catalog.text("Search automations"), data.query, t,
+            app_input(s,mut v, "search", s.catalog.text("Search automations"), data.query, t,
                 hero.Input { size: if small { .Lg } else { .Sm } }) { move value => .Automations(.Query { value: move value }) }
         }
     }

@@ -23,7 +23,7 @@ pub fn file_browser(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let small=compact(s.surface,v.width())
     v.col("files", ui.Box {h:.Fill,gap:4.0,pad:if small {ui.Insets {left:10.0,right:10.0,top:8.0}} else {ui.Insets.xy(8.0,0.0)}}) { mut v =>
         if explorer.searching || !small {
-            hero.input(mut v, "query", s.catalog.text("Search files"), tree.query, t,
+            app_input(s,mut v, "query", s.catalog.text("Search files"), tree.query, t,
                 hero.Input {size:if small {.Lg} else {.Sm},icon:.Some(.Search),clearable:true}) { move query => .Files(.Query(move query)) }
         }
         if !tree.directory.is_empty() && (!small || !explorer.searching) {
@@ -93,7 +93,7 @@ pub fn file_dialog(s: Model, mut v: ui.View<Msg>) {
         }
         let input = e.dialog == .Rename || e.dialog == .NewFile || e.dialog == .NewFolder
         if input {
-            hero.input(mut v, "name", s.catalog.text("Name"), e.name, t, hero.Input { size: .Lg }) { move name => .Files(.Name(move name)) }
+            app_input(s,mut v, "name", s.catalog.text("Name"), e.name, t, hero.Input { size: .Lg }) { move name => .Files(.Name(move name)) }
         } else if e.dialog == .Delete {
             if e.record is .Some(item) { hero.text(mut v, "target", item.path, t, hero.Text { width: .Fill }) }
         } else {

@@ -48,7 +48,7 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
             hero.Text { size:12.0, muted:true, width:.Fill })
         if !candidates.is_empty() {
             v.row("select-all", ui.Box { gap:8.0, align:.Center, pad:ui.Insets.xy(4.0,0.0), w:.Fill }) { mut v =>
-                hero.checkbox(mut v,"all",s.catalog.text("Select all skills"),all_selected,t,
+                app_checkbox(s,mut v,"all",s.catalog.text("Select all skills"),all_selected,t,
                     hero.Choice { disabled:selectable_count == 0 }, .SkillPage(.ImportAll))
                 v.spacer("air", .Fill, .Hug)
                 hero.text(mut v,"count","$selected_count/$selectable_count selected",t,hero.Text { size:12.0, muted:true })
@@ -97,7 +97,7 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
                                         }
                                         let checked = !unavailable && p.import_selected.contains(skill.id)
                                         v.row_at("skill", ri, ui.Box { align:.Center, gap:8.0, pad:ui.Insets { left:44.0, right:12.0, top:6.0, bottom:6.0 }, w:.Fill }) { mut v =>
-                                            hero.checkbox(mut v,"select",name,checked,t,hero.Choice { disabled:unavailable },
+                                            app_checkbox(s,mut v,"select",name,checked,t,hero.Choice { disabled:unavailable },
                                                 .SkillPage(.ImportSelect { id:skill.id.clone() }))
                                             v.col("info", ui.Box { w:.Fill, gap:0.0 }) { mut v =>
                                                 hero.text(mut v,"name",skill.name,t,hero.Text { size:14.0, width:.Fill })
@@ -118,7 +118,7 @@ priv fn sk_import_dialog(s:Model, mut v:ui.View<Msg>) {
             }
         }
         if has_conflict {
-            hero.checkbox(mut v,"replace",s.catalog.text("Allow replacing conflicting managed skills"),p.import_replace,t,hero.Choice {}, .SkillPage(.ImportReplace { value:!p.import_replace }))
+            app_checkbox(s,mut v,"replace",s.catalog.text("Allow replacing conflicting managed skills"),p.import_replace,t,hero.Choice {}, .SkillPage(.ImportReplace { value:!p.import_replace }))
         }
         if p.import_error {
             hero.text(mut v,"load-error",s.catalog.text("Couldn't scan agent skills."),t,hero.Text { size:12.0, color:.Some(t.danger), width:.Fill })

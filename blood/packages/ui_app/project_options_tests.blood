@@ -358,3 +358,90 @@ test "narrow project fields stack a readable label above each control on desktop
         assert field.x>=0.0 && field.x+field.w<=390.5
     }
 }
+
+test "script buffer keeps its textarea selection and undo history and commits the scoped draft on blur" {
+    for width in [390.0f32,1280.0] {
+        let model=provide {std.sys.Host} {po_model(.Browser)?}
+        let _=model.theme_viewport(width)
+        model.open_project_options()
+        model.update_project_options(.Section(.Worktrees))
+        while model.connection.take() is .Some(request) {
+            let repos=request.body.contains("listProjectRepositories")
+            assert repos || request.body.contains("gitListBranches")
+            assert model.connection.accept(request,200,if repos {po_repos_answer()} else {po_branches_answer()},"")
+            model.project_options.reconcile(mut model.connection)
+        }
+        model.sync_project_areas()
+        let h=hero.scene.Harness.open<Model,Msg>(move model,width,1080.0,true)
+        h.redraw()
+        let id=script_field_id(h.model,.Setup)
+        let other=script_field_id(h.model,.Cleanup)
+        assert h.scene.rect_of(id).is_some() && h.scene.rect_of(other).is_some()
+        h.input(.Focus(id))
+        h.redraw()
+        assert h.scene.focused()==id
+        let rev=h.model.script_buffers[1].doc.revision()
+        let change=ui.FieldChange {operation:.Type,text:"Привіт 👏\nline 2",basis:.Some(rev),
+            selection:ui.FieldSelection {anchor:0,caret:11}}
+        assert !h.model.edit_document(id.child("stale"),change)
+        assert h.model.edit_document(id,change)
+        h.redraw()
+        assert h.model.project_options.setup_draft==change.text && h.model.project_options.cleanup_draft.is_empty()
+        assert !h.model.edit_document(id,change) && h.model.connection.take().is_none()
+        let selection=ui.FieldSelection {anchor:0,caret:0}
+        assert h.model.edit_document(id,ui.FieldChange {operation:.Undo,selection})
+        assert h.model.project_options.setup_draft=="bun install"
+        assert h.model.edit_document(id,ui.FieldChange {operation:.Redo,selection})
+        assert h.model.project_options.setup_draft==change.text
+        h.redraw()
+        assert h.scene.focused()==id
+        assert h.model.script_buffers[1].modified
+        h.input(.Focus(other))
+        h.redraw()
+        assert h.scene.focused()==other
+        assert !h.model.script_buffers[1].modified
+        let .Some(save)=h.model.connection.take() else {assert false;return}
+        assert save.operation=="project-command" && save.body.contains("setupScript")
+        assert save.body.contains("Привіт") && save.body.contains("line 2") && !save.body.contains("cleanupScript")
+        assert h.model.connection.take().is_none()
+        h.model.connection.epoch+=1
+        assert !h.model.edit_document(id,ui.FieldChange {operation:.Type,text:"late",selection})
+        h.model.sync_project_areas()
+        assert h.model.script_buffers.is_empty()
+    }
+}
+
+test "script buffer rejects foreign repository identities and cannot mutate a read-only host" {
+    let model=provide {std.sys.Host} {po_model(.Browser)?}
+    model.open_project_options()
+    let .Some(req)=model.connection.take() else {assert false;return}
+    assert model.connection.accept(req,200,po_repos_answer(),"")
+    model.project_options.reconcile(mut model.connection)
+    model.update_project_options(.Section(.Repositories))
+    if !model.project_options.repos[1].expanded {model.update_project_options(.ToggleRepo(1))}
+    while model.connection.take() is .Some(read) {
+        assert read.body.contains("gitListBranches")
+        assert model.connection.accept(read,200,po_branches_answer(),"")
+        model.project_options.reconcile(mut model.connection)
+    }
+    model.sync_project_areas()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,1200.0,true)
+    h.redraw()
+    let id=script_field_id(h.model,.RepoSetup(1))
+    assert h.scene.rect_of(id).is_some()
+    let edit=ui.FieldChange {operation:.Type,text:"prepare",selection:ui.FieldSelection {anchor:0,caret:0}}
+    assert h.model.edit_document(id,edit)
+    assert h.model.project_options.repos[1].setup_draft=="prepare"
+    assert h.model.connection.take().is_none()
+    h.model.project_options.repos[1].id="swapped"
+    assert !h.model.edit_document(id,edit)
+    h.model.commit_project_area(id)
+    assert h.model.connection.take().is_none()
+    h.model.project_options.repos[1].id="added:1"
+    h.model.connection.scopes=0
+    assert !h.model.edit_document(id,edit)
+    h.model.commit_project_area(id)
+    assert h.model.connection.take().is_none()
+    h.model.close_project_options()
+    assert h.model.script_buffers.is_empty()
+}

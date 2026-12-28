@@ -49,7 +49,7 @@ priv fn gh_ui_mobile_workflows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
         }) { mut v =>
             if a.workflows.len() > 6 {
                 v.row("search", ui.Box { h: .Fixed(40.0), align: .Center, gap: 4.0 }) { mut v =>
-                    hero.input(mut v, "query", s.catalog.text("Search workflows"), a.workflow_query, t,
+                    app_input(s,mut v, "query", s.catalog.text("Search workflows"), a.workflow_query, t,
                         hero.Input { size: .Lg, icon: .Some(.Search), width: .Fill }) { move query =>
                         Msg.GitHubActions(.SetWorkflowQuery { query: move query })
                     }

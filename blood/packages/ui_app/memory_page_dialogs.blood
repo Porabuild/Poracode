@@ -13,7 +13,7 @@ priv fn mp_search_field(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     v.col("search-box", ui.Box { w: .Fill }) { mut v =>
         v.row("inner", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             v.col("field", ui.Box { w: .Fill }) { mut v =>
-                hero.input(mut v, "search", s.catalog.text("Search memories"), query, t,
+                app_input(s,mut v, "search", s.catalog.text("Search memories"), query, t,
                     hero.Input { size: .Sm, icon: .Some(.Search) }) { move value =>
                     .MemoryPage(.CatalogSearch { query: move value })
                 }

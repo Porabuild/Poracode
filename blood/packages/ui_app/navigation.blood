@@ -49,7 +49,7 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
     let size = std.f32.min(v.height() * 0.54, 460.0)
     modal(s, mut v, "navigate", s.catalog.text(label), t, hero.Panel { header_icon: .Some(icon) }, Msg.Dismiss) { mut v =>
         if menu == .Search {
-            hero.input(mut v, "query", s.catalog.text("Search"), s.navigation.query, t,
+            app_input(s,mut v, "query", s.catalog.text("Search"), s.navigation.query, t,
                 hero.Input { clearable: true }) { move text => .FindThread(move text) }
             v.scroll("results", ui.Box { h: .Fixed(size), gap: 2.0 }) { mut v =>
                 if s.navigation.project_settings && s.project_index().is_some() && s.selected_project!="__lightcode_home__" {

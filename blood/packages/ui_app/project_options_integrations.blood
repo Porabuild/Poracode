@@ -28,7 +28,7 @@ priv fn po_plugins(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_m
     }
     v.row("add-plugin", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         let label = s.catalog.text("Plugin name")
-        hero.input(mut v, "name", label, p.plugin_name_draft, t, hero.Input {}) { move value =>
+        app_input(s,mut v, "name", label, p.plugin_name_draft, t, hero.Input {}) { move value =>
             .ProjectOptions(.EditPluginName { value })
         }
         po_text_button(mut v, "on", s.catalog.text("Add"), t, 56.0, 36.0, .ProjectOptions(.AddPluginOverride { enabled: true }))

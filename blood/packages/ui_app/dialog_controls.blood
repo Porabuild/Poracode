@@ -76,17 +76,12 @@ fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
 
 /// Native window width and compact web follow distinct renderer rules.
 fn control_metrics(s:Model,width:f32) -> protocol.ThemeMetrics {
-    protocol.theme_metrics(theme_surface(s.surface,compact(s.surface,width)),s.appearance.density)
+    protocol.control_metrics(theme_surface(s.surface,compact(s.surface,width)),width,s.appearance.density)
 }
 
 fn shared_button_height(s:Model,width:f32,size:hero.core.Size) -> f32 {
     let m=control_metrics(s,width)
-    let narrow=width<768.0 && !compact(s.surface,width)
-    match size {
-        .Sm=>if narrow {m.narrow_button_sm_height} else {m.button_sm_height}
-        .Md=>if narrow {m.narrow_button_md_height} else {m.button_md_height}
-        .Lg=>if narrow {m.narrow_button_lg_height} else {m.button_lg_height}
-    }
+    match size {.Sm=>m.button_sm_height,.Md=>m.button_md_height,.Lg=>m.button_lg_height}
 }
 
 fn dialog_control_height(s:Model,mut v:ui.View<Msg>,size:hero.core.Size) -> f32 {
@@ -115,9 +110,9 @@ fn dialog_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme
 /// when the underlying page is a tinted workspace or a compact sheet.
 fn dialog_input_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     let colors=dialog_theme(s,t)
-    let alpha:f64=if colors.is_dark() {0.065} else {0.075}
-    let fill=control_tint(colors.overlay,colors.foreground,alpha)
-    hero.theme.Theme {field:fill,field_border_width:0.0,field_radius:4.0,field_placeholder:colors.muted,..colors}
+    let m=s.appearance_ui.css.metrics
+    let fill=css_over(colors.overlay,s.theme.field)
+    hero.theme.Theme {field:fill,field_border_width:m.input_border,field_radius:m.field_radius,field_placeholder:colors.muted,..colors}
 }
 
 /// Match the dialog's 16-point label line and six-point field gap,

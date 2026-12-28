@@ -1,0 +1,26 @@
+--- a/packages/components/forms/textarea.blood
++++ b/packages/components/forms/textarea.blood
+@@ -123,6 +123,14 @@
+
+ /// Keep the platform field name stable when the empty hint gives way to text.
+ pub fn text_area_with_hint<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, s: TextAreaState, height: f32, t: hero.theme.Theme, spec: Input, send: (move ui.FieldChange) -> Msg) {
++    text_area_with_events(mut v, key, name, hint, s, height, t, spec, send) { _ => .Pass }
++}
++
++/// One keyboard and pointer owner. The borrowed preview can handle
++/// resize or blur. Pass all other events to the built-in editor unchanged.
++pub fn text_area_with_events<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, s: TextAreaState,
++    height: f32, t: hero.theme.Theme, spec: Input, send: (move ui.FieldChange) -> Msg,
++    preview: (ui.InputEvent) -> ui.Reply<Msg>) {
+     let base = input_style(t, spec)
+     let color = if s.doc.text().is_empty() { ink(t.field_placeholder) } else { ink(t.field_foreground) }
+     let style = ui.Style { pad: ui.Insets.xy(12.0, 8.0), clip_children: true, color: .Some(color), ..base }
+@@ -132,6 +140,8 @@
+     if !spec.disabled {
+         let rtl = v.rtl()
+         v.on_input { move e =>
++            let reply = preview(e)
++            if !(reply is .Pass) { return move reply }
+             let .Some(change) = area_edit(s, move e, rtl) else { return .Pass }
+             .Send(send(move change))
+         }

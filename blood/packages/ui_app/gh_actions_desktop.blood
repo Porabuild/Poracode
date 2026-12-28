@@ -78,7 +78,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                     }
                     if !a.workflows.is_empty() {
                         v.row("search", ui.Box { h: .Fixed(34.0), align: .Center, gap: 4.0 }) { mut v =>
-                            hero.input(mut v, "query", s.catalog.text("Search workflows"), a.workflow_query, t,
+                            app_input(s,mut v, "query", s.catalog.text("Search workflows"), a.workflow_query, t,
                                 hero.Input { size: .Sm, icon: .Some(.Search), width: .Fill }) { move query =>
                                 Msg.GitHubActions(.SetWorkflowQuery { query: move query })
                             }
@@ -307,7 +307,7 @@ priv fn gh_ui_filter_bar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 Msg.GitHubActions(.ToggleBranchPicker { open: true }))
         }
         v.row("search", ui.Box { w: .Fixed(180.0), h: .Fixed(32.0), align: .Center, gap: 2.0 }) { mut v =>
-            hero.input(mut v, "run-query", s.catalog.text("Filter runs"), a.run_query, t,
+            app_input(s,mut v, "run-query", s.catalog.text("Filter runs"), a.run_query, t,
                 hero.Input { size: .Sm, icon: .Some(.Search), width: .Fill }) { move query =>
                 Msg.GitHubActions(.SetRunQuery { query: move query })
             }

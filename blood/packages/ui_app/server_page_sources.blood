@@ -85,7 +85,7 @@ priv fn server_import_scope(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let all=available>0 && selected==available
     let amount=state.profile_render(s.catalog,"{0}/{1} selected",[("0","$selected"),("1","$available")])
     v.row("selection",ui.Box {gap:12.0,align:.Center,pad:ui.Insets.xy(4.0,0.0)}) {mut v=>
-        hero.checkbox(mut v,"select-all",s.catalog.text("Select all MCP servers"),all,t,
+        app_checkbox(s,mut v,"select-all",s.catalog.text("Select all MCP servers"),all,t,
             hero.Choice {compact:true,mixed:selected>0 && !all,disabled:imp.busy || available==0},.ServerPage(.ImportAll {select:!all}))
         hero.text(mut v,"label",s.catalog.text("Select all"),t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,line_height:20.0})
         hero.text(mut v,"count",amount,t,hero.Text {size:12.0,muted:true,width:.Fill,align:.Right})

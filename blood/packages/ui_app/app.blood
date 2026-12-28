@@ -5,6 +5,10 @@ pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
     HoldButton {owner:ui.Id}
+    QueryField {field:QueryField,edit:SearchChange}
+    CommitArea {owner:ui.Id}
+    ScriptEdit {id:ui.Id,change:ui.FieldChange}
+    AreaSize {owner:ui.Id,kind:ui.DragKind,y:f32,initial:f32}
     Runtime {event:RequestEvent}
     News {event:NewsAction}
     Notify {allow:bool}
@@ -162,6 +166,7 @@ pub struct Model {
     pub native_material:bool=false
     pub form:state.SettingsForm = state.SettingsForm {}
     pub project_options:state.ProjectOptions = state.ProjectOptions.new()
+    pub script_buffers:Vec<ScriptBuffer>=[]
     pub links:state.SidebarLinks=state.SidebarLinks {}
     pub pin_selector:PinSelector=PinSelector {}
     pub directory:state.Directory = state.Directory {}
@@ -174,6 +179,7 @@ pub struct Model {
     pub meter: Meter = Meter {}
     pub usage_rail:state.UsageRail=state.UsageRail.new()
     pub usage_press:UsagePress=UsagePress {}
+    pub area_sizes:Vec<AreaSize>=[]
     pub usage_hint:UsageHover=UsageHover {}
     pub audio:state.AudioSettings=state.AudioSettings {}
     pub push:state.WebPush=state.WebPush.new()
@@ -266,7 +272,7 @@ impl ui.App<Msg> for Model {
                 } else {
                     v.row("link", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         let busy = s.connection.phase == .Discovering || s.connection.phase == .Pairing
-                        hero.input(mut v, "url", s.catalog.text("Paste pairing URL…"), s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
+                        app_input(s,mut v, "url", s.catalog.text("Paste pairing URL…"), s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
                         app_button(s,mut v, "connect", if busy { s.catalog.text("Pairing…") } else { s.catalog.text("Connect") }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim_view().is_empty(), pending: busy }, Msg.Connect)
                     }
                     if s.invalid { hero.field_error(mut v, "error", s.catalog.text("Enter the pairing URL shown on your desktop."), t) }
@@ -301,6 +307,18 @@ impl ui.App<Msg> for Model {
         }
         match msg {
             .HoldButton {..}=>()
+            .QueryField {field,edit}=>{
+                edit.focus(mut cmds)
+                cmds.send(match field {
+                    .Options=>Msg.Options(.Search(edit.value.clone()))
+                    .PullRequests=>.PullRequests(.Query {value:edit.value.clone()})
+                    .Skills=>.SkillPage(.Search {value:edit.value.clone()})
+                    .Marketplace=>.SkillPage(.MarketQuery {value:edit.value.clone()})
+                })
+            }
+            .CommitArea(owner)=>s.commit_project_area(owner)
+            .ScriptEdit {id,change}=>{let _=s.edit_project_area(id,change)}
+            .AreaSize {owner,kind,y,initial}=>s.resize_area(owner,kind,y,initial)
             .Runtime(event)=>s.request_event(event,mut cmds)
             .News(event)=>s.news_action(event,mut cmds)
             .Ports(event)=>s.port_action(event)

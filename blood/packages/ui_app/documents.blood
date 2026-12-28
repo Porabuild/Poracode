@@ -15,7 +15,7 @@ pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
         return s.explorer.session.current(s.connection) &&
             s.connection.can_call("writeProjectFile") && s.explorer.edit(change)
     }
-    if !s.is_prompt(id) && id!=compact_editor() {return false}
+    if !s.is_prompt(id) && id!=compact_editor() {return s.edit_form_document(id,change)}
     s.apply_prompt_edit(change)
 }
 

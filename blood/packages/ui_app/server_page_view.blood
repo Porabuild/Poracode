@@ -70,8 +70,9 @@ priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bo
         let inline=width>=add_width+2.0*h+74.0
         let group=if inline {v.open_row("toolbar",ui.Box {gap:8.0,align:.Center})}
             else {v.open_col("toolbar",ui.Box {gap:8.0})}
-        hero.input(mut v,"search",s.catalog.text("Search MCP servers"),p.query,field,
-            hero.Input {icon:.Some(.Search),size:if small || v.width()<768.0 {.Lg} else {.Md}}) {move value=>
+        let narrow=small || v.width()<768.0
+        app_input(s,mut v,"search",s.catalog.text("Search MCP servers"),p.query,field,
+            hero.Input {icon:.Some(.Search),size:if narrow {.Lg} else {.Md}}) {move value=>
             .ServerPage(.Search {value:move value})
         }
         if inline {server_page_toolbar(s,mut v,scheme,style,add_width,local)}

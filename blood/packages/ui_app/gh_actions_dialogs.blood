@@ -126,7 +126,7 @@ priv fn gh_ui_dispatch_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
                             let value = protocol.value_at(a.dispatch_values.clone(), i)
                             v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
                                 if input.kind == "boolean" {
-                                    hero.checkbox(mut v, "check", label, value.flag, t, hero.Choice {},
+                                    app_checkbox(s,mut v, "check", label, value.flag, t, hero.Choice {},
                                         Msg.GitHubActions(.DispatchBool { index: i, checked: !value.flag }))
                                     if !input.description.is_empty() {
                                         hero.text(mut v, "hint", input.name, t, hero.Text { size: 11.0, face: ui.FACE_MONO, muted: true })
@@ -155,7 +155,7 @@ priv fn gh_ui_dispatch_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
                                     }
                                 } else {
                                     hero.label(mut v, "label", label, input.required, t)
-                                    hero.input(mut v, "field", label, value.text, t,
+                                    app_input(s,mut v, "field", label, value.text, t,
                                         hero.Input { size: .Sm, invalid: a.dispatch_missing.contains(input.name) }) { move text =>
                                         Msg.GitHubActions(.DispatchText { index: i, value: move text })
                                     }

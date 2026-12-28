@@ -189,7 +189,7 @@
       "id": "component:common",
       "source": "src/renderer/components/common",
       "status": "partial",
-      "proofs": ["shared-feedback-controls"]
+      "proofs": ["shared-feedback-controls", "shared-input-owners"]
     },
     {
       "id": "component:composer",

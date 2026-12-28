@@ -52,9 +52,7 @@ priv fn search_box(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
     let input_theme=hero.theme.Theme {
         field:if small {t.field} else {t.surface},field_border_width:0.0,field_radius:4.0,..t
     }
-    hero.search_field(mut v,"search",hint,s.pullreq.query,input_theme,hero.Input {size:.Sm}) {move value=>
-        .PullRequests(.Query {value})
-    }
+    app_search(s,mut v,"search",hint,s.pullreq.query,input_theme,hero.Input {size:.Sm},"") {move edit=>.QueryField {field:.PullRequests,edit:move edit}}
     v.key(.Enter,ui.Mods {},.PullRequests(.SubmitSearch))
 }
 

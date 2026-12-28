@@ -119,22 +119,6 @@ priv fn project_text(mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.theme
     }
 }
 
-pub fn po_textarea(_s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, t: hero.theme.Theme, height: f32) {
-    let doc = hero.TextAreaState.new(value.clone())
-    let field_name = key.clone()
-    hero.text_area(mut v, key, label, doc, height, t, hero.Input {}) { move change =>
-        .ProjectOptions(.EditField { field: field_name.clone(), change: move change })
-    }
-}
-
-pub fn po_repo_textarea(_s: Model, mut v: ui.View<Msg>, key: str, label: str, value: str, index: u64, field: str, t: hero.theme.Theme, height: f32) {
-    let doc = hero.TextAreaState.new(value.clone())
-    let field_name = field.clone()
-    hero.text_area(mut v, key, label, doc, height, t, hero.Input {}) { move change =>
-        .ProjectOptions(.EditRepoField { index, field: field_name.clone(), change: move change })
-    }
-}
-
 pub fn project_options_sections(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
     let p = s.project_options
     po_error_banner(s, mut v, t)

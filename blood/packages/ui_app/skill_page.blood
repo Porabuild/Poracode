@@ -349,12 +349,7 @@ pub fn Model.skill_page_action(mut s:Model, event:SkillPageAction) {
             s.skill_ui.suggestion=.None
         }
         .SuggestionField { which, value } => s.skill_page.set_suggestion_field(which.to_u32(), value)
-        .SuggestionBodyEdit { change } => {
-            if s.skill_page.suggestion_editing.is_empty() || !s.skill_page.suggestion_pending.is_empty() {return}
-            let .Some(doc)=s.skill_ui.suggestion.take() else {return}
-            if doc.apply(change) {s.skill_page.set_suggestion_field(2,doc.value().to_owned())}
-            s.skill_ui.suggestion=.Some(move doc)
-        }
+        .SuggestionBodyEdit { change } => {let _=s.edit_suggestion(change)}
         .SuggestionApprove { id } => { let _ = s.skill_page.suggestion_decide(id, "approve") }
         .SuggestionDismiss { id } => { let _ = s.skill_page.suggestion_decide(id, "dismiss") }
         .DismissNotice => s.skill_page.clear_notice()

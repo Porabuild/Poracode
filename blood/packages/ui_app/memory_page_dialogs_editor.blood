@@ -79,7 +79,7 @@ priv fn mp_picker_modal(s: Model, mut v: ui.View<Msg>) {
             if kind == "capture-model" || kind == "dream-model" {
                 let purpose: state.MemoryPickerPurpose = if kind == "capture-model" { .Capture } else { .Dream }
                 v.col("picker-search", ui.Box { w: .Fill }) { mut v =>
-                    hero.input(mut v, "input", s.catalog.text("Search models..."), st.picker_query, t,
+                    app_input(s,mut v, "input", s.catalog.text("Search models..."), st.picker_query, t,
                         hero.Input { size: .Sm, icon: .Some(.Search) }) { move value =>
                         .MemoryPage(.PickerSearch { query: move value })
                     }

@@ -2,6 +2,7 @@ namespace ui_app
 
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
     if !s.quick_drawing {
+        if !s.area_sizes.is_empty() {s.area_sizes.retain {size=>scene.slab.v.decl.find(size.owner).is_some()}}
         if s.ports.open {s.ports.set_size(compact(s.surface,scene.slab.v.vw),s.catalog)}
         if s.navigation.expanded_overlay && (scene.slab.v.vw>=890.0 || compact(s.surface,scene.slab.v.vw)) {
             s.navigation.expanded_overlay=false
@@ -116,7 +117,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
     let t=choice_theme(s,small)
     let selected_theme=selected_model_theme(t,small)
     let field=hero.theme.Theme {field:if small {t.default} else {t.overlay},field_border_width:0.0,field_radius:8.0,..t}
-    hero.input(mut v, "query", s.catalog.text("Search models..."), s.composer.filter, field,
+    app_input(s,mut v, "query", s.catalog.text("Search models..."), s.composer.filter, field,
         hero.Input { size: if small { .Lg } else { .Sm }, icon: .Some(.Search), clearable: true }) { move text => .Search(move text) }
     v.scroll("choices", ui.Box {h:.Fixed(std.f32.max(1.0,h-52.0)),gap:0.0,pad:ui.Insets {top:if small {4.0} else {0.0}}}) { mut v =>
         let last = c.providers.len()

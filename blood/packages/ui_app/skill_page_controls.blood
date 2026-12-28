@@ -71,9 +71,9 @@ priv fn sk_search_row(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:boo
         _ => "All"
     })
     v.row("search", ui.Box { align:.Center, gap:8.0, w:.Fill }) { mut v =>
-        hero.search_field(mut v,"query",s.catalog.text("Search skills"),p.query,t,hero.Input {
+        app_search(s,mut v,"query",s.catalog.text("Search skills"),p.query,t,hero.Input {
             size:if small {.Lg} else {.Md}
-        }) { move value => .SkillPage(.Search { value:move value }) }
+        },"") {move edit=>.QueryField {field:.Skills,edit:move edit}}
         // The search field should expand; wrap filter in fixed width.
         v.stack("filter", ui.Box { w:.Fixed(144.0), h:.Fixed(height) }) { mut v =>
             sk_select(s, mut v, "control", "Filter skills by status", filter_label, t, 144.0, height,
@@ -110,8 +110,8 @@ priv fn sk_suggestions(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, small:bo
                     v.col_at("row", i, ui.Box { gap:8.0, pad:ui.Insets.xy(12.0,8.0), w:.Fill }) { mut v =>
                         hero.hero_icon(mut v,"icon",.Sparkles,16.0,t.muted,"")
                         if editing {
-                            hero.input(mut v,"name",s.catalog.text("Name"),p.suggestion_name,t,hero.Input {size:.Sm}) { move value => .SkillPage(.SuggestionField { which:0, value:move value }) }
-                            hero.input(mut v,"description",s.catalog.text("Description"),p.suggestion_description,t,hero.Input {size:.Sm}) { move value => .SkillPage(.SuggestionField { which:1, value:move value }) }
+                            app_input(s,mut v,"name",s.catalog.text("Name"),p.suggestion_name,t,hero.Input {size:.Sm}) { move value => .SkillPage(.SuggestionField { which:0, value:move value }) }
+                            app_input(s,mut v,"description",s.catalog.text("Description"),p.suggestion_description,t,hero.Input {size:.Sm}) { move value => .SkillPage(.SuggestionField { which:1, value:move value }) }
                             let .Some(doc)=s.skill_ui.suggestion else {return}
                             hero.text_area(mut v,"instructions",s.catalog.text("Skill instructions"),doc,96.0,t,hero.Input {}) { move change =>
                                 .SkillPage(.SuggestionBodyEdit { change:move change })
