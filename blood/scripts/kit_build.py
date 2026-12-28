@@ -27,6 +27,11 @@ BROWSER = ROOT / "packages/app_web/browser"
 
 def inputs():
     yield ROOT/"scripts/artwork.mjs"
+    yield ROOT/"scripts/file-icons.mjs"
+    yield KIT/"file-icon-oracle.mjs"
+    yield REPO/"src/renderer/components/common/fileIcons.ts"
+    yield REPO/"node_modules/material-icon-theme/dist/material-icons.json"
+    yield from sorted((REPO/"node_modules/material-icon-theme/icons").glob("*.svg"))
     yield REPO/"src/renderer/components/common/BrandIcons.tsx"
     yield from sorted((REPO/"src/renderer/components/providers").rglob("*Icon.tsx"))
     yield from sorted((REPO/"src/renderer/components/providers").glob("*/index.tsx"))
@@ -122,6 +127,7 @@ def fixture(root):
 def web(stage):
     build.hero_runtime.assets(build.CACHE, stage)
     shutil.copyfile(DEST/"artwork.json",stage/"artwork.json")
+    shutil.copyfile(DEST/"file-marks.pack",stage/"file-marks.pack")
     for file in BROWSER.iterdir():
         if file.suffix in (".js", ".css"):
             shutil.copyfile(file, stage / file.name)
@@ -174,7 +180,11 @@ def ensure(target="all", guard=False):
         blood("pkg", "fetch", "--offline", "--frozen")
         blood("load", ".", "--all-errors")
         blood("check", "--all-errors")
+        if guard or target in ("native","web","all"):
+            build.file_marks(DEST)
         if guard:
+            shutil.copyfile(DEST/"file-marks.pack",root/"file-marks.pack")
+            subprocess.run(["node",KIT/"file-icon-oracle.mjs",root/"file-marks.tsv"],cwd=REPO,check=True)
             blood("lint")
             blood("test", "--guard", "-k", "isolated kit")
         if target in ("native","web","all"):

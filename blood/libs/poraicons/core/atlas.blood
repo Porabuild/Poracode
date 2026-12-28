@@ -1,0 +1,148 @@
+/// Bounded, immutable PNG atlas. A single parse precomputes the tile index.
+/// Rendering needs no file access and repeated lookups borrow the same bytes.
+namespace poraicons
+
+/// Upper bound for an untrusted, versioned theme pack, before PNG decode.
+pub const MAX_PACK_BYTES:u64=8_388_608
+
+/// An immutable icon catalog with a complete row-major atlas. Names are
+/// looked up by identity, independent of the order of the catalog tables.
+pub struct Atlas {
+    pub catalog:Catalog
+    pub side:u64
+    priv columns:u64
+    priv sheet:image.Image
+    priv cells:std.OrderedMap<str,u64>
+    priv revision:u64
+}
+
+priv fn field(bytes:[u8],start:u64,cap:u64) -> (str,u64) fails {Error} {
+    if start>=bytes.len {fail .Missing}
+    let end=std.num.min(bytes.len,start+cap+1)
+    for i in start..end {
+        if bytes[i]==0u8 {
+            let value=std.text.from_utf8_slice(bytes[start..i]) ?? fail .Format
+            if value.is_empty() {fail .Missing}
+            return (move value,i+1)
+        }
+    }
+    fail .Limit
+}
+
+/// Read version 1. Four NUL-terminated UTF-8 fields (signature, decimal
+/// cell side, catalog, newline-delimited cell names) precede the PNG.
+/// Invalid dimensions, duplicate names or unpaintable defaults are rejected.
+pub fn Atlas.parse(bytes:[u8]) -> Atlas fails {Error} {
+    if bytes.len>MAX_PACK_BYTES {fail .Limit}
+    let (version,a)=field(bytes,0,20)?
+    if version!="PORAICONS/1" {fail .Format}
+    let (size,b)=field(bytes,a,3)?
+    let side=std.num.parse_u64(size) ?? fail .BadNumber
+    if side<1 || side>256 {fail .Limit}
+    let (data,c)=field(bytes,b,2_097_152)?
+    let catalog=Catalog.parse(data)?
+    let (index,offset)=field(bytes,c,1_048_576)?
+    if offset>=bytes.len {fail .Missing}
+    let cells=std.OrderedMap.new<str,u64>()
+    for key in index.split("\n") {
+        if key.is_empty() || key.len()>256 || key.contains("\r") || key.contains("\t") {fail .Format}
+        if cells.len()>=4096 {fail .Limit}
+        if cells.contains(key) {fail .Duplicate}
+        let id=cells.len()
+        cells.insert(key.clone(),id)
+    }
+    if !cells.contains(catalog.default_file()) || !cells.contains(catalog.default_folder()) {fail .Missing}
+    let sheet=image.png_decode(bytes[offset..bytes.len],image.Caps {max_pixels:4_194_304,max_chunks:4096},.Libpng) catch {
+        image.Error.PixelLimit {..}=>fail .Limit
+        _=>fail .Format
+    }
+    let columns=sheet.w.to_u64()/side
+    let rows=sheet.h.to_u64()/side
+    if columns==0 || rows==0 || sheet.w.to_u64()%side!=0 || sheet.h.to_u64()%side!=0 ||
+        columns*rows<cells.len() || (rows-1)*columns>=cells.len() {fail .Format}
+    let revision=std.hash.fnv1a_from(std.hash.FNV_BASIS,bytes)
+    Atlas {catalog:move catalog,columns,side,sheet:move sheet,cells:move cells,revision}
+}
+
+/// Stable cache stamp for the whole atlas, including its catalog.
+pub fn Atlas.stamp(a:Atlas) -> u64 {a.revision}
+
+/// Number of named cells. The final row can have unnamed padding.
+pub fn Atlas.len(a:Atlas) -> u64 {a.cells.len()}
+
+/// Resolve a stored icon id. Unknown ids never select an unrelated cell.
+pub fn Atlas.find(a:Atlas,key:str) -> Option<u64> {
+    if a.cells.get_view(key) is .Some(i) {.Some(i.to_owned())} else {.None}
+}
+
+/// Exact file or folder match with the theme's typed fallback.
+@budget(max_heap_allocs:0)
+pub fn Atlas.entry(a:Atlas,name:str,folder:bool) -> u64 {
+    let key=a.catalog.entry_icon(name,folder)
+    if a.find(key) is .Some(index) {return index}
+    a.find(if folder {a.catalog.default_folder()} else {a.catalog.default_file()}) ?? 0u64
+}
+
+/// Straight RGBA8 sample with a transparent result outside the tile.
+@budget(max_heap_allocs:0)
+pub fn Atlas.pixel(a:Atlas,index:u64,x:u64,y:u64) -> u32 {
+    if index>=a.cells.len() || x>=a.side || y>=a.side {return 0}
+    let left=(index%a.columns)*a.side
+    let top=(index/a.columns)*a.side
+    let start=((top+y)*a.sheet.w.to_u64()+left+x)*4
+    let p=a.sheet.pixels
+    (p[start].to_u32()<<24u32) | (p[start+1].to_u32()<<16u32) |
+        (p[start+2].to_u32()<<8u32) | p[start+3].to_u32()
+}
+
+/// Box-filter one cell onto a square device grid. Integer intersections
+/// keep fractional scales deterministic, and transparent texels contribute
+/// no stray RGB to small icons.
+@budget(max_heap_allocs:0)
+pub fn Atlas.sample(a:Atlas,index:u64,x:u64,y:u64,grid:u64) -> u32 {
+    if grid>512 || x>=grid || y>=grid || index>=a.len() {return 0}
+    if a.side==grid {return a.pixel(index,x,y)}
+    let x0=x*a.side
+    let x1=x0+a.side
+    let y0=y*a.side
+    let y1=y0+a.side
+    let r=0u64
+    let g=0u64
+    let b=0u64
+    let alpha=0u64
+    for j in (y0/grid)..((y1+grid-1)/grid) {
+        let v=std.num.min((j+1)*grid,y1)-std.num.max(j*grid,y0)
+        for i in (x0/grid)..((x1+grid-1)/grid) {
+            let rgba=a.pixel(index,i,j)
+            let h=std.num.min((i+1)*grid,x1)-std.num.max(i*grid,x0)
+            let weight=v*h*(rgba&255u32).to_u64()
+            r+=weight*(rgba>>24u32).to_u64()
+            g+=weight*((rgba>>16u32)&255u32).to_u64()
+            b+=weight*((rgba>>8u32)&255u32).to_u64()
+            alpha+=weight
+        }
+    }
+    let area=a.side*a.side
+    let opacity=(alpha+area/2)/area
+    if opacity==0 {return 0}
+    (((r+alpha/2)/alpha).to_u32()<<24u32) |
+        (((g+alpha/2)/alpha).to_u32()<<16u32) |
+        (((b+alpha/2)/alpha).to_u32()<<8u32) | opacity.to_u32()
+}
+
+/// Interpret both path separators before applying catalog matching. A bare
+/// name and the same name nested inside a dotted folder must match.
+@budget(max_heap_allocs:0)
+pub fn Atlas.path(a:Atlas,path:str,folder:bool) -> u64 {
+    a.entry(basename(path),folder)
+}
+
+priv fn basename(path:str)->view str from {path} {
+    let i=path.len()
+    while i>0 {
+        let c=path.byte(i-1)
+        if c=='/' || c=='\\' {break}
+        i-=1
+    }
+    path[i..path.len()]
+}

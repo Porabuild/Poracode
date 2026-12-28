@@ -1,3 +1,4 @@
+import { FileMarks } from "./filemarks";
 // Production controls run under the renderer cascade in an isolated window.
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -54,6 +55,7 @@ const scenes = {
   "kit-tokens": Tokens,
   "kit-overlays": Overlays,
   "kit-chrome": ({ variant }) => {
+    if (variant === "filemarks") return <FileMarks compact={compact} />;
     if (variant === "artmarks") return <Artmarks compact={compact} />;
     if (variant === "icons") return <IconStrip />;
     if (variant === "projects" || variant === "colorful")

@@ -118,6 +118,18 @@ Inspect `tmp/blood/marks-08.log` and `tmp/pr-shots/blood-kit/kit-chrome/{icons,a
 
 All ten legacy provider strips were rebuilt from the `bf3e5222104` scanline implementation in a disposable capture workspace. Their ten reference images were byte-identical to the new strip references. All ten previously failed strict checks. Lowest foreground IoU improved from 0.908587 to 0.972137. See `tmp/blood/marks-12-before.log`, `tmp/pr-shots/blood-kit/baseline/kit-chrome/artmarks/` and the full-resolution `tmp/pr-shots/blood-kit/details/before-after-artmarks-*.png` comparisons.
 
+### File and folder artwork
+
+The new `libs/poraicons` core reads a bounded theme catalog and PNG atlas. Its UI adapter uses retained device-pixel runs. The same renderer supplies file marks to the file browser, central editor tree, tabs, open-files picker, attachment chips, Git review and PR file list. The consumer owns the accessible name and hit target. The two builds ship the same MIT notice and a 1,160,745-byte versioned pack. Only 869 of the installed theme’s 1,261 drawings are addressed by the active lookup tables. A 1920×1856 sheet keeps all 869 at up to 4× the 16pt icon size. Filenames never become file reads or network requests.
+
+`tests/kit/file-icon-oracle.mjs` bundles the renderer’s real `getEntryIconUrl`. The initial comparison exposed 107 differences because the first importer normalized both sides of the lookup. The renderer lowercases queries before matching literal keys. The importer now respects that boundary. In particular 21 exact filenames, 35 folder names and two extensions with uppercase keys in the installed manifest cannot be selected by that renderer. The production resolver passed all 19,291 original, uppercase, nested and fallback samples, including Unicode extensions. Examples exercise distinct Markdown and README artwork. See `tmp/blood/file-marks-06.log`. Warm frame and lookup guards recorded no allocations.
+
+`tmp/blood/file-marks-05.log` records 11/11 guarded library tests with zero lint findings. Both generated headers linked to real macOS C callers, and an independent Wasm caller produced identical bytes. Follow [the standalone ABI instructions](libs/poraicons/README.md#c-and-webassembly) to repeat. The static archive was 1,420,648 bytes, dylib 467,263 bytes and import-free Wasm library 359,547 bytes. `python3 blood/scripts/build.py all` produced a 20,860,469-byte desktop executable and a 16,752,221-byte application Wasm module. `node --test --test-concurrency=1 blood/tests/{file-icons-build,hero-runtime,hero-frames,web_cache}.test.mjs` passed 65/65 including hosted and relative delivery, offline reload and service worker caching.
+
+The `filemarks` strip passed 10/10 with no exceptions in the paired, strict, tolerant or color reports. The first 3× atlas had one 4×1 device-pixel classification on the edge of a README icon. The 4× pack removed it without threshold or mask changes. Foreground IoU was 1 because all artwork sits on common content cards, so the review included every raw box and crop sheet and all labels, across 2× and 3× captures. The 50 chrome comparisons to date include these ten. See `tmp/pr-shots/blood-kit/details/filemarks-*.png` and `tmp/pr-shots/blood-kit/kit-chrome/filemarks/`.
+
+`python3 blood/tests/managed.py` started the actual desktop owner with private profiles, connected through the v1 grant over HTTP and WebSocket, persisted settings and MCP permissions across restarts, and rejected missing or mismatched established credentials. All five checks passed, and the disposable roots were removed. See `tmp/blood/file-marks-managed.log`. The parity audit reported only the outstanding kit, features and suites. Six inventory checks and `bun run check:changed --format` passed in `tmp/blood/file-marks-gate.log`.
+
 ## Contract issue to resolve upstream
 
 The Rust host accepts `--host-mode cli` in `native/hostd/src/main.rs` and reports `"hostMode":"cli"` from its environment endpoint. The v3 `remoteHostModeSchema` in `src/shared/remote/protocol/core.ts` currently admits only `desktop` and `helper` when this optional field is present. A real large-file transfer to a CLI owner exposed this discrepancy during capability refresh.
@@ -133,8 +145,8 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
 | Feature inventory                      |      227 of 813 |     148 |     438 |
-| Reference suites                       |    196 of 1,510 |     121 |   1,193 |
-| Individual test declarations           | 2,252 of 14,739 |         |         |
+| Reference suites                       |    197 of 1,510 |     121 |   1,192 |
+| Individual test declarations           | 2,255 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -159,7 +171,7 @@ The names below are approved for future extraction to `Porabuild/<name>`. No pac
 | `vidalens`  | Lightbox, zoom, gestures and annotations                    | Candidates in `state/image_motion_*` and `state/canvas_marks_*`. Gallery attachment IDs and permissions remain local to the app.                                                                                                     |
 | `maskaglob` | Glob matching                                               | Core only. Check Blood regex and path facilities before implementation.                                                                                                                                                              |
 | `kodaqr`    | QR encoder, decoder and rendering                           | Live `libs/kodaqr/{core,ui}`. The portable engine handles encoding, correction and RGBA scanning. Device access and link interpretation belong to the app.                                                                           |
-| `poraicons` | File type icons                                             | Candidate matcher in `ui_app/file_browser`. Reuse licensed glyphs and keep app-specific labels out.                                                                                                                                  |
+| `poraicons` | File type icons                                             | Live `libs/poraicons/{core,ui}` with portable catalog and atlas, native and Wasm batch raster API, retained UI cell and self-contained tests. The licensed theme stays in the client build.                                          |
 
 Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard chord matching in `protocol/shortcuts`, contrast logic in `protocol/theme_color` and JSONC or JSON5 support beyond the standard parser. These have no independent package assignment yet. Use a short description until a general capability warrants extraction.
 

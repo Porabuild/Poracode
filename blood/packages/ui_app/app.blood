@@ -115,6 +115,7 @@ pub enum Msg {
 pub struct Model {
     pub pixel_scale:f32=2.0
     pub artwork: Artwork = Artwork {}
+    pub file_marks:Option<poraicons.Atlas> = .None
     pub metrics: GlyphTable = GlyphTable {}
     pub catalog: state.Catalog = state.Catalog.source()
     pub theme: hero.theme.Theme

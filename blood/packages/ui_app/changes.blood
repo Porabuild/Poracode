@@ -31,9 +31,11 @@ priv fn file_row(s: Model, mut v: ui.View<Msg>, file: protocol.FileChange, slot:
     let open = diff.path == file.path && diff.staged == file.staged
     let blocked = s.git.repo.loading
     v.row("bar", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
-        action(mut v, "file", file.path, file.path, t, ActionStyle {
-            icon: .Some(.FileText), height: 28.0, active: open, disabled: blocked
-        }, .Git(.Review(slot)))
+        action_with_leading(mut v,"file",file.path,file.path,t,ActionStyle {
+            height:28.0,active:open,disabled:blocked
+        },.Git(.Review(slot))) {mut v=>
+            file_mark(s,mut v,"icon",file.path,false,16.0,t)
+        }
         hero.text(mut v, "counts", file.counts, t, hero.Text {
             size: 11.0, color: .Some(if file.deletions > 0 { t.muted } else { t.success })
         })

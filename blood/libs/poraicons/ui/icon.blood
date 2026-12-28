@@ -1,0 +1,49 @@
+/// Resolution-aware icon cells for retained Blood views.
+namespace poraicons.ui
+
+/// Paint a single row of contiguous RGBA spans, inheriting the containing
+/// frame's clip and opacity. Full runs share a single paint rectangle.
+priv fn row<Msg>(mut v:ui.View<Msg>,atlas:poraicons.Atlas,index:u64,y:u64,grid:u64,
+    point:f32,background:Option<hero.core.RgbaColor>) {
+    let x=0u64
+    let color=atlas.sample(index,0,y,grid)
+    for end in 1..(grid+1) {
+        let next=if end<grid {atlas.sample(index,end,y,grid)} else {0u32}
+        if end<grid && next==color {continue}
+        if (color&255u32)!=0 {
+            let source=hero.core.rgba32(color)
+            let ink=if source.a<1.0 && background is .Some(bg) && bg.a>=1.0 {
+                hero.for_blend(source,bg)
+            } else {source}
+            let _=v.paint_rect(ui.PaintRect {
+                at:ui.Rect.new(x.to_f32()*point,y.to_f32()*point,(end-x).to_f32()*point,point)
+                fill:hero.ink(ink)
+            })
+        }
+        x=end
+        color=next
+    }
+}
+
+/// Draw a decorative square icon by atlas index. The parent owns the name,
+/// action and hit target. Scale is device pixels per logical point.
+/// If supplied, background should be the opaque surface behind the icon.
+pub fn icon<Msg:std.Clone>(mut v:ui.View<Msg>,key:str,atlas:poraicons.Atlas,index:u64,
+    side:f32,scale:f32,background:Option<hero.core.RgbaColor> = .None) -> bool {
+    if index>=atlas.len() || !side.is_finite() || side<=0.0 || side>512.0 ||
+        !scale.is_finite() || scale<=0.0 || scale>16.0 {return false}
+    let grid=std.f32.clamp(std.f32.round(side*scale),1.0,128.0).to_u64()
+    let stamp=ui.stamp_mix(atlas.stamp(),index)
+    stamp=ui.stamp_mix(stamp,ui.stamp_mix(ui.Stamp.stamp(side),grid))
+    if background is .Some(color) {stamp=ui.stamp_mix(stamp,color.packed().to_u64())}
+    let .Some(group)=v.begin_memo(key,stamp) else {return true}
+    let point=side/grid.to_f32()
+    v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
+        if !v.is_probe {
+            for y in 0..grid {row(mut v,atlas,index,y,grid,point,background)}
+        }
+        v.decorative()
+    }
+    v.end_memo(move group)
+    true
+}

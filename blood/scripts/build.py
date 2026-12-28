@@ -80,6 +80,13 @@ def public_content(stage):
     (stage / "changelog.json").write_text(json.dumps(document, ensure_ascii=False, separators=(",", ":")))
 
 
+def file_marks(stage):
+    subprocess.run(["node", str(ROOT / "scripts/file-icons.mjs"), str(stage / "file-marks.pack")],
+                   cwd=REPO, check=True)
+    shutil.copyfile(REPO / "node_modules/material-icon-theme/LICENSE",
+                    stage / "MATERIAL-ICON-THEME-LICENSE.txt")
+
+
 def artwork(stage):
     subprocess.run(["node", str(ROOT / "scripts/artwork.mjs"), str(stage / "artwork.json")],
                    cwd=REPO, check=True)
@@ -93,6 +100,7 @@ def web():
         stage.mkdir()
         hero_runtime.assets(CACHE, stage)
         artwork(stage)
+        file_marks(stage)
         subprocess.run(["node", str(ROOT / "scripts/speech.mjs"), str(stage)], cwd=REPO, check=True)
         public_content(stage)
         blood("build", "app_web", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
@@ -174,6 +182,7 @@ def desktop():
     hero_runtime.notices(CACHE, dest)
     usage_inventory.stage(REPO, dest)
     artwork(dest)
+    file_marks(dest)
     public_content(dest)
     shutil.copyfile(ROOT / "LUCIDE-LICENSE.txt", dest / "LUCIDE-LICENSE.txt")
     shutil.copyfile(ROOT / "contracts/v3.schema", dest / "contract.json")

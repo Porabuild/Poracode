@@ -113,13 +113,13 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,s
                         }
                         let active=ed.tabs.active is .Some(path) && path==row.path
                         let open=ed.files.tree.expanded_at(row.path)
-                        let icon:hero.theme.IconName=if row.folder {if open {.FolderOpen} else {.Folder}}
-                            else if protocol.file_tabs_is_markdown(row.path) {.Info} else {hero.theme.IconName.FileText}
                         let text=if searching {row.path} else {row.name}
-                        action(mut v,"select",row.name,text,t,ActionStyle {
+                        action_with_leading(mut v,"select",row.name,text,t,ActionStyle {
                             height:if small {44.0} else {24.0},size:if small {14.0} else {12.0},
-                            icon:.Some(icon),active,inset:6.0,glyph:14.0,muted:!active
-                        },.Files(.Editor(.Pick {index:i,generation:ed.row_generation})))
+                            active,inset:6.0,gap:6.0,muted:!active
+                        },.Files(.Editor(.Pick {index:i,generation:ed.row_generation}))) {mut v=>
+                            tree_file_mark(s,mut v,row.name,TreeFileMark {folder:row.folder,expanded:open,flat:searching},t)
+                        }
                     }
                 }
             }
@@ -167,8 +167,7 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
                         for i in start..limit {
                             let row=ed.headers[i]
                             v.row_ix(i,ui.Box {h:.Fill,w:.Fixed(item_width),align:.Center,pad:ui.Insets.xy(6.0,0.0)}) {mut v=>
-                                let icon=if protocol.file_tabs_is_markdown(row.path) {hero.theme.IconName.Info} else {hero.theme.IconName.FileText}
-                                draw_icon(mut v,"icon",icon,12.0,t.accent,"")
+                                file_mark(s,mut v,"icon",row.basename,false,14.0,t)
                                 v.spacer("gap",.Fill,.Hug)
                                 let close=s.catalog.text("Close {basename}").to_owned().replace("{basename}",row.basename)
                                 action(mut v,"close",close,"",t,ActionStyle {

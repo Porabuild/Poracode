@@ -5871,9 +5871,13 @@
         "resolves named folders and falls back to the default icons",
         "uses $prefix for a declared $base build with marker=$marker"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["material-icon-lookups"],
+        "2": ["material-icon-lookups"],
+        "3": ["material-icon-installation"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/mobileModals.chromium.test.tsx",

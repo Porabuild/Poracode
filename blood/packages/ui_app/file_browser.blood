@@ -4,19 +4,6 @@ pub fn editor_id(generation: u64) -> ui.Id {
     workspace_id().child("columns").child("source").child("editor").index(generation).child("document")
 }
 
-priv fn file_icon(t: hero.theme.Theme, entry: protocol.FileEntry) -> (hero.theme.IconName, hero.core.RgbaColor) {
-    let p=css_swatch(t)
-    if entry.folder { return (.Folder, hero.core.rgba32(p.icon_folder)) }
-    if entry.path.ends_with(".md") { return (.Info, hero.core.rgba32(p.icon_markdown)) }
-    if entry.path.ends_with(".js") || entry.path.ends_with(".mjs") || entry.path.ends_with(".json") {
-        return (.FileCode, hero.core.rgba32(p.icon_javascript))
-    }
-    if entry.path.ends_with(".ts") || entry.path.ends_with(".tsx") {
-        return (.FileCode, hero.core.rgba32(p.icon_typescript))
-    }
-    (.FileText, hero.core.rgba32(p.icon_file))
-}
-
 pub fn file_browser(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let explorer = s.explorer
     let tree = explorer.data
@@ -47,12 +34,7 @@ pub fn file_browser(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                     v.describe(0u8, item.path)
                     v.row("content", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
                         v.decorative()
-                        let (icon, ink) = file_icon(t, item)
-                        if !small {
-                            if item.folder {draw_icon(mut v,"open",.ChevronRight,12.0,t.muted,"")}
-                            else {v.spacer("indent",.Fixed(12.0),.Hug)}
-                        }
-                        draw_icon(mut v, "mark", icon, if small {16.0} else {14.0}, ink, "")
+                        tree_file_mark(s,mut v,item.name,TreeFileMark {folder:item.folder,flat:small || !tree.query.is_empty()},t)
                         let name = if tree.query.is_empty() { item.name } else { item.path }
                         v.text_box("name", name, .Fill, .Fixed(20.0), v.style(ui.Style {
                             font:ui.Font {size_pt:if small {14.0} else {12.0},explicit_face:true},color:.Some(hero.ink(if active {t.foreground} else {t.muted}))

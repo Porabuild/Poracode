@@ -42,6 +42,7 @@ pub fn Model.kit_open(mut s:Model,move spec:KitSpec,width:f32) -> bool {
     s.appearance_ui.phone=compact(s.surface,width)
     let _=s.set_display_scale(spec.scale)
     s.kit=KitState {spec:move spec}
+    if s.kit.spec.variant=="filemarks" && s.file_marks.is_none() {return false}
     if s.kit.spec.variant=="artmarks" {s.kit.kinds=s.artwork.kinds()}
     if s.kit.spec.scene=="kit-chrome" && (s.kit.spec.variant=="projects" || s.kit.spec.variant=="colorful") {
         project_examples(mut s,s.kit.spec.variant=="colorful")

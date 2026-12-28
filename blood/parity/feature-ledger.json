@@ -192,6 +192,7 @@
       "proofs": [
         "shared-brand-project-and-review-marks",
         "shared-feedback-controls",
+        "shared-file-marks",
         "shared-input-owners"
       ]
     },
@@ -206,6 +207,7 @@
         "dictation",
         "pending-quick-draft",
         "permission-picker",
+        "shared-file-marks",
         "ui-chat"
       ]
     },
@@ -237,7 +239,7 @@
       "id": "component:git",
       "source": "src/renderer/components/git",
       "status": "partial",
-      "proofs": ["compact-workspace", "git-review"]
+      "proofs": ["compact-workspace", "git-review", "shared-file-marks"]
     },
     {
       "id": "component:layout",

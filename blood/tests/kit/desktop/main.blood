@@ -23,6 +23,10 @@ priv fn kit_batch() -> u8
         let size=hero.capture.Size {width:shot.width,height:shot.height}
         let dark=shot.spec.dark
         let model=ui_app.for_platform(.Desktop,dark,platform)
+        if shot.spec.variant=="filemarks" {
+            let tiles=std.sys.Fs.read_regular_bounded_nofollow(local_path(root,"file-marks.pack"),8388608)?
+            if !model.install_file_marks(tiles.view_of()) {fail .Install}
+        }
         if shot.spec.variant=="artmarks" || shot.spec.variant=="indicators" {
             let text=std.sys.Fs.read_regular_bounded_nofollow(local_path(root,"artwork.json"),1048576)?.to_str()?
             let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(text)

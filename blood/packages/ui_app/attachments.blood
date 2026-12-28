@@ -145,7 +145,7 @@ priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,file:state.Lo
                 draw_selected(s,mut v,handle,icon_size,icon_size)
                 action(mut v,"show",file.name,"",t,ActionStyle {height:icon_size,inset:0.0,label:false},.Media(.Preview(handle)))
             }
-        } else {draw_icon(mut v,"file",.Paperclip,16.0,t.muted,"")}
+        } else {file_mark(s,mut v,"file",file.name,false,16.0,t)}
         v.text_box("name",file.name,.Fill,.Fixed(20.0),v.style(ui.Style {
             font:ui.Font {size_pt:13.0},color:.Some(hero.ink(t.foreground)),text_trim:.Cap
         }))

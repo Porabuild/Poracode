@@ -1,6 +1,14 @@
 // Same measurement, theme, event and paint adapters as app_web. No pairing,
 // authority, network commands, service worker or persistence in this harness.
 export async function transport(port, redraw, options) {
+  if (options.spec.variant === "filemarks") {
+    const response = await fetch(new URL("./file-marks.pack", import.meta.url), {
+      redirect: "error",
+      credentials: "omit",
+    });
+    if (!response.ok || !port.fileMarks(await bounded(response, 8388608)))
+      throw Error("Invalid file icons");
+  }
   if (options.spec.variant === "artmarks" || options.spec.variant === "indicators") {
     const response = await fetch(new URL("./artwork.json", import.meta.url), {
       redirect: "error",

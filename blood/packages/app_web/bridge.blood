@@ -67,6 +67,15 @@ pub fn load_artwork(handle:u64, bytes:[u8]) -> bool {
     true
 }
 
+@export("poracode_file_marks")
+pub fn load_file_marks(handle:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.install_file_marks(bytes) {return false}
+    invalidate_frame(mut s)
+    true
+}
+
 @export("poracode_contract")
 pub fn load_contract(handle: u64, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }

@@ -278,6 +278,10 @@ def receipt_inputs():
                      {".blood",".ts",".tsx",".jsx",".js",".mjs",".cjs",".woff2",".css",".json"})
     files.extend((ROOT.parent / "src/renderer").glob("*.css"))
     files.append(ROOT / "scripts/artwork.mjs")
+    files.append(ROOT / "scripts/file-icons.mjs")
+    files.append(ROOT.parent / "node_modules/material-icon-theme/dist/material-icons.json")
+    files.extend((ROOT.parent / "node_modules/material-icon-theme/icons").glob("*.svg"))
+    files.extend((ROOT / "libs/poraicons").rglob("*.blood"))
     providers=ROOT.parent / "src/renderer/components/providers"
     files.extend(providers.rglob("*Icon.tsx"))
     files.extend(providers.glob("*/index.tsx"))

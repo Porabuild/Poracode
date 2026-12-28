@@ -390,6 +390,9 @@ export function bridge(exports, handle, guard, reserve) {
         return JSON.parse(decoder.decode(new Uint8Array(exports.memory.buffer, ptr, n)));
       });
     },
+    fileMarks(bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_file_marks(handle, ptr, n));
+    },
     artwork(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_artwork(handle, ptr, n));
     },
@@ -865,7 +868,7 @@ export async function transport(port, redraw, options) {
     // Private storage may be inaccessible. Keep the in-memory bindings.
   }
   const language = port.preferred(settings.initial);
-  const [changes, contract, response, art] = await Promise.all([
+  const [changes, contract, response, art, files] = await Promise.all([
     fetch(new URL("./changelog.json", import.meta.url), { redirect: "error", credentials: "omit" }),
     fetch(new URL("./contract.json", import.meta.url), { redirect: "error", credentials: "omit" }),
     fetch(new URL("./locales/" + language + ".json", import.meta.url), {
@@ -873,8 +876,14 @@ export async function transport(port, redraw, options) {
       credentials: "omit",
     }),
     fetch(new URL("./artwork.json", import.meta.url), { redirect: "error", credentials: "omit" }),
+    fetch(new URL("./file-marks.pack", import.meta.url), {
+      redirect: "error",
+      credentials: "omit",
+    }),
   ]);
   if (!art.ok || !port.artwork(await bounded(art, 1048576))) throw Error("Invalid local artwork");
+  if (!files.ok || !port.fileMarks(await bounded(files, 8388608)))
+    throw Error("Invalid file icons");
   if (!contract.ok || !port.contract(await bounded(contract)))
     throw Error("Invalid local protocol contract");
   if (!response.ok || !port.catalog(await bounded(response)))

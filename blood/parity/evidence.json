@@ -16880,5 +16880,69 @@
       "packages/ui_app/artwork_tests.blood#artwork opaque interiors keep their authored tint even on transparent marks"
     ],
     "suites": {}
+  },
+  "material-icon-lookups": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "libs/poraicons/core/catalog.blood",
+      "libs/poraicons/core/atlas.blood",
+      "scripts/file-icons.mjs",
+      "packages/ui_app/file_marks.blood"
+    ],
+    "checks": [
+      "libs/poraicons/core/catalog_tests.blood#names resolve across case, compound extensions, language aliases and fallbacks",
+      "libs/poraicons/core/catalog_tests.blood#case-folding governs both ordering and duplicate rejection",
+      "tests/kit/ui_app/filemarks.blood#isolated kit file marks resolve all installed formats on desktop and compact mobile",
+      "tests/file-icons.test.mjs#the versioned pack preserves every installed exception, language and file assignment"
+    ],
+    "suites": {
+      "src/renderer/components/common/fileIcons.test.ts": {
+        "digest": "ad016bb5d7b8c32a0e20678982c3c7854f235d73f1cbe92f65b90283460c5794",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "material-icon-installation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "scripts/build.py",
+      "scripts/file-icons.mjs",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/main.blood"
+    ],
+    "checks": [
+      "tests/file-icons-build.test.mjs#local, relative and hosted icon URLs keep their build prefix",
+      "tests/file-icons-build.test.mjs#desktop and installable Web ship identical file icon packs with the upstream notice",
+      "tests/file-icons-build.test.mjs#the versioned Web icon atlas is local, independent of host URLs, and available offline",
+      "tests/kit/ui_app/filemarks.blood#isolated kit file marks resolve all installed formats on desktop and compact mobile"
+    ],
+    "suites": {
+      "src/renderer/components/common/fileIcons.test.ts": {
+        "digest": "ad016bb5d7b8c32a0e20678982c3c7854f235d73f1cbe92f65b90283460c5794",
+        "cases": [3]
+      }
+    }
+  },
+  "shared-file-marks": {
+    "complete": false,
+    "features": ["component:common", "component:git", "component:composer"],
+    "implementation": [
+      "libs/poraicons/core/exports.blood",
+      "libs/poraicons/ui/icon.blood",
+      "packages/ui_app/editor_surface.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/ui_app/mobile_changes.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/ui_app/pullreq_changes.blood"
+    ],
+    "checks": [
+      "libs/poraicons/ui/icon_tests.blood#DPR scales the paint grid without resizing or adding an independent hit target",
+      "libs/poraicons/core/atlas_tests.blood#ABI v1 validates the entire request before publishing names or pixel bytes",
+      "tests/kit/ui_app/filemarks.blood#isolated kit file marks resolve all installed formats on desktop and compact mobile"
+    ],
+    "suites": {}
   }
 }

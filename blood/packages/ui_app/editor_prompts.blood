@@ -37,9 +37,11 @@ pub fn editor_prompts(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
             v.scroll("choices",ui.Box {max_h:std.f32.max(72.0,v.height()-160.0)}) {mut v=>
                 for row in ed.headers {
                     v.row_ix(row.index,ui.Box {}) {mut v=>
-                        action(mut v,"select",row.path,e.ui.tabs[row.index].label,t,
-                            ActionStyle {icon:.Some(.FileText),height:36.0,active:row.active},
-                            .Files(.Editor(.Select {index:row.index,revision:ed.tabs.revision})))
+                        action_with_leading(mut v,"select",row.path,e.ui.tabs[row.index].label,t,
+                            ActionStyle {height:36.0,active:row.active},
+                            .Files(.Editor(.Select {index:row.index,revision:ed.tabs.revision}))) {mut v=>
+                            file_mark(s,mut v,"icon",row.basename,false,14.0,t)
+                        }
                     }
                 }
             }

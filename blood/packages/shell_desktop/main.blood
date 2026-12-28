@@ -24,6 +24,8 @@ priv fn launch() -> u8
     let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(icons)
     let .Some(pack) = installed else { fail .Install }
     model.artwork = move pack
+    let tiles=std.sys.Fs.read_regular_bounded_nofollow(local_path(install_dir()?,"file-marks.pack"),8388608)?
+    if !model.install_file_marks(tiles.view_of()) {fail .Install}
     let collectors=local_value(local_path(install_dir()?,"usage-catalog.json"),1048576)
     let inventory:Option<Vec<state.UsageIdentity>>=try state.usage_descriptors(collectors)
     let .Some(entries)=inventory else {fail .Install}

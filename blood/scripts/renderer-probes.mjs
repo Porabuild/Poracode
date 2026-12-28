@@ -30,6 +30,14 @@ export async function renderBundle(entry, globalName) {
       {
         name: "isolated-renderer-graph",
         setup(buildContext) {
+          buildContext.onResolve({ filter: /^\.\/filemarks-assets$/ }, () => ({
+            path: "original-icons",
+            namespace: "kit-files",
+          }));
+          buildContext.onLoad({ filter: /.*/, namespace: "kit-files" }, async () => {
+            const { referenceFileMarks } = await import("./file-icons.mjs");
+            return { contents: await referenceFileMarks(), loader: "js" };
+          });
           // Produce the reference imports in memory from the real registry.
           buildContext.onResolve({ filter: /^\.\/artmarks-assets$/ }, (args) => ({
             path: join(args.resolveDir, "artmarks-assets.js"),

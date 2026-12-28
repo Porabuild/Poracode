@@ -1,0 +1,28 @@
+/// Portable errors reported while compiling theme tables or raster atlases.
+namespace poraicons
+
+/// Invalid or over-budget theme data.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The payload exceeds a documented size, count or pixel budget.
+    Limit
+    /// A line, section, field or command has an unexpected shape.
+    Format
+    /// A table contains the same key more than once.
+    Duplicate
+    /// A numeric coordinate, dimension or colour cannot be parsed.
+    BadNumber
+    /// A required section or default entry is missing.
+    Missing
+}
+
+/// Human-readable description of a parse error.
+pub fn error_message(error: Error) -> str {
+    match error {
+        .Limit => "theme data exceeds its bound"
+        .Format => "theme data has an unexpected line"
+        .Duplicate => "theme table contains a duplicate key"
+        .BadNumber => "theme data contains an invalid number"
+        .Missing => "theme data is missing a required section"
+    }
+}

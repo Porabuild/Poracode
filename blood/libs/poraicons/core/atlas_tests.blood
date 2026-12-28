@@ -1,0 +1,99 @@
+namespace poraicons
+
+priv const HEADER:str="PORAICONS/1\02\0[defaults]\nfile\tplain\nfolder\tplain\n[file_names]\nreadme.md\treadme\n[file_extensions]\nmd\tguide\n[folder_names]\n[language_ids]\n[ext_languages]\n\0plain\nguide\nreadme\0"
+
+priv fn sheet_bytes()->Vec<u8> fails {image.Error} {
+    let source=image.Image {w:4,h:4,pixels:[
+        255,0,0,255,   0,0,255,255,  1,2,3,255,4,5,6,255,
+        255,0,255,0,   0,255,255,0,  7,8,9,255,10,11,12,255,
+        0,128,255,128, 0,0,0,0,      0,0,0,0,0,0,0,0,
+        0,0,0,0,       0,0,0,0,      0,0,0,0,0,0,0,0
+    ]}
+    image.png_encode(source)?
+}
+
+priv fn bundle(header:str,bytes:[u8])->Vec<u8> {
+    let data:Vec<u8>=[]
+    for i in 0..header.len() {data.push(header.byte(i))}
+    data.push_bytes(bytes)
+    move data
+}
+
+test "atlas maps exact names, compound fallback, folders and cell bounds" {
+    let png=sheet_bytes()?
+    let data=bundle(HEADER,png.view_of())
+    let a=Atlas.parse(data.view_of())?
+    assert a.len()==3 && a.side==2
+    assert a.entry("readme.MD",false)==2 && a.entry("topic.md",false)==1
+    assert a.entry("readme.MD",true)==0 && a.entry("unknown",false)==0
+    assert a.path("doc.v2/sub/readme.md",false)==2 && a.path("C:\\src\\Readme.MD",false)==2
+    assert a.path("doc.MD/README",false)==0 && a.path("C:\\file.md",false)==1
+    assert a.find("missing")==.None && a.find("guide")==.Some(1)
+    assert a.pixel(0,0,0)==0xff0000ffu32 && a.pixel(0,1,0)==0x0000ffffu32
+    assert a.pixel(1,0,0)==0x010203ffu32 && a.pixel(1,1,1)==0x0a0b0cffu32
+    assert a.pixel(2,0,0)==0x0080ff80u32
+    assert a.pixel(0,2,0)==0 && a.pixel(0,0,2)==0 && a.pixel(3,0,0)==0
+}
+
+test "area sampling is premultiplied and cannot bleed between neighboring tiles" {
+    let png=sheet_bytes()?
+    let data=bundle(HEADER,png.view_of())
+    let a=Atlas.parse(data.view_of())?
+    assert a.sample(0,0,0,1)==0x80008080u32
+    assert a.sample(0,0,0,2)==0xff0000ffu32
+    assert a.sample(0,0,0,3)==0xff0000ffu32
+    assert a.sample(0,1,1,3)==0x80008080u32
+    assert a.sample(0,2,0,3)==0x0000ffffu32
+    assert a.sample(0,0,2,3)==0
+    assert a.sample(2,0,0,1)==0x0080ff20u32
+    assert a.sample(0,0,0,0)==0 && a.sample(2,0,0,513)==0
+    let before=std.perf.heap_allocs()
+    for _ in 0..50 {
+        assert a.sample(a.entry("topic.MD",false),0,0,1)==0x060708ffu32
+    }
+    assert std.perf.heap_allocs()==before
+}
+
+test "malformed version, dimensions, metadata, fallback, PNG and duplicate ids fail closed" {
+    let png=sheet_bytes()?
+    let data=bundle(HEADER,png.view_of())
+    for bad in [
+        HEADER.replace("/1","/0"),HEADER.replace("2\0","zero\0"),HEADER.replace("2\0","0\0"),
+        HEADER.replace("2\0","3\0"),HEADER.replace("2\0","4\0"),HEADER.replace("2\0","257\0"),
+        HEADER.replace("folder\tplain","folder\tmissing"),HEADER.replace("guide\nreadme\0","guide\nguide\0"),
+        HEADER.replace("guide\nreadme\0","guide\n\0"),HEADER.replace("guide\nreadme\0","guide\0")
+    ] {
+        let invalid=bundle(bad,png.view_of())
+        assert (try Atlas.parse(invalid.view_of())).is_err()
+    }
+    for i in 0..(HEADER.len()+4) {assert (try Atlas.parse(data[0..i])).is_err()}
+    let corrupt=bundle(HEADER,[255u8,61u8,10u8])
+    assert (try Atlas.parse(corrupt.view_of())).is_err()
+}
+
+test "ABI v1 validates the entire request before publishing names or pixel bytes" {
+    assert abi_version()==1
+    let catalog="[defaults]\nfile\ta\nfolder\tb\n[file_names]\n[file_extensions]\ntxt\tnote\n[folder_names]\n[language_ids]\n[ext_languages]\n"
+    let output=[127u8;9]
+    let name="some/日本語.TXT"
+    assert resolve_into(catalog,name,0,mut output[0..3])==4
+    assert output[0]==127 && output[2]==127
+    assert resolve_into(catalog,name,0,mut output)==4
+    assert std.text.from_utf8_slice(output[0..4])?=="note" && output[4]==127
+    assert resolve_into(catalog,name,1,mut output)==1 && output[0]=='b'
+    assert resolve_into(catalog,name,2,mut output)==0 && output[0]=='b'
+    assert resolve_into(catalog,[255u8],1,mut output)==0 && output[0]=='b'
+    let png=sheet_bytes()?
+    let data=bundle(HEADER,png.view_of())
+    let list="Fmanual.MD\0Ddirectory\0"
+    output=[127u8;9]
+    for bad in ["","F","F\0","Finvalid","Fok\0\0","Fok\0Xend\0","Xa\0"] {
+        assert raster_into(data.view_of(),bad,1,mut output)==0
+    }
+    assert raster_into(data.view_of(),list,0,mut output)==0
+    assert raster_into(data.view_of(),list,513,mut output)==0
+    assert raster_into(data.view_of(),list,1,mut output[0..7])==8
+    for x in output {assert x==127}
+    assert raster_into(data.view_of(),list,1,mut output)==8
+    assert output==[6u8,7u8,8u8,255u8,128u8,0u8,128u8,128u8,127u8]
+}

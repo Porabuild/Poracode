@@ -1,0 +1,287 @@
+/// Resolver for standard VS Code icon theme tables.
+///
+/// A catalog owns one compact tab-separated table document, sorts every table
+/// at load time, and resolves names without allocating or copying strings.
+namespace poraicons
+
+priv const CATALOG_MAX_BYTES: u64 = 2_097_152
+priv const CATALOG_MAX_ROWS: u64 = 8192
+
+@derive(Copy)
+priv struct Entry {
+    key_start: u64,
+    key_end: u64,
+    value_start: u64,
+    value_end: u64,
+}
+
+@derive(Copy)
+priv struct Span {
+    start: u64,
+    end: u64,
+}
+
+@derive(Copy, Eq)
+priv enum Section {
+    None,
+    Defaults,
+    FileNames,
+    FileExtensions,
+    FolderNames,
+    LanguageIds,
+    ExtensionLanguages,
+}
+
+/// Complete resolver tables for a VS Code compatible icon theme.
+pub struct Catalog {
+    priv data: str
+    priv file_names: Vec<Entry>
+    priv file_extensions: Vec<Entry>
+    priv folder_names: Vec<Entry>
+    priv language_ids: Vec<Entry>
+    priv extension_languages: Vec<Entry>
+    priv default_file: Span
+    priv default_folder: Span
+}
+
+priv fn compare_keys(left: str, a0: u64, a1: u64, right: str, b0: u64, b1: u64) -> std.Ordering {
+    let i=a0
+    let j=b0
+    while i<a1 && j<b1 {
+        let a=left.byte(i)
+        let b=right.byte(j)
+        if a<128 && b<128 {
+            let al=std.text.ascii_lower(a)
+            let bl=std.text.ascii_lower(b)
+            if al!=bl {return if al<bl {.Less} else {.Greater}}
+            i+=1
+            j+=1
+        } else {
+            let x=std.text.decode_char(left,i)
+            let y=std.text.decode_char(right,j)
+            let al=std.text.lower_char(x.c)
+            let bl=std.text.lower_char(y.c)
+            if al!=bl {return if al<bl {.Less} else {.Greater}}
+            i+=x.len
+            j+=y.len
+        }
+    }
+    if i<a1 {.Greater} else if j<b1 {.Less} else {.Equal}
+}
+
+priv fn split_tab(line: str, start: u64, end: u64) -> Option<(Span, Span)> {
+    let pos = start
+    while pos < end {
+        if line.byte(pos) == 9 {
+            if pos == start || pos + 1 >= end { return .None }
+            for i in (pos+1)..end {
+                if line.byte(i)==9 {return .None}
+            }
+            return .Some((Span { start: start, end: pos }, Span { start: pos + 1, end: end }))
+        }
+        pos += 1
+    }
+    .None
+}
+
+priv fn add_entry(mut entries: Vec<Entry>, key: Span, value: Span) -> bool {
+    if entries.len() >= CATALOG_MAX_ROWS { return false }
+    entries.push(Entry {
+        key_start: key.start,
+        key_end: key.end,
+        value_start: value.start,
+        value_end: value.end,
+    })
+    true
+}
+
+priv fn sort_table(data: str, mut entries: Vec<Entry>) -> bool {
+    entries.sort_by { left, right => compare_keys(data, left.key_start, left.key_end, data, right.key_start, right.key_end) }
+    for i in 1..entries.len() {
+        let previous = entries[i - 1]
+        let current = entries[i]
+        if compare_keys(data, previous.key_start, previous.key_end, data, current.key_start, current.key_end) != .Less {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find(data: str, entries: Vec<Entry>, key: str) -> Option<Span> {
+    let low = 0u64
+    let high = entries.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        let entry = entries[middle]
+        match compare_keys(data,entry.key_start,entry.key_end,key,0,key.len()) {
+            .Less => low = middle + 1
+            .Greater => high = middle
+            .Equal => return .Some(Span { start: entry.value_start, end: entry.value_end })
+        }
+    }
+    .None
+}
+
+priv fn section_bytes(line: str, start: u64, end: u64) -> Option<Section> {
+    if end - start < 3 || line.byte(start) != 91 || line.byte(end - 1) != 93 { return .None }
+    let inner = line[start + 1..end - 1]
+    if inner == "defaults" { return .Some(.Defaults) }
+    if inner == "file_names" { return .Some(.FileNames) }
+    if inner == "file_extensions" { return .Some(.FileExtensions) }
+    if inner == "folder_names" { return .Some(.FolderNames) }
+    if inner == "language_ids" { return .Some(.LanguageIds) }
+    if inner == "ext_languages" { return .Some(.ExtensionLanguages) }
+    .None
+}
+
+priv fn section_bit(section: Section) -> u8 {
+    match section {
+        .Defaults => 128u8
+        .FileNames => 4u8
+        .FileExtensions => 8u8
+        .FolderNames => 16u8
+        .LanguageIds => 32u8
+        .ExtensionLanguages => 64u8
+        .None => 0u8
+    }
+}
+
+/// Parse a compact theme document containing `[defaults]`, `[file_names]`,
+/// `[file_extensions]`, `[folder_names]`, `[language_ids]` and
+/// `[ext_languages]` sections. Each row is `key<TAB>value`; keys are matched
+/// using simple Unicode lowercase. The input is bounded and validated.
+pub fn Catalog.parse(data: str) -> Catalog fails { Error } {
+    if data.len() > CATALOG_MAX_BYTES { fail Error.Limit }
+    if data.contains("\0") {fail Error.Format}
+    let owned = data.clone()
+    let file_names: Vec<Entry> = []
+    let file_extensions: Vec<Entry> = []
+    let folder_names: Vec<Entry> = []
+    let language_ids: Vec<Entry> = []
+    let extension_languages: Vec<Entry> = []
+    let file_span = Span { start: 0, end: 0 }
+    let folder_span = Span { start: 0, end: 0 }
+    let section = Section.None
+    let seen = 0u8
+    let pos = 0u64
+    let n = owned.len()
+    while pos < n {
+        let nl = owned.find_from("\n", pos) ?? n
+        let end = if nl > pos && owned.byte(nl - 1) == 13 { nl - 1 } else { nl }
+        if end > pos && owned.byte(pos) != 35 {
+            if owned.byte(pos) == 91 {
+                if section_bytes(owned, pos, end) is .Some(next) {
+                    if (seen & section_bit(next))!=0 {fail Error.Duplicate}
+                    section = next
+                    seen |= section_bit(next)
+                } else {
+                    fail Error.Format
+                }
+            } else {
+                if split_tab(owned, pos, end) is .Some((key, value)) {
+                    match section {
+                        .Defaults => {
+                            let name = owned[key.start..key.end]
+                            if name == "file" {
+                                if (seen & 1u8)!=0 {fail Error.Duplicate}
+                                file_span = value
+                                seen |= 1u8
+                            } else if name == "folder" {
+                                if (seen & 2u8)!=0 {fail Error.Duplicate}
+                                folder_span = value
+                                seen |= 2u8
+                            } else {
+                                fail Error.Format
+                            }
+                        }
+                        .FileNames => if !add_entry(mut file_names, key, value) { fail Error.Limit }
+                        .FileExtensions => if !add_entry(mut file_extensions, key, value) { fail Error.Limit }
+                        .FolderNames => if !add_entry(mut folder_names, key, value) { fail Error.Limit }
+                        .LanguageIds => if !add_entry(mut language_ids, key, value) { fail Error.Limit }
+                        .ExtensionLanguages => if !add_entry(mut extension_languages, key, value) { fail Error.Limit }
+                        .None => fail Error.Missing
+                    }
+                } else {
+                    fail Error.Format
+                }
+            }
+        }
+        pos = if nl < n { nl + 1 } else { n }
+    }
+    if seen != 255u8 { fail Error.Missing }
+    if !sort_table(owned, mut file_names) || !sort_table(owned, mut file_extensions) ||
+        !sort_table(owned, mut folder_names) || !sort_table(owned, mut language_ids) ||
+        !sort_table(owned, mut extension_languages) {
+        fail Error.Duplicate
+    }
+    Catalog {
+        data: owned, file_names, file_extensions, folder_names, language_ids, extension_languages,
+        default_file: file_span, default_folder: folder_span
+    }
+}
+
+/// Resolve a file name with the standard filename, compound extension,
+/// simple extension, extension-to-language and language-id lookup order.
+pub fn Catalog.file_icon(c: Catalog, name: str) -> view str from { c } {
+    if find(c.data, c.file_names, name) is .Some(span) {
+        return c.data[span.start..span.end]
+    }
+    let dot = name.len()
+    let last = name.len()
+    let i = 0u64
+    while i < name.len() {
+        if name.byte(i) == 46 {
+            if dot == name.len() { dot = i }
+            last = i
+        }
+        i += 1
+    }
+    if dot < name.len() {
+        let compound = name[dot + 1..name.len()]
+        if find(c.data, c.file_extensions, compound) is .Some(span) {
+            return c.data[span.start..span.end]
+        }
+        let simple = name[last + 1..name.len()]
+        if last != dot {
+            if find(c.data, c.file_extensions, simple) is .Some(span) {
+                return c.data[span.start..span.end]
+            }
+        }
+        if find(c.data, c.extension_languages, simple) is .Some(language) {
+            let id = c.data[language.start..language.end]
+            if find(c.data, c.language_ids, id) is .Some(span) {
+                return c.data[span.start..span.end]
+            }
+        }
+    }
+    c.data[c.default_file.start..c.default_file.end]
+}
+
+/// Resolve a folder name through the folder-name table and default folder.
+pub fn Catalog.folder_icon(c: Catalog, name: str) -> view str from { c } {
+    if find(c.data, c.folder_names, name) is .Some(span) {
+        return c.data[span.start..span.end]
+    }
+    c.data[c.default_folder.start..c.default_folder.end]
+}
+
+/// Resolve a file or folder entry icon.
+pub fn Catalog.entry_icon(c: Catalog, name: str, directory: bool) -> view str from { c } {
+    if directory { c.folder_icon(name) } else { c.file_icon(name) }
+}
+
+/// Default file icon name.
+pub fn Catalog.default_file(c: Catalog) -> view str from { c } {
+    c.data[c.default_file.start..c.default_file.end]
+}
+
+/// Default folder icon name.
+pub fn Catalog.default_folder(c: Catalog) -> view str from { c } {
+    c.data[c.default_folder.start..c.default_folder.end]
+}
+
+/// Number of entries in each table:
+/// `(file_names, file_extensions, folder_names, language_ids, ext_languages)`.
+pub fn Catalog.counts(c: Catalog) -> (u64, u64, u64, u64, u64) {
+    (c.file_names.len(), c.file_extensions.len(), c.folder_names.len(), c.language_ids.len(), c.extension_languages.len())
+}
