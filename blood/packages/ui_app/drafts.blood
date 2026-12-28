@@ -290,6 +290,17 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_usage_prefs()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
+    if s.notification_link.pending() {
+        // An explicit choice or a new draft wins a race with a cold
+        // notification history read. Never steal the composer's focus.
+        if s.page!=.Start || !s.composer.current.doc.value().is_empty() || !s.composer.current.files.empty() ||
+            s.composer.pending.is_some() || s.navigation.menu!=.Closed || s.explorer.session.active() || s.terminal_open {
+            s.notification_link.cancel(mut s.connection)
+        } else if s.notification_link.resolve(mut s.connection) is .Some(i) {
+            s.conversation(i)
+            s.notification_link.confirm(s.connection)
+        }
+    }
     if s.connection.phase != .Live {
         s.update_usage_rail()
         return

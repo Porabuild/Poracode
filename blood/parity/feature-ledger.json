@@ -1652,22 +1652,22 @@
       "id": "http:push-config",
       "method": "GET",
       "path": "/api/push/config",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-registration"]
     },
     {
       "id": "http:push-register",
       "method": "POST",
       "path": "/api/push/register",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-registration"]
     },
     {
       "id": "http:push-unregister",
       "method": "POST",
       "path": "/api/push/unregister",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-registration"]
     },
     {
       "id": "http:request-resolve",
@@ -3381,16 +3381,16 @@
       "source": "src/renderer/pwa/BrowserRuntimeServices.tsx",
       "digest": "f55fd04b6b0980f63ef9f2007cb3c41afded107db8a0d382a53966ac7727a0a7",
       "exports": ["BrowserRuntimeServices"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["pwa-lifecycle"]
     },
     {
       "id": "pwa:src/renderer/pwa/deviceId.ts",
       "source": "src/renderer/pwa/deviceId.ts",
       "digest": "126e7b4423c15b604016697a51c11493bb54ffaf26eb694839dd92023ed582b5",
       "exports": ["getOrCreateBrowserDeviceId", "resetBrowserDeviceIdForTest"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-deviceId"]
     },
     {
       "id": "pwa:src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
@@ -3425,64 +3425,64 @@
         "promptInstall",
         "useCanInstall"
       ],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["pwa-install-integration"]
     },
     {
       "id": "pwa:src/renderer/pwa/portForward.ts",
       "source": "src/renderer/pwa/portForward.ts",
       "digest": "69eac1bbe21f20718870399f301dfac614cb77ecbfe4eb28dba8bf231cbef738",
       "exports": ["buildEnterUrl", "buildRawTcpUrl", "isDirectEndpoint"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["pwa-portForward-integration"]
     },
     {
       "id": "pwa:src/renderer/pwa/push/WebPushPermissionPrompt.tsx",
       "source": "src/renderer/pwa/push/WebPushPermissionPrompt.tsx",
       "digest": "6a3ffc74646290149fc82266e6a89b267d2340e85b49b76cc588a6780b75dcc3",
       "exports": ["WebPushPermissionPrompt", "shouldPromptForWebPushPermission"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-permission-modal"]
     },
     {
       "id": "pwa:src/renderer/pwa/push/pushThreadDeepLink.ts",
       "source": "src/renderer/pwa/push/pushThreadDeepLink.ts",
       "digest": "747d8d679d08bf5b2a2d3b3dff2d0045a6ac47fb20765e96edcfaea4e516c373",
       "exports": ["openPushThreadTarget", "parsePushThreadPath", "usePushThreadDeepLink"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["pwa-target-scope"]
     },
     {
       "id": "pwa:src/renderer/pwa/push/usePushLifecycle.ts",
       "source": "src/renderer/pwa/push/usePushLifecycle.ts",
       "digest": "f939ef0a2b607112eda55c93b974c378b606c2ee4742257cad368922a06ef3e0",
       "exports": ["usePushLifecycle"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-registration"]
     },
     {
       "id": "pwa:src/renderer/pwa/push/webPushRegistration.ts",
       "source": "src/renderer/pwa/push/webPushRegistration.ts",
       "digest": "941ce3a74964c9bc736293ac36f26e837b0177bc32fc84ce82dfc4f0b5aef766",
       "exports": ["supportsWebPushRegistration", "syncWebPushRegistration", "unregisterWebPush"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-registration"]
     },
     {
       "id": "pwa:src/renderer/pwa/registerServiceWorker.ts",
       "source": "src/renderer/pwa/registerServiceWorker.ts",
       "digest": "c32b561874db6fdf80c9e517a17271acc1b94efd1d8099b9e7ee02d684b36cc5",
       "exports": ["registerCanonicalServiceWorker"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pwa-worker-registerServiceWorker"]
     },
     {
       "id": "pwa:src/renderer/pwa/remoteSessionTransport.ts",
       "source": "src/renderer/pwa/remoteSessionTransport.ts",
       "digest": "7e60222ca46cc76b26a2a9edea7cb1a9ea125e8b8baa81b5ac82b1adb39abf53",
       "exports": ["createBackgroundRemoteClient"],
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["pwa-lifecycle"]
     },
     {
       "id": "runtime:background_tasks.changed",

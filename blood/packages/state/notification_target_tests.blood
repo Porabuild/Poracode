@@ -1,0 +1,91 @@
+namespace state
+
+priv fn pending_target(c:Connection,id:str) -> NotificationTarget {
+    let origin=Connection.new()
+    origin.phase=.Discovering
+    origin.endpoint=c.endpoint.clone()
+    origin.nonce=c.nonce.clone()
+    origin.epoch=c.epoch
+    let target=NotificationTarget {}
+    assert target.begin(origin,id)
+    assert !target.begin(origin,"different")
+    move target
+}
+
+test "a notification prefers a matching live owner row and is consumed only once after navigation" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let id=c.workspace.threads[0].id.clone()
+    let target=pending_target(c,id)
+    c.phase=.Synchronizing
+    assert target.resolve(mut c).is_none() && !target.take_opened()
+    c.phase=.Live
+    assert target.resolve(mut c)==.Some(0u64)
+    assert c.receipts_idle() && c.take().is_none()
+    c.select_thread(id)?
+    target.confirm(c)
+    assert target.take_opened() && !target.take_opened()
+    assert target.resolve(mut c).is_none() && !target.pending()
+}
+
+test "a cold notification reads its exact escaped path once and opens only the matching returned row" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let id="source:host:thread:other"
+    let target=pending_target(c,id)
+    assert target.resolve(mut c).is_none()
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="thread-history" && read.method=="GET"
+    assert read.path.starts_with("/api/threads/source%3Ahost%3Athread%3Aother/history?")
+    for _i in 0..15 {assert target.resolve(mut c).is_none() && c.take().is_none()}
+    let raw=provide {std.sys.Host} {read_case("thread-history")?}
+    assert c.accept(read,200,raw.replace("thread-fixture-001",id),"")
+    assert target.resolve(mut c)==.Some(1u64)
+    assert c.workspace.threads.len()==2 && c.workspace.threads[1].id==id && c.receipts_idle()
+}
+
+test "a gone thread does not poll on updates and a catalog arrival can still complete the request" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let target=pending_target(c,"missing")
+    assert target.resolve(mut c).is_none()
+    let .Some(read)=c.take() else {assert false;return}
+    assert c.accept(read,404,"{}","")
+    for _i in 0..64 {
+        c.revision+=1
+        assert target.resolve(mut c).is_none() && c.receipts_idle() && c.take().is_none()
+    }
+    c.workspace.threads[0].id="missing"
+    c.revision+=1
+    assert target.resolve(mut c)==.Some(0u64)
+    assert !target.take_opened() && c.take().is_none()
+}
+
+test "a forged reply and another host with the same notification id cannot hijack a cold open" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let target=pending_target(c,"missing")
+    assert target.resolve(mut c).is_none()
+    let .Some(read)=c.take() else {assert false;return}
+    let history_doc=provide {std.sys.Host} {read_case("thread-history")?}
+    assert c.accept(read,200,history_doc,"")
+    assert target.resolve(mut c).is_none() && !target.take_opened() && c.workspace.threads.len()==1
+    let replacement=provide {std.sys.Host} {selection_connection()?}
+    replacement.host_id="another-owner"
+    replacement.workspace.threads[0].id="missing"
+    let pending=replacement.request_json("thread-history",Command {path:"/api/threads/missing/history"})?
+    assert target.resolve(mut replacement).is_none() && !target.pending()
+    let .Some(req)=replacement.take() else {assert false;return}
+    assert replacement.accept(req,404,"{}","") && replacement.receipt(pending).is_some()
+}
+
+test "an epoch change reattempts a cold lookup on the original host only" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let target=pending_target(c,"missing")
+    assert target.resolve(mut c).is_none()
+    let .Some(read)=c.take() else {assert false;return}
+    assert c.accept(read,404,"{}","") && target.resolve(mut c).is_none()
+    c.epoch+=1
+    assert target.resolve(mut c).is_none()
+    let .Some(next)=c.take() else {assert false;return}
+    assert read.path==next.path && next.epoch!=read.epoch
+    target.cancel(mut c)
+    assert c.accept(next,404,"{}","") && c.receipts_idle()
+    assert !target.pending() && !target.take_opened()
+}

@@ -184,6 +184,10 @@ export async function standalone(exercise, options = {}) {
       "--web-root",
       join(repo, "dist/web-blood"),
     ];
+    if (options.sessionTtlMs !== undefined) {
+      assert.ok(Number.isSafeInteger(options.sessionTtlMs) && options.sessionTtlMs > 0);
+      args.push("--session-ttl-ms", String(options.sessionTtlMs));
+    }
     if (options.tls) {
       const cert = join(dir, "cert.pem");
       const key = join(dir, "key.pem");

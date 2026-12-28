@@ -8,8 +8,8 @@ fn automation_modals(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             hero.text(mut v, "body", s.catalog.text("This removes the automation and all its saved run results."), t,
                 hero.Text { size: 13.0, muted: true, width: .Fill })
             v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Automations(.DeleteCancel))
-                hero.button(mut v, "confirm", s.catalog.text("Delete"), t, hero.Button { variant: .Danger }, .Automations(.DeleteConfirm))
+                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Automations(.DeleteCancel))
+                dialog_button(s,mut v, "confirm", s.catalog.text("Delete"), t, hero.Button { variant: .Danger }, .Automations(.DeleteConfirm))
             }
         }
     }
@@ -19,8 +19,8 @@ fn automation_modals(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             hero.text(mut v, "body", s.catalog.text("Your edits to this automation have not been saved."), t,
                 hero.Text { size: 13.0, muted: true, width: .Fill })
             v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Automations(.DiscardCancel))
-                hero.button(mut v, "confirm", s.catalog.text("Discard"), t, hero.Button { variant: .Danger }, .Automations(.DiscardConfirm))
+                dialog_button(s,mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Automations(.DiscardCancel))
+                dialog_button(s,mut v, "confirm", s.catalog.text("Discard"), t, hero.Button { variant: .Danger }, .Automations(.DiscardConfirm))
             }
         }
     }

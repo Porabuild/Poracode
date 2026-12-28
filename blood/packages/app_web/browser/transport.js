@@ -3,8 +3,11 @@ import { selectedFiles } from "./files.js";
 import { dictation } from "./dictation.js";
 import { deviceSettings } from "./device-settings.js";
 import { terminalMetrics } from "./terminal-measure.js";
+import { pushBridge } from "./push-bridge.js";
 import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
+import { finishThreadTarget } from "./thread-path.js";
+import { sessionCustody } from "./session-custody.js";
 const limit = 64 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -325,8 +328,53 @@ export function bridge(exports, handle, guard, reserve) {
     catalog(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_catalog(handle, ptr, n));
     },
+    notificationTarget(id) {
+      return transfer(encoder.encode(id), (ptr, n) =>
+        exports.poracode_notification_thread(handle, ptr, n),
+      );
+    },
+    notificationOpened() {
+      return guard(() => exports.poracode_notification_opened(handle));
+    },
+    resumeSession(bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_resume_session(handle, ptr, n));
+    },
+    adoptRotation(req, bytes) {
+      return transfer(bytes, (ptr, n) =>
+        exports.poracode_adopt_rotation(handle, BigInt(req.epoch), BigInt(req.serial), ptr, n),
+      );
+    },
+    sessionDocument() {
+      return guard(() => {
+        const capacity = 65536;
+        const ptr = reserve(capacity);
+        const n = exports.poracode_session_document(handle, ptr, capacity) >>> 0;
+        if (!n || n > capacity) return null;
+        const buffer = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return buffer.slice();
+        } finally {
+          buffer.fill(0);
+        }
+      });
+    },
     pair(link) {
       return transfer(encoder.encode(link), (ptr, n) => exports.poracode_pair(handle, ptr, n));
+    },
+    pushDisclosure(generation, finished) {
+      return guard(() => exports.poracode_push_disclosure(handle, BigInt(generation), finished));
+    },
+    pushPermission() {
+      return guard(() => Number(exports.poracode_push_permission(handle)));
+    },
+    pushEvent() {
+      const row = readText(exports.poracode_push_event, 65536);
+      return row ? JSON.parse(row) : null;
+    },
+    pushRequest(generation, id, op, body) {
+      return transfer(encoder.encode(body), (ptr, n) =>
+        exports.poracode_push_request(handle, BigInt(generation), id, op, ptr, n),
+      );
     },
     next() {
       return guard(() => {
@@ -514,6 +562,10 @@ export async function transport(port, redraw, options) {
   let socket;
   let closed = false;
   let scheduled = false;
+  let exchanging = 0;
+  const custody = sessionCustody(port, {
+    disabled: document.documentElement.hasAttribute("data-sidebar-client"),
+  });
   let epoch = 0;
   let reconnect;
   let failures = 0;
@@ -521,8 +573,10 @@ export async function transport(port, redraw, options) {
 
   function send(req, code, bytes = new Uint8Array()) {
     if (closed || req.epoch !== epoch) return;
-    port.receive(req, code, bytes);
+    const accepted = port.receive(req, code, bytes);
+    if (!accepted && req.bearer && code === 401) void custody.retire();
     redraw();
+    return accepted;
   }
   function stopSocket() {
     clearTimeout(reconnect);
@@ -591,17 +645,38 @@ export async function transport(port, redraw, options) {
       const body = req.upload ? localFiles.read(req, controller) : req.body;
       if (body)
         headers["content-type"] = req.upload ? "application/octet-stream" : "application/json";
-      const response = await fetch(req.endpoint + req.path, {
-        method: req.method,
-        headers,
-        cache: "no-store",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        redirect: "error",
-        signal: controller.signal,
-        ...(body ? { body } : {}),
-      });
-      send(req, response.status, await bounded(response));
+      const perform = async () => {
+        const response = await fetch(req.endpoint + req.path, {
+          method: req.method,
+          headers,
+          cache: "no-store",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          redirect: "error",
+          signal: controller.signal,
+          ...(body ? { body } : {}),
+        });
+        const bytes = await bounded(response);
+        try {
+          return { ok: send(req, response.status, bytes), status: response.status };
+        } finally {
+          if (req.operation === "token-exchange") bytes.fill(0);
+        }
+      };
+      if (req.operation === "token-exchange") {
+        exchanging++;
+        try {
+          await custody.exchange(
+            req,
+            controller.signal,
+            () => !closed && req.epoch === epoch,
+            perform,
+          );
+        } finally {
+          exchanging--;
+          if (!closed) redraw();
+        }
+      } else await perform();
     } catch {
       send(req, 0);
     } finally {
@@ -731,7 +806,12 @@ export async function transport(port, redraw, options) {
   if (options.link) {
     port.pair(options.link);
     options.link = "";
+  } else if (!new URL(location.href).searchParams.has("host")) {
+    await custody.restore();
   }
+  const target = options.target;
+  let checkingThread = !!target && !!port.notificationTarget(target.threadId);
+  const push = pushBridge(port, redraw);
   let pendingRead = 0;
   let wake;
   function scheduleRead() {
@@ -779,12 +859,17 @@ export async function transport(port, redraw, options) {
         watchFonts = true;
         document.fonts?.addEventListener?.("loadingdone", remeasure);
       }
+      push.frame();
       fonts.frame();
       localFiles.frame(frame);
       themeIO.frame();
       serverIO.frame();
       scheduleRead();
       updates.frame();
+      if (checkingThread && port.notificationOpened()) {
+        checkingThread = false;
+        finishThreadTarget(target, window);
+      }
       const link = port.externalUrl(true) || port.externalUrl();
       if (link) window.open(link, "_blank", "noopener,noreferrer");
       const patch = port.devicePatch();
@@ -805,11 +890,11 @@ export async function transport(port, redraw, options) {
       }
       const offer = port.copy();
       if (offer) void copy(offer);
-      if (scheduled) return;
+      if (scheduled || exchanging) return;
       scheduled = true;
       queueMicrotask(() => {
         scheduled = false;
-        if (closed) return;
+        if (closed || exchanging) return;
         for (let req = port.next(); req; req = port.next()) {
           void execute(req).catch(() => send(req, 0));
         }
@@ -817,6 +902,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      push.close();
       voice.close();
       localFiles.close();
       themeIO.close();

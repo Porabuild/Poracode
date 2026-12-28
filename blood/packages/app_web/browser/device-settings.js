@@ -53,7 +53,7 @@ function latest() {
 export function deviceSettings(port, redraw, appearance, loadLanguage) {
   function read(event) {
     if (event?.key && event.key !== key) return;
-    let current = {};
+    let current = { notificationsEnabled: false };
     try {
       current = latest();
     } catch {
@@ -75,7 +75,7 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
   return {
     initial: opts.locale,
     commit(change) {
-      let current = {},
+      let current = { notificationsEnabled: false },
         ok = false;
       try {
         const { key: field, patch, base } = change;

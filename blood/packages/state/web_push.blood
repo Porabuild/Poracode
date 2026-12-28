@@ -1,0 +1,189 @@
+namespace state
+
+/// An ephemeral browser binding never contains a credential or a push key.
+/// Every change in the paired host, grant or notification setting retires
+/// the previous binding, even if the new connection reuses a request ID.
+@derive(std.Json)
+priv struct PushEvent {
+    kind:str
+    generation:u64
+    desktopId:str=""
+    endpoint:str=""
+    connected:bool=false
+    enabled:bool=false
+    id:u32=0
+    ok:bool=false
+    result:str=""
+}
+
+@derive(Copy)
+priv struct PushJob {
+    id:u32
+    token:u64
+}
+
+pub struct WebPush {
+    priv host:str=""
+    priv endpoint:str=""
+    priv nonce:str=""
+    priv epoch:u64=0
+    priv credential:u64=0
+    priv generation:u64=0
+    priv offered:bool=false
+    priv requested:bool=false
+    pub visible:bool=false
+    pub requesting:bool=false
+    priv connected:bool=false
+    priv enabled:bool=false
+    priv device_enabled:bool=true
+    priv jobs:Vec<PushJob>=[]
+    priv events:Vec<str>=[]
+}
+
+pub fn WebPush.new() -> WebPush {WebPush {}}
+
+/// Notification consent is device-local. Host hydration cannot opt this
+/// browser back in. Revocation immediately retires a pending permission
+/// gesture and any writes still queued under the previous binding.
+pub fn WebPush.preference(mut s:WebPush,mut c:Connection,enabled:bool) {
+    if s.device_enabled==enabled {return}
+    s.device_enabled=enabled
+    s.update(mut c)
+}
+
+priv fn WebPush.owns(s:WebPush,c:Connection) -> bool {
+    s.host==c.host_id && s.endpoint==c.endpoint && s.nonce==c.nonce
+}
+
+priv fn WebPush.rebind(mut s:WebPush,mut c:Connection,live:bool) {
+    if s.owns(c) {
+        for job in s.jobs {
+            if s.epoch==c.epoch {let _=c.retract(job.token)}
+            else {c.retire_epoch(job.token,s.epoch)}
+        }
+    }
+    s.jobs.clear()
+    s.events.clear()
+    if !live || !s.device_enabled || !s.owns(c) || s.requesting {
+        s.visible=false
+        s.requested=false
+        s.requesting=false
+    }
+    s.host=c.host_id.clone()
+    s.endpoint=c.endpoint.clone()
+    s.nonce=c.nonce.clone()
+    s.epoch=c.epoch
+    s.credential=c.credential_revision
+    s.generation=s.generation.wrapping_add(1)
+    if s.generation==0 {s.generation=1}
+    s.connected=live
+    s.enabled=s.device_enabled
+    let retained=live || c.phase==.Recovering || c.phase==.Synchronizing
+    s.events.push(std.json.encode(PushEvent {
+        kind:"binding",generation:s.generation,connected:live,enabled:s.enabled
+        desktopId:if retained {s.host.clone()} else {""}
+        endpoint:if retained {s.endpoint.clone()} else {""}
+    }))
+}
+
+/// Run on network delivery. A transient token rotation never signs the
+/// browser out. A change of grant revision still refreshes the binding.
+pub fn WebPush.update(mut s:WebPush,mut c:Connection) {
+    if c.phase==.Pairing && s.owns(c) && s.epoch==c.epoch {return}
+    let live=c.phase==.Live && !c.host_id.is_empty() && !c.settings.is_empty() &&
+        !c.grant.access.is_empty() && c.permits("push-register")
+    if !live && s.generation==0 {return}
+    if !s.owns(c) || s.epoch!=c.epoch || s.connected!=live || s.credential!=c.credential_revision ||
+        s.enabled!=s.device_enabled || s.generation==0 {
+        s.rebind(mut c,live)
+        return
+    }
+    let i=0u64
+    while i<s.jobs.len() {
+        let job=s.jobs[i]
+        let .Some(reply)=c.receipt(job.token) else {i+=1;continue}
+        let ok=reply.ok() && reply.data.len()<=8192
+        let result=if ok {reply.data.clone()} else {""}
+        s.events.push(std.json.encode(PushEvent {kind:"reply",id:job.id,generation:s.generation,ok,result}))
+        let _=s.jobs.try_remove(i)
+    }
+}
+
+/// Commands are restricted to the three v3 push routes. A browser cannot
+/// masquerade as a native notification client or post on an expired binding.
+pub fn WebPush.request(mut s:WebPush,mut c:Connection,generation:u64,id:u32,op:u32,body:str) -> bool {
+    if !s.connected || c.phase!=.Live || generation!=s.generation || !s.owns(c) || s.epoch!=c.epoch ||
+        s.credential!=c.credential_revision || s.enabled!=s.device_enabled || id==0 ||
+        s.jobs.len()+s.events.len()>=8 || body.len()>16384 || (s.jobs.any {r=>r.id==id}) {return false}
+    let operation=match op {
+        1=>"push-config"
+        2=>"push-register"
+        3=>"push-unregister"
+        _=>return false
+    }
+    if op!=3 && !s.enabled {return false}
+    if op==1 && !body.is_empty() {return false}
+    if op==2 {
+        let raw=std.json.Cursor.new(body)
+        if (raw.str_or("platform","") ?? "")!="web" || (raw.get_field("routing")??.None).is_some() ||
+            (raw.get_field("alertPreferences")??.None).is_some() {return false}
+    }
+    let data=if op==3 {
+        if !protocol.bounded_length(body,1,512) {return false}
+        "{\"deviceId\":${std.json.encode(body)}}"
+    } else {body.clone()}
+    let issued:Option<u64> =try c.request_json(operation,Command {body:move data})
+    let .Some(token)=issued else {return false}
+    // A background subscription rejection has no authority over the
+    // foreground session. A later foreground refresh will rebind us.
+    for job in mut c.jobs {
+        if job.token==token {job.no_retry=true;break}
+    }
+    s.jobs.push(PushJob {id,token})
+    true
+}
+
+/// Read one event atomically. A length probe must not consume the reply.
+pub fn WebPush.read(mut s:WebPush,mut out:[u8]) -> u32 {
+    if s.events.is_empty() {return 0}
+    let size=s.events[0].len()
+    if out.len()>=size {
+        for i in 0..size {out[i]=s.events[0].byte(i)}
+        let _=s.events.try_remove(0)
+    }
+    size.to_u32()
+}
+
+/// Ask once per page lifetime and only while notifications are enabled.
+pub fn WebPush.offer(mut s:WebPush,generation:u64) -> bool {
+    if !s.connected || !s.enabled || s.generation!=generation || s.offered {return false}
+    s.offered=true
+    s.visible=true
+    true
+}
+
+pub fn WebPush.dismiss(mut s:WebPush) {
+    s.visible=false
+    s.requested=false
+    s.requesting=false
+}
+
+pub fn WebPush.allow(mut s:WebPush) {
+    if !s.visible || s.requesting || !s.connected || !s.enabled {return}
+    s.requesting=true
+    s.requested=true
+}
+
+/// Poll on the frame triggered by the Allow button. No task, timeout or
+/// network call may intervene before the browser permission API.
+pub fn WebPush.take_permission(mut s:WebPush) -> u64 {
+    if !s.requested {return 0}
+    s.requested=false
+    s.generation
+}
+
+pub fn WebPush.respond(mut s:WebPush,generation:u64) -> bool {
+    if !s.requesting || generation!=s.generation {return false}
+    s.dismiss()
+    true
+}

@@ -315,7 +315,14 @@ function referenceThread(page, title = "Fork smoke source") {
     .first();
 }
 
-async function browserClient(browser, viewport, colorScheme, reference, settings = {}) {
+async function browserClient(
+  browser,
+  viewport,
+  colorScheme,
+  reference,
+  settings = {},
+  prompt = false,
+) {
   const page = await browser.newPage({
     viewport,
     colorScheme,
@@ -339,6 +346,23 @@ async function browserClient(browser, viewport, colorScheme, reference, settings
       },
       { themeMode: colorScheme, ...settings },
     );
+    if (prompt) {
+      // Seed just the undecided browser permission. Both clients read
+      // their own device notification setting and the same live owner.
+      await page.addInitScript(() => {
+        Object.defineProperty(globalThis, "Notification", {
+          configurable: true,
+          value: {
+            permission: "default",
+            requestPermission() {
+              throw Error("Unexpected permission request");
+            },
+          },
+        });
+        if (typeof PushManager === "undefined")
+          Object.defineProperty(globalThis, "PushManager", { value: class PushManager {} });
+      });
+    }
     if (!reference)
       await page.addInitScript(() => {
         const copies = [];
@@ -407,7 +431,7 @@ async function browserClient(browser, viewport, colorScheme, reference, settings
     if (reference) {
       // Wait until the connection toast has actually finished before
       // measuring the page under it. A new client may still be mounting.
-      await referenceThread(page).waitFor({ timeout: 7000 });
+      if (!prompt) await referenceThread(page).waitFor({ timeout: 7000 });
       await page
         .getByText("Connected", { exact: true })
         .first()
@@ -418,6 +442,10 @@ async function browserClient(browser, viewport, colorScheme, reference, settings
       colorScheme,
       { timeout: 5000 },
     );
+    if (prompt) {
+      await button(page, "Allow").waitFor({ timeout: 7500 });
+      await button(page, "Cancel").waitFor({ timeout: 7500 });
+    }
     return { page, reference, failures, viewport, current: "home", colorScheme };
   } catch (error) {
     await page.close();
@@ -1218,7 +1246,8 @@ async function main() {
   const browser = await chromium.launch();
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
-    const selected = scenes.split(",");
+    const requested = scenes.split(",");
+    const selected = requested.filter((scene) => scene !== "notification-prompt");
     if (selected.some(profileScene)) {
       // Only a validated disposable mock owner can receive this synthetic
       // identity. Never render a workstation account in the visual evidence.
@@ -1274,6 +1303,33 @@ async function main() {
         })),
     ];
     for (const mode of themes.split(",")) {
+      if (requested.includes("notification-prompt")) {
+        const name = "notification-prompt";
+        for (const size of dimensions.split(",")) {
+          const [width, height] = size.split("x").map(Number);
+          const viewport = { width, height };
+          const dir = join(root, name, mode, size);
+          await mkdir(dir, { recursive: true });
+          const captures = [];
+          for (const reference of [true, false]) {
+            const client = await pair(() =>
+              browserClient(browser, viewport, mode, reference, {}, true),
+            );
+            try {
+              captures.push(await photograph(client, dir, name));
+            } finally {
+              await client.page.close();
+            }
+          }
+          const title = [name, mode, size].join(" · ");
+          console.log(
+            title,
+            JSON.stringify(
+              await sheet(dir, title, captures, mode, { ...viewport, centeredDialog: true }),
+            ),
+          );
+        }
+      }
       // Share uses the local clipboard and discovery reads desktop-only
       // configuration. The paired browser tests exercise its file picker.
       for (const scene of selected.filter((item) => desktopOnly.has(item))) {

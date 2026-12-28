@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      197 of 813 |     137 |     479 |
-| Reference suites                       |    157 of 1,510 |     103 |   1,250 |
-| Individual test declarations           | 1,826 of 14,739 |         |         |
+| Feature inventory                      |      205 of 813 |     142 |     466 |
+| Reference suites                       |    167 of 1,510 |     108 |   1,235 |
+| Individual test declarations           | 1,922 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ On macOS arm64, `cd blood && blood pkg fetch --offline --frozen && blood load . 
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- Web now resumes a sealed per-mount grant only after public owner discovery, serializes rotations across tabs and keeps pairing, host replies and tokens out of Cache Storage. A real Chromium reload with the network disabled showed only the connection screen and rediscovered its owner online. A disabled device setting blocks Web Push after reload and across tabs. Push registration used an inert browser endpoint and real owner VAPID, register and unregister routes. The worker, permission prompt, and thread deep links share the deployed mount. Browser badge, pairing install controls, forwarding UI and routing across several paired hosts remain open. No old React storage was migrated. The shared modal header and actions now preserve the accent badge, desktop and touch targets, and theme. `cd blood && blood check --all-errors && blood lint && blood test --guard packages/ui_app/*_tests.blood packages/state/{connection,web_push,notification_target,session_grant}_tests.blood` passed 315 guards and 0 lint findings with the new modal bounds. `python3 blood/scripts/build.py all` produced 18,457,989 desktop and 13,852,142 Wasm bytes. `node --test --test-concurrency=1 --test-reporter=spec blood/tests/*.test.mjs` passed all 305, 0 skipped. The 16 reference suites passed 136 cases. Logs are `tmp/blood/{web21-shots-c,web21-all,web21-reference}.log`. The two compact notification gates return 0 in both themes. The dimmed desktop workspace and explicit dismissal control still trigger exit 2. See `tmp/pr-shots/blood-web-push/{sheets,review.md}` for the six full-size comparisons and all 12 reports.
 
 - The 0.0.25 upgrade passed all 147 cases in `node --test --test-concurrency=1 --test-reporter=spec blood/tests/*.test.mjs` after correcting the quota, font and profile control assertions. See `tmp/blood/p25-browser-e.log`. `python3 blood/tests/managed.py --window`, `python3 blood/tests/shortcuts.py`, `node blood/tests/quick-owner.mjs`, `node blood/tests/hero-gpu.mjs`, `bun run protocol:remote:v3:check` and `bun run check:changed` passed. The six labeled before/after sheets and the review of 84 native uidiff reports are under `tmp/pr-shots/blood-upgrade-020/{sheets,review.md}`. The installed executable for those reports matches uidiff 1.0.3. The compact Git sample under `tmp/pr-shots/uidiff-103/relaxed` kept both extra layout toggles and the commit offset but reduced nine shifted regions to five compared with render-tolerant. Keep render-tolerant and strict viewport measurements independent. Visual parity remains open.
 

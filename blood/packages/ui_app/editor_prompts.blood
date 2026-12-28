@@ -26,8 +26,8 @@ pub fn editor_prompts(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
                 hero.text(mut v,"file",ed.conflict,t,hero.Text {muted:true,size:12.0,width:.Fill})
             }
             v.row("buttons",ui.Box {justify:.End,gap:8.0}) {mut v=>
-                hero.button(mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost},cancel.clone())
-                hero.button(mut v,"discard",s.catalog.text("Discard"),t,hero.Button {variant:.Danger,disabled:ed.busy()},.Files(.Editor(.Confirm)))
+                dialog_button(s,mut v,"cancel",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost},cancel.clone())
+                dialog_button(s,mut v,"discard",s.catalog.text("Discard"),t,hero.Button {variant:.Danger,disabled:ed.busy()},.Files(.Editor(.Confirm)))
             }
         }
         return

@@ -1,0 +1,37 @@
+namespace app_web
+
+@export("poracode_push_event")
+pub fn push_event(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return 0}
+    s.model.push.read(mut out)
+}
+
+@export("poracode_push_request")
+pub fn push_request(handle:u64,generation:u64,id:u32,op:u32,bytes:[u8]) -> bool {
+    if bytes.len()>16384 {return false}
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return false}
+    let .Ok(raw)=try std.text.from_utf8_slice(bytes) else {return false}
+    s.model.push.request(mut s.model.connection,generation,id,op,raw)
+}
+
+@export("poracode_push_disclosure")
+pub fn push_disclosure(handle:u64,generation:u64,finished:bool) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return false}
+    let changed=if finished {s.model.push.respond(generation)} else {s.model.push.offer(generation)}
+    if changed {invalidate_frame(mut s)}
+    changed
+}
+
+@export("poracode_push_permission")
+pub fn push_permission(handle:u64) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return 0}
+    s.model.push.take_permission()
+}

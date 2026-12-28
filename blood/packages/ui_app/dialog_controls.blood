@@ -1,0 +1,76 @@
+namespace ui_app
+
+/// Shared renderer dialog tokens. A dialog has its own surface and muted
+/// text even when the page beneath it uses the compact black background.
+fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
+    let builtin=s.appearance.preset==protocol.DEFAULT_THEME_ID
+    let dark=t.is_dark()
+    let overlay=if builtin {hero.core.rgba32(if dark {0x121216FF} else {0xFBFCFDFF})} else {t.overlay}
+    let muted=if builtin {hero.core.rgba32(if dark {0xB2B6BAFF} else {0x54545AFF})}
+        else {control_tint(t.muted,t.foreground,0.25)}
+    hero.theme.Theme {
+        overlay,overlay_hairline:overlay,muted,default_foreground:muted
+        default:control_tint(overlay,t.foreground,0.12),..t
+    }
+}
+
+fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
+    spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg) {
+    if title.is_empty() && spec.header_icon.is_none() && !spec.close_button {return}
+    let phone=compact(s.surface,v.width())
+    let side:f32=if phone {36.0} else {28.0}
+    let height:f32=if spec.header_icon.is_some() {40.0} else if phone {36.0} else {28.0}
+    // Place the close control at the dialog inset. The heading and body
+    // retain the content inset and reserve one column for that control.
+    let inset=if phone {10.0} else {16.0}
+    let padding=if phone {12.0} else {spec.padding}
+    let lift=if spec.close_button {std.f32.max(0.0,padding-inset)} else {0.0}
+    if lift>0.0 && v.decl.find(v.scope_id()) is .Some(panel) {
+        v.decl.pad[panel.to_u64()].top=padding-lift
+    }
+    let width=if phone {0.0} else {std.f32.max(0.0,std.f32.min(spec.width,v.width()-32.0)-2.0*padding+lift)}
+    v.row("title",ui.Box {min_w:width,min_h:height+lift,gap:12.0,align:.Start}) {mut v=>
+        if spec.header_icon is .Some(icon) {
+            let accent=tone==.Accent && s.appearance.preset==protocol.DEFAULT_THEME_ID
+            let fill=if accent {hero.core.rgba32(if t.is_dark() {0x202130FF} else {0xE3E6F7FF})}
+                else if tone==.Default {t.default} else {control_tint(t.overlay,t.role(tone).color,0.14)}
+            let ink=if accent {hero.core.rgba32(if t.is_dark() {0xA5AFF4FF} else {0x48529BFF})}
+                else if tone==.Default {t.foreground} else {t.soft_foreground(tone)}
+            v.col("leading",ui.Box {w:.Fixed(40.0),pad:ui.Insets {top:lift}}) {mut v=>
+                v.row("icon",ui.Box {w:.Fixed(40.0),h:.Fixed(40.0),justify:.Center,align:.Center,
+                    style:v.style(ui.Style {bg:.Some(hero.ink(fill)),radius:8.0})}) {mut v=>
+                    hero.hero_icon(mut v,"glyph",icon,20.0,ink,"")
+                }
+            }
+        }
+        if title.is_empty() {v.spacer("gap",.Fill,.Hug)}
+        else {
+            hero.text(mut v,"text",title,t,hero.Text {size:16.0,line_height:24.0,face:ui.FACE_MEDIUM,width:.Fill})
+            v.describe_heading()
+            if v.decl.find(v.scope_id().child("text")) is .Some(node) {
+                v.decl.pad[node.to_u64()]=ui.Insets {top:lift+(height-24.0)*0.5}
+            }
+        }
+        if spec.close_button {
+            action(mut v,"close",s.catalog.text("Close"),"",t,ActionStyle {
+                icon:.Some(.X),height:side,width:side,center:true,label:false,inset:0.0,muted:true,
+                glyph:16.0,radius:side*0.5
+            },move dismiss)
+        }
+    }
+}
+
+/// Keep HeroUI's pending, disabled, focus and press behavior. Only the
+/// phone hit target grows, retaining the regular font and horizontal padding.
+fn dialog_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
+    spec:hero.Button,move click:Msg) {
+    let colors=dialog_theme(s,t)
+    let variant:hero.core.Variant=if spec.variant==.Primary {.Tertiary} else {spec.variant}
+    let id=v.scope_id().child(key)
+    hero.button(mut v,key,label,colors,hero.Button {variant,radius:.Lg,..spec},move click)
+    if compact(s.surface,v.width()) {
+        for target in [id,id.child("action")] {
+            if v.decl.find(target) is .Some(i) {v.decl.min_h[i.to_u64()]=44.0}
+        }
+    }
+}

@@ -1,0 +1,43 @@
+namespace state
+
+/// A fresh document knows only where to rediscover its paired owner.
+/// No bearer or former scope can be used until public discovery verifies it.
+pub fn Connection.resume_session(mut c:Connection,raw:str) -> bool {
+    if c.phase!=.Disconnected || c.contract.is_none() || c.epoch!=0 {return false}
+    let saved:Option<protocol.SessionGrant>=try protocol.session_grant(raw)
+    let .Some(record)=saved else {return false}
+    let endpoint=record.endpoint.clone()
+    c.begin_contact(move endpoint,"browser")
+    c.resuming=.Some(move record)
+    if (try c.enqueue("environment",Command {})).is_err() {c.disconnect();return false}
+    true
+}
+
+pub fn Connection.session_document(c:Connection) -> str {
+    if c.contract.is_none() || !c.pin.is_empty() || c.resuming.is_some() ||
+        (c.phase!=.Live && c.phase!=.Synchronizing) {return ""}
+    protocol.session_document(c.endpoint,c.host_id,c.grant,c.scopes)
+}
+
+/// A sibling tab may have rotated the credential before this tab gained
+/// the browser lock. Resume the queued reads under the original scope cap.
+/// This is a separate input from an HTTP acknowledgement.
+pub fn Connection.adopt_rotation(mut c:Connection,epoch:u64,serial:u64,raw:str) -> bool {
+    if c.epoch!=epoch || c.phase!=.Pairing || c.contract.is_none() || !c.pin.is_empty() ||
+        c.grant.refresh.is_empty() {return false}
+    let .Some(req)=c.active else {return false}
+    if req.operation!="token-exchange" || req.epoch!=epoch || req.serial!=serial {return false}
+    let saved:Option<protocol.SessionGrant>=try protocol.session_grant(raw)
+    let .Some(record)=saved else {return false}
+    if record.endpoint!=c.endpoint || record.owner!=c.host_id ||
+        record.credentials.session_id!=c.grant.session_id ||
+        record.credentials.access==c.grant.access ||
+        (c.scopes&protocol.known_scopes(record.credentials.scopes))==0 {return false}
+    c.active=.None
+    if (try c.install_grant(move record.credentials)).is_err() {
+        c.disconnect()
+        c.phase=.Refused
+        return false
+    }
+    true
+}

@@ -14256,5 +14256,583 @@
         "cases": [4, 5]
       }
     }
+  },
+  "pwa-worker-registerServiceWorker": {
+    "complete": true,
+    "features": ["pwa:src/renderer/pwa/registerServiceWorker.ts"],
+    "implementation": [
+      "packages/app_web/browser/worker-registration.js",
+      "packages/app_web/browser/service-worker.js",
+      "packages/app_web/browser/app.js",
+      "scripts/build.py"
+    ],
+    "checks": [
+      "tests/web_cache.test.mjs#notifies all worker lifecycles of actual root assets from a nested local route",
+      "tests/web_cache.test.mjs#preserves an old relative build without private metadata",
+      "tests/web_cache.test.mjs#keeps a declared hosted subpath for worker scope and asset notification",
+      "tests/web_cache.test.mjs#uses the existing document base for relative loaded-asset URLs",
+      "tests/web_cache.test.mjs#waits for load once and keeps registration rejection best-effort",
+      "tests/web_cache.test.mjs#retries service-worker registration once connectivity returns after an offline boot",
+      "tests/web_cache.test.mjs#skips electron insecure missing-api and offline delivery",
+      "tests/offline-shell.test.mjs#the installed shell opens offline",
+      "tests/standalone.test.mjs#Chromium runs the Wasm shell"
+    ],
+    "suites": {
+      "src/renderer/pwa/registerServiceWorker.test.ts": {
+        "digest": "4b03369e7f24f128ed31e8e46277ec33894ee94bf3fb280c135266f46c438522",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "pwa-worker-serviceWorker": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/worker-registration.js",
+      "packages/app_web/browser/service-worker.js",
+      "packages/app_web/browser/app.js",
+      "scripts/build.py"
+    ],
+    "checks": [
+      "tests/web_cache.test.mjs#matches immutable modules across Origin Vary variants for offline startup",
+      "tests/web_cache.test.mjs#invalidates the cache identity when service-worker behavior changes",
+      "tests/offline-shell.test.mjs#the installed shell opens offline",
+      "tests/standalone.test.mjs#Chromium runs the Wasm shell"
+    ],
+    "suites": {
+      "src/renderer/pwa/serviceWorker.test.ts": {
+        "digest": "9028ab984b068ffc00ceae68c03bc85567db4f5c492a595aee98f689ceb69420",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "pwa-worker-serviceWorkerInstall": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/worker-registration.js",
+      "packages/app_web/browser/service-worker.js",
+      "packages/app_web/browser/app.js",
+      "scripts/build.py"
+    ],
+    "checks": [
+      "tests/web_cache.test.mjs#waits for the current deployment with cache mode no-cache and reload instead of serving the previous shell",
+      "tests/web_cache.test.mjs#keeps the fast cached shell fallback for ordinary slow navigations",
+      "tests/web_cache.test.mjs#preserves the previous offline shell when cache mode no-cache and reload cannot reach the network",
+      "tests/web_cache.test.mjs#activates a complete shell immediately on explicit request while retaining the previous asset graph",
+      "tests/web_cache.test.mjs#accepts the activation handshake after an installed update reaches waiting",
+      "tests/web_cache.test.mjs#keeps the installed offline shell when an online navigation sees a newer deployment",
+      "tests/web_cache.test.mjs#bounds retained build caches without deleting unrelated origin data",
+      "tests/web_cache.test.mjs#joins all client navigations and retains legacy graphs until every client has the new build",
+      "tests/web_cache.test.mjs#keeps a legacy client's graph if its navigation fails",
+      "tests/web_cache.test.mjs#does not prune the active build when an installing worker receives optional warming",
+      "tests/web_cache.test.mjs#refreshes a resumed old document when this worker was already activated",
+      "tests/web_cache.test.mjs#does not reload a newer document back through an older worker during installation",
+      "tests/web_cache.test.mjs#does not let a retiring active worker delete the next worker's in-progress cache",
+      "tests/web_cache.test.mjs#rejects a missing shell while retaining the previous offline build",
+      "tests/web_cache.test.mjs#rejects an incomplete entry module without retiring the usable previous build",
+      "tests/web_cache.test.mjs#rejects an update missing a required dynamic startup chunk even when the entry is cached",
+      "tests/web_cache.test.mjs#rejects a different deployment's shell during installation",
+      "tests/web_cache.test.mjs#does not replace the previous build with an HTTP-200 error page",
+      "tests/web_cache.test.mjs#rejects an HTTP-200 HTML fallback before caching it as an entry module",
+      "tests/web_cache.test.mjs#does not poison optional prewarming and retries when a real script is available",
+      "tests/web_cache.test.mjs#refuses a poisoned legacy cache hit offline and repairs it online",
+      "tests/web_cache.test.mjs#keeps manifest and icon fetches optional for a complete runnable shell",
+      "tests/offline-shell.test.mjs#the installed shell opens offline",
+      "tests/standalone.test.mjs#Chromium runs the Wasm shell"
+    ],
+    "suites": {
+      "src/renderer/pwa/serviceWorkerInstall.test.ts": {
+        "digest": "9413b4da88fe74474c2c4e560ebfac0581b9ca549b133f0c79eeec85c4829f7c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+      }
+    }
+  },
+  "pwa-worker-serviceWorkerPrewarm": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/worker-registration.js",
+      "packages/app_web/browser/service-worker.js",
+      "packages/app_web/browser/app.js",
+      "scripts/build.py"
+    ],
+    "checks": [
+      "tests/web_cache.test.mjs#reuses immutable assets in its own cache, including Origin Vary variants",
+      "tests/web_cache.test.mjs#joins overlapping snapshots while retaining each newly discovered asset",
+      "tests/web_cache.test.mjs#bounds active fills across different simultaneous messages without dropping assets",
+      "tests/web_cache.test.mjs#retires failed fills so a later notification can retry",
+      "tests/web_cache.test.mjs#keeps legacy HTML fallback entries eligible for repair",
+      "tests/web_cache.test.mjs#refills an evicted asset without retaining a permanent completion index",
+      "tests/web_cache.test.mjs#keeps other origins, runtime endpoints and other build roots outside prewarming",
+      "tests/offline-shell.test.mjs#the installed shell opens offline",
+      "tests/standalone.test.mjs#Chromium runs the Wasm shell"
+    ],
+    "suites": {
+      "src/renderer/pwa/serviceWorkerPrewarm.test.ts": {
+        "digest": "22faf33af728e000c86657fced4317fb3507294ddb4f38132a10ad5c5be3386a",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "pwa-registration": {
+    "complete": true,
+    "features": [
+      "pwa:src/renderer/pwa/push/webPushRegistration.ts",
+      "pwa:src/renderer/pwa/push/usePushLifecycle.ts",
+      "http:push-register",
+      "http:push-config",
+      "http:push-unregister"
+    ],
+    "implementation": [
+      "packages/app_web/push.blood",
+      "packages/state/web_push.blood",
+      "packages/state/connection.blood",
+      "packages/ui_app/device_settings.blood",
+      "packages/app_web/browser/push-bridge.js",
+      "packages/app_web/browser/push-permission.js",
+      "packages/app_web/browser/push-subscription.js",
+      "packages/app_web/browser/web-push.js",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "tests/web_push.test.mjs#web push: supports PushManager in standard desktop tabs while keeping standalone gate on iOS WebKit",
+      "tests/web_push.test.mjs#web push: reuses the browser subscription and registers it with the desktop",
+      "tests/web_push.test.mjs#web push: replaces a subscription created with an old VAPID key",
+      "tests/web_push.test.mjs#web push: retries the transient iOS permission propagation failure",
+      "tests/web_push.test.mjs#web push: does not retry a permanent subscription error",
+      "tests/web_push.test.mjs#web push: unregisters both the desktop record and browser subscription",
+      "tests/web_push.test.mjs#web push: validates VAPID application server keys and malformed configuration before subscribing",
+      "tests/web_push.test.mjs#web push: includes appVersion when supplied and rejects incomplete browser subscriptions",
+      "tests/web_push.test.mjs#web push: retries bounded transient AbortError backoff and stops when permission is no longer granted",
+      "tests/web_push.test.mjs#web push: skips registration when browser support or notification permission is unavailable",
+      "tests/web_push.test.mjs#web push: cleans up cancellation during retry backoff and ignores late subscription replies",
+      "tests/web_push.test.mjs#web push: rejects hostile browser APIs without calling host mutation",
+      "tests/web_push.test.mjs#web push: handles subscription replacement failures and synchronous subscribe throws",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: registers the paired desktop once and ignores duplicate updates",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: reruns on permission change events and clears the active flag when permission is revoked",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: follows the browser permission status change listener and disposes listeners cleanly",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: keeps inactive sessions inert until connected and never registers while disabled",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: unregisters host and browser subscription when notifications are disabled and re-registers when enabled",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: clears stale active state on logout and unregisters the previous desktop before reuse",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: protects the active flag from stale registration replies across desktop changes",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: ignores a stale registration rejection after logout without warnings",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: aborts retry backoff when notifications change and cleans the timer",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: dispose cancels backoff, removes listeners and leaves late replies without active state",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: dispose leaves a completed registration on the host for background delivery",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: unregisters the previous desktop and serializes browser release before registering the new one",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: handles identity and host lookup failures without mutating host",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: reports host registration failure and clears the active flag",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: tolerates hostile or missing browser APIs and browser failures",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: supports iOS standalone only and does not prompt or request permission automatically",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: isolates access tokens from host payloads, storage, errors and warnings",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: handles permission revocation during an in-flight registration",
+      "tests/web_push_lifecycle.test.mjs#web push lifecycle: stores the active marker safely when storage is unavailable or hostile",
+      "tests/web_push.test.mjs#web push: unregister settles host and browser failures and tolerates a missing service worker",
+      "tests/web_push.test.mjs#web push: unregister skips stale calls and rejects invalid host or identity",
+      "packages/state/web_push_tests.blood#web push config and registration",
+      "packages/state/web_push_tests.blood#web push retires stale receipts",
+      "packages/state/web_push_tests.blood#browser push refuses",
+      "packages/state/web_push_tests.blood#denied background registration",
+      "packages/state/web_push_tests.blood#turning off a local",
+      "tests/web_push_bridge.test.mjs#the browser binding uses",
+      "tests/web_push_bridge.test.mjs#replaced session, stale config",
+      "tests/web_push_bridge.test.mjs#the permission sheet is called synchronously",
+      "tests/push-browser.test.mjs#the Blood Web Push prompt requires Allow",
+      "tests/push-browser.test.mjs#Cancel dismisses for this launch",
+      "tests/push-browser.test.mjs#device opt-out blocks"
+    ],
+    "suites": {
+      "src/renderer/pwa/push/webPushRegistration.test.ts": {
+        "digest": "8f5d7860edd0dbebc70c5972f10946868529c9ee76510d1e7ab18b8734149b21",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "pwa-permission-modal": {
+    "complete": true,
+    "features": ["pwa:src/renderer/pwa/push/WebPushPermissionPrompt.tsx"],
+    "implementation": [
+      "packages/ui_app/notification_prompt.blood",
+      "packages/ui_app/app.blood",
+      "packages/app_web/push.blood",
+      "packages/state/web_push.blood",
+      "packages/state/connection.blood",
+      "packages/ui_app/device_settings.blood",
+      "packages/app_web/browser/push-bridge.js",
+      "packages/app_web/browser/push-permission.js",
+      "packages/app_web/browser/push-subscription.js",
+      "packages/app_web/browser/web-push.js",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "tests/web_push.test.mjs#web push prompt policy: stays out of plain browser tabs and unsupported browsers",
+      "tests/web_push.test.mjs#web push prompt policy: does not ask when notifications are disabled",
+      "packages/ui_app/notification_prompt_tests.blood#notification disclosure stays browser-only",
+      "packages/ui_app/notification_prompt_tests.blood#only Allow initiates",
+      "tests/push-browser.test.mjs#the Blood Web Push prompt requires Allow",
+      "tests/push-browser.test.mjs#Cancel dismisses for this launch",
+      "tests/push-browser.test.mjs#device opt-out blocks"
+    ],
+    "suites": {
+      "src/renderer/pwa/push/WebPushPermissionPrompt.test.tsx": {
+        "digest": "494eed0b2465229e6fc6e6b57080baf63c8ab79828bb77fbc1a8911156a0fa18",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pwa-notification-permission": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/push.blood",
+      "packages/state/web_push.blood",
+      "packages/state/connection.blood",
+      "packages/ui_app/device_settings.blood",
+      "packages/app_web/browser/push-bridge.js",
+      "packages/app_web/browser/push-permission.js",
+      "packages/app_web/browser/push-subscription.js",
+      "packages/app_web/browser/web-push.js",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "tests/web_push.test.mjs#browser notification permission: resolves the granted permission and dispatches the change event",
+      "tests/web_push.test.mjs#browser notification permission: treats a rejected request as undecided instead of rejecting",
+      "tests/web_push.test.mjs#browser notification permission: treats a synchronous throw as undecided",
+      "tests/web_push.test.mjs#browser notification permission: returns a current fallback when Notification is missing or requestPermission is not callable",
+      "tests/push-browser.test.mjs#the Blood Web Push prompt requires Allow",
+      "tests/push-browser.test.mjs#Cancel dismisses for this launch",
+      "tests/push-browser.test.mjs#device opt-out blocks"
+    ],
+    "suites": {
+      "src/renderer/browserNotificationPermission.test.ts": {
+        "digest": "776874a29378cef339abb40e335f1e646b643afcfa7a285a60e4bc104cff7ea9",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pwa-deviceId": {
+    "complete": true,
+    "features": ["pwa:src/renderer/pwa/deviceId.ts"],
+    "implementation": [
+      "packages/app_web/browser/device-id.js",
+      "packages/app_web/browser/push-bridge.js"
+    ],
+    "checks": [
+      "tests/web_identity.test.mjs#persists one stable identity for concurrent callers",
+      "tests/web_identity.test.mjs#answers with a session identity when the id cannot be stored",
+      "tests/web_identity.test.mjs#returns an already stored id without reading the legacy database",
+      "tests/web_identity.test.mjs#migrates a real legacy preference and keeps the new id stable",
+      "tests/web_identity.test.mjs#falls back to a new id when the legacy preference is unavailable or malformed",
+      "tests/web_identity.test.mjs#resets the memoized identity after a storage read or uuid failure",
+      "tests/push-browser.test.mjs#the Blood Web Push prompt requires Allow",
+      "tests/push-browser.test.mjs#Cancel dismisses for this launch",
+      "tests/push-browser.test.mjs#device opt-out blocks"
+    ],
+    "suites": {
+      "src/renderer/pwa/deviceId.test.ts": {
+        "digest": "aa86f80d03348c5a8da6919f03ec76b5063b5de24ab95de55b0603d274e51c2b",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "pwa-install": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/app_web/browser/install.js"],
+    "checks": [
+      "tests/web_identity.test.mjs#captures the browser install prompt and replays it once",
+      "tests/web_identity.test.mjs#clears a captured install prompt after the app is installed",
+      "tests/web_identity.test.mjs#detects the standalone display context",
+      "tests/web_identity.test.mjs#reports the iOS install browser only outside standalone mode",
+      "tests/web_identity.test.mjs#clears a consumed prompt when prompting or user choice rejects",
+      "tests/web_identity.test.mjs#does not replay a prompt twice for concurrent callers",
+      "tests/web_identity.test.mjs#notifies subscribers and releases browser listeners on unsubscribe or dispose",
+      "tests/web_identity.test.mjs#keeps the default install exports inert without a browser window"
+    ],
+    "suites": {
+      "src/renderer/pwa/install.test.ts": {
+        "digest": "04ec2d087394d9632a7e4678bd483a978d8f9bcbfe469fd0a88f9d8591eb86cb",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pwa-install-integration": {
+    "complete": false,
+    "features": ["pwa:src/renderer/pwa/install.ts"],
+    "implementation": ["packages/app_web/browser/install.js"],
+    "checks": [
+      "tests/web_identity.test.mjs#captures the browser install prompt and replays it once",
+      "tests/web_identity.test.mjs#clears a captured install prompt after the app is installed",
+      "tests/web_identity.test.mjs#detects the standalone display context",
+      "tests/web_identity.test.mjs#reports the iOS install browser only outside standalone mode",
+      "tests/web_identity.test.mjs#clears a consumed prompt when prompting or user choice rejects",
+      "tests/web_identity.test.mjs#does not replay a prompt twice for concurrent callers",
+      "tests/web_identity.test.mjs#notifies subscribers and releases browser listeners on unsubscribe or dispose",
+      "tests/web_identity.test.mjs#keeps the default install exports inert without a browser window"
+    ]
+  },
+  "pwa-portForward": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/app_web/browser/port-forward.js"],
+    "checks": [
+      "tests/web_identity.test.mjs#\"http://192.168.1.10:3200\"",
+      "tests/web_identity.test.mjs#\"https://desktop.example.test\"",
+      "tests/web_identity.test.mjs#\"https://relay.example.test/s/desktop-1/\"",
+      "tests/web_identity.test.mjs#host \"192.168.1.10\", port 4100",
+      "tests/web_identity.test.mjs#host \"fd7a:115c:a1e0::1\", port 4100",
+      "tests/web_identity.test.mjs#host \"[::1]\", port 4100",
+      "tests/web_identity.test.mjs#a relay URL with a trailing slash and authenticated entry path",
+      "tests/web_identity.test.mjs#keeps the relay base path in the enter URL and drops endpoint query parameters",
+      "tests/web_identity.test.mjs#recognizes direct IPv6 and relay paths and rejects malformed endpoint URLs",
+      "tests/web_identity.test.mjs#parses relay visitor paths with decoded server ids and safe fallbacks",
+      "tests/web_identity.test.mjs#builds IPv6 entry URLs and strips trailing slashes and fragments",
+      "tests/web_identity.test.mjs#URL helpers never open a connection"
+    ],
+    "suites": {
+      "src/renderer/pwa/portForward.test.ts": {
+        "digest": "2d1e9a02862bb2046efd931b3d49b7075d71cba96d1cba37604f92f2db2adfbc",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "pwa-portForward-integration": {
+    "complete": false,
+    "features": ["pwa:src/renderer/pwa/portForward.ts"],
+    "implementation": ["packages/app_web/browser/port-forward.js"],
+    "checks": [
+      "tests/web_identity.test.mjs#\"http://192.168.1.10:3200\"",
+      "tests/web_identity.test.mjs#\"https://desktop.example.test\"",
+      "tests/web_identity.test.mjs#\"https://relay.example.test/s/desktop-1/\"",
+      "tests/web_identity.test.mjs#host \"192.168.1.10\", port 4100",
+      "tests/web_identity.test.mjs#host \"fd7a:115c:a1e0::1\", port 4100",
+      "tests/web_identity.test.mjs#host \"[::1]\", port 4100",
+      "tests/web_identity.test.mjs#a relay URL with a trailing slash and authenticated entry path",
+      "tests/web_identity.test.mjs#keeps the relay base path in the enter URL and drops endpoint query parameters",
+      "tests/web_identity.test.mjs#recognizes direct IPv6 and relay paths and rejects malformed endpoint URLs",
+      "tests/web_identity.test.mjs#parses relay visitor paths with decoded server ids and safe fallbacks",
+      "tests/web_identity.test.mjs#builds IPv6 entry URLs and strips trailing slashes and fragments",
+      "tests/web_identity.test.mjs#URL helpers never open a connection"
+    ]
+  },
+  "pwa-target-policy": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/thread-path.js",
+      "packages/app_web/browser/app.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/browser/service-worker.js",
+      "packages/app_web/thread_target.blood",
+      "packages/state/notification_target.blood",
+      "packages/ui_app/drafts.blood"
+    ],
+    "checks": [
+      "tests/thread-target.test.mjs#push paths preserve",
+      "tests/thread-target.test.mjs#notification clicks reopen",
+      "packages/state/notification_target_tests.blood#a notification prefers",
+      "packages/state/notification_target_tests.blood#a cold notification reads",
+      "packages/state/notification_target_tests.blood#a gone thread",
+      "packages/state/notification_target_tests.blood#a forged reply and another",
+      "packages/state/notification_target_tests.blood#an epoch change reattempts"
+    ],
+    "suites": {
+      "src/renderer/pwa/push/pushThreadDeepLink.test.ts": {
+        "digest": "c9385530358417c670f916ccc02a871a78956da5e5b2af6d8fe42d103d213a8a",
+        "cases": [1, 2, 3, 4, 8, 11]
+      }
+    }
+  },
+  "pwa-target-scope": {
+    "complete": false,
+    "features": ["pwa:src/renderer/pwa/push/pushThreadDeepLink.ts"],
+    "implementation": [
+      "packages/app_web/browser/thread-path.js",
+      "packages/app_web/browser/app.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/browser/service-worker.js",
+      "packages/app_web/thread_target.blood",
+      "packages/state/notification_target.blood",
+      "packages/ui_app/drafts.blood"
+    ],
+    "checks": [
+      "tests/thread-target.test.mjs#push paths preserve",
+      "tests/thread-target.test.mjs#notification clicks reopen",
+      "packages/state/notification_target_tests.blood#a notification prefers",
+      "packages/state/notification_target_tests.blood#a cold notification reads",
+      "packages/state/notification_target_tests.blood#a gone thread",
+      "packages/state/notification_target_tests.blood#a forged reply and another",
+      "packages/state/notification_target_tests.blood#an epoch change reattempts"
+    ]
+  },
+  "pwa-rotation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/session-vault.js",
+      "packages/app_web/browser/session-custody.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/session.blood",
+      "packages/state/session_grant.blood",
+      "packages/protocol/session_grant.blood",
+      "packages/state/connection.blood"
+    ],
+    "checks": [
+      "packages/state/session_grant_tests.blood#restoring a sealed session",
+      "packages/state/session_grant_tests.blood#a deployment replaced",
+      "packages/state/session_grant_tests.blood#a refreshed sibling tab",
+      "packages/state/session_grant_tests.blood#legacy, malformed and untrusted",
+      "tests/session-resume.test.mjs#a real paired PWA reload",
+      "tests/session-resume.test.mjs#two tabs encountering an expired",
+      "tests/session-resume.test.mjs#blocked browser storage",
+      "tests/session-custody.test.mjs#two holders adopt one rotation",
+      "tests/session-custody.test.mjs#a failed refresh releases",
+      "tests/session-custody.test.mjs#storage failure never replays",
+      "tests/session-custody.test.mjs#a late pending retry never"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/sharedCredentials.test.ts": {
+        "digest": "125a05296c008b0d0d30c71c9a461b1e43c519f2df7a7203dadeeedb198fabeb",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "pwa-realms": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/session-vault.js",
+      "packages/app_web/browser/session-custody.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/session.blood",
+      "packages/state/session_grant.blood",
+      "packages/protocol/session_grant.blood",
+      "packages/state/connection.blood"
+    ],
+    "checks": [
+      "packages/state/session_grant_tests.blood#restoring a sealed session",
+      "packages/state/session_grant_tests.blood#a deployment replaced",
+      "packages/state/session_grant_tests.blood#a refreshed sibling tab",
+      "packages/state/session_grant_tests.blood#legacy, malformed and untrusted",
+      "tests/session-resume.test.mjs#a real paired PWA reload",
+      "tests/session-resume.test.mjs#two tabs encountering an expired",
+      "tests/session-resume.test.mjs#blocked browser storage",
+      "tests/session-custody.test.mjs#two holders adopt one rotation",
+      "tests/session-custody.test.mjs#a failed refresh releases",
+      "tests/session-custody.test.mjs#storage failure never replays",
+      "tests/session-custody.test.mjs#a late pending retry never",
+      "tests/session-custody.test.mjs#re-pairing never carries",
+      "tests/session-custody.test.mjs#receipt bytes are never retained"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/sharedCredentials.realms.test.ts": {
+        "digest": "fd33633526165594d4a4caff1d021be0932705ccf6fcb64be181852d7f680909",
+        "cases": [1, 2, 6, 7]
+      }
+    }
+  },
+  "pwa-storage": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/app_web/browser/session-vault.js",
+      "packages/app_web/browser/session-custody.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/session.blood",
+      "packages/state/session_grant.blood",
+      "packages/protocol/session_grant.blood",
+      "packages/state/connection.blood"
+    ],
+    "checks": [
+      "tests/session-vault.test.mjs#a new pairing wins a race",
+      "tests/session-vault.test.mjs#a refresh encrypted before",
+      "tests/session-vault.test.mjs#a delayed decrypt",
+      "tests/session-vault.test.mjs#an unrelated deployment",
+      "tests/session-vault.test.mjs#an uncloneable key",
+      "tests/session-vault.test.mjs#a stalled read",
+      "tests/session-vault.test.mjs#version changes close",
+      "tests/session-vault.test.mjs#a timed out open aborts",
+      "tests/session-custody.test.mjs#a blocked open releases",
+      "tests/session-custody.test.mjs#WebKit result getter failure",
+      "tests/session-custody.test.mjs#timed out opens and reads",
+      "tests/session-custody.test.mjs#request success alone",
+      "tests/session-custody.test.mjs#a superseded operation may not commit",
+      "tests/session-custody.test.mjs#a read completing after a concurrent delete",
+      "tests/session-custody.test.mjs#retirement while a restore is waiting",
+      "tests/session-custody.test.mjs#independent deployment scopes coexist",
+      "packages/state/session_grant_tests.blood#restoring a sealed session",
+      "packages/state/session_grant_tests.blood#a deployment replaced",
+      "packages/state/session_grant_tests.blood#a refreshed sibling tab",
+      "packages/state/session_grant_tests.blood#legacy, malformed and untrusted",
+      "tests/session-resume.test.mjs#a real paired PWA reload",
+      "tests/session-resume.test.mjs#two tabs encountering an expired",
+      "tests/session-resume.test.mjs#blocked browser storage"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/tokenVault.test.ts": {
+        "digest": "5dc31645b1c9b4d318bef37275e5f8e45f35a8d07d637f3a1d22f57486b0b83b",
+        "cases": [1, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]
+      },
+      "src/renderer/state/remoteServers/tokenVaultDatabase.test.ts": {
+        "digest": "62ac7ca2259defb037ab7e0784a2e532a3efb384edf43be98e162cd69a1ecb66",
+        "cases": [3, 5, 7, 8, 10, 11, 12]
+      }
+    }
+  },
+  "pwa-lifecycle": {
+    "complete": false,
+    "features": [
+      "pwa:src/renderer/pwa/BrowserRuntimeServices.tsx",
+      "pwa:src/renderer/pwa/remoteSessionTransport.ts"
+    ],
+    "implementation": [
+      "packages/app_web/browser/session-vault.js",
+      "packages/app_web/browser/session-custody.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/session.blood",
+      "packages/state/session_grant.blood",
+      "packages/protocol/session_grant.blood",
+      "packages/state/connection.blood",
+      "packages/app_web/browser/thread-path.js",
+      "packages/app_web/browser/app.js",
+      "packages/app_web/browser/transport.js",
+      "packages/app_web/browser/service-worker.js",
+      "packages/app_web/thread_target.blood",
+      "packages/state/notification_target.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/notification_prompt.blood",
+      "packages/ui_app/app.blood",
+      "packages/app_web/push.blood",
+      "packages/state/web_push.blood",
+      "packages/state/connection.blood",
+      "packages/ui_app/device_settings.blood",
+      "packages/app_web/browser/push-bridge.js",
+      "packages/app_web/browser/push-permission.js",
+      "packages/app_web/browser/push-subscription.js",
+      "packages/app_web/browser/web-push.js",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "packages/state/session_grant_tests.blood#restoring a sealed session",
+      "packages/state/session_grant_tests.blood#a deployment replaced",
+      "packages/state/session_grant_tests.blood#a refreshed sibling tab",
+      "packages/state/session_grant_tests.blood#legacy, malformed and untrusted",
+      "tests/session-resume.test.mjs#a real paired PWA reload",
+      "tests/session-resume.test.mjs#two tabs encountering an expired",
+      "tests/session-resume.test.mjs#blocked browser storage",
+      "tests/thread-target.test.mjs#push paths preserve",
+      "tests/thread-target.test.mjs#notification clicks reopen",
+      "packages/state/notification_target_tests.blood#a notification prefers",
+      "packages/state/notification_target_tests.blood#a cold notification reads",
+      "packages/state/notification_target_tests.blood#a gone thread",
+      "packages/state/notification_target_tests.blood#a forged reply and another",
+      "packages/state/notification_target_tests.blood#an epoch change reattempts",
+      "packages/ui_app/notification_prompt_tests.blood#notification disclosure stays browser-only",
+      "packages/ui_app/notification_prompt_tests.blood#only Allow initiates",
+      "tests/push-browser.test.mjs#the Blood Web Push prompt requires Allow",
+      "tests/push-browser.test.mjs#Cancel dismisses for this launch",
+      "tests/push-browser.test.mjs#device opt-out blocks"
+    ]
   }
 }

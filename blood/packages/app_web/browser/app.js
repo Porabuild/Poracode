@@ -1,13 +1,17 @@
+import { documentTarget } from "./thread-path.js";
 import { observeViewport } from "./viewport.js";
 import { paintBoot } from "./themes.js";
 import { start } from "./host.js";
+import { registerCanonicalServiceWorker } from "./worker-registration.js";
 
+const target = documentTarget(location.href, new URL("../../", import.meta.url));
 function readLink() {
   const initial = new URL(location.href);
   if (!new URLSearchParams(initial.hash.slice(1)).has("token")) return "";
   const query =
     initial.searchParams.get("surface") === "chat-sidebar" ? "?surface=chat-sidebar" : "";
   history.replaceState(null, "", initial.pathname + query);
+  if (target) initial.pathname = target.homePath;
   return initial.href;
 }
 let link = readLink();
@@ -38,10 +42,23 @@ const appearance = () => {
 const { dark } = appearance();
 paintBoot(dark);
 const surface = document.querySelector("#surface");
-const disconnectViewport = observeViewport(surface, window, document.documentElement, "__TARGET__");
+const optionsTarget = "__TARGET__";
+const disconnectViewport = observeViewport(
+  surface,
+  window,
+  document.documentElement,
+  optionsTarget,
+);
 try {
   await Promise.all(["Geist", "GeistMono"].map((name) => document.fonts.load(`14px ${name}`)));
-  const stop = await start({ dark, link, appearance, system });
+  const stop = await start({
+    dark,
+    link,
+    appearance,
+    system,
+    target,
+    version: Number("__PROTOCOL_VERSION__"),
+  });
   link = "";
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {
@@ -49,9 +66,7 @@ try {
       stop();
     }
   });
-  if ("serviceWorker" in navigator && window.isSecureContext) {
-    await navigator.serviceWorker.register("./service-worker.js", { scope: "./" });
-  }
+  if (optionsTarget === "web") registerCanonicalServiceWorker();
 } catch (error) {
   disconnectViewport();
   const box = document.querySelector("#error");

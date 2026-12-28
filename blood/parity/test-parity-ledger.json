@@ -4529,9 +4529,13 @@
         "treats a rejected request as undecided instead of rejecting",
         "treats a synchronous throw as undecided"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-notification-permission"],
+        "2": ["pwa-notification-permission"],
+        "3": ["pwa-notification-permission"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/buildAssetBase.test.ts",
@@ -18874,9 +18878,12 @@
         "persists one stable identity for concurrent callers",
         "answers with a session identity when the id cannot be stored"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-deviceId"],
+        "2": ["pwa-deviceId"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/fonts/DesktopFontAccessPrompt.test.tsx",
@@ -18921,9 +18928,13 @@
         "clears a captured install prompt after the app is installed",
         "detects the standalone display context"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-install"],
+        "2": ["pwa-install"],
+        "3": ["pwa-install"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/portForward.test.ts",
@@ -18939,9 +18950,18 @@
         "a relay URL with a trailing slash and authenticated entry path",
         "keeps the relay base path in the enter URL and drops endpoint query parameters"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-portForward"],
+        "2": ["pwa-portForward"],
+        "3": ["pwa-portForward"],
+        "4": ["pwa-portForward"],
+        "5": ["pwa-portForward"],
+        "6": ["pwa-portForward"],
+        "7": ["pwa-portForward"],
+        "8": ["pwa-portForward"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/push/WebPushPermissionPrompt.test.tsx",
@@ -18952,9 +18972,13 @@
         "stays out of plain browser tabs and unsupported browsers",
         "does not ask when notifications are disabled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-permission-modal"],
+        "2": ["pwa-permission-modal"],
+        "3": ["pwa-permission-modal"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/push/pushThreadDeepLink.test.ts",
@@ -18973,9 +18997,16 @@
         "opens the notification's cached thread and replaces the URL",
         "does not re-read a missing thread on unrelated runtime updates, but retries when a host returns"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-target-policy"],
+        "2": ["pwa-target-policy"],
+        "3": ["pwa-target-policy"],
+        "4": ["pwa-target-policy"],
+        "8": ["pwa-target-policy"],
+        "11": ["pwa-target-policy"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/pwa/push/webPushRegistration.test.ts",
@@ -18989,9 +19020,16 @@
         "does not retry a permanent subscription error",
         "unregisters both the desktop record and browser subscription"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-registration"],
+        "2": ["pwa-registration"],
+        "3": ["pwa-registration"],
+        "4": ["pwa-registration"],
+        "5": ["pwa-registration"],
+        "6": ["pwa-registration"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/registerServiceWorker.test.ts",
@@ -19006,9 +19044,17 @@
         "retries service-worker registration once connectivity returns after an offline boot",
         "skips %s delivery"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-worker-registerServiceWorker"],
+        "2": ["pwa-worker-registerServiceWorker"],
+        "3": ["pwa-worker-registerServiceWorker"],
+        "4": ["pwa-worker-registerServiceWorker"],
+        "5": ["pwa-worker-registerServiceWorker"],
+        "6": ["pwa-worker-registerServiceWorker"],
+        "7": ["pwa-worker-registerServiceWorker"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/serviceWorker.test.ts",
@@ -19022,9 +19068,12 @@
         "keeps browser runtime services out of unrelated startup graphs",
         "serves one root-scoped build through Vercel"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-worker-serviceWorker"],
+        "2": ["pwa-worker-serviceWorker"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/pwa/serviceWorkerInstall.test.ts",
@@ -19054,9 +19103,32 @@
         "refuses a poisoned legacy cache hit offline and repairs it online",
         "keeps manifest and icon fetches optional for a complete runnable shell"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-worker-serviceWorkerInstall"],
+        "2": ["pwa-worker-serviceWorkerInstall"],
+        "3": ["pwa-worker-serviceWorkerInstall"],
+        "4": ["pwa-worker-serviceWorkerInstall"],
+        "5": ["pwa-worker-serviceWorkerInstall"],
+        "6": ["pwa-worker-serviceWorkerInstall"],
+        "7": ["pwa-worker-serviceWorkerInstall"],
+        "8": ["pwa-worker-serviceWorkerInstall"],
+        "9": ["pwa-worker-serviceWorkerInstall"],
+        "10": ["pwa-worker-serviceWorkerInstall"],
+        "11": ["pwa-worker-serviceWorkerInstall"],
+        "12": ["pwa-worker-serviceWorkerInstall"],
+        "13": ["pwa-worker-serviceWorkerInstall"],
+        "14": ["pwa-worker-serviceWorkerInstall"],
+        "15": ["pwa-worker-serviceWorkerInstall"],
+        "16": ["pwa-worker-serviceWorkerInstall"],
+        "17": ["pwa-worker-serviceWorkerInstall"],
+        "18": ["pwa-worker-serviceWorkerInstall"],
+        "19": ["pwa-worker-serviceWorkerInstall"],
+        "20": ["pwa-worker-serviceWorkerInstall"],
+        "21": ["pwa-worker-serviceWorkerInstall"],
+        "22": ["pwa-worker-serviceWorkerInstall"]
+      },
+      "verifiedCases": 22,
+      "status": "verified"
     },
     {
       "source": "src/renderer/pwa/serviceWorkerPrewarm.test.ts",
@@ -19071,9 +19143,17 @@
         "refills an evicted asset without retaining a permanent completion index",
         "keeps other origins, runtime endpoints and other build roots outside prewarming"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-worker-serviceWorkerPrewarm"],
+        "2": ["pwa-worker-serviceWorkerPrewarm"],
+        "3": ["pwa-worker-serviceWorkerPrewarm"],
+        "4": ["pwa-worker-serviceWorkerPrewarm"],
+        "5": ["pwa-worker-serviceWorkerPrewarm"],
+        "6": ["pwa-worker-serviceWorkerPrewarm"],
+        "7": ["pwa-worker-serviceWorkerPrewarm"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/remoteGitSummaries.test.ts",
@@ -23522,9 +23602,14 @@
         "keeps a re-paired child bearer bound to its durable target (%s)",
         "exchanges a child grant once and hands the child bearer to the other realm"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-realms"],
+        "2": ["pwa-realms"],
+        "6": ["pwa-realms"],
+        "7": ["pwa-realms"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/sharedCredentials.test.ts",
@@ -23537,9 +23622,15 @@
         "persists a rotated grant before releasing its lock after failed vault writes",
         "abandons a pending re-land once a newer rotation replaced the pair in memory"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-rotation"],
+        "2": ["pwa-rotation"],
+        "3": ["pwa-rotation"],
+        "4": ["pwa-rotation"],
+        "5": ["pwa-rotation"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/slashCommandCatalogs.test.ts",
@@ -23669,9 +23760,21 @@
         "does not let a read that began before a newer write repopulate the cache with the old token",
         "keeps one connection's pending write alive while another connection commits a token"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pwa-storage"],
+        "5": ["pwa-storage"],
+        "6": ["pwa-storage"],
+        "7": ["pwa-storage"],
+        "8": ["pwa-storage"],
+        "10": ["pwa-storage"],
+        "11": ["pwa-storage"],
+        "12": ["pwa-storage"],
+        "13": ["pwa-storage"],
+        "14": ["pwa-storage"],
+        "15": ["pwa-storage"]
+      },
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/tokenVaultDatabase.test.ts",
@@ -23691,9 +23794,17 @@
         "does not acknowledge request success when the write subsequently aborts",
         "does not commit a write superseded while the vault was still opening"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["pwa-storage"],
+        "5": ["pwa-storage"],
+        "7": ["pwa-storage"],
+        "8": ["pwa-storage"],
+        "10": ["pwa-storage"],
+        "11": ["pwa-storage"],
+        "12": ["pwa-storage"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/useReachableProjectFilter.test.ts",

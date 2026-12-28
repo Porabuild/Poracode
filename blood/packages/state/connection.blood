@@ -53,9 +53,11 @@ pub struct Connection {
     pub settings: str = ""
     pub mutating: bool = false
     pub last_status: u64 = 0
+    priv resuming:Option<protocol.SessionGrant> = .None
     priv credential: str = ""
     priv pin: str = ""
     priv metadata: str = ""
+    priv credential_revision:u64=0
     priv grant: protocol.Tokens = protocol.Tokens {}
     priv next_id: u64 = 0
     priv jobs: Vec<Receipt> = []
@@ -89,15 +91,22 @@ pub fn Connection.start(mut s: Connection, move link: protocol.Pairing, device: 
     fails { protocol.Rejection } {
     if protocol.cleartext_lan(link.endpoint) || !protocol.header_value(device) ||
         (device != "desktop" && device != "browser" && device != "mobile") { fail .Invalid }
+    let protocol.Pairing {endpoint,token,pin,..}=move link
+    if token.trim_view().is_empty() {fail .Grant}
+    s.begin_contact(move endpoint,device)
+    s.credential=move token
+    s.pin=pin??""
+    s.enqueue("environment", Command {})?
+}
+
+fn Connection.begin_contact(mut s:Connection,move endpoint:str,device:str) {
     let epoch = s.epoch + 1
     let nonce = s.nonce.clone()
-    let protocol.Pairing { endpoint, token, pin, .. } = move link
     let contract = std.mem.replace(mut s.contract, .None)
     s = Connection {
-        contract: move contract, epoch, nonce: move nonce, endpoint: move endpoint, credential: move token, pin: pin ?? ""
+        contract: move contract, epoch, nonce: move nonce, endpoint: move endpoint
         phase: .Discovering, metadata: "{\"label\":\"Poracode\",\"deviceType\":\"$device\"}"
     }
-    s.enqueue("environment", Command {})?
 }
 
 pub fn Connection.disconnect(mut s: Connection) {
@@ -207,6 +216,25 @@ priv fn prioritize(mut queue: Vec<protocol.Request>) {
     }
 }
 
+fn Connection.install_grant(mut s:Connection,move grant:protocol.Tokens) fails {protocol.Rejection} {
+    s.scopes = s.scopes & protocol.known_scopes(grant.scopes)
+    if s.scopes == 0 { fail .Scopes }
+    let rotating = !s.grant.access.is_empty()
+    s.grant = move grant
+    s.credential_revision=s.credential_revision.wrapping_add(1)
+    s.phase = if s.socket != 0 { .Live } else { .Synchronizing }
+    if !rotating {s.shell_read()?}
+    while s.retry.try_pop() is .Some(resend) {
+        s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone(),upload:resend.upload })?
+        if s.history_read == resend.serial { s.history_read = s.next_id }
+        for job in mut s.jobs {
+            if job.serial == resend.serial { job.serial = s.next_id; break }
+        }
+        prioritize(mut s.queue)
+        s.retried.push(s.next_id)
+    }
+}
+
 pub fn Connection.renew(mut s: Connection) fails { protocol.Rejection } {
     if s.grant.refresh.is_empty() || s.phase == .Pairing { fail .Grant }
     s.enqueue("token-exchange", Command { body: protocol.rotate_request(s.grant.refresh)? })?
@@ -295,7 +323,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
     match op {
         "environment" | "environment-legacy" => {
             let host = protocol.environment(data)?
-            let body = protocol.token_request(s.credential, host.scopes, s.metadata)?
+            let body=if s.resuming.is_none() {protocol.token_request(s.credential,host.scopes,s.metadata)?} else {""}
             s.credential = ""
             s.host_id = host.id.clone()
             s.label = host.label.clone()
@@ -307,26 +335,16 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
                 if read is .Some(catalog) { s.tools = move catalog }
             }
             s.descriptor = .Some(move host)
+            if std.mem.replace(mut s.resuming,.None) is .Some(record) {
+                if record.endpoint!=s.endpoint || record.owner!=s.host_id {fail .Stale}
+                s.install_grant(move record.credentials)?
+                return
+            }
             s.phase = .Pairing
             s.enqueue("token-exchange", Command { body: move body })?
         }
         "token-exchange" => {
-            let grant = protocol.tokens(data)?
-            s.scopes = s.scopes & protocol.known_scopes(grant.scopes)
-            if s.scopes == 0 { fail .Scopes }
-            let rotating = !s.grant.access.is_empty()
-            s.grant = move grant
-            s.phase = if s.socket != 0 { .Live } else { .Synchronizing }
-            if !rotating {s.shell_read()?}
-            while s.retry.try_pop() is .Some(resend) {
-                s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone(),upload:resend.upload })?
-                if s.history_read == resend.serial { s.history_read = s.next_id }
-                for job in mut s.jobs {
-                    if job.serial == resend.serial { job.serial = s.next_id; break }
-                }
-                prioritize(mut s.queue)
-                s.retried.push(s.next_id)
-            }
+            s.install_grant(protocol.tokens(data)?)?
         }
         "shell-snapshot" => {
             let next = snapshot(data)?

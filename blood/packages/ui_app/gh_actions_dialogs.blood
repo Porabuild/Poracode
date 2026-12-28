@@ -2,7 +2,7 @@ namespace ui_app
 
 // ---- dialogs and notices ----
 
-priv fn gh_ui_modal(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
+priv fn gh_ui_modal(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: hero.theme.Theme,
     small: bool, spec: hero.Panel, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
     if small {
         let height = std.f32.max(spec.height, 260.0)

@@ -1,0 +1,112 @@
+namespace state
+
+/// A notification owns one attempt per live owner. A missing row is
+/// retried only when that host reconnects or its catalog gains the row.
+pub struct NotificationTarget {
+    priv id:str=""
+    priv endpoint:str=""
+    priv nonce:str=""
+    priv host:str=""
+    priv epoch:u64=0
+    priv revision:u64=0
+    priv token:u64=0
+    priv attempted:bool=false
+    priv opened:bool=false
+    priv done:bool=false
+}
+
+pub fn NotificationTarget.new() -> NotificationTarget {NotificationTarget {}}
+
+pub fn NotificationTarget.begin(mut target:NotificationTarget,c:Connection,id:str) -> bool {
+    if !target.id.is_empty() || target.done || c.phase!=.Discovering || c.endpoint.is_empty() ||
+        c.nonce.is_empty() || !protocol.bounded_length(id,1,512) || id=="." || id==".." {return false}
+    for i in 0..id.len() {
+        let b=id.byte(i)
+        if b<32 || b==127 || b==47 || b==92 || b==63 || b==35 {return false}
+    }
+    target=NotificationTarget {id:id.clone(),endpoint:c.endpoint.clone(),nonce:c.nonce.clone(),epoch:c.epoch}
+    true
+}
+
+pub fn NotificationTarget.pending(t:NotificationTarget) -> bool {!t.done && !t.id.is_empty()}
+
+priv fn NotificationTarget.owns(t:NotificationTarget,c:Connection) -> bool {
+    t.nonce==c.nonce && t.endpoint==c.endpoint && (t.host.is_empty() || t.host==c.host_id)
+}
+
+priv fn NotificationTarget.release(mut t:NotificationTarget,mut c:Connection) {
+    if t.token!=0 && t.owns(c) {
+        if c.epoch==t.epoch {c.release_read(t.token)}
+        else {c.retire_epoch(t.token,t.epoch)}
+    }
+    t.token=0
+}
+
+pub fn NotificationTarget.cancel(mut target:NotificationTarget,mut c:Connection) {
+    target.release(mut c)
+    target=NotificationTarget {done:true}
+}
+
+pub fn NotificationTarget.confirm(mut target:NotificationTarget,c:Connection) {
+    if target.pending() && target.owns(c) && target.epoch==c.epoch &&
+        c.phase==.Live && c.timeline.thread==target.id {
+        target=NotificationTarget {done:true,opened:true}
+    }
+}
+
+pub fn NotificationTarget.take_opened(mut t:NotificationTarget) -> bool {
+    std.mem.replace(mut t.opened,false)
+}
+
+priv fn notification_row(data:str,id:str) -> Option<Thread> {
+    let .Ok(source)=try std.json.Cursor.new(data).field("thread") else {return .None}
+    let parsed:Option<Thread>=try thread(source)
+    let .Some(row)=parsed else {return .None}
+    if row.id!=id || row.project.is_empty() {return .None}
+    .Some(move row)
+}
+
+pub fn NotificationTarget.resolve(mut target:NotificationTarget,mut c:Connection) -> Option<u64> {
+    if !target.pending() {return .None}
+    if !target.owns(c) || c.phase==.Disconnected || c.phase==.Refused {
+        target.cancel(mut c)
+        return .None
+    }
+    if c.phase!=.Live || c.socket==0 || !c.permits("thread-history") {return .None}
+    if target.host.is_empty() {target.host=c.host_id.clone()}
+    if target.epoch!=c.epoch {
+        target.release(mut c)
+        target.epoch=c.epoch
+        target.attempted=false
+    }
+    if !target.attempted || target.revision!=c.revision {
+        target.revision=c.revision
+        if c.workspace.threads.find_index({row=>row.id==target.id}) is .Some(i) {
+            target.release(mut c)
+            return .Some(i)
+        }
+    }
+    if target.token!=0 {
+        let .Some(receipt)=c.receipt(target.token) else {return .None}
+        target.token=0
+        if !receipt.ok() || c.workspace.threads.len()>=250000 {return .None}
+        let .Some(row)=notification_row(receipt.data,target.id) else {return .None}
+        if !(c.workspace.projects.any {project=>project.id==row.project}) {return .None}
+        if c.workspace.threads.find_index({item=>item.id==row.id}) is .Some(index) {return .Some(index)}
+        let index=c.workspace.threads.len()
+        c.workspace.threads.push(move row)
+        c.workspace.index_threads()
+        c.revision+=1
+        return .Some(index)
+    }
+    if target.attempted || c.thread_pages.reading || c.project_pages.reading ||
+        !c.thread_pages.next.is_empty() || !c.project_pages.next.is_empty() {return .None}
+    let query="projection=details-v1&deferBodies=file_change&reads=bounded-v1&runtimePage=1&completedTurnsLimit=1&omitScrollback=1"
+    let path="/api/threads/${protocol.encode_param(target.id)}/history?$query"
+    let token:Option<u64> =try c.request_json("thread-history",Command {path:move path})
+    if token is .Some(id) {
+        target.token=id
+        target.attempted=true
+    }
+    .None
+}

@@ -2,18 +2,31 @@ namespace ui_app
 
 /// Desktop controls retain HeroUI dialog geometry. Compact dialogs own the
 /// viewport. A picker has a dismissible 12 pt inset and a drag handle.
-pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
+pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: hero.theme.Theme,
     spec: hero.Panel, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
-    if !compact(s.surface, v.width()) {
-        hero.modal(mut v, key, title, t, spec, move dismiss, body)
+    modal_tone(s,mut v,key,title,t,spec,.Default,move dismiss,body)
+}
+
+fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
+    spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let colors=dialog_theme(s,t)
+    if !compact(s.surface,v.width()) {
+        // HeroUI owns the focus barrier, dismissal, motion, and placement.
+        // Supply the same localized heading as compact web in the body slot.
+        let chrome=hero.theme.Theme {radius:11.2/3.0,..colors}
+        let panel=hero.Panel {header_icon:.None,close_button:false,..spec}
+        hero.modal(mut v,key,"",chrome,panel,dismiss.clone()) {mut v=>
+            dialog_heading(s,mut v,title,colors,spec,tone,dismiss.clone())
+            body(mut v)
+        }
         return
     }
-    compact_layer(s, mut v, key, title, t, spec, false, move dismiss, body)
+    compact_panel(s,mut v,key,title,colors,spec,false,tone,move dismiss,body)
 }
 
 /// A modal with actions beside its localized heading uses the same
 /// panel, dismissal, focus and keyboard handling as other dialogs.
-pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,
+pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
     move close:Msg,tools:(mut ui.View<Msg>)->()) {
     v.row(key,ui.Box {align:.Center,gap:8.0}) {mut v=>
         hero.text(mut v,"heading",title,t,hero.Text {size:16.0,line_height:24.0,face:ui.FACE_MEDIUM,width:.Fill})
@@ -24,18 +37,23 @@ pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.T
     }
 }
 
-pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
+pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: hero.theme.Theme,
     spec: hero.Panel, sheet: bool, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
+    compact_panel(s,mut v,key,title,t,spec,sheet,.Default,move dismiss,body)
+}
+
+priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
+    spec:hero.Panel,sheet:bool,tone:hero.core.Color,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let edge: f32 = if sheet { 12.0 } else { 0.0 }
     let h = std.f32.max(1.0, std.f32.min(v.height() - edge, if sheet { spec.height } else { v.height() }))
     let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(hero.ink(t.backdrop)) }
     let motion = ui.Style {
-        overlay: true, fade_enter: true, fade_exit: true, enter_dy: if sheet { 24.0 } else { 8.0 }
+        overlay: true, fade_enter: true, fade_exit: true, enter_dy: if sheet { 24.0 } else { 0.0 }
         transition: .Curve(motion.MORPH.enter)
     }
     let box = ui.Style {
         overlay: true, blocks_input: true, clip_children: true
-        bg: .Some(hero.ink(if sheet { t.overlay } else { mobile_theme(t).background }))
+        bg: .Some(hero.ink(t.overlay))
         // A sheet meets the viewport at the bottom, including while
         // swiping. Only the two free corners should expose the backdrop.
         radii:if sheet {.Some(ui.CornerRadii {tl:20.0,tr:20.0,bl:0.0,br:0.0})} else {.None}
@@ -51,7 +69,8 @@ pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: her
     }
     v.stack(key, ui.Box { h: .Fill, style: v.style(motion) }) { mut v =>
         v.col("place", ui.Box { h: .Fill, justify: .End }) { mut v =>
-            let pad = ui.Insets { left: 12.0, right: 12.0, bottom: if sheet {8.0} else {12.0} }
+            let pad = if sheet {ui.Insets {left:12.0,right:12.0,bottom:8.0}}
+                else {ui.Insets.xy(11.2,12.0)}
             v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(box) }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, dismiss.clone())
@@ -79,11 +98,7 @@ pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: her
                         }
                     }
                 } else {
-                    v.row("title", ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center }) { mut v =>
-                        if spec.header_icon is .Some(icon) { hero.hero_icon(mut v, "symbol", icon, 16.0, t.muted, "") }
-                        hero.text(mut v, "text", title, t, hero.Text { size: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
-                        if spec.close_button { hero.close_button(mut v, "close", s.catalog.text("Close"), t, dismiss.clone()) }
-                    }
+                    dialog_heading(s,mut v,title,t,spec,tone,dismiss.clone())
                 }
                 body(mut v)
             }
