@@ -39,6 +39,7 @@ pub struct Connection {
     pub picker: Vec<Slot> = []
     pub usage: Usage = Usage {}
     pub model_revision: u64 = 0
+    pub show_all_permissions:bool=false
     pub timeline: Timeline = Timeline.new("", "")
     pub requests: Vec<protocol.RuntimeEvent> = []
     pub controls: Vec<ThreadControl> = []

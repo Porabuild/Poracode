@@ -175,3 +175,19 @@ fn form_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,d
         inset:0.0,active:true,disabled
     },move event)
 }
+
+/// Keep the action and trailing hint in one accessibility target. A
+/// column of checked options can reserve the same inset on every row.
+fn hinted_action(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:str,hint:str,
+    style:ActionStyle,check:bool,move event:Msg) {
+    v.stack(key,ui.Box {h:.Fixed(style.height)}) {mut v=>
+        action(mut v,"item",name,label,t,style,move event)
+        if !hint.is_empty() {
+            let end=style.inset+(if check || style.trailing.is_some() {20.0f32} else {0.0f32})
+            v.row("extra",ui.Box {h:.Fill,align:.Center,justify:.End,pad:ui.Insets {right:end}}) {mut v=>
+                v.decorative()
+                hero.text(mut v,"hint",hint,t,hero.Text {muted:true,size:12.0})
+            }
+        }
+    }
+}

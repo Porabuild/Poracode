@@ -201,6 +201,7 @@
         "desktop-quick-composer",
         "dictation",
         "pending-quick-draft",
+        "permission-picker",
         "ui-chat"
       ]
     },
@@ -298,7 +299,13 @@
       "id": "component:providers",
       "source": "src/renderer/components/providers",
       "status": "partial",
-      "proofs": ["pending-login-session", "registered-artwork", "ui-chat", "usage-preferences"]
+      "proofs": [
+        "pending-login-session",
+        "permission-picker",
+        "registered-artwork",
+        "ui-chat",
+        "usage-preferences"
+      ]
     },
     {
       "id": "component:repositories",
@@ -5194,8 +5201,8 @@
     },
     {
       "id": "shortcut:composer.cycle-permission",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["permission-cycle"]
     },
     {
       "id": "shortcut:composer.new-line",

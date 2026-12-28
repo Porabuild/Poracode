@@ -112,8 +112,14 @@ priv fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
     if slot is .Some(key) {
         let surface = s.connection.providers[key.provider].surfaces[key.surface]
         let choice = surface.choices[key.choice]
+        let permission=!surface.policies.is_empty() || !surface.sandboxes.is_empty()
+        let modes=!surface.modes.is_empty() && (!permission || !s.media.available || !s.connection.can_plan(selection) ||
+            (surface.modes.any {id=>id!="agent" && id!="plan"}))
+        let mode_width=if !modes {0.0f32} else if compact {40.0f32} else {109.0f32}
+        let used=if narrow {36.0f32} else {0.0f32}
         let natural = v.measure_text(choice.label, ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }) + 57.0
         let label_width = std.f32.clamp(natural, 76.0, if compact { 118.0 } else { 205.0 })
+        if !narrow {used=label_width}
         let agent=s.connection.providers[key.provider]
         action_with_leading(mut v, "model", s.catalog.text("Select model"), choice.label, t, ActionStyle {
             width: if narrow { 36.0 } else { label_width }, label: !narrow
@@ -124,19 +130,24 @@ priv fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
             let level=state.effort_indicator(choice.efforts.view_of(),selected)
             let label=effort_name(s,selected)
             let natural_effort=std.f32.max(87.0,v.measure_text(label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0)
-            let extra=if surface.modes.is_empty() {0.0f32} else if compact {40.0f32} else {109.0f32}
+            let extra=mode_width+(if permission {40.0f32} else {0.0f32})
             // Reserve the send target, trailing gaps and card insets before
             // expanding the label. Narrow cards can fit short effort names.
             let fits=!narrow && label_width+natural_effort+extra+74.0<=width
+            used+=4.0+(if fits {natural_effort} else {36.0})
             action_with_leading(mut v,"effort",s.catalog.text("Effort and context"),label,t,ActionStyle {
                 width:if fits {natural_effort} else {36.0},label:fits
                 trailing:if fits {.Some(.ChevronDown)} else {.None},active:s.composer.menu==.Effort,..button
             },.Show(.Effort)) {mut v=>effort_icon(mut v,"icon",level,16.0,t.foreground)}
         }
-        if !surface.modes.is_empty() && width >= 206.0 {
+        if permission {
+            let room=if compact {36.0f32} else {width-used-mode_width-74.0}
+            permission_button(s,mut v,key,room)
+        }
+        if modes && width >= 206.0 {
             action(mut v, "mode", s.catalog.text("Mode"), mode_name(s, selection.mode), t,
                 ActionStyle {
-                    icon: .Some(.ShieldCheck), width: if compact { 36.0 } else { 105.0 }, label: !compact
+                    extra: .Some(if selection.mode=="plan" {.ClipboardList} else {.Hammer}), width: if compact { 36.0 } else { 105.0 }, label: !compact
                     trailing: if compact { .None } else { .Some(.ChevronDown) }, active: s.composer.menu == .Mode, ..button
                 }, .Show(.Mode))
         }
@@ -171,7 +182,14 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     let t = s.theme
     let fill = if small && draft { hero.core.rgba32(if t.is_dark() { 0x29292EFF } else { 0xFFFFFFFF }) }
         else if small { mobile_theme(t).default } else { t.surface }
-    let panel = ui.Style { radius: if s.quick_drawing {22.4} else if small && !draft { 16.0 } else { 8.0 }, bg: .Some(hero.ink(fill)), border_w: 1.0, border: .Some(hero.ink(t.border)) }
+    // The floating composer has an elevated inner card. Preserve the
+    // normal flat content surface on all other hosts and widths.
+    let shadow=if s.quick_drawing {hero.theme.Elevation {y:2.0,blur:6.0,opacity:0.14}} else {hero.theme.Elevation {}}
+    let panel = ui.Style {
+        radius:if s.quick_drawing {22.4} else if small && !draft {16.0} else {8.0}
+        bg:.Some(hero.ink(fill)),border_w:1.0,border:.Some(hero.ink(t.border))
+        shadow_dy:shadow.y,shadow_blur:shadow.blur,shadow_alpha:shadow.opacity
+    }
     let field = hero.theme.Theme { field: fill, fill, fill_hover:fill, surface:fill, field_foreground: if s.composer.current.doc.value().is_empty() { t.muted } else { t.foreground }, field_border_width: 0.0, field_radius: 7.0, ..t }
     let sending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || (!s.quick_drawing && s.connection.sending && s.connection.sending_to == s.connection.timeline.thread)
     v.col("compose", ui.Box { w: .Fixed(width), gap: if small { 14.0 } else { 6.0 } }) { mut v =>

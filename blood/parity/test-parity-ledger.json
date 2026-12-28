@@ -9766,9 +9766,19 @@
         "collapses Codex to a Trusted toggle when an older host omits autoApproval",
         "keeps all Codex presets when neither Auto nor Trusted is available"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["permission-rules"],
+        "2": ["permission-rules"],
+        "3": ["permission-rules"],
+        "4": ["permission-rules"],
+        "5": ["permission-rules"],
+        "7": ["permission-rules"],
+        "8": ["permission-rules"],
+        "9": ["permission-rules"],
+        "11": ["permission-rules"]
+      },
+      "verifiedCases": 9,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/providerComposer.test.ts",
@@ -17228,9 +17238,12 @@
         "does not consume the shortcut when crew Fast is disabled or unavailable",
         "keeps effort and Fast shortcuts with a single pairing control"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "4": ["permission-cycle"],
+        "5": ["permission-cycle"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/threadComposerSubmit.sideChat.test.ts",

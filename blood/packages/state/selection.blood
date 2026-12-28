@@ -4,6 +4,7 @@ pub const EDIT_MODEL: u64 = 1
 pub const EDIT_EFFORT: u64 = 2
 pub const EDIT_MODE: u64 = 4
 pub const EDIT_FAST: u64 = 8
+pub const EDIT_APPROVAL:u64=16
 
 /// Project defaults are local input preferences. Preserve a matching family
 /// member and its inert overrides without rewriting another provider's config.
@@ -38,6 +39,12 @@ pub fn Connection.restore_selection(s: Connection, key: Slot, project: str, pref
     if surface.modes.contains(mode) { result.mode = move mode }
     if option.family || option.fast { result.fast = saved.opt_bool("fast")? }
     if option.family || option.thinking { result.thinking = saved.opt_bool("thinking")? }
+    let policy=saved.str_or("approvalPolicy","")?
+    if !policy.is_empty() || saved.opt_field("sandboxMode")?.is_some() || saved.opt_field("approvalsReviewer")?.is_some() {
+        result.approval=move policy
+        result.reviewer=saved.str_or("approvalsReviewer","")?
+        result.sandbox=saved.str_or("sandboxMode","")?
+    }
     result.saved = move record
     move result
 }
@@ -49,7 +56,7 @@ priv fn required_owner(owner: std.json.Cursor, agent: str, presentation: str, ru
 
 /// Only the approved configuration fields can enter a launch. Project
 /// membership and workspace grants are never inferred from saved preferences.
-priv fn launch_config(raw: str, current: str) -> str fails { std.json.Bad, protocol.Rejection } {
+priv fn launch_config(raw: str, current: str,replace_policy:bool) -> str fails { std.json.Bad, protocol.Rejection } {
     let old = std.json.Cursor.new(raw)
     let chosen = std.json.Cursor.new(current)
     let model = protocol.required(chosen,"model")?
@@ -58,6 +65,7 @@ priv fn launch_config(raw: str, current: str) -> str fails { std.json.Bad, proto
     for key in ["selectionBinding","workflows","crew","approvalPolicy",
         "approvalsReviewer","sandboxMode","browserMcp","crossagentMcp","computerUse","chromeMcp",
         "mcpServerOverrides","pluginOverrides","effort"] {
+        if replace_policy && (key=="approvalPolicy" || key=="approvalsReviewer" || key=="sandboxMode") {continue}
         let value = protocol.field_json(old,key)?
         if value.is_empty() || chosen.get_field(key)?.is_some() { continue }
         if key == "effort" && value != "\"\"" { continue }
@@ -76,12 +84,16 @@ pub fn Selection.draft(current: Selection, resolved: Selection, project: str, pr
         runtime: resolved.runtime.clone(), environment: resolved.environment.clone()
         distro: resolved.distro.clone(), presentation: resolved.presentation.clone()
         prompt: prompt.clone(), mode: current.mode.clone()
+        permission: if (current.edits & EDIT_APPROVAL)!=0 || (!current.approval.is_empty() && saved.is_empty()) {
+            .Some(current.permission())
+        } else {.None}
         effort: if current.effort.is_empty() && saved.is_empty() { resolved.effort.clone() } else { current.effort.clone() }
         saved: move saved, fast: current.fast, thinking: current.thinking, context: current.context.clone()
     }
 }
 
 priv fn optional_controls(draft: Draft, mut config: str) {
+    if draft.permission is .Some(policy) {append_permission(mut config,policy)}
     if draft.fast is .Some(value) { config.push(",\"fast\":$value") }
     if draft.thinking is .Some(value) { config.push(",\"thinking\":$value") }
     if draft.context is .Some(value) { config.push(",\"contextSize\":${std.json.encode(value)}") }
@@ -101,6 +113,7 @@ pub fn edited_config(row: Thread, selected: Selection) -> str fails { std.json.B
     if !same && (selected.edits & EDIT_MODEL) == 0 { fail .Stale }
     let effort = !same || (selected.edits & EDIT_EFFORT) != 0
     let mode = (selected.edits & EDIT_MODE) != 0
+    let policy=(selected.edits & EDIT_APPROVAL)!=0
     let fast = !same || (selected.edits & EDIT_FAST) != 0
     let fields = fresh
     let config = "{\"model\":${std.json.encode(selected.model)}"
@@ -108,11 +121,13 @@ pub fn edited_config(row: Thread, selected: Selection) -> str fails { std.json.B
     if effort && !selected.effort.is_empty() { config.push(",\"effort\":${std.json.encode(selected.effort)}") }
     if mode && !selected.mode.is_empty() { config.push(",\"mode\":${std.json.encode(selected.mode)}") }
     if fast && selected.fast is .Some(value) { config.push(",\"fast\":$value") }
+    if policy {append_permission(mut config,selected.permission())}
     if !same && selected.thinking is .Some(value) { config.push(",\"thinking\":$value") }
     if !same && selected.context is .Some(value) { config.push(",\"contextSize\":${std.json.encode(value)}") }
     while fields.next_field()? is .Some(pair) {
         let key = pair.key_str()?
         if key == "model" || key == "runtimeVariant" { continue }
+        if policy && (key=="approvalPolicy" || key=="approvalsReviewer" || key=="sandboxMode") {continue}
         if key == "mode" && mode { continue }
         if key == "selectionBinding" && !same { continue }
         if key == "contextSize" && !same { continue }
@@ -131,6 +146,7 @@ pub fn Connection.active_model(s: Connection, current: Selection) -> bool {
     let .Some(slot) = s.resolve(current) else { return false }
     let surface = s.providers[slot.provider].surfaces[slot.surface]
     let choice = surface.choices[slot.choice]
+    if (current.edits&EDIT_APPROVAL)!=0 && !surface.accepts_permission(current.permission()) {return false}
     surface.installed && (current.mode.is_empty() || surface.modes.contains(current.mode)) &&
         (current.effort.is_empty() || choice.efforts.contains(current.effort) || choice.family) &&
         (current.fast != .Some(true) || choice.fast || choice.family) &&

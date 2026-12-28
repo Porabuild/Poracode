@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      196 of 813 |     137 |     480 |
-| Reference suites                       |    157 of 1,510 |     101 |   1,252 |
-| Individual test declarations           | 1,815 of 14,739 |         |         |
+| Feature inventory                      |      197 of 813 |     137 |     479 |
+| Reference suites                       |    157 of 1,510 |     103 |   1,250 |
+| Individual test declarations           | 1,826 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ The separate Charts candidate at BloodHeroUI `23227ca` passed 18 focused and all
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- The composer now classifies permission settings from the selected host, retaining partial sandbox matches as Custom. An explicit Trusted selection sets both fields. Switching it off clears all companions. Cmd or Ctrl + P follows prompt focus. The three reference suites passed 42 cases. `cd blood && blood test --guard packages/protocol/{permissions,quick_draft_model}_tests.blood packages/state/{locale,permissions,selection,chat,quick_panel,composer_servers}_tests.blood packages/ui_app/{permissions,composer,quick,frame,composer_add,shortcuts,effort_indicator}_tests.blood` passed 73 cases. `node --test --test-concurrency=1 blood/tests/{permissions,composer,composer-servers,composer-tools}.test.mjs` passed 10, including live host permissions at both widths. The two phone rows match the reference bounds exactly at 390 × 844. Both native uidiff passes and unresolved differences are recorded in `tmp/pr-shots/blood-permissions/review.md`. Full-screen parity remains open. With all modes visible, hosts that expose independent axes without preset metadata still offer those native settings separately. Per-model preset restrictions and provider-owned preset catalogs need host descriptors.
 
 - Quick Composer now uses one native floating window and shares the current host connection while isolating text, attachments and window textures. A lost response triggers an owner read for the exact submitted thread and project. Only a confirmed refusal permits another launch. The macOS run passed 77 guarded tests, 54 reference tests, 29 Node and browser tests and 2 native tests against a private window and an isolated mock host. The last two used `node blood/tests/quick-owner.mjs`. Reproduce the other checks with `cd blood && blood check --all-errors && blood lint && blood test --guard packages/ui_app/{quick,composer,composer_add,shortcuts,frame,commit_panel,effort_indicator}_tests.blood packages/state/{quick_draft_refresh,selection,chat,quick_panel,quick_draft_session,quick_draft_lifecycle}_tests.blood packages/shell_desktop/{shortcuts,quick_window,local_files}_tests.blood`, `bun run vitest run --maxWorkers=3 --retry=0 src/main/{quickComposerShortcut,window/createQuickComposerWindow,window/quickComposerLifecycle}.test.ts src/renderer/views/QuickComposerOverlay/{QuickComposerOverlay.pending,QuickComposerOverlay}.test.tsx src/renderer/windowApps/useQuickComposerHydration.test.tsx` and `node --test --test-concurrency=1 --test-reporter=spec blood/tests/{composer,composer-servers,composer-tools,editor-browser,field-hit,shortcuts,ui-diff,visual-controls}.test.mjs`. The resulting macOS executable was 18,852,677 bytes and Wasm was 13,428,089 bytes. `python3 blood/scripts/visual_parity.py --scene quick-composer --theme dark light` exited 2. See `tmp/pr-shots/blood-quick/{comparison-dark.png,comparison-light.png,review.md}` for both views and every outstanding control. Native microphone access, the separate permission control, a light card shadow and Linux global shortcut registration remain open. Linux supports the focused shortcut.
 

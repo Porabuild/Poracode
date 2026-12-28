@@ -160,12 +160,7 @@ priv fn compact_summary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     }
     if !caps.approvals.is_empty() {
         let active = if c.selection.approval.is_empty() { caps.default_approval } else { c.selection.approval }
-        match protection(caps.approvals,active) {
-            4 => glyph(mut v,"permission",.ShieldPlus,14.0,t.foreground)
-            3 => hero.hero_icon(mut v,"permission",.ShieldCheck,14.0,t.foreground,"")
-            2 => hero.hero_icon(mut v,"permission",.Shield,14.0,t.foreground,"")
-            _ => glyph(mut v,"permission",.ShieldOff,14.0,t.foreground)
-        }
+        permission_glyph(mut v,"permission",protection(caps.approvals,active),14.0,t)
     }
     v.spacer("space",.Fill,.Hug)
 }

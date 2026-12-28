@@ -15,6 +15,15 @@ pub fn Model.choose_model(mut s: Model, slot: state.Slot) -> bool {
     if !retained {
         let changed = move selected
         changed.edits = state.EDIT_MODEL
+        if current.provider==changed.provider && !current.provider.is_empty() && current.runtime==changed.runtime &&
+            current.distro==changed.distro && current.environment==changed.environment && current.presentation==changed.presentation {
+            if s.page==.Conversation || (current.edits&state.EDIT_APPROVAL)!=0 {
+                changed.approval=current.approval.clone()
+                changed.sandbox=current.sandbox.clone()
+                changed.reviewer=current.reviewer.clone()
+                changed.edits=changed.edits|(current.edits&state.EDIT_APPROVAL)
+            }
+        }
         s.composer.current.selection = move changed
     }
     s.composer.current.blocked = false

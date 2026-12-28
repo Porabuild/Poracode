@@ -1,0 +1,158 @@
+namespace ui_app
+
+priv fn permission_editor(surface:Surface,all:bool) -> Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let m=prepared_composer_model(surface,true)?
+    let caps=r#"{"kind":"custom","installed":true,"label":"Fixture","capabilities":{"presentationMode":"gui","modes":["agent","plan"],"models":[{"id":"basic","label":"Basic"},{"id":"other","label":"Other"}],"approvalPolicies":[{"id":"default","label":"Review"},{"id":"read","label":"Read"},{"id":"careful","label":"Analyze"},{"id":"full","label":"Always"}],"defaultApprovalPolicy":"default","bypassPermissions":{"approvalPolicy":"full"},"autoApproval":{"approvalPolicy":"careful"}}}"#
+    m.media.available=true
+    m.voice.enabled=true
+    m.connection.providers=[state.agent(std.json.Cursor.new(caps))?]
+    m.connection.settings="{\"showAllPermissionModes\":$all}"
+    m.connection.refresh_picker()?
+    let .Some(choice)=m.connection.selection(m.connection.picker[0]) else {fail .Invalid}
+    m.composer.current.selection=move choice
+    m.page=.Draft
+    move m
+}
+
+test "switching Auto and Trusted from the toolbar leaves Plan in the attachment menu" {
+    let model=provide {std.sys.Host} {permission_editor(.Desktop,false)?}
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let tools="surface/workspace/body/stage/compose/card/tools"
+    let control="$tools/permissions/action"
+    assert h.speak(control).contains("Trusted")
+    assert h.model.composer.current.selection.approval=="full"
+    assert h.click(control)
+    h.redraw()
+    assert h.model.composer.current.selection.approval=="careful" && h.speak(control).contains("Auto")
+    assert h.model.composer.menu==.Closed && h.model.connection.can_plan(h.model.composer.current.selection)
+    assert h.click(control)
+    h.redraw()
+    assert h.model.composer.current.selection.approval=="full"
+    assert h.click("$tools/add-file/add/action")
+    h.redraw()
+    assert h.model.media.menu
+    assert h.model.connection.can_plan(h.model.composer.current.selection)
+    assert h.model.composer.current.selection.mode.is_empty()
+}
+
+test "desktop and phone permission pickers keep native names and an exact selection under a zero allocation redraw" {
+    for w in [390.0f32,1280.0f32] {
+        let model=provide {std.sys.Host} {permission_editor(.Browser,true)?}
+        let h=hero.scene.Harness.open<Model,Msg>(move model,w,844.0,true)
+        h.redraw()
+        let root=if w<768.0 {"surface/workspace/body/stage/sheet"} else {"surface/workspace/body/stage"}
+        let trigger="$root/compose/card/tools/permissions/action"
+        assert h.click(trigger)
+        h.redraw()
+        let _=h.settle(110)
+        assert h.model.composer.menu==.Permissions
+        let menu="surface/picker/place/panel/choices"
+        for (index,title) in [(0u64,"Review"),(1,"Read"),(2,"Auto"),(3,"Trusted")] {
+            assert h.speak("$menu/#$index/pick/action").contains(title)
+        }
+        h.redraw()
+        let start=std.perf.heap_allocs()
+        redraw_list(mut h)
+        assert std.perf.heap_allocs()==start
+        assert h.click("$menu/#1/pick/action")
+        h.redraw()
+        assert h.model.composer.menu==.Closed && h.model.composer.current.selection.approval=="read"
+        h.model.cycle(.Permissions)
+        assert h.model.composer.current.selection.approval=="careful"
+        assert h.model.composer.current.selection.mode.is_empty()
+    }
+}
+
+test "a model change on the same thread keeps the user's current permissions distinct from the draft default" {
+    let model=provide {std.sys.Host} {permission_editor(.Desktop,false)?}
+    model.page=.Conversation
+    model.composer.current.selection.approval="read"
+    let slot=model.connection.picker[1]
+    assert model.choose_model(slot)
+    assert model.composer.current.selection.model=="other"
+    assert model.composer.current.selection.approval=="read"
+    assert (model.composer.current.selection.edits&state.EDIT_APPROVAL)==0
+    assert model.connection.pick_permission(mut model.composer.current.selection,slot,2)
+    let first=model.connection.picker[0]
+    assert model.choose_model(first)
+    assert model.composer.current.selection.approval=="careful"
+    assert (model.composer.current.selection.edits&state.EDIT_APPROVAL)!=0
+}
+
+
+test "the current restricted policy keeps its label between the two shared modes when disclosure is off" {
+    let model=provide {std.sys.Host} {permission_editor(.Desktop,false)?}
+    model.composer.current.selection.approval="read"
+    let surface=model.connection.providers[0].surfaces[0]
+    let rules=surface.permissions
+    assert rules.control(surface.approvals,"read",false).visible==3
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.click("surface/workspace/body/stage/compose/card/tools/permissions/action")
+    h.redraw()
+    let _=h.settle(110)
+    let menu="surface/picker/place/panel/choices"
+    assert h.scene.rect_of(hero.scene.id("$menu/#0/pick/action")).is_none()
+    for (i,label) in [(1u64,"Read"),(2,"Auto"),(3,"Trusted")] {
+        assert h.speak("$menu/#$i/pick/action").contains(label)
+    }
+    assert h.click("$menu/#2/pick/action")
+    h.redraw()
+    assert h.model.composer.current.selection.approval=="careful"
+    assert h.speak("surface/workspace/body/stage/compose/card/tools/permissions/action").contains("Auto")
+}
+
+test "without an advertised Auto posture the active restricted name and native fallback are preserved" {
+    for all in [false,true] {
+        let model=provide {std.sys.Host} {permission_editor(.Desktop,all)?}
+        let older=r#"{"kind":"custom","installed":true,"label":"Fixture","capabilities":{"presentationMode":"gui","modes":["agent","plan"],"models":[{"id":"basic","label":"Basic"}],"approvalPolicies":[{"id":"default","label":"Review"},{"id":"read","label":"Read"},{"id":"full","label":"All"}],"defaultApprovalPolicy":"default","bypassPermissions":{"approvalPolicy":"full"}}}"#
+        model.connection.providers=[state.agent(std.json.Cursor.new(older))?]
+        model.connection.refresh_picker()?
+        model.composer.current.selection.approval="read"
+        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        let key="surface/workspace/body/stage/compose/card/tools/permissions/action"
+        if all {
+            assert h.click(key)
+            h.redraw()
+            let _=h.settle(110)
+            for (i,label) in [(0u64,"Review"),(1,"Read"),(2,"Trusted")] {
+                assert h.speak("surface/picker/place/panel/choices/#$i/pick/action").contains(label)
+            }
+        } else {
+            assert h.speak(key).contains("Read")
+            assert h.click(key)
+            h.redraw()
+            assert h.speak(key).contains("Trusted") && h.model.composer.current.selection.approval=="full"
+            assert h.click(key)
+            h.redraw()
+            assert h.model.composer.current.selection.approval=="default" && h.speak(key).contains("Review")
+        }
+    }
+}
+
+test "the focused composer handles the platform permission chord for menus and toggles only" {
+    for platform in ["linux","darwin"] {
+        for all in [true,false] {
+            let model=provide {std.sys.Host} {permission_editor(.Desktop,all)?}
+            model.keys=ShortcutMap.defaults(platform)
+            let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+            h.redraw()
+            let chord=if platform=="darwin" {"meta+p"} else {"ctrl+p"}
+            assert h.model.key_action(chord,ui.Id.none(),false) is .Some(.ToggleFiles)
+            assert h.model.key_action(chord,ui.Id.none(),true).is_none()
+            h.input(.Focus(h.model.prompt_id()))
+            h.redraw()
+            h.model.track_controls(h.scene)
+            assert h.model.key_action(chord,h.model.keys.focus,true) is .Some(.CycleOption(.Permissions))
+            for expected in [if all {"read"} else {"careful"},if all {"careful"} else {"full"}] {
+                h.input(.Key {key:.Char(112),mods:ui.Mods {cmd:true}})
+                h.redraw()
+                assert h.model.composer.current.selection.approval==expected
+                assert h.model.composer.menu==.Closed && h.model.composer.current.doc.value().is_empty()
+            }
+        }
+    }
+}

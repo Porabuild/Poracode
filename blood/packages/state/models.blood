@@ -25,7 +25,9 @@ pub struct RuntimeSurface {
     pub installed: bool
     pub auth: str
     pub approvals: Vec<str> = []
+    pub permissions:protocol.PermissionRules=protocol.PermissionRules {}
     pub policies: Vec<LabeledOption> = []
+    pub sandboxes:Vec<LabeledOption> = []
     pub default_approval: str = ""
     pub modes: Vec<str>
     pub hidden: Vec<str>
@@ -141,8 +143,17 @@ priv fn surface_for(source: std.json.Cursor, caps: std.json.Cursor, kind: str, m
             policies.push(move item)
         }
     }
+    let sandboxes:Vec<LabeledOption>=[]
+    if caps.opt_field("sandboxModes")? is .Some(values) {
+        let options=values
+        while options.next_elem()? is .Some(value) {
+            if sandboxes.len()>=512 {fail .Limit}
+            sandboxes.push(policy(value)?)
+        }
+    }
+    let rules=protocol.permission_rules(std.text.from_utf8_slice(caps.raw()?)??"",approvals)?
     RuntimeSurface {
-        key: move key, runtime: variant.clone(), presentation: mode.clone()
+        permissions:move rules,sandboxes:move sandboxes,key: move key, runtime: variant.clone(), presentation: mode.clone()
         auth: source.str_or("authState", "unknown")?, installed: source.bool_or("installed", false)?
         label: caps.str_or("runtimeLabel", "")?, modes: strings(caps, "modes")?
         approvals:move approvals,policies:move policies,default_approval:caps.str_or("defaultApprovalPolicy","")?

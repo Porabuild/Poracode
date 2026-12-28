@@ -54,6 +54,7 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
     if scene.rect_of(tools.child("add-file")) is .Some(rect) {s.composer.attachment_anchor=rect}
     if scene.rect_of(tools.child("model")) is .Some(rect) { s.composer.model_anchor = rect }
     if scene.rect_of(tools.child("effort")) is .Some(rect) { s.composer.effort_anchor = rect }
+    if scene.rect_of(tools.child("permissions")) is .Some(rect) {s.composer.permission_anchor=rect}
     if scene.rect_of(tools.child("mode")) is .Some(rect) { s.composer.mode_anchor = rect }
     if scene.rect_of(root.child("target").child("project")) is .Some(rect) { s.composer.project_anchor = rect }
 }
@@ -121,8 +122,9 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
     let small=compact(s.surface,v.width())
     let t=choice_theme(s,small)
     if menu == .Models { pick_models(s, mut v, height); return }
-    let spacing=if menu==.Project {2.0f32} else if !small && menu==.Effort {4.0f32} else {0.0f32}
-    let available=if small {height} else {height-12.0}
+    let spacing=if menu==.Project || (small && menu==.Permissions) {2.0f32}
+        else if !small && (menu==.Effort || menu==.Permissions) {4.0f32} else {0.0f32}
+    let available=if small {height} else if menu==.Permissions {height-8.0} else {height-12.0}
     v.scroll("choices", ui.Box { max_h:available,gap:spacing }) { mut v =>
         if menu == .Presentation {
             for mode in ["gui", "terminal"] {
@@ -144,6 +146,7 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
                 }
             }
         } else if c.resolve(s.composer.current.selection) is .Some(slot) {
+            if menu==.Permissions {permission_picker(s,mut v,slot,t,small);return}
             let surface = c.providers[slot.provider].surfaces[slot.surface]
             let choice = surface.choices[slot.choice]
             let efforts = menu == .Effort
@@ -174,6 +177,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
     if menu == .Closed { return }
     let (anchor, title) = match menu {
         .Project => (s.composer.project_anchor, "Switch project")
+        .Permissions => (s.composer.permission_anchor,"Select")
         .Mode | .Presentation => (s.composer.mode_anchor, "Mode")
         .Effort => (s.composer.effort_anchor, "Effort and context")
         _ => (s.composer.model_anchor, "Select a model")
@@ -189,21 +193,22 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
                 }
                 let more = s.connection.picker.any { choice => choice.provider != slot.provider }
                 52.0 + 28.0 * offered.to_f32() + (if more { 64.0 } else { 0.0 })
-            } else if menu == .Effort { 34.0 + 32.0 * surface.choices[slot.choice].efforts.len().to_f32() }
+            } else if menu==.Permissions {4.0+32.0*permission_rows(s,slot).to_f32()}
+            else if menu == .Effort { 34.0 + 32.0 * surface.choices[slot.choice].efforts.len().to_f32() }
             else { 12.0 + 30.0 * surface.modes.len().to_f32() }
         } else { 166.0 }
-    let height = std.f32.clamp(target, 72.0, std.f32.max(72.0, std.f32.min(v.height() - 32.0, 368.0)))
+    let height = std.f32.clamp(target, if menu==.Permissions {36.0} else {72.0}, std.f32.max(72.0, std.f32.min(v.height() - 32.0, 368.0)))
     if compact(s.surface, v.width()) {
         // Each sheet owns the same grip, heading and footer insets.
         // List height follows its content and scrolls on short viewports.
         let rows=if menu==.Presentation {2u64} else if menu==.Project {s.connection.workspace.projects.len()}
             else if selected is .Some(slot) {
                 let surface=s.connection.providers[slot.provider].surfaces[slot.surface]
-                if menu==.Effort {surface.choices[slot.choice].efforts.len()} else {surface.modes.len()}
+                if menu==.Effort {surface.choices[slot.choice].efforts.len()} else if menu==.Permissions {permission_rows(s,slot)} else {surface.modes.len()}
             } else {0u64}
         let inset=70.0f32
         let wanted=if menu==.Models {v.height()} else {
-            let gaps=if menu==.Project {2.0*rows.saturating_sub(1).to_f32()} else {0.0f32}
+            let gaps=if menu==.Project || menu==.Permissions {2.0*rows.saturating_sub(1).to_f32()} else {0.0f32}
             inset+std.f32.max(44.0,44.0*rows.to_f32())+gaps+(if menu==.Effort {27.0} else {0.0})
         }
         let sheet=std.f32.min(wanted,v.height()-12.0)
@@ -213,10 +218,13 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
                 choose_content(s,mut v,std.f32.max(sheet-(if menu==.Models {124.0} else {inset}),1.0))
         }
     } else {
+        let permissions=menu==.Permissions
+        let wide=if permissions && selected is .Some(key) {permission_width(s,mut v,key)}
+            else if menu==.Models {384.0f32} else if menu==.Project {224.0f32} else {176.0f32}
         hero.popover(mut v, "picker", s.theme, hero.Popover {
-            anchor, height, padding: 6.0, offset: 8.0
-            placement: if menu == .Project { .BottomEnd } else { .TopStart }
-            width: if menu == .Models { 384.0 } else if menu == .Project { 224.0 } else { 176.0 }
+            anchor, height, padding:if permissions {4.0} else {6.0}, offset: 8.0
+            placement: if menu == .Project { .BottomEnd } else if permissions {.Top} else { .TopStart }
+            width: wide
         }, Msg.Dismiss) { mut v => choose_content(s, mut v, height) }
     }
 }

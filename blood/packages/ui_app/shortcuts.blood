@@ -180,7 +180,7 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
         "pane.close" => if s.page == .Conversation { .Some(.Home) } else { .None }
         "composer.open-model-picker" => if s.can_edit() { .Some(.Show(.Models)) } else { .None }
         "composer.cycle-effort" => .Some(.CycleOption(.Effort))
-        "composer.cycle-permission" => .Some(.CycleOption(.Mode))
+        "composer.cycle-permission" => .Some(.CycleOption(.Permissions))
         _ => .None
     }
 }
@@ -214,6 +214,19 @@ pub fn Model.cycle(mut s: Model, kind: Menu) {
     if !s.can_edit() { return }
     let .Some(slot) = s.connection.resolve(s.composer.current.selection) else { return }
     let surface = s.connection.providers[slot.provider].surfaces[slot.surface]
+    if kind==.Permissions {
+        let pair=surface.permission_pair(s.composer.current.selection,s.connection.show_all_permissions)
+        if pair!=.Separate {
+            let _=s.connection.switch_pair(mut s.composer.current.selection,slot,pair)
+            return
+        }
+        let control=surface.permissions.control(surface.approvals,s.composer.current.selection.approval,
+            s.connection.show_all_permissions)
+        if control.next is .Some(index) && control.next!=control.current {
+            let _=s.connection.pick_permission(mut s.composer.current.selection,slot,index)
+        }
+        return
+    }
     if kind == .Effort {
         let model = surface.choices[slot.choice]
         if model.efforts.is_empty() { return }

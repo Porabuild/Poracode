@@ -16,6 +16,8 @@ pub fn resolve_locale(setting: str, preferred: Vec<str>) -> str {
 pub struct Catalog {
     pub locale: str
     pub reasoning:str="REASONING"
+    pub trusted_label:str="Trusted No prompts"
+    pub default_permission_label:str="Default permissions Use config"
     priv messages: Map<str, str>
 }
 
@@ -41,7 +43,15 @@ pub fn Catalog.parse(value: str, expected: str) -> Catalog fails { protocol.Reje
     // Menu headers are derived once when their localized catalog loads.
     let loaded=Catalog {locale:move locale,messages:move entries}
     loaded.reasoning=std.text.upper(loaded.text("Reasoning").to_owned())
+    loaded.trusted_label=join_caption(loaded,"Trusted","No prompts")
+    loaded.default_permission_label=join_caption(loaded,"Default permissions","Use config")
     move loaded
+}
+
+priv fn join_caption(c:Catalog,key:str,description:str) -> str {
+    let a=c.text(key)
+    let b=c.text(description)
+    "$a $b"
 }
 
 pub fn Catalog.text(c: Catalog, key: str) -> view str from { c, key } {

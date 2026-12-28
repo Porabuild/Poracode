@@ -169,6 +169,7 @@ let profile;
 const buttons = {
   "model-picker": ["Select model", "card/tools/model"],
   effort: ["Effort and context", "card/tools/effort"],
+  permissions: ["Select", "card/tools/permissions"],
   "project-picker": ["Switch project", "target/project"],
 };
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();

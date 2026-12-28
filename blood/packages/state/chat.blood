@@ -15,6 +15,7 @@ pub struct Draft {
     pub thread_id:str=""
     pub effort: str = ""
     pub mode: str = ""
+    pub permission:Option<protocol.PermissionConfig> = .None
     pub saved: str = ""
     pub context: Option<str> = .None
     pub fast: Option<bool> = .None
@@ -135,7 +136,7 @@ priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {p
     optional_controls(d,mut config)
     config.push("}")
     if !saved.is_empty() {
-        let safe: Option<str> = try launch_config(saved,config)
+        let safe: Option<str> = try launch_config(saved,config,d.permission.is_some())
         let .Some(restored) = safe else { fail .Invalid }
         config = move restored
     }
@@ -161,6 +162,7 @@ fn prepare_thread_start(s:Connection, draft:Draft) -> Option<ThreadLaunchRequest
     let installed = for agent in s.providers {
         if agent.kind != draft.provider || (!draft.environment.is_empty() && agent.environment != draft.environment) || agent.distro != draft.distro { continue }
         let available = for surface in agent.surfaces {
+            if draft.permission is .Some(policy) && !surface.accepts_permission(policy) {continue}
             if surface.installed && surface.presentation == draft.presentation && surface.runtime == draft.runtime &&
                 surface.supports(draft.model) && (draft.effort.is_empty() || surface.choices.any { m =>
                     m.ids.contains(draft.model) && (m.efforts.contains(draft.effort) || m.family)
@@ -223,10 +225,14 @@ pub fn Connection.send_selection(mut s: Connection, prompt: str, choice: Selecti
 
 pub fn Connection.send_files(mut s:Connection,prompt:str,choice:Selection,files:Vec<protocol.AttachedFile>,notes:Vec<protocol.PromptSegment>=[]) -> bool {
     if choice.edits!=0 && !s.active_model(choice) {
-        // A running session may outlive its model listing. It still owns
-        // its exact saved model. Only a declared mode can change in place.
+        // Existing sessions can retain an effort that has left the picker.
+        // Validate the changed field independently. edited_config still
+        // requires the same thread, runtime and model for these edits.
         let .Some(surface)=s.controls(choice) else {return false}
-        if choice.edits!=EDIT_MODE || !surface.installed || !surface.modes.contains(choice.mode) {return false}
+        if !surface.installed {return false}
+        if choice.edits==EDIT_APPROVAL {
+            if s.resolve(choice).is_none() || !surface.accepts_permission(choice.permission()) {return false}
+        } else if choice.edits!=EDIT_MODE || !surface.modes.contains(choice.mode) {return false}
     }
     if (prompt.trim().is_empty() && files.is_empty() && notes.is_empty()) || s.phase != .Live || s.sending || !s.permits("thread-send") { return false }
     let id = s.timeline.thread.clone()

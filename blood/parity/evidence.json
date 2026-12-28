@@ -14149,5 +14149,112 @@
         "cases": [1, 2, 3, 4, 5, 6]
       }
     }
+  },
+  "permission-picker": {
+    "complete": false,
+    "features": ["component:composer", "component:providers"],
+    "implementation": [
+      "packages/protocol/permissions.blood",
+      "packages/state/permissions.blood",
+      "packages/ui_app/permissions.blood",
+      "packages/state/picker.blood",
+      "packages/state/models.blood",
+      "packages/state/selection.blood",
+      "packages/state/chat.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/restore.blood",
+      "packages/ui_app/menus.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/app_web/edit.blood",
+      "packages/shell_desktop/control_tree.blood"
+    ],
+    "checks": [
+      "packages/protocol/permissions_tests.blood#Auto and Trusted collapse to one toggle and preserve matching companion fields",
+      "packages/protocol/permissions_tests.blood#current restricted policy is never hidden and all modes preserves advertised order",
+      "packages/protocol/permissions_tests.blood#an older host without automatic approval uses the advertised restricted fallback",
+      "packages/protocol/permissions_tests.blood#withdrawn and mismatched capabilities never select an unsupported approval posture",
+      "packages/protocol/permissions_tests.blood#independent sandbox and approval declarations never imply full access without a host pairing",
+      "packages/state/permissions_tests.blood#permission choice sends only the selected advertised companion fields after a concurrent setting change",
+      "packages/state/permissions_tests.blood#permission changes cannot be redirected by a reordered or withdrawn host inventory",
+      "packages/state/permissions_tests.blood#a saved permission overrides the new-draft choice and an explicit switch drops stale companions",
+      "packages/state/permissions_tests.blood#a concurrent change to the running model blocks a stale permission target even for a retained effort",
+      "packages/state/permissions_tests.blood#the first explicit sandbox choice retains independent policy edits and refuses a stale change",
+      "packages/state/permissions_tests.blood#independent approval and unrestricted sandbox must both match to report a trusted posture",
+      "packages/ui_app/permissions_tests.blood#switching Auto and Trusted from the toolbar leaves Plan in the attachment menu",
+      "packages/ui_app/permissions_tests.blood#desktop and phone permission pickers keep native names and an exact selection under a zero allocation redraw",
+      "packages/ui_app/permissions_tests.blood#a model change on the same thread keeps the user's current permissions distinct from the draft default",
+      "packages/ui_app/permissions_tests.blood#the current restricted policy keeps its label between the two shared modes when disclosure is off",
+      "packages/ui_app/permissions_tests.blood#without an advertised Auto posture the active restricted name and native fallback are preserved",
+      "packages/ui_app/permissions_tests.blood#the focused composer handles the platform permission chord for menus and toggles only",
+      "tests/permissions.test.mjs#paired browser and phone preserve both advertised permission axes",
+      "tests/permissions.test.mjs#paired collapsed picker never treats a partially matched policy as full access"
+    ]
+  },
+  "permission-rules": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/permissions.blood",
+      "packages/state/permissions.blood",
+      "packages/ui_app/permissions.blood",
+      "packages/state/picker.blood",
+      "packages/state/models.blood",
+      "packages/state/selection.blood",
+      "packages/state/chat.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/restore.blood",
+      "packages/ui_app/menus.blood",
+      "packages/ui_app/shortcuts.blood",
+      "packages/app_web/edit.blood",
+      "packages/shell_desktop/control_tree.blood"
+    ],
+    "checks": [
+      "packages/protocol/permissions_tests.blood#Auto and Trusted collapse to one toggle and preserve matching companion fields",
+      "packages/protocol/permissions_tests.blood#current restricted policy is never hidden and all modes preserves advertised order",
+      "packages/protocol/permissions_tests.blood#an older host without automatic approval uses the advertised restricted fallback",
+      "packages/protocol/permissions_tests.blood#withdrawn and mismatched capabilities never select an unsupported approval posture",
+      "packages/protocol/permissions_tests.blood#independent sandbox and approval declarations never imply full access without a host pairing",
+      "packages/state/permissions_tests.blood#permission choice sends only the selected advertised companion fields after a concurrent setting change",
+      "packages/state/permissions_tests.blood#permission changes cannot be redirected by a reordered or withdrawn host inventory",
+      "packages/state/permissions_tests.blood#a saved permission overrides the new-draft choice and an explicit switch drops stale companions",
+      "packages/state/permissions_tests.blood#a concurrent change to the running model blocks a stale permission target even for a retained effort",
+      "packages/state/permissions_tests.blood#the first explicit sandbox choice retains independent policy edits and refuses a stale change",
+      "packages/state/permissions_tests.blood#independent approval and unrestricted sandbox must both match to report a trusted posture",
+      "packages/ui_app/permissions_tests.blood#switching Auto and Trusted from the toolbar leaves Plan in the attachment menu",
+      "packages/ui_app/permissions_tests.blood#desktop and phone permission pickers keep native names and an exact selection under a zero allocation redraw",
+      "packages/ui_app/permissions_tests.blood#a model change on the same thread keeps the user's current permissions distinct from the draft default",
+      "packages/ui_app/permissions_tests.blood#the current restricted policy keeps its label between the two shared modes when disclosure is off",
+      "packages/ui_app/permissions_tests.blood#without an advertised Auto posture the active restricted name and native fallback are preserved",
+      "packages/ui_app/permissions_tests.blood#the focused composer handles the platform permission chord for menus and toggles only",
+      "tests/permissions.test.mjs#paired browser and phone preserve both advertised permission axes",
+      "tests/permissions.test.mjs#paired collapsed picker never treats a partially matched policy as full access"
+    ],
+    "suites": {
+      "src/renderer/components/providers/permissionModeControls.test.ts": {
+        "digest": "e4ffeca33a316399c06209af8f6fa57b9e11a3165da745ecf0a08ae9d9771e54",
+        "cases": [1, 2, 3, 4, 5, 7, 8, 9, 11]
+      }
+    }
+  },
+  "permission-cycle": {
+    "complete": true,
+    "features": ["shortcut:composer.cycle-permission"],
+    "implementation": [
+      "packages/ui_app/shortcuts.blood",
+      "packages/ui_app/app.blood",
+      "packages/state/permissions.blood",
+      "packages/protocol/permissions.blood"
+    ],
+    "checks": [
+      "packages/ui_app/permissions_tests.blood#the focused composer handles the platform permission chord",
+      "packages/state/permissions_tests.blood#permission changes cannot be redirected",
+      "packages/state/permissions_tests.blood#independent approval and unrestricted sandbox must both match"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadComposerShortcuts.test.ts": {
+        "digest": "55b9377db288b319850c05c819a62b23105957eb6b149dc078caf665617e4f58",
+        "cases": [4, 5]
+      }
+    }
   }
 }

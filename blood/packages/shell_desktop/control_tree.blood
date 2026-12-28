@@ -51,7 +51,7 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
         let choice=hit.overlay && node.role is .Button && (node.flags&ui.SELECTABLE)!=0
         let role = if menu==.Models && hit.id==ui_app.composer_query_id() {"combobox"}
             else if menu==.Project && choice {"menuitemradio"}
-            else if (menu==.Models || menu==.Effort || visibility) && choice {"option"}
+            else if (menu==.Models || menu==.Effort || menu==.Permissions || visibility) && choice {"option"}
             else if option {"option"} else if tab || form_tab || ui_app.review_section_control(hit.id) { "tab" }
             else if node.role is .Button && node.value_len>0 && ui_app.settings_slider(hit.id.bits)>0 {"slider"}
             else if (node.flags & ui.SELECTABLE)!=0 && (ui_app.appearance_group(hit.id.bits)>0 || ui_app.helper_group(hit.id.bits)>0) {"radio"}

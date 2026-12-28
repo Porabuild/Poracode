@@ -55,6 +55,9 @@ pub enum Msg {
     Choose { slot: state.Slot }
     ChatMode { chat: bool }
     PresentationTab
+    Permission {slot:state.Slot,index:u64}
+    Sandbox {slot:state.Slot,index:u64}
+    PermissionPair {slot:state.Slot,expected:state.PermissionPair}
     Effort { index: u64 }
     Mode { index: u64 }
     Retry
@@ -414,6 +417,23 @@ impl ui.App<Msg> for Model {
                     if s.page == .Conversation { s.update_hint() }
                     s.composer.menu = .Closed
                 }
+            }
+            .PermissionPair {slot,expected}=>{
+                if s.composer.menu==.Permissions || (expected==.Trusted && s.can_edit()) {
+                    let _=s.connection.switch_pair(mut s.composer.current.selection,slot,expected)
+                }
+                s.composer.menu=.Closed
+            }
+            .Sandbox {slot,index}=>if s.composer.menu==.Permissions {
+                let _=s.connection.pick_sandbox(mut s.composer.current.selection,slot,index)
+                s.composer.menu=.Closed
+            }
+            .Permission {slot,index}=>{
+                let available=s.composer.menu==.Permissions
+                if available || s.can_edit() {
+                    let _=s.connection.pick_permission(mut s.composer.current.selection,slot,index)
+                }
+                s.composer.menu=.Closed
             }
             .PresentationTab=>{
                 let chat=s.composer.current.selection.presentation!="gui"

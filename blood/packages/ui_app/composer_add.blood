@@ -18,16 +18,7 @@ priv fn row_style(small:bool) -> ActionStyle {
 
 priv fn with_hint(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:str,hint:str,
     style:ActionStyle,move event:MediaAction) {
-    v.stack(key,ui.Box {h:.Fixed(style.height)}) {mut v=>
-        action(mut v,"item",name,label,t,style,.Media(move event))
-        if !hint.is_empty() {
-            let end=style.inset+(if style.trailing.is_some() {20.0f32} else {0.0f32})
-            v.row("extra",ui.Box {h:.Fill,align:.Center,justify:.End,pad:ui.Insets {right:end}}) {mut v=>
-                v.decorative()
-                hero.text(mut v,"hint",hint,t,hero.Text {muted:true,size:12.0})
-            }
-        }
-    }
+    hinted_action(mut v,key,name,t,label,hint,style,false,.Media(move event))
 }
 
 priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {

@@ -1,7 +1,7 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum Menu { Closed, Models, Project, Effort, Mode, Presentation }
+pub enum Menu { Closed, Models, Project, Effort, Mode, Permissions, Presentation }
 
 pub struct Editor {
     pub key: str = ""
@@ -40,6 +40,7 @@ pub struct Composer {
     pub attachment_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub model_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub effort_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub permission_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
     pub mode_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
 
 }

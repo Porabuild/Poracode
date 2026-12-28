@@ -202,7 +202,10 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
         }
     }
     let menu=s.model.composer.menu
-    if menu==.Models || menu==.Project || menu==.Effort || s.model.usage_prefs_ui.visibility_open {
+    // A compact sheet uses pressed buttons. Only a desktop popover
+    // publishes permission choices through the option list.
+    let permissions=menu==.Permissions && !ui_app.compact(s.model.surface,s.surface.win.slab.v.width())
+    if menu==.Models || menu==.Project || menu==.Effort || permissions || s.model.usage_prefs_ui.visibility_open {
         for node in mut s.surface.controls {
             if (node.flags&128u8)==0 {continue}
             if menu==.Models && node.id==ui_app.composer_query_id().bits && node.role==8u8 {

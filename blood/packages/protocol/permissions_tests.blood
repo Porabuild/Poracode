@@ -1,0 +1,68 @@
+namespace protocol
+
+priv fn permission_fixture() -> str {
+    r#"{"defaultApprovalPolicy":"restricted","defaultSandboxMode":"project","defaultApprovalsReviewer":"human","bypassPermissions":{"approvalPolicy":"full","sandboxMode":"system"},"autoApproval":{"approvalPolicy":"automatic","sandboxMode":"project","approvalsReviewer":"automatic-reviewer"},"sandboxModes":[{"id":"system"},{"id":"project"}]}"#
+}
+
+test "Auto and Trusted collapse to one toggle and preserve matching companion fields" {
+    let ids:Vec<str>=["restricted","current","automatic","full"]
+    let rules=permission_rules(permission_fixture(),ids)?
+    assert rules.initial(false)==PermissionConfig {policy:"full",sandbox:"system"}
+    assert rules.initial(true)==PermissionConfig {policy:"restricted",sandbox:"project",reviewer:"human"}
+    let toggle=rules.control(ids,"automatic",false)
+    assert toggle.toggle && toggle.current==.Some(2u64) && toggle.next==.Some(3u64) && toggle.visible==2
+    let selected=rules.control(ids,"full",false)
+    assert selected.toggle && selected.next==.Some(2u64)
+    let off=rules.for_policy("automatic")
+    assert off.policy=="automatic" && off.sandbox=="project" && off.reviewer=="automatic-reviewer"
+    assert rules.classify(off)==.Auto && rules.classify(rules.initial(false))==.Trusted
+    assert rules.classify(PermissionConfig {policy:"automatic",reviewer:"human"})==.Native
+    assert rules.classify(PermissionConfig {policy:"full",sandbox:"project"})==.Native
+}
+
+test "current restricted policy is never hidden and all modes preserves advertised order" {
+    let ids:Vec<str>=["restricted","current","automatic","full"]
+    let rules=permission_rules(permission_fixture(),ids)?
+    let menu=rules.control(ids,"current",false)
+    assert !menu.toggle && menu.current==.Some(1u64) && menu.visible==3
+    assert !rules.offered("restricted","current",false)
+    for id in ["current","automatic","full"] {assert rules.offered(id,"current",false)}
+    let all=rules.control(ids,"current",true)
+    assert all.visible==4 && !all.toggle && all.current==.Some(1u64) && all.next==.Some(2u64)
+    for id in ids {assert rules.offered(id,"current",true)}
+}
+
+test "an older host without automatic approval uses the advertised restricted fallback" {
+    let ids:Vec<str>=["current","restricted","full"]
+    let rules=permission_rules(permission_fixture(),ids)?
+    let hidden=rules.control(ids,"current",false)
+    assert hidden.toggle && hidden.current==.Some(0u64) && hidden.next==.Some(2u64)
+    let pressed=rules.control(ids,"full",false)
+    assert pressed.toggle && pressed.next==.Some(1u64)
+    assert !rules.control(ids,"current",true).toggle && rules.control(ids,"current",true).visible==3
+    let plain=permission_rules("{}",ids)?
+    assert plain.control(ids,"current",false).visible==3 && !plain.control(ids,"current",false).toggle
+}
+
+test "withdrawn and mismatched capabilities never select an unsupported approval posture" {
+    let ids:Vec<str>=["restricted","automatic","full"]
+    let missing=permission_rules(permission_fixture().replace("\"id\":\"system\"","\"id\":\"other\""),ids)?
+    assert missing.trusted.policy.is_empty()
+    assert missing.initial(false).policy=="automatic" && missing.initial(false).reviewer=="automatic-reviewer"
+    let none=permission_rules(permission_fixture(),["restricted"])?
+    assert none.trusted.policy.is_empty() && none.automatic.policy.is_empty() && none.initial(false).policy=="restricted"
+    let shared=permission_rules(permission_fixture().replace("\"automatic\"","\"full\""),ids)?
+    assert shared.trusted.policy=="full" && shared.automatic.policy.is_empty()
+}
+
+test "independent sandbox and approval declarations never imply full access without a host pairing" {
+    let ids:Vec<str>=["ask","never","review"]
+    let raw=r#"{"sandboxModes":[{"id":"work"},{"id":"read-only"},{"id":"system"}]}"#
+    let rules=permission_rules(raw,ids)?
+    assert rules.trusted.policy.is_empty() && rules.automatic.policy.is_empty()
+    assert rules.initial(false)==PermissionConfig {} && rules.initial(true)==PermissionConfig {}
+    assert !rules.control(ids,"",false).toggle && rules.control(ids,"",false).visible==3
+    assert rules.for_policy("ask")==PermissionConfig {policy:"ask"}
+    let forged=permission_rules(r#"{"defaultApprovalPolicy":"ask","bypassPermissions":{"approvalPolicy":"never","sandboxMode":"system"},"sandboxModes":[{"id":"read-only"}]}"#,ids)?
+    assert forged.trusted.policy.is_empty() && forged.initial(false).policy=="ask"
+}
