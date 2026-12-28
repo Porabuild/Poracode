@@ -134,6 +134,21 @@ export async function mount(page, host, job, source) {
       return [innerWidth, innerHeight, devicePixelRatio];
     });
     assert.deepEqual(dimensions, [job.width, job.height, job.dpr]);
+    if (job.scene === "kit-overlays" && source !== "wasm") {
+      // A pointer aimed at the final row while BottomSheet is sliding up
+      // lands on a different row. Wait for the real entry to finish.
+      if (job.variant === "menu" && job.surface === "mobile-pwa")
+        await page.locator(".m-sheet-backdrop[data-entered]").waitFor({ state: "visible" });
+      await page.evaluate(async () => {
+        await Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => Number.isFinite(a.effect?.getTiming().iterations))
+            .map((a) => a.finished.catch(() => {})),
+        );
+        await new Promise(requestAnimationFrame);
+      });
+    }
     if (source === "wasm") {
       const gpu = await page.evaluate(() => !!document.getElementById("back").getContext("webgpu"));
       assert.equal(gpu, job.backend === "webgpu", "Unexpected Wasm backend");

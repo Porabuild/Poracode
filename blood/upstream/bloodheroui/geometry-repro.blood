@@ -27,8 +27,8 @@ impl ui.App<PatchEvent> for GeometryProbe {
             }
             if s.show {
                 modal(mut v,"prefs","Settings",t,Panel {
-                    exact_height:.Some(480.0),full_viewport:s.compact,display_scrim:s.compact,
-                    safe_area:ui.Insets {bottom:34.0},header_gap:12.0,header_icon:.Some(.Settings)
+                    fixed_height:true,height:480.0,full_viewport:s.compact,display_scrim:s.compact,
+                    safe_bottom:34.0,header_gap:12.0,header_icon:.Some(.Settings)
                 },.Close) {mut v=>v.spacer("body",.Fill,.Fill)}
             }
         }

@@ -80,13 +80,19 @@ pub struct ThemePaint {
     pub m_glass_surface:u32
     pub m_glass_card_surface:u32
     pub m_glass_border:u32
-    pub m_sheet_surface:u32
     pub m_list_row_surface:u32
     pub focus_pointer:u32
     pub focus_ring:u32
     pub right_panel:u32
     pub right_panel_border:u32
     pub modal_backdrop:u32
+    pub m_sheet_surface:u32
+    pub sheet_backdrop:u32
+    pub sheet_edge:u32
+    pub sheet_handle:u32
+    pub sheet_hover:u32
+    pub sheet_active:u32
+    pub modal_close:u32
     pub modal_muted:u32
     pub dialog_icon_default_bg:u32
     pub dialog_icon_default_fg:u32
@@ -211,6 +217,48 @@ pub struct ThemeMetrics {
     pub card_border:f32
     pub modal_radius:f32
     pub modal_radius_base:f32
+    pub popover_radius:f32
+    pub menu_inset:f32
+    pub menu_height:f32
+    pub menu_radius:f32
+    pub menu_label_baseline:f32
+    pub menu_px:f32
+    pub menu_gap:f32
+    pub modal_max_px:f32
+    pub confirm_max_px:f32
+    pub modal_px:f32
+    pub modal_py:f32
+    pub modal_header_gap:f32
+    pub modal_subtitle_gap:f32
+    pub modal_icon_radius:f32
+    pub modal_icon_side:f32
+    pub modal_icon_glyph:f32
+    pub modal_close_radius:f32
+    pub modal_close_side:f32
+    pub modal_close_glyph:f32
+    pub modal_close_top:f32
+    pub modal_close_right:f32
+    pub modal_close_clearance:f32
+    pub modal_body_gap:f32
+    pub modal_body_inset:f32
+    pub modal_footer_gap:f32
+    pub modal_button_gap:f32
+    pub sheet_radius:f32
+    pub sheet_px:f32
+    pub sheet_py:f32
+    pub sheet_border:f32
+    pub sheet_bottom:f32
+    pub sheet_grabber:f32
+    pub sheet_knob_w:f32
+    pub sheet_knob_h:f32
+    pub sheet_caption_x:f32
+    pub sheet_caption_top:f32
+    pub sheet_caption_bottom:f32
+    pub sheet_row_px:f32
+    pub sheet_row_h:f32
+    pub sheet_row_gap:f32
+    pub sheet_list_after:f32
+    pub sheet_icon_gap:f32
     pub unit:f32
     pub radius:f32
     pub field_radius:f32
@@ -306,6 +354,12 @@ pub struct ThemeMetrics {
     pub section:ThemeType
     pub heading:ThemeType
     pub dialog_title:ThemeType
+    pub modal_heading:ThemeType
+    pub modal_subtitle:ThemeType
+    pub modal_body:ThemeType
+    pub sheet_title:ThemeType
+    pub sheet_action:ThemeType
+    pub menu_label:ThemeType
     pub text_xs:ThemeType
     pub text_sm:ThemeType
     pub text_base:ThemeType
@@ -333,7 +387,14 @@ pub struct ThemeMetrics {
     pub medium_form_select:ThemeType
 }
 
+@derive(Copy)
+pub struct ThemeShadow {pub dy:f32,pub blur:f32,pub alpha:f32}
+
+@derive(Copy)
+pub struct ThemeEffects {pub modal:ThemeShadow,pub popover:ThemeShadow,pub sheet:ThemeShadow}
+
 pub struct ThemeDefaults {
+    pub effects:ThemeEffects
     pub paint:ThemePaint
     pub metrics:ThemeMetrics
     pub lines:(f64,f64,f64)
@@ -414,13 +475,19 @@ priv fn css_paint_0() -> ThemePaint {
         m_glass_surface:0x1B1B20FFu32
         m_glass_card_surface:0x1B1B20FFu32
         m_glass_border:0xFAFAFA17u32
-        m_sheet_surface:0x121216FFu32
         m_list_row_surface:0x1B1B20FFu32
         focus_pointer:0x00000000u32
         focus_ring:0xFAFAFA4Du32
         right_panel:0x121218FFu32
         right_panel_border:0x00000000u32
         modal_backdrop:0x00000099u32
+        m_sheet_surface:0x121217FFu32
+        sheet_backdrop:0x0000008Au32
+        sheet_edge:0x00000000u32
+        sheet_handle:0xFAFAFA2Eu32
+        sheet_hover:0xFAFAFA0Du32
+        sheet_active:0xFAFAFA16u32
+        modal_close:0xB2B6BAFFu32
         modal_muted:0xB2B6BAFFu32
         dialog_icon_default_bg:0x242429FFu32
         dialog_icon_default_fg:0xFAFAFAFFu32
@@ -568,13 +635,19 @@ priv fn css_paint_1() -> ThemePaint {
         m_glass_surface:0xE7E7E9FFu32
         m_glass_card_surface:0xE7E7E9FFu32
         m_glass_border:0x18181B17u32
-        m_sheet_surface:0xFBFCFDFFu32
         m_list_row_surface:0xE7E7E9FFu32
         focus_pointer:0x00000000u32
         focus_ring:0x18181B4Du32
         right_panel:0xECECEFFFu32
         right_panel_border:0x18181B14u32
         modal_backdrop:0x00000080u32
+        m_sheet_surface:0xECECEFFFu32
+        sheet_backdrop:0x0000003Du32
+        sheet_edge:0x18181B14u32
+        sheet_handle:0x18181B2Eu32
+        sheet_hover:0x18181B0Bu32
+        sheet_active:0x18181B12u32
+        modal_close:0x54545AFFu32
         modal_muted:0x54545AFFu32
         dialog_icon_default_bg:0xD0D1D3FFu32
         dialog_icon_default_fg:0x18181BFFu32
@@ -722,13 +795,19 @@ priv fn css_paint_2() -> ThemePaint {
         m_glass_surface:0x1C1C1EDBu32
         m_glass_card_surface:0x1C1C1EEDu32
         m_glass_border:0xFAFAFA14u32
-        m_sheet_surface:0x121216FFu32
         m_list_row_surface:0x1B1B20FFu32
         focus_pointer:0x00000000u32
         focus_ring:0xFAFAFA4Du32
         right_panel:0x121218FFu32
         right_panel_border:0x00000000u32
         modal_backdrop:0x121216FFu32
+        m_sheet_surface:0x121217FFu32
+        sheet_backdrop:0x0000008Au32
+        sheet_edge:0x00000000u32
+        sheet_handle:0xFAFAFA2Eu32
+        sheet_hover:0xFAFAFA0Du32
+        sheet_active:0xFAFAFA16u32
+        modal_close:0xB2B6BAFFu32
         modal_muted:0xB2B6BAFFu32
         dialog_icon_default_bg:0x242429FFu32
         dialog_icon_default_fg:0xFAFAFAFFu32
@@ -876,13 +955,19 @@ priv fn css_paint_3() -> ThemePaint {
         m_glass_surface:0xFAFAFBE0u32
         m_glass_card_surface:0xFAFAFBF0u32
         m_glass_border:0x18181B13u32
-        m_sheet_surface:0xFBFCFDFFu32
         m_list_row_surface:0xE7E7E9FFu32
         focus_pointer:0x00000000u32
         focus_ring:0x18181B4Du32
         right_panel:0xECECEFFFu32
         right_panel_border:0x18181B14u32
         modal_backdrop:0xFBFCFDFFu32
+        m_sheet_surface:0xECECEFFFu32
+        sheet_backdrop:0x0000003Du32
+        sheet_edge:0x18181B14u32
+        sheet_handle:0x18181B2Eu32
+        sheet_hover:0x18181B0Bu32
+        sheet_active:0x18181B12u32
+        modal_close:0x54545AFFu32
         modal_muted:0x54545AFFu32
         dialog_icon_default_bg:0xD0D1D3FFu32
         dialog_icon_default_fg:0x18181BFFu32
@@ -1001,6 +1086,48 @@ priv fn css_metrics_0() -> ThemeMetrics {
         card_border:1.0
         modal_radius:11.2
         modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:28.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:560.0
+        confirm_max_px:440.0
+        modal_px:24.0
+        modal_py:24.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:6.0
+        modal_close_side:28.0
+        modal_close_glyph:16.0
+        modal_close_top:16.0
+        modal_close_right:16.0
+        modal_close_clearance:36.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
         unit:4.0
         radius:2.0
         field_radius:4.0
@@ -1096,6 +1223,12 @@ priv fn css_metrics_0() -> ThemeMetrics {
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
         heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
         dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
         text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -1170,6 +1303,48 @@ priv fn css_metrics_1() -> ThemeMetrics {
         card_border:1.0
         modal_radius:11.2
         modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:28.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:560.0
+        confirm_max_px:440.0
+        modal_px:24.0
+        modal_py:24.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:6.0
+        modal_close_side:28.0
+        modal_close_glyph:16.0
+        modal_close_top:16.0
+        modal_close_right:16.0
+        modal_close_clearance:36.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
         unit:4.0
         radius:2.0
         field_radius:4.0
@@ -1265,6 +1440,12 @@ priv fn css_metrics_1() -> ThemeMetrics {
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
         heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
         dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
         text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -1339,6 +1520,48 @@ priv fn css_metrics_2() -> ThemeMetrics {
         card_border:1.0
         modal_radius:11.2
         modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:28.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:560.0
+        confirm_max_px:440.0
+        modal_px:24.0
+        modal_py:24.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:6.0
+        modal_close_side:28.0
+        modal_close_glyph:16.0
+        modal_close_top:16.0
+        modal_close_right:16.0
+        modal_close_clearance:36.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
         unit:4.0
         radius:2.0
         field_radius:4.0
@@ -1434,6 +1657,12 @@ priv fn css_metrics_2() -> ThemeMetrics {
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
         heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
         dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
         text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -1508,6 +1737,48 @@ priv fn css_metrics_3() -> ThemeMetrics {
         card_border:1.0
         modal_radius:0.0
         modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:44.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:0.0
+        confirm_max_px:0.0
+        modal_px:11.2
+        modal_py:12.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:9999.0
+        modal_close_side:36.0
+        modal_close_glyph:16.0
+        modal_close_top:10.0
+        modal_close_right:11.2
+        modal_close_clearance:44.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
         unit:4.0
         radius:2.0
         field_radius:4.0
@@ -1603,6 +1874,12 @@ priv fn css_metrics_3() -> ThemeMetrics {
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
         heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
         dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
         text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -1677,6 +1954,48 @@ priv fn css_metrics_4() -> ThemeMetrics {
         card_border:1.0
         modal_radius:0.0
         modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:44.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:0.0
+        confirm_max_px:0.0
+        modal_px:11.2
+        modal_py:12.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:9999.0
+        modal_close_side:36.0
+        modal_close_glyph:16.0
+        modal_close_top:10.0
+        modal_close_right:11.2
+        modal_close_clearance:44.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
         unit:4.0
         radius:2.0
         field_radius:4.0
@@ -1772,6 +2091,12 @@ priv fn css_metrics_4() -> ThemeMetrics {
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
         heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
         dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
         text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -1846,6 +2171,48 @@ priv fn css_metrics_5() -> ThemeMetrics {
         card_border:1.0
         modal_radius:0.0
         modal_radius_base:11.2
+        popover_radius:8.0
+        menu_inset:6.0
+        menu_height:44.0
+        menu_radius:4.0
+        menu_label_baseline:-0.57031
+        menu_px:8.0
+        menu_gap:8.0
+        modal_max_px:0.0
+        confirm_max_px:0.0
+        modal_px:11.2
+        modal_py:12.0
+        modal_header_gap:12.0
+        modal_subtitle_gap:4.0
+        modal_icon_radius:6.0
+        modal_icon_side:40.0
+        modal_icon_glyph:20.0
+        modal_close_radius:9999.0
+        modal_close_side:36.0
+        modal_close_glyph:16.0
+        modal_close_top:10.0
+        modal_close_right:11.2
+        modal_close_clearance:44.0
+        modal_body_gap:16.0
+        modal_body_inset:3.0
+        modal_footer_gap:20.0
+        modal_button_gap:8.0
+        sheet_radius:20.0
+        sheet_px:12.0
+        sheet_py:6.0
+        sheet_border:1.0
+        sheet_bottom:0.0
+        sheet_grabber:20.0
+        sheet_knob_w:32.0
+        sheet_knob_h:3.51562
+        sheet_caption_x:24.0
+        sheet_caption_top:2.0
+        sheet_caption_bottom:10.0
+        sheet_row_px:12.0
+        sheet_row_h:44.0
+        sheet_row_gap:2.0
+        sheet_list_after:6.0
+        sheet_icon_gap:10.0
         unit:4.0
         radius:2.0
         field_radius:4.0
@@ -1941,6 +2308,12 @@ priv fn css_metrics_5() -> ThemeMetrics {
         section:ThemeType {size:10.0,line_height:15.0,tracking:0.5,weight:600}
         heading:ThemeType {size:12.0,line_height:16.0,tracking:1.44,weight:600}
         dialog_title:ThemeType {size:18.0,line_height:28.0,tracking:0.0,weight:600}
+        modal_heading:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:500}
+        modal_subtitle:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
+        modal_body:ThemeType {size:14.0,line_height:20.02,tracking:0.0,weight:400}
+        sheet_title:ThemeType {size:15.0,line_height:22.5,tracking:-0.15,weight:600}
+        sheet_action:ThemeType {size:14.0,line_height:21.0,tracking:0.0,weight:400}
+        menu_label:ThemeType {size:12.0,line_height:17.1429,tracking:0.0,weight:500}
         text_xs:ThemeType {size:12.0,line_height:16.0,tracking:0.0,weight:400}
         text_sm:ThemeType {size:14.0,line_height:20.0,tracking:0.0,weight:400}
         text_base:ThemeType {size:16.0,line_height:24.0,tracking:0.0,weight:400}
@@ -2065,7 +2438,7 @@ pub fn theme_defaults(surface:ThemeSurface,dark:bool,density:str,contrast:u64) -
     let paint=theme_paint(surface,dark)
     let lines=css_hairlines(contrast)
     paint.apply_hairlines(lines)
-    ThemeDefaults {paint:move paint,metrics:theme_metrics(surface,density),lines}
+    ThemeDefaults {paint:move paint,effects:theme_effects(surface,dark),metrics:theme_metrics(surface,density),lines}
 }
 
 pub fn ThemePaint.apply_hairlines(mut p:ThemePaint,lines:(f64,f64,f64)) {
@@ -2124,6 +2497,46 @@ pub fn control_metrics(surface:ThemeSurface,width:f32,density:str) -> ThemeMetri
         m.form_select=m.narrow_form_select
     }
     m
+}
+
+priv fn css_effects_0() -> ThemeEffects {
+    ThemeEffects {
+        popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
+        modal:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
+        sheet:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+    }
+}
+
+priv fn css_effects_1() -> ThemeEffects {
+    ThemeEffects {
+        popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
+        modal:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
+        sheet:ThemeShadow {dy:-10.0,blur:30.0,alpha:0.07843}
+    }
+}
+
+priv fn css_effects_2() -> ThemeEffects {
+    ThemeEffects {
+        popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
+        modal:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+        sheet:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+    }
+}
+
+priv fn css_effects_3() -> ThemeEffects {
+    ThemeEffects {
+        popover:ThemeShadow {dy:20.0,blur:60.0,alpha:0.2}
+        modal:ThemeShadow {dy:0.0,blur:0.0,alpha:0.0}
+        sheet:ThemeShadow {dy:-10.0,blur:30.0,alpha:0.07843}
+    }
+}
+
+pub fn theme_effects(surface:ThemeSurface,dark:bool) -> ThemeEffects {
+    match surface {
+        .Electron=>if dark {css_effects_0()} else {css_effects_1()}
+        .DesktopPwa=>if dark {css_effects_0()} else {css_effects_1()}
+        .MobilePwa=>if dark {css_effects_2()} else {css_effects_3()}
+    }
 }
 
 pub fn profile_avatar_palette() -> Vec<str> {

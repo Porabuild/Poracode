@@ -30,6 +30,10 @@ class InventoryTest(unittest.TestCase):
             source = f"hero.{control}(mut v,"
             self.assertEqual(len(list(parity.audit_ui_tokens("view.blood", source, "view"))), 1)
             self.assertEqual(list(parity.audit_ui_tokens("controls.blood", source, "controls")), [])
+        for kind in ("popover","hover_card","modal","alert_dialog","drawer"):
+            call=f"hero.{kind}(mut v,"
+            self.assertEqual(len(list(parity.audit_ui_tokens("view.blood",call,"view"))),1)
+            self.assertEqual(list(parity.audit_ui_tokens("panels.blood",call,"panels")),[])
         marked = "// UPSTREAM" + "(bloodheroui/panel-geometry): keep it shared"
         self.assertEqual(list(parity.audit_ui_tokens("panels.blood", marked, "panels")), [])
         self.assertEqual(len(list(parity.audit_ui_tokens("page.blood", marked, "page"))), 1)

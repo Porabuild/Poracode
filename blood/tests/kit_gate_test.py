@@ -13,6 +13,7 @@ class KitGateTest(unittest.TestCase):
         self.registry = {key: {"main":[] if key in {"kit-tokens","kit-surfaces"} else ["Action"]}
                          for key in kit.SCENES}
         self.registry["kit-overlays"]["confirm"] = ["Approve","Cancel"]
+        self.registry["kit-overlays"].update(menu=["Alpha","Beta","Gamma"],hover=[])
         self.registry["kit-chrome"]["icons"] = []
         sample = {"center":[85]*3,"arms":[[85]*3 for _ in range(4)],"widths":[1.5,1.75,2,2.5,3,4]}
         ink = {"equalInk":True,"distinct":True,"colorDelta":1,"maxWidthError":0.2,"reference":sample,"blood":copy.deepcopy(sample)}
@@ -25,10 +26,10 @@ class KitGateTest(unittest.TestCase):
 
     def test_reference_roles_keep_independent_browser_and_native_pairs(self):
         kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
-        self.assertEqual(len(self.snapshot["comparisons"]),80)
+        self.assertEqual(len(self.snapshot["comparisons"]),100)
         rows=self.snapshot["comparisons"]
-        self.assertEqual(sum(row["dpr"]==3 for row in rows),32)
-        self.assertEqual(sum(row["key"].endswith("/metal") for row in rows),16)
+        self.assertEqual(sum(row["dpr"]==3 for row in rows),40)
+        self.assertEqual(sum(row["key"].endswith("/metal") for row in rows),20)
         self.assertTrue(all("/mobile-pwa/" in row["key"] for row in rows if row["dpr"]==3))
 
     def test_absence_or_duplicate_cannot_stand_in_for_another_platform(self):
@@ -86,6 +87,51 @@ class KitGateTest(unittest.TestCase):
         self.registry["kit-chrome"].pop("icons")
         with self.assertRaisesRegex(ValueError,"icon coverage"):
             kit.verify_receipt_data(self.snapshot,self.registry,"inputs")
+
+    def test_tolerant_edge_cannot_authorize_changed_images_controls_or_other_profiles(self):
+        item=kit.read(kit.ROOT/"tests/kit/reviewed-edge.json")
+        key=item["key"]
+        kit.verified_edge(item,key,0.99658)
+        with self.assertRaises(ValueError):
+            kit.verified_edge(item,key.replace("webgpu","canvas"),0.99658)
+        with self.assertRaises(ValueError):
+            kit.verified_edge(item,key,0.995)
+        for k,v in (("candidate","bad"),("reference","bad"),("profile","strict-ui"),
+                    ("box",{**item["box"],"w":2}),("box",{**item["box"],"kind":"MISSING"})):
+            with self.subTest(field=k),self.assertRaises(ValueError):
+                kit.verified_edge({**item,k:v},key,0.998)
+
+    def test_compact_sheet_source_diagnostics_preserve_disabled_and_mouse_guards(self):
+        import json
+        import tempfile
+        prefix=b"\x89PNG\r\n\x1a\n"+bytes(4)+b"IHDR"+bytes([0,0,0,1,0,0,0,1])
+        failures={"PRESS_DISTINCT_FROM_HOVER","DISABLED_SILENCE"}
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)/"menu/mobile-pwa"
+            folder.mkdir(parents=True)
+            record={"source":"ref","referenceIssue":"compact-disabled-sheet-hover"}
+            verify=lambda:kit.verify_unchanged_response(folder,"kit-overlays","Beta",failures,record,folder/"rest.png")
+            for name in ("rest","hover","pressed","disabled-hover","disabled-click"):
+                (folder/(name+".png")).write_bytes(prefix)
+            proof={"label":"Beta","opacity":0.45,"disabled":True,"hover":True,"isSheet":True,"focusable":False}
+            (folder/"sheet-hover.json").write_text(json.dumps(proof))
+            (folder/"states-summary.json").write_text(json.dumps({"checks":[
+                {"check":"DISABLED_SILENCE","inside_px":100,"outside_px":0,"ring_px":0}]}))
+            verify()
+            (folder/"disabled-click.png").write_bytes(prefix+b"changed")
+            with self.assertRaises(ValueError):
+                verify()
+            (folder/"disabled-click.png").write_bytes(prefix)
+            (folder/"sheet-hover.json").write_text(json.dumps({**proof,"disabled":False}))
+            with self.assertRaises(ValueError):
+                verify()
+            (folder/"sheet-hover.json").write_text(json.dumps(proof))
+            for failure in ("MOUSE_FOCUS_RING_LEAK","KEYBOARD_FOCUS_VISIBLE"):
+                with self.assertRaises(ValueError):
+                    kit.original_response("kit-overlays","Beta",failures|{failure})
+            record["source"]="blood"
+            with self.assertRaises(ValueError):
+                verify()
 
     def test_interactions_are_required_per_owner(self):
         for field in ("stateChecks","comparedControls"):

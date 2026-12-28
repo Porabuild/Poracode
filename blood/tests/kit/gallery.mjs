@@ -58,6 +58,7 @@ export async function publishIndex() {
     const scene = data.scene;
     const pass = data.visualExit === 0 && data.stateExit === 0 && !data.unknownReferenceFailure;
     const name = [
+      data.reviewedEdge?.reason,
       data.variant === "main" ? "" : data.variant,
       data.surface,
       data.theme,

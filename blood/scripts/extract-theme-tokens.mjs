@@ -206,7 +206,6 @@ function extract({ display, theme, densities: steps, assets }) {
     ["m-glass-surface", "composer-surface"],
     ["m-glass-card-surface", "content-surface-fill"],
     ["m-glass-border", "hairline"],
-    ["m-sheet-surface", "overlay"],
     ["m-list-row-surface", "content-surface-fill"],
   ])
     color[name] = rootStyle.getPropertyValue("--" + name).trim() ? token(name) : color[fallback];
@@ -220,7 +219,56 @@ function extract({ display, theme, densities: steps, assets }) {
   const shade = element("div", "modal__backdrop modal__backdrop--opaque");
   color["modal-backdrop"] = paint(getComputedStyle(shade).backgroundColor);
   const container = element("div", "modal__container", shade);
-  const modal = element("div", "modal__dialog", container);
+  const modal = element(
+    "div",
+    "modal__dialog modal__dialog--scroll-inside modal__dialog--lg max-w-[560px]",
+    container,
+  );
+  const close = element("button", "close-button close-button--default modal__close-trigger", modal);
+  const closeGlyph = element("span", "size-4", close);
+  const header = element("div", "modal__header", modal);
+  header.setAttribute("data-direct-modal-icon", "");
+  const leading = element("span", "modal__icon bg-default text-foreground", header);
+  element("span", "size-5", leading);
+  const title = element("h2", "modal__heading", header);
+  const subtitle = element("p", "text-xs text-muted", header);
+  const body = element("div", "modal__body modal__body--scroll-inside flex flex-col gap-3", modal);
+  const footer = element("div", "modal__footer", modal);
+  const confirm = element(
+    "div",
+    "alert-dialog__dialog alert-dialog__dialog--md max-w-[440px]",
+    container,
+  );
+  const popover = element("section", "poracode-popover-surface");
+  const listbox = element("div", "popover__dialog overflow-hidden", popover);
+  const list = element(
+    "div",
+    "list-box list-box--default poracode-menu max-h-60 overflow-y-auto",
+    listbox,
+  );
+  const option = element(
+    "div",
+    "list-box-item list-box-item--default focus-visible:outline-none",
+    list,
+  );
+  option.setAttribute("data-slot", "list-box-item");
+  const optionText = element("label", "label min-w-0 flex-1 truncate", option);
+  optionText.setAttribute("data-slot", "label");
+  const backdrop = element("div", "modal__backdrop modal__backdrop--opaque m-sheet-backdrop");
+  backdrop.setAttribute("data-entered", "");
+  const sheet = element("div", "m-sheet", backdrop);
+  const grabber = element("div", "m-sheet-grabber", sheet);
+  const grabberBar = element("span", "", grabber);
+  const sheetTitle = element("div", "m-sheet-head", sheet);
+  const sheetList = element("div", "m-sheet-list", sheet);
+  const sheetItem = element("button", "m-sheet-action", sheetList);
+  color["m-sheet-surface"] = paint(getComputedStyle(sheet).backgroundColor);
+  color["sheet-backdrop"] = paint(getComputedStyle(backdrop).backgroundColor);
+  color["sheet-edge"] = paint(getComputedStyle(sheet).borderTopColor);
+  color["sheet-handle"] = paint(getComputedStyle(grabberBar).backgroundColor);
+  color["sheet-hover"] = token("row-hover", sheet);
+  color["sheet-active"] = token("row-active", sheet);
+  color["modal-close"] = paint(getComputedStyle(close).color);
   color["modal-muted"] = token("muted", modal);
   for (const tone of ["default", "accent", "danger", "warning", "success"]) {
     const icon = element("span", "alert-dialog__icon alert-dialog__icon--" + tone, modal);
@@ -241,6 +289,25 @@ function extract({ display, theme, densities: steps, assets }) {
     measure.style.fontSize = cssVar(name);
     return px(getComputedStyle(measure).fontSize);
   }
+  // Tailwind prepends transparent shadow layers. Assert that the
+  // authored shadow fits the native one-layer, black, zero-spread API.
+  function shadow(node, role) {
+    const value = getComputedStyle(node).boxShadow;
+    const painted = [];
+    for (const layer of value.split(/, (?=rgba?\(|color\(|okl)/u)) {
+      if (layer === "none") continue;
+      const parts = /^(.+\)) (-?[.\d]+px) (-?[.\d]+px) ([.\d]+px) (-?[.\d]+px)$/u.exec(layer);
+      if (!parts) throw Error("Unsupported layer on " + role + " " + layer);
+      const ink = rgb(parts[1]);
+      if (ink.alpha === 0) continue;
+      if (px(parts[2]) !== 0 || px(parts[5]) !== 0 || !ink.color.startsWith("000000"))
+        throw Error("Unrepresentable shadow on " + role + " " + layer);
+      painted.push({ dy: px(parts[3]), blur: px(parts[4]), alpha: ink.alpha });
+    }
+    if (painted.length > 1) throw Error("New shadow stack on " + role);
+    const layer = painted[0] ?? { dy: 0, blur: 0, alpha: 0 };
+    return layer;
+  }
   const settings = element("div", compact ? "m-settings__body" : "");
   const group = element("div", "settings-group content-surface-group", settings);
   const row = element("div", "settings-row flex items-center justify-between gap-4", group);
@@ -260,6 +327,25 @@ function extract({ display, theme, densities: steps, assets }) {
   );
   const live = window.rendererAppearance.mountControls(element("div"));
   const { buttons: controls, switchNode, track, thumb, ghost, danger, picker } = live;
+  // Chromium snaps the inline baseline before centering a flex item.
+  // Read its real offset from the line box, independent of the label.
+  const baseline = (el) => {
+    const marker = document.createElement("span");
+    marker.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+    const line = document.createElement("span");
+    line.style.cssText =
+      "display:block;position:absolute;top:0;left:0;padding:0;line-height:inherit;white-space:nowrap";
+    line.append("Hg", marker);
+    el.append(line);
+    const css = getComputedStyle(el);
+    const box = line.getBoundingClientRect();
+    const context = document.createElement("canvas").getContext("2d");
+    context.font = css.fontWeight + " " + css.fontSize + " " + css.fontFamily;
+    const glyphs = context.measureText("Hg");
+    const offset = marker.getBoundingClientRect().y - box.y - box.height / 2;
+    line.remove();
+    return offset - Math.floor((glyphs.fontBoundingBoxAscent - glyphs.fontBoundingBoxDescent) / 2);
+  };
   const type = (node) => {
     if (!node.hasChildNodes() && !node.matches("input,textarea")) node.textContent = "Ab";
     const computed = getComputedStyle(node);
@@ -274,7 +360,19 @@ function extract({ display, theme, densities: steps, assets }) {
       weight: Number(computed.fontWeight),
     };
   };
-  const textSamples = { label, description: desc, section, heading, dialog_title: dialogTitle };
+  const textSamples = {
+    label,
+    description: desc,
+    section,
+    heading,
+    dialog_title: dialogTitle,
+    modal_heading: title,
+    modal_subtitle: subtitle,
+    modal_body: body,
+    sheet_title: sheetTitle,
+    sheet_action: sheetItem,
+    menu_label: optionText,
+  };
   for (const size of ["xs", "sm", "base", "lg", "xl", "2xl"])
     textSamples["text_" + size] = element("p", "text-" + size);
   const settingsSection = element("div", "flex flex-col gap-[var(--settings-section-gap,1.25rem)]");
@@ -379,6 +477,48 @@ function extract({ display, theme, densities: steps, assets }) {
       card_border: px(getComputedStyle(group).borderTopWidth),
       modal_radius: px(getComputedStyle(modal).borderTopLeftRadius),
       modal_radius_base: length("poracode-modal-radius"),
+      popover_radius: px(getComputedStyle(popover).borderTopLeftRadius),
+      menu_inset: px(getComputedStyle(listbox).paddingLeft),
+      menu_height: px(getComputedStyle(option).minHeight),
+      menu_radius: px(getComputedStyle(option).borderTopLeftRadius),
+      menu_label_baseline: baseline(optionText),
+      menu_px: px(getComputedStyle(option).paddingLeft),
+      menu_gap: px(getComputedStyle(option).columnGap),
+      modal_max_px: compact ? 0 : px(getComputedStyle(modal).maxWidth),
+      confirm_max_px: compact ? 0 : px(getComputedStyle(confirm).maxWidth),
+      modal_px: px(getComputedStyle(modal).paddingLeft),
+      modal_py: px(getComputedStyle(modal).paddingTop),
+      modal_header_gap: px(getComputedStyle(header).columnGap),
+      modal_subtitle_gap: px(getComputedStyle(header).rowGap),
+      modal_icon_radius: px(getComputedStyle(leading).borderTopLeftRadius),
+      modal_icon_side: px(getComputedStyle(leading).width),
+      modal_icon_glyph: px(getComputedStyle(leading.firstChild).width),
+      modal_close_radius: px(getComputedStyle(close).borderTopLeftRadius),
+      modal_close_side: px(getComputedStyle(close).width),
+      modal_close_glyph: px(getComputedStyle(closeGlyph).width),
+      modal_close_top: px(getComputedStyle(close).top),
+      modal_close_right: px(getComputedStyle(close).right),
+      modal_close_clearance: px(getComputedStyle(header).paddingRight),
+      modal_body_gap: px(getComputedStyle(body).marginTop),
+      modal_body_inset: px(getComputedStyle(body).paddingTop),
+      modal_footer_gap: px(getComputedStyle(footer).marginTop),
+      modal_button_gap: px(getComputedStyle(footer).columnGap),
+      sheet_radius: px(getComputedStyle(sheet).borderTopLeftRadius),
+      sheet_px: px(getComputedStyle(sheet).paddingLeft),
+      sheet_py: px(getComputedStyle(sheet).paddingTop),
+      sheet_border: px(getComputedStyle(sheet).borderTopWidth),
+      sheet_bottom: px(getComputedStyle(sheet).paddingBottom),
+      sheet_grabber: px(getComputedStyle(grabber).height),
+      sheet_knob_w: px(getComputedStyle(grabberBar).width),
+      sheet_knob_h: px(getComputedStyle(grabberBar).height),
+      sheet_caption_x: px(getComputedStyle(sheetTitle).paddingLeft),
+      sheet_caption_top: px(getComputedStyle(sheetTitle).paddingTop),
+      sheet_caption_bottom: px(getComputedStyle(sheetTitle).paddingBottom),
+      sheet_row_px: px(getComputedStyle(sheetItem).paddingLeft),
+      sheet_row_h: px(getComputedStyle(sheetItem).minHeight),
+      sheet_row_gap: px(getComputedStyle(sheetList).rowGap),
+      sheet_list_after: px(getComputedStyle(sheetList, "::after").flexBasis),
+      sheet_icon_gap: px(getComputedStyle(sheetItem).columnGap),
       unit: length("spacing"),
       radius: length("radius"),
       field_radius: length("field-radius"),
@@ -451,7 +591,12 @@ function extract({ display, theme, densities: steps, assets }) {
     );
   }
   live.unmount();
-  return { color, containers, contrast, avatars, series };
+  const effects = {
+    popover: shadow(popover, "popover"),
+    modal: shadow(modal, "modal"),
+    sheet: shadow(sheet, "sheet"),
+  };
+  return { color, containers, contrast, avatars, series, effects };
 }
 
 function responsiveControl(key) {
@@ -624,7 +769,14 @@ export function bloodSource(rows) {
     ...Object.keys(types).map((k) => "    pub " + k + ":ThemeType"),
     "}",
     "",
+    "@derive(Copy)",
+    "pub struct ThemeShadow {pub dy:f32,pub blur:f32,pub alpha:f32}",
+    "",
+    "@derive(Copy)",
+    "pub struct ThemeEffects {pub modal:ThemeShadow,pub popover:ThemeShadow,pub sheet:ThemeShadow}",
+    "",
     "pub struct ThemeDefaults {",
+    "    pub effects:ThemeEffects",
     "    pub paint:ThemePaint",
     "    pub metrics:ThemeMetrics",
     "    pub lines:(f64,f64,f64)",
@@ -724,7 +876,7 @@ export function bloodSource(rows) {
     "    let paint=theme_paint(surface,dark)",
     "    let lines=css_hairlines(contrast)",
     "    paint.apply_hairlines(lines)",
-    "    ThemeDefaults {paint:move paint,metrics:theme_metrics(surface,density),lines}",
+    "    ThemeDefaults {paint:move paint,effects:theme_effects(surface,dark),metrics:theme_metrics(surface,density),lines}",
     "}",
     "",
     "pub fn ThemePaint.apply_hairlines(mut p:ThemePaint,lines:(f64,f64,f64)) {",
@@ -751,6 +903,41 @@ export function bloodSource(rows) {
     "}",
     "",
   );
+  const shadows = unique(rows.map((row) => row.effects));
+  for (const [i, effect] of shadows.items.entries()) {
+    lines.push("priv fn css_effects_" + i + "() -> ThemeEffects {", "    ThemeEffects {");
+    for (const [role, item] of Object.entries(effect)) {
+      lines.push(
+        "        " +
+          role +
+          ":ThemeShadow {dy:" +
+          float(item.dy) +
+          ",blur:" +
+          float(item.blur) +
+          ",alpha:" +
+          float(item.alpha) +
+          "}",
+      );
+    }
+    lines.push("    }", "}", "");
+  }
+  lines.push(
+    "pub fn theme_effects(surface:ThemeSurface,dark:bool) -> ThemeEffects {",
+    "    match surface {",
+  );
+  for (const [idx, display] of displays.entries()) {
+    const [dark, light] = shadows.index.slice(idx * 2, idx * 2 + 2);
+    lines.push(
+      "        ." +
+        display +
+        "=>if dark {css_effects_" +
+        dark +
+        "()} else {css_effects_" +
+        light +
+        "()}",
+    );
+  }
+  lines.push("    }", "}", "");
   const { avatars, series } = rows[0];
   lines.push(
     "pub fn profile_avatar_palette() -> Vec<str> {",

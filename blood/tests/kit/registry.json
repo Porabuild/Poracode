@@ -35,5 +35,11 @@
   },
   "kit-chrome": {
     "icons": []
+  },
+  "kit-overlays": {
+    "main": ["Close", "Cancel", "Create"],
+    "confirm": ["Cancel", "Remove"],
+    "menu": ["Alpha", "Beta", "Gamma"],
+    "hover": []
   }
 }

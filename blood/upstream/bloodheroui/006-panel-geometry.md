@@ -20,11 +20,11 @@ Expose a header slot, explicit body extent, safe-area policy, sheet grip and ful
 
 ## Patch exercise
 
-The [patch](006-panel-geometry.patch) keeps the common barrier, readout, Escape route and focus owner. `custom_header` supplies an application header as the first body slot. The existing bottom drawer supplies the grip. Use a central dialog with a 480px height at 1280×800. At 390×844 the full-viewport variant must occupy [0,0,390,844] with no radius and with content above the safe area.
+The [patch](006-panel-geometry.patch) keeps the common barrier, readout, Escape route and focus owner. `custom_header` supplies an application header as the first body slot. The existing bottom drawer supplies the grip. Opting into the existing height field avoids storing a second optional dimension when the shadow proposal also applies. Use a central dialog with a 480px height at 1280×800. At 390×844 the full-viewport variant must occupy [0,0,390,844] with no radius and with content above the safe area.
 
 ```blood
-let spec=hero.Panel {exact_height:.Some(480.0),full_viewport:compact,
-    safe_area:ui.Insets {bottom:34.0},header_gap:12.0,header_icon:.Some(.Settings)}
+let spec=hero.Panel {fixed_height:true,height:480.0,full_viewport:compact,
+    safe_bottom:34.0,header_gap:12.0,header_icon:.Some(.Settings)}
 hero.modal(mut v,"prefs","Settings",t,spec,.Close) {mut v=>body(mut v)}
 ```
 
@@ -34,7 +34,7 @@ Apply patches 002 through 007 together on a disposable v0.2.0 checkout. Copy [th
 
 <!-- sites -->
 
-- [`packages/ui_app/dialog_controls.blood`](../../packages/ui_app/dialog_controls.blood) — dialog_heading aligns the custom title row by correcting the panel padding.
+- [`packages/ui_app/dialog_controls.blood`](../../packages/ui_app/dialog_controls.blood) — dialog_heading keeps the icon row, optional description, and independently inset close control aligned.
 - [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — compact_panel implements the common compact dialog, media and bottom-sheet policies.
 - [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — fit_dialog_height reserves a stable body for scrolling editors, reviews and clone progress.
 

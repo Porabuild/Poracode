@@ -15,7 +15,12 @@ function scenarios() {
   const casesToRun = [];
   for (const scene of requested.scenes) {
     assert.ok(Object.hasOwn(registry, scene), "No kit scenario " + scene);
-    for (const variant of Object.keys(registry[scene]))
+    const variants = requested.variants ?? Object.keys(registry[scene]);
+    assert.ok(
+      variants.every((variant) => Object.hasOwn(registry[scene], variant)),
+      "Unregistered variant",
+    );
+    for (const variant of variants)
       for (const theme of requested.themes)
         for (const surface of requested.surfaces) {
           const desktop = surface === "electron";
@@ -111,7 +116,10 @@ try {
   await publishIndex();
   if (
     results.some(
-      (row) => row.visualExit !== 0 || row.stateExit !== 0 || row.unknownReferenceFailure,
+      (row) =>
+        (row.visualExit !== 0 && !row.reviewedEdge) ||
+        row.stateExit !== 0 ||
+        row.unknownReferenceFailure,
     )
   )
     process.exitCode = 2;

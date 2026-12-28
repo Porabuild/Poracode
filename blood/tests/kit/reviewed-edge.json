@@ -1,0 +1,16 @@
+{
+  "key": "kit-overlays/confirm/mobile-pwa/dark/390x844/webgpu",
+  "profile": "render-tolerant",
+  "reference": "5ce34e4e6bfa496e5bade640afd0456df9d1bda26eccd87370da5d5f50fb6d1f",
+  "candidate": "a4149e711ca8201fd047028b7f527164769c9a3638518fc120dbcba457dc7299",
+  "box": {
+    "kind": "EXTRA",
+    "x": 153,
+    "y": 53,
+    "w": 1,
+    "h": 86,
+    "ref_px": 0,
+    "after_px": 86
+  },
+  "reason": "The danger tile is 40 CSS pixels wide. Its right edge covers one additional antialiased pixel column at 3×. The adjacent fill and background match. No control or icon is added."
+}

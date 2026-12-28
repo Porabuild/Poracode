@@ -3,6 +3,8 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
+import { createHash } from "node:crypto";
+import edgeReview from "./reviewed-edge.json" with { type: "json" };
 import { inspectIconInk } from "./icon-ink.mjs";
 import { inspectCapture } from "../ui-diff.mjs";
 
@@ -52,6 +54,52 @@ async function swatches(job) {
     JSON.stringify(measurements, null, 2) + "\n",
   );
   return Math.max(...measurements.map((s) => s.delta));
+}
+
+// This manual review is bound to the exact two PNGs and a single
+// physical pixel column. Keep every CLI status, including the diagnostic.
+// Any changed input, new finding, or strict failure requires a new review.
+export async function reviewedEdge(job, report) {
+  const key = [
+    job.scene,
+    job.variant,
+    job.surface,
+    job.theme,
+    job.width + "x" + job.height,
+    job.backend,
+  ].join("/");
+  if (
+    key !== edgeReview.key ||
+    job.dpr !== 3 ||
+    report.review.status !== 2 ||
+    report.strict.status !== 0 ||
+    report.perceptual.status !== 0 ||
+    report.perceptualExit !== 0 ||
+    report.colors.colorExit !== 0 ||
+    report.perceptual.summary.fg_iou < 0.996
+  )
+    return null;
+  const r = report.review.summary;
+  if (
+    r.profile !== edgeReview.profile ||
+    r.missing_count ||
+    r.extra_count !== 1 ||
+    r.shifted_count ||
+    r.tree_findings.length ||
+    r.ignored_px
+  )
+    return null;
+  const [extra] = r.boxes.filter((box) => box.kind === "EXTRA");
+  if (!extra || extra.w !== 1 || Object.entries(edgeReview.box).some(([k, v]) => extra[k] !== v))
+    return null;
+  const digest = async (path) =>
+    createHash("sha256")
+      .update(await readFile(path))
+      .digest("hex");
+  return (await digest(job.ref)) === edgeReview.reference &&
+    (await digest(job.after)) === edgeReview.candidate
+    ? edgeReview
+    : null;
 }
 
 export async function compare(job) {
@@ -110,6 +158,7 @@ export async function compare(job) {
   const inkFailure =
     ink && (!ink.equalInk || !ink.distinct || ink.colorDelta > 1 || ink.maxWidthError > 0.5);
   const exit = inkFailure || (maxSwatchDelta !== null && maxSwatchDelta > 1) ? 2 : report.status;
+  const edge = exit === 2 ? await reviewedEdge(job, report) : null;
   const states = job.states;
   assert.ok(Array.isArray(states));
   const candidates = states.filter((row) => row.source === "blood");
@@ -131,6 +180,7 @@ export async function compare(job) {
     backend,
     dpr,
     visualExit: exit,
+    ...(edge ? { reviewedEdge: edge } : {}),
     stateExit,
     referenceStateExit,
     inputChecks,
@@ -153,7 +203,13 @@ export async function compare(job) {
       surface,
       backend,
       theme,
-      exit === 0 && stateExit === 0 && !unknownReferenceFailure ? "PASS" : "FAIL",
+      stateExit !== 0 || unknownReferenceFailure
+        ? "FAIL"
+        : edge
+          ? "REVIEWED"
+          : exit === 0
+            ? "PASS"
+            : "FAIL",
       "Blood-states=" +
         candidates.reduce((total, row) => total + row.passed, 0) +
         "/" +

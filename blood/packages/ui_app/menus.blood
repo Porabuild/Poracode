@@ -191,9 +191,9 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
                     (s.composer.current.selection.effort.is_empty() && choice.efforts[i] == choice.preferred) }
                     else { surface.modes[i] == s.composer.current.selection.mode }
                 v.row_ix(i, ui.Box {}) { mut v =>
-                    action(mut v, "pick", label, label, t,
+                    action(mut v, "pick", label, label,menu_choice_theme(s,t,small),
                         ActionStyle {trailing:if selected {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0},
-                            active:small && selected,radius:8.0,toggle:if efforts && !small {.Some(selected)} else {.None},..row_style(small)},
+                            active:small && selected,radius:8.0,toggle:if efforts && !small {.Some(selected)} else {.None},..menu_row_style(s,small)},
                         if efforts { .Effort(i) } else { .Mode(i) })
                 }
             }
@@ -238,13 +238,14 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
                 let surface=s.connection.providers[slot.provider].surfaces[slot.surface]
                 if menu==.Effort {surface.choices[slot.choice].efforts.len()} else if menu==.Permissions {permission_rows(s,slot)} else {surface.modes.len()}
             } else {0u64}
-        let inset=70.0f32
+        let css=s.appearance_ui.css.metrics
+        let (inset,gap)=composer_sheet_insets(css)
         let wanted=if menu==.Models {v.height()} else {
-            let gaps=if menu==.Project || menu==.Permissions {2.0*rows.saturating_sub(1).to_f32()} else {0.0f32}
-            inset+std.f32.max(44.0,44.0*rows.to_f32())+gaps+(if menu==.Effort {27.0} else {0.0})
+            let gaps=if menu==.Project || menu==.Permissions {css.sheet_row_gap*rows.saturating_sub(1).to_f32()} else {0.0f32}
+            inset+std.f32.max(css.sheet_row_h,css.sheet_row_h*rows.to_f32())+gaps+(if menu==.Effort {27.0} else {0.0})
         }
         let sheet=std.f32.min(wanted,v.height()-12.0)
-        let panel=hero.Panel {height:sheet,padding:12.0,gap:10.0,dismiss_outside:true}
+        let panel=hero.Panel {height:sheet,padding:css.sheet_px,gap,dismiss_outside:true}
         compact_layer(s,mut v,"picker",s.catalog.text(if menu==.Models {"Select model"} else {title}),
             s.theme,panel,true,Msg.Dismiss) {mut v=>
                 choose_content(s,mut v,std.f32.max(sheet-(if menu==.Models {124.0} else {inset}),1.0))
@@ -253,7 +254,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
         let permissions=menu==.Permissions
         let wide=if permissions && selected is .Some(key) {permission_width(s,mut v,key)}
             else if menu==.Models {384.0f32} else if menu==.Project {224.0f32} else {176.0f32}
-        hero.popover(mut v, "picker", popover_theme(s,s.theme), hero.Popover {
+        app_popover(s,mut v, "picker", popover_theme(s,s.theme), hero.Popover {
             anchor, height, padding:if permissions {4.0} else {6.0}, offset: 8.0
             placement: if menu == .Project { .BottomEnd } else if permissions {.Top} else { .TopStart }
             width: wide

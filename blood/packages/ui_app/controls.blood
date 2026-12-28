@@ -8,6 +8,9 @@ pub struct ActionStyle {
     pub width: f32 = 0.0
     pub height: f32 = 32.0
     pub size: f32 = 12.0
+    pub line_height:f32=0.0
+    pub option:bool=false
+    pub baseline:f32=0.0
     pub glyph: f32 = 15.0
     pub trailing_size:f32=12.0
     pub stroke_width:f32=2.0
@@ -86,7 +89,7 @@ fn raw_icon_material(s:Model,t:hero.theme.Theme,options:IconOptions=IconOptions 
 /// Layout and material options shared by the toolbar, form pickers and
 /// regular text actions. The renderer applies one neutral primary scale.
 @derive(Copy, Eq)
-pub enum ButtonUse { Standard, Tight, Icon {options:IconOptions}, Field, Composer, Circle }
+pub enum ButtonUse { Standard, Tight, Icon {options:IconOptions}, Field, Composer, Circle, Dialog }
 
 /// Resolve the actual container. The same CSS wash can occur on a page,
 /// a card and a dialog in one frame. Do not mix in overlays from siblings.
@@ -208,7 +211,7 @@ priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
         } else {
             hover=hero.core.rgba32(p.ghost_button_bg_hover)
             down=hero.core.rgba32(p.ghost_button_bg_pressed)
-            ink=hero.core.rgba32(p.ghost_button_fg)
+            ink=if usage==.Dialog && spec.variant==.Ghost {t.muted} else {hero.core.rgba32(p.ghost_button_fg)}
         }
     } else if spec.variant==.Danger {
         fill=t.danger
@@ -389,6 +392,14 @@ pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.them
     action_with_leading(mut v,key,name,value,t,spec,move message) {mut _v=>()}
 }
 
+/// The semantic tree may elide unnamed visual wrappers. Resolve the
+/// actual parent from the frame, leaving ordinary toggle buttons alone.
+pub fn is_list_option(tree:ui.engine.Decl,id:ui.Id) -> bool {
+    let .Some(child)=tree.find(id) else {return false}
+    let parent=tree.parent[child.to_u64()].to_u64()
+    parent<child.to_u64() && tree.id[parent].child("option")==id
+}
+
 /// An owner-supplied icon shares the row's label, focus and press target.
 pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.theme.Theme,
     spec:ActionStyle,move message:Msg,leading:(mut ui.View<Msg>)->()) {
@@ -403,7 +414,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
     }
     v.stack(key, ui.Box { w: width, h: .Fixed(spec.height) }) { mut v =>
         let caption:view str=if spec.tab {value} else {name}
-        v.button_box("action", caption, .Fill, .Fill, v.style(style), move message)
+        v.button_box(if spec.option {"option"} else {"action"}, caption, .Fill, .Fill, v.style(style), move message)
         let flags=if spec.disabled { ui.DISABLED } else { 0u8 } | (if spec.expanded { ui.EXPANDED } else { 0u8 })
         if spec.toggle is .Some(on) {flags=flags|ui.SELECTABLE|(if on {ui.SELECTED} else {0u8})}
         if spec.tab && !spec.disabled && spec.toggle==.Some(true) {
@@ -423,9 +434,13 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
             if spec.label {
                 let style = ui.Style {
                     font: ui.Font { size_pt: spec.size, face: spec.face, explicit_face: true }
-                    color: .Some(hero.ink(ink)), text_trim: .Cap
+                    color: .Some(hero.ink(ink)), text_trim:.Cap
                 }
-                v.text_box("value", value, if spec.center { .Hug } else { .Fill }, .Fixed(spec.size + 5.0), v.style(style))
+                let line=if spec.line_height>0.0 {spec.line_height} else {spec.size+5.0}
+                if spec.baseline!=0.0 {
+                    style.pad=ui.Insets {top:std.f32.max(0.0,spec.baseline*2.0),bottom:std.f32.max(0.0,-spec.baseline*2.0)}
+                }
+                v.text_box("value",value,if spec.center {.Hug} else {.Fill},.Fixed(line),v.style(style))
             }
             if spec.trailing is .Some(mark) { draw_icon(mut v, "end", mark, spec.trailing_size, t.muted, "") }
         }

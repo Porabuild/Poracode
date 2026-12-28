@@ -8,6 +8,7 @@ import { Buttons } from "./buttons";
 import { Surfaces } from "./surfaces";
 import { Inputs } from "./inputs";
 import { IconStrip } from "./icons";
+import { Overlays } from "./overlays";
 import { Tokens } from "./tokens";
 
 const params = new URLSearchParams(location.search);
@@ -49,6 +50,7 @@ window.addEventListener(
 i18n.loadAndActivate({ locale: "en", messages: {} });
 const scenes = {
   "kit-tokens": Tokens,
+  "kit-overlays": Overlays,
   "kit-chrome": IconStrip,
   "kit-inputs": Inputs,
   "kit-surfaces": Surfaces,

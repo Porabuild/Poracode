@@ -19,7 +19,7 @@ fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.Slot,t:hero.theme.The
         let label=s.catalog.text(if defaults {"Default permissions"} else {"Custom"})
         let name:view str=if defaults {s.catalog.default_permission_label} else {label}
         let detail:view str=if defaults {s.catalog.text("Use config")} else {""}
-        let row=row_style(small)
+        let row=menu_row_style(s,small)
         hinted_action(mut v,"current",name,t,label,detail,ActionStyle {
             trailing:.Some(.Check),trailing_size:if small {16.0} else {14.0},face:ui.FACE_MEDIUM,
             active:small,radius:8.0,toggle:.Some(true),..row
@@ -36,7 +36,7 @@ fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.Slot,t:hero.theme.The
         v.row_ix(i,ui.Box {}) {mut v=>
             action(mut v,"pick",label,label,t,ActionStyle {
                 trailing:if selected {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0}
-                active:small && selected,radius:8.0,toggle:.Some(selected),..row_style(small)
+                active:small && selected,radius:8.0,toggle:.Some(selected),..menu_row_style(s,small)
             },.Permission {slot,index:i})
         }
     }
@@ -49,7 +49,7 @@ fn permission_picker(s:Model,mut v:ui.View<Msg>,slot:state.Slot,t:hero.theme.The
         v.row_at("sandbox",i,ui.Box {}) {mut v=>
             action(mut v,"pick",option.label,option.label,t,ActionStyle {
                 trailing:if active {.Some(.Check)} else {.None},trailing_size:if small {16.0} else {14.0}
-                active:small && active,radius:8.0,toggle:.Some(active),icon:.Some(.Folder),..row_style(small)
+                active:small && active,radius:8.0,toggle:.Some(active),icon:.Some(.Folder),..menu_row_style(s,small)
             },.Sandbox {slot,index:i})
         }
     }

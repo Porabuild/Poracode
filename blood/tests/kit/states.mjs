@@ -43,14 +43,29 @@ async function targetsFor(job, which) {
     await mkdir(dir, { recursive: true });
     const files = Object.fromEntries(names.map((k) => [k, join(dir, k + ".png")]));
     const select = job.scene === "kit-inputs" && name === "Collapsed";
-    list.push({ which, dir, files, name, index, x: x + w / 2, y: y + h / 2, rect, select });
+    const dismiss = job.scene === "kit-overlays";
+    list.push({
+      which,
+      dir,
+      files,
+      name,
+      index,
+      dismiss,
+      compact: job.surface === "mobile-pwa",
+      variant: job.variant,
+      x: x + w / 2,
+      y: y + h / 2,
+      rect,
+      select,
+    });
   }
   return list;
 }
 
-// An absent visual response in the original is evidence only when the
-// complete pair of source PNGs is identical. All measured responses and
-// every candidate, focus, layout and disabled check remain mandatory.
+// Source diagnostics preserve the original failure. Missing feedback
+// requires identical PNGs. The known mobile sheet hover also requires
+// evidence of a genuinely disabled button and an ignored click. No
+// source diagnostic can be used to pass the Blood client.
 export async function referenceFinding(scene, row, failed) {
   if (row.which !== "ref" || !failed.length) return null;
   const has = (...expected) =>
@@ -64,6 +79,29 @@ export async function referenceFinding(scene, row, failed) {
     (await identical("hover", "pressed"))
   )
     return "grouped-trigger-identical-press";
+  if (scene === "kit-overlays" && row.compact) {
+    if (
+      row.variant === "main" &&
+      row.name === "Close" &&
+      has("HOVER_LIVENESS") &&
+      (await identical("rest", "hover"))
+    )
+      return "compact-close-identical-hover";
+    if (
+      row.variant === "menu" &&
+      row.sheetDisabled &&
+      ["Alpha", "Beta", "Gamma"].includes(row.name) &&
+      has("PRESS_DISTINCT_FROM_HOVER", "DISABLED_SILENCE") &&
+      (await identical("hover", "pressed"))
+    ) {
+      const checks = JSON.parse(
+        await readFile(join(row.dir, "states-summary.json"), "utf8"),
+      ).checks;
+      const diagnostic = checks.find((c) => c.check === "DISABLED_SILENCE");
+      if (diagnostic.inside_px > 0 && diagnostic.outside_px === 0 && diagnostic.ring_px === 0)
+        return "compact-disabled-sheet-hover";
+    }
+  }
   if (scene !== "kit-inputs") return null;
   if (
     row.name === "Enable alerts" &&
@@ -152,6 +190,33 @@ async function verifySelection(row) {
   assert.equal(selected[0].y + selected[0].h / 2, row.y);
 }
 
+// A successful overlay action removes the focused element. Capture that
+// state and prove it closed, then open it again with the mouse. Measure
+// click-after on the restored control so a leaked ring remains detectable.
+async function reopenTarget(row) {
+  const tree = JSON.parse(await readFile(join(row.dir, "dismissed.json"), "utf8"));
+  assert.deepEqual(
+    tree.map(({ role, label }) => [role, label]),
+    [["button", "Reopen"]],
+    row.name + " must close the overlay",
+  );
+  const [c] = tree;
+  return { x: c.x + c.w / 2, y: c.y + c.h / 2 };
+}
+
+async function restoredTarget(row) {
+  const tree = JSON.parse(await readFile(join(row.dir, "click-after.json"), "utf8"));
+  const matches = tree.filter((c) => c.label === row.name);
+  assert.equal(matches.length, 1, "Could not restore " + row.name);
+  const [c] = matches;
+  assert.equal(c.x + c.w / 2, row.x);
+  assert.equal(c.y + c.h / 2, row.y);
+  assert.equal(
+    tree.some((item) => item.label === "Reopen"),
+    false,
+  );
+}
+
 export async function nativeStates(job, temp) {
   const rows = await targetsFor(job, "blood");
   if (!rows.length) return [];
@@ -176,14 +241,18 @@ export async function nativeStates(job, temp) {
       batch.push({
         ...job,
         disabled: name === "disabled-hover",
-        after: opening ? join(row.dir, "open.png") : files[name],
+        after: opening
+          ? join(row.dir, "open.png")
+          : row.dismiss && name === "click-after"
+            ? join(row.dir, "dismissed.png")
+            : files[name],
         script,
       });
     }
   }
   await native(batch, join(temp, "native-states"));
-  for (const row of rows.filter((r) => r.select)) {
-    const option = await menuOption(row);
+  for (const row of rows.filter((r) => r.select || r.dismiss)) {
+    const option = row.dismiss ? await reopenTarget(row) : await menuOption(row);
     const script = join(row.dir, "select.script.json");
     await writeFile(
       script,
@@ -201,7 +270,8 @@ export async function nativeStates(job, temp) {
       [{ ...job, after: row.files["click-after"], script }],
       join(temp, "native-selected"),
     );
-    await verifySelection(row);
+    if (row.dismiss) await restoredTarget(row);
+    else await verifySelection(row);
   }
   return evaluate(job, rows);
 }
@@ -236,6 +306,37 @@ async function paint(page, path) {
   await page.screenshot({ path, scale: "device", caret: "hide", omitBackground: true });
 }
 
+// Mobile sheet rows have an unconditional CSS :hover wash in the renderer,
+// even on a native disabled button. Record that fact separately from the
+// visual diff. A click must leave the entire overlay and its controls intact.
+async function recordSheetHover(page, row) {
+  const button = page.getByRole("button", { name: row.name, exact: true });
+  assert.equal(await button.count(), 1);
+  const proof = await button.evaluate((el) => {
+    const css = getComputedStyle(el);
+    return {
+      disabled: el.disabled,
+      focusable: el.matches(":enabled"),
+      hover: el.matches(":hover"),
+      isSheet: el.matches(".m-sheet-action") && !!el.closest(".m-sheet-list"),
+      color: css.backgroundColor,
+      opacity: Number(css.opacity),
+      label: el.textContent.trim(),
+    };
+  });
+  assert.ok(proof.disabled && !proof.focusable && proof.hover && proof.isSheet);
+  assert.notEqual(proof.color, "rgba(0, 0, 0, 0)");
+  assert.equal(proof.opacity, 0.45);
+  const clicked = join(row.dir, "disabled-click.png");
+  await page.mouse.click(row.x, row.y);
+  await paint(page, clicked);
+  assert.ok(await button.isDisabled());
+  assert.equal(await page.getByRole("button", { name: "Reopen" }).count(), 0);
+  assert.ok((await readFile(clicked)).equals(await readFile(row.files["disabled-hover"])));
+  await writeFile(join(row.dir, "sheet-hover.json"), JSON.stringify(proof, null, 2) + "\n");
+  row.sheetDisabled = true;
+}
+
 export async function browserStates(page, host, job, source) {
   const rows = await targetsFor(job, source === "wasm" ? "blood" : "ref");
   if (!rows.length) return [];
@@ -244,9 +345,30 @@ export async function browserStates(page, host, job, source) {
   await paint(page, rest);
   for (const row of rows) {
     row.files.rest = rest;
-    await page.keyboard.press("Tab");
+    const listBox =
+      job.scene === "kit-overlays" &&
+      job.variant === "menu" &&
+      job.surface !== "mobile-pwa" &&
+      source !== "wasm";
+    // The popover initially focuses the dialog. Tab enters the listbox,
+    // where its roving tab stop moves between options with the arrow keys.
+    // BottomSheet includes an accessible, visually hidden Close first.
+    if (
+      job.scene === "kit-overlays" &&
+      job.variant === "menu" &&
+      job.surface === "mobile-pwa" &&
+      source !== "wasm" &&
+      row.index === 0
+    ) {
+      await page.keyboard.press("Tab");
+      const hiddenClose = await page.evaluate(() =>
+        document.activeElement?.classList.contains("sr-only"),
+      );
+      assert.ok(hiddenClose, "Expected the original sheet's keyboard dismissal control");
+    }
+    await page.keyboard.press(listBox && row.index > 0 ? "ArrowDown" : "Tab");
     await paint(page, row.files.focus);
-    if (job.scene === "kit-inputs") {
+    if (job.scene === "kit-inputs" || job.scene === "kit-overlays") {
       const active = await page.evaluate(() => {
         const el = document.activeElement;
         return el.ariaLabel || el.textContent.trim();
@@ -272,7 +394,19 @@ export async function browserStates(page, host, job, source) {
       await page.mouse.click(option.x, option.y);
       await page.mouse.move(2, 2);
     }
+    if (row.dismiss) {
+      const closed = join(row.dir, "dismissed.png");
+      await paint(page, closed);
+      await captureControls(page, closed, source !== "wasm");
+      const button = await reopenTarget(row);
+      await page.mouse.click(button.x, button.y);
+      await page.mouse.move(2, 2);
+    }
     await paint(page, row.files["click-after"]);
+    if (row.dismiss) {
+      await captureControls(page, row.files["click-after"], source !== "wasm");
+      await restoredTarget(row);
+    }
     if (row.select) {
       await captureControls(page, row.files["click-after"], source !== "wasm");
       await verifySelection(row);
@@ -296,6 +430,13 @@ export async function browserStates(page, host, job, source) {
     row.files["disabled-rest"] = disabled;
     await page.mouse.move(row.x, row.y);
     await paint(page, row.files["disabled-hover"]);
+    if (
+      job.scene === "kit-overlays" &&
+      row.variant === "menu" &&
+      row.compact &&
+      row.which === "ref"
+    )
+      await recordSheetHover(page, row);
   }
   return evaluate(job, rows);
 }

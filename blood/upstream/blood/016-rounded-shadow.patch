@@ -1,0 +1,88 @@
+--- a/pkg/ui/mac/shaders.metal.inc
++++ b/pkg/ui/mac/shaders.metal.inc
+@@ -136,5 +136,8 @@
+     float2 qa = abs(p);
+     // Sharp rectangle: exact separable Wallace convolution across the entire quad.
+-    if (sharp) {
++    // When sigma exceeds the corner radius, the opposite edges matter.
++    // Fade into the finite rectangular integral before the local SDF
++    // estimate starts over-darkening shallow cards and their corners.
++    if (sharp || s >= 2.0f * r) {
+         float gx = 0.5f * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
+         float gy = 0.5f * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
+@@ -155,4 +158,9 @@
+     } else if (q.x > 0.0f) {
+         corner_w = clamp(0.5f + q.y * (0.5f / s), 0.0f, 1.0f);
++    }
++    if (s > r) {
++        float gx = 0.5f * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
++        float gy = 0.5f * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
++        return mix(clamp(mix(base, arc, corner_w), 0.0f, 1.0f), clamp(gx * gy, 0.0f, 1.0f), smoothstep(r, 2.0f * r, s));
+     }
+     return clamp(mix(base, arc, corner_w), 0.0f, 1.0f);
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -143,5 +143,8 @@
+     let qa = abs(p);
+     // Sharp rectangle: exact separable Wallace convolution across the entire quad.
+-    if (sharp) {
++    // When sigma exceeds the corner radius, the opposite edges matter.
++    // Fade into the finite rectangular integral before the local SDF
++    // estimate starts over-darkening shallow cards and their corners.
++    if (sharp || s >= 2.0 * r) {
+         let gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
+         let gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
+@@ -162,4 +165,9 @@
+     } else if (q.x > 0.0) {
+         corner_w = clamp(0.5 + q.y * (0.5 / s), 0.0, 1.0);
++    }
++    if (s > r) {
++        let gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
++        let gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
++        return mix(clamp(mix(base, arc, corner_w), 0.0, 1.0), clamp(gx * gy, 0.0, 1.0), smoothstep(r, 2.0 * r, s));
+     }
+     return clamp(mix(base, arc, corner_w), 0.0, 1.0);
+--- a/pkg/ui/win/shaders.hlsl
++++ b/pkg/ui/win/shaders.hlsl
+@@ -164,5 +164,8 @@
+     float2 qa = abs(p);
+     // Sharp rectangle: exact separable Wallace convolution across the entire quad.
+-    if (sharp) {
++    // When sigma exceeds the corner radius, the opposite edges matter.
++    // Fade into the finite rectangular integral before the local SDF
++    // estimate starts over-darkening shallow cards and their corners.
++    if (sharp || s >= 2.0 * r) {
+         float gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
+         float gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
+@@ -183,4 +186,9 @@
+     } else if (q.x > 0.0) {
+         corner_w = saturate(0.5 + q.y * (0.5 / s));
++    }
++    if (s > r) {
++        float gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
++        float gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
++        return lerp(saturate(lerp(base, arc, corner_w)), saturate(gx * gy), smoothstep(r, 2.0 * r, s));
+     }
+     return saturate(lerp(base, arc, corner_w));
+--- a/pkg/ui/android/host/shaders/quad.frag
++++ b/pkg/ui/android/host/shaders/quad.frag
+@@ -111,5 +111,8 @@
+     float inv_s = 1.0 / (1.41421356 * s);
+     vec2 qa = abs(p);
+-    if (sharp) {
++    // When sigma exceeds the corner radius, the opposite edges matter.
++    // Fade into the finite rectangular integral before the local SDF
++    // estimate starts over-darkening shallow cards and their corners.
++    if (sharp || s >= 2.0 * r) {
+         float gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
+         float gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
+@@ -129,4 +132,9 @@
+     } else if (q.x > 0.0) {
+         corner_w = clamp(0.5 + q.y * (0.5 / s), 0.0, 1.0);
++    }
++    if (s > r) {
++        float gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
++        float gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
++        return mix(clamp(mix(base, arc, corner_w), 0.0, 1.0), clamp(gx * gy, 0.0, 1.0), smoothstep(r, 2.0 * r, s));
+     }
+     return clamp(mix(base, arc, corner_w), 0.0, 1.0);

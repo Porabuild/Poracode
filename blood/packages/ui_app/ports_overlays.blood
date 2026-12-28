@@ -80,8 +80,9 @@ priv fn port_menu(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         let y=if p.local {p.local_view.menu_y} else {p.data.forward.action_y}
         let anchor=ui.Rect.new(if x>0.0 {x.to_f32()} else {v.width()-20.0},
             if y>0.0 {y.to_f32()} else if p.local {139.0} else {154.0},1.0,1.0)
-        hero.popover(mut v,"port-actions",popover_theme(s,t),hero.Popover {
-            anchor,placement:.BottomEnd,width:std.f32.min(v.width()-16.0,224.0),
+        let popup_width=std.f32.min(v.width()-16.0,224.0)
+        app_popover(s,mut v,"port-actions",popover_theme(s,t),hero.Popover {
+            anchor,placement:.BottomEnd,width:popup_width,
             height:12.0+30.0*items.len().to_f32(),offset:5.0,padding:6.0
         },dismiss) {mut v=>
             v.col("items",ui.Box {gap:2.0}) {mut v=>port_options(s,mut v,t,items)}

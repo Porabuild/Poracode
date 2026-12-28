@@ -4,7 +4,60 @@ namespace ui_app
 @budget(max_heap_allocs:0)
 fn popover_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     let overlay=s.theme.overlay
-    hero.theme.Theme {radius:3.2,overlay,overlay_hairline:overlay,..t}
+    hero.theme.Theme {radius:s.appearance_ui.css.metrics.popover_radius/3.0,overlay,overlay_hairline:overlay,..t}
+}
+
+/// Keep the selected palette as the source for foreground and selection
+/// washes. Only the detached plane composites the CSS popover opacity.
+@budget(max_heap_allocs:0)
+fn floating_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
+    let source=popover_theme(s,t)
+    let alpha=hero.core.rgba32(s.appearance_ui.css.paint.popover_surface).a
+    let overlay=css_over(t.background,hero.core.with_alpha(source.overlay,alpha))
+    hero.theme.Theme {overlay,overlay_hairline:overlay,..source}
+}
+
+/// Selector lists and command menus share the same label line box.
+/// Compact sheets use the renderer's larger touch target and regular face.
+fn menu_row_style(s:Model,phone:bool) -> ActionStyle {
+    let m=s.appearance_ui.css.metrics
+    let font=if phone {m.sheet_action} else {m.menu_label}
+    ActionStyle {
+        height:if phone {m.sheet_row_h} else {m.menu_height},
+        size:font.size,line_height:font.line_height,
+        baseline:if s.surface==.Browser && !phone {m.menu_label_baseline} else {0.0}
+        face:if phone {ui.FACE_REGULAR} else {ui.FACE_MEDIUM}
+        glyph:m.unit*(if phone {4.0} else {3.5})
+        inset:if phone {m.sheet_row_px} else {m.menu_px}
+        muted_icon:true,gap:if phone {m.sheet_icon_gap} else {m.menu_gap}
+        radius:if phone {m.card_radius} else {m.menu_radius}
+    }
+}
+
+fn menu_choice_theme(s:Model,t:hero.theme.Theme,phone:bool) -> hero.theme.Theme {
+    let p=s.appearance_ui.css.paint
+    let fill=if phone {hero.core.rgba32(p.m_sheet_surface)} else {floating_theme(s,t).overlay}
+    let hover=hero.core.rgba32(if phone {p.sheet_hover} else {p.row_hover})
+    let press=hero.core.rgba32(if phone {p.sheet_active} else {p.row_active})
+    hero.theme.Theme {default_hover:.Some(css_over(fill,hover)),surface_secondary:css_over(fill,press),..t}
+}
+
+fn compact_header_size(m:protocol.ThemeMetrics) -> f32 {
+    m.sheet_grabber+m.sheet_caption_top+m.sheet_title.line_height+m.sheet_caption_bottom
+}
+
+fn compact_sheet_insets(m:protocol.ThemeMetrics) -> f32 {
+    compact_header_size(m)+m.sheet_border+m.sheet_py+m.sheet_bottom
+}
+
+/// The composer measures its scroll viewport in whole points. Reserve
+/// the grabber and heading once and leave the list's trailing pseudo-row
+/// below the last action. Rounding the overall header keeps the bottom
+/// action anchored when the title has a fractional line height.
+fn composer_sheet_insets(m:protocol.ThemeMetrics) -> (f32,f32) {
+    let head=compact_sheet_insets(m)
+    let top=std.f32.ceil(head)
+    (top+m.sheet_list_after+m.sheet_row_gap,top-head)
 }
 
 fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
@@ -30,45 +83,73 @@ fn dialog_icon(s:Model,tone:hero.core.Color) -> (hero.core.RgbaColor,hero.core.R
     (css_over(s.theme.overlay,hero.core.rgba32(bg)),hero.core.rgba32(fg))
 }
 
-// UPSTREAM(bloodheroui/panel-geometry): dialog_heading aligns the custom title row by correcting the panel padding.
-fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,
-    spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg) {
-    if title.is_empty() && spec.header_icon.is_none() && !spec.close_button {return}
+/// Keep the title in the icon's alignment box. The text node remains
+/// a heading, and long localized titles keep their measured wrap height.
+priv fn dialog_title(mut v:ui.View<Msg>,title:view str,t:hero.theme.Theme,font:hero.Text,top:f32) {
+    hero.text(mut v,"text",title,t,font)
+    v.describe_heading()
+    if v.decl.find(v.scope_id().child("text")) is .Some(node) {
+        let i=node.to_u64()
+        if top>0.0 {v.decl.pad[i]=ui.Insets {top}}
+        let base=v.decl.styles[v.decl.style[i].to_u64()]
+        v.decl.style[i]=v.decl.intern_style(node,ui.Style {text_trim:.Cap,..base})
+    }
+}
+
+// UPSTREAM(bloodheroui/panel-geometry): dialog_heading keeps the icon row, optional description, and independently inset close control aligned.
+fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,description:view str,t:hero.theme.Theme,
+    spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg,locked:bool=false) {
+    let labeled=!title.is_empty()
+    let subtitle=!description.is_empty()
+    let visual=spec.header_icon.is_some()
+    if !labeled && !subtitle && !visual && !spec.close_button {return}
     let phone=compact(s.surface,v.width())
-    let close=raw_icon_material(s,t,IconOptions {size:.Md,tone:.Muted})
-    let side:f32=if phone {36.0} else {close.side}
-    let height:f32=if spec.header_icon.is_some() {40.0} else if phone {36.0} else {28.0}
-    // Place the close control at the dialog inset. The heading and body
-    // retain the content inset and reserve one column for that control.
-    let inset=if phone {10.0} else {16.0}
-    let padding=if phone {12.0} else {spec.padding}
-    let lift=if spec.close_button {std.f32.max(0.0,padding-inset)} else {0.0}
+    let m=control_metrics(s,v.width())
+    let side=m.modal_close_side
+    let label=m.modal_heading
+    let detail=m.modal_subtitle
+    let icon=m.modal_icon_side
+    let row=if visual {icon} else if subtitle || !spec.close_button {label.line_height} else {side}
+    let below=if subtitle && labeled {m.modal_subtitle_gap+detail.line_height} else {0.0}
+    let height=row+below
+    let padding=if phone {m.modal_py} else {spec.padding}
+    let lift=if spec.close_button {std.f32.max(0.0,padding-m.modal_close_top)} else {0.0}
     if lift>0.0 && v.decl.find(v.scope_id()) is .Some(panel) {
         v.decl.pad[panel.to_u64()].top=padding-lift
     }
-    let width=if phone {0.0} else {std.f32.max(0.0,std.f32.min(spec.width,v.width()-32.0)-2.0*padding+lift)}
-    v.row("title",ui.Box {min_w:width,min_h:height+lift,gap:12.0,align:.Start}) {mut v=>
-        if spec.header_icon is .Some(icon) {
+    let right=if spec.close_button {std.f32.max(0.0,padding-m.modal_close_right)} else {0.0}
+    let width=if phone {0.0} else {std.f32.max(0.0,std.f32.min(spec.width,v.width()-32.0)-2.0*padding+right)}
+    v.row("title",ui.Box {min_w:width,min_h:height+lift,gap:m.modal_header_gap,align:.Start}) {mut v=>
+        if spec.header_icon is .Some(mark) {
             let (fill,ink)=dialog_icon(s,tone)
-            v.col("leading",ui.Box {w:.Fixed(40.0),pad:ui.Insets {top:lift}}) {mut v=>
-                v.row("icon",ui.Box {w:.Fixed(40.0),h:.Fixed(40.0),justify:.Center,align:.Center,
-                    style:v.style(ui.Style {bg:.Some(hero.ink(fill)),radius:8.0})}) {mut v=>
-                    draw_icon(mut v,"glyph",icon,20.0,ink,"")
+            v.col("leading",ui.Box {w:.Fixed(icon),pad:ui.Insets {top:lift}}) {mut v=>
+                v.row("icon",ui.Box {
+                    w:.Fixed(icon),h:.Fixed(icon),justify:.Center,align:.Center,
+                    style:v.style(ui.Style {bg:.Some(hero.ink(fill)),radius:m.modal_icon_radius})
+                }) {mut v=>
+                    draw_icon(mut v,"glyph",mark,m.modal_icon_glyph,ink,"")
                 }
             }
         }
-        if title.is_empty() {v.spacer("gap",.Fill,.Hug)}
-        else {
-            hero.text(mut v,"text",title,t,hero.Text {size:16.0,line_height:24.0,face:ui.FACE_MEDIUM,width:.Fill})
-            v.describe_heading()
-            if v.decl.find(v.scope_id().child("text")) is .Some(node) {
-                v.decl.pad[node.to_u64()]=ui.Insets {top:lift+(height-24.0)*0.5}
+        let center=std.f32.max(0.0,(row-label.line_height)*0.5)
+        let text=hero.Text {size:label.size,line_height:label.line_height,face:ui.FACE_MEDIUM,width:.Fill}
+        let muted=hero.Text {size:detail.size,line_height:detail.line_height,muted:true,width:.Fill}
+        if !labeled {
+            if subtitle {hero.text(mut v,"description",description,t,muted)}
+            else {v.spacer("gap",.Fill,.Hug)}
+        } else if subtitle {
+            v.col("heading",ui.Box {w:.Fill,gap:m.modal_subtitle_gap+center,pad:ui.Insets {top:lift+center}}) {mut v=>
+                dialog_title(mut v,title,t,text,0.0)
+                hero.text(mut v,"description",description,t,muted)
             }
+        } else {
+            dialog_title(mut v,title,t,text,lift+center)
         }
         if spec.close_button {
-            action(mut v,"close",s.catalog.text("Close"),"",t,ActionStyle {
+            let close=hero.theme.Theme {muted:hero.core.rgba32(s.appearance_ui.css.paint.modal_close),..t}
+            action(mut v,"close",s.catalog.text("Close"),"",close,ActionStyle {
                 icon:.Some(.X),height:side,width:side,center:true,label:false,inset:0.0,muted:true,
-                glyph:16.0,radius:side*0.5
+                glyph:m.modal_close_glyph,radius:std.f32.min(side*0.5,m.modal_close_radius),disabled:locked
             },move dismiss)
         }
     }
@@ -103,7 +184,7 @@ fn dialog_control_size(s:Model,mut v:ui.View<Msg>,key:str,leaf:str,size:hero.cor
 fn dialog_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
     spec:hero.Button,move click:Msg) {
     let colors=dialog_theme(s,t)
-    app_button(s,mut v,key,label,colors,spec,move click)
+    app_button(s,mut v,key,label,colors,spec,move click,.Dialog)
 }
 
 /// Standard text and folder fields resolve on top of the dialog, even

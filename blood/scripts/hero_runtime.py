@@ -87,9 +87,33 @@ def render(cache, src, replace):
     # A separate overlay plane is composited in display sRGB by the browser.
     src = replace(src, """          ctx.fillStyle = 'rgba(0,0,0,' + (1 - linToSrgbByte(1 - fillA)/255) + ')'""",
                   """          ctx.fillStyle = color(fill)""")
+    # UPSTREAM(bloodheroui/canvas-scrim): also preserve authored display-space opacity for floating shadows without a modal.
     src = replace(src, "frame.controls.some(c => c.role === ROLE.textField && !c.overlay)",
-                  "frame.modal || frame.controls.some(c => c.role === ROLE.textField && !c.overlay)")
+                  "frame.modal || part.displayShadow || frame.controls.some(c => c.role === ROLE.textField && !c.overlay)")
+    # Reuse the renderer's validated quad scan. No extra scan on idle frames,
+    # no overlay allocation for pages without an elevated floating surface.
+    src = replace(src, "  return scanBanded(quads, count, STRIDE.quad, (data, off) => readQuadFlags(data, off, clipCount, field, pointerFocus))",
+                  """  let displayShadow = false
+  const part = scanBanded(quads, count, STRIDE.quad, (data, off) => {
+    const flags = readQuadFlags(data, off, clipCount, field, pointerFocus)
+    if (!displayShadow && flags >= 0 && (flags & QUAD_OVERLAY) &&
+        data.getUint32(off + QUAD.kind, true) === QUAD_KIND.rect &&
+        decodeHalf(data.getUint16(off + QUAD.shadow, true)) > 0 &&
+        decodeHalf(data.getUint16(off + QUAD.shadow + 6, true)) > 0) displayShadow = true
+    return flags
+  })
+  part.displayShadow = displayShadow
+  return part""")
     # UPSTREAM(bloodheroui/paragraph-layout): render replaces the atlas and fallback paragraph painters together.
+    # UPSTREAM(blood/web-tracking): the indexed text run carries spacing in the feature word above its band.
+    src = replace(src, "    const band = banded ? (data.getUint32(p + RUN.clip + 4, true) & 0xff) : 0",
+                  """    const styleBits = banded ? data.getUint32(p + RUN.clip + 4, true) : 0
+    const band = styleBits & 0xff
+    const tracking = (styleBits >>> 8) & 511
+    const em = (tracking <= 256 ? tracking : 256 + 3 * (tracking - 256)) / 4096""")
+    src = replace(src, "      size: (sizeMilli / 16) * runScale,",
+                  """      size: (sizeMilli / 16) * runScale,
+      letterSpacing: em * (sizeMilli / 16) * runScale * (styleBits & 0x40000 ? -1 : 1),""")
     src = replace(src, "import { makeTextAtlas, paintLines }", "import { makeTextAtlas }")
     src = 'import { paintParagraph } from "./text.js";\nimport { faceStack } from "./themes.js";\n' + src
     src = replace(src, "paintLines(ink, r, tx, by, scale)", "paintParagraph(ink, r, tx, by, scale)")
@@ -105,12 +129,24 @@ def render(cache, src, replace):
     # indices (and every layout rectangle) unchanged.
     src = replace(src, "let overlayDirty = false, inkDirty = false",
                   "let overlayDirty = false, inkDirty = false, lastUI = '', lastMono = '', lastTerminal = ''")
+    # UPSTREAM(bloodheroui/atlas-tracking): invalidate the retained atlas for a spacing-only change.
     return replace(src, "        text.prepare(",
                    """        if (lastUI !== faceStack(false) || lastMono !== faceStack(true) || lastTerminal !== faceStack(true,23)) {
           lastUI = faceStack(false)
           lastMono = faceStack(true)
           lastTerminal = faceStack(true,23)
           text.plan.invalidate()
+        }
+        // The current atlas cache key does not include tracking. Preserve
+        // every existing comparison and invalidate on this extra style.
+        const prevRuns = text.plan.previous
+        if (mixed && prevRuns && prevRuns.length === frame.runs.length) {
+          for (let i=0; i<prevRuns.length; i++) {
+            if (prevRuns[i].letterSpacing !== frame.runs[i].letterSpacing) {
+              text.plan.invalidate()
+              break
+            }
+          }
         }
         text.prepare(""")
 

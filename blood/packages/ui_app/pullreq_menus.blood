@@ -7,7 +7,7 @@ priv fn menu_surface(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: her
             v.scroll("menu-scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v => body(mut v) }
         }
     } else {
-        hero.popover(mut v, key, popover_theme(s,t), hero.Popover {
+        app_popover(s,mut v, key, popover_theme(s,t), hero.Popover {
             anchor: menu_anchor(width, right), width: 296.0, height: height, padding: 10.0, placement: .BottomStart
         }, Msg.PullRequests(.CloseMenu)) { mut v => body(mut v) }
     }

@@ -20,5 +20,5 @@
 - Route buttons through `app_button` with the generated color and sizing roles. Verify hover, down, keyboard focus, pointer release and disabled states, including the inside perimeter on momentary buttons.
 - Render cards and groups with the shared content surface, use `inline_alert` for status or failure feedback and `empty_state` for centered copy. Borrow localized strings, preserve live roles and bound frame strokes independently of viewport width.
 - Use `app_input`, `app_search`, `app_select`, `app_checkbox` and `app_switch` for standard forms. Preserve the actual Tab order and field name, and read painted checkbox, switch and slider bounds from the visible owner.
-- Use the shared `modal` or `modal_tone` and `dialog_button` for dialog headers, dismissal and footer actions, keeping picker sheets separate.
+- Use `modal`, `modal_tone` and `dialog_button` for dialogs, `compact_layer` for picker sheets and `app_popover` or `app_hover_card` for anchored surfaces. Verify real dismissal, focus and reopen across all three layouts.
 - Run Windows and Linux QA through `blood/scripts/qa_vm.py` on a disposable copy-on-write SwiftVM clone. Keep shared base machines stopped, clean up guest processes and files, and verify clone removal.

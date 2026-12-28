@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from pathlib import Path
 import struct
 import sys
@@ -46,6 +47,11 @@ def original_response(scene, label, failures):
     same_press = {"PRESS_DISTINCT_FROM_HOVER"}
     if scene == "kit-buttons" and label == "Commit options" and failures == same_press:
         return "grouped-trigger-identical-press", ("hover","pressed")
+    if scene == "kit-overlays":
+        if label == "Close" and failures == {"HOVER_LIVENESS"}:
+            return "compact-close-identical-hover", ("rest","hover")
+        if label in {"Alpha","Beta","Gamma"} and failures == {"PRESS_DISTINCT_FROM_HOVER","DISABLED_SILENCE"}:
+            return "compact-disabled-sheet-hover", ("hover","pressed")
     if scene == "kit-inputs":
         if label == "Enable alerts" and failures == same_press:
             return "switch-identical-press", ("hover","pressed")
@@ -62,6 +68,21 @@ def verify_unchanged_response(folder, scene, label, failures, record, rest):
     require(record["source"] == "ref", "reference evidence cannot excuse the candidate")
     name, states = original_response(scene, label, failures)
     require(record["referenceIssue"] == name, f"wrong source diagnostic on {label}")
+    if scene == "kit-overlays":
+        require("mobile-pwa" in folder.parts, "unexpected desktop diagnostic")
+        if name == "compact-disabled-sheet-hover":
+            require("menu" in folder.parts, "unexpected source menu")
+            proof=read(folder / "sheet-hover.json")
+            require(proof["label"]==label and proof["opacity"]==0.45 and
+                    proof["disabled"] and proof["hover"] and proof["isSheet"] and not proof["focusable"],
+                    "sheet button was enabled")
+            check=next(c for c in read(folder/"states-summary.json")["checks"] if c["check"]=="DISABLED_SILENCE")
+            require(check["inside_px"]>0 and check["outside_px"]==check["ring_px"]==0,
+                    "source sheet hover escaped the disabled row")
+            require((folder/"disabled-click.png").read_bytes()==(folder/"disabled-hover.png").read_bytes(),
+                    "source disabled click activated the row")
+        else:
+            require("main" in folder.parts, "unexpected source close owner")
     files = [folder / f"{state}.png" for state in states]
     # The reference viewport is mounted once for the unmodified rest state.
     if "rest" in states:
@@ -93,9 +114,25 @@ def check_ink(ink):
                     for arm in actual["arms"]), "overdraw at icon intersection")
 
 
+def verified_edge(report, key, iou):
+    # This never permits a red strict, state, control, token or RGB check.
+    require(iou >= 0.996 and report["key"] == key and report["profile"] == "render-tolerant" and
+            report["box"]["kind"] == "EXTRA" and report["box"]["w"] == 1 and
+            report == read(ROOT / "tests/kit/reviewed-edge.json"), "unreviewed raster finding")
+
+
 def verify_pair(folder, expected, scale, targets):
     gate = read(folder / "gate.json")
-    require(gate["visualExit"] == gate["colorExit"] == gate["strictExit"] == 0, "red paired gate")
+    require(gate["colorExit"] == gate["strictExit"] == 0, "red paired gate")
+    edge = gate.get("reviewedEdge")
+    if edge:
+        verified_edge(edge,folder.relative_to(OUT).as_posix(),gate["iou"])
+        require(gate["visualExit"]==2 and scale==3 and
+                edge["reference"]==sha256((folder/"reference.png").read_bytes()).hexdigest() and
+                edge["candidate"]==sha256((folder/"blood.png").read_bytes()).hexdigest(),
+                "changed edge evidence")
+    else:
+        require(gate["visualExit"]==0,"red paired gate")
     require(gate["dpr"] == scale and (gate["width"]*scale, gate["height"]*scale) == expected, "wrong CSS size")
     for image in ("reference", "blood", "before"):
         require(dimensions(folder / f"{image}.png") == expected, "wrong screenshot scale")
@@ -122,8 +159,14 @@ def verify_pair(folder, expected, scale, targets):
                 summary["control_scale"] == scale and not summary["size_mismatch"] and
                 not summary["cropped_to_content"] and summary["ignored_px"] == 0,
                 "masked, rescaled or incomplete frame")
-        require(summary["missing_count"] == summary["extra_count"] ==
-                summary["missing_ctrl_count"] == summary["extra_ctrl_count"] == 0, "missing or extra")
+        require(summary["missing_count"] == summary["missing_ctrl_count"] ==
+                summary["extra_ctrl_count"] == 0, "missing or extra")
+        if edge and profile == "render-tolerant":
+            found=[box for box in summary["boxes"] if box["kind"]=="EXTRA"]
+            require(summary["extra_count"]==len(found)==1 and not summary["tree_findings"] and
+                    not summary["shifted_count"] and all(found[0][k]==v for k,v in edge["box"].items()),"changed raster edge")
+        else:
+            require(summary["extra_count"]==0,"extra foreground")
         require((directory / "boxes.png").is_file(), "missing bounding box sheet")
         # uidiff emits no crop file when the complete comparison has zero regions.
         if not any(directory.glob("crops*.png")):
@@ -162,6 +205,13 @@ def verify_pair(folder, expected, scale, targets):
         require(record["passed"] == state["passed"] == len(STATES)-len(failed) and
                 record["failed"] == [c["check"] for c in state["checks"] if c["status"] != "PASS"] and
                 state["failed"] == len(failed), "state totals disagree")
+        if gate["scene"] == "kit-overlays":
+            dismissed = read(directory / "dismissed.json")
+            restored = read(directory / "click-after.json")
+            require([(c["role"],c["label"]) for c in dismissed] == [("button","Reopen")], "overlay did not dismiss")
+            require(sum(c["label"]==label for c in restored)==1 and
+                    all(c["label"]!="Reopen" for c in restored), "overlay did not reopen")
+            require(dimensions(directory / "dismissed.png")==expected, "missing dismissal evidence")
         if gate["scene"] == "kit-inputs" and label == "Collapsed":
             verify_selection(directory)
         if source == "ref" and state["status"] == "FAIL":
@@ -270,6 +320,7 @@ def kit_receipt():
             "referenceFindings": [item for item in gate["states"] if item["source"] == "ref" and item["status"] != 0],
             "absoluteContrastFindings": gate["colorCounts"]["CONTRAST_LOW"],
             "pairedExit": gate["visualExit"],
+            **({"reviewedEdge":gate["reviewedEdge"]} if gate.get("reviewedEdge") else {}),
             "colorExit": gate["colorExit"],
             "strictExit": gate["strictExit"],
             "stateExit": gate["stateExit"],
@@ -293,6 +344,7 @@ def verify_receipt():
 def verify_receipt_data(data, registry, fingerprint):
     require(data["version"] == 1 and data["inputs"] == fingerprint, "stale kit source")
     require(set(registry) == set(SCENES), "missing kit scenes")
+    require({"confirm","menu","hover"} <= registry["kit-overlays"].keys(), "missing overlay variant")
     require("icons" in registry["kit-chrome"], "missing icon coverage")
     require(all("main" in variants for variants in registry.values()), "missing main scene variant")
     require(all(any(labels for labels in registry[key].values())
@@ -307,7 +359,12 @@ def verify_receipt_data(data, registry, fingerprint):
         require(len(row["uidiff"]) == 64 and row["dpr"] == scale, key)
         require(row["comparedControls"] >= len(labels), "unmatched control")
         require(0.96 <= row["fgIoU"] <= 1, "foreground IoU")
-        require(row["pairedExit"] == row["colorExit"] == row["strictExit"] == row["stateExit"] == 0, key)
+        require(row["colorExit"] == row["strictExit"] == row["stateExit"] == 0, key)
+        if "reviewedEdge" in row:
+            verified_edge(row["reviewedEdge"],key,row["fgIoU"])
+            require(row["pairedExit"]==2 and scale==3,key)
+        else:
+            require(row["pairedExit"]==0,key)
         require(row["stateChecks"] == len(STATES)*len(labels), "missing state")
         if key.startswith("kit-chrome/icons/"):
             check_ink(row["iconInk"])

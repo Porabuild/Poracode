@@ -117,7 +117,7 @@ fn crew_template_menu(s:Model,mut v:ui.View<Msg>) {
     let body=std.f32.clamp(s.crew_page.templates.len().to_f32()*28.0,1.0,std.f32.max(1.0,std.f32.min(240.0,available)))
     let menu=hero.Popover {anchor,placement:.BottomEnd,offset:6.0,width:std.f32.min(282.0,v.width()-16.0),
         height:body+12.0,padding:6.0}
-    hero.popover(mut v,"crew-page-new-menu",t,menu,move close) {mut v=>crew_template_choices(s,mut v,body,false)}
+    app_popover(s,mut v,"crew-page-new-menu",t,menu,move close) {mut v=>crew_template_choices(s,mut v,body,false)}
     let tip=s.crew_page.tip
     if tip.visible && tip.item is .Some(i) && i<s.crew_page.templates.len() {
         hero.tooltip(mut v,"template-hint",s.crew_page.templates[i].description,t,

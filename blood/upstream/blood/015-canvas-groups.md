@@ -6,7 +6,7 @@ Version `0.0.25` · Platforms Desktop and Wasm · Status API gap
 
 ## Root cause
 
-[Ctx.set_alpha](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/canvas.blood#L179) multiplies the ink written by each call to `put`. CAP_ROUND rounds each segment independently. It does not create an isolated path. Overlapping translucent caps and crossing strokes accumulate twice on the GPU and in the Canvas 2D fallback.
+[Ctx.set_alpha](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/canvas.blood#L179) multiplies the ink written by each call to `put`. CAP_ROUND rounds each segment independently. It does not create an isolated path. Overlapping translucent caps and crossing strokes accumulate twice on the GPU and in the Canvas 2D fallback. The host can composite one subtree using `Style.group_opacity`, but this requires rotation support and the single offscreen card slot. Several icons can share a frame.
 
 ## Minimal repro
 

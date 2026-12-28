@@ -21,8 +21,9 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             let anchor=if s.project_anchor.w>0.0 {s.project_anchor}
                 else {ui.Rect.new(v.width()*0.5-1.0,v.height()*0.5,2.0,2.0)}
             let height=std.f32.min(30.0*rows.to_f32()+6.0,v.height()-24.0)
-            hero.popover(mut v,"project-menu",popover_theme(s,t),hero.Popover {
-                anchor,width:std.f32.min(270.0,v.width()-24.0),height,padding:4.0,offset:if s.surface==.Desktop {11.0} else {8.0},placement:.BottomStart
+            let popup_width=std.f32.min(270.0,v.width()-24.0)
+            app_popover(s,mut v,"project-menu",popover_theme(s,t),hero.Popover {
+                anchor,width:popup_width,height,padding:4.0,offset:if s.surface==.Desktop {11.0} else {8.0},placement:.BottomStart
             },.ProjectForm(.Abort)) {mut v=>
                 v.scroll("choices",ui.Box {max_h:height-8.0,gap:2.0}) {mut v=>project_entries(s,mut v,t,false)}
             }
@@ -152,7 +153,7 @@ priv fn view_project_error(form:state.ProjectForm) -> view str from {form} {
 
 priv fn project_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
     let form=s.project_form
-    let row=row_style(small)
+    let row=menu_row_style(s,small)
     if form.available(s.connection) {
         if form.local && form.selecting_runtime {
             runtime_entries(s,mut v,t)
@@ -211,7 +212,7 @@ priv fn runtime_entries(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     for i in 0..(n+1) {
         let label:view str=if i==0 {s.catalog.text("Local")} else {s.wsls.names[i-1]}
         v.row_ix(i,ui.Box {}) {mut v=>
-            action(mut v,"runtime",label,label,t,ActionStyle {icon:.Some(.Monitor),..row_style(false)},.ProjectForm(.UseRuntime(i)))
+            action(mut v,"runtime",label,label,t,ActionStyle {icon:.Some(.Monitor),..menu_row_style(s,false)},.ProjectForm(.UseRuntime(i)))
         }
     }
 }

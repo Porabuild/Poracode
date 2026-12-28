@@ -69,3 +69,24 @@ test "detached menus share the dialog overlay and retain visible selection contr
         assert choice_theme(m,false).overlay.packed()==0x263344FF
     }
 }
+
+test "detached paint applies the measured opacity once and dialog ghost actions keep muted ink" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        for dark in [true,false] {
+            let model=new(surface,dark)
+            let t=page_theme(model)
+            let css=model.appearance_ui.css
+            let popup=floating_theme(model,t)
+            assert popup.overlay.packed()==css_over(t.background,hero.core.rgba32(css.paint.popover_surface)).packed()
+            assert popup.overlay_hairline==popup.overlay
+            let modal=dialog_theme(model,t)
+            let action=hero.Button {variant:.Ghost}
+            let cancel=button_paint(model,modal,modal.overlay,action,.Dialog)
+            assert cancel.ink.packed()==css.paint.modal_muted
+            assert button_paint(model,t,t.background,action,.Standard).ink.packed()==css.paint.ghost_button_fg
+            model.theme.overlay=t.accent
+            let alpha=hero.core.rgba32(css.paint.popover_surface).a
+            assert floating_theme(model,t).overlay.packed()==css_over(t.background,hero.core.with_alpha(t.accent,alpha)).packed()
+        }
+    }
+}

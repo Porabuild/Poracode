@@ -7,7 +7,7 @@ priv fn project_item(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,i:u64,small:b
     let selected=s.selected_project==p.id
     let paired=s.surface!=.Desktop || s.remote_session
     let label:view str=if !paired {p.name} else if small {p.phone} else {p.wide}
-    let row=row_style(small)
+    let row=menu_row_style(s,small)
     let fill=if small && selected {hero.ink(t.default)} else {ui.Color.clear()}
     v.stack("pick",ui.Box {h:.Fixed(row.height)}) {mut v=>
         let hit=v.style(ui.Style {bg:.Some(fill),hover_bg:.Some(hero.ink(t.default)),radius:8.0,

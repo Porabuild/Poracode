@@ -69,7 +69,7 @@ pub fn usage_hover(s:Model,mut v:ui.View<Msg>) {
     let ideal=if overflow {24.0+count.to_f32()*24.0} else {72.0+count.to_f32()*30.0}
     let height=std.f32.min(std.f32.min(342.0,ideal),v.height()-16.0)
     let spec=hero.Popover {anchor:hint.anchor,width,height,placement:if slide {.Right} else {.Top},offset:8.0,padding:10.0}
-    hero.hover_card(mut v,"usage-hint",popover_theme(s,t),spec,.UsageHint(.Dismiss)) {mut v=>
+    app_hover_card(s,mut v,"usage-hint",popover_theme(s,t),spec,.UsageHint(.Dismiss)) {mut v=>
         if overflow {
             v.scroll("more",ui.Box {max_h:height-20.0,gap:6.0}) {mut v=>
                 for pos in from..rail.indices.len() {

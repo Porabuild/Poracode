@@ -25,7 +25,7 @@ fn clone_sources(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,list_h:f32) {
                 let on=current==.Some(i)
                 v.row_ix(i,ui.Box {}) {mut v=>
                     hinted_action(mut v,"choice",item.login,t,item.login,item.host,ActionStyle {
-                        toggle:.Some(on),active:on,trailing:if on {.Some(.Check)} else {.None},..row_style(false)
+                        toggle:.Some(on),active:on,trailing:if on {.Some(.Check)} else {.None},..menu_row_style(s,false)
                     },true,.ProjectForm(.UseAccount {index:i,revision}))
                 }
             }

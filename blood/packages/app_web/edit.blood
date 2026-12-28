@@ -334,6 +334,11 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
         }
     }
     let tree = s.surface.win.slab.v.decl
+    for node in mut s.surface.controls {
+        if node.role==7u8 && (node.flags&ui.SELECTABLE)!=0 && ui_app.is_list_option(tree,ui.Id {bits:node.id}) {
+            node.reserved=node.reserved|2048u16
+        }
+    }
     let visible = s.surface.win.slab.shown
     let n = std.num.min(tree.len(), std.num.min(visible.id.len(), visible.exiting_from.to_u64()))
     let overlay = 0u64

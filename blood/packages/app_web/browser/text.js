@@ -34,6 +34,9 @@ function paintLine(ink, value, x, y, width) {
 
 export function paintParagraph(ink, run, x, center, scale) {
   const { text, w, h, size } = run;
+  // UPSTREAM(blood/web-tracking): measure, wrap and draw with the same signed CSS tracking inside paintRun's saved context.
+  if (Number.isFinite(run.letterSpacing) && run.letterSpacing !== 0)
+    ink.letterSpacing = run.letterSpacing + "px";
   const pitch = size * (16 / 13);
   const limit = Math.max(1, Math.floor((h + 0.001) / pitch));
   // HeroUI labels marked trimCap occupy one baseline even when their

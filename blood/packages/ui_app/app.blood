@@ -5,6 +5,7 @@ pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
     HoldButton {owner:ui.Id}
+    LockedDialog
     QueryField {field:QueryField,edit:SearchChange}
     CommitArea {owner:ui.Id}
     ScriptEdit {id:ui.Id,change:ui.FieldChange}
@@ -285,6 +286,7 @@ impl ui.App<Msg> for Model {
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if msg is .LockedDialog {return}
         if msg is .HoldButton(owner) {s.appearance_ui.held=owner;return}
         s.appearance_ui.held=ui.Id.none()
         if s.surface==.Browser && s.push.visible && !(msg is .Notify {..}) {return}
@@ -306,7 +308,7 @@ impl ui.App<Msg> for Model {
             s.ports.close(mut s.connection)
         }
         match msg {
-            .HoldButton {..}=>()
+            .HoldButton {..} | .LockedDialog=>()
             .QueryField {field,edit}=>{
                 edit.focus(mut cmds)
                 cmds.send(match field {

@@ -21,9 +21,25 @@
          const hasOv = ovLayer.qTotal + ovLayer.sTotal > 0 || text.plan.max[1] >= 0
          const wantSplit = !!overlay && hasOv && (
 -          frame.controls.some(c => c.role === ROLE.textField && !c.overlay) ||
-+          frame.displayScrim || frame.controls.some(c => c.role === ROLE.textField && !c.overlay) ||
++          frame.displayScrim || part.displayShadow || frame.controls.some(c => c.role === ROLE.textField && !c.overlay) ||
            frame.surfaces.some(s => s.visible && !s.overlay))
          const activeOvGpu = wantSplit ? ensureOverlayGpu() : overlayGpu
+@@ -1432,3 +1432,15 @@
+     src = src.replace("{s}px system-ui,sans-serif", "{s}px BloodInter,system-ui,sans-serif")
+     src = gpu_text(src)
++    src = replace(src, "  return scanBanded(quads, count, STRIDE.quad, (data, off) => readQuadFlags(data, off, clipCount, field, pointerFocus))",
++                  """  let displayShadow = false
++  const part = scanBanded(quads, count, STRIDE.quad, (data, off) => {
++    const flags = readQuadFlags(data, off, clipCount, field, pointerFocus)
++    if (!displayShadow && flags >= 0 && (flags & QUAD_OVERLAY) &&
++        data.getUint32(off + QUAD.kind, true) === QUAD_KIND.rect &&
++        decodeHalf(data.getUint16(off + QUAD.shadow, true)) > 0 &&
++        decodeHalf(data.getUint16(off + QUAD.shadow + 6, true)) > 0) displayShadow = true
++    return flags
++  })
++  part.displayShadow = displayShadow
++  return part""")
+     src = replace(
 @@ -1506,5 +1506,8 @@
              Math.abs(w * scale - ctx.canvas.width) <= 2 && Math.abs(h * scale - ctx.canvas.height) <= 2 &&
              half(fill) === 0 && half(fill + 2) === 0 && half(fill + 4) === 0) {

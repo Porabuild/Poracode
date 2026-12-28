@@ -126,6 +126,8 @@ def audit_ui_tokens(name, code, label):
     for line, text in enumerate(code.splitlines(), 1):
         if THEME_LITERAL.search(text.partition("//")[0]):
             yield f"hand-set theme color in {label}:{line}, use the generated CSS role"
+        if name != "panels.blood" and re.search(r"\bhero\.(?:popover|hover_card|modal|alert_dialog|drawer)\s*\(", text.partition("//")[0]):
+            yield f"raw overlay in {label}:{line}, use the shared panel adapters"
         if name != "controls.blood" and re.search(r"\bhero\.(?:hero_icon(?:_rotated)?|paint_icon)\s*\(", text.partition("//")[0]):
             yield f"raw icon in {label}:{line}, use draw_icon or draw_lucide for current geometry and stroke alpha"
         if name != "controls.blood" and re.search(r"\bhero\.(?:button|pressable)\s*\(", text.partition("//")[0]):

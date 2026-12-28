@@ -18,6 +18,8 @@ Paint a tinted opaque page, a 50% black full-screen scrim and an opaque foregrou
 
 Allow the panel to retain its authored display-space opacity when a browser renderer owns an overlay plane. Split dialogs onto that plane even without an underlying editor. Paint the supplied RGBA unchanged on Canvas. Keep the existing linear compositing path for native single-target rendering.
 
+An elevated menu can also reach the single linear WebGPU buffer without a modal or an underlying editor. A light hover card then yields red 229 one point below its lower edge, compared with Chromium’s 214. Track nonzero rectangle shadows during the validated quad scan and request the same display-space overlay plane for those frames. The original effect remains on the base plane when there is no shadow.
+
 ## Patch exercise
 
 The [patch](002-canvas-scrim.patch) adds `Panel.display_scrim`. Set it for the renderer that owns the browser overlay, set `frame.displayScrim = frame.modal` on the corresponding browser frame and let the browser composite the supplied alpha. Keep both options off on single-target native frames. In a split viewport, set the ground to [11,11,17] and a black wash to 128/255. The isolated overlay must contain [0,0,0,128]. Open a dialog without an editor underneath it on [236,236,239]. Check the backdrop near [118,118,119] rather than a linear-light [173,173,175].
@@ -27,6 +29,7 @@ The [patch](002-canvas-scrim.patch) adds `Panel.display_scrim`. Set it for the r
 <!-- sites -->
 
 - [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — browser_backdrop preserves CSS opacity until the overlay target is selected.
+- [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — also preserve authored display-space opacity for floating shadows without a modal.
 - [`scripts/hero_runtime.py`](../../scripts/hero_runtime.py) — render preserves the authored alpha on separate WebGPU and Canvas overlay planes.
 
 <!-- /sites -->

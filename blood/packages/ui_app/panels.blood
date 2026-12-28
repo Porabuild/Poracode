@@ -1,5 +1,72 @@
 namespace ui_app
 
+/// One elevation policy for modal, menu and hover surfaces. The browser
+/// composites a separate black overlay in display space. Native blends
+/// directly into a linear color attachment, so resolve its opacity there.
+priv fn elevation_style(s:Model,style:ui.Style,shadow:protocol.ThemeShadow) -> ui.Style {
+    let alpha=if s.surface==.Browser || shadow.alpha<=0.0 {shadow.alpha}
+        else {hero.for_blend(hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.paint.black),shadow.alpha),s.theme.background).a}
+    ui.Style {shadow_alpha:alpha,shadow_blur:shadow.blur,shadow_dy:shadow.dy,..style}
+}
+
+// UPSTREAM(bloodheroui/overlay-shadow): surface_elevation resolves the current panel without mutating a shared, interned style.
+priv fn surface_elevation(s:Model,mut v:ui.View<Msg>,shadow:protocol.ThemeShadow) {
+    let .Some(index)=v.decl.find(v.scope_id()) else {return}
+    let i=index.to_u64()
+    let base=v.decl.styles[v.decl.style[i].to_u64()]
+    let style=elevation_style(s,base,shadow)
+    v.decl.style[i]=v.decl.intern_style(index,style)
+}
+
+/// The rounded-box GPU approximation assumes infinite straight edges.
+/// For a soft shadow much wider than its corner, use the rectangular
+/// Gaussian integral on the empty placement group. It has the same
+/// measured height as the panel, including wrapped content. A full-screen
+/// dismiss target must keep its own hit rectangle and placement.
+// UPSTREAM(blood/rounded-shadow): detach the wide kernel on nonblocking floating layers.
+priv fn floating_elevation(s:Model,mut v:ui.View<Msg>,outside:bool) {
+    let shadow=s.appearance_ui.css.effects.popover
+    let .Some(index)=v.decl.find(v.scope_id()) else {return}
+    let i=index.to_u64()
+    let base=v.decl.styles[v.decl.style[i].to_u64()]
+    if outside || base.radius<=0.0 || shadow.blur<base.radius*2.0 {
+        surface_elevation(s,mut v,shadow)
+        return
+    }
+    let place=v.decl.parent[i]
+    if place.to_u64()>=i {return}
+    let j=place.to_u64()
+    let layer=v.decl.parent[j].to_u64()
+    if layer>=j {return}
+    // This layer owns only the placement group. Preserve the same
+    // resolved anchor, clipping, transition and stable child ids.
+    v.decl.pad[layer]=v.decl.pad[j]
+    v.decl.pad[j]=ui.Insets.zero()
+    v.decl.w[j]=v.decl.w[i]
+    v.decl.h[j]=.Hug
+    let caster=elevation_style(s,ui.Style {
+        bg:.Some(ui.Color.clear()),overlay:true,blocks_input:false
+    },shadow)
+    v.decl.style[j]=v.decl.intern_style(place,caster)
+    v.decl.style[i]=v.decl.intern_style(index,ui.Style {shadow_alpha:0.0,shadow_blur:0.0,shadow_dy:0.0,..base})
+}
+
+fn app_popover(s:Model,mut v:ui.View<Msg>,key:str,t:hero.theme.Theme,spec:hero.Popover,
+    move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    hero.popover(mut v,key,floating_theme(s,t),spec,move dismiss) {mut v=>
+        floating_elevation(s,mut v,spec.dismiss_outside)
+        body(mut v)
+    }
+}
+
+fn app_hover_card(s:Model,mut v:ui.View<Msg>,key:str,t:hero.theme.Theme,spec:hero.Popover,
+    move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    hero.hover_card(mut v,key,floating_theme(s,t),spec,move dismiss) {mut v=>
+        floating_elevation(s,mut v,false)
+        body(mut v)
+    }
+}
+
 /// A browser paints its overlay plane over the finished page in display
 /// sRGB. Preserve the authored alpha, including when a DOM editor splits
 /// the planes. Native panels composite in linear light inside the window.
@@ -30,20 +97,26 @@ pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: hero.t
 
 fn modal_tone(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
     spec:hero.Panel,tone:hero.core.Color,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    modal_tone_desc(s,mut v,key,title,"",t,spec,tone,false,move dismiss,body)
+}
+
+fn modal_tone_desc(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:hero.theme.Theme,
+    spec:hero.Panel,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
     let colors=dialog_theme(s,t)
     if !compact(s.surface,v.width()) {
         // HeroUI owns the focus barrier, dismissal, motion, and placement.
         // Supply the same localized heading as compact web in the body slot.
         let chrome=hero.theme.Theme {radius:s.appearance_ui.css.metrics.modal_radius_base/3.0,..colors}
         let outer=browser_backdrop(s,mut v,key,colors,spec)
-        let panel=hero.Panel {header_icon:.None,close_button:false,..outer}
-        hero.modal(mut v,key,"",chrome,panel,dismiss.clone()) {mut v=>
-            dialog_heading(s,mut v,title,colors,spec,tone,dismiss.clone())
+        let panel=hero.Panel {header_icon:.None,close_button:false,dismiss_outside:!locked && outer.dismiss_outside,..outer}
+        hero.modal(mut v,key,"",chrome,panel,if locked {Msg.LockedDialog} else {dismiss.clone()}) {mut v=>
+            surface_elevation(s,mut v,s.appearance_ui.css.effects.modal)
+            dialog_heading(s,mut v,title,description,colors,spec,tone,dismiss.clone(),locked)
             body(mut v)
         }
         return
     }
-    compact_panel(s,mut v,key,title,colors,spec,false,tone,move dismiss,body)
+    compact_panel(s,mut v,key,title,description,colors,spec,false,tone,locked,move dismiss,body)
 }
 
 // UPSTREAM(bloodheroui/panel-geometry): fit_dialog_height reserves a stable body for scrolling editors, reviews and clone progress.
@@ -81,25 +154,31 @@ pub fn modal_toolbar(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.th
 
 pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: view str, t: hero.theme.Theme,
     spec: hero.Panel, sheet: bool, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
-    compact_panel(s,mut v,key,title,t,spec,sheet,.Default,move dismiss,body)
+    compact_panel(s,mut v,key,title,"",t,spec,sheet,.Default,false,move dismiss,body)
 }
 
 // UPSTREAM(bloodheroui/panel-geometry): compact_panel implements the common compact dialog, media and bottom-sheet policies.
-priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,
-    spec:hero.Panel,sheet:bool,tone:hero.core.Color,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
-    let edge: f32 = if sheet { 12.0 } else { 0.0 }
+priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,description:view str,t:hero.theme.Theme,
+    spec:hero.Panel,sheet:bool,tone:hero.core.Color,locked:bool,move dismiss:Msg,body:(mut ui.View<Msg>)->()) {
+    let m=control_metrics(s,v.width())
+    let p=s.appearance_ui.css.paint
+    let edge=if sheet {m.sheet_px} else {0.0}
+    let backdrop=if sheet {hero.core.rgba32(p.sheet_backdrop)} else {t.backdrop}
+    let fill=if sheet {hero.core.rgba32(p.m_sheet_surface)} else {t.overlay}
     let h = std.f32.max(1.0, std.f32.min(v.height() - edge, if sheet { spec.height } else { v.height() }))
-    let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(hero.ink(t.backdrop)) }
+    let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(hero.ink(backdrop)) }
     let motion = ui.Style {
         overlay: true, fade_enter: true, fade_exit: true, enter_dy: if sheet { 24.0 } else { 0.0 }
         transition: .Curve(motion.MORPH.enter)
     }
     let box = ui.Style {
         overlay: true, blocks_input: true, clip_children: true
-        bg: .Some(hero.ink(t.overlay))
+        bg: .Some(hero.ink(fill))
+        border: if sheet {.Some(hero.ink(css_over(fill,hero.core.rgba32(p.sheet_edge))))} else {.None}
+        border_w: if sheet {m.sheet_border} else {0.0}
         // A sheet meets the viewport at the bottom, including while
         // swiping. Only the two free corners should expose the backdrop.
-        radii:if sheet {.Some(ui.CornerRadii {tl:20.0,tr:20.0,bl:0.0,br:0.0})} else {.None}
+        radii:if sheet {.Some(ui.CornerRadii {tl:m.sheet_radius,tr:m.sheet_radius,bl:0.0,br:0.0})} else {.None}
     }
     v.stack_at(key, 0, ui.Box { h: .Fill, style: v.style(scrim) }) { mut v =>
         if sheet && spec.dismiss_outside {
@@ -112,23 +191,29 @@ priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.t
     }
     v.stack(key, ui.Box { h: .Fill, style: v.style(motion) }) { mut v =>
         v.col("place", ui.Box { h: .Fill, justify: .End }) { mut v =>
-            let pad = if sheet {ui.Insets {left:12.0,right:12.0,bottom:8.0}}
-                else {ui.Insets.xy(11.2,12.0)}
+            let pad = if sheet {ui.Insets {left:m.sheet_px,right:m.sheet_px,top:m.sheet_py+m.sheet_border,bottom:m.sheet_bottom}}
+                else {ui.Insets.xy(m.modal_px,m.modal_py)}
             v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(box) }) { mut v =>
                 v.describe_dialog()
-                v.key(.Escape, ui.Mods {}, dismiss.clone())
+                v.key(.Escape,ui.Mods {},if locked {Msg.LockedDialog} else {dismiss.clone()})
                 if sheet {
-                    v.col("title", ui.Box { h: .Fixed(52.0), align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 } }) { mut v =>
+                    surface_elevation(s,mut v,s.appearance_ui.css.effects.sheet)
+                    let header=compact_header_size(m)
+                    let inset=std.f32.max(0.0,m.sheet_caption_x-m.sheet_px)
+                    v.col("title", ui.Box { h: .Fixed(header), align: .Center, pad: ui.Insets.xy(inset,0.0) }) { mut v =>
                         // The touch gesture is an alternative to Escape and
                         // outside dismissal. Expose the title as a heading.
                         v.stack("header",ui.Box {h:.Fill}) {mut v=>
                             v.col("caption",ui.Box {h:.Fill,align:.Center}) {mut v=>
-                                v.spacer("top", .Hug, .Fixed(14.0))
-                                let handle = ui.Style { bg: .Some(hero.ink(t.border)), radius: 2.0 }
-                                v.row("handle", ui.Box { h: .Fixed(3.0), w: .Fixed(32.0), style: v.style(handle) }) { mut _v => }
-                                v.spacer("after", .Hug, .Fixed(11.0))
-                                hero.text(mut v, "text", title, t,
-                                    hero.Text { size: 15.0, line_height: 24.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                                let slack=std.f32.max(0.0,(m.sheet_grabber-m.sheet_knob_h)*0.5)
+                                v.spacer("top", .Hug, .Fixed(slack))
+                                let handle=ui.Style {bg:.Some(hero.ink(css_over(fill,hero.core.rgba32(p.sheet_handle)))),radius:m.sheet_knob_h*0.5}
+                                v.row("handle",ui.Box {h:.Fixed(m.sheet_knob_h),w:.Fixed(m.sheet_knob_w),style:v.style(handle)}) {mut _v=>}
+                                v.spacer("after",.Hug,.Fixed(slack+m.sheet_caption_top))
+                                let caption=ui.Font {size_pt:m.sheet_title.size,line_height:m.sheet_title.line_height,
+                                    letter_spacing:m.sheet_title.tracking,trim_line_height:false,face:ui.FACE_SEMIBOLD,explicit_face:true}
+                                v.text_box("text",title,.Fill,.Fixed(m.sheet_title.line_height),
+                                    v.style(ui.Style {font:caption,color:.Some(hero.ink(t.foreground))}))
                                 v.describe_heading()
                             }
                             v.row("grip",ui.Box {h:.Fill}) {mut v=>
@@ -141,7 +226,7 @@ priv fn compact_panel(s:Model,mut v:ui.View<Msg>,key:str,title:view str,t:hero.t
                         }
                     }
                 } else {
-                    dialog_heading(s,mut v,title,t,spec,tone,dismiss.clone())
+                    dialog_heading(s,mut v,title,description,t,spec,tone,dismiss.clone(),locked)
                 }
                 body(mut v)
             }

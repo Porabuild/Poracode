@@ -140,7 +140,10 @@ test "the compact sheet grip dismisses by swiping without exposing an empty butt
     h.redraw()
     let root="surface/add-menu/place/panel/title/header"
     let .Some(box)=h.find("$root/grip") else {assert false;return}
-    assert box.h==52.0 && h.flags("$root/grip").is_none()
+    // The rendered grabber is 20px and the title occupies 2 + 22.5 + 10px.
+    assert box.h==54.5 && h.flags("$root/grip").is_none()
+    assert h.find("$root/caption/handle") is .Some(handle) && handle.w==32.0
+    assert h.find("$root/caption/text") is .Some(title) && title.y==box.y+22.0
     assert h.speak("$root/caption/text").contains("Add to composer")
     let x=box.x+box.w/2.0
     let y=box.y+13.0

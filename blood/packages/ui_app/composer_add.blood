@@ -7,15 +7,6 @@ pub fn Model.refresh_additions(mut s:Model) {
     s.additions.project_servers(s.servers,s.connection)
 }
 
-priv fn row_style(small:bool) -> ActionStyle {
-    ActionStyle {
-        height:if small {44.0} else {28.0},size:if small {14.0} else {12.0}
-        face:if small {ui.FACE_REGULAR} else {ui.FACE_MEDIUM}
-        glyph:if small {16.0} else {14.0},inset:if small {12.0} else {8.0}
-        muted_icon:true,gap:if small {10.0} else {8.0}
-    }
-}
-
 priv fn with_hint(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:str,hint:str,
     style:ActionStyle,move event:MediaAction) {
     hinted_action(mut v,key,name,t,label,hint,style,false,.Media(move event))
@@ -23,7 +14,7 @@ priv fn with_hint(mut v:ui.View<Msg>,key:str,name:str,t:hero.theme.Theme,label:s
 
 priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
     let menu=s.additions
-    let row=row_style(small)
+    let row=menu_row_style(s,small)
     if menu.available {
         with_hint(mut v,"file",menu.attach,t,s.catalog.text("File"),s.catalog.text("Attach"),
             ActionStyle {icon:.Some(.Paperclip),..row},.File)
@@ -55,7 +46,7 @@ priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
 
 priv fn submenu_back(s:Model,mut v:ui.View<Msg>,title:str,small:bool) {
     action(mut v,"back",s.catalog.text("Back"),s.catalog.text(title),s.theme,
-        ActionStyle {icon:.Some(.ChevronLeft),face:ui.FACE_MEDIUM,..row_style(small)},.Media(.Pane(.Root)))
+        ActionStyle {icon:.Some(.ChevronLeft),face:ui.FACE_MEDIUM,..menu_row_style(s,small)},.Media(.Pane(.Root)))
 }
 
 priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,row:ActionStyle,on:bool,move event:MediaAction) {
@@ -97,12 +88,12 @@ priv fn menu_note(mut v:ui.View<Msg>,key:str,value:str,t:hero.theme.Theme) {
 priv fn manage_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,title:str,small:bool) {
     if s.surface==.ChatSidebar {return}
     let label=s.catalog.text(title)
-    action(mut v,"manage",label,label,t,ActionStyle {icon:.Some(.SlidersHorizontal),..row_style(small)},.Media(.Manage))
+    action(mut v,"manage",label,label,t,ActionStyle {icon:.Some(.SlidersHorizontal),..menu_row_style(s,small)},.Media(.Manage))
 }
 
 priv fn learning_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
     let m=s.additions.learning
-    let row=row_style(small)
+    let row=menu_row_style(s,small)
     submenu_back(s,mut v,"Memory",small)
     let edit=!s.prefs.pending && s.connection.permits("settings-write")
     add_switch(s,mut v,"enabled",s.catalog.text("Use memory"),t,ActionStyle {disabled:!edit,..row},m.enabled,.EnableMemory)
@@ -130,7 +121,7 @@ priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayou
     let small=layout==.Phone
     let m=s.additions
     let plugins=m.pane==.Plugins
-    let row=row_style(small)
+    let row=menu_row_style(s,small)
     let fixed=m.active || m.owner
     if layout!=.Flyout {submenu_back(s,mut v,if plugins {"Plugins"} else {"MCP Servers"},small)}
     let items=visible_tools(m)
@@ -200,7 +191,12 @@ priv fn tool_height(s:Model,layout:ToolLayout,pane:state.AddPane) -> f32 {
         }
     }
     if !small && pane==.Root && (m.available || s.connection.can_plan(s.composer.current.selection)) {notes+=3.0}
-    (if small {66.0f32} else {14.0f32})+rows.to_f32()*(if small {46.0f32} else {30.0f32})+notes
+    if small {
+        let css=s.appearance_ui.css.metrics
+        let (inset,_)=composer_sheet_insets(css)
+        return inset+rows.to_f32()*css.sheet_row_h+rows.saturating_sub(1).to_f32()*css.sheet_row_gap+notes
+    }
+    14.0+rows.to_f32()*30.0+notes
 }
 
 priv fn add_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayout,height:f32) {
@@ -230,27 +226,28 @@ pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
     let desired=tool_height(s,layout,pane)
     let h=std.f32.max(86.0,std.f32.min(v.height()-24.0,desired))
     if small {
+        let (inset,gap)=composer_sheet_insets(s.appearance_ui.css.metrics)
         compact_layer(s,mut v,"add-menu",s.catalog.text("Add to composer"),t,
-            hero.Panel {width:320.0,height:h,gap:8.0,dismiss_outside:true},true,.Media(.Close)) {mut v=>
-            add_content(s,mut v,t,layout,h-68.0)
+            hero.Panel {width:320.0,height:h,gap,dismiss_outside:true},true,.Media(.Close)) {mut v=>
+            add_content(s,mut v,t,layout,std.f32.max(1.0,h-inset))
         }
     } else if flyout {
         // Keep the parent menu mounted. The last row is the submenu trigger.
         // On a very narrow desktop window neither side fits. The single
         // panel with a Back action keeps that case fully reachable.
-        hero.popover(mut v,"add-parent",popover_theme(s,t),root,Msg.Media(.Pane(.Root))) {mut v=>
+        app_popover(s,mut v,"add-parent",popover_theme(s,t),root,Msg.Media(.Pane(.Root))) {mut v=>
             v.scroll("list",ui.Box {max_h:menu.h-16.0,gap:2.0}) {mut v=>root_actions(s,mut v,t,false)}
         }
         let width=std.f32.min(side-8.0,if s.additions.active {408.0f32} else {261.0f32})
         let row=ui.Rect.new(menu.x,menu.y+menu.h-32.0,menu.w,28.0)
-        hero.popover(mut v,"add-menu",popover_theme(s,t),hero.Popover {
+        app_popover(s,mut v,"add-menu",popover_theme(s,t),hero.Popover {
             width,height:h,padding:8.0,anchor:row,placement:.EndTop,offset:0.0,dismiss_outside:false
         },Msg.Media(.Pane(.Root))) {mut v=>
             v.key(.Left,ui.Mods {},Msg.Media(.Pane(.Root)))
             add_content(s,mut v,t,layout,h-16.0)
         }
     } else {
-        hero.popover(mut v,"add-menu",popover_theme(s,t),hero.Popover {
+        app_popover(s,mut v,"add-menu",popover_theme(s,t),hero.Popover {
             width:if s.additions.pane==.Root {228.0} else {280.0},height:h,padding:8.0,
             anchor:s.composer.attachment_anchor,placement:.TopStart,offset:3.0
         },Msg.Media(.Close)) {mut v=>add_content(s,mut v,t,layout,h-16.0)}

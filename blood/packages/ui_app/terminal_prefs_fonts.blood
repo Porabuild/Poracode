@@ -153,7 +153,7 @@ pub fn terminal_prefs_modals(s:Model,mut v:ui.View<Msg>) {
     let count=if options.is_empty() {1u64} else {options.len()}
     let popup_h=std.f32.min(248.0,8.0+std.f32.min(240.0,count.to_f32()*row_h))
     let selected_id=if family.is_empty() {"default"} else {"font:$family"}
-    hero.popover(mut v,"terminal-font-menu",popover_theme(s,t),hero.Popover {
+    app_popover(s,mut v,"terminal-font-menu",popover_theme(s,t),hero.Popover {
         anchor:anchor,width:popup_w,height:popup_h,padding:4.0,offset:6.0,placement:.BottomEnd,dismiss_outside:false
     },.TerminalPrefs(.FontBlur)) { mut v =>
         let height=popup_h-8.0
