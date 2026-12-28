@@ -1,0 +1,25 @@
+namespace repro
+
+priv fn write(mut out: std.bytes.Bytes, node: std.json.DocNode) {
+    let values: Vec<std.json.DocNode> = []
+    let it = node.elems()
+    while it.next(node) is .Some(child) {
+        if values.len() > 0 { values[0] = child; continue }
+        values.push(child)
+    }
+    out.push_byte(48 + values.len().to_u8())
+}
+
+priv fn encoded(node: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    write(mut out, node)
+    out.to_str() ?? ""
+}
+
+priv fn visit<R>(node: std.json.DocNode, f: std.json.DocNode -> R) -> R { f(node) }
+
+pub fn main() -> u8 {
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str("[1,2]")) catch { std.json.Bad { .. } => return 1 }
+    let text = visit(doc.root()) { value => encoded(value) }
+    if text == "1" { 0 } else { 2 }
+}

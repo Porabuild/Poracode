@@ -139,3 +139,10 @@ test "sent bytes are forgotten in large steps" {
     drop_sent(mut data, mut at)
     assert at == 0 && data.len() == 1000001 && data.byte(1000000) == 8
 }
+
+test "a refusal by policy keeps its own system error" {
+    provide { Kernel } {
+        assert file_error(std.sys.io(.NotPermitted, "/x")) == "Operation not permitted (os error 1)"
+        assert file_error(std.sys.io(.Denied, "/x")) == "Permission denied (os error 13)"
+    }
+}

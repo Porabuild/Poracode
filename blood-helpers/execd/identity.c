@@ -1,7 +1,7 @@
 // Kernel-backed identity and capacity queries. No process may be addressed
 // solely by a persisted PID for the purpose of terminating it.
 #ifdef _WIN32
-// Match the static CRT selected for packaged builds by windows_release.py.
+// UPSTREAM(blood/static-msvc-crt): match the static CRT that windows_release.py selects.
 #undef _DLL
 #endif
 #include <stddef.h>

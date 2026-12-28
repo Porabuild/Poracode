@@ -1,5 +1,5 @@
 // Win32 calls of the job owner. Failures are negative system error codes.
-// Match the static CRT selected for packaged builds by windows_release.py.
+// UPSTREAM(blood/static-msvc-crt): match the static CRT that windows_release.py selects.
 #undef _DLL
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00

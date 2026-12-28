@@ -1,7 +1,7 @@
 // Nonblocking native sockets, represented as signed 64-bit handles so a
 // Windows SOCKET is never truncated to an int. Blood owns every accepted fd.
 #ifdef _WIN32
-// Match the static CRT selected for packaged builds by windows_release.py.
+// UPSTREAM(blood/static-msvc-crt): match the static CRT that windows_release.py selects.
 #undef _DLL
 #endif
 #include <stddef.h>

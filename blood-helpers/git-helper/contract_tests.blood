@@ -11,6 +11,15 @@ test "worktree paths reject traversal, alternate streams and NUL" {
     }
 }
 
+test "a refusal by policy differs from a missing permission" {
+    if std.os.target() is .Windows {
+        assert dir_failure(-1, false).reason == "Incorrect function. (os error 1)"
+        return
+    }
+    assert os_error(.Denied) == "Permission denied (os error 13)" && os_error(.NotPermitted) == "Operation not permitted (os error 1)"
+    assert dir_failure(-1, false).reason == os_error(.NotPermitted) && dir_failure(-13, true).reason == os_error(.Denied)
+}
+
 test "binary scan threshold and tail match line counting" {
     assert !binary("")
     assert !binary("\u{1}\u{2}\u{3}abcdefg")

@@ -133,9 +133,9 @@ pub fn put_ordered(mut out: std.bytes.Bytes, node: std.json.DocNode, order: Orde
         let it = node.fields()
         while it.next(node) is .Some(entry) {
             let key = entry.key_str()
-            if places.lookup(key) is .Some(i) { values[i] = entry.value; continue }
-            places.insert(key.clone(), keys.len())
-            keys.push(key)
+            if !places.contains(key) { keys.push(key.clone()) }
+            // UPSTREAM(blood/view-escapes-indexed-store): point at the last value instead of storing over the first.
+            places.insert(key, values.len())
             values.push(entry.value)
         }
         if order == .Sorted { keys.sort() }

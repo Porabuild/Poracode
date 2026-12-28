@@ -1,0 +1,24 @@
+# Upstream workarounds
+
+Workarounds for `anomalyco/blood@v0.0.25`. Find every site from the repository root:
+
+```sh
+git grep -n "UPSTREAM(blood/"
+```
+
+| Note                                           | Slug                         | Problem                                                      | Platforms     | State                                                                 |
+| ---------------------------------------------- | ---------------------------- | ------------------------------------------------------------ | ------------- | --------------------------------------------------------------------- |
+| [001](blood/001-view-escapes-indexed-store.md) | `view-escapes-indexed-store` | Storing a view over a `Vec` element is reported as an escape | All           | Reproduced on 0.0.25. 0.0.23 accepts it.                              |
+| [002](blood/002-tape-needs-vm.md)              | `tape-needs-vm`              | `std.Tape` tests do not run under `--guard`                  | All           | Reproduced on 0.0.23 and 0.0.25.                                      |
+| [003](blood/003-clang-search-env.md)           | `clang-search-env`           | The search environment of Clang is removed                   | Linux (musl)  | Seen with 0.0.23. Not retested without the wrapper on 0.0.25.         |
+| [004](blood/004-static-msvc-crt.md)            | `static-msvc-crt`            | The static MSVC runtime cannot be selected                   | Windows       | Reproduced on 0.0.25.                                                 |
+| [005](blood/005-workspace-symlinks.md)         | `workspace-symlinks`         | A load refuses symlinks                                      | All           | Reproduced on 0.0.25.                                                 |
+| [006](blood/006-gui-subsystem.md)              | `gui-subsystem`              | A GUI program needs EDITBIN                                  | Windows       | Not retested on 0.0.25. A documented link flag may replace it.        |
+| [007](blood/007-packed-relocations-linker.md)  | `packed-relocations-linker`  | The default linker ignores packed relocations                | Linux (glibc) | Seen with 0.0.23 on Ubuntu 24.04. Not retested without LLD on 0.0.25. |
+| [008](blood/008-macos-deployment-floor.md)     | `macos-deployment-floor`     | The macOS deployment target is fixed                         | macOS         | Reproduced on 0.0.25.                                                 |
+
+## Removed
+
+| Slug              | Problem                                                                                                           | Removed with |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- | ------------ |
+| `intel-macos-lto` | Intel macOS builds failed with `unsupported relocation with subtraction expression` unless they used `--lto full` | 0.0.25       |

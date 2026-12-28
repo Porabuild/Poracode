@@ -38,9 +38,9 @@
     "upstream.cli.seal_rejects_keys_that_are_not_32_bytes": 1,
     "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
   },
-  "source": "4a4ebb8179ecb46dc64356e13e23c207a14b88b315a86e14b524ed67c0aa8037",
-  "reference": "f655ff3a4d2c88ce3543f3651cdc970713b44115b03aac076b72a5104b29b47f",
-  "rust": "d0a2464f8819d978ba4548bcefc162c298b6abeabd638f0bebe621cb92ae030c",
-  "blood": "56f36faf18e75b3c4f4be06734566a3122270a70ac9c65c1323ab8c904fe6bb1",
-  "hostd": "4a58e767e8a795345f4df30b46006764259927b97c1218520d28f6faf5f0e536"
+  "source": "7518a478f36902157743075244df838c95c3ab8b0e6ad0fb5ca331232646d557",
+  "reference": "789a61c4374e340c882a693fa5d0e1e9952b5cc76852fe5f5ade3a0f59b8511e",
+  "rust": "351458e23f6882ac4e5bea084b7ec3ddc62be216c9669ea7e8713d6024462d67",
+  "blood": "5444f0a9bae7c46be518d625fa36f41a64c111149db2f4c14b0ee05f5f3ff3f2",
+  "hostd": "6d1db63dbd06afb7a9885ac10efbefc37b46f486ffa7b6e53563662f07ae54fe"
 }

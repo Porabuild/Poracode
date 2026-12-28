@@ -20,6 +20,7 @@ def main():
     out = BIN / "darwin-universal"
     out.mkdir(exist_ok=True)
     results = {}
+    # UPSTREAM(blood/workspace-symlinks): a load refuses links in the workspace.
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in workspace")
     with tempfile.TemporaryDirectory(prefix="bh-intel-") as work, sandbox("universal") as (root, runtime):
         stage = Path(work).resolve()
@@ -29,6 +30,7 @@ def main():
             require(len(matches) == 1, f"provide exactly one Intel {lib} archive")
             # Apple cctools in Xcode 16 consumes everything after -verify_arch as architectures.
             sp.run(["lipo", matches[0], "-verify_arch", "x86_64"], check=True)
+            # UPSTREAM(blood/workspace-symlinks): the workspace needs its own copy of every C input.
             shutil.copyfile(matches[0], stage / package / "vendor/lib" / lib)
         # Keep Blood's store outside the staged source tree as well.
         with tempfile.TemporaryDirectory(prefix="bh-intel-store-") as cache:
@@ -38,7 +40,7 @@ def main():
                 foreign = executable(stage, helper)
                 require(native.is_file(), f"build {helper} for arm64 first")
                 blood(env, "build", ENTRIES[helper], "--target", "x86_64-apple-darwin",
-                      "--release", "--lto", "full", "-o", foreign, cwd=stage)
+                      "--release", "-o", foreign, cwd=stage)
                 merged = executable(out, helper)
                 sp.run(["lipo", "-create", native, foreign, "-output", merged], check=True)
                 merged.chmod(0o755)

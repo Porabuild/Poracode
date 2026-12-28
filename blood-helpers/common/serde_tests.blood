@@ -15,6 +15,7 @@ test "doubles use the serde_json layout" {
 test "repeated members keep the first position and the last value" {
     let doc = document(r#"{"a":1,"b":[1.0,"\u0001é/\u007f"],"a":{"x":null,"x":true}}"#, .LastWins)?
     assert encoded(doc.root()) == "{\"a\":{\"x\":true},\"b\":[1.0,\"\\u0001é/\u{7f}\"]}"
+    assert encoded_sorted(document(r#"{"b":1,"a":2,"b":3}"#, .LastWins)?.root()) == r#"{"a":2,"b":3}"#
     assert !unique(doc.root(), ["a"])
     assert unique(doc.root(), ["b", "c"])
 }

@@ -1,7 +1,7 @@
 // Win32 calls of the service launcher. Every text argument is UTF-8 and ends
 // with a NUL that its size includes. A failure is -1: the launcher never
 // explains itself, because nobody reads its streams.
-// Match the static CRT selected for packaged builds by windows_release.py.
+// UPSTREAM(blood/static-msvc-crt): match the static CRT that windows_release.py selects.
 #undef _DLL
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
