@@ -1,0 +1,43 @@
+{
+  "helper": "hook",
+  "platform": "darwin",
+  "kernel": "arm64",
+  "arch": "arm64",
+  "hello": {
+    "helper": "poracode-hook",
+    "helperVersion": "0.1.0",
+    "protocolVersion": 1,
+    "platform": "darwin",
+    "arch": "arm64"
+  },
+  "cases": {
+    "hello": 1,
+    "arguments": 18,
+    "default-spec": 1,
+    "provider-specs": 192,
+    "conditions": 171,
+    "extra-fields": 90,
+    "session-paths": 5,
+    "event-source": 20,
+    "mapping-shape": 58,
+    "debug-gate": 9,
+    "stdin": 15,
+    "stdin-limit": 4,
+    "http-status": 11,
+    "http-retry": 1,
+    "status-line": 16,
+    "timeout": 1,
+    "url": 16,
+    "credentials": 6,
+    "protocol": 6,
+    "identity": 3,
+    "upstream.forwarder.binary_end_to_end_posts_and_writes_static_stdout": 1,
+    "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
+    "upstream.forwarder.binary_retries_and_survives_failures": 1
+  },
+  "source": "005db9018c7d028de8f9b97b0d2c56affccc4dc6d9badddbe42d2fa30377fa61",
+  "reference": "f9c48c0bb7ae53668d79b4e60bc712cfd2c1d0196c14ec3a593ceec4cb3f5ea4",
+  "rust": "10e7c482a4f4c0017b87686837eb4d9b02d0202ef5291125a5348d54514e57f0",
+  "blood": "99f8c51941692889d50640c2c0d02cd958e1dc662d5c3df88a358c8bb9c8ffec",
+  "hostd": "da23a233a49cc9eaf6e31a17e3a457d79b7731396f3366dc408901e1c12e7cc0"
+}

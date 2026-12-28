@@ -23,6 +23,7 @@
     "reconnect": 1,
     "origins": 1,
     "disconnect": 1,
+    "foreign_close": 1,
     "error_frames": 1,
     "ws_errors": 1,
     "concurrent": 1,
@@ -33,9 +34,9 @@
     "binding-expiry": 1,
     "binding-forever": 1
   },
-  "source": "8b4bcc557ce3afa2ce631b34ee05b8afd9cacacad25bd3fd41419074908d1903",
-  "reference": "0903951e6ad4a04013b05507c54b419714559c2ade57bf77ab0dccfc0d08f409",
-  "rust": "960967185a3f8358e2f826e95def86cc8e60cabef706384b1d9f3c6eeea43a84",
-  "blood": "e689b0e01a5c12724fdc2c30eba230747e02cc37e749d6a57354f83b310ae871",
-  "hostd": "5bc2c45c9bbf1dcc9cbf6bcdd8a5cb5d7488c604c37d762968d108f29bb56abe"
+  "source": "7074e801b0dd9c9defad9db56e8cb0581b30dc91a4296ea7716e9ab38774a8aa",
+  "reference": "17023771807205d97c6825b0c6ef04adfb55bb1ff405b4aefc7541feaf1d4cab",
+  "rust": "47e2e9b48c111597d25e9a7ca420eb3ae40b07ae46c6325115077f2ceabbe67c",
+  "blood": "9641474f0932336f57a38f35b174e23969e1649ab4ba7b505891a62a3c120908",
+  "hostd": "da23a233a49cc9eaf6e31a17e3a457d79b7731396f3366dc408901e1c12e7cc0"
 }

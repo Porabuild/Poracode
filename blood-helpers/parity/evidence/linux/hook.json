@@ -1,0 +1,47 @@
+{
+  "helper": "hook",
+  "platform": "linux",
+  "kernel": "aarch64",
+  "arch": "arm64",
+  "hello": {
+    "helper": "poracode-hook",
+    "helperVersion": "0.1.0",
+    "protocolVersion": 1,
+    "platform": "linux",
+    "arch": "arm64"
+  },
+  "cases": {
+    "hello": 1,
+    "arguments": 18,
+    "default-spec": 1,
+    "provider-specs": 192,
+    "conditions": 171,
+    "extra-fields": 90,
+    "session-paths": 5,
+    "event-source": 20,
+    "mapping-shape": 58,
+    "debug-gate": 9,
+    "stdin": 15,
+    "stdin-limit": 4,
+    "http-status": 11,
+    "http-retry": 1,
+    "status-line": 16,
+    "timeout": 1,
+    "url": 16,
+    "credentials": 6,
+    "protocol": 6,
+    "identity": 3,
+    "upstream.forwarder.binary_end_to_end_posts_and_writes_static_stdout": 1,
+    "upstream.forwarder.binary_hello_matches_prepare_contract": 1,
+    "upstream.forwarder.binary_retries_and_survives_failures": 1
+  },
+  "source": "005db9018c7d028de8f9b97b0d2c56affccc4dc6d9badddbe42d2fa30377fa61",
+  "reference": "f9c48c0bb7ae53668d79b4e60bc712cfd2c1d0196c14ec3a593ceec4cb3f5ea4",
+  "rust": "d00b440ed14bb3fba1339c71b84676efec4ef5767869480119b16ff7d9dbf11d",
+  "blood": "53492517effe04e750de0d4a3328a40235f01ff6eb0e0fc3d397e5a0ae2b476b",
+  "hostd": "55cab6eb599966a2b65f76f15306adc21c0f913293a25aa432a1690bfb6fd81f",
+  "elf": {
+    "arch": "arm64",
+    "static": true
+  }
+}
