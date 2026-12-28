@@ -1,0 +1,344 @@
+namespace kodaqr
+
+priv fn bit_at(value: u64, index: u64) -> u8 {
+    if ((value >> index) & 1) != 0 { 1 } else { 0 }
+}
+
+priv fn function_map(version: u64) -> Vec<u8> {
+    let side = symbol_side(version)
+    let map: Vec<u8> = Vec.filled(side * side, 0)
+    for r in 0..8 {
+        for c in 0..8 {
+            map[r * side + c] = 1
+            map[r * side + (side - 8 + c)] = 1
+            map[(side - 8 + r) * side + c] = 1
+        }
+    }
+    for i in 8..(side - 8) {
+        map[6 * side + i] = 1
+        map[i * side + 6] = 1
+    }
+    let centers = alignment_centers(version)
+    for i in 0..centers.len() {
+        for j in 0..centers.len() {
+            let cr = centers[i]
+            let cc = centers[j]
+            if !((cr == 6 && cc == 6) || (cr == 6 && cc == side - 7) || (cr == side - 7 && cc == 6)) {
+                for dr in 0..5 {
+                    for dc in 0..5 {
+                        map[(cr - 2 + dr) * side + (cc - 2 + dc)] = 1
+                    }
+                }
+            }
+        }
+    }
+    if version >= 7 {
+        for i in 0..18 {
+            let a = side - 11 + (i % 3)
+            let b = i / 3
+            map[b * side + a] = 1
+            map[a * side + b] = 1
+        }
+    }
+    for i in 0..6 {
+        map[i * side + 8] = 1
+    }
+    map[7 * side + 8] = 1
+    map[8 * side + 8] = 1
+    map[8 * side + 7] = 1
+    for i in 9..15 {
+        map[8 * side + (14 - i)] = 1
+    }
+    for i in 0..8 {
+        map[8 * side + (side - 1 - i)] = 1
+    }
+    for i in 8..15 {
+        map[(side - 15 + i) * side + 8] = 1
+    }
+    map[(side - 8) * side + 8] = 1
+    map
+}
+
+priv fn draw_finder(mut cells: Vec<u8>, side: u64, top: u64, left: u64) {
+    for dr in 0..7 {
+        for dc in 0..7 {
+            let ar = if dr >= 3 { dr - 3 } else { 3 - dr }
+            let ac = if dc >= 3 { dc - 3 } else { 3 - dc }
+            let ring = if ar > ac { ar } else { ac }
+            let dark: u8 = if ring == 2 { 0 } else { 1 }
+            cells[(top + dr) * side + (left + dc)] = dark
+        }
+    }
+}
+
+priv fn draw_alignment(mut cells: Vec<u8>, side: u64, center_r: u64, center_c: u64) {
+    for dr in 0..5 {
+        for dc in 0..5 {
+            let ar = if dr >= 2 { dr - 2 } else { 2 - dr }
+            let ac = if dc >= 2 { dc - 2 } else { 2 - dc }
+            let ring = if ar > ac { ar } else { ac }
+            let dark: u8 = if ring == 1 { 0 } else { 1 }
+            cells[(center_r - 2 + dr) * side + (center_c - 2 + dc)] = dark
+        }
+    }
+}
+
+priv fn draw_fixed(mut cells: Vec<u8>, version: u64) {
+    let side = symbol_side(version)
+    draw_finder(mut cells, side, 0, 0)
+    draw_finder(mut cells, side, 0, side - 7)
+    draw_finder(mut cells, side, side - 7, 0)
+    for i in 8..(side - 8) {
+        let dark: u8 = if i % 2 == 0 { 1 } else { 0 }
+        cells[6 * side + i] = dark
+        cells[i * side + 6] = dark
+    }
+    let centers = alignment_centers(version)
+    for i in 0..centers.len() {
+        for j in 0..centers.len() {
+            let cr = centers[i]
+            let cc = centers[j]
+            if !((cr == 6 && cc == 6) || (cr == 6 && cc == side - 7) || (cr == side - 7 && cc == 6)) {
+                draw_alignment(mut cells, side, cr, cc)
+            }
+        }
+    }
+    cells[(side - 8) * side + 8] = 1
+    if version >= 7 {
+        let code = version_code(version)
+        for i in 0..18 {
+            let bit = bit_at(code, i)
+            let a = side - 11 + (i % 3)
+            let b = i / 3
+            cells[b * side + a] = bit
+            cells[a * side + b] = bit
+        }
+    }
+}
+
+priv fn mask_bit(mask: u64, row: u64, col: u64) -> u8 {
+    let product = row * col
+    let hit = if mask == 0 {
+        (row + col) % 2 == 0
+    } else if mask == 1 {
+        row % 2 == 0
+    } else if mask == 2 {
+        col % 3 == 0
+    } else if mask == 3 {
+        (row + col) % 3 == 0
+    } else if mask == 4 {
+        (row / 2 + col / 3) % 2 == 0
+    } else if mask == 5 {
+        (product % 2 + product % 3) == 0
+    } else if mask == 6 {
+        ((product % 2 + product % 3) % 2) == 0
+    } else if mask == 7 {
+        (((row + col) % 2 + product % 3) % 2) == 0
+    } else {
+        false
+    }
+    if hit { 1 } else { 0 }
+}
+
+priv fn apply_mask(mut cells: Vec<u8>, map: [u8], side: u64, mask: u64) {
+    for r in 0..side {
+        for c in 0..side {
+            let index = r * side + c
+            if map[index] == 0 && mask_bit(mask, r, c) == 1 {
+                let current = cells[index]
+                cells[index] = current ^ 1
+            }
+        }
+    }
+}
+
+priv fn draw_format(mut cells: Vec<u8>, side: u64, level: Level, mask: u64) {
+    let code = format_code(level, mask)
+    for i in 0..6 {
+        cells[i * side + 8] = bit_at(code, i)
+    }
+    cells[7 * side + 8] = bit_at(code, 6)
+    cells[8 * side + 8] = bit_at(code, 7)
+    cells[8 * side + 7] = bit_at(code, 8)
+    for i in 9..15 {
+        cells[8 * side + (14 - i)] = bit_at(code, i)
+    }
+    for i in 0..8 {
+        cells[8 * side + (side - 1 - i)] = bit_at(code, i)
+    }
+    for i in 8..15 {
+        cells[(side - 15 + i) * side + 8] = bit_at(code, i)
+    }
+    cells[(side - 8) * side + 8] = 1
+}
+
+priv fn penalty(cells: [u8], side: u64) -> u64 {
+    let score: u64 = 0
+    for r in 0..side {
+        let base = r * side
+        let previous: u8 = cells[base]
+        let run: u64 = 1
+        let window: u64 = 0
+        for c in 0..side {
+            let bit = cells[base + c]
+            window = ((window << 1) | bit.to_u64()) & 0x7FF
+            if c >= 10 && (window == 0x5D || window == 0x5D0) {
+                score += 40
+            }
+            if c > 0 {
+                if bit == previous {
+                    run += 1
+                } else {
+                    if run >= 5 {
+                        score += 3 + (run - 5)
+                    }
+                    previous = bit
+                    run = 1
+                }
+            }
+        }
+        if run >= 5 {
+            score += 3 + (run - 5)
+        }
+    }
+    for c in 0..side {
+        let previous: u8 = cells[c]
+        let run: u64 = 1
+        let window: u64 = 0
+        for r in 0..side {
+            let bit = cells[r * side + c]
+            window = ((window << 1) | bit.to_u64()) & 0x7FF
+            if r >= 10 && (window == 0x5D || window == 0x5D0) {
+                score += 40
+            }
+            if r > 0 {
+                if bit == previous {
+                    run += 1
+                } else {
+                    if run >= 5 {
+                        score += 3 + (run - 5)
+                    }
+                    previous = bit
+                    run = 1
+                }
+            }
+        }
+        if run >= 5 {
+            score += 3 + (run - 5)
+        }
+    }
+    for r in 0..(side - 1) {
+        for c in 0..(side - 1) {
+            let value = cells[r * side + c]
+            if cells[r * side + c + 1] == value && cells[(r + 1) * side + c] == value && cells[(r + 1) * side + c + 1] == value {
+                score += 3
+            }
+        }
+    }
+    let dark: u64 = 0
+    for value in cells {
+        if value == 1 {
+            dark += 1
+        }
+    }
+    let total = side * side
+    let scaled = dark * 20
+    let target = total * 10
+    let difference = if scaled >= target { scaled - target } else { target - scaled }
+    score += (difference / total) * 10
+    score
+}
+
+priv fn place_codewords(mut cells: Vec<u8>, map: [u8], version: u64, codewords: [u8]) {
+    let side = symbol_side(version)
+    let total_bits = codewords.len() * 8
+    let bit_index: u64 = 0
+    let right = side - 1
+    while right >= 1 {
+        let pair_right = if right == 6 { 5 } else { right }
+        let upward = ((pair_right + 1) & 2) == 0
+        for vert in 0..side {
+            for j in 0..2 {
+                let x = pair_right - j
+                let y = if upward { side - 1 - vert } else { vert }
+                let index = y * side + x
+                if map[index] == 0 && bit_index < total_bits {
+                    let codeword = codewords[bit_index / 8].to_u64()
+                    let shift = 7 - (bit_index % 8)
+                    cells[index] = ((codeword >> shift) & 1).to_u8()
+                    bit_index += 1
+                }
+            }
+        }
+        if right == 6 {
+            right = 3
+        } else if right >= 3 {
+            right -= 2
+        } else {
+            break
+        }
+    }
+}
+
+priv fn extract_codewords(cells: [u8], map: [u8], version: u64, mask: u64, total_cw: u64) -> Vec<u8> fails { QrError } {
+    let side = symbol_side(version)
+    let out: Vec<u8> = Vec.with_capacity(total_cw)
+    let accumulator: u8 = 0
+    let accumulator_bits: u64 = 0
+    let right = side - 1
+    while right >= 1 {
+        let pair_right = if right == 6 { 5 } else { right }
+        let upward = ((pair_right + 1) & 2) == 0
+        for vert in 0..side {
+            for j in 0..2 {
+                let x = pair_right - j
+                let y = if upward { side - 1 - vert } else { vert }
+                let index = y * side + x
+                if map[index] == 0 && out.len() < total_cw {
+                    let bit = cells[index] ^ mask_bit(mask, y, x)
+                    accumulator = (accumulator << 1) | bit
+                    accumulator_bits += 1
+                    if accumulator_bits == 8 {
+                        out.push(accumulator)
+                        accumulator = 0
+                        accumulator_bits = 0
+                    }
+                }
+            }
+        }
+        if right == 6 {
+            right = 3
+        } else if right >= 3 {
+            right -= 2
+        } else {
+            break
+        }
+    }
+    if out.len() != total_cw {
+        fail QrError.InvalidData
+    }
+    out
+}
+
+priv fn transform_matrix(side: u64, cells: [u8], rot: u64, mirror: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(side * side, 0)
+    for r in 0..side {
+        for c in 0..side {
+            let sr = r
+            let sc = c
+            if mirror {
+                sc = side - 1 - sc
+            }
+            let step: u64 = 0
+            while step < rot {
+                let nr = sc
+                let nc = side - 1 - sr
+                sr = nr
+                sc = nc
+                step += 1
+            }
+            out[r * side + c] = cells[sr * side + sc]
+        }
+    }
+    out
+}

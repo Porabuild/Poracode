@@ -1,0 +1,122 @@
+namespace kodaqr
+
+/// Maximum accepted frame edge in pixels.
+priv fn scan_max_dimension() -> u64 {
+    16384
+}
+
+/// Maximum accepted frame pixel count.
+priv fn scan_max_pixels() -> u64 {
+    16_777_216
+}
+
+/// Validate dimensions and buffer length without multiplying unchecked values.
+priv fn scan_frame_valid(rgba: [u8], width: u64, height: u64) -> bool {
+    if width == 0 || height == 0 { return false }
+    if width > scan_max_dimension() || height > scan_max_dimension() { return false }
+    let area = width * height
+    if area > scan_max_pixels() { return false }
+    rgba.len() >= area * 4
+}
+
+/// Integer Rec. 601 luminance of one RGBA pixel, optionally complemented for
+/// an inverted-polarity pass.
+priv fn scan_lum(rgba: [u8], pixel: u64, invert: bool) -> u64 {
+    let at = pixel * 4
+    let r = rgba[at].to_u64()
+    let g = rgba[at + 1].to_u64()
+    let b = rgba[at + 2].to_u64()
+    let lum = (r * 54 + g * 183 + b * 19) >> 8
+    if invert { 255 - lum } else { lum }
+}
+
+/// Adaptive 8x8 block binarizer into a byte map where 1 marks dark modules.
+/// Uniform blocks inherit the neighbor threshold so flat regions do not
+/// hallucinate detail; a 5x5 block neighborhood tracks light gradients across
+/// the frame. Inverted frames are complemented before thresholding so the
+/// same background-light assumption holds for both polarities.
+priv fn scan_binarize(
+    rgba: [u8], width: u64, height: u64, invert: bool,
+) -> Vec<u8> {
+    let block = 8u64
+    let blocks_x = (width + block - 1) / block
+    let blocks_y = (height + block - 1) / block
+    let black = Vec.new<u64>()
+    let by = 0u64
+    while by < blocks_y {
+        let bx = 0u64
+        while bx < blocks_x {
+            let x0 = bx * block
+            let y0 = by * block
+            let x1 = if x0 + block < width { x0 + block } else { width }
+            let y1 = if y0 + block < height { y0 + block } else { height }
+            let sum = 0u64
+            let min_v = 256u64
+            let max_v = 0u64
+            let y = y0
+            while y < y1 {
+                let x = x0
+                while x < x1 {
+                    let lum = scan_lum(rgba, y * width + x, invert)
+                    sum += lum
+                    if lum < min_v { min_v = lum }
+                    if lum > max_v { max_v = lum }
+                    x += 1
+                }
+                y += 1
+            }
+            let count = (x1 - x0) * (y1 - y0)
+            let avg = sum / count
+            if max_v - min_v <= 24 {
+                avg = min_v / 2
+                if by > 0 && bx > 0 {
+                    let neighbor = (black[(by - 1) * blocks_x + bx] +
+                        2 * black[by * blocks_x + (bx - 1)] +
+                        black[(by - 1) * blocks_x + (bx - 1)]) / 4
+                    if min_v < neighbor { avg = neighbor }
+                }
+            }
+            black.push(avg)
+            bx += 1
+        }
+        by += 1
+    }
+    let thresholds = Vec.new<u64>()
+    let by2 = 0u64
+    while by2 < blocks_y {
+        let bx2 = 0u64
+        while bx2 < blocks_x {
+            let xs = if bx2 >= 2 { bx2 - 2 } else { 0 }
+            let xe = if bx2 + 3 <= blocks_x { bx2 + 3 } else { blocks_x }
+            let ys = if by2 >= 2 { by2 - 2 } else { 0 }
+            let ye = if by2 + 3 <= blocks_y { by2 + 3 } else { blocks_y }
+            let total = 0u64
+            let yy = ys
+            while yy < ye {
+                let xx = xs
+                while xx < xe {
+                    total += black[yy * blocks_x + xx]
+                    xx += 1
+                }
+                yy += 1
+            }
+            let cells = (xe - xs) * (ye - ys)
+            thresholds.push(total / cells)
+            bx2 += 1
+        }
+        by2 += 1
+    }
+    let map = Vec.filled<u8>(width * height, 0)
+    let y2 = 0u64
+    while y2 < height {
+        let x2 = 0u64
+        while x2 < width {
+            let lum = scan_lum(rgba, y2 * width + x2, invert)
+            let threshold = thresholds[(y2 / block) * blocks_x + (x2 / block)]
+            if lum <= threshold { map[y2 * width + x2] = 1 }
+            x2 += 1
+        }
+        y2 += 1
+    }
+    move map
+}

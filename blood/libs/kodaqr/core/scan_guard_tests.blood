@@ -1,0 +1,119 @@
+namespace kodaqr
+
+/// Check that every returned sample has a valid side and binary cells.
+priv fn scan_guard_check_samples(samples: [Sample]) {
+    assert samples.len() <= 4
+    for sample in samples {
+        assert sample.side >= 21 && sample.side <= 177
+        assert (sample.side - 17) % 4 == 0
+        assert sample.cells.len() == sample.side * sample.side
+        for cell in sample.cells {
+            assert cell == 0 || cell == 1
+        }
+    }
+}
+
+/// Fill a frame with deterministic pseudo-random bytes.
+priv fn scan_guard_noise(width: u64, height: u64, seed: u64) -> Vec<u8> {
+    let bytes = Vec.with_capacity<u8>(width * height * 4)
+    let state = seed
+    let i = 0u64
+    while i < width * height * 4 {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        bytes.push((state & 255).to_u8())
+        i += 1
+    }
+    move bytes
+}
+
+test "guard: seeded random and tiny frames yield only valid bounded samples" {
+    let dims: [(u64, u64); 8] = [
+        (1, 1),
+        (2, 3),
+        (7, 5),
+        (16, 16),
+        (24, 19),
+        (37, 37),
+        (64, 48),
+        (96, 72),
+    ]
+    assert dims.len() == 8
+    let index = 0u64
+    while index < dims.len() {
+        let width = dims[index].0
+        let height = dims[index].1
+        let frame = scan_guard_noise(width, height, 0x1234_5678_9abc_def1 + index * 7919)
+        let samples = detect(frame, width, height)
+        assert samples.len() <= 4
+        scan_guard_check_samples(samples)
+        index += 1
+    }
+}
+
+test "guard: invalid dimensions and buffer lengths stay bounded" {
+    let empty: Vec<u8> = []
+    scan_guard_check_samples(detect(empty, 0, 0))
+    scan_guard_check_samples(detect(empty, 0, 64))
+    scan_guard_check_samples(detect(empty, 64, 0))
+    scan_guard_check_samples(detect(empty, 1, 1))
+    scan_guard_check_samples(detect(empty, 0xffff_ffff_ffff_ffff, 2))
+    scan_guard_check_samples(detect(empty, 2, 0xffff_ffff_ffff_ffff))
+    scan_guard_check_samples(detect(empty, 16_384, 16_384))
+    scan_guard_check_samples(detect(empty, 16_385, 1))
+    scan_guard_check_samples(detect(empty, 1, 16_385))
+    scan_guard_check_samples(detect(empty, 4097, 4097))
+    let tiny = Vec.filled<u8>(3, 200)
+    scan_guard_check_samples(detect(tiny, 2, 2))
+    let exact = Vec.filled<u8>(10 * 10 * 4, 200)
+    scan_guard_check_samples(detect(exact, 10, 10))
+    let padded = Vec.filled<u8>(10 * 10 * 4 + 17, 200)
+    scan_guard_check_samples(detect(padded, 10, 10))
+    let white = Vec.filled<u8>(80 * 80 * 4, 255)
+    assert detect(white, 80, 80).len() == 0
+    let black = Vec.filled<u8>(80 * 80 * 4, 0)
+    assert detect(black, 80, 80).len() == 0
+}
+
+test "guard: harsh synthetic bars and blocks never return invalid geometry" {
+    let width = 120u64
+    let height = 120u64
+    assert width * height == 14_400
+    let stripes = Vec.filled<u8>(width * height * 4, 255)
+    let y = 0u64
+    while y < height {
+        let x = 0u64
+        while x < width {
+            let dark = ((x / 3) % 2) == 0 || ((y / 7) % 3) == 0
+            let value: u8 = if dark { 20 } else { 235 }
+            let at = (y * width + x) * 4
+            stripes[at] = value
+            stripes[at + 1] = value
+            stripes[at + 2] = value
+            x += 1
+        }
+        y += 1
+    }
+    let samples = detect(stripes, width, height)
+    assert samples.len() <= 4
+    scan_guard_check_samples(samples)
+    let checker = Vec.filled<u8>(64 * 64 * 4, 255)
+    let cy = 0u64
+    while cy < 64 {
+        let cx = 0u64
+        while cx < 64 {
+            let dark = ((cx / 2) + (cy / 2)) % 2 == 0
+            let value: u8 = if dark { 10 } else { 245 }
+            let at = (cy * 64 + cx) * 4
+            checker[at] = value
+            checker[at + 1] = value
+            checker[at + 2] = value
+            cx += 1
+        }
+        cy += 1
+    }
+    let checker_samples = detect(checker, 64, 64)
+    assert checker_samples.len() <= 4
+    scan_guard_check_samples(checker_samples)
+}

@@ -1,0 +1,114 @@
+namespace kodaqr
+
+/// Maximum samples returned from a single frame.
+priv fn scan_max_samples() -> u64 {
+    4
+}
+
+/// One located QR Model 2 symbol sampled onto its module grid.
+pub struct Sample {
+    /// Module count along one side: `21 + 4 * version`, in 21..=177.
+    pub side: u64
+    /// Row-major module samples without a quiet border: 1 dark, 0 light.
+    pub cells: Vec<u8>
+}
+
+/// Locate QR Model 2 symbols in a raw RGBA frame and sample their module grids.
+///
+/// Supports rotation, perspective, inversion, scale variation, light
+/// gradients, and tightly cropped quiet zones. Invalid frames, oversized
+/// frames, and frames without a structurally valid symbol return an empty
+/// vector; the scan never traps. Frames shorter than `width * height * 4`
+/// bytes are invalid and trailing bytes are ignored. Work and memory are
+/// bounded by the frame limits (`16384` pixels per edge, `16_777_216` pixels
+/// total), capped finder candidate and triple lists, and capped row/alignment
+/// hit budgets. Returned cells are normalized to canonical symbol orientation
+/// with the top-left finder first.
+pub fn detect(rgba: [u8], width: u64, height: u64) -> Vec<Sample> {
+    let samples = Vec.new<Sample>()
+    if !scan_frame_valid(rgba, width, height) { return move samples }
+    let polarity = 0u64
+    while polarity < 2 {
+        let invert = polarity == 1
+        let map = scan_binarize(rgba, width, height, invert)
+        let inv = 0u8
+        let finders = scan_find_finders(map, width, height, false)
+        let triples = scan_build_triples(finders)
+        let used = Vec.new<bool>()
+        let i = 0u64
+        while i < finders.len() {
+            used.push(false)
+            i += 1
+        }
+        let t = 0u64
+        while t < triples.len() && samples.len() < scan_max_samples() {
+            let triple = triples[t]
+            t += 1
+            if used[triple.tl] || used[triple.tr] || used[triple.bl] { continue }
+            if scan_try_triple(map, width, height, inv, finders, triple) is .Some(sample) {
+                used[triple.tl] = true
+                used[triple.tr] = true
+                used[triple.bl] = true
+                let duplicate = for existing in samples {
+                    if existing.side == sample.side &&
+                        existing.cells.len() == sample.cells.len() {
+                        let same = true
+                        let k = 0u64
+                        while k < sample.cells.len() {
+                            if existing.cells[k] != sample.cells[k] {
+                                same = false
+                                break
+                            }
+                            k += 1
+                        }
+                        if same { break true }
+                    }
+                } else { false }
+                if !duplicate { samples.push(sample) }
+            }
+        }
+        polarity += 1
+    }
+    move samples
+}
+
+/// Try sampled sides around a triple's module-count estimate, preferring the
+/// found alignment pattern and falling back to the affine correspondence.
+priv fn scan_try_triple(
+    map: [u8], width: u64, height: u64, inv: u8,
+    finders: [scan_finder], triple: scan_triple,
+) -> Option<Sample> {
+    let base = scan_nearest_side(triple.raw_side)
+    if base == 0 { return .None }
+    let sides = Vec.new<u64>()
+    sides.push(base)
+    if base >= 25 { sides.push(base - 4) }
+    if base <= 173 { sides.push(base + 4) }
+    if base >= 29 { sides.push(base - 8) }
+    if base <= 169 { sides.push(base + 8) }
+    let ftl = finders[triple.tl]
+    let ftr = finders[triple.tr]
+    let fbl = finders[triple.bl]
+    for side in sides {
+        let align_opt = if side > 21 {
+            scan_find_alignment(
+                map, width, height, inv, side, ftl, ftr, fbl, triple.module,
+            )
+        } else {
+            Option<scan_alignment>.None
+        }
+        if align_opt is .Some(a) {
+            if scan_attempt_sample(
+                map, width, height, inv, side, ftl, ftr, fbl, .Some(a),
+            ) is .Some(sample) {
+                return .Some(sample)
+            }
+        }
+        if scan_attempt_sample(
+            map, width, height, inv, side, ftl, ftr, fbl, .None,
+        ) is .Some(sample) {
+            return .Some(sample)
+        }
+    }
+    .None
+}

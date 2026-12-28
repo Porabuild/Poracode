@@ -1,0 +1,13 @@
+Package {
+    name: "kodaqr.ui"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "kodaqr" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/core" } }
+        Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/theme" } }
+        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/components" } }
+        Dep { name: "hero.scene", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/scene" } }
+    ]
+}

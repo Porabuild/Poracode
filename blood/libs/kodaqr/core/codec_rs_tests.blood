@@ -1,0 +1,109 @@
+namespace kodaqr
+
+priv fn test_block(f: Gf, data: [u8], ec_len: u64) -> Vec<u8> {
+    let parity = rs_parity(f, data, ec_len)
+    let block: Vec<u8> = Vec.with_capacity(data.len() + ec_len)
+    for byte in data {
+        block.push(byte)
+    }
+    for byte in parity {
+        block.push(byte)
+    }
+    block
+}
+
+test "galois field arithmetic and generator roots" {
+    let field = gf_new()
+    assert gf_mul(field, 0, 123) == 0
+    assert gf_mul(field, 123, 0) == 0
+    assert gf_mul(field, 1, 1) == 1
+    assert gf_mul(field, 2, 128) == 0x1D
+    assert gf_div(field, gf_mul(field, 123, 45), 45) == 123
+    assert gf_mul(field, gf_inv(field, 77), 77) == 1
+    let gen7 = rs_generator(field, 7)
+    assert gen7.len() == 8
+    assert gen7[7] == 1
+    assert gen7[0] != 0
+    let gen10 = rs_generator(field, 10)
+    assert gen10.len() == 11
+    assert gen10[10] == 1
+}
+
+test "reed solomon restores up to half the parity codewords" {
+    for case_index in 0..3 {
+        let ec_len = if case_index == 0 { 7 } else if case_index == 1 { 10 } else { 17 }
+        let field = gf_new()
+        let data: Vec<u8> = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0]
+        let original = test_block(field, data, ec_len)
+        let damaged = original.clone()
+        let capacity = ec_len / 2
+        for k in 0..capacity {
+            let position = (k * 7 + 1) % original.len()
+            let delta: u8 = 0x55 + k.to_u8()
+            let current = damaged[position]
+            damaged[position] = current ^ delta
+        }
+        let fixed = rs_correct_block(mut damaged, 0, original.len(), ec_len, field)?
+        assert fixed == capacity
+        assert damaged == original
+    }
+}
+
+test "reed solomon leaves clean blocks unchanged" {
+    let field = gf_new()
+    let data: Vec<u8> = [9, 8, 7, 6, 5, 4, 3, 2, 1]
+    let block = test_block(field, data, 10)
+    let copy = block.clone()
+    let fixed = rs_correct_block(mut block, 0, copy.len(), 10, field)?
+    assert fixed == 0
+    assert block == copy
+}
+
+test "reed solomon rejects damage beyond correction capacity" {
+    let field = gf_new()
+    let data: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let block = test_block(field, data, 10)
+    let length = block.len()
+    for k in 0..6 {
+        let current = block[k]
+        block[k] = current ^ 0x11
+    }
+    let outcome: u64 = try {
+        let _ = rs_correct_block(mut block, 0, length, 10, field)?
+        0
+    } catch {
+        QrError.Uncorrectable => 1,
+        err => fail err,
+    }
+    assert outcome == 1
+}
+
+test "reed solomon works on an interior slice" {
+    let field = gf_new()
+    let data: Vec<u8> = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28]
+    let block = test_block(field, data, 7)
+    let packed: Vec<u8> = Vec.with_capacity(block.len() + 6)
+    for _ in 0..3 {
+        packed.push(0xAA)
+    }
+    for byte in block {
+        packed.push(byte)
+    }
+    for _ in 0..3 {
+        packed.push(0x55)
+    }
+    let start: u64 = 3
+    let length = block.len()
+    let tame = packed.clone()
+    let first_damage = tame[start + 2]
+    tame[start + 2] = first_damage ^ 0x3C
+    let last_damage = tame[start + length - 1]
+    tame[start + length - 1] = last_damage ^ 0xC3
+    let fixed = rs_correct_block(mut tame, start, length, 7, field)?
+    assert fixed == 2
+    assert tame[start] == packed[start]
+    assert tame[start + 2] == packed[start + 2]
+    assert tame[start + length - 1] == packed[start + length - 1]
+    assert tame[0] == 0xAA
+    assert tame[start + length] == 0x55
+}

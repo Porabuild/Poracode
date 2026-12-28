@@ -1,0 +1,86 @@
+namespace kodaqr.ui
+
+/// Side length in logical pixels and the number of unpainted modules
+/// around the symbol. A quiet zone of at least four modules is required.
+@derive(Copy)
+pub struct Size {
+    /// Available width and height in points.
+    pub side:f32=224.0
+    /// Clear margin, measured in modules.
+    pub quiet:u64=4
+}
+
+/// Pixel-aligned drawing geometry for arranging adjacent content.
+@derive(Copy)
+pub struct Layout {
+    /// Width of one module in logical pixels.
+    pub pitch:f32
+    /// Top and left distance from the widget edge to the first module.
+    pub margin:f32
+    /// Side of the encoded matrix in logical pixels, excluding margins.
+    pub extent:f32
+}
+
+/// Compute a centered layout. Too little space or an invalid Model 2
+/// dimension returns None so a caller can offer a larger display.
+@budget(max_heap_allocs:0)
+pub fn layout(modules:u64,size:Size) -> Option<Layout> {
+    if modules<21 || modules>177 || (modules-21)%4!=0 || !size.side.is_finite() ||
+        size.side<29.0 || size.side>32768.0 || size.quiet<4 || size.quiet>16384 {return .None}
+    let pitch=std.f32.floor(size.side/(modules+size.quiet*2).to_f32())
+    if pitch<1.0 {return .None}
+    let extent=modules.to_f32()*pitch
+    .Some(Layout {pitch,extent,margin:std.f32.floor((size.side-extent)*0.5)})
+}
+
+/// Each static tile uses at most 64 horizontal runs (128 triangles).
+/// Split the longest rows so no canvas command is silently dropped.
+@budget(max_heap_allocs:0)
+priv fn paint_run(mut ctx:ui.canvas.Ctx,modules:[u8],pitch:f32,ink:ui.Color) {
+    let at=0u64
+    while at<modules.len() {
+        if modules[at]==0 {at+=1;continue}
+        let left=at.to_f32()*pitch
+        while at<modules.len() && modules[at]!=0 {at+=1}
+        let right=at.to_f32()*pitch
+        let a=ui.canvas.Pt.new(left,0.0)
+        let b=ui.canvas.Pt.new(right,0.0)
+        let c=ui.canvas.Pt.new(right,pitch)
+        let d=ui.canvas.Pt.new(left,pitch)
+        ctx.tri_solid(a,b,c,ink,0u32)
+        ctx.tri_solid(c,d,a,ink,0u32)
+    }
+}
+
+/// Render a black-on-white matrix at an integral pitch. Encoding and image
+/// capture are independent of the widget. Only label is exposed to assistive
+/// technology. Returns false without emitting controls on invalid input.
+pub fn symbol<Msg>(mut v:ui.View<Msg>,key:str,label:str,matrix:kodaqr.Matrix,size:Size) -> bool {
+    let .Some(box)=layout(matrix.side,size) else {return false}
+    if matrix.cells.len()!=matrix.side*matrix.side || (matrix.cells.any {cell=>cell>1u8}) {return false}
+    let white=hero.ink(hero.core.rgba32(0xFFFFFFFF))
+    let black=hero.ink(hero.core.rgba32(0x000000FF))
+    let pad=ui.Insets {left:box.margin,top:box.margin}
+    let rect=ui.Box {w:.Fixed(size.side),h:.Fixed(size.side),pad,style:v.style(ui.Style {bg:.Some(white)})}
+    v.col(key,rect) {mut v=>
+        for y in 0..matrix.side {
+            v.row_ix(y,ui.Box {w:.Fixed(box.extent),h:.Fixed(box.pitch)}) {mut v=>
+                v.decorative()
+                let start=y*matrix.side
+                let split=std.num.min(128u64,matrix.side)
+                let first=ui.Size {w:split.to_f32()*box.pitch,h:box.pitch}
+                v.canvas_static("first",first) {mut ctx=>
+                    paint_run(mut ctx,matrix.cells[start..start+split],box.pitch,black)
+                }
+                if split<matrix.side {
+                    let rest=ui.Size {w:(matrix.side-split).to_f32()*box.pitch,h:box.pitch}
+                    v.canvas_static("rest",rest) {mut ctx=>
+                        paint_run(mut ctx,matrix.cells[start+split..start+matrix.side],box.pitch,black)
+                    }
+                }
+            }
+        }
+    }
+    v.describe_image(label)
+    true
+}

@@ -1,0 +1,28 @@
+namespace kodaqr
+
+priv fn encode_model(text: str, level: Level) -> Matrix fails { QrError } {
+    let bytes = std.bytes.of_str(text)
+    let needs_eci = text_needs_eci(bytes)
+    let version = choose_version(bytes.len(), needs_eci, level)?
+    let data = encode_data_codewords(bytes, needs_eci, version, level)?
+    let field = gf_new()
+    let codewords = interleave_blocks(field, data, version, level)?
+    let side = symbol_side(version)
+    let map = function_map(version)
+    let base: Vec<u8> = Vec.filled(side * side, 0)
+    draw_fixed(mut base, version)
+    place_codewords(mut base, map, version, codewords)
+    let best_score: u64 = std.u64.MAX
+    let best: Vec<u8> = Vec.new()
+    for mask in 0..8 {
+        let candidate = base.clone()
+        apply_mask(mut candidate, map, side, mask)
+        draw_format(mut candidate, side, level, mask)
+        let score = penalty(candidate, side)
+        if score < best_score {
+            best_score = score
+            best = candidate
+        }
+    }
+    Matrix { side, cells: best }
+}

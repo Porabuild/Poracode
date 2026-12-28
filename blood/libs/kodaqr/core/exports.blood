@@ -1,0 +1,59 @@
+namespace kodaqr
+
+/// Locate and decode the first valid text symbol. A damaged candidate
+/// does not prevent decoding the remaining symbols in the same frame.
+pub fn scan(rgba:[u8],width:u64,height:u64) -> Option<str> {
+    let symbols=detect(rgba,width,height)
+    for symbol in symbols {
+        if (try decode(symbol.side,symbol.cells)) is .Ok(text) {return .Some(text)}
+    }
+    .None
+}
+
+/// Version of the caller-owned buffers used by the native and WebAssembly APIs.
+@export("kodaqr_abi_version")
+pub fn abi_version() -> u32 {1u32}
+
+/// Encode a UTF-8 string using L=0, M=1, Q=2 or H=3. Returns the symbol
+/// side on success or 0 on invalid input. A short buffer is left intact.
+/// Supply side * side bytes to receive the complete row-major symbol.
+@export("kodaqr_encode")
+pub fn encode_into(text:[u8],level:u32,mut out:[u8]) -> u32 {
+    if text.len()>2953 {return 0}
+    let quality=match level {
+        0=>Level.L
+        1=>Level.M
+        2=>Level.Q
+        3=>Level.H
+        _=>return 0
+    }
+    let source=std.text.from_utf8_slice(text) catch {std.Malformed {..}=>return 0}
+    let .Ok(result)=try encode(source,quality) else {return 0}
+    if result.cells.len()<=out.len() {
+        for i in 0..result.cells.len() {out[i]=result.cells[i]}
+    }
+    result.side.to_u32()
+}
+
+priv fn publish(text:str,mut out:[u8]) -> u32 {
+    if text.len()<=out.len() {
+        for i in 0..text.len() {out[i]=text.byte(i)}
+    }
+    text.len().to_u32()
+}
+
+/// Decode one module matrix. Returns the required byte length or UINT32_MAX
+/// for invalid input. Short outputs are untouched. No terminator is added.
+@export("kodaqr_decode")
+pub fn decode_into(side:u32,cells:[u8],mut out:[u8]) -> u32 {
+    let .Ok(text)=try decode(side.to_u64(),cells) else {return std.u32.MAX}
+    publish(text,mut out)
+}
+
+/// Decode an RGBA8 frame with tightly packed top-down rows. The length,
+/// failure sentinel and short-buffer behavior are the same as decode_into.
+@export("kodaqr_scan")
+pub fn scan_into(rgba:[u8],width:u32,height:u32,mut out:[u8]) -> u32 {
+    let .Some(text)=scan(rgba,width.to_u64(),height.to_u64()) else {return std.u32.MAX}
+    publish(text,mut out)
+}

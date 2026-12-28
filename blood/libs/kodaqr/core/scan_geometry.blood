@@ -1,0 +1,38 @@
+namespace kodaqr
+
+/// A point in image pixels or module-grid coordinates.
+@derive(Copy)
+priv struct scan_point {
+    x: f64
+    y: f64
+}
+
+/// Squared Euclidean distance between two points.
+priv fn scan_distance2(a: scan_point, b: scan_point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy
+}
+
+/// Euclidean distance between two points.
+priv fn scan_distance(a: scan_point, b: scan_point) -> f64 {
+    std.f64.sqrt(scan_distance2(a, b))
+}
+
+/// Snap a raw module-count estimate to the nearest valid QR Model 2 side
+/// (`21 + 4 * version`, 21..=177); zero when the estimate is outside range.
+priv fn scan_nearest_side(raw: f64) -> u64 {
+    if !raw.is_finite() || raw < 18.0 || raw > 182.0 { return 0 }
+    let best = 0u64
+    let best_err = 1000.0
+    let side = 21u64
+    while side <= 177 {
+        let err = std.f64.abs(raw - side.to_f64())
+        if err < best_err {
+            best_err = err
+            best = side
+        }
+        side += 4
+    }
+    if best_err <= 4.0 { best } else { 0 }
+}

@@ -1,0 +1,697 @@
+namespace kodaqr
+
+/// Maximum clustered finder-pattern candidates kept per polarity.
+priv fn scan_max_finders() -> u64 {
+    32
+}
+
+/// Maximum geometric finder triples retained for sampling.
+priv fn scan_max_triples() -> u64 {
+    32
+}
+
+/// Maximum row-pattern hits cross-checked per polarity.
+priv fn scan_hit_budget() -> u64 {
+    2048
+}
+
+/// Maximum alignment-pattern cross-checks per region search.
+priv fn scan_alignment_check_budget() -> u64 {
+    2048
+}
+
+/// Clustered finder-pattern center, module size estimate, and hit weight.
+@derive(Copy)
+priv struct scan_finder {
+    x: f64
+    y: f64
+    module: f64
+    count: u64
+}
+
+/// A geometrically valid finder triple ordered as TL, TR, BL.
+@derive(Copy)
+priv struct scan_triple {
+    tl: u64
+    tr: u64
+    bl: u64
+    module: f64
+    raw_side: f64
+    score: f64
+}
+
+/// Located alignment-pattern center, local module scale, and search score.
+@derive(Copy)
+priv struct scan_alignment {
+    x: f64
+    y: f64
+    module: f64
+    score: f64
+}
+
+/// Test a run-length sequence for the finder-pattern 1:1:3:1:1 ratio.
+priv fn scan_finder_ratio(a: u64, b: u64, c: u64, d: u64, e: u64) -> bool {
+    let total = a + b + c + d + e
+    if total < 7 { return false }
+    let unit = total.to_f64() / 7.0
+    let side_tol = unit * 0.6
+    let center_tol = unit * 1.7
+    std.f64.abs(a.to_f64() - unit) <= side_tol &&
+        std.f64.abs(b.to_f64() - unit) <= side_tol &&
+        std.f64.abs(c.to_f64() - 3.0 * unit) <= center_tol &&
+        std.f64.abs(d.to_f64() - unit) <= side_tol &&
+        std.f64.abs(e.to_f64() - unit) <= side_tol
+}
+
+/// Cross-check a horizontal finder hit vertically and return the refined
+/// vertical center and total pattern height.
+priv fn scan_cross_vertical(
+    map: [u8], width: u64, height: u64, inv: u8,
+    center_x: i64, start_y: i64, max_total: u64,
+) -> Option<(f64, u64)> {
+    let wi = width.to_i64()
+    let hi = height.to_i64()
+    if center_x < 0 || center_x >= wi || start_y < 0 || start_y >= hi { return .None }
+    let cx = center_x.to_u64()
+    let sy = start_y.to_u64()
+    if ((map[sy * width + cx] ^ inv) & 1) != 1 { return .None }
+    let cap = if max_total > 0 { max_total * 2 + 8 } else { height + 1 }
+    let yy = start_y
+    let u2 = 0u64
+    while yy >= 0 && ((map[yy.to_u64() * width + cx] ^ inv) & 1) == 1 {
+        u2 += 1
+        if u2 > cap { return .None }
+        yy -= 1
+    }
+    let c1 = 0u64
+    while yy >= 0 && ((map[yy.to_u64() * width + cx] ^ inv) & 1) == 0 {
+        c1 += 1
+        if c1 > cap { return .None }
+        yy -= 1
+    }
+    let c0 = 0u64
+    while yy >= 0 && ((map[yy.to_u64() * width + cx] ^ inv) & 1) == 1 {
+        c0 += 1
+        if c0 > cap { return .None }
+        yy -= 1
+    }
+    if c1 == 0 || c0 == 0 { return .None }
+    let yy2 = start_y + 1
+    let d2 = 0u64
+    while yy2 < hi && ((map[yy2.to_u64() * width + cx] ^ inv) & 1) == 1 {
+        d2 += 1
+        if d2 > cap { return .None }
+        yy2 += 1
+    }
+    let c3 = 0u64
+    while yy2 < hi && ((map[yy2.to_u64() * width + cx] ^ inv) & 1) == 0 {
+        c3 += 1
+        if c3 > cap { return .None }
+        yy2 += 1
+    }
+    let c4 = 0u64
+    while yy2 < hi && ((map[yy2.to_u64() * width + cx] ^ inv) & 1) == 1 {
+        c4 += 1
+        if c4 > cap { return .None }
+        yy2 += 1
+    }
+    if c3 == 0 || c4 == 0 { return .None }
+    let c2 = u2 + d2
+    let total = c0 + c1 + c2 + c3 + c4
+    if !scan_finder_ratio(c0, c1, c2, c3, c4) { return .None }
+    if max_total > 0 && (total * 2 < max_total || total > max_total * 2) { return .None }
+    let top = start_y - u2.to_i64() + 1
+    let bottom_excl = start_y + 1 + d2.to_i64()
+    let center = (top + bottom_excl).to_f64() / 2.0
+    .Some((center, total))
+}
+
+/// Cross-check a finder hit horizontally and return the refined horizontal
+/// center and total pattern width.
+priv fn scan_cross_horizontal(
+    map: [u8], width: u64, height: u64, inv: u8,
+    start_x: i64, center_y: i64, max_total: u64,
+) -> Option<(f64, u64)> {
+    let wi = width.to_i64()
+    let hi = height.to_i64()
+    if start_x < 0 || start_x >= wi || center_y < 0 || center_y >= hi { return .None }
+    let row = center_y.to_u64()
+    let sx = start_x.to_u64()
+    if ((map[row * width + sx] ^ inv) & 1) != 1 { return .None }
+    let cap = if max_total > 0 { max_total * 2 + 8 } else { width + 1 }
+    let xx = start_x
+    let l2 = 0u64
+    while xx >= 0 && ((map[row * width + xx.to_u64()] ^ inv) & 1) == 1 {
+        l2 += 1
+        if l2 > cap { return .None }
+        xx -= 1
+    }
+    let c1 = 0u64
+    while xx >= 0 && ((map[row * width + xx.to_u64()] ^ inv) & 1) == 0 {
+        c1 += 1
+        if c1 > cap { return .None }
+        xx -= 1
+    }
+    let c0 = 0u64
+    while xx >= 0 && ((map[row * width + xx.to_u64()] ^ inv) & 1) == 1 {
+        c0 += 1
+        if c0 > cap { return .None }
+        xx -= 1
+    }
+    if c1 == 0 || c0 == 0 { return .None }
+    let xx2 = start_x + 1
+    let r2 = 0u64
+    while xx2 < wi && ((map[row * width + xx2.to_u64()] ^ inv) & 1) == 1 {
+        r2 += 1
+        if r2 > cap { return .None }
+        xx2 += 1
+    }
+    let c3 = 0u64
+    while xx2 < wi && ((map[row * width + xx2.to_u64()] ^ inv) & 1) == 0 {
+        c3 += 1
+        if c3 > cap { return .None }
+        xx2 += 1
+    }
+    let c4 = 0u64
+    while xx2 < wi && ((map[row * width + xx2.to_u64()] ^ inv) & 1) == 1 {
+        c4 += 1
+        if c4 > cap { return .None }
+        xx2 += 1
+    }
+    if c3 == 0 || c4 == 0 { return .None }
+    let c2 = l2 + r2
+    let total = c0 + c1 + c2 + c3 + c4
+    if !scan_finder_ratio(c0, c1, c2, c3, c4) { return .None }
+    if max_total > 0 && (total * 2 < max_total || total > max_total * 2) { return .None }
+    let left = start_x - l2.to_i64() + 1
+    let right_excl = start_x + 1 + r2.to_i64()
+    let center = (left + right_excl).to_f64() / 2.0
+    .Some((center, total))
+}
+
+/// Merge a confirmed finder hit into the nearest clustered candidate.
+priv fn scan_add_finder(mut finders: Vec<scan_finder>, x: f64, y: f64, module: f64) {
+    let i = 0u64
+    while i < finders.len() {
+        let f = finders[i]
+        let dx = x - f.x
+        let dy = y - f.y
+        let tol = f.module * 2.0 + 1.0
+        if dx * dx + dy * dy <= tol * tol &&
+            module >= f.module * 0.5 && module <= f.module * 2.0 {
+            let count = f.count + 1
+            let cf = count.to_f64()
+            finders[i] = scan_finder {
+                x: (f.x * f.count.to_f64() + x) / cf,
+                y: (f.y * f.count.to_f64() + y) / cf,
+                module: (f.module * f.count.to_f64() + module) / cf,
+                count,
+            }
+            return
+        }
+        i += 1
+    }
+    if finders.len() < scan_max_finders() {
+        finders.push(scan_finder { x, y, module, count: 1 })
+    }
+}
+
+/// Confirm one horizontal finder hit with vertical and horizontal cross
+/// checks before clustering it.
+priv fn scan_confirm_hit(
+    map: [u8], width: u64, height: u64, inv: u8,
+    mut finders: Vec<scan_finder>, center_x: f64, row: u64, total_h: u64,
+) {
+    let wi = width.to_i64()
+    let cx_i = center_x.floor().to_i64()
+    let cx_clamped = if cx_i < 0 { 0 } else if cx_i >= wi { wi - 1 } else { cx_i }
+    let start_y = row.to_i64()
+    if scan_cross_vertical(map, width, height, inv, cx_clamped, start_y, total_h) is .Some(v) {
+        let cy = v.0
+        let total_v = v.1
+        let cy_i = cy.floor().to_i64()
+        let hi = height.to_i64()
+        if cy_i >= 0 && cy_i < hi {
+            if scan_cross_horizontal(map, width, height, inv, cx_clamped, cy_i, total_v) is .Some(h) {
+                let cx2 = h.0
+                let total_h2 = h.1
+                if total_h2 * 2 >= total_h && total_h * 2 >= total_h2 {
+                    let module = (total_h2 + total_v).to_f64() / 14.0
+                    if module >= 0.5 {
+                        scan_add_finder(mut finders, cx2, cy, module)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Scan rows of the binarized map for finder patterns and cluster hits.
+priv fn scan_find_finders(map: [u8], width: u64, height: u64, invert: bool) -> Vec<scan_finder> {
+    let inv: u8 = if invert { 1 } else { 0 }
+    let finders = Vec.new<scan_finder>()
+    let budget = scan_hit_budget()
+    let y = 0u64
+    while y < height && budget > 0 {
+        let row_base = y * width
+        let cur = (map[row_base] ^ inv) & 1
+        let run = 0u64
+        let seen = 0u64
+        let c0 = 0u64
+        let c1 = 0u64
+        let c2 = 0u64
+        let c3 = 0u64
+        let c4 = 0u64
+        let x = 0u64
+        while x < width {
+            let bit = (map[row_base + x] ^ inv) & 1
+            if bit == cur {
+                run += 1
+            } else {
+                c0 = c1
+                c1 = c2
+                c2 = c3
+                c3 = c4
+                c4 = run
+                if seen < 5 { seen += 1 }
+                if seen >= 5 && cur == 1 && budget > 0 &&
+                    scan_finder_ratio(c0, c1, c2, c3, c4) {
+                    budget -= 1
+                    let total_h = c0 + c1 + c2 + c3 + c4
+                    let center_x = x.to_f64() - c4.to_f64() - c3.to_f64() -
+                        c2.to_f64() / 2.0
+                    scan_confirm_hit(
+                        map, width, height, inv, mut finders, center_x, y, total_h,
+                    )
+                }
+                cur = bit
+                run = 1
+            }
+            x += 1
+        }
+        if budget > 0 && cur == 1 {
+            c0 = c1
+            c1 = c2
+            c2 = c3
+            c3 = c4
+            c4 = run
+            if seen < 5 { seen += 1 }
+            if seen >= 5 && scan_finder_ratio(c0, c1, c2, c3, c4) {
+                budget -= 1
+                let total_h = c0 + c1 + c2 + c3 + c4
+                let center_x = width.to_f64() - c4.to_f64() - c3.to_f64() -
+                    c2.to_f64() / 2.0
+                scan_confirm_hit(
+                    map, width, height, inv, mut finders, center_x, y, total_h,
+                )
+            }
+        }
+        y += 1
+    }
+    move finders
+}
+
+/// Test a run-length sequence for the alignment-pattern 1:1:1 ratio.
+priv fn scan_alignment_ratio(a: u64, b: u64, c: u64) -> bool {
+    let total = a + b + c
+    if total < 3 { return false }
+    let unit = total.to_f64() / 3.0
+    let tol = unit * 0.75
+    std.f64.abs(a.to_f64() - unit) <= tol &&
+        std.f64.abs(b.to_f64() - unit) <= tol &&
+        std.f64.abs(c.to_f64() - unit) <= tol
+}
+
+/// Cross-check the central light-dark-light column of an alignment pattern.
+priv fn scan_cross_alignment_vertical(
+    map: [u8], width: u64, height: u64, inv: u8,
+    cx: i64, start_y: i64, expected: f64,
+) -> Option<(f64, f64)> {
+    let wi = width.to_i64()
+    let hi = height.to_i64()
+    if cx < 0 || cx >= wi || start_y < 0 || start_y >= hi { return .None }
+    let cap = (expected * 4.0).ceil().to_i64() + 8
+    let x = cx.to_u64()
+    let sy = start_y.to_u64()
+    if ((map[sy * width + x] ^ inv) & 1) != 1 { return .None }
+    let yy = start_y
+    let up_dark = 0u64
+    while yy >= 0 && ((map[yy.to_u64() * width + x] ^ inv) & 1) == 1 {
+        up_dark += 1
+        if up_dark.to_i64() > cap { return .None }
+        yy -= 1
+    }
+    let up_light = 0u64
+    while yy >= 0 && ((map[yy.to_u64() * width + x] ^ inv) & 1) == 0 {
+        up_light += 1
+        if up_light.to_i64() > cap { return .None }
+        yy -= 1
+    }
+    if up_light == 0 || yy < 0 { return .None }
+    if ((map[yy.to_u64() * width + x] ^ inv) & 1) != 1 { return .None }
+    let yy2 = start_y + 1
+    let down_dark = 0u64
+    while yy2 < hi && ((map[yy2.to_u64() * width + x] ^ inv) & 1) == 1 {
+        down_dark += 1
+        if down_dark.to_i64() > cap { return .None }
+        yy2 += 1
+    }
+    let down_light = 0u64
+    while yy2 < hi && ((map[yy2.to_u64() * width + x] ^ inv) & 1) == 0 {
+        down_light += 1
+        if down_light.to_i64() > cap { return .None }
+        yy2 += 1
+    }
+    if down_light == 0 || yy2 >= hi { return .None }
+    if ((map[yy2.to_u64() * width + x] ^ inv) & 1) != 1 { return .None }
+    let dark = up_dark + down_dark
+    let total = dark + up_light + down_light
+    if total < 3 { return .None }
+    let unit = total.to_f64() / 3.0
+    let tol = unit * 0.8
+    if std.f64.abs(dark.to_f64() - unit) > tol ||
+        std.f64.abs(up_light.to_f64() - unit) > tol ||
+        std.f64.abs(down_light.to_f64() - unit) > tol { return .None }
+    if unit < expected * 0.35 || unit > expected * 2.8 { return .None }
+    let top = start_y - up_dark.to_i64() + 1
+    let bottom_excl = start_y + 1 + down_dark.to_i64()
+    let center = (top + bottom_excl).to_f64() / 2.0
+    .Some((center, unit))
+}
+
+/// Cross-check the central light-dark-light row of an alignment pattern.
+priv fn scan_cross_alignment_horizontal(
+    map: [u8], width: u64, height: u64, inv: u8,
+    start_x: i64, cy: i64, expected: f64,
+) -> Option<(f64, f64)> {
+    let wi = width.to_i64()
+    let hi = height.to_i64()
+    if start_x < 0 || start_x >= wi || cy < 0 || cy >= hi { return .None }
+    let cap = (expected * 4.0).ceil().to_i64() + 8
+    let row = cy.to_u64()
+    let sx = start_x.to_u64()
+    if ((map[row * width + sx] ^ inv) & 1) != 1 { return .None }
+    let xx = start_x
+    let left_dark = 0u64
+    while xx >= 0 && ((map[row * width + xx.to_u64()] ^ inv) & 1) == 1 {
+        left_dark += 1
+        if left_dark.to_i64() > cap { return .None }
+        xx -= 1
+    }
+    let left_light = 0u64
+    while xx >= 0 && ((map[row * width + xx.to_u64()] ^ inv) & 1) == 0 {
+        left_light += 1
+        if left_light.to_i64() > cap { return .None }
+        xx -= 1
+    }
+    if left_light == 0 || xx < 0 { return .None }
+    if ((map[row * width + xx.to_u64()] ^ inv) & 1) != 1 { return .None }
+    let xx2 = start_x + 1
+    let right_dark = 0u64
+    while xx2 < wi && ((map[row * width + xx2.to_u64()] ^ inv) & 1) == 1 {
+        right_dark += 1
+        if right_dark.to_i64() > cap { return .None }
+        xx2 += 1
+    }
+    let right_light = 0u64
+    while xx2 < wi && ((map[row * width + xx2.to_u64()] ^ inv) & 1) == 0 {
+        right_light += 1
+        if right_light.to_i64() > cap { return .None }
+        xx2 += 1
+    }
+    if right_light == 0 || xx2 >= wi { return .None }
+    if ((map[row * width + xx2.to_u64()] ^ inv) & 1) != 1 { return .None }
+    let dark = left_dark + right_dark
+    let total = dark + left_light + right_light
+    if total < 3 { return .None }
+    let unit = total.to_f64() / 3.0
+    let tol = unit * 0.8
+    if std.f64.abs(dark.to_f64() - unit) > tol ||
+        std.f64.abs(left_light.to_f64() - unit) > tol ||
+        std.f64.abs(right_light.to_f64() - unit) > tol { return .None }
+    if unit < expected * 0.35 || unit > expected * 2.8 { return .None }
+    let left = start_x - left_dark.to_i64() + 1
+    let right_excl = start_x + 1 + right_dark.to_i64()
+    let center = (left + right_excl).to_f64() / 2.0
+    .Some((center, unit))
+}
+
+/// Validate one alignment-pattern candidate and score it against the
+/// predicted affine center.
+priv fn scan_check_alignment_candidate(
+    map: [u8], width: u64, height: u64, inv: u8,
+    center_x: f64, row: u64, ex: f64, ey: f64, expected: f64,
+) -> Option<scan_alignment> {
+    let cx_i = center_x.floor().to_i64()
+    let sy_i = row.to_i64()
+    let v_opt = scan_cross_alignment_vertical(map, width, height, inv, cx_i, sy_i, expected)
+    if v_opt is .Some(v) {
+        let cy = v.0
+        let unit_v = v.1
+        let cy_row = cy.floor().to_i64()
+        let h_opt = scan_cross_alignment_horizontal(map, width, height, inv, cx_i, cy_row, expected)
+        if h_opt is .Some(h) {
+            let cx = h.0
+            let unit_h = h.1
+            let min_u = std.f64.min(unit_h, unit_v)
+            let max_u = std.f64.max(unit_h, unit_v)
+            if min_u > 0.0 && max_u <= min_u * 2.5 &&
+                min_u >= expected * 0.35 && max_u <= expected * 2.8 {
+                let avg_u = (unit_h + unit_v) / 2.0
+                let dist = scan_distance(
+                    scan_point { x: cx, y: cy },
+                    scan_point { x: ex, y: ey },
+                )
+                let scale = std.f64.max(expected, 1.0)
+                let rel_u = std.f64.abs(unit_h - unit_v) / max_u
+                let rel_e = std.f64.abs(avg_u - expected) / scale
+                let score = dist / scale + rel_u + rel_e
+                return .Some(scan_alignment { x: cx, y: cy, module: avg_u, score })
+            }
+        }
+    }
+    .None
+}
+
+/// Search near the affine-predicted bottom-right alignment center and return
+/// the best-scoring valid alignment pattern.
+priv fn scan_find_alignment(
+    map: [u8], width: u64, height: u64, inv: u8,
+    side: u64, ftl: scan_finder, ftr: scan_finder, fbl: scan_finder,
+    expected_module: f64,
+) -> Option<scan_alignment> {
+    if side <= 21 { return .None }
+    let dim = side.to_f64()
+    let t = (dim - 10.0) / (dim - 7.0)
+    let ex = ftl.x + t * (ftr.x - ftl.x + fbl.x - ftl.x)
+    let ey = ftl.y + t * (ftr.y - ftl.y + fbl.y - ftl.y)
+    let radius = expected_module * 8.0 + 2.0
+    let wi = width.to_i64()
+    let hi = height.to_i64()
+    let x0i = (ex - radius).floor().to_i64()
+    let y0i = (ey - radius).floor().to_i64()
+    let x1i = (ex + radius).ceil().to_i64() + 1
+    let y1i = (ey + radius).ceil().to_i64() + 1
+    let x0 = if x0i < 0 { 0u64 } else { x0i.to_u64() }
+    let y0 = if y0i < 0 { 0u64 } else { y0i.to_u64() }
+    let x1 = if x1i > wi { wi.to_u64() } else if x1i < 0 { 0u64 } else { x1i.to_u64() }
+    let y1 = if y1i > hi { hi.to_u64() } else if y1i < 0 { 0u64 } else { y1i.to_u64() }
+    if x1 <= x0 || y1 <= y0 { return .None }
+    let best = scan_alignment { x: 0.0, y: 0.0, module: 0.0, score: 0.0 }
+    let has_best = false
+    let checks = 0u64
+    let y = y0
+    while y < y1 {
+        let row_base = y * width
+        let cur = (map[row_base + x0] ^ inv) & 1
+        let run = 0u64
+        let seen = 0u64
+        let r0 = 0u64
+        let r1 = 0u64
+        let r2 = 0u64
+        let x = x0
+        while x < x1 {
+            let bit = (map[row_base + x] ^ inv) & 1
+            if bit == cur {
+                run += 1
+            } else {
+                r0 = r1
+                r1 = r2
+                r2 = run
+                if seen < 3 { seen += 1 }
+                if seen >= 3 && cur == 0 && checks < scan_alignment_check_budget() &&
+                    scan_alignment_ratio(r0, r1, r2) {
+                    checks += 1
+                    let center_x = x.to_f64() - r2.to_f64() - r1.to_f64() / 2.0
+                    if scan_check_alignment_candidate(
+                        map, width, height, inv, center_x, y, ex, ey, expected_module,
+                    ) is .Some(cand) {
+                        if !has_best || cand.score < best.score {
+                            best = cand
+                            has_best = true
+                        }
+                    }
+                }
+                cur = bit
+                run = 1
+            }
+            x += 1
+        }
+        if cur == 0 {
+            r0 = r1
+            r1 = r2
+            r2 = run
+            if seen < 3 { seen += 1 }
+            if seen >= 3 && checks < scan_alignment_check_budget() &&
+                scan_alignment_ratio(r0, r1, r2) {
+                checks += 1
+                let center_x = x1.to_f64() - r2.to_f64() - r1.to_f64() / 2.0
+                if scan_check_alignment_candidate(
+                    map, width, height, inv, center_x, y, ex, ey, expected_module,
+                ) is .Some(cand) {
+                    if !has_best || cand.score < best.score {
+                        best = cand
+                        has_best = true
+                    }
+                }
+            }
+        }
+        y += 1
+    }
+    if has_best { .Some(best) } else { .None }
+}
+
+/// Evaluate three finder candidates as a right-isosceles QR finder triangle
+/// and order it into canonical TL, TR, BL orientation.
+priv fn scan_evaluate_triple(
+    finders: [scan_finder], ia: u64, ib: u64, ic: u64,
+) -> Option<scan_triple> {
+    let fa = finders[ia]
+    let fb = finders[ib]
+    let fc = finders[ic]
+    let pa = scan_point { x: fa.x, y: fa.y }
+    let pb = scan_point { x: fb.x, y: fb.y }
+    let pc = scan_point { x: fc.x, y: fc.y }
+    let dab = scan_distance2(pa, pb)
+    let dac = scan_distance2(pa, pc)
+    let dbc = scan_distance2(pb, pc)
+    let hyp = 2u64
+    let maxd = dbc
+    if dab > maxd {
+        maxd = dab
+        hyp = 0
+    }
+    if dac > maxd {
+        maxd = dac
+        hyp = 1
+    }
+    let tl_i = 0u64
+    let p_i = 0u64
+    let q_i = 0u64
+    if hyp == 0 {
+        tl_i = ic
+        p_i = ia
+        q_i = ib
+    } else if hyp == 1 {
+        tl_i = ib
+        p_i = ia
+        q_i = ic
+    } else {
+        tl_i = ia
+        p_i = ib
+        q_i = ic
+    }
+    let tl = finders[tl_i]
+    let fp = finders[p_i]
+    let fq = finders[q_i]
+    let ux = fp.x - tl.x
+    let uy = fp.y - tl.y
+    let vx = fq.x - tl.x
+    let vy = fq.y - tl.y
+    let lp2 = ux * ux + uy * uy
+    let lq2 = vx * vx + vy * vy
+    if lp2 <= 1.0 || lq2 <= 1.0 { return .None }
+    let lp = std.f64.sqrt(lp2)
+    let lq = std.f64.sqrt(lq2)
+    let max_leg = std.f64.max(lp, lq)
+    let min_leg = std.f64.min(lp, lq)
+    let leg_ratio = (max_leg - min_leg) / max_leg
+    if leg_ratio > 0.4 { return .None }
+    let dot = ux * vx + uy * vy
+    let cos_abs = std.f64.abs(dot) / (lp * lq)
+    if cos_abs > 0.4 { return .None }
+    let cross = ux * vy - uy * vx
+    if std.f64.abs(cross) < 1.0e-6 { return .None }
+    let tr_i = 0u64
+    let bl_i = 0u64
+    if cross > 0.0 {
+        tr_i = p_i
+        bl_i = q_i
+    } else {
+        tr_i = q_i
+        bl_i = p_i
+    }
+    let m_tl = tl.module
+    let m_tr = finders[tr_i].module
+    let m_bl = finders[bl_i].module
+    if m_tl <= 0.0 || m_tr <= 0.0 || m_bl <= 0.0 { return .None }
+    let max_m = std.f64.max(m_tl, std.f64.max(m_tr, m_bl))
+    let min_m = std.f64.min(m_tl, std.f64.min(m_tr, m_bl))
+    if max_m > min_m * 2.5 { return .None }
+    let module = (m_tl + m_tr + m_bl) / 3.0
+    let raw_side = ((lp + lq) / 2.0) / module + 7.0
+    if scan_nearest_side(raw_side) == 0 { return .None }
+    let score = leg_ratio + cos_abs + (max_m - min_m) / module
+    if score > 1.4 { return .None }
+    .Some(scan_triple {
+        tl: tl_i,
+        tr: tr_i,
+        bl: bl_i,
+        module,
+        raw_side,
+        score,
+    })
+}
+
+/// Build up to `scan_max_triples` best-scoring finder triples from the top
+/// finder candidates ordered by hit count.
+priv fn scan_build_triples(finders: [scan_finder]) -> Vec<scan_triple> {
+    let all = Vec.new<scan_triple>()
+    if finders.len() < 3 { return move all }
+    let order = Vec.new<u64>()
+    let i = 0u64
+    while i < finders.len() {
+        order.push(i)
+        i += 1
+    }
+    order.sort_by { a, b =>
+        if finders[a].count > finders[b].count { .Less }
+        else if finders[a].count < finders[b].count { .Greater }
+        else if a < b { .Less }
+        else if a > b { .Greater }
+        else { .Equal }
+    }
+    let pool_len = if order.len() < 20 { order.len() } else { 20 }
+    let p = 0u64
+    while p < pool_len {
+        let q = p + 1
+        while q < pool_len {
+            let r = q + 1
+            while r < pool_len {
+                if scan_evaluate_triple(finders, order[p], order[q], order[r]) is .Some(t) {
+                    all.push(t)
+                }
+                r += 1
+            }
+            q += 1
+        }
+        p += 1
+    }
+    all.sort_by { a, b =>
+        if a.score < b.score { .Less }
+        else if a.score > b.score { .Greater }
+        else { .Equal }
+    }
+    if all.len() > scan_max_triples() { all.truncate(scan_max_triples()) }
+    move all
+}

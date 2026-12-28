@@ -1,0 +1,64 @@
+namespace kodaqr
+
+/// A square QR Code Model 2 module matrix with no quiet-zone margin.
+pub struct Matrix {
+    /// Number of modules on each side (`21` through `177`).
+    pub side: u64
+    /// Row-major module cells with exactly `side * side` entries: `1` dark, `0` light.
+    pub cells: Vec<u8>
+}
+
+/// Error correction level of a QR Code symbol, from lowest to highest redundancy.
+@derive(Copy, Eq)
+pub enum Level {
+    /// About 7% of codewords can be restored.
+    L,
+    /// About 15% of codewords can be restored.
+    M,
+    /// About 25% of codewords can be restored.
+    Q,
+    /// About 30% of codewords can be restored.
+    H
+}
+
+/// Failure returned by QR encoding and decoding.
+@derive(Copy, Eq)
+pub enum QrError {
+    /// The input exceeds the byte-mode capacity of version 40 at the requested level.
+    TooLong,
+    /// The matrix side is not a valid QR version side, or the cell count does not match.
+    InvalidSize,
+    /// A module cell is neither `0` nor `1`.
+    InvalidCell,
+    /// No format information word is within the correctable BCH distance.
+    InvalidFormat,
+    /// The version information word is invalid or disagrees with the matrix side.
+    InvalidVersion,
+    /// Reed-Solomon correction could not recover a block.
+    Uncorrectable,
+    /// The bitstream uses a QR mode outside byte/UTF-8 scope.
+    UnsupportedMode,
+    /// An ECI assignment other than the default or UTF-8 was requested.
+    UnsupportedEci,
+    /// The corrected data codewords do not form a valid segment stream.
+    InvalidData,
+    /// Decoded byte data is not well-formed UTF-8.
+    InvalidUtf8
+}
+
+/// Encodes `text` as UTF-8 bytes in a QR Code Model 2 matrix at `level`.
+///
+/// Chooses the smallest version 1 through 40 that fits, applies Reed-Solomon error correction,
+/// evaluates all eight masks, and returns the unmargined module matrix.
+pub fn encode(text: str, level: Level) -> Matrix fails { QrError } {
+    encode_model(text, level)?
+}
+
+/// Decodes a QR Code Model 2 module matrix into its UTF-8 text.
+///
+/// Accepts all four rotations and mirrored copies of a symbol, corrects Reed-Solomon errors, and
+/// supports numeric, alphanumeric, and byte segments. Kanji, structured-append, and FNC1 modes
+/// are rejected with `UnsupportedMode`.
+pub fn decode(side: u64, cells: [u8]) -> str fails { QrError } {
+    decode_model(side, cells)?
+}

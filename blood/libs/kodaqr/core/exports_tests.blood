@@ -1,0 +1,52 @@
+namespace kodaqr
+
+priv fn kq_frame(m:Matrix,scale:u64,border:u64) -> Vec<u8> {
+    let side=(m.side+border*2)*scale
+    let frame=Vec.filled(side*side*4,255u8)
+    for y in 0..side {
+        for x in 0..side {
+            let r=y/scale
+            let c=x/scale
+            if r<border || c<border || r>=border+m.side || c>=border+m.side {continue}
+            if m.cells[(r-border)*m.side+c-border]==0 {continue}
+            let i=(y*side+x)*4
+            frame[i]=0;frame[i+1]=0;frame[i+2]=0
+        }
+    }
+    move frame
+}
+
+test "opaque RGBA pictures round trip the real encoder, finder and decoder in all quality modes" {
+    let value="https://docs.example.test/notes/?chapter=2#example"
+    for level in [Level.L,Level.M,Level.Q,Level.H] {
+        let matrix=encode(value,level)?
+        let image=kq_frame(matrix,5,4)
+        let side=(matrix.side+8)*5
+        let .Some(decoded)=scan(image,side,side) else {assert false;return}
+        assert decoded==value
+        let out=Vec.filled(128,0u8)
+        let n=scan_into(image,side.to_u32(),side.to_u32(),mut out[0..128])
+        assert n.to_u64()==value.len() && std.text.from_utf8_slice(out[0..n.to_u64()])?==value
+        assert out[n.to_u64()]==0
+    }
+}
+
+test "foreign buffers have exact size queries and invalid or short inputs never partially overwrite the caller" {
+    assert abi_version()==1u32
+    let value="Zażółć 🌤"
+    let bytes=std.bytes.of_str(value)
+    let target=Vec.filled(31329,82u8)
+    let side=encode_into(bytes,1,mut target[0..1])
+    assert side>=21 && target[0]==82
+    let length=side.to_u64()*side.to_u64()
+    assert encode_into(bytes,1,mut target[0..length])==side
+    assert target[length]==82
+    let out=Vec.filled(128,84u8)
+    assert decode_into(side,target[0..length],mut out[0..1])==value.len().to_u32() && out[0]==84
+    assert decode_into(side,target[0..length],mut out[0..128])==value.len().to_u32()
+    assert std.text.from_utf8_slice(out[0..value.len()])?==value && out[value.len()]==84
+    assert decode_into(side,target[0..length-1],mut out[0..128])==std.u32.MAX
+    assert encode_into(bytes,4,mut target[0..length])==0 && std.text.from_utf8_slice(out[0..value.len()])?==value
+    assert encode_into([255u8],0,mut target[0..length])==0
+    assert scan_into([0u8],2048,2048,mut out[0..128])==std.u32.MAX
+}

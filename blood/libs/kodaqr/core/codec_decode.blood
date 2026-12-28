@@ -1,0 +1,165 @@
+namespace kodaqr
+
+priv fn read_format_words(cells: [u8], side: u64) -> (u64, u64) {
+    let first: u64 = 0
+    let second: u64 = 0
+    for i in 0..6 {
+        if cells[i * side + 8] == 1 {
+            let mask: u64 = 1 << i
+            first |= mask
+        }
+    }
+    if cells[7 * side + 8] == 1 {
+        first |= 0x40
+    }
+    if cells[8 * side + 8] == 1 {
+        first |= 0x80
+    }
+    if cells[8 * side + 7] == 1 {
+        first |= 0x100
+    }
+    for i in 9..15 {
+        if cells[8 * side + (14 - i)] == 1 {
+            let mask: u64 = 1 << i
+            first |= mask
+        }
+    }
+    for i in 0..8 {
+        if cells[8 * side + (side - 1 - i)] == 1 {
+            let mask: u64 = 1 << i
+            second |= mask
+        }
+    }
+    for i in 8..15 {
+        if cells[(side - 15 + i) * side + 8] == 1 {
+            let mask: u64 = 1 << i
+            second |= mask
+        }
+    }
+    (first, second)
+}
+
+priv fn decode_format(cells: [u8], side: u64) -> (Level, u64) fails { QrError } {
+    let words = read_format_words(cells, side)
+    let first = words.0
+    let second = words.1
+    let best_distance: u64 = 256
+    let best_level: Level = .L
+    let best_mask: u64 = 0
+    for level_index in 0..4 {
+        let level = level_from_index(level_index)
+        for mask in 0..8 {
+            let code = format_code(level, mask)
+            let d1 = hamming_bits(first, code, 15)
+            let d2 = hamming_bits(second, code, 15)
+            let distance = if d1 < d2 { d1 } else { d2 }
+            if distance < best_distance {
+                best_distance = distance
+                best_level = level
+                best_mask = mask
+            }
+        }
+    }
+    if best_distance > 3 {
+        fail QrError.InvalidFormat
+    }
+    (best_level, best_mask)
+}
+
+priv fn read_version_words(cells: [u8], side: u64) -> (u64, u64) {
+    let first: u64 = 0
+    let second: u64 = 0
+    for i in 0..18 {
+        let a = side - 11 + (i % 3)
+        let b = i / 3
+        if cells[b * side + a] == 1 {
+            let mask: u64 = 1 << i
+            first |= mask
+        }
+        if cells[a * side + b] == 1 {
+            let mask: u64 = 1 << i
+            second |= mask
+        }
+    }
+    (first, second)
+}
+
+priv fn decode_version(cells: [u8], side: u64, hint: u64) -> u64 fails { QrError } {
+    if hint < 7 {
+        return hint
+    }
+    let words = read_version_words(cells, side)
+    let first = words.0
+    let second = words.1
+    let best_distance: u64 = 256
+    let best_version: u64 = 0
+    for index in 0..34 {
+        let version = index + 7
+        let code = version_code(version)
+        let d1 = hamming_bits(first, code, 18)
+        let d2 = hamming_bits(second, code, 18)
+        let distance = if d1 < d2 { d1 } else { d2 }
+        if distance < best_distance {
+            best_distance = distance
+            best_version = version
+        }
+    }
+    if best_distance > 3 || best_version != hint {
+        fail QrError.InvalidVersion
+    }
+    best_version
+}
+
+priv fn decode_oriented(side: u64, cells: [u8], hint: u64) -> str fails { QrError } {
+    let format = decode_format(cells, side)?
+    let level = format.0
+    let mask = format.1
+    let version = decode_version(cells, side, hint)?
+    let spec = block_spec(version, level)
+    let total = spec.data_total + spec.blocks * spec.ec
+    let map = function_map(version)
+    let raw = extract_codewords(cells, map, version, mask, total)?
+    let field = gf_new()
+    let data = deinterleave_and_correct(field, raw, version, level)?
+    decode_payload(data, version)?
+}
+
+priv fn decode_model(side: u64, cells: [u8]) -> str fails { QrError } {
+    if side < 21 || side > 177 {
+        fail QrError.InvalidSize
+    }
+    if (side - 17) % 4 != 0 {
+        fail QrError.InvalidSize
+    }
+    let version = (side - 17) / 4
+    if cells.len() != side * side {
+        fail QrError.InvalidSize
+    }
+    for cell in cells {
+        if cell != 0 && cell != 1 {
+            fail QrError.InvalidCell
+        }
+    }
+    let first_error: QrError = .InvalidFormat
+    let have_error = false
+    for transform_index in 0..8 {
+        let mirror = transform_index >= 4
+        let rotation = transform_index % 4
+        let candidate = transform_matrix(side, cells, rotation, mirror)
+        let attempt: Result<str, QrError> = try {
+            .Ok(decode_oriented(side, candidate, version)?)
+        } catch {
+            err => .Err(err),
+        }
+        match attempt {
+            .Ok(text) => return text,
+            .Err(err) => {
+                if !have_error {
+                    first_error = err
+                    have_error = true
+                }
+            },
+        }
+    }
+    fail first_error
+}
