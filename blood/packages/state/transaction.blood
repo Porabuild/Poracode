@@ -5,6 +5,7 @@ namespace state
 pub fn device_transaction(change:str,snapshot:str) -> str fails { std.json.Bad } {
     let edit=std.json.Cursor.new(change)
     let key=edit.field("key")?.as_str()?
+    if key==COMPOSER_EDIT {return composer_transaction(edit,std.json.Cursor.new(snapshot))?}
     if !device_field(key) { return "" }
     let patch=edit.field("patch")?
     let value=protocol.field_json(patch,key)?

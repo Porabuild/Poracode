@@ -1,0 +1,233 @@
+namespace protocol
+
+/// Result of mapping one saved model-family selection from a source capability
+/// surface onto a target capability surface. `Proven` carries the complete
+/// atomic target patch: the exact target member UID and the inert seeds for
+/// every encoded axis (or the mapped independent carriers for config-bound
+/// axes). `Refused` is the unprovable or ambiguous mapping (the null contract
+/// in the shared presentation transition), and `Outside` means neither
+/// surface's projected relation claims the model so the ordinary presentation
+/// path applies.
+pub enum ModelCrossingMapping {
+    Proven { patch: CrewPolicyFamilyPatch }
+    Refused
+    Outside
+}
+
+priv fn mcx_selector_value(member: CrewPolicyFamilyMember, selector_id: str) -> Option<str> {
+    for item in member.selections {
+        if item.id == selector_id { return .Some(item.value.clone()) }
+    }
+    .None
+}
+
+priv fn mcx_selector_matches(candidate: CrewPolicyFamilyMember, member: CrewPolicyFamilyMember, selector_id: str) -> bool {
+    let .Some(expected) = mcx_selector_value(member, selector_id) else { return false }
+    let .Some(actual) = mcx_selector_value(candidate, selector_id) else { return false }
+    expected == actual
+}
+
+priv fn mcx_inert_effort(effort: Option<str>) -> bool {
+    if effort is .Some(value) { value.is_empty() || value == "default" } else { true }
+}
+
+priv fn mcx_inert_fast(fast: Option<bool>) -> bool {
+    if fast is .Some(value) { !value } else { true }
+}
+
+priv fn mcx_find_family_for_model(families: Vec<CrewPolicyFamily>, model: Option<str>) -> Option<CrewPolicyFamily> {
+    let .Some(id) = model else { return .None }
+    if id.is_empty() { return .None }
+    for family in families {
+        for member in family.members {
+            if member.model == id { return .Some(family.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn mcx_find_member(family: CrewPolicyFamily, model: str) -> Option<CrewPolicyFamilyMember> {
+    for member in family.members {
+        if member.model == model { return .Some(member.clone()) }
+    }
+    .None
+}
+
+/// Zero-selector relations have no selector identity; their declared label is
+/// the only family identity, so duplicate labels on the source are ambiguous
+/// and refuse instead of guessing which family produced the tuple.
+priv fn mcx_zero_selector_source_unique(families: Vec<CrewPolicyFamily>, selected: CrewPolicyFamily) -> bool {
+    let count = 0u64
+    for family in families {
+        if family.selectors.len() == 0 && family.label == selected.label {
+            count += 1
+        }
+    }
+    count == 1
+}
+
+priv fn mcx_source_has_selector(source: CrewPolicyFamily, selector_id: str) -> bool {
+    for selector in source.selectors {
+        if selector.id == selector_id { return true }
+    }
+    false
+}
+
+/// Selector ids are descriptor-local: a target relation matches only when its
+/// zero-selector label is equal, or when its selector id set is exactly the
+/// source's set (order and option labels are not identity).
+priv fn mcx_same_relation_shape(source: CrewPolicyFamily, target: CrewPolicyFamily) -> bool {
+    if source.selectors.len() == 0 {
+        return target.selectors.len() == 0 && target.label == source.label
+    }
+    if target.selectors.len() != source.selectors.len() { return false }
+    for selector in target.selectors {
+        if !mcx_source_has_selector(source, selector.id) { return false }
+    }
+    true
+}
+
+priv fn mcx_model_selection(caps_json: str, model: str) -> CrewPolicyModelSelection {
+    let result: Option<CrewPolicyModelSelection> = try crew_policy_capability_model_selection(caps_json, model)
+    if result is .Some(value) { return value }
+    CrewPolicyModelSelection {}
+}
+
+priv fn mcx_find_target_member(
+    target_family: CrewPolicyFamily,
+    source_family: CrewPolicyFamily,
+    member: CrewPolicyFamilyMember,
+    source_effort: str,
+    source_fast: bool,
+) -> Option<CrewPolicyFamilyMember> {
+    for ci in 0..target_family.members.len() {
+        let candidate = target_family.members[ci]
+        let selectors_match = for selector in source_family.selectors {
+            if !mcx_selector_matches(candidate, member, selector.id) { break false }
+        } else { true }
+        if !selectors_match { continue }
+        if target_family.effort_bound {
+            let effort_matches = candidate.effort is .Some(actual) && actual == source_effort
+            if !effort_matches { continue }
+        }
+        if target_family.fast_bound {
+            let fast_matches = candidate.fast is .Some(actual) && actual == source_fast
+            if !fast_matches { continue }
+        }
+        return .Some(candidate.clone())
+    }
+    .None
+}
+
+/// Meaningful thinking/context cannot ride an encoded target relation: the
+/// target would silently lose or reject them. Config-bound targets patch only
+/// the model/carriers the relation owns and leave those unrelated carriers
+/// untouched, so this check runs only when the target binds either axis to a
+/// member coordinate.
+priv fn mcx_encoded_editable(config: CrewPolicyFamilyConfig) -> bool {
+    if config.thinking is .Some(true) { return false }
+    if config.context_size is .Some(value) && !value.is_empty() && value != "default" { return false }
+    true
+}
+
+/// Resolve one explicit presentation-surface switch against both projected
+/// relations. The stored carriers come from `config`; a meaningful stored
+/// override on a source model-bound axis is unprovable and refuses because the
+/// member tuple cannot be derived. Source selector coordinates come from the
+/// source member and independent axes from `config`, with the source member's
+/// declared default filling an unset effort (Fast has no default: unset means
+/// off). The target must have exactly one matching relation shape, one member
+/// for the complete mapped tuple, and declared support for every config-bound
+/// carrier it must keep. No nearest substitution, suffix parsing, or default
+/// guessing is performed.
+pub fn model_crossing_resolve_transition(
+    source_caps_json: str,
+    target_caps_json: str,
+    config: CrewPolicyFamilyConfig,
+) -> ModelCrossingMapping {
+    let source_families = crew_policy_project_families(source_caps_json)
+    let target_families = crew_policy_project_families(target_caps_json)
+    let requested = ""
+    if config.model is .Some(value) { requested = value.clone() }
+    if requested.is_empty() { return .Outside }
+
+    let source_current = mcx_find_family_for_model(source_families, .Some(requested.clone()))
+    let .Some(source_family) = source_current else {
+        if mcx_find_family_for_model(target_families, .Some(requested.clone())) is .Some(_) {
+            return .Refused
+        }
+        return .Outside
+    }
+
+    if source_family.effort_bound && !mcx_inert_effort(config.effort) { return .Refused }
+    if source_family.fast_bound && !mcx_inert_fast(config.fast) { return .Refused }
+    let .Some(member) = mcx_find_member(source_family, requested) else { return .Refused }
+
+    if source_family.selectors.len() == 0 &&
+        !mcx_zero_selector_source_unique(source_families, source_family) {
+        return .Refused
+    }
+
+    let target_matches: Vec<CrewPolicyFamily> = []
+    for family in target_families {
+        if mcx_same_relation_shape(source_family, family) {
+            target_matches.push(family.clone())
+        }
+    }
+    if target_matches.len() != 1 { return .Refused }
+    let target_family = target_matches[0]
+
+    let source_effort = ""
+    if source_family.effort_bound {
+        if member.effort is .Some(value) { source_effort = value.clone() }
+    } else if !mcx_inert_effort(config.effort) {
+        if config.effort is .Some(value) { source_effort = value.clone() }
+    } else {
+        let selection = mcx_model_selection(source_caps_json, member.model)
+        if selection.default_effort is .Some(value) { source_effort = value.clone() }
+    }
+    let source_fast = if source_family.fast_bound {
+        member.fast is .Some(true)
+    } else {
+        config.fast is .Some(true)
+    }
+
+    let .Some(target_member) = mcx_find_target_member(
+        target_family,
+        source_family,
+        member,
+        source_effort,
+        source_fast,
+    ) else {
+        return .Refused
+    }
+
+    if (target_family.effort_bound || target_family.fast_bound) && !mcx_encoded_editable(config) {
+        return .Refused
+    }
+
+    let target_selection = mcx_model_selection(target_caps_json, target_member.model)
+    let target_effort = ""
+    if !target_family.effort_bound {
+        if source_effort.is_empty() {
+            if target_selection.default_effort is .Some(value) { target_effort = value.clone() }
+        } else if target_selection.efforts.contains(source_effort.clone()) {
+            target_effort = source_effort.clone()
+        } else {
+            return .Refused
+        }
+    }
+    let target_fast = false
+    if !target_family.fast_bound {
+        if source_fast && !target_selection.fast_available { return .Refused }
+        target_fast = source_fast
+    }
+
+    return .Proven {
+        patch: CrewPolicyFamilyPatch {
+            model: .Some(target_member.model.clone()),
+            effort: .Some(target_effort.clone()),
+            fast: .Some(target_fast),
+        }
+    }
+}

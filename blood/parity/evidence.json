@@ -15625,5 +15625,60 @@
         "cases": [1, 2]
       }
     }
+  },
+  "draft-presentation-binding": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/model_crossing_transition.blood",
+      "packages/protocol/model_choice_binding.blood",
+      "packages/state/draft_surface.blood",
+      "packages/state/model_crossing_selection.blood",
+      "packages/state/selection.blood",
+      "packages/state/draft_device.blood",
+      "packages/state/draft_history.blood",
+      "packages/state/transaction.blood",
+      "packages/ui_app/restore.blood",
+      "packages/ui_app/menus.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/app_web/browser/composer-settings.js",
+      "packages/shell_desktop/preferences.blood"
+    ],
+    "checks": [
+      "packages/ui_app/draft_surface_tests.blood#explicit Chat change maps",
+      "packages/ui_app/draft_surface_tests.blood#a missing target Fast capability",
+      "packages/ui_app/draft_surface_tests.blood#compact CLI transition stores",
+      "packages/ui_app/draft_surface_tests.blood#a family row on the opposite",
+      "packages/ui_app/draft_surface_tests.blood#a terminal-only provider appears",
+      "packages/ui_app/draft_surface_tests.blood#a different provider's exact row",
+      "packages/ui_app/draft_surface_tests.blood#a clicked family across profiles",
+      "packages/ui_app/presentation_tests.blood#wide browsers and even narrow",
+      "packages/protocol/model_crossing_matrix_tests.blood#model crossing matrix maps every",
+      "packages/protocol/model_crossing_matrix_tests.blood#model crossing handles malformed",
+      "packages/protocol/model_crossing_matrix_tests.blood#model crossing target independent defaults",
+      "packages/state/model_crossing_tests.blood#model crossing state refuses unprovable",
+      "packages/state/model_crossing_tests.blood#model crossing state rejects missing",
+      "packages/state/draft_history_tests.blood#composer preferences update only",
+      "packages/state/draft_history_tests.blood#a saved draft is a single",
+      "packages/state/draft_history_tests.blood#selection writes respect superseding",
+      "packages/state/draft_history_tests.blood#a host without catalog mutation",
+      "packages/state/draft_history_tests.blood#named runtime drafts retain",
+      "tests/draft-selection.test.mjs#a fresh phone restores",
+      "tests/draft-selection.test.mjs#commits only an exact mapping",
+      "tests/draft-selection.test.mjs#a stale or malformed browser draft edit",
+      "tests/draft-selection.test.mjs#a terminal-only model is reachable",
+      "tests/draft-profiles.test.mjs#a plain row wins",
+      "tests/draft-profiles.test.mjs#a family defaults independently",
+      "tests/draft-profiles.test.mjs#a matching UID in both",
+      "tests/presentation.test.mjs#desktop web announces ordered",
+      "tests/managed_draft.py#exercise"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadDraftView.test.tsx": {
+        "digest": "2c743ca29bf0802b848ecea91a37223bb524c5228ccdadff4e080629a48e02fa",
+        "cases": [66, 67, 68, 72, 91, 92, 93, 94, 96, 97, 98]
+      }
+    }
   }
 }

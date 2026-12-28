@@ -1,0 +1,239 @@
+namespace protocol
+
+// Neutral toy relations mirroring the reference presentation-transition
+// matrix: an encoded surface and an independent config surface over the same
+// selectors, plus zero-selector variant families.
+priv fn mcxt_encoded_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"map-a-x","label":"map-a-x"},{"id":"map-a-x-fast","label":"map-a-x-fast"},{"id":"map-a-x-hi","label":"map-a-x-hi"},{"id":"map-b-x","label":"map-b-x"},{"id":"map-b-x-fast","label":"map-b-x-fast"},{"id":"map-b-x-hi","label":"map-b-x-hi"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-a-x":["low","high"],"pair-b-x":["low"]},"modelDefaultEfforts":{"pair-a-x":"low"},"fastModels":["solo","pair-a-x"],"modelFamilies":[{"model":"map-a-x","label":"Map","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"map-a-x","selections":{"lead":"a","mate":"x"},"effort":"low","fast":false},{"model":"map-a-x-fast","selections":{"lead":"a","mate":"x"},"effort":"low","fast":true},{"model":"map-a-x-hi","selections":{"lead":"a","mate":"x"},"effort":"high","fast":false},{"model":"map-b-x","selections":{"lead":"b","mate":"x"},"effort":"low","fast":false},{"model":"map-b-x-fast","selections":{"lead":"b","mate":"x"},"effort":"low","fast":true},{"model":"map-b-x-hi","selections":{"lead":"b","mate":"x"},"effort":"high","fast":false}]}]}"#
+}
+
+priv fn mcxt_config_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-a-x","label":"pair-a-x"},{"id":"pair-b-x","label":"pair-b-x"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-a-x":["low","high"],"pair-b-x":["low"]},"modelDefaultEfforts":{"pair-a-x":"low"},"fastModels":["solo","pair-a-x"],"modelFamilies":[{"model":"pair-a-x","label":"Pair","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"pair-a-x","selections":{"lead":"a","mate":"x"}},{"model":"pair-b-x","selections":{"lead":"b","mate":"x"}}]}]}"#
+}
+
+priv fn mcxt_plain_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"]},"modelDefaultEfforts":{},"fastModels":["solo"]}"#
+}
+
+priv fn mcxt_renamed_target_caps(valid_members: bool) -> str {
+    if valid_members {
+        return r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-a-x","label":"pair-a-x"},{"id":"pair-b-x","label":"pair-b-x"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-a-x":["low","high"],"pair-b-x":["low"]},"modelDefaultEfforts":{"pair-a-x":"low"},"fastModels":["solo","pair-a-x"],"modelFamilies":[{"model":"pair-a-x","label":"Pair","selectors":[{"id":"front","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"pair-a-x","selections":{"front":"a","mate":"x"}},{"model":"pair-b-x","selections":{"front":"b","mate":"x"}}]}]}"#
+    }
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-a-x","label":"pair-a-x"},{"id":"pair-b-x","label":"pair-b-x"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-a-x":["low","high"],"pair-b-x":["low"]},"modelDefaultEfforts":{"pair-a-x":"low"},"fastModels":["solo","pair-a-x"],"modelFamilies":[{"model":"pair-a-x","label":"Pair","selectors":[{"id":"front","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"pair-a-x","selections":{"lead":"a","mate":"x"}},{"model":"pair-b-x","selections":{"lead":"b","mate":"x"}}]}]}"#
+}
+
+priv fn mcxt_variant_gui_caps() -> str {
+    r#"{"models":[{"id":"variant-a-reg","label":"Variant A Medium"},{"id":"variant-a-fast","label":"Variant A Priority"},{"id":"variant-b-reg","label":"Variant B High"},{"id":"variant-b-fast","label":"Variant B Priority"}],"efforts":["low","medium","high"],"modelEfforts":{"variant-a-reg":["low","medium","high"],"variant-a-fast":["low","medium","high"],"variant-b-reg":["low","medium","high"],"variant-b-fast":["low","medium","high"]},"fastModels":[],"modelFamilies":[{"model":"variant-a-reg","label":"Variant A","selectors":[],"bindings":{"effort":"config","fast":"model"},"members":[{"model":"variant-a-reg","selections":{},"fast":false},{"model":"variant-a-fast","selections":{},"fast":true}]},{"model":"variant-b-reg","label":"Variant B","selectors":[],"bindings":{"effort":"config","fast":"model"},"members":[{"model":"variant-b-reg","selections":{},"fast":false},{"model":"variant-b-fast","selections":{},"fast":true}]}]}"#
+}
+
+priv fn mcxt_variant_term_caps() -> str {
+    r#"{"models":[{"id":"variant-a-reg","label":"Variant A"},{"id":"variant-b-reg","label":"Variant B"}],"efforts":["low","medium","high"],"modelEfforts":{"variant-a-reg":["low","medium","high"],"variant-a-fast":["low","medium","high"],"variant-b-reg":["low","medium","high"],"variant-b-fast":["low","medium","high"]},"fastModels":["variant-a-reg","variant-b-reg"],"modelFamilies":[{"model":"variant-a-reg","label":"Variant A","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"variant-a-reg","selections":{}}]},{"model":"variant-b-reg","label":"Variant B","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"variant-b-reg","selections":{}}]}]}"#
+}
+
+priv fn mcxt_config(model: str, effort: Option<str>, fast: Option<bool>, thinking: Option<bool>, context: Option<str>) -> CrewPolicyFamilyConfig {
+    CrewPolicyFamilyConfig {
+        model: .Some(model.clone()),
+        effort: effort.clone(),
+        fast,
+        thinking,
+        context_size: context.clone(),
+    }
+}
+
+priv fn mcxt_refused(mapping: ModelCrossingMapping) -> bool {
+    match mapping {
+        .Refused => true,
+        _ => false
+    }
+}
+
+priv fn mcxt_outside(mapping: ModelCrossingMapping) -> bool {
+    match mapping {
+        .Outside => true,
+        _ => false
+    }
+}
+
+test "model crossing maps an encoded high effort selection onto the config pair" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-a-x-hi", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch } = result else { assert false; return }
+    assert patch.model == .Some("pair-a-x")
+    assert patch.effort == .Some("high") && patch.fast == .Some(false)
+}
+
+test "model crossing maps an encoded fast selection onto the config pair" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-a-x-fast", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch } = result else { assert false; return }
+    assert patch.model == .Some("pair-a-x")
+    assert patch.effort == .Some("low") && patch.fast == .Some(true)
+}
+
+test "model crossing refuses a meaningful stored effort override on the encoded source" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-a-x-hi", .Some("high"), .Some(false), .None, .None))
+    assert mcxt_refused(result)
+}
+
+test "model crossing refuses an encoded high effort the target pair cannot carry" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-b-x-hi", .Some(""), .Some(false), .None, .None))
+    assert mcxt_refused(result)
+}
+
+test "model crossing refuses an encoded fast the target pair cannot carry" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-b-x-fast", .Some(""), .Some(false), .None, .None))
+    assert mcxt_refused(result)
+}
+
+test "model crossing maps independent high effort onto the encoded pair" {
+    let result = model_crossing_resolve_transition(
+        mcxt_config_caps(), mcxt_encoded_caps(),
+        mcxt_config("pair-b-x", .Some("high"), .Some(false), .None, .None))
+    let .Proven { patch } = result else { assert false; return }
+    assert patch.model == .Some("map-b-x-hi")
+    assert patch.effort == .Some("") && patch.fast == .Some(false)
+}
+
+test "model crossing refuses a complete tuple that is a hole on the encoded target" {
+    let result = model_crossing_resolve_transition(
+        mcxt_config_caps(), mcxt_encoded_caps(),
+        mcxt_config("pair-b-x", .Some("high"), .Some(true), .None, .None))
+    assert mcxt_refused(result)
+}
+
+test "model crossing maps independent Fast onto the encoded target member" {
+    let result = model_crossing_resolve_transition(
+        mcxt_config_caps(), mcxt_encoded_caps(),
+        mcxt_config("pair-a-x", .Some("low"), .Some(true), .None, .None))
+    let .Proven { patch } = result else { assert false; return }
+    assert patch.model == .Some("map-a-x-fast")
+    assert patch.effort == .Some("") && patch.fast == .Some(false)
+}
+
+test "model crossing fills unset independent carriers from source defaults" {
+    let result = model_crossing_resolve_transition(
+        mcxt_config_caps(), mcxt_encoded_caps(),
+        mcxt_config("pair-a-x", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch } = result else { assert false; return }
+    assert patch.model == .Some("map-a-x")
+    assert patch.effort == .Some("") && patch.fast == .Some(false)
+
+    let absent = model_crossing_resolve_transition(
+        mcxt_config_caps(), mcxt_encoded_caps(),
+        mcxt_config("pair-a-x", .None, .None, .None, .None))
+    let .Proven { patch: absent_patch } = absent else { assert false; return }
+    assert absent_patch.model == .Some("map-a-x")
+    assert absent_patch.effort == .Some("") && absent_patch.fast == .Some(false)
+}
+
+test "model crossing refuses meaningful thinking onto an encoded target relation" {
+    let result = model_crossing_resolve_transition(
+        mcxt_config_caps(), mcxt_encoded_caps(),
+        mcxt_config("pair-a-x", .Some("low"), .Some(false), .Some(true), .None))
+    assert mcxt_refused(result)
+}
+
+test "model crossing reports outside for a model neither surface claims" {
+    let result = model_crossing_resolve_transition(
+        mcxt_config_caps(), mcxt_encoded_caps(),
+        mcxt_config("solo", .Some("low"), .None, .None, .None))
+    assert mcxt_outside(result)
+}
+
+test "model crossing refuses a source relation member with no target relation" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_plain_caps(),
+        mcxt_config("map-a-x", .Some(""), .Some(false), .None, .None))
+    assert mcxt_refused(result)
+}
+
+test "model crossing refuses a target relation with different selector ids" {
+    let valid = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_renamed_target_caps(true),
+        mcxt_config("map-a-x", .Some(""), .Some(false), .None, .None))
+    assert mcxt_refused(valid)
+    let invalid = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_renamed_target_caps(false),
+        mcxt_config("map-a-x", .Some(""), .Some(false), .None, .None))
+    assert mcxt_refused(invalid)
+}
+
+test "model crossing refuses a target-claimed UID absent from the source relation" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("pair-a-x", .Some("low"), .Some(false), .None, .None))
+    assert mcxt_refused(result)
+}
+
+test "model crossing distinguishes zero-selector families by label across surfaces" {
+    let forward = model_crossing_resolve_transition(
+        mcxt_variant_term_caps(), mcxt_variant_gui_caps(),
+        mcxt_config("variant-b-reg", .Some("high"), .Some(true), .None, .None))
+    let .Proven { patch } = forward else { assert false; return }
+    assert patch.model == .Some("variant-b-fast")
+    assert patch.effort == .Some("high") && patch.fast == .Some(false)
+
+    let backward = model_crossing_resolve_transition(
+        mcxt_variant_gui_caps(), mcxt_variant_term_caps(),
+        mcxt_config("variant-b-fast", .Some("high"), .Some(false), .None, .None))
+    let .Proven { patch: back_patch } = backward else { assert false; return }
+    assert back_patch.model == .Some("variant-b-reg")
+    assert back_patch.effort == .Some("high") && back_patch.fast == .Some(true)
+}
+
+test "model crossing refuses duplicate zero-selector labels on source or target" {
+    let dup_gui = mcxt_variant_gui_caps()
+        .replace("\"Variant A\"", "\"Shared Variant\"")
+        .replace("\"Variant B\"", "\"Shared Variant\"")
+    let dup_term = mcxt_variant_term_caps()
+        .replace("\"Variant A\"", "\"Shared Variant\"")
+        .replace("\"Variant B\"", "\"Shared Variant\"")
+    let both = model_crossing_resolve_transition(
+        dup_term, dup_gui,
+        mcxt_config("variant-b-reg", .Some("high"), .Some(true), .None, .None))
+    assert mcxt_refused(both)
+
+    let unique_source = mcxt_variant_term_caps().replace("\"Variant B\"", "\"Shared Variant\"")
+    let target_duplicate = model_crossing_resolve_transition(
+        unique_source, dup_gui,
+        mcxt_config("variant-b-reg", .Some("high"), .Some(true), .None, .None))
+    assert mcxt_refused(target_duplicate)
+
+    let source_duplicate = model_crossing_resolve_transition(
+        dup_term, unique_source,
+        mcxt_config("variant-b-reg", .Some("high"), .Some(true), .None, .None))
+    assert mcxt_refused(source_duplicate)
+}
+
+test "model crossing allows meaningful thinking and context onto a config-bound target" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-a-x", .Some(""), .Some(false), .Some(true), .Some("1m")))
+    let .Proven { patch } = result else { assert false; return }
+    assert patch.model == .Some("pair-a-x")
+    assert patch.effort == .Some("low") && patch.fast == .Some(false)
+}
+
+test "model crossing treats inert default effort and false fast carriers as encoding-safe" {
+    let result = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-a-x-fast", .Some("default"), .Some(false), .Some(false), .Some("default")))
+    let .Proven { patch } = result else { assert false; return }
+    assert patch.model == .Some("pair-a-x")
+    assert patch.effort == .Some("low") && patch.fast == .Some(true)
+
+    let absent_fast = model_crossing_resolve_transition(
+        mcxt_encoded_caps(), mcxt_config_caps(),
+        mcxt_config("map-a-x-hi", .Some(""), .None, .None, .None))
+    let .Proven { patch: no_fast } = absent_fast else { assert false; return }
+    assert no_fast.model == .Some("pair-a-x")
+    assert no_fast.effort == .Some("high") && no_fast.fast == .Some(false)
+}

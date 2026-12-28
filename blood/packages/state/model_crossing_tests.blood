@@ -1,0 +1,302 @@
+namespace state
+
+priv fn mcst_encoded_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"map-a-x","label":"map-a-x"},{"id":"map-a-x-fast","label":"map-a-x-fast"},{"id":"map-a-x-hi","label":"map-a-x-hi"},{"id":"map-b-x","label":"map-b-x"},{"id":"map-b-x-fast","label":"map-b-x-fast"},{"id":"map-b-x-hi","label":"map-b-x-hi"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-a-x":["low","high"],"pair-b-x":["low"]},"modelDefaultEfforts":{"pair-a-x":"low"},"fastModels":["solo","pair-a-x"],"modelFamilies":[{"model":"map-a-x","label":"Map","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"map-a-x","selections":{"lead":"a","mate":"x"},"effort":"low","fast":false},{"model":"map-a-x-fast","selections":{"lead":"a","mate":"x"},"effort":"low","fast":true},{"model":"map-a-x-hi","selections":{"lead":"a","mate":"x"},"effort":"high","fast":false},{"model":"map-b-x","selections":{"lead":"b","mate":"x"},"effort":"low","fast":false},{"model":"map-b-x-fast","selections":{"lead":"b","mate":"x"},"effort":"low","fast":true},{"model":"map-b-x-hi","selections":{"lead":"b","mate":"x"},"effort":"high","fast":false}]}]}"#
+}
+
+priv fn mcst_config_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"},{"id":"pair-a-x","label":"pair-a-x"},{"id":"pair-b-x","label":"pair-b-x"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"],"pair-a-x":["low","high"],"pair-b-x":["low"]},"modelDefaultEfforts":{"pair-a-x":"low"},"fastModels":["solo","pair-a-x"],"modelFamilies":[{"model":"pair-a-x","label":"Pair","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"pair-a-x","selections":{"lead":"a","mate":"x"}},{"model":"pair-b-x","selections":{"lead":"b","mate":"x"}}]}]}"#
+}
+
+priv fn mcst_plain_caps() -> str {
+    r#"{"models":[{"id":"solo","label":"Solo"}],"efforts":["low","high"],"modelEfforts":{"solo":["low","high"]},"modelDefaultEfforts":{},"fastModels":["solo"]}"#
+}
+
+priv fn mcst_selection(model: str) -> Selection {
+    Selection {
+        provider: "sample",
+        environment: "local",
+        distro: "distro-a",
+        runtime: "alt",
+        presentation: "terminal",
+        model: model.clone(),
+        effort: "",
+        fast: .Some(false),
+        mode: "plan",
+        approval: "read-only",
+        context: .Some("256k"),
+        thinking: .Some(false),
+        saved: "{\"model\":\"saved\"}",
+        edits: EDIT_MODE,
+    }
+}
+
+priv fn mcst_choice(id: str, ids: Vec<str>) -> ModelOption {
+    ModelOption {
+        id: id.clone(),
+        label: id.clone(),
+        search: "",
+        ids: ids.clone(),
+    }
+}
+
+priv fn mcst_pair_choices() -> Vec<ModelOption> {
+    [mcst_choice("solo", ["solo"]), mcst_choice("pair-a-x", ["pair-a-x", "pair-b-x"])]
+}
+
+priv fn mcst_empty_choices() -> Vec<ModelOption> {
+    Vec.new<ModelOption>()
+}
+
+priv fn mcst_map_choices() -> Vec<ModelOption> {
+    [mcst_choice("solo", ["solo"]), mcst_choice("map-a-x", ["map-a-x", "map-a-x-fast", "map-a-x-hi", "map-b-x", "map-b-x-fast", "map-b-x-hi"])]
+}
+
+priv fn mcst_same_selection(left: Selection, right: Selection) -> bool {
+    left.provider == right.provider && left.environment == right.environment &&
+        left.distro == right.distro && left.runtime == right.runtime &&
+        left.presentation == right.presentation && left.model == right.model &&
+        left.effort == right.effort && left.mode == right.mode &&
+        left.approval == right.approval && left.reviewer == right.reviewer &&
+        left.sandbox == right.sandbox && left.context == right.context &&
+        left.fast == right.fast && left.thinking == right.thinking &&
+        left.saved == right.saved && left.edits == right.edits
+}
+
+priv fn mcst_patch(model: Option<str>, effort: Option<str>, fast: Option<bool>) -> protocol.CrewPolicyFamilyPatch {
+    protocol.CrewPolicyFamilyPatch { model: model.clone(), effort: effort.clone(), fast }
+}
+
+test "model crossing state applies a proven encoded-to-config transition preserving context and unrelated fields" {
+    let original = mcst_selection("map-a-x-hi")
+    let outcome = model_crossing_selection_transition(
+        original, mcst_encoded_caps(), mcst_config_caps(), mcst_pair_choices())
+    assert outcome.kind == .Applied && outcome.has_patch
+    assert outcome.patch.model == .Some("pair-a-x")
+    assert outcome.patch.effort == .Some("high") && outcome.patch.fast == .Some(false)
+    let next = outcome.selection.clone()
+    assert next.model == "pair-a-x" && next.effort == "high" && next.fast == .Some(false)
+    assert next.provider == "sample" && next.environment == "local" && next.distro == "distro-a"
+    assert next.runtime == "alt" && next.presentation == "terminal" && next.mode == "plan"
+    assert next.approval == "read-only" && next.context == .Some("256k") && next.thinking == .Some(false)
+    assert next.saved == "{\"model\":\"saved\"}"
+    assert next.edits == (EDIT_MODE | EDIT_MODEL | EDIT_EFFORT | EDIT_FAST)
+    assert original.model == "map-a-x-hi" && original.effort == "" && original.fast == .Some(false)
+    assert original.edits == EDIT_MODE && original.context == .Some("256k")
+}
+
+test "model crossing state maps encoded Fast onto the config pair preserving target context" {
+    let original = mcst_selection("map-a-x-fast")
+    original.context = .Some("1m")
+    let outcome = model_crossing_selection_transition(
+        original, mcst_encoded_caps(), mcst_config_caps(), mcst_pair_choices())
+    assert outcome.kind == .Applied && outcome.has_patch
+    assert outcome.patch.model == .Some("pair-a-x")
+    assert outcome.patch.effort == .Some("low") && outcome.patch.fast == .Some(true)
+    assert outcome.selection.model == "pair-a-x" && outcome.selection.effort == "low"
+    assert outcome.selection.fast == .Some(true) && outcome.selection.context == .Some("1m")
+    assert outcome.selection.edits == (EDIT_MODE | EDIT_MODEL | EDIT_EFFORT | EDIT_FAST)
+}
+
+test "model crossing state maps independent carriers onto encoded members and preserves empty context" {
+    let original = mcst_selection("pair-a-x")
+    original.effort = "low"
+    original.fast = .Some(true)
+    original.context = .Some("")
+    let outcome = model_crossing_selection_transition(
+        original, mcst_config_caps(), mcst_encoded_caps(), mcst_map_choices())
+    assert outcome.kind == .Applied && outcome.has_patch
+    assert outcome.patch.model == .Some("map-a-x-fast")
+    assert outcome.patch.effort == .Some("") && outcome.patch.fast == .Some(false)
+    assert outcome.selection.model == "map-a-x-fast"
+    assert outcome.selection.effort == "" && outcome.selection.fast == .Some(false)
+    assert outcome.selection.context == .Some("")
+    assert outcome.selection.thinking == .Some(false)
+    assert outcome.selection.edits == (EDIT_MODE | EDIT_MODEL | EDIT_EFFORT | EDIT_FAST)
+}
+
+test "model crossing state preserves independent Fast effort context and meaningful thinking on config targets" {
+    let original = mcst_selection("pair-a-x")
+    original.effort = "low"
+    original.fast = .Some(true)
+    original.context = .Some("1m")
+    original.thinking = .Some(true)
+    let outcome = model_crossing_selection_transition(
+        original, mcst_config_caps(), mcst_config_caps(), mcst_pair_choices())
+    assert outcome.kind == .Applied && outcome.has_patch
+    assert outcome.patch.model == .Some("pair-a-x")
+    assert outcome.patch.effort == .Some("low") && outcome.patch.fast == .Some(true)
+    assert outcome.selection.model == "pair-a-x" && outcome.selection.effort == "low"
+    assert outcome.selection.fast == .Some(true) && outcome.selection.context == .Some("1m")
+    assert outcome.selection.thinking == .Some(true)
+    assert outcome.selection.edits == (EDIT_MODE | EDIT_MODEL | EDIT_EFFORT | EDIT_FAST)
+
+    let meaningful_source = mcst_selection("pair-a-x")
+    meaningful_source.context = .Some("1m")
+    meaningful_source.thinking = .Some(true)
+    let refused = model_crossing_selection_transition(
+        meaningful_source, mcst_config_caps(), mcst_encoded_caps(), mcst_map_choices())
+    assert refused.kind == .Refused && !refused.has_patch && refused.patch.model is .None
+    assert mcst_same_selection(refused.selection, meaningful_source)
+}
+
+test "model crossing state refuses unprovable mappings without editing the old selection" {
+    let missing_fast = mcst_selection("map-b-x-fast")
+    let refused_fast = model_crossing_selection_transition(
+        missing_fast, mcst_encoded_caps(), mcst_config_caps(), mcst_pair_choices())
+    assert refused_fast.kind == .Refused && !refused_fast.has_patch && refused_fast.patch.model is .None
+    assert mcst_same_selection(refused_fast.selection, missing_fast)
+    assert missing_fast.model == "map-b-x-fast" && missing_fast.edits == EDIT_MODE
+
+    let no_gui_fast = mcst_config_caps().replace(
+        "\"fastModels\":[\"solo\",\"pair-a-x\"]", "\"fastModels\":[\"solo\"]")
+    let encoded_fast = mcst_selection("map-a-x-fast")
+    let refused_gui_fast = model_crossing_selection_transition(
+        encoded_fast, mcst_encoded_caps(), no_gui_fast, mcst_pair_choices())
+    assert refused_gui_fast.kind == .Refused && !refused_gui_fast.has_patch
+    assert mcst_same_selection(refused_gui_fast.selection, encoded_fast)
+
+    let hole_source = mcst_selection("pair-a-x")
+    hole_source.effort = "high"
+    hole_source.fast = .Some(true)
+    hole_source.context = .Some("")
+    let refused_hole = model_crossing_selection_transition(
+        hole_source, mcst_config_caps(), mcst_encoded_caps(), mcst_map_choices())
+    assert refused_hole.kind == .Refused && !refused_hole.has_patch
+    assert mcst_same_selection(refused_hole.selection, hole_source)
+
+    let no_target_relation = mcst_selection("map-a-x")
+    let refused_plain = model_crossing_selection_transition(
+        no_target_relation, mcst_encoded_caps(), mcst_plain_caps(), [mcst_choice("solo", ["solo"])])
+    assert refused_plain.kind == .Refused && !refused_plain.has_patch
+    assert mcst_same_selection(refused_plain.selection, no_target_relation)
+
+    let target_claimed = mcst_selection("pair-a-x")
+    let refused_claimed = model_crossing_selection_transition(
+        target_claimed, mcst_encoded_caps(), mcst_config_caps(), mcst_pair_choices())
+    assert refused_claimed.kind == .Refused && !refused_claimed.has_patch
+    assert mcst_same_selection(refused_claimed.selection, target_claimed)
+}
+
+test "model crossing state reports outside relation unchanged without consulting target choices" {
+    let original = mcst_selection("solo")
+    let outcome = model_crossing_selection_transition(
+        original, mcst_config_caps(), mcst_encoded_caps(), mcst_empty_choices())
+    assert outcome.kind == .Outside && !outcome.has_patch && outcome.patch.model is .None
+    assert mcst_same_selection(outcome.selection, original)
+
+    let empty_model = mcst_selection("")
+    let empty_outcome = model_crossing_selection_transition(
+        empty_model, mcst_encoded_caps(), mcst_config_caps(), mcst_empty_choices())
+    assert empty_outcome.kind == .Outside && !empty_outcome.has_patch
+    assert mcst_same_selection(empty_outcome.selection, empty_model)
+}
+
+test "model crossing state rejects missing target choices and stale capabilities without editing the old selection" {
+    let original = mcst_selection("map-a-x-hi")
+    let absent_choice = model_crossing_selection_transition(
+        original, mcst_encoded_caps(), mcst_config_caps(), [mcst_choice("solo", ["solo"])])
+    assert absent_choice.kind == .Refused && !absent_choice.has_patch
+    assert mcst_same_selection(absent_choice.selection, original)
+
+    let empty_choices = model_crossing_selection_transition(
+        original, mcst_encoded_caps(), mcst_config_caps(), [])
+    assert empty_choices.kind == .Refused && !empty_choices.has_patch
+    assert mcst_same_selection(empty_choices.selection, original)
+
+    let bad_target = model_crossing_selection_transition(
+        original, mcst_encoded_caps(), "{", mcst_pair_choices())
+    assert bad_target.kind == .Refused && !bad_target.has_patch
+    assert mcst_same_selection(bad_target.selection, original)
+}
+
+test "model crossing state maps selection carriers and resolves target choice rows" {
+    let base = mcst_selection("map-a-x")
+    base.effort = "default"
+    base.fast = .None
+    base.thinking = .None
+    base.context = .None
+    let config = model_crossing_config_of_selection(base)
+    assert config.model == .Some("map-a-x") && config.effort == .Some("default")
+    assert config.fast is .None && config.thinking is .None && config.context_size is .None
+
+    let empty = mcst_selection("")
+    let empty_config = model_crossing_config_of_selection(empty)
+    assert empty_config.model is .None && empty_config.effort is .None
+    assert empty_config.fast == .Some(false) && empty_config.thinking == .Some(false)
+    assert empty_config.context_size == .Some("256k")
+
+    let choices = mcst_pair_choices()
+    let .Some(row_a) = model_crossing_target_choice(choices, "pair-b-x") else { assert false; return }
+    assert row_a.id == "pair-a-x" && row_a.ids.len() == 2
+    let .Some(row_solo) = model_crossing_target_choice(choices, "solo") else { assert false; return }
+    assert row_solo.id == "solo"
+    assert model_crossing_target_choice(choices, "absent") is .None
+}
+
+test "model crossing state patch guard rejects partial patches and undeclared target carriers" {
+    let original = mcst_selection("map-a-x-hi")
+    let choices = mcst_pair_choices()
+    let valid = model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-a-x"), .Some("high"), .Some(false)),
+        mcst_config_caps(), choices)
+    let .Some(applied) = valid else { assert false; return }
+    assert applied.model == "pair-a-x" && applied.effort == "high" && applied.fast == .Some(false)
+    assert applied.context == .Some("256k") && applied.thinking == .Some(false)
+    assert applied.edits == (EDIT_MODE | EDIT_MODEL | EDIT_EFFORT | EDIT_FAST)
+    assert original.model == "map-a-x-hi"
+
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.None, .Some("high"), .Some(false)), mcst_config_caps(), choices) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-a-x"), .None, .Some(false)), mcst_config_caps(), choices) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-a-x"), .Some("high"), .None), mcst_config_caps(), choices) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some(""), .Some("high"), .Some(false)), mcst_config_caps(), choices) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-b-x"), .Some("low"), .Some(true)), mcst_config_caps(), choices) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-b-x"), .Some("low"), .Some(false)), mcst_config_caps(), choices) is .Some(_)
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-a-x"), .Some("medium"), .Some(false)), mcst_config_caps(), choices) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-a-x"), .Some("high"), .Some(false)),
+        mcst_config_caps(), [mcst_choice("solo", ["solo"])]) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("solo"), .Some("low"), .Some(false)), mcst_config_caps(),
+        [mcst_choice("solo", ["solo"])]) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("pair-a-x"), .Some("high"), .Some(false)),
+        mcst_plain_caps(), choices) is .None
+}
+
+test "model crossing state patch guard enforces encoded seeds and inactive contextual carriers" {
+    let original = mcst_selection("map-a-x-hi")
+    original.context = .Some("default")
+    let map_choices = mcst_map_choices()
+    let seed_patch = mcst_patch(.Some("map-a-x"), .Some(""), .Some(false))
+    let applied = model_crossing_apply_patch(
+        original, seed_patch, mcst_encoded_caps(), map_choices)
+    let .Some(next) = applied else { assert false; return }
+    assert next.model == "map-a-x" && next.effort == "" && next.fast == .Some(false)
+    assert next.context == .Some("default")
+
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("map-a-x"), .Some("low"), .Some(false)),
+        mcst_encoded_caps(), map_choices) is .None
+    assert model_crossing_apply_patch(
+        original, mcst_patch(.Some("map-a-x"), .Some(""), .Some(true)),
+        mcst_encoded_caps(), map_choices) is .None
+
+    let meaningful_context = mcst_selection("map-a-x-hi")
+    meaningful_context.context = .Some("1m")
+    assert model_crossing_apply_patch(
+        meaningful_context, seed_patch, mcst_encoded_caps(), map_choices) is .None
+
+    let meaningful_thinking = mcst_selection("map-a-x-hi")
+    meaningful_thinking.context = .Some("default")
+    meaningful_thinking.thinking = .Some(true)
+    assert model_crossing_apply_patch(
+        meaningful_thinking, seed_patch, mcst_encoded_caps(), map_choices) is .None
+}

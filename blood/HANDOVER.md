@@ -18,7 +18,7 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 | -------------------------------------- | --------------: | ------: | ------: |
 | Feature inventory                      |      216 of 813 |     140 |     457 |
 | Reference suites                       |    174 of 1,510 |     115 |   1,221 |
-| Individual test declarations           | 2,040 of 14,739 |         |         |
+| Individual test declarations           | 2,051 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ On macOS arm64, `cd blood && blood pkg fetch --offline --frozen && blood load . 
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- Draft model changes prove the selected tuple against the target runtime, commit the project through `set-draft-config` on capable hosts, and save the two device entries independently from the host catalog. A failed mapping preserves the mode, controls and unsent prompt. Verification includes 157 guarded tests, 37 browser tests, six managed checks and `python3 blood/tests/managed_draft.py` against a real owner. The 222 reference tests include both ThreadDraftView and the six NewsLine suites. See `tmp/blood/mode25-{release-a,release-b,and-news26-refs}.log` and `tmp/pr-shots/blood-draft-selection/first-review.md`. The 18,956,533-byte desktop and 14,318,214-byte Wasm builds still lack some model controls, install-on-demand runtimes, preferred model shortcuts and crew routes. The phone model picker passed both missing gates in light and dark. The full-screen gate is open.
 
 - Ports on the local managed desktop and paired forwarding on the selected remote owner. The 0.0.25 build produced 18,890,277 desktop bytes and 14,228,007 Wasm bytes. `tmp/blood/ports24-release.log` includes `blood check`, zero lint, 100 guarded checks, 33 + 11 browser cases, `python3 blood/tests/local_ports.py --device` and `python3 blood/tests/managed.py --window`. A disposable loopback HTTP service received the phone's authenticated test request through a real Rust forward and was stopped. The listener test checks only its own children, including stale identities and a process which declines SIGTERM. The fixture-only macOS commands passed to the Electron screenshot process report two synthetic services. Reference captures for this panel require a dedicated `python3 blood/scripts/visual_parity.py --scene ports ports-actions` launch. `tmp/pr-shots/blood-ports/{review.md,sheets,after}` records full-frame uidiff measurements and residual differences. The application browser and the inbound managed IPC port broker still need integration. The desktop currently offers the system browser for local rows. The narrower desktop drawer deliberately keeps listener addresses readable. No phone layout is used there.
 
@@ -138,6 +140,25 @@ At the MCP discovery checkpoint, the macOS measurements below use all 240 forced
 The trace set and summary are under `tmp/blood/profiles/`. The diagnostic runner was `node tmp/blood/frame-profile.mjs 240` against the shared isolated Electron owner. The first attempt lacked a Git change, so the accepted run added the same isolated project edit as the visual workflow and restored the file afterward. MCP settings still allocate during redraw.
 
 The initial 200 forced redraws on the pairing screen at 1280 × 800 and 1× measured CPU and submission time. Windows D3D12 WARP recorded p50/p95/p99 of 13.362/13.958/14.098 ms. Linux software Vulkan recorded 8.172/9.000/9.355 ms. Both recorded zero per-frame heap allocations. These samples cover the pairing screen only. Active workload timing, native hardware, idle wakeups and resident memory still need final measurement.
+
+### Blood 0.0.25 platform checks through `4b11e0a6c43`
+
+`blood pkg fetch --offline && blood load . && blood check --all-errors && blood lint` verified 27 packages on Windows x86-64 and Linux ARM64 and reported zero lint findings. Both platforms built `shell_desktop.main` and `live.main` and passed all 13 transport, local listener, microphone and Ports checks. The Linux SDK needed the shared FreeType runtime alongside its development package. Both macOS and Linux passed the full `blood test --guard` run, 2,916 passed and none skipped or refused. The new Windows run covered the 13 focused tests only.
+
+- Windows D3D12 under SwiftVM produced a 16,384,512-byte executable. The native driver used two sockets and received eight pongs with each of HTTP/WS and pinned Schannel HTTPS/WSS. Two managed launches verified protocol 17 and a stopped lease on exit. Logs are in `tmp/blood/windows25-{fetch,live,perf2,tidy}.log`. The QA directory was deleted and its absence verified before stopping the Windows base machine.
+- Linux software Vulkan with wgpu-native produced an 18,575,296-byte executable. The clone ran `xvfb-run -a python3 blood/tests/managed.py --window` and `xvfb-run -a node --test --test-concurrency=1 blood/tests/{transport,pty}.test.mjs`, passing six ownership checks and four live scenarios including TLS 1.3, wrong-pin refusal and 532,480 exact PTY bytes. See `tmp/blood/linux25-qa2.log`. The run removed the guest directory, shut down the clone and deleted its disk. The Linux base VM remained stopped.
+- Keep future runs on disposable clones. Under the shared heavy gate, use `python3 blood/scripts/qa_vm.py <stopped-source> -- <host-driver>` with the driver targeting only `BLOOD_QA_VM`. The local Linux driver is `bash tmp/blood/guest/linux25-session.sh`. Refresh the client archive with `tmp/blood/run python3 tmp/blood/guest/export.py --packages` after rebuilding the client. The private SDK uses unpacked distribution packages, read-only header and loader mounts in a temporary namespace and the normal guest user's build account.
+
+Each row below measures CPU plus submission time in 200 active 1280 × 800 frames at 1× with `--redraw --fps 120 --frames 200 --trace`. The raw traces are in `tmp/blood/guest/{windows,linux}-25-{pair,workspace}-perf.json`. These small scenes do not qualify the full timeline, diff or PTY budgets. Windows pairing exceeded the 16.67 ms target.
+
+| Guest scene       | p50 ms | p95 ms | p99 ms | Maximum allocations per frame | Peak working set in bytes |
+| ----------------- | -----: | -----: | -----: | ----------------------------: | ------------------------: |
+| Windows pairing   | 13.310 | 15.180 | 17.052 |                             0 |                78,598,144 |
+| Windows workspace | 13.267 | 13.814 | 14.347 |                             0 |                82,829,312 |
+| Linux pairing     |  7.476 |  7.552 |  7.668 |                             0 |               Not sampled |
+| Linux workspace   |  7.451 |  7.506 |  7.579 |                             0 |               Not sampled |
+
+### Comparison sheets
 
 - Compact attachment menu, `tmp/pr-shots/blood-add-menu/before-after.png`.
 - Compact code block correction in both reference and port, `tmp/pr-shots/blood-code-actions/before-after.png`.

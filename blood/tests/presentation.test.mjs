@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { chromium } from "playwright";
+import { projectInventory } from "./agent-catalog.mjs";
 import { standalone } from "./host.mjs";
 
 async function openDraft(browser, host, width, modes) {
@@ -32,26 +33,7 @@ async function openDraft(browser, host, width, modes) {
       caps.models = [{ id: "single", label: "Single" }];
       return [first];
     };
-    await page.route("**/api/agent-statuses", async (route) => {
-      const response = await route.fetch();
-      const inventory = await response.json();
-      await route.fulfill({
-        response,
-        json: { ...inventory, windows: limit(inventory.windows), wsl: [] },
-      });
-    });
-    await page.routeWebSocket("**/ws?*", (socket) => {
-      const server = socket.connectToServer();
-      server.onMessage((data) => {
-        if (typeof data === "string" && data.includes("agent-statuses")) {
-          const packet = JSON.parse(data);
-          if (packet.event?.type === "windows-agent-statuses")
-            packet.event.statuses = limit(packet.event.statuses);
-          if (packet.event?.type === "wsl-agent-statuses") packet.event.statuses = [];
-          socket.send(JSON.stringify(packet));
-        } else socket.send(data);
-      });
-    });
+    await projectInventory(page, limit);
   }
   await page.route("**/api/threads/**/command", async (route) => {
     if (!command(route.request())) return route.continue();

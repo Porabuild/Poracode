@@ -93,9 +93,10 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
     let c = s.connection
     let small = compact(s.surface, v.width())
     let selected = c.resolve(s.composer.current.selection)
-    let target = if selected is .Some(slot) { c.providers[slot.provider].surfaces[slot.surface].presentation }
-        else { s.composer.current.selection.presentation }
-    let separate = if selected is .Some(active) { c.picker.any { choice => choice.provider != active.provider } } else { true }
+    let draft=s.page==.Start || s.page==.Draft
+    let separate = if selected is .Some(active) {
+        c.picker.any { choice => choice.provider != active.provider && c.offers_model(selected,choice,draft) }
+    } else { true }
     let t=choice_theme(s,small)
     let field=hero.theme.Theme {field:if small {t.default} else {t.overlay},field_border_width:0.0,field_radius:8.0,..t}
     hero.input(mut v, "query", s.catalog.text("Search models..."), s.composer.filter, field,
@@ -108,7 +109,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
             let agent = c.providers[item.provider]
             let surface = agent.surfaces[item.surface]
             let model = surface.choices[item.choice]
-            if target != surface.presentation || (!s.composer.filter.is_empty() && !model.search.contains(s.composer.filter)) { continue }
+            if !c.offers_model(selected,item,draft) || (!s.composer.filter.is_empty() && !model.search.contains(s.composer.filter)) { continue }
             let chosen = selected == .Some(item)
             v.col_at("pick", i, ui.Box { gap: 3.0 }) { mut v =>
                 if separate && last != item.provider {
@@ -198,11 +199,14 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
             let surface = s.connection.providers[slot.provider].surfaces[slot.surface]
             if menu == .Models {
                 let offered = 0u64
+                let groups=0u64
+                let last=s.connection.providers.len()
                 for item in s.connection.picker {
-                    if s.connection.providers[item.provider].surfaces[item.surface].presentation == surface.presentation { offered += 1 }
+                    if !s.connection.offers_model(selected,item,s.page==.Start || s.page==.Draft) {continue}
+                    if last!=item.provider {groups+=1; last=item.provider}
+                    offered+=1
                 }
-                let more = s.connection.picker.any { choice => choice.provider != slot.provider }
-                52.0 + 28.0 * offered.to_f32() + (if more { 64.0 } else { 0.0 })
+                52.0 + 28.0 * offered.to_f32() + (if groups>1 { 31.0*groups.to_f32()+2.0 } else { 0.0 })
             } else if menu==.Permissions {4.0+32.0*permission_rows(s,slot).to_f32()}
             else if menu == .Effort { 34.0 + 32.0 * surface.choices[slot.choice].efforts.len().to_f32() }
             else { 12.0 + 30.0 * surface.modes.len().to_f32() }

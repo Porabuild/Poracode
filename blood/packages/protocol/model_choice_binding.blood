@@ -42,7 +42,7 @@ priv fn mcb_kind(row: std.json.Cursor) -> Option<std.json.Kind> {
 }
 
 priv fn mcb_opt(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
-    let value = row.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    let value = row.get_field(key) catch { std.json.Bad { .. } => return .None }
     value
 }
 
@@ -101,7 +101,7 @@ priv fn mcb_recognize(raw: str) -> Option<McbRecord> {
     if agent_kind.is_empty() { return .None }
     let presentation = owner_row.str_or("presentationMode", "") catch { std.json.Bad { .. } => return .None }
     if presentation != "terminal" && presentation != "gui" { return .None }
-    let instance_opt = owner_row.opt_field("agentInstanceId") catch { std.json.Bad { .. } => return .None }
+    let instance_opt = owner_row.get_field("agentInstanceId") catch { std.json.Bad { .. } => return .None }
     let instance: Option<str> = .None
     if instance_opt is .Some(value) {
         let text = value.as_str() catch { std.json.Bad { .. } => return .None }

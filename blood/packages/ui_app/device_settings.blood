@@ -15,8 +15,14 @@ pub fn Model.device_values(mut s:Model) {
 }
 
 pub fn Model.device_result(mut s:Model,revision:u64,ok:bool,raw:str) {
+    if s.prefs.composer_reply(mut s.preferences,revision,ok,raw) {
+        if s.prefs.failed {s.composer.history.failed_device=true}
+        s.sync_draft_history()
+        return
+    }
     let committed=s.prefs.commit_local(revision,ok,raw)
     if committed || !s.prefs.pending {s.device_values()}
+    s.sync_draft_history()
     if s.page==.Settings {s.form.populate(s.connection,s.prefs,s.directory.active)}
 }
 

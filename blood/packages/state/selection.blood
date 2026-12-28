@@ -13,10 +13,17 @@ pub fn Connection.restore_selection(s: Connection, key: Slot, project: str, pref
     let .Some(choice) = s.selection(key) else { fail .Stale }
     let surface = s.providers[key.provider].surfaces[key.surface]
     let option = surface.choices[key.choice]
+    let preferences_by_model=protocol.model_preference(preferences,choice.provider)?
+    if !option.family && !preferences_by_model.is_empty() {
+        if protocol.model_choice_preference_read(preferences_by_model,choice.model) is .Some(previous) {
+            if previous.effort is .Some(value) && option.efforts.contains(value) {choice.effort=value.clone()}
+            if option.fast {choice.fast=previous.fast}
+        }
+    }
     let record = protocol.saved_config(protocol.SavedConfig {
         kind: choice.provider.clone(), project: project.clone(), capabilities: surface.raw.clone()
         provider: protocol.provider_preset(preferences, choice.provider)?
-        preferences: protocol.model_preference(preferences, choice.provider)?
+        preferences: preferences_by_model.clone()
     })?
     if record.is_empty() { return move choice }
     let saved = std.json.Cursor.new(record)
@@ -25,11 +32,6 @@ pub fn Connection.restore_selection(s: Connection, key: Slot, project: str, pref
     let distro = protocol.execution_distro(saved)?
     if (!distro.is_empty() && distro != choice.distro) ||
         saved.str_or("runtimeVariant",choice.runtime)? != choice.runtime { return move choice }
-    if saved.opt_field("selectionBinding")? is .Some(stamp) {
-        let owner = stamp.field("owner")?
-        if !required_owner(owner, choice.provider, choice.presentation, choice.runtime) ||
-            stamp.str_or("model","")? != id { fail .Stale }
-    }
     let result = move choice
     result.model = move id
     let effort = saved.str_or("effort","")?
@@ -45,13 +47,15 @@ pub fn Connection.restore_selection(s: Connection, key: Slot, project: str, pref
         result.reviewer=saved.str_or("approvalsReviewer","")?
         result.sandbox=saved.str_or("sandboxMode","")?
     }
-    result.saved = move record
+    // A runtime variant is part of the config, not the closed binding
+    // owner. Discard stale evidence without changing any actual control.
+    let stamp=protocol.field_json(saved,"selectionBinding")?
+    if !stamp.is_empty() && !protocol.model_choice_selection_binding_matches(stamp,protocol.ModelChoiceBindingOwner {
+        agent_kind:result.provider.clone(),presentation_mode:result.presentation.clone()
+    },record) {
+        result.saved=protocol.model_choice_config_strip_binding(record)
+    } else {result.saved=move record}
     move result
-}
-
-priv fn required_owner(owner: std.json.Cursor, agent: str, presentation: str, runtime: str) -> bool {
-    (owner.str_or("agentKind","") ?? "") == agent && (owner.str_or("presentationMode","") ?? "") == presentation &&
-        (owner.str_or("runtimeVariant","") ?? "") == runtime
 }
 
 /// Only the approved configuration fields can enter a launch. Project

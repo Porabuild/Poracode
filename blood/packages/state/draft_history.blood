@@ -1,0 +1,133 @@
+namespace state
+
+/// The host owns project drafts. Local preference edits have an independent
+/// lifecycle so a client cannot promote its settings to the host catalog.
+pub struct DraftHistory {
+    owner:TreeAuthority=TreeAuthority {}
+    project_writes:Vec<DraftRecord>=[]
+    local_writes:Vec<ComposerPreference>=[]
+    pub pending:u64=0
+    pub failed_host:bool=false
+    pub failed_device:bool=false
+    seq:u64=0
+}
+
+priv struct DraftRecord {
+    project:str
+    config:str
+}
+
+priv fn retained_draft(pick:Selection,resolved:Selection) -> str fails {protocol.Rejection} {
+    let draft=pick.draft(resolved,"","")
+    if draft.mode=="plan" {draft.mode="agent"}
+    let config=draft_config(draft,pick.saved)?
+    move config
+}
+
+/// Queue only explicit choices, never a fallback produced during hydration.
+/// Coalesce unsent edits for the same project behind an in-flight command.
+pub fn DraftHistory.remember(mut h:DraftHistory,c:Connection,id:str,pick:Selection) {
+    if id.is_empty() || pick.provider.is_empty() || pick.edits==0 || c.phase!=.Live {return}
+    let .Some(index)=c.workspace.projects.find_index {row=>row.id==id} else {return}
+    let .Some(slot)=c.resolve(pick) else {return}
+    let .Some(resolved)=c.selection(slot) else {return}
+    let .Ok(config)=try retained_draft(pick,resolved) else {h.failed_device=true;return}
+    if config.len()>1048576 {h.failed_device=true;return}
+    h.bind(c)
+    let home=sidebar_rows_is_home_id(id)
+    let provider=protocol.model_choice_json_remove(config,"crew")
+    h.queue_device(ComposerPreference {kind:pick.provider.clone(),config:move provider,home})
+    if c.contract.is_none() || !c.permits("project-command") || !(c.descriptor is .Some(env) && env.catalog_mutations) {return}
+    let project=protocol.model_choice_json_set(config,"agentKind",std.json.encode(pick.provider))
+    let existing=c.workspace.projects[index].last_draft
+    if !home && !existing.is_empty() && (std.json.Cursor.new(existing).bool_or("worktreeMode",false)??false) {
+        project=protocol.model_choice_json_set(project,"worktreeMode","true")
+    }
+    let unchanged=!existing.is_empty() && protocol.model_choice_json_same(existing,project)
+    if h.project_writes.is_empty() && unchanged {return}
+    for i in 0..h.project_writes.len() {
+        if i==0 && h.pending!=0 {continue}
+        if h.project_writes[i].project==id {
+            h.project_writes[i].config=move project
+            return
+        }
+    }
+    if h.project_writes.len()>=32 {h.failed_host=true;return}
+    h.project_writes.push(DraftRecord {project:id.clone(),config:move project})
+}
+
+pub fn DraftHistory.remember_mode(mut h:DraftHistory,c:Connection,pick:Selection) {
+    if c.phase!=.Live || pick.provider.is_empty() || c.resolve(pick).is_none() ||
+        c.draft_surface(pick,pick.presentation!="gui").is_none() {return}
+    h.bind(c)
+    h.queue_device(ComposerPreference {kind:pick.provider.clone(),mode:pick.presentation.clone()})
+}
+
+priv fn DraftHistory.queue_device(mut h:DraftHistory,move change:ComposerPreference) {
+    if h.local_writes.len()>=32 {h.failed_device=true;return}
+    h.local_writes.push(move change)
+}
+
+priv fn DraftHistory.bind(mut h:DraftHistory,c:Connection) {
+    if tree_authority_matches(h.owner,c) {return}
+    h=DraftHistory {owner:tree_authority_capture(c)}
+}
+
+/// Accept a bounded acknowledgement only for the exact project and
+/// sequence. A newer stream event already owns the catalog.
+priv fn DraftHistory.receive(mut h:DraftHistory,mut c:Connection) {
+    let .Some(reply)=c.receipt(h.pending) else {return}
+    h.pending=0
+    let .Some(sent)=h.project_writes.try_remove(0) else {return}
+    let data=std.json.Cursor.new(reply.data)
+    if !reply.ok() || !(data.bool_or("ok",false)??false) {
+        h.failed_host=true
+        return
+    }
+    if c.project_seq>h.seq {return}
+    let row=data.opt_field("project")??.None
+    if row is .Some(ack) {
+        let parsed:Option<Project>=try project(ack)
+        if parsed is .Some(revision) && revision.id==sent.project {
+            if (c.workspace.projects.find_index {item=>item.id==sent.project}) is .Some(index) {
+                c.workspace.projects[index]=move revision
+                c.revision+=1
+            }
+            return
+        }
+        h.failed_host=true
+    }
+    if (try c.refresh_projects(c.cursor)).is_err() {h.failed_host=true}
+}
+
+pub fn DraftHistory.sync(mut h:DraftHistory,mut c:Connection,mut device:Preferences,preferences:str) {
+    if !tree_authority_matches(h.owner,c) {
+        if h.pending!=0 {retire_project_read(mut c,h.owner,h.pending)}
+        h.bind(c)
+        return
+    }
+    if c.phase!=.Live {return}
+    if h.pending!=0 {h.receive(mut c)}
+    while !device.pending && !h.local_writes.is_empty() {
+        let .Some(change)=h.local_writes.try_remove(0) else {break}
+        if !device.save_composer(c,preferences,change) {h.failed_device=true}
+    }
+    if h.pending!=0 || h.project_writes.is_empty() {return}
+    let first=h.project_writes[0]
+    if !(c.descriptor is .Some(env) && env.catalog_mutations) ||
+        !(c.workspace.projects.any {row=>row.id==first.project}) {
+        let _=h.project_writes.try_remove(0)
+        h.failed_host=true
+        return
+    }
+    let body="{\"kind\":\"set-draft-config\",\"projectId\":${std.json.encode(first.project)},\"lastDraftConfig\":${first.config}}"
+    let command=Command {body:move body,id:c.identity("draft-selection")}
+    let ticket:Option<u64>=try c.request_json("project-command",command)
+    if ticket is .Some(token) {
+        h.pending=token
+        h.seq=c.project_seq
+    } else {
+        let _=h.project_writes.try_remove(0)
+        h.failed_host=true
+    }
+}

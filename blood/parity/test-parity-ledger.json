@@ -16075,9 +16075,20 @@
         "skips automatic draft-config persistence while the managed root catalog is still starting"
       ],
       "mapped": {
-        "12": ["draft-presentation"]
+        "12": ["draft-presentation"],
+        "66": ["draft-presentation-binding"],
+        "67": ["draft-presentation-binding"],
+        "68": ["draft-presentation-binding"],
+        "72": ["draft-presentation-binding"],
+        "91": ["draft-presentation-binding"],
+        "92": ["draft-presentation-binding"],
+        "93": ["draft-presentation-binding"],
+        "94": ["draft-presentation-binding"],
+        "96": ["draft-presentation-binding"],
+        "97": ["draft-presentation-binding"],
+        "98": ["draft-presentation-binding"]
       },
-      "verifiedCases": 1,
+      "verifiedCases": 12,
       "status": "partial"
     },
     {

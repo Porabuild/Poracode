@@ -47,7 +47,7 @@ pub fn Model.media_action(mut s:Model,event:MediaAction) {
         .Plan=>{
             if !s.media.menu || s.additions.pane!=.Root || s.composer.current.blocked {return}
             s.media.menu=false
-            if s.can_edit() { let _=s.connection.toggle_plan(mut s.composer.current.selection) }
+            if s.can_edit() && s.connection.toggle_plan(mut s.composer.current.selection) {s.remember_draft_choice()}
         }
         .Pane(pane)=>{
             if !s.media.menu {return}

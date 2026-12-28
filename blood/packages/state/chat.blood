@@ -122,9 +122,9 @@ pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection }
     start_with_preferences(d,message_id,d.saved)?
 }
 
-priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {protocol.Rejection} {
-    if (d.prompt.trim().is_empty() && d.attachments.is_empty() && d.notes.is_empty()) || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
-        (d.presentation != "terminal" && d.presentation != "gui") { fail .Invalid }
+/// Single projection for a launch and the user's remembered project draft.
+/// The prompt and all other per-send data stay outside the configuration.
+fn draft_config(d:Draft,saved:str) -> str fails {protocol.Rejection} {
     let config = "{\"model\":${std.json.encode(d.model)}"
     if d.environment == "wsl" {
         if d.distro.is_empty() { fail .Invalid }
@@ -139,7 +139,20 @@ priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {p
         let safe: Option<str> = try launch_config(saved,config,d.permission.is_some())
         let .Some(restored) = safe else { fail .Invalid }
         config = move restored
+        if protocol.model_choice_json_get(config,"selectionBinding") is .Some(record) {
+            let owner=protocol.ModelChoiceBindingOwner {agent_kind:d.provider.clone(),presentation_mode:d.presentation.clone()}
+            if !protocol.model_choice_selection_binding_matches(record,owner,config) {
+                return protocol.model_choice_config_strip_binding(config)
+            }
+        }
     }
+    move config
+}
+
+priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {protocol.Rejection} {
+    if (d.prompt.trim().is_empty() && d.attachments.is_empty() && d.notes.is_empty()) || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
+        (d.presentation != "terminal" && d.presentation != "gui") { fail .Invalid }
+    let config=draft_config(d,saved)?
     let segments=protocol.prompt_segments(d.prompt,d.attachments,d.notes)?
     let prompt=std.json.encode(protocol.review_prompt(d.prompt,d.notes))
     let project = std.json.encode(d.project)

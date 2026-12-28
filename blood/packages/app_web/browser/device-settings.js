@@ -1,3 +1,5 @@
+import { composerValues, saveComposerEntries } from "./composer-settings.js";
+
 const key = "poracode-shared-settings";
 const localFields = [
   "audio",
@@ -59,10 +61,7 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
     } catch {
       /* use only memory */
     }
-    const { providerConfigs, providerModelPreferences } = current;
-    port.preferences(
-      JSON.stringify({ ...values(current), providerConfigs, providerModelPreferences }),
-    );
+    port.preferences(JSON.stringify({ ...values(current), ...composerValues(current) }));
     if (event) {
       appearance();
       void loadLanguage(current.locale);
@@ -75,6 +74,11 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
   return {
     initial: opts.locale,
     commit(change) {
+      if (change.key === "composer-selection") {
+        saveComposerEntries(change, latest, port);
+        redraw();
+        return;
+      }
       let current = { notificationsEnabled: false },
         ok = false;
       try {

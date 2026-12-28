@@ -85,13 +85,13 @@ pub fn provider_preset(raw: str, kind: str) -> str fails { std.json.Bad } {
     field_json(catalog,kind)?
 }
 
-/// Keep the two device preference maps isolated from the remote settings
+/// Keep the composer device maps isolated from the remote settings
 /// envelope. Discard plugin settings, telemetry and any unknown top-level data.
 pub fn composer_preferences(raw: str) -> str fails { std.json.Bad, Rejection } {
     if raw.len() > 16777216 { fail .Limit }
     let source = std.json.Cursor.new(raw)
     let out = "{"
-    for key in ["providerConfigs", "providerModelPreferences"] {
+    for key in ["providerConfigs", "providerModelPreferences","lastPresentationModeByAgent"] {
         let .Some(value) = source.opt_field(key)? else { continue }
         if !(value.kind()? is .Object) { fail .Invalid }
         append_pair(mut out,key,wire_value(value)?)

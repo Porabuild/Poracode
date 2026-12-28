@@ -29,6 +29,8 @@ pub struct Composer {
     pub drafts: std.OrderedMap<str, Editor> = std.OrderedMap.new<str, Editor>()
     pub expanded: bool = false
     pub scrim_height:f32=0.0
+    pub selection_error:str=""
+    pub history:state.DraftHistory=state.DraftHistory {}
     pub hint: str = ""
     pub generation: u64 = 0
     pub host: str = ""
@@ -51,6 +53,7 @@ pub fn Composer.switch(mut c: Composer, move key: str) {
     c.menu = .Closed
     c.expanded = false
     c.hint = ""
+    c.selection_error=""
     c.filter = ""
     if c.current.key == key { return }
     let previous = std.mem.replace(mut c.current, Editor {})
@@ -190,6 +193,10 @@ pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str
     } else { s.connection.send_files(text, s.composer.current.selection,files,notes) }
     s.composer.current.invalid = !sent
     if sent {
+        if start && !s.quick_drawing {
+            s.composer.history.remember_mode(s.connection,s.composer.current.selection)
+            s.sync_draft_history()
+        }
         s.composer.pending = .Some(Submission {
             agent:move agent,launched:move names
             owner: s.composer.current.key.clone(), revision: s.composer.current.doc.revision()
@@ -278,6 +285,7 @@ pub fn Model.reconcile(mut s: Model) {
     }
     s.reconcile_gh_actions()
     let _=s.prefs.drop_stale(mut s.connection)
+    s.sync_draft_history()
     s.git_prefs_reconcile()
     s.project_options.reconcile(mut s.connection)
     s.update_automations()

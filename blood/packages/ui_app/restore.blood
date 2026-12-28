@@ -6,6 +6,11 @@ priv fn selected_context(s: Model) -> view str from { s } {
 }
 
 pub fn Model.choose_model(mut s: Model, slot: state.Slot) -> bool {
+    if s.page==.Start || s.page==.Draft {return s.choose_draft_model(slot,true)}
+    s.restore_model(slot)
+}
+
+fn Model.restore_model(mut s:Model,slot:state.Slot) -> bool {
     let source = if s.page == .Conversation { "" } else { selected_context(s).to_owned() }
     let choice: Option<state.Selection> = try s.connection.restore_selection(slot, source,s.preferences)
     let .Some(selected) = choice else { return false }
@@ -47,7 +52,9 @@ pub fn Model.restore_draft(mut s: Model) {
     let where = std.json.Cursor.new(project.location)
     let project_distro = where.str_or("distro","") ?? ""
     let expected = if project_distro.is_empty() { distro.clone() } else { project_distro.clone() }
-    let desired = s.composer.current.selection.presentation
+    let desired=if s.composer.current.selection.presentation=="terminal" {"terminal"} else {
+        s.connection.preferred_presentation(preferred,expected,s.preferences)
+    }
     let eligible: Option<state.Slot> = .None
     let owner: Option<state.Slot> = .None
     let chosen: Option<state.Slot> = .None
@@ -99,5 +106,46 @@ fn Model.switch_presentation(mut s:Model,chat:bool,revision:u64) -> bool {
     if (s.page!=.Start && s.page!=.Draft) || !s.can_edit() || s.connection.phase!=.Live ||
         revision!=s.connection.model_revision || s.connection.draft_chat(s.composer.current.selection)==chat {return false}
     let .Some(target)=s.connection.draft_surface(s.composer.current.selection,chat) else {return false}
-    s.choose_model(target)
+    s.choose_draft_model(target,false)
+}
+
+priv fn Model.choose_draft_model(mut s:Model,slot:state.Slot,clicked:bool) -> bool {
+    if s.connection.phase!=.Live || slot.revision!=s.connection.model_revision ||
+        !s.connection.picker.contains(slot) || (s.connection.sending && s.composer.pending is .Some(pending) &&
+        pending.owner==s.composer.current.key) {return false}
+    let current=s.composer.current.selection
+    let choice=s.connection.cross_presentation(current,slot,clicked)
+    match choice.kind {
+        .Applied=>{
+            s.composer.current.selection=choice.selection
+            s.composer.current.blocked=false
+        }
+        .Refused=>{
+            s.composer.menu=.Closed
+            s.composer.selection_error=s.catalog.text("Can't use this model selection on that surface").to_owned()
+            return false
+        }
+        .Outside=>if !s.restore_model(slot) {return false}
+    }
+    s.composer.selection_error=""
+    s.remember_draft_choice()
+    true
+}
+
+fn Model.remember_draft_choice(mut s:Model) {
+    if s.quick_drawing || (s.page!=.Start && s.page!=.Draft) {return}
+    s.composer.history.remember(s.connection,s.selected_project,s.composer.current.selection)
+    s.sync_draft_history()
+}
+
+fn Model.sync_draft_history(mut s:Model) {
+    s.composer.history.sync(mut s.connection,mut s.prefs,s.preferences)
+    if s.composer.history.failed_device {
+        s.composer.selection_error=s.catalog.text("Couldn't save this draft on this device. Your content is still in the composer.").to_owned()
+        s.composer.history.failed_device=false
+    }
+    if s.composer.history.failed_host {
+        s.composer.selection_error=s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned()
+        s.composer.history.failed_host=false
+    }
 }

@@ -1,0 +1,393 @@
+namespace protocol
+
+// Exhaustive binding matrix fixtures. Each surface declares the same two
+// selectors and the same logical tuples; only the host-declared bindings and
+// carrier declarations differ.
+priv fn mcxm_ee_caps() -> str {
+    r#"{"models":[{"id":"ee-a-x-lo","label":"ee-a-x-lo"},{"id":"ee-a-x-hi","label":"ee-a-x-hi"},{"id":"ee-a-x-lo-fast","label":"ee-a-x-lo-fast"},{"id":"ee-b-x-lo","label":"ee-b-x-lo"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":[],"modelFamilies":[{"model":"ee-a-x-lo","label":"Matrix","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"ee-a-x-lo","selections":{"lead":"a","mate":"x"},"effort":"low","fast":false},{"model":"ee-a-x-hi","selections":{"lead":"a","mate":"x"},"effort":"high","fast":false},{"model":"ee-a-x-lo-fast","selections":{"lead":"a","mate":"x"},"effort":"low","fast":true},{"model":"ee-b-x-lo","selections":{"lead":"b","mate":"x"},"effort":"low","fast":false}]}]}"#
+}
+
+priv fn mcxm_ec_caps() -> str {
+    r#"{"models":[{"id":"ec-a-x-lo","label":"ec-a-x-lo"},{"id":"ec-a-x-hi","label":"ec-a-x-hi"},{"id":"ec-b-x-lo","label":"ec-b-x-lo"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":["ec-a-x-lo","ec-a-x-hi","ec-b-x-lo"],"modelFamilies":[{"model":"ec-a-x-lo","label":"Matrix","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"model","fast":"config"},"members":[{"model":"ec-a-x-lo","selections":{"lead":"a","mate":"x"},"effort":"low"},{"model":"ec-a-x-hi","selections":{"lead":"a","mate":"x"},"effort":"high"},{"model":"ec-b-x-lo","selections":{"lead":"b","mate":"x"},"effort":"low"}]}]}"#
+}
+
+priv fn mcxm_ce_caps() -> str {
+    r#"{"models":[{"id":"ce-a-x-reg","label":"ce-a-x-reg"},{"id":"ce-a-x-pri","label":"ce-a-x-pri"},{"id":"ce-b-x-reg","label":"ce-b-x-reg"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":[],"modelFamilies":[{"model":"ce-a-x-reg","label":"Matrix","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"model"},"members":[{"model":"ce-a-x-reg","selections":{"lead":"a","mate":"x"},"fast":false},{"model":"ce-a-x-pri","selections":{"lead":"a","mate":"x"},"fast":true},{"model":"ce-b-x-reg","selections":{"lead":"b","mate":"x"},"fast":false}]}]}"#
+}
+
+priv fn mcxm_cc_caps() -> str {
+    r#"{"models":[{"id":"cc-a-x","label":"cc-a-x"},{"id":"cc-b-x","label":"cc-b-x"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":["cc-a-x","cc-b-x"],"modelFamilies":[{"model":"cc-a-x","label":"Matrix","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"cc-a-x","selections":{"lead":"a","mate":"x"}},{"model":"cc-b-x","selections":{"lead":"b","mate":"x"}}]}]}"#
+}
+
+priv fn mcxm_caps(mode: str) -> str {
+    if mode == "ee" { return mcxm_ee_caps() }
+    if mode == "ec" { return mcxm_ec_caps() }
+    if mode == "ce" { return mcxm_ce_caps() }
+    mcxm_cc_caps()
+}
+
+priv fn mcxm_member_id(mode: str, tuple: str) -> Option<str> {
+    if mode == "ee" {
+        if tuple == "a-low" { return .Some("ee-a-x-lo") }
+        if tuple == "a-low-fast" { return .Some("ee-a-x-lo-fast") }
+        if tuple == "a-high" { return .Some("ee-a-x-hi") }
+        if tuple == "b-low" { return .Some("ee-b-x-lo") }
+        return .None
+    }
+    if mode == "ec" {
+        if tuple == "a-low" || tuple == "a-low-fast" { return .Some("ec-a-x-lo") }
+        if tuple == "a-high" || tuple == "a-high-fast" { return .Some("ec-a-x-hi") }
+        if tuple == "b-low" || tuple == "b-low-fast" { return .Some("ec-b-x-lo") }
+        return .None
+    }
+    if mode == "ce" {
+        if tuple == "a-low" || tuple == "a-high" { return .Some("ce-a-x-reg") }
+        if tuple == "a-low-fast" || tuple == "a-high-fast" { return .Some("ce-a-x-pri") }
+        if tuple == "b-low" { return .Some("ce-b-x-reg") }
+        return .None
+    }
+    if tuple == "b-low" || tuple == "b-low-fast" { return .Some("cc-b-x") }
+    .Some("cc-a-x")
+}
+
+priv fn mcxm_config_for(mode: str, tuple: str, effort: str, fast: bool) -> CrewPolicyFamilyConfig {
+    let model = mcxm_member_id(mode, tuple)
+    let .Some(id) = model else { return CrewPolicyFamilyConfig {} }
+    let carried_effort: Option<str> = if mode == "ee" || mode == "ec" { .Some("") } else { .Some(effort.clone()) }
+    let carried_fast: Option<bool> = if mode == "ee" || mode == "ce" { .Some(false) } else { .Some(fast) }
+    CrewPolicyFamilyConfig {
+        model: .Some(id),
+        effort: carried_effort,
+        fast: carried_fast,
+        thinking: .None,
+        context_size: .None,
+    }
+}
+
+priv fn mcxm_config(model: str) -> CrewPolicyFamilyConfig {
+    CrewPolicyFamilyConfig { model: .Some(model.clone()) }
+}
+
+priv fn mcxm_config_carriers(model: str, effort: Option<str>, fast: Option<bool>, thinking: Option<bool>, context: Option<str>) -> CrewPolicyFamilyConfig {
+    CrewPolicyFamilyConfig {
+        model: .Some(model.clone()),
+        effort: effort.clone(),
+        fast,
+        thinking,
+        context_size: context.clone(),
+    }
+}
+
+priv fn mcxm_refused(mapping: ModelCrossingMapping) -> bool {
+    match mapping {
+        .Refused => true,
+        _ => false
+    }
+}
+
+priv fn mcxm_outside(mapping: ModelCrossingMapping) -> bool {
+    match mapping {
+        .Outside => true,
+        _ => false
+    }
+}
+
+priv fn mcxm_claim_target_caps() -> str {
+    r#"{"models":[{"id":"inv-a","label":"inv-a"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":["inv-a"],"modelFamilies":[{"model":"inv-a","label":"Target","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{"lead":"a"}}]}]}"#
+}
+
+priv fn mcxm_source_with_family(family: str) -> str {
+    "{\"models\":[{\"id\":\"inv-a\",\"label\":\"A\"},{\"id\":\"inv-b\",\"label\":\"B\"},{\"id\":\"plain\",\"label\":\"Plain\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{},\"fastModels\":[],\"modelFamilies\":[$family]}"
+}
+
+priv fn mcxm_target_with_family(family: str) -> str {
+    "{\"models\":[{\"id\":\"cc-a-x\",\"label\":\"cc-a-x\"},{\"id\":\"cc-b-x\",\"label\":\"cc-b-x\"}],\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{},\"fastModels\":[\"cc-a-x\",\"cc-b-x\"],\"modelFamilies\":[$family]}"
+}
+
+priv fn mcxm_invalid_families() -> Vec<str> {
+    [
+        r#"{"model":"inv-a","label":"Missing bindings","selectors":[],"members":[{"model":"inv-a","selections":{}}]}"#,
+        r#"{"model":"inv-a","label":"Unknown binding","selectors":[],"bindings":{"effort":"other","fast":"config"},"members":[{"model":"inv-a","selections":{}}]}"#,
+        r#"{"model":"inv-a","label":"Missing effort carrier","selectors":[],"bindings":{"effort":"model","fast":"config"},"members":[{"model":"inv-a","selections":{},"fast":false}]}"#,
+        r#"{"model":"inv-a","label":"Empty effort carrier","selectors":[],"bindings":{"effort":"model","fast":"config"},"members":[{"model":"inv-a","selections":{},"effort":"","fast":false}]}"#,
+        r#"{"model":"inv-a","label":"Non-bool fast carrier","selectors":[],"bindings":{"effort":"config","fast":"model"},"members":[{"model":"inv-a","selections":{},"fast":"yes"}]}"#,
+        r#"{"model":"inv-a","label":"Duplicate selector id","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"}]},{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{"lead":"a"}}]}"#,
+        r#"{"model":"inv-a","label":"Empty options","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{"lead":"a"}}]}"#,
+        r#"{"model":"inv-a","label":"Invalid selection value","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{"lead":"z"}}]}"#,
+        r#"{"model":"inv-a","label":"Unknown selection key","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{"lead":"a","extra":"b"}}]}"#,
+        r#"{"model":"inv-a","label":"Duplicate member UID","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{}},{"model":"inv-a","selections":{}}]}"#,
+        r#"{"model":"inv-a","label":"Duplicate tuple","selectors":[],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"inv-a","selections":{},"effort":"low","fast":false},{"model":"inv-b","selections":{},"effort":"low","fast":false}]}"#,
+        r#"{"model":"inv-a","label":"Representative absent","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-b","selections":{}}]}"#,
+        r#"{"model":"inv-a","label":"Unaccepted member","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"ghost","selections":{}}]}"#,
+        r#"{"model":"","label":"Empty model","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{}}]}"#,
+        r#"{"model":"inv-a","label":"","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"inv-a","selections":{}}]}"#,
+    ]
+}
+
+test "model crossing matrix maps every selectable tuple across encoded and independent axes" {
+    let modes = ["ee", "ec", "ce", "cc"]
+    let tuples = [
+        ("a-low", "low", false),
+        ("a-low-fast", "low", true),
+        ("a-high", "high", false),
+        ("a-high-fast", "high", true),
+        ("b-low", "low", false),
+        ("b-low-fast", "low", true),
+    ]
+    let proven = 0u64
+    let refused = 0u64
+    for source_mode in modes {
+        for target_mode in modes {
+            for (tuple, effort, fast) in tuples {
+                let config = mcxm_config_for(source_mode, tuple, effort, fast)
+                if config.model is .None { continue }
+                let mapping = model_crossing_resolve_transition(
+                    mcxm_caps(source_mode), mcxm_caps(target_mode), config)
+                let expected = mcxm_member_id(target_mode, tuple)
+                match expected {
+                    .None => {
+                        assert mcxm_refused(mapping)
+                        refused += 1
+                    }
+                    .Some(expected_model) => {
+                        let .Proven { patch } = mapping else { assert false; continue }
+                        let expected_effort = if target_mode == "ee" || target_mode == "ec" { "" } else { effort.clone() }
+                        let expected_fast = if target_mode == "ee" || target_mode == "ce" { false } else { fast }
+                        assert patch.model == .Some(expected_model)
+                        assert patch.effort == .Some(expected_effort)
+                        assert patch.fast == .Some(expected_fast)
+                        proven += 1
+                    }
+                }
+            }
+        }
+    }
+    assert proven == 77 && refused == 7
+}
+
+test "model crossing drops invalid descriptors before resolving across surfaces" {
+    let target = mcxm_claim_target_caps()
+    let plain = mcxm_cc_caps().replace("\"cc-a-x\"", "\"solo\"")
+    let unrelated: Vec<str> = mcxm_invalid_families()
+    for family in unrelated {
+        let source = mcxm_source_with_family(family)
+        let claimed = model_crossing_resolve_transition(
+            source, target, mcxm_config("inv-a"))
+        assert mcxm_refused(claimed)
+        let outside = model_crossing_resolve_transition(
+            source, plain, mcxm_config("inv-a"))
+        assert mcxm_outside(outside)
+    }
+}
+
+test "model crossing handles malformed capability JSON without inventing relations" {
+    assert mcxm_refused(model_crossing_resolve_transition("{", mcxm_cc_caps(), mcxm_config("cc-a-x")))
+    assert mcxm_refused(model_crossing_resolve_transition(mcxm_cc_caps(), "{", mcxm_config("cc-a-x")))
+    assert mcxm_outside(model_crossing_resolve_transition("{", "{", mcxm_config("cc-a-x")))
+    assert mcxm_outside(model_crossing_resolve_transition(mcxm_ee_caps(), mcxm_cc_caps(), mcxm_config("")))
+    let non_array = r#"{"models":[{"id":"named-high-fast","label":"named-high-fast"}],"efforts":["low","high"],"modelFamilies":"not-an-array"}"#
+    let target_plain = r#"{"models":[{"id":"named-high-fast","label":"named-high-fast"}],"efforts":["low","high"],"fastModels":["named-high-fast"]}"#
+    let outside = model_crossing_resolve_transition(
+        non_array, target_plain, mcxm_config("named-high-fast"))
+    assert mcxm_outside(outside)
+}
+
+test "model crossing enforces inert stored carriers on an encoded source" {
+    let source = mcxm_ee_caps()
+    let target = mcxm_cc_caps()
+    let inert_efforts: Vec<Option<str>> = [.None, .Some(""), .Some("default")]
+    for effort in inert_efforts {
+        let mapping = model_crossing_resolve_transition(
+            source, target, mcxm_config_carriers("ee-a-x-hi", effort, .Some(false), .None, .None))
+        let .Proven { patch } = mapping else { assert false; continue }
+        assert patch.model == .Some("cc-a-x")
+        assert patch.effort == .Some("high") && patch.fast == .Some(false)
+    }
+    let meaningful_efforts: Vec<Option<str>> = [.Some("low"), .Some("high"), .Some("fixed")]
+    for effort in meaningful_efforts {
+        let mapping = model_crossing_resolve_transition(
+            source, target, mcxm_config_carriers("ee-a-x-hi", effort, .Some(false), .None, .None))
+        assert mcxm_refused(mapping)
+    }
+    let inert_fast: Vec<Option<bool>> = [.None, .Some(false)]
+    for fast in inert_fast {
+        let mapping = model_crossing_resolve_transition(
+            source, target, mcxm_config_carriers("ee-a-x-hi", .Some(""), fast, .None, .None))
+        let .Proven { patch } = mapping else { assert false; continue }
+        assert patch.model == .Some("cc-a-x") && patch.effort == .Some("high") && patch.fast == .Some(false)
+    }
+    let meaningful_fast = model_crossing_resolve_transition(
+        source, target, mcxm_config_carriers("ee-a-x-hi", .Some(""), .Some(true), .None, .None))
+    assert mcxm_refused(meaningful_fast)
+}
+
+test "model crossing reads meaningful independent carriers from config and leaves source ladder alone" {
+    let source_medium = model_crossing_resolve_transition(
+        mcxm_cc_caps(), mcxm_cc_caps(),
+        mcxm_config_carriers("cc-a-x", .Some("medium"), .Some(false), .None, .None))
+    assert mcxm_refused(source_medium)
+    let wide_target = mcxm_cc_caps().replace(
+        "\"efforts\":[\"low\",\"high\"]", "\"efforts\":[\"low\",\"medium\",\"high\"]")
+    let mapped_medium = model_crossing_resolve_transition(
+        mcxm_cc_caps(), wide_target,
+        mcxm_config_carriers("cc-a-x", .Some("medium"), .Some(false), .None, .None))
+    let .Proven { patch } = mapped_medium else { assert false; return }
+    assert patch.model == .Some("cc-a-x")
+    assert patch.effort == .Some("medium") && patch.fast == .Some(false)
+
+    let default_effort = model_crossing_resolve_transition(
+        mcxm_cc_caps(), mcxm_cc_caps(),
+        mcxm_config_carriers("cc-a-x", .Some("default"), .Some(false), .None, .None))
+    let .Proven { patch: default_patch } = default_effort else { assert false; return }
+    assert default_patch.effort == .Some("low") && default_patch.fast == .Some(false)
+
+    let low_only_target = mcxm_cc_caps().replace(
+        "\"modelEfforts\":{}", "\"modelEfforts\":{\"cc-a-x\":[\"low\"]}")
+    let unsupported_high = model_crossing_resolve_transition(
+        mcxm_cc_caps(), low_only_target,
+        mcxm_config_carriers("cc-a-x", .Some("high"), .Some(false), .None, .None))
+    assert mcxm_refused(unsupported_high)
+}
+
+test "model crossing target independent defaults and Fast availability follow declared ladders" {
+    let source_empty = mcxm_cc_caps().replace("\"efforts\":[\"low\",\"high\"]", "\"efforts\":[]")
+    let model_default = mcxm_cc_caps().replace(
+        "\"modelEfforts\":{}", "\"modelEfforts\":{},\"modelDefaultEfforts\":{\"cc-a-x\":\"high\"}")
+    let from_model_default = model_crossing_resolve_transition(
+        source_empty, model_default,
+        mcxm_config_carriers("cc-a-x", .None, .None, .None, .None))
+    let .Proven { patch: high_patch } = from_model_default else { assert false; return }
+    assert high_patch.model == .Some("cc-a-x") && high_patch.effort == .Some("high") && high_patch.fast == .Some(false)
+
+    let provider_default = mcxm_cc_caps().replace(
+        "\"modelEfforts\":{}", "\"modelEfforts\":{},\"defaultEffort\":\"high\"")
+    let from_provider_default = model_crossing_resolve_transition(
+        source_empty, provider_default,
+        mcxm_config_carriers("cc-a-x", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch: provider_patch } = from_provider_default else { assert false; return }
+    assert provider_patch.effort == .Some("high")
+
+    let bogus_default = mcxm_cc_caps().replace(
+        "\"modelEfforts\":{}", "\"modelEfforts\":{},\"modelDefaultEfforts\":{\"cc-a-x\":\"bogus\"}")
+    let from_first = model_crossing_resolve_transition(
+        source_empty, bogus_default,
+        mcxm_config_carriers("cc-a-x", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch: first_patch } = from_first else { assert false; return }
+    assert first_patch.effort == .Some("low")
+
+    let target_empty = mcxm_cc_caps().replace("\"efforts\":[\"low\",\"high\"]", "\"efforts\":[]")
+    let from_empty = model_crossing_resolve_transition(
+        source_empty, target_empty,
+        mcxm_config_carriers("cc-a-x", .None, .None, .None, .None))
+    let .Proven { patch: empty_patch } = from_empty else { assert false; return }
+    assert empty_patch.model == .Some("cc-a-x") && empty_patch.effort == .Some("") && empty_patch.fast == .Some(false)
+
+    let gated = mcxm_cc_caps().replace(
+        "\"fastModels\":[\"cc-a-x\",\"cc-b-x\"]",
+        "\"fastDisabledReason\":\"gated\",\"fastModels\":[\"cc-a-x\",\"cc-b-x\"]")
+    let gated_on = model_crossing_resolve_transition(
+        mcxm_ec_caps(), gated,
+        mcxm_config_carriers("ec-a-x-lo", .Some(""), .Some(true), .None, .None))
+    assert mcxm_refused(gated_on)
+    let gated_off = model_crossing_resolve_transition(
+        mcxm_ec_caps(), gated,
+        mcxm_config_carriers("ec-a-x-lo", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch: gated_patch } = gated_off else { assert false; return }
+    assert gated_patch.model == .Some("cc-a-x") && gated_patch.fast == .Some(false)
+
+    let partial_fast = mcxm_cc_caps().replace(
+        "\"fastModels\":[\"cc-a-x\",\"cc-b-x\"]", "\"fastModels\":[\"cc-a-x\"]")
+    let b_fast_on = model_crossing_resolve_transition(
+        mcxm_ec_caps(), partial_fast,
+        mcxm_config_carriers("ec-b-x-lo", .Some(""), .Some(true), .None, .None))
+    assert mcxm_refused(b_fast_on)
+    let b_fast_off = model_crossing_resolve_transition(
+        mcxm_ec_caps(), partial_fast,
+        mcxm_config_carriers("ec-b-x-lo", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch: b_patch } = b_fast_off else { assert false; return }
+    assert b_patch.model == .Some("cc-b-x") && b_patch.effort == .Some("low") && b_patch.fast == .Some(false)
+
+    let source_unlisted_fast = mcxm_ec_caps().replace(
+        "\"fastModels\":[\"ec-a-x-lo\",\"ec-a-x-hi\",\"ec-b-x-lo\"]", "\"fastModels\":[]")
+    let independent_fast = model_crossing_resolve_transition(
+        source_unlisted_fast, mcxm_cc_caps(),
+        mcxm_config_carriers("ec-a-x-lo", .Some(""), .Some(true), .None, .None))
+    let .Proven { patch: independent_patch } = independent_fast else { assert false; return }
+    assert independent_patch.model == .Some("cc-a-x") && independent_patch.effort == .Some("low")
+    assert independent_patch.fast == .Some(true)
+
+    let default_off = model_crossing_resolve_transition(
+        mcxm_ee_caps(), mcxm_cc_caps(),
+        mcxm_config_carriers("ee-a-x-lo", .Some(""), .None, .None, .None))
+    let .Proven { patch: off_patch } = default_off else { assert false; return }
+    assert off_patch.model == .Some("cc-a-x") && off_patch.fast == .Some(false)
+}
+
+test "model crossing refuses duplicate target shapes while overlapping declarations fall back to the first" {
+    let two_shape = r#"{"models":[{"id":"t-one-a","label":"t-one-a"},{"id":"t-one-b","label":"t-one-b"},{"id":"t-two-a","label":"t-two-a"},{"id":"t-two-b","label":"t-two-b"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":["t-one-a","t-one-b","t-two-a","t-two-b"],"modelFamilies":[{"model":"t-one-a","label":"One","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"t-one-a","selections":{"lead":"a","mate":"x"}},{"model":"t-one-b","selections":{"lead":"b","mate":"x"}}]},{"model":"t-two-a","label":"Two","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"t-two-a","selections":{"lead":"a","mate":"x"}},{"model":"t-two-b","selections":{"lead":"b","mate":"x"}}]}]}"#
+    let ambiguous = model_crossing_resolve_transition(
+        mcxm_cc_caps(), two_shape,
+        mcxm_config_carriers("cc-a-x", .Some("low"), .Some(false), .None, .None))
+    assert mcxm_refused(ambiguous)
+
+    let overlapping = r#"{"models":[{"id":"over-a","label":"over-a"},{"id":"over-b","label":"over-b"},{"id":"over-c","label":"over-c"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":["over-a","over-b","over-c"],"modelFamilies":[{"model":"over-a","label":"First","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"over-a","selections":{"lead":"a","mate":"x"}},{"model":"over-b","selections":{"lead":"b","mate":"x"}}]},{"model":"over-c","label":"Second","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"over-b","selections":{"lead":"a","mate":"x"}},{"model":"over-c","selections":{"lead":"b","mate":"x"}}]}]}"#
+    let mapped = model_crossing_resolve_transition(
+        mcxm_cc_caps(), overlapping,
+        mcxm_config_carriers("cc-a-x", .Some("low"), .Some(false), .None, .None))
+    let .Proven { patch } = mapped else { assert false; return }
+    assert patch.model == .Some("over-a")
+    assert patch.effort == .Some("low") && patch.fast == .Some(false)
+}
+
+test "model crossing accepts reordered target selector ids and refuses missing or extra selectors" {
+    let reordered = mcxm_target_with_family(r#"{"model":"cc-a-x","label":"Reordered","selectors":[{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]},{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"cc-a-x","selections":{"lead":"a","mate":"x"}},{"model":"cc-b-x","selections":{"lead":"b","mate":"x"}}]}"#)
+    let mapped = model_crossing_resolve_transition(
+        mcxm_cc_caps(), reordered,
+        mcxm_config_carriers("cc-a-x", .Some("low"), .Some(false), .None, .None))
+    let .Proven { patch } = mapped else { assert false; return }
+    assert patch.model == .Some("cc-a-x") && patch.effort == .Some("low") && patch.fast == .Some(false)
+
+    let extra = mcxm_target_with_family(r#"{"model":"cc-a-x","label":"Extra","selectors":[{"id":"lead","labelKey":"modelSelection.lead","options":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"}]},{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]},{"id":"extra","labelKey":"modelSelection.lead","options":[{"id":"z","label":"Z"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"cc-a-x","selections":{"lead":"a","mate":"x","extra":"z"}},{"model":"cc-b-x","selections":{"lead":"b","mate":"x","extra":"z"}}]}"#)
+    assert mcxm_refused(model_crossing_resolve_transition(
+        mcxm_cc_caps(), extra,
+        mcxm_config_carriers("cc-a-x", .Some("low"), .Some(false), .None, .None)))
+
+    let missing = mcxm_target_with_family(r#"{"model":"cc-a-x","label":"Missing","selectors":[{"id":"mate","labelKey":"modelSelection.sidekick","options":[{"id":"x","label":"X"}]}],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"cc-a-x","selections":{"mate":"x"}}]}"#)
+    assert mcxm_refused(model_crossing_resolve_transition(
+        mcxm_cc_caps(), missing,
+        mcxm_config_carriers("cc-a-x", .Some("low"), .Some(false), .None, .None)))
+}
+
+priv fn mcxm_zero_dual_caps() -> str {
+    r#"{"models":[{"id":"dual-lo","label":"dual-lo"},{"id":"dual-hi","label":"dual-hi"},{"id":"dual-hi-fast","label":"dual-hi-fast"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":[],"modelFamilies":[{"model":"dual-lo","label":"Dual","selectors":[],"bindings":{"effort":"model","fast":"model"},"members":[{"model":"dual-lo","selections":{},"effort":"low","fast":false},{"model":"dual-hi","selections":{},"effort":"high","fast":false},{"model":"dual-hi-fast","selections":{},"effort":"high","fast":true}]}]}"#
+}
+
+priv fn mcxm_zero_plain_caps() -> str {
+    r#"{"models":[{"id":"plain-dual","label":"plain-dual"}],"efforts":["low","high"],"modelEfforts":{},"fastModels":["plain-dual"],"modelFamilies":[{"model":"plain-dual","label":"Dual","selectors":[],"bindings":{"effort":"config","fast":"config"},"members":[{"model":"plain-dual","selections":{}}]}]}"#
+}
+
+test "model crossing maps zero-selector encoded relations and leaves independent holes unavailable" {
+    let forward = model_crossing_resolve_transition(
+        mcxm_zero_dual_caps(), mcxm_zero_plain_caps(),
+        mcxm_config_carriers("dual-hi-fast", .Some(""), .Some(false), .None, .None))
+    let .Proven { patch } = forward else { assert false; return }
+    assert patch.model == .Some("plain-dual")
+    assert patch.effort == .Some("high") && patch.fast == .Some(true)
+
+    let backward = model_crossing_resolve_transition(
+        mcxm_zero_plain_caps(), mcxm_zero_dual_caps(),
+        mcxm_config_carriers("plain-dual", .Some("high"), .Some(true), .None, .None))
+    let .Proven { patch: back_patch } = backward else { assert false; return }
+    assert back_patch.model == .Some("dual-hi-fast")
+    assert back_patch.effort == .Some("") && back_patch.fast == .Some(false)
+
+    let hole = model_crossing_resolve_transition(
+        mcxm_zero_plain_caps(), mcxm_zero_dual_caps(),
+        mcxm_config_carriers("plain-dual", .Some("low"), .Some(true), .None, .None))
+    assert mcxm_refused(hole)
+
+    let encoded_override = model_crossing_resolve_transition(
+        mcxm_zero_dual_caps(), mcxm_zero_plain_caps(),
+        mcxm_config_carriers("dual-hi-fast", .Some(""), .Some(true), .None, .None))
+    assert mcxm_refused(encoded_override)
+}

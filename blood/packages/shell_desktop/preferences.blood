@@ -31,7 +31,9 @@ priv fn save_preference(mut channel:transport_native.Stream,id:u64,change:str) -
     }
     let fresh=if body.is_empty() {move source} else {snapshot(mut channel,"readback-$id")?}
     let settings=protocol.field_json(std.json.Cursor.new(fresh),"settings")?
-    let safe=state.device_fields(settings)?
+    let safe=if std.json.Cursor.new(change).str_or("key","")?==state.COMPOSER_EDIT {
+        protocol.composer_preferences(settings)?
+    } else {state.device_fields(settings)?}
     Delivery {epoch:0,serial:id,status:if committed {200u64} else {409u64},preferences:true,data:move safe}
 }
 

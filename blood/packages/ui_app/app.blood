@@ -57,6 +57,7 @@ pub enum Msg {
     Choose { slot: state.Slot }
     ChatMode { chat: bool, revision:u64 }
     PresentationTab
+    DismissSelectionError
     Permission {slot:state.Slot,index:u64}
     Sandbox {slot:state.Slot,index:u64}
     PermissionPair {slot:state.Slot,expected:state.PermissionPair}
@@ -442,21 +443,22 @@ impl ui.App<Msg> for Model {
             }
             .PermissionPair {slot,expected}=>{
                 if s.composer.menu==.Permissions || (expected==.Trusted && s.can_edit()) {
-                    let _=s.connection.switch_pair(mut s.composer.current.selection,slot,expected)
+                    if s.connection.switch_pair(mut s.composer.current.selection,slot,expected) {s.remember_draft_choice()}
                 }
                 s.composer.menu=.Closed
             }
             .Sandbox {slot,index}=>if s.composer.menu==.Permissions {
-                let _=s.connection.pick_sandbox(mut s.composer.current.selection,slot,index)
+                if s.connection.pick_sandbox(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
                 s.composer.menu=.Closed
             }
             .Permission {slot,index}=>{
                 let available=s.composer.menu==.Permissions
                 if available || s.can_edit() {
-                    let _=s.connection.pick_permission(mut s.composer.current.selection,slot,index)
+                    if s.connection.pick_permission(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
                 }
                 s.composer.menu=.Closed
             }
+            .DismissSelectionError=>s.composer.selection_error=""
             .PresentationTab=>{
                 let chat=!s.connection.draft_chat(s.composer.current.selection)
                 if s.switch_presentation(chat,s.connection.model_revision) {cmds.focus(presentation_tab_id(chat))}
@@ -468,12 +470,14 @@ impl ui.App<Msg> for Model {
                     if s.composer.menu == .Mode {
                         if index < surface.modes.len() {
                             s.composer.current.selection.mode = surface.modes[index].clone()
+                            s.remember_draft_choice()
                             s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_MODE
                         }
                     } else {
                         let values = surface.choices[slot.choice].efforts
                         if index < values.len() {
                             s.composer.current.selection.effort = values[index].clone()
+                            s.remember_draft_choice()
                             s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_EFFORT
                         }
                     }

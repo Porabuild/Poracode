@@ -125,11 +125,13 @@ await test("paired browser and phone preserve both advertised permission axes th
 });
 
 await test("paired collapsed picker never treats a partially matched policy as full access", async () => {
-  await standalone(
-    async ({ pair }) => {
-      const browser = await chromium.launch();
-      try {
-        for (const phone of [false, true]) {
+  // Resetting the policy now saves a real host draft. Each independent
+  // device starts with the same unmodified host and partial local policy.
+  for (const phone of [false, true])
+    await standalone(
+      async ({ pair }) => {
+        const browser = await chromium.launch();
+        try {
           const page = await browser.newPage({
             viewport: { width: phone ? 390 : 1280, height: 844 },
             hasTouch: phone,
@@ -219,11 +221,10 @@ await test("paired collapsed picker never treats a partially matched policy as f
             assert.ok(!Object.hasOwn(reset, k));
           assert.equal(posts.length, 3);
           await page.close();
+        } finally {
+          await browser.close();
         }
-      } finally {
-        await browser.close();
-      }
-    },
-    { seedAgent: true },
-  );
+      },
+      { seedAgent: true },
+    );
 });

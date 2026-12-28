@@ -217,13 +217,13 @@ pub fn Model.cycle(mut s: Model, kind: Menu) {
     if kind==.Permissions {
         let pair=surface.permission_pair(s.composer.current.selection,s.connection.show_all_permissions)
         if pair!=.Separate {
-            let _=s.connection.switch_pair(mut s.composer.current.selection,slot,pair)
+            if s.connection.switch_pair(mut s.composer.current.selection,slot,pair) {s.remember_draft_choice()}
             return
         }
         let control=surface.permissions.control(surface.approvals,s.composer.current.selection.approval,
             s.connection.show_all_permissions)
         if control.next is .Some(index) && control.next!=control.current {
-            let _=s.connection.pick_permission(mut s.composer.current.selection,slot,index)
+            if s.connection.pick_permission(mut s.composer.current.selection,slot,index) {s.remember_draft_choice()}
         }
         return
     }
@@ -235,9 +235,11 @@ pub fn Model.cycle(mut s: Model, kind: Menu) {
         let at = model.efforts.index_of(now) ?? (model.efforts.len() - 1)
         s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_EFFORT
         s.composer.current.selection.effort = model.efforts[(at + 1) % model.efforts.len()].clone()
+        s.remember_draft_choice()
     } else if kind == .Mode && !surface.modes.is_empty() {
         let at = surface.modes.index_of(s.composer.current.selection.mode) ?? (surface.modes.len() - 1)
         s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_MODE
         s.composer.current.selection.mode = surface.modes[(at + 1) % surface.modes.len()].clone()
+        s.remember_draft_choice()
     }
 }

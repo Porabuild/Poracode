@@ -185,5 +185,9 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
     else if s.composer.menu!=.Closed {choose_menu(s,mut v)}
     else if s.ports.open && (s.ports.modal() || !s.ports.toast.is_empty()) {ports_layers(s,mut v)}
+    else if !s.composer.selection_error.is_empty() {
+        let toast=hero.Toast {key:"selection",title:s.composer.selection_error.clone(),color:.Danger}
+        hero.toast_region(mut v,"selection-error",[toast],t) {_name=>Msg.DismissSelectionError}
+    }
     else {voice_feedback(s,mut v,t)}
 }

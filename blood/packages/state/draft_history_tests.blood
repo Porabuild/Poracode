@@ -1,0 +1,169 @@
+namespace state
+
+priv fn draft_session() -> Connection needs {std.sys.Fs}
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c=selection_connection()?
+    let .Some(env)=c.descriptor.take() else {fail .Invalid}
+    env.catalog_mutations=true
+    c.scopes=c.scopes|protocol.scope_bit("projects:manage")
+    c.descriptor=.Some(move env)
+    move c
+}
+
+priv fn history_pick(c:Connection,model:str) -> Selection {
+    let .Some(slot)=c.picker.find_index {entry=>c.providers[entry.provider].surfaces[entry.surface].choices[entry.choice].id==model}
+        else {assert false;return Selection {}}
+    let selected=c.selection(c.picker[slot])??Selection {}
+    selected.mode="plan"
+    selected.effort="low"
+    selected.edits=EDIT_MODE|EDIT_MODEL
+    selected.fast=.Some(false)
+    selected.saved="{\"model\":\"$model\",\"crew\":null,\"mcpServerOverrides\":{\"docs\":false},\"secret\":\"discard\"}"
+    move selected
+}
+
+test "composer preferences update only the selected entry using host revisions and preserve per-model own false" {
+    let c=provide {std.sys.Host} {draft_session()?}
+    let p=Preferences {}
+    assert p.accept_local(r#"{"privacy":true,"agentSettings":{"sample":{"password":"secret"}},"locale":"en"}"#)
+    let settings=r#"{"providerConfigs":{"sample":{"model":"old"}},"providerModelPreferences":{"sample":{"other":{"fast":true}}}}"#
+    let change=ComposerPreference {kind:"sample",config:r#"{"model":"new","fast":false,"effort":""}"#}
+    assert p.save_composer(c,settings,change)
+    assert p.pending && !p.start(mut c,"themeMode","\"dark\"")
+    let body=p.take()
+    assert p.take().is_empty() && !body.contains("secret") && !body.contains("privacy")
+    let revision=std.json.encode(r#"["entry","providerConfigs","sample"]"#)
+    let snapshot="{\"authorityId\":\"owner\",\"settings\":$settings,\"revisions\":{$revision:\"v-1\"}}"
+    let transaction=device_transaction(body,snapshot)?
+    let encoded=std.json.Cursor.new(transaction)
+    let list=encoded.field("edits")?
+    let .Some(a)=list.next_elem()? else {assert false;return}
+    let .Some(b)=list.next_elem()? else {assert false;return}
+    assert list.next_elem()?.is_none()
+    for item in [a,b] {
+        let subject=item.field("subject")?
+        assert subject.field("kind")?.as_str()?=="entry" && subject.field("key")?.as_str()?=="sample"
+        assert item.field("operation")?.as_str()?=="set"
+        let value=item.field("value")?
+        if subject.field("field")?.as_str()?=="providerConfigs" {
+            assert item.field("expectedRevision")?.as_str()?=="v-1"
+            assert value.field("effort")?.as_str()?=="" && !value.field("fast")?.as_bool()?
+        } else {
+            assert subject.field("field")?.as_str()?=="providerModelPreferences"
+            assert item.field("expectedRevision")?.as_str()?=="missing"
+            assert value.field("other")?.field("fast")?.as_bool()?
+            assert !value.field("new")?.field("fast")?.as_bool()?
+            assert value.field("new")?.get_field("effort")?.is_none()
+        }
+    }
+    assert device_transaction(body,snapshot.replace("old","concurrent"))?==""
+    assert device_transaction(body,snapshot.replace("other","different"))?==""
+    assert device_transaction(body.replace("providerConfigs","privacy"),snapshot)?==""
+    assert device_transaction(body.replace("sample","__proto__"),snapshot)?==""
+    assert !p.composer_reply(mut settings,p.revision-1,true,"{}")
+    assert p.composer_reply(mut settings,p.revision,false,r#"{"providerConfigs":{"sample":{"model":"concurrent"}},"privacy":true}"#)
+    assert settings.contains("concurrent") && !settings.contains("privacy") && p.failed && !p.pending
+    assert p.local==r#"{"locale":"en"}"#
+}
+
+test "a saved draft is a single narrow command with no unrelated data and no plan default" {
+    let c=provide {std.sys.Host} {draft_session()?}
+    let p=Preferences {}
+    let h=DraftHistory {}
+    let id=c.workspace.projects[0].id.clone()
+    c.workspace.projects[0].last_draft=r#"{"model":"was","worktreeMode":true}"#
+    h.remember(c,id,history_pick(c,"advanced"))
+    h.sync(mut c,mut p,"{}")
+    assert h.pending!=0 && p.pending
+    let .Some(req)=c.take() else {assert false;return}
+    assert req.operation=="project-command" && !req.body.contains("secret")
+    let row=std.json.Cursor.new(req.body)
+    assert row.field("kind")?.as_str()?=="set-draft-config" && row.field("projectId")?.as_str()?==id
+    let config=row.field("lastDraftConfig")?
+    assert config.field("worktreeMode")?.as_bool()? && config.field("mode")?.as_str()?=="agent"
+    assert config.field("agentKind")?.as_str()?=="sample" && config.field("model")?.as_str()?=="advanced"
+    assert !config.field("fast")?.as_bool()? && config.field("effort")?.as_str()?=="low"
+    assert config.get_field("crew")?.is_some() && !config.field("mcpServerOverrides")?.field("docs")?.as_bool()?
+    let local=p.take()
+    assert !local.contains("crew") && !local.contains("secret") && !local.contains("worktreeMode")
+    assert c.workspace.projects[0].last_draft.contains("was")
+    let raw=c.workspace.projects[0].raw
+    let updated=protocol.model_choice_json_set(raw,"lastDraftConfig",protocol.field_json(row,"lastDraftConfig")?)
+    c.answer(req.epoch,req.serial,200,"{\"ok\":true,\"project\":$updated}","")?
+    h.sync(mut c,mut p,"{}")
+    assert !h.failed_host && h.pending==0 && c.workspace.projects[0].last_draft.contains("advanced")
+}
+
+test "selection writes respect superseding host catalog events and drop queued intent across owners" {
+    let c=provide {std.sys.Host} {draft_session()?}
+    let p=Preferences {}
+    let h=DraftHistory {}
+    let id=c.workspace.projects[0].id.clone()
+    h.remember(c,id,history_pick(c,"advanced"))
+    h.sync(mut c,mut p,"{}")
+    let .Some(req)=c.take() else {assert false;return}
+    h.remember(c,id,history_pick(c,"advanced"))
+    h.remember(c,id,history_pick(c,"basic"))
+    c.project_seq+=1
+    let next=r#"{"agentKind":"sample","model":"newer"}"#
+    c.workspace.projects[0].last_draft=next.clone()
+    c.answer(req.epoch,req.serial,200,"{\"ok\":true,\"project\":${c.workspace.projects[0].raw}}","")?
+    h.sync(mut c,mut p,"{}")
+    let .Some(latest)=c.take() else {assert false;return}
+    assert h.pending!=0 && latest.body.contains("basic") && !latest.body.contains("advanced")
+    assert c.workspace.projects[0].last_draft==next
+    h.remember(c,id,history_pick(c,"advanced"))
+    c.epoch+=1
+    h.sync(mut c,mut p,"{}")
+    assert h.pending==0 && h.project_writes.is_empty() && h.local_writes.is_empty()
+    assert c.workspace.projects[0].last_draft==next
+}
+
+test "a host without catalog mutation v1 gets no draft command and hydration never writes a local fallback" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let p=Preferences {}
+    let h=DraftHistory {}
+    let id=c.workspace.projects[0].id.clone()
+    let .Some(env)=c.descriptor.take() else {assert false;return}
+    env.catalog_mutations=false
+    c.scopes=c.scopes|protocol.scope_bit("projects:manage")
+    c.descriptor=.Some(move env)
+    let pick=history_pick(c,"basic")
+    pick.edits=0
+    h.remember(c,id,pick)
+    h.sync(mut c,mut p,"{}")
+    assert !p.pending && h.pending==0
+    pick.edits=EDIT_MODEL
+    h.remember(c,id,pick)
+    h.sync(mut c,mut p,"{}")
+    assert p.pending && h.pending==0 && c.receipts_idle()
+}
+
+test "named runtime drafts retain exact binding evidence without adding a runtime to the owner" {
+    let c=provide {std.sys.Host} {draft_session()?}
+    let status="{\"kind\":\"sample\",\"label\":\"Sample\",\"installed\":true,\"capabilities\":{\"presentationMode\":\"gui\"},\"runtimeVariants\":{\"specific\":{\"installed\":true,\"authState\":\"authenticated\",\"presentationMode\":\"gui\",\"capabilities\":${mcst_encoded_caps()}}}}"
+    c.providers=[agent(std.json.Cursor.new(status))?]
+    c.refresh_picker()?
+    let record=r#"{"version":1,"kind":"family-member","owner":{"agentKind":"sample","presentationMode":"gui"},"model":"map-a-x","inertValues":{"fast":false}}"#
+    let raw="{\"agentKind\":\"sample\",\"model\":\"map-a-x\",\"runtimeVariant\":\"specific\",\"fast\":false,\"selectionBinding\":$record}"
+    let slot=c.picker[1]
+    let selected=c.restore_selection(slot,raw,"{}")?
+    assert selected.runtime=="specific" && selected.fast==.Some(false)
+    assert protocol.field_json(std.json.Cursor.new(selected.saved),"selectionBinding")?==record
+    assert !c.restore_selection(slot,raw.replace("specific","different"),"{}")?.saved.contains("selectionBinding")
+    for rejected in [
+        record.replace("\"gui\"","\"terminal\""),
+        record.replace("\"sample\"","\"other\""),
+        record.replace("\"fast\":false","\"fast\":true"),
+        record.replace("\"fast\":false","\"fast\":false,\"thinking\":null"),
+        record.replace("\"gui\"","\"gui\",\"agentInstanceId\":null"),
+        record.replace("\"gui\"","\"gui\",\"runtimeVariant\":\"specific\"")
+    ] {
+        let wrong=c.restore_selection(slot,raw.replace(record,rejected),"{}")?
+        assert wrong.model=="map-a-x" && wrong.fast==.Some(false) && !wrong.saved.contains("selectionBinding")
+    }
+    selected.fast=.Some(true)
+    let draft=selected.draft(selected,c.workspace.projects[0].id,"prompt")
+    let body=start_body(draft,"id")?
+    assert !body.contains("selectionBinding") && std.json.Cursor.new(body).field("config")?.field("fast")?.as_bool()?
+}

@@ -6,12 +6,12 @@ import { standalone } from "./host.mjs";
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
 await test("Wasm composer keeps IME input, uses desktop Enter and compact tap, restores a rejected prompt at both widths", async () => {
-  await standalone(
-    async ({ pair }) => {
-      const browser = await chromium.launch();
-      try {
-        const failures = [];
-        for (const width of [1440, 390]) {
+  for (const width of [1440, 390])
+    await standalone(
+      async ({ pair }) => {
+        const browser = await chromium.launch();
+        try {
+          const failures = [];
           const page = await browser.newPage({
             viewport: { width, height: width === 390 ? 844 : 900 },
             colorScheme: "dark",
@@ -97,14 +97,13 @@ await test("Wasm composer keeps IME input, uses desktop Enter and compact tap, r
           assert.equal(await field.inputValue(), posts[0].prompt);
           assert.equal(await page.locator("#error").textContent(), "");
           await page.close();
+          assert.deepEqual(failures, []);
+        } finally {
+          await browser.close();
         }
-        assert.deepEqual(failures, []);
-      } finally {
-        await browser.close();
-      }
-    },
-    { seedAgent: true },
-  );
+      },
+      { seedAgent: true },
+    );
 });
 await test("device model preferences restore on a fresh page and carry the selected model and read-only policy to the host", async () => {
   await standalone(
