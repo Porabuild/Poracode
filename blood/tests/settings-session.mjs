@@ -39,9 +39,13 @@ export async function session(run, { seedUsage = false } = {}) {
         const target = (name, role = "button", scope = page) =>
           scope.getByRole(role, { name, exact: true }).first();
         const press = async (name, role, scope) => {
-          const element = target(name, role, scope);
-          await element.waitFor();
-          const box = await element.boundingBox();
+          // A picker can replace its projected DOM node during entrance.
+          // Resolve the visible owner and read its bounds in the same frame.
+          const element = target(name, role, scope).filter({ visible: true });
+          const box = await element.evaluate((node) => {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            return node.isConnected ? { x, y, width, height } : null;
+          });
           assert.ok(box && box.width > 0 && box.height > 0, name);
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
         };

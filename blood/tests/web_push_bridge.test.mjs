@@ -147,3 +147,57 @@ await test("the permission sheet is called synchronously on the Allow gesture an
   assert.equal(b.requests.length, 0);
   b.ui.close();
 });
+
+await test("permission updates use the existing lifecycle observer without requesting access and stop at disposal", async () => {
+  const changed = [];
+  const browser = new EventTarget();
+  const status = new EventTarget();
+  let observers = 0;
+  let gestures = 0;
+  browser.Notification = {
+    permission: "default",
+    requestPermission() {
+      gestures++;
+      return "granted";
+    },
+  };
+  browser.navigator = {
+    permissions: {
+      async query({ name }) {
+        assert.equal(name, "notifications");
+        observers++;
+        return status;
+      },
+    },
+  };
+  const device = pushBridge(
+    {
+      notificationPermission(value) {
+        changed.push(value);
+        return true;
+      },
+      pushEvent() {
+        return null;
+      },
+      pushPermission() {
+        return 0;
+      },
+    },
+    () => {},
+    { browser },
+  );
+  await flush();
+  assert.equal(observers, 1);
+  assert.deepEqual(changed, [3]);
+  browser.Notification.permission = "denied";
+  status.dispatchEvent(new Event("change"));
+  assert.deepEqual(changed, [3, 2]);
+  browser.Notification.permission = "granted";
+  browser.dispatchEvent(new Event("poracode:browser-notification-permission-changed"));
+  assert.deepEqual(changed, [3, 2, 1]);
+  device.close();
+  status.dispatchEvent(new Event("change"));
+  browser.dispatchEvent(new Event("poracode:browser-notification-permission-changed"));
+  assert.deepEqual(changed, [3, 2, 1]);
+  assert.equal(gestures, 0);
+});

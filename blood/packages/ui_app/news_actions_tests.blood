@@ -13,7 +13,7 @@ priv const NEWS_BUTTON:str="surface/workspace/body/stage/news/rows/banner/open/a
 test "discovery settings actions are selected from the current host and never return as a suggestion after use" {
     for (id,section) in [
         ("skills","skills"),("custom-themes","appearance"),("mcp-servers","mcpServers"),
-        ("worktrees","worktrees"),("computer-use","mcpServers"),("crossagents","mcpServers")
+        ("worktrees","worktrees"),("computer-use","mcpServers"),("crossagents","mcpServers"),("crews","crews")
     ] {
         let s=provide {std.sys.Host} {news_model(.Desktop)?}
         s.managed=true

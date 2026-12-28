@@ -1,6 +1,7 @@
 // An active registration borrows the exact paired connection that emitted
 // the binding. All requests, including cleanup, return through that owner.
 import { getOrCreateBrowserDeviceId } from "./device-id.js";
+import { readNotificationPermission } from "./push-permission.js";
 import {
   createPushLifecycle,
   requestBrowserNotificationPermission,
@@ -43,7 +44,17 @@ export function pushBridge(port, redraw, options = {}) {
     });
   }
 
+  // The settings page shares the existing native permission listener.
+  // Never query for a grant, or ask for one, on behalf of a host event.
+  function syncPermission() {
+    if (closed || !port.notificationPermission) return;
+    const value = readNotificationPermission(browser);
+    const code = value === "granted" ? 1 : value === "denied" ? 2 : value === "default" ? 3 : 0;
+    if (port.notificationPermission(code)) redraw();
+  }
+  syncPermission();
   const lifecycle = createPushLifecycle({
+    onPermissionChange: syncPermission,
     getDeviceId: options.getDeviceId ?? getOrCreateBrowserDeviceId,
     browser,
     hostFor({ sessionRevision }) {
@@ -84,7 +95,9 @@ export function pushBridge(port, redraw, options = {}) {
       const permission = port.pushPermission();
       if (permission && permission === active) {
         void requestBrowserNotificationPermission(browser).then(() => {
-          if (!closed && port.pushDisclosure(permission, true)) redraw();
+          if (closed) return;
+          if (port.pushDisclosure(permission, true)) redraw();
+          syncPermission();
         });
       }
       for (let event = port.pushEvent(); event; event = port.pushEvent()) {

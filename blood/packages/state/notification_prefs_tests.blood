@@ -1,0 +1,296 @@
+namespace state
+
+priv fn np_connection(host: str, epoch: u64, nonce: str) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let c = Connection.new()
+    assert c.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?)
+    c.phase = .Live
+    c.host_id = host.clone()
+    c.epoch = epoch
+    c.nonce = nonce.clone()
+    c.endpoint = "https://owner.example.test"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    move c
+}
+
+priv fn np_merge(raw: str, change: str) -> str fails { std.json.Bad } {
+    let edit = std.json.Cursor.new(change)
+    let key = edit.field("key")?.as_str()?
+    let patch = edit.field("patch")?
+    let value = protocol.field_json(patch, key)?
+    let source = std.json.Cursor.new(raw)
+    if source.get_field(key)? is .Some(child) {
+        let old = std.text.from_utf8_slice(child.raw()?) ?? "null"
+        return raw.replace("\"$key\":$old", "\"$key\":$value")
+    }
+    let body = raw.trim()
+    if body == "{}" { return "{\"$key\":$value}" }
+    let end = body.len() - 1
+    "${body[0..end]},\"$key\":$value}"
+}
+
+priv fn np_settle_write(mut prefs: Preferences, raw: str) -> str fails { std.json.Bad } {
+    assert prefs.pending && prefs.ticket == 0
+    let revision = prefs.revision
+    let change = prefs.take()
+    let next = np_merge(raw, change)?
+    assert prefs.commit_local(revision, true, next)
+    assert !prefs.pending
+    move next
+}
+
+priv fn np_push_read(mut p: WebPush) -> str {
+    let buffer = Vec.filled<u8>(32768, 0)
+    let probe = [0u8; 1]
+    let length = p.read(mut probe)
+    assert length > 0 && length <= buffer.len().to_u32()
+    let n = p.read(mut buffer)
+    assert n == length && probe[0] == 0
+    std.text.from_utf8_slice(buffer[0..n.to_u64()]) ?? ""
+}
+
+priv fn np_event_generation(raw: str) -> u64 fails { std.json.Bad } {
+    std.json.Cursor.new(raw).field("generation")?.as_u64()?
+}
+
+test "notification preferences default safely, validate fields and project local values" {
+    let defaults = notification_prefs_view("{}")
+    assert defaults.enabled && defaults.sound && defaults.filter == "all" && defaults.notify_l2_cli
+    assert defaults.statuses.done && defaults.statuses.needs_attention && defaults.statuses.error
+    let blank = notification_prefs_view("")
+    assert blank.enabled && blank.filter == "all"
+    let malformed = notification_prefs_view("{\"notificationsEnabled\":\"no\",\"notificationSound\":7,\"notificationFilter\":\"rarely\",\"notificationStatuses\":{\"done\":false,\"needsAttention\":\"no\",\"error\":0},\"notifyL2Cli\":null}")
+    assert malformed.enabled && malformed.sound && malformed.filter == "all" && malformed.notify_l2_cli
+    assert !malformed.statuses.done && malformed.statuses.needs_attention && malformed.statuses.error
+    let stored = notification_prefs_view("{\"notificationsEnabled\":false,\"notificationSound\":false,\"notificationFilter\":\"unfocused\",\"notificationStatuses\":{\"done\":false,\"needsAttention\":true,\"error\":false},\"notifyL2Cli\":false}")
+    assert !stored.enabled && !stored.sound && stored.filter == "unfocused" && !stored.notify_l2_cli
+    assert !stored.statuses.done && stored.statuses.needs_attention && !stored.statuses.error
+    let partial = notification_prefs_view("{\"notificationStatuses\":{\"error\":false},\"notificationFilter\":\"all\"}")
+    assert partial.statuses.done && partial.statuses.needs_attention && !partial.statuses.error
+    let broken = notification_prefs_view("{\"notificationStatuses\":[\"done\"]}")
+    assert broken.statuses.done && broken.statuses.needs_attention && broken.statuses.error
+
+    for key in ["notificationsEnabled", "notificationSound", "notificationFilter", "notificationStatuses", "notifyL2Cli"] {
+        assert device_field(key) && !host_field(key)
+    }
+    for key in ["notificationsEnabled", "notificationSound", "notifyL2Cli"] {
+        assert notification_preference_json_ok(key, "true")
+        assert notification_preference_json_ok(key, "false")
+        assert !notification_preference_json_ok(key, "1")
+        assert !notification_preference_json_ok(key, "\"true\"")
+        assert !notification_preference_json_ok(key, "TRUE")
+    }
+    assert notification_preference_json_ok("notificationFilter", "\"all\"")
+    assert notification_preference_json_ok("notificationFilter", "\"unfocused\"")
+    assert !notification_preference_json_ok("notificationFilter", "\"always\"")
+    assert !notification_preference_json_ok("notificationFilter", "all")
+    assert notification_preference_json_ok("notificationStatuses",
+        "{\"done\":true,\"needsAttention\":false,\"error\":true}")
+    assert notification_preference_json_ok("notificationStatuses",
+        "{\"error\":false,\"done\":true,\"needsAttention\":true}")
+    for bad in [
+        "{}",
+        "{\"done\":true,\"needsAttention\":true}",
+        "{\"done\":true,\"needsAttention\":true,\"error\":true,\"extra\":false}",
+        "{\"done\":true,\"needsAttention\":true,\"error\":\"false\"}",
+        "{\"done\":true,\"done\":true,\"error\":true}",
+        "{\"needsAttention\":true,\"needsAttention\":false,\"error\":true}",
+        "{\"done\":true,\"needsAttention\":false,\"error\":true,\"error\":false}",
+        "[]",
+        "{oops"
+    ] {
+        assert !notification_preference_json_ok("notificationStatuses", bad)
+    }
+    assert notification_preference_json_ok("themeMode", "\"dark\"")
+
+    let projected = device_fields("{\"notificationsEnabled\":false,\"notificationSound\":false,\"notificationFilter\":\"unfocused\",\"notificationStatuses\":{\"done\":false,\"needsAttention\":true,\"error\":true},\"notifyL2Cli\":false,\"token\":\"secret\",\"privacy\":true}")?
+    let cursor = std.json.Cursor.new(projected)
+    assert !(cursor.bool_or("notificationsEnabled", true) ?? true)
+    assert !(cursor.bool_or("notificationSound", true) ?? true)
+    assert (cursor.str_or("notificationFilter", "") ?? "") == "unfocused"
+    assert !(cursor.field("notificationStatuses")?.field("done")?.as_bool()?)
+    assert !(cursor.bool_or("notifyL2Cli", true) ?? true)
+    assert cursor.get_field("token")?.is_none() && cursor.get_field("privacy")?.is_none()
+}
+
+test "notification device writes use the local transaction, confirm echoes and keep prior values on failure" {
+    let c = provide { std.sys.Host } { np_connection("host-1", 1, "client-a")? }
+    let prefs = Preferences {}
+    assert prefs.accept_local("{}")
+    let raw = "{}"
+
+    assert notification_set_bool(mut prefs, mut c, "notificationsEnabled", false)
+    assert prefs.pending && prefs.ticket == 0 && prefs.key == "notificationsEnabled"
+    let change = prefs.take()
+    assert change.contains("\"key\":\"notificationsEnabled\"") && change.contains("\"patch\":{\"notificationsEnabled\":false}")
+    assert prefs.take().is_empty()
+    let stale = prefs.revision - 1
+    assert !prefs.commit_local(stale, true, "{\"notificationsEnabled\":false}") && prefs.pending
+    let next = np_merge(raw, change)?
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, next)
+    let raw = next
+    assert !prefs.failed && !notification_prefs_view(prefs.local).enabled
+
+    // Repeating the persisted value is a no-op; an overlapping write waits.
+    assert notification_set_bool(mut prefs, mut c, "notificationsEnabled", false)
+    assert !prefs.pending
+    assert notification_set_bool(mut prefs, mut c, "notificationSound", false)
+    assert prefs.pending && !notification_set_bool(mut prefs, mut c, "notifyL2Cli", false)
+    assert prefs.key == "notificationSound"
+    let revision = prefs.revision
+    assert !prefs.commit_local(revision, false, "")
+    assert !prefs.pending && prefs.failed && notification_prefs_view(prefs.local).sound
+    assert notification_set_bool(mut prefs, mut c, "notificationSound", false)
+    assert !prefs.failed && prefs.pending
+    let raw = np_settle_write(mut prefs, raw)?
+    assert !prefs.failed && !notification_prefs_view(prefs.local).sound
+
+    // Mismatched echoes keep the old value and surface the failure.
+    assert notification_set_bool(mut prefs, mut c, "notifyL2Cli", false)
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, raw)
+    assert prefs.failed && notification_prefs_view(prefs.local).notify_l2_cli
+    assert notification_set_bool(mut prefs, mut c, "notifyL2Cli", false)
+    let raw = np_settle_write(mut prefs, raw)?
+    assert !prefs.failed && !notification_prefs_view(prefs.local).notify_l2_cli
+
+    assert notification_set_filter(mut prefs, mut c, "unfocused")
+    assert prefs.pending && prefs.key == "notificationFilter" && prefs.value == "\"unfocused\""
+    let raw = np_settle_write(mut prefs, raw)?
+    assert notification_prefs_view(prefs.local).filter == "unfocused"
+    assert !notification_set_filter(mut prefs, mut c, "always") && !prefs.pending && prefs.ticket == 0
+    assert notification_set_filter(mut prefs, mut c, "unfocused") && !prefs.pending
+
+    assert notification_toggle_status(mut prefs, mut c, "done", false)
+    assert prefs.pending && prefs.key == "notificationStatuses"
+    assert prefs.value == "{\"done\":false,\"needsAttention\":true,\"error\":true}"
+    let raw = np_settle_write(mut prefs, raw)?
+    let statuses = notification_prefs_view(prefs.local).statuses
+    assert !statuses.done && statuses.needs_attention && statuses.error
+    assert notification_toggle_status(mut prefs, mut c, "error", false)
+    assert prefs.value == "{\"done\":false,\"needsAttention\":true,\"error\":false}"
+    let _ = np_settle_write(mut prefs, raw)?
+    let statuses = notification_prefs_view(prefs.local).statuses
+    assert !statuses.done && statuses.needs_attention && !statuses.error
+    assert !notification_toggle_status(mut prefs, mut c, "missing", false)
+    assert !prefs.start(mut c, "notificationStatuses", "{\"done\":false}") && !prefs.pending
+    assert !prefs.start(mut c, "notificationFilter", "\"sometimes\"") && !prefs.pending
+
+    // A commit after the stored preference was replaced cannot echo a stale key.
+    let replaced = "{\"notificationsEnabled\":true,\"notificationSound\":false,\"notificationFilter\":\"unfocused\",\"notificationStatuses\":{\"done\":false,\"needsAttention\":true,\"error\":false},\"notifyL2Cli\":false}"
+    assert prefs.accept_local(replaced)
+    assert notification_toggle_status(mut prefs, mut c, "needsAttention", false)
+    let revision = prefs.revision
+    assert prefs.commit_local(revision, true, "{\"notificationsEnabled\":true}")
+    assert prefs.failed && !prefs.pending && notification_prefs_view(prefs.local).statuses.needs_attention
+}
+
+test "notification permission states gate the explicit settings request and bind to the current push owner" {
+    assert notification_permission_from(false, "granted") == .Unsupported
+    assert notification_permission_from(true, "granted") == .Granted
+    assert notification_permission_from(true, "denied") == .Blocked
+    assert notification_permission_from(true, "default") == .Undecided
+    assert notification_permission_from(true, "") == .Unsupported
+    assert notification_permission_from(true, "unknown") == .Unsupported
+
+    let c = provide { std.sys.Host } { np_connection("host-1", 1, "client-a")? }
+    let push = WebPush.new()
+    assert push.notification_permission() == .Unsupported
+    assert !push.request_settings_permission(c)
+    assert push.set_notification_permission(true, "default")
+    assert !push.set_notification_permission(true, "default")
+    assert push.notification_permission() == .Undecided
+    push.update(mut c)
+    let first = np_event_generation(np_push_read(mut push))?
+    assert first == 1
+    assert push.request_settings_permission(c)
+    assert push.settings_permission_pending()
+    assert !push.request_settings_permission(c)
+    assert push.take_permission() == first
+    assert push.take_permission() == 0
+    assert !push.respond(first + 1)
+    assert push.respond(first)
+    assert !push.settings_permission_pending()
+    assert !push.respond(first)
+
+    // The settings gesture works while notifications are disabled and survives
+    // the binding generation change caused by enabling them again.
+    push.preference(mut c, false)
+    let disabled_generation = np_event_generation(np_push_read(mut push))?
+    assert disabled_generation > first
+    assert push.request_settings_permission(c)
+    assert push.take_permission() == disabled_generation
+    push.preference(mut c, true)
+    let reenabled_generation = np_event_generation(np_push_read(mut push))?
+    assert reenabled_generation > disabled_generation
+    assert push.respond(disabled_generation)
+    assert !push.settings_permission_pending()
+    assert push.offer(reenabled_generation)
+    assert !push.offer(reenabled_generation)
+    push.dismiss()
+
+    // Owner, epoch or grant changes retire the pending gesture and its token.
+    assert push.request_settings_permission(c)
+    let token = push.take_permission()
+    assert token == reenabled_generation
+    c.epoch += 1
+    push.update(mut c)
+    let changed_generation = np_event_generation(np_push_read(mut push))?
+    assert changed_generation > reenabled_generation
+    assert !push.settings_permission_pending() && !push.respond(token) && push.take_permission() == 0
+
+    // A pending settings gesture also suppresses the disclosure offer.
+    assert push.request_settings_permission(c)
+    assert !push.offer(changed_generation)
+    let final_token = push.take_permission()
+    assert final_token == changed_generation
+
+    // Reporting a terminal permission settles any pending request.
+    assert push.set_notification_permission(true, "granted")
+    assert push.notification_permission() == .Granted && !push.settings_permission_pending()
+    assert !push.respond(final_token) && !push.request_settings_permission(c)
+    assert push.set_notification_permission(true, "denied")
+    assert push.notification_permission() == .Blocked && !push.request_settings_permission(c)
+    assert push.set_notification_permission(false, "granted")
+    assert push.notification_permission() == .Unsupported && !push.request_settings_permission(c)
+    assert push.set_notification_permission(true, "default")
+    assert push.request_settings_permission(c)
+    let last_token = push.take_permission()
+    assert last_token == changed_generation && push.respond(last_token)
+    assert !push.settings_permission_pending()
+
+    let other = provide { std.sys.Host } { np_connection("host-1", 1, "client-a")? }
+    other.endpoint = "https://other.example.test"
+    assert !push.request_settings_permission(other)
+}
+
+test "notification preference projection and status encoding are deterministic" (seed: u64) {
+    let value = seed
+    for _ in 0..32u64 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let enabled = (value & 1) == 0
+        let sound = ((value >> 1) & 1) == 0
+        let l2 = ((value >> 2) & 1) == 0
+        let done = ((value >> 3) & 1) == 0
+        let needs = ((value >> 4) & 1) == 0
+        let error = ((value >> 5) & 1) == 0
+        let filter = if ((value >> 6) & 1) == 0 { "all" } else { "unfocused" }
+        let statuses = NotificationStatuses { done, needs_attention: needs, error }
+        let raw = "{\"notificationsEnabled\":${std.json.encode(enabled)},\"notificationSound\":${std.json.encode(sound)},\"notificationFilter\":${std.json.encode(filter)},\"notificationStatuses\":${notification_statuses_json(statuses)},\"notifyL2Cli\":${std.json.encode(l2)}}"
+        let view = notification_prefs_view(raw)
+        assert view.enabled == enabled && view.sound == sound && view.notify_l2_cli == l2
+        assert view.filter == filter && view.statuses.done == done &&
+            view.statuses.needs_attention == needs && view.statuses.error == error
+        let encoded = notification_statuses_json(statuses)
+        assert notification_preference_json_ok("notificationStatuses", encoded)
+        assert notification_preference_json_ok("notificationFilter", std.json.encode(filter))
+        let loaded = notification_prefs_view("{\"notificationStatuses\":$encoded}")
+        assert loaded.statuses.done == done && loaded.statuses.needs_attention == needs &&
+            loaded.statuses.error == error
+        let permission = notification_permission_from(true, if ((value >> 7) & 1) == 0 { "default" } else { "granted" })
+        assert if ((value >> 7) & 1) == 0 { permission == .Undecided } else { permission == .Granted }
+    }
+}

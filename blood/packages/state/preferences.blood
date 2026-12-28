@@ -47,7 +47,8 @@ pub fn device_field(key:str) -> bool {
         "colorfulProjectBadges" | "sidebarTranslucency" | "sidebarGlassTint" |
         "locale" | "usageDisplayMode" | "usageDisplay" | "gitReviewMode" | "prCreateMode" |
         "sidebarShortcutOrder" | "sidebarHiddenShortcuts" | "homeScopeEnabled" | "newThreadMode" |
-        "notificationsEnabled" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
+        "notificationsEnabled" | "notificationSound" | "notificationFilter" | "notificationStatuses" |
+        "notifyL2Cli" | "autoShowTerminalPanel" | "autoMarkDoneOnPrMerge" |
         "terminalPosition" | "collapseTerminalComposer" | "cliPickerTarget" | "scrollSpeed" |
         "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" |
         "followUpBehavior" | "threadRemoveAction" | "openChatPullRequests" |
@@ -103,6 +104,7 @@ pub fn Preferences.accept_local(mut p:Preferences, raw:str) -> bool {
 pub fn Preferences.start(mut p:Preferences, mut s:Connection, key:str, value:str) -> bool {
     if p.pending || s.phase!=.Live || value.is_empty() || value.len()>1048576 ||
         !(host_field(key) || device_field(key)) || !git_preference_json_ok(key,value) ||
+        !notification_preference_json_ok(key,value) ||
         (try std.json.Value.parse(value)).is_err() {return false}
     let body="{${std.json.encode(key)}:$value}"
     if host_field(key) {

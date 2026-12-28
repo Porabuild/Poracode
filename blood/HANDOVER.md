@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      225 of 813 |     148 |     440 |
-| Reference suites                       |    185 of 1,510 |     119 |   1,206 |
-| Individual test declarations           | 2,190 of 14,739 |         |         |
+| Feature inventory                      |      227 of 813 |     147 |     439 |
+| Reference suites                       |    190 of 1,510 |     119 |   1,201 |
+| Individual test declarations           | 2,226 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ On macOS arm64, `cd blood && blood pkg fetch --offline --frozen && blood load . 
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- Crews and Notifications, Blood 0.0.25 and BloodHeroUI v0.2.0. The Crossagents routing editor uses an authenticated local desktop service. The selected host owns shared routing preferences. Only a managed desktop may use the private guide and routing memory. Notification switches, the status list and the permission row use device state. The browser requests permission from an explicit user interaction. The latest form and layout batch passed `blood load . --all-errors`, `blood check --all-errors`, `blood lint` with zero findings and `blood test --guard packages/ui_app/{crew_hub,crew_page,notification_prefs}_tests.blood` (40/40). The separate lifecycle run passed 25/25 guarded tests. The ten reference suites passed 81/81 tests at three workers. Browser and bridge tests passed 17/17 and the capture-control tests passed 6/6. See `tmp/blood/settings28-{actions,lifecycle,live2,live3,final}.log`. The two last passes of `blood/scripts/visual_parity.py` covered both themes at 390×844, 1280×800 and 1440×900. Each platform pair retained both uidiff profiles, both control trees and the prior result. Of 48 reports 40 returned a missing finding. React duplicates the New crew trigger and the selected label Always in the desktop control trees. Narrow native keeps the readable stacked selector and the mobile PWA keeps a separate sheet. Sidebar scroll position, typography, field edges, switch height and a rail hairline also differ. The exact decisions are in `tmp/pr-shots/blood-settings28/after-review.md` and eight full-resolution sheets in `tmp/pr-shots/blood-settings28/sheets/`. The final lint cleanup passes the same hover color through the theme. It does not change the measured layout. No background delivery, exact raster match or provider workflow is credited by these settings checks.
 
 - Runtime requests now use one session-scoped controller for permission decisions, questions, typed forms, and plan review. The live request queue and recovered history share a single dock. Secrets are masked in native and browser fields. On macOS `blood load . --all-errors`, `blood check --all-errors`, and `blood lint` had no findings. The first grouped `blood test --guard` passed 199 cases. The later layout and tooltip pass covered 46, followed by 28 after fixing duplicate transcript rows and mouse versus touch actions. `python3 blood/scripts/build.py all` built desktop and Web. Chromium exercised synthetic request and resolution events on an isolated paired session. The last `node --test --test-concurrency=1 blood/tests/{runtime-requests,fork-browser,visual-controls}.test.mjs` passed 17. Reference checks passed 440 unit and 6 Chromium cases. Under `tmp/pr-shots/blood-requests/`, `sheets/` has full-resolution comparisons and `after-review.md` indexes both profiles and the remaining findings across five scenes, three widths, and both themes. Desktop utility and quota rails, composer options, and the plan feedback field still differ. The strict whole-screen visual gate remains red. The three v3 request entries have behavioral evidence. The Chromium toolbar geometry suite stays partial.
 

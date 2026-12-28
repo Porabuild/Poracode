@@ -88,6 +88,7 @@ pub enum Msg {
     Settings
     Appearance {action:AppearanceAction}
     ThreadPrefs { action:ThreadPrefsAction }
+    NotificationPrefs { action:NotificationPrefsAction }
     ExcludePrefs {action:ExcludePrefsAction}
     TreePrefs { action:TreePrefsAction }
     ArchivePrefs { action:ArchivePrefsAction }
@@ -96,6 +97,8 @@ pub enum Msg {
     SkillPage {event:SkillPageAction}
     MemoryPage {event:MemoryPageAction}
     ServerPage {event:ServerPageAction}
+    CrewMenu {event:CrewMenuEvent}
+    CrewPage {action:CrewPageAction}
     HelperModels {event:HelperModelsAction}
     ProfileTab { group:ProfileGroup, nav:hero.Navigation }
     ProfileBreakdown {event:hero.PickerEvent}
@@ -131,6 +134,7 @@ pub struct Model {
     pub prefs:state.Preferences = state.Preferences {}
     pub appearance:state.Appearance=state.Appearance {}
     pub thread_prefs:state.ThreadPrefs=state.ThreadPrefs {}
+    pub notification_prefs_ui:NotificationPrefsUi=NotificationPrefsUi.new()
     pub exclude_prefs:state.ExcludePrefs=state.ExcludePrefs {}
     pub tree_prefs:state.TreePrefs=state.TreePrefs.new()
     pub tree_ui:TreeUi=TreeUi.new()
@@ -150,6 +154,7 @@ pub struct Model {
     pub skill_ui:SkillUi=SkillUi {}
     pub memory_page:MemoryPage=MemoryPage {}
     pub server_page:state.ServerPage=state.ServerPage {}
+    pub crew_page:CrewPage=CrewPage {}
     pub helper_models:state.HelperModelsState=state.HelperModelsState.new()
     pub platform:str="linux"
     pub remote_session:bool=false
@@ -386,6 +391,7 @@ impl ui.App<Msg> for Model {
             .Options(action) => s.options_action(action)
             .Appearance(action)=>s.appearance_action(action,mut cmds)
             .ThreadPrefs(action)=>s.thread_prefs_action(action)
+            .NotificationPrefs(action)=>s.notification_prefs_action(action, mut cmds)
             .ExcludePrefs(action)=>s.exclude_prefs_action(action)
             .TreePrefs(action)=>s.tree_prefs_action(action,mut cmds)
             .ArchivePrefs(action)=>s.archive_prefs_action(action)
@@ -398,6 +404,11 @@ impl ui.App<Msg> for Model {
             .SkillPage(event)=>s.skill_page_action(event)
             .MemoryPage(event)=>s.memory_page_action(mut cmds,event)
             .ServerPage(event)=>s.server_page_action(event)
+            .CrewMenu(event)=>s.crew_menu_event(event,mut cmds)
+            .CrewPage(action)=>{
+                if action is .NewMenuClose {cmds.focus(crew_template_trigger())}
+                s.crew_page_action(action)
+            }
             .GitPrefs(event)=>s.git_prefs_action(event)
             .HelperModels(event)=>{
                 let target=helper_choice_id(event)

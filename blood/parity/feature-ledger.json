@@ -79,8 +79,8 @@
     },
     {
       "id": "catalog:settings:notifications",
-      "status": "partial",
-      "proofs": ["preference-pages"]
+      "status": "verified",
+      "proofs": ["notification-preferences", "preference-pages"]
     },
     {
       "id": "catalog:settings:privacy",
@@ -208,8 +208,8 @@
     {
       "id": "component:crew",
       "source": "src/renderer/components/crew",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["crew-roster-integration"]
     },
     {
       "id": "component:devices",
@@ -383,8 +383,8 @@
     },
     {
       "id": "discovery:crews",
-      "status": "partial",
-      "proofs": ["news-open-destinations"]
+      "status": "verified",
+      "proofs": ["crew-destination", "news-open-destinations"]
     },
     {
       "id": "discovery:crossagents",

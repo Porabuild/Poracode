@@ -4560,9 +4560,9 @@
         "treats a synchronous throw as undecided"
       ],
       "mapped": {
-        "1": ["pwa-notification-permission"],
-        "2": ["pwa-notification-permission"],
-        "3": ["pwa-notification-permission"]
+        "1": ["pwa-notification-permission", "notification-permission"],
+        "2": ["pwa-notification-permission", "notification-permission"],
+        "3": ["pwa-notification-permission", "notification-permission"]
       },
       "verifiedCases": 3,
       "status": "verified"
@@ -31497,9 +31497,11 @@
       "domain": "src/renderer/views/SettingsOverlay",
       "digest": "c7c95b49a75a4e48a83b10e521aea7ec31e47c0d965783f54904730067dab805",
       "cases": ["uses the selected remote host's hidden models"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-settings-host"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/CrewsSettings.test.tsx",
@@ -31524,9 +31526,27 @@
         "keeps the draft open when the host cannot save it, then saves on retry",
         "lets the user leave when the host goes away while it is saving"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-settings-templates"],
+        "2": ["crew-settings-templates"],
+        "3": ["crew-settings-templates"],
+        "4": ["crew-settings-templates"],
+        "5": ["crew-settings-templates"],
+        "6": ["crew-settings-templates"],
+        "7": ["crew-settings-templates"],
+        "8": ["crew-settings-templates"],
+        "9": ["crew-settings-templates"],
+        "10": ["crew-settings-templates"],
+        "11": ["crew-settings-templates"],
+        "12": ["crew-settings-templates"],
+        "13": ["crew-settings-templates"],
+        "14": ["crew-settings-templates"],
+        "15": ["crew-settings-templates"],
+        "16": ["crew-settings-templates"],
+        "17": ["crew-settings-templates"]
+      },
+      "verifiedCases": 17,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/CrossagentRoutingSection.test.tsx",
@@ -31541,9 +31561,17 @@
         "shows a fully filtered provider as unchecked rather than partially checked",
         "edits tags and removes learned memory entries"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-routes"],
+        "2": ["crew-routes"],
+        "3": ["crew-routes"],
+        "4": ["crew-routes"],
+        "5": ["crew-routes"],
+        "6": ["crew-routes"],
+        "7": ["crew-routes"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/CustomThemes.test.tsx",
@@ -31836,9 +31864,14 @@
         "routes the host-backed Skills, Plugins, Search, Threads and unified Agents rows",
         "keeps Shortcuts on the device page because keybindings are local to it"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-settings-index"],
+        "2": ["crew-settings-index"],
+        "3": ["crew-settings-index"],
+        "4": ["crew-settings-index"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/ModelOrderSection.chromium.test.tsx",
@@ -32625,9 +32658,17 @@
         "titles the pages a remote client reaches only through Settings",
         "offers every visible PWA Settings page as a sidebar shortcut while keeping the native catalog narrower"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["crew-settings-navigation"],
+        "2": ["crew-settings-navigation"],
+        "3": ["crew-settings-navigation"],
+        "4": ["crew-settings-navigation"],
+        "5": ["crew-settings-navigation"],
+        "6": ["crew-settings-navigation"],
+        "7": ["crew-settings-navigation"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/settingsNavigation.shortcuts.test.tsx",

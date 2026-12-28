@@ -16385,5 +16385,259 @@
         "cases": [4]
       }
     }
+  },
+  "notification-preferences": {
+    "complete": true,
+    "features": ["catalog:settings:notifications"],
+    "implementation": [
+      "packages/state/notification_prefs.blood",
+      "packages/state/web_push.blood",
+      "packages/ui_app/notification_prefs.blood",
+      "packages/app_web/push.blood",
+      "packages/app_web/browser/device-settings.js",
+      "packages/app_web/browser/push-bridge.js",
+      "packages/app_web/browser/push-permission.js",
+      "packages/app_web/browser/web-push.js"
+    ],
+    "checks": [
+      "packages/state/notification_prefs_tests.blood#notification preferences default safely",
+      "packages/state/notification_prefs_tests.blood#notification device writes",
+      "packages/state/notification_prefs_tests.blood#notification permission states",
+      "packages/state/notification_prefs_tests.blood#notification preference projection",
+      "packages/ui_app/notification_prefs_tests.blood#notification settings render",
+      "packages/ui_app/notification_prefs_tests.blood#notification toggles persist",
+      "packages/ui_app/notification_prefs_tests.blood#notification settings use",
+      "packages/ui_app/notification_prefs_tests.blood#notification browser permission",
+      "packages/ui_app/notification_prefs_tests.blood#notification settings stay",
+      "packages/ui_app/notification_prefs_tests.blood#notification settings redraw",
+      "tests/notification-prefs.test.mjs#notification switches and the filter",
+      "tests/notification-prefs.test.mjs#settings never invokes notification permission",
+      "tests/web_push_bridge.test.mjs#permission updates use the existing lifecycle"
+    ]
+  },
+  "notification-permission": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/notification_prefs.blood",
+      "packages/state/web_push.blood",
+      "packages/ui_app/notification_prefs.blood",
+      "packages/app_web/push.blood",
+      "packages/app_web/browser/device-settings.js",
+      "packages/app_web/browser/push-bridge.js",
+      "packages/app_web/browser/push-permission.js",
+      "packages/app_web/browser/web-push.js"
+    ],
+    "checks": [
+      "tests/web_push.test.mjs#browser notification permission: resolves the granted permission",
+      "tests/web_push.test.mjs#browser notification permission: treats a rejected request",
+      "tests/web_push.test.mjs#browser notification permission: treats a synchronous throw",
+      "tests/notification-prefs.test.mjs#settings never invokes notification permission",
+      "tests/web_push_bridge.test.mjs#permission updates use the existing lifecycle"
+    ],
+    "suites": {
+      "src/renderer/browserNotificationPermission.test.ts": {
+        "digest": "776874a29378cef339abb40e335f1e646b643afcfa7a285a60e4bc104cff7ea9",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "crew-settings-host": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/crew_page.blood",
+      "packages/state/crew_page.blood",
+      "packages/state/crew_page_model.blood",
+      "packages/ui_app/crew_page.blood",
+      "packages/ui_app/crew_page_view.blood",
+      "packages/ui_app/crew_templates.blood"
+    ],
+    "checks": [
+      "packages/state/crew_page_tests.blood#crew mutations cannot steal",
+      "packages/state/crew_page_tests.blood#leaving the crew editor",
+      "packages/ui_app/crew_page_tests.blood#crew page uses the selected paired host hidden models and session",
+      "packages/ui_app/crew_page_tests.blood#crew templates attach",
+      "tests/crews-browser.test.mjs#New crew remains unavailable when",
+      "tests/crews-browser.test.mjs#crews persist on the selected owner"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/CrewsSettings.remote.test.tsx": {
+        "digest": "c7c95b49a75a4e48a83b10e521aea7ec31e47c0d965783f54904730067dab805",
+        "cases": [1]
+      }
+    }
+  },
+  "crew-settings-templates": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/crew_page.blood",
+      "packages/state/crew_page.blood",
+      "packages/state/crew_page_model.blood",
+      "packages/ui_app/crew_page.blood",
+      "packages/ui_app/crew_page_view.blood",
+      "packages/ui_app/crew_templates.blood"
+    ],
+    "checks": [
+      "packages/state/crew_page_tests.blood#crew mutations cannot steal",
+      "packages/state/crew_page_tests.blood#crew page editor mutations add roles fallbacks and predefined role templates within limits",
+      "packages/state/crew_page_tests.blood#crew page host drop releases a pending save and stale receipts never touch a closed editor",
+      "packages/state/crew_page_tests.blood#crew page lead visibility hides models re-admits current lead and skips fully hidden providers",
+      "packages/state/crew_page_tests.blood#crew page save validates local drafts and keeps the draft open after refusal then retries",
+      "packages/state/crew_page_tests.blood#crew page templates create valid crews duplicate with new ids and delete after host confirmation",
+      "packages/state/crew_page_tests.blood#leaving the crew editor",
+      "packages/ui_app/crew_page_tests.blood#crew page applies a predefined role keeping its helper model",
+      "packages/ui_app/crew_page_tests.blood#crew page creates lead and sidekick with the default helper model",
+      "packages/ui_app/crew_page_tests.blood#crew page creates ship crew with scout builder and read-only reviewer",
+      "packages/ui_app/crew_page_tests.blood#crew page creates template crews duplicates with new ids and deletes after confirm",
+      "packages/ui_app/crew_page_tests.blood#crew page disables new crew when every lead model is hidden",
+      "packages/ui_app/crew_page_tests.blood#crew page disables new crew when the lead has no helper model",
+      "packages/ui_app/crew_page_tests.blood#crew page discards unsaved edits on close cancel and duplicate",
+      "packages/ui_app/crew_page_tests.blood#crew page hides disabled models from the lead picker",
+      "packages/ui_app/crew_page_tests.blood#crew page holds typing sends one write on save and closes after host",
+      "packages/ui_app/crew_page_tests.blood#crew page keeps a hidden current lead model labeled in the editor",
+      "packages/ui_app/crew_page_tests.blood#crew page keeps draft open on host refusal then saves on retry",
+      "packages/ui_app/crew_page_tests.blood#crew page keeps local text edits validates and disables save",
+      "packages/ui_app/crew_page_tests.blood#crew page lets the user leave when the host goes away while saving",
+      "packages/ui_app/crew_page_tests.blood#crew page moves explanations into the header info toggle",
+      "packages/ui_app/crew_page_tests.blood#crew page persists edited roles and caps fallbacks at three",
+      "packages/ui_app/crew_page_tests.blood#crew page retains a default-hidden lead model when editing",
+      "packages/ui_app/crew_page_tests.blood#crew page skips a lead provider whose models are all hidden",
+      "packages/ui_app/crew_page_tests.blood#crew templates attach",
+      "tests/crews-browser.test.mjs#New crew remains unavailable when",
+      "tests/crews-browser.test.mjs#crews persist on the selected owner"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/CrewsSettings.test.tsx": {
+        "digest": "d344cee59cc255853f89967cc58a3cd161c94a661472863dc448751e6ed1cef0",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "crew-routes": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/crew_page.blood",
+      "packages/shell_desktop/crew_routes.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/state/crew_page_routing.blood",
+      "packages/ui_app/crew_page_routing.blood",
+      "packages/ui_app/server_page.blood",
+      "packages/ui_app/server_page_dialogs.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/crew_routes_tests.blood#crew routing returns only required",
+      "packages/shell_desktop/crew_routes_tests.blood#crew service dispatch rejects",
+      "packages/state/crew_page_tests.blood#crew page routing filter writes settings with receipts and batches hide and show all",
+      "packages/state/crew_page_tests.blood#crew page routing loads local settings and refreshes the snapshot when visibility changes",
+      "packages/state/crew_page_tests.blood#crew page routing local actions remove overrides retag memory and save the guide with owner fences",
+      "packages/ui_app/crew_hub_tests.blood#crew hub Crossagents modal",
+      "packages/ui_app/crew_page_tests.blood#crew routing edits tags and removes learned memory entries",
+      "packages/ui_app/crew_page_tests.blood#crew routing filters models without touching global visibility",
+      "packages/ui_app/crew_page_tests.blood#crew routing pauses a provider in the global filter and resumes it",
+      "packages/ui_app/crew_page_tests.blood#crew routing retires private notes",
+      "packages/ui_app/crew_page_tests.blood#crew routing shows a fully filtered provider unchecked",
+      "packages/ui_app/crew_page_tests.blood#crew routing shows learned order and refreshes when availability changes",
+      "packages/ui_app/crew_page_tests.blood#crew routing shows unavailable pinned routes and removes them",
+      "packages/ui_app/crew_page_tests.blood#crew routing treats hide all and show all as inverses"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/CrossagentRoutingSection.test.tsx": {
+        "digest": "bd86003187761a05045c3bcee90f346a14f1981a89dd00eeab32863b2ac0a702",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "crew-settings-index": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/compact_settings.blood",
+      "packages/state/settings_pages.blood",
+      "packages/ui_app/compact_settings.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood"
+    ],
+    "checks": [
+      "packages/state/crew_hub_tests.blood#crew hub compact index separates device Audio and Shortcuts from the paired desktop list",
+      "packages/ui_app/crew_hub_tests.blood#crew hub compact desktop settings list routes Crews and the host-backed rows",
+      "packages/ui_app/crew_hub_tests.blood#crew hub compact device settings index routes Audio and keeps Shortcuts on the device page",
+      "tests/crews-browser.test.mjs#New crew remains unavailable when",
+      "tests/crews-browser.test.mjs#crews persist on the selected owner"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.crews.test.tsx": {
+        "digest": "3ce17b75bbb8bebdf0472bca4e958dbe854b7df5df46371d0e126c1e87bcb0dc",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "crew-settings-navigation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/compact_settings.blood",
+      "packages/state/settings_pages.blood",
+      "packages/ui_app/settings_content.blood",
+      "packages/ui_app/settings_view.blood"
+    ],
+    "checks": [
+      "packages/state/crew_hub_tests.blood#crew hub settings exposes Audio to PWA clients in the personal group",
+      "packages/state/crew_hub_tests.blood#crew hub settings hides desktop-machine pages from remote clients without management capabilities",
+      "packages/state/crew_hub_tests.blood#crew hub settings hides remote-only sections from settings search",
+      "packages/state/crew_hub_tests.blood#crew hub settings keeps Crews in the Agents group for remote clients",
+      "packages/state/crew_hub_tests.blood#crew hub settings lists host-backed remote pages in their desktop groups",
+      "packages/state/crew_hub_tests.blood#crew hub settings offers visible PWA shortcuts while keeping native shortcuts narrower",
+      "packages/state/crew_hub_tests.blood#crew hub settings titles remote-only pages through the catalog",
+      "packages/ui_app/crew_hub_tests.blood#crew hub remote browser settings keep host-backed destinations and hide machine-only pages",
+      "tests/crews-browser.test.mjs#New crew remains unavailable when",
+      "tests/crews-browser.test.mjs#crews persist on the selected owner"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/settingsNavigation.crews.test.tsx": {
+        "digest": "fa778fc168ad1dab558d6f31e703b1cfac64b5b34b1e4e021904b1aa01002664",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "crew-destination": {
+    "complete": true,
+    "features": ["discovery:crews"],
+    "implementation": [
+      "packages/ui_app/crew_page.blood",
+      "packages/ui_app/crew_page_view.blood",
+      "packages/ui_app/crew_templates.blood",
+      "packages/state/crew_page.blood",
+      "packages/state/crew_page_model.blood",
+      "packages/protocol/crew_page.blood",
+      "packages/state/discovery_catalog.blood",
+      "packages/ui_app/news.blood"
+    ],
+    "checks": [
+      "tests/crews-browser.test.mjs#New crew remains unavailable when",
+      "tests/crews-browser.test.mjs#crews persist on the selected owner",
+      "packages/ui_app/news_actions_tests.blood#discovery settings actions"
+    ]
+  },
+  "crew-roster-integration": {
+    "complete": false,
+    "features": ["component:crew"],
+    "implementation": [
+      "packages/ui_app/crew_page.blood",
+      "packages/ui_app/crew_page_view.blood",
+      "packages/ui_app/crew_templates.blood",
+      "packages/state/crew_page.blood",
+      "packages/state/crew_page_model.blood",
+      "packages/protocol/crew_page.blood"
+    ],
+    "checks": [
+      "tests/crews-browser.test.mjs#New crew remains unavailable when",
+      "tests/crews-browser.test.mjs#crews persist on the selected owner",
+      "packages/ui_app/crew_page_tests.blood#crew templates attach",
+      "packages/state/crew_page_tests.blood#crew mutations cannot steal",
+      "packages/state/crew_page_tests.blood#leaving the crew editor"
+    ]
   }
 }

@@ -269,8 +269,40 @@ export async function reachSettingsDestination(page, destination, viewport) {
       .getByRole("textbox", { name: "Search settings", exact: true })
       .waitFor({ timeout: 7000 });
   }
-  if (!(await destination.isVisible())) {
-    await page.mouse.move(compact ? viewport.width * 0.6 : 120, viewport.height * 0.7);
-    await page.mouse.wheel(0, 1000);
+  if (await destination.isVisible()) return;
+  await page.mouse.move(compact ? viewport.width * 0.6 : 120, viewport.height * 0.7);
+  // A reused client can still be scrolled to the bottom of the previous
+  // Settings visit. The canvas only projects visible controls. Walk from
+  // the top, with overlap between viewport stops, until the end of the rail.
+  async function scroll(delta) {
+    await page.mouse.wheel(0, delta);
+    return page.evaluate(
+      async (width) => {
+        let previous,
+          unchanged = 0;
+        for (let frame = 0; frame < 60; frame++) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          const visible = [];
+          for (const node of document.querySelectorAll("button,[role=button]")) {
+            const box = node.getBoundingClientRect();
+            if (!box.height || box.x >= width || box.bottom <= 0 || box.y >= innerHeight) continue;
+            visible.push([node.ariaLabel, Math.round(box.y), Math.round(box.height)]);
+          }
+          const current = JSON.stringify(visible);
+          unchanged = current === previous ? unchanged + 1 : 0;
+          previous = current;
+          if (unchanged >= 3) return current;
+        }
+        throw Error("Settings controls did not settle after scrolling");
+      },
+      compact ? viewport.width : Math.min(350, viewport.width / 2),
+    );
+  }
+  const prior = await scroll(-10000);
+  const seen = new Set([prior]);
+  while (!(await destination.isVisible())) {
+    const next = await scroll(Math.max(100, viewport.height * 0.52));
+    if (seen.has(next)) break;
+    seen.add(next);
   }
 }

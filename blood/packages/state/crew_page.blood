@@ -1,0 +1,698 @@
+namespace state
+
+/// Crews settings controller. All host reads come from the authoritative
+/// Connection settings and every write is a receipt-fenced settings-write.
+@derive(Copy, Eq)
+pub enum CrewPageWriteKind { Save, Delete }
+
+pub struct CrewPageWrite {
+    pub token: u64
+    pub host: str
+    pub epoch: u64
+    pub client: str
+    pub kind: CrewPageWriteKind
+    pub crew_id: str
+    pub generation: u64
+}
+
+
+/// One role model picker choice from the shared model menu.
+pub struct CrewPageRolePick {
+    pub role_id: str
+    pub agent_kind: str
+    pub model: str
+    pub runtime_variant: str = ""
+}
+
+pub struct CrewPageEditor {
+    pub draft: protocol.CrewPolicySaved
+    pub original_id: str = ""
+    pub editing_role_id: str = ""
+    pub info_open: bool = false
+    pub saving: bool = false
+    pub save_failed: bool = false
+    pub pending_token: u64 = 0
+}
+
+pub struct CrewPageState {
+    pub active: bool = false
+    pub host: str = ""
+    pub endpoint:str=""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub remote: bool = false
+    pub settings_raw: str = ""
+    pub crews: Vec<protocol.CrewPolicySaved> = []
+    pub crews_present: bool = false
+    pub editor: Option<CrewPageEditor> = .None
+    pub picker: str = ""
+    pub picker_role_id: str = ""
+    pub picker_fallback_index: u64 = 0
+    pub template_role_id: str = ""
+    pub new_menu_open: bool = false
+    pub delete_id: str = ""
+    pub writes: Vec<CrewPageWrite> = []
+    pub next_generation: u64 = 0
+    pub notice_failed: bool = false
+    pub add_allowed: bool = false
+}
+
+pub fn CrewPageState.new() -> CrewPageState { CrewPageState {} }
+
+/// A fresh connection may reuse another owner's token. Only this endpoint
+/// and client can retire a queued mutation or drop its obsolete receipt.
+fn retire_crew_write(mut c:Connection,token:u64,host:str,client:str,endpoint:str,epoch:u64) {
+    if token==0 || host!=c.host_id || client!=c.nonce || endpoint!=c.endpoint {return}
+    if epoch==c.epoch {let _=c.retract(token)} else {c.retire_epoch(token,epoch)}
+}
+
+pub fn CrewPageState.owns(s: CrewPageState, c: Connection) -> bool {
+    s.host == c.host_id && s.epoch == c.epoch && s.client == c.nonce && s.endpoint==c.endpoint
+}
+
+pub fn CrewPageState.ready(s: CrewPageState, c: Connection) -> bool {
+    s.active && c.phase==.Live && s.owns(c) && (!s.remote || s.crews_present) && c.permits("settings-write")
+}
+
+pub fn CrewPageState.sync_settings(mut s: CrewPageState, c: Connection) {
+    if s.settings_raw == c.settings { return }
+    s.settings_raw = c.settings.clone()
+    s.crews = protocol.crew_page_crews_from_settings(c.settings)
+    s.crews_present = protocol.crew_page_settings_has_crews(c.settings)
+}
+
+priv fn crp_editor_binding(draft: protocol.CrewPolicySaved) -> protocol.CrewPolicyBinding {
+    let binding = protocol.CrewPolicyBinding {
+        version: protocol.CREW_POLICY_LEGACY_VERSION,
+        crew_id: .Some(draft.id.clone()),
+        name: if draft.name.is_empty() { .None } else { .Some(draft.name.clone()) },
+        policy: draft.policy.clone(), roles: draft.roles.clone()
+    }
+    protocol.crew_policy_pin_version(binding)
+}
+
+priv fn crp_unlock_token(mut s: CrewPageState, token: u64) {
+    if token == 0 { return }
+    let current = s.editor.clone()
+    let .Some(editor) = current else { return }
+    if editor.pending_token == token {
+        editor.saving = false
+        editor.pending_token = 0
+        s.editor = .Some(editor)
+    }
+}
+
+priv fn crp_copy_selection(value: protocol.CrewPolicySelection) -> protocol.CrewPolicySelection {
+    value.clone()
+}
+
+pub fn CrewPageState.consume_writes(mut s: CrewPageState, mut c: Connection) {
+    if !s.owns(c) {return}
+    let i = 0u64
+    while i < s.writes.len() {
+        let write = s.writes[i].clone()
+        let reply_opt = c.receipt(write.token)
+        let .Some(reply) = reply_opt else { i += 1; continue }
+        let _ = s.writes.try_remove(i)
+        if write.host != s.host || write.epoch != s.epoch || write.client != s.client ||
+            write.host != c.host_id || write.epoch != c.epoch || write.client != c.nonce {
+            crp_unlock_token(mut s, write.token)
+            continue
+        }
+        let mut_ok = reply.ok()
+        if mut_ok {
+            let published: Option<()> = try c.publish_settings("settings-write", reply.data)
+            if published is .Some(_) {
+                s.sync_settings(c)
+                match write.kind {
+                    .Save => {
+                        let found = s.crews.any { crew => crew.id == write.crew_id }
+                        mut_ok = found
+                    }
+                    .Delete => {
+                        let found = s.crews.any { crew => crew.id == write.crew_id }
+                        mut_ok = !found
+                    }
+                }
+            } else { mut_ok = false }
+        }
+        match write.kind {
+            .Save => {
+                let current = s.editor.clone()
+                let editor_opt = current
+                if editor_opt is .Some(_) {
+                    let .Some(editor) = s.editor.clone() else { continue }
+                    if editor.pending_token == write.token {
+                        editor.saving = false
+                        editor.pending_token = 0
+                        if mut_ok {
+                            s.editor = .None
+                            s.picker = ""
+                            s.picker_role_id = ""
+                            s.picker_fallback_index = 0
+                            s.template_role_id = ""
+                            s.delete_id = ""
+                        } else {
+                            editor.save_failed = true
+                            s.editor = .Some(editor)
+                        }
+                    }
+                }
+            }
+            .Delete => {
+                if !mut_ok { s.notice_failed = true }
+            }
+        }
+    }
+}
+
+pub fn CrewPageState.activate(mut s: CrewPageState, mut c: Connection, remote: bool) {
+    s.active = true
+    s.bind(mut c, remote)
+}
+
+pub fn CrewPageState.bind(mut s: CrewPageState, mut c: Connection, remote: bool) {
+    if !s.owns(c) {
+        let host_changed = s.host != c.host_id || s.client != c.nonce || s.endpoint!=c.endpoint
+        for write in s.writes {
+            retire_crew_write(mut c,write.token,write.host,write.client,s.endpoint,write.epoch)
+        }
+        s.writes.clear()
+        if host_changed {
+            s.editor = .None
+            s.picker = ""
+            s.picker_role_id = ""
+            s.picker_fallback_index = 0
+            s.template_role_id = ""
+            s.new_menu_open = false
+            s.delete_id = ""
+        } else if s.editor is .Some(_) {
+            let .Some(editor) = s.editor.clone() else { return }
+            editor.saving = false
+            editor.pending_token = 0
+            editor.save_failed = false
+            s.editor = .Some(editor)
+        }
+        s.notice_failed = false
+        s.host = c.host_id.clone()
+        s.endpoint=c.endpoint.clone()
+        s.epoch = c.epoch
+        s.client = c.nonce.clone()
+        s.settings_raw = ""
+    }
+    s.remote = remote
+    s.sync_settings(c)
+    s.consume_writes(mut c)
+    s.add_allowed = s.can_add(c)
+}
+
+pub fn CrewPageState.update(mut s: CrewPageState, mut c: Connection, remote: bool) {
+    if !s.active { return }
+    s.bind(mut c, remote)
+}
+
+pub fn CrewPageState.leave(mut s: CrewPageState, mut c: Connection) {
+    for write in s.writes {
+        retire_crew_write(mut c,write.token,write.host,write.client,s.endpoint,write.epoch)
+    }
+    s.writes.clear()
+    s.editor = .None
+    s.picker = ""
+    s.picker_role_id = ""
+    s.picker_fallback_index = 0
+    s.template_role_id = ""
+    s.new_menu_open = false
+    s.delete_id = ""
+    s.notice_failed = false
+    s.add_allowed = false
+    s.active = false
+}
+
+pub fn CrewPageState.editor_valid(s: CrewPageState) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    protocol.crew_page_prepare_saved(editor.draft).is_some()
+}
+
+pub fn CrewPageState.waiting_for_host(s: CrewPageState, c: Connection) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    editor.saving && s.ready(c)
+}
+
+pub fn CrewPageState.save_enabled(s: CrewPageState, c: Connection) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    !editor.saving && s.ready(c) && protocol.crew_page_prepare_saved(editor.draft).is_some()
+}
+
+pub fn CrewPageState.can_add(s: CrewPageState, c: Connection) -> bool {
+    if !s.ready(c) || s.crews.len() >= protocol.CREW_PAGE_MAX_SAVED { return false }
+    let lead = crew_page_default_lead(c)
+    let .Some(found) = lead else { return false }
+    crew_page_default_helper(c, found).is_some()
+}
+
+fn crp_existing_ids(s: CrewPageState) -> Vec<str> {
+    let ids: Vec<str> = []
+    for crew in s.crews { ids.push(crew.id.clone()) }
+    move ids
+}
+
+pub fn CrewPageState.open_edit(mut s: CrewPageState, id: str) -> bool {
+    for crew in s.crews.clone() {
+        if crew.id != id { continue }
+        let editor = CrewPageEditor { draft: crew.clone(), original_id: crew.id.clone() }
+        s.editor = .Some(editor)
+        s.picker = ""
+        s.template_role_id = ""
+        s.new_menu_open = false
+        return true
+    }
+    false
+}
+
+pub fn CrewPageState.open_template(mut s: CrewPageState, c: Connection, template_id: str, catalog: Catalog, now_ms: u64) -> bool {
+    if !s.can_add(c) { return false }
+    let lead = crew_page_default_lead(c)
+    let .Some(lead_selection) = lead else { return false }
+    let helper = crew_page_default_helper(c, lead_selection)
+    let .Some(helper_selection) = helper else { return false }
+    let options = crew_page_helper_options(c)
+    let templates = protocol.crew_policy_templates()
+    let .Some(template_index) = templates.find_index { entry => entry.id == template_id } else { return false }
+    let template = templates[template_index]
+    let mut_other: Option<protocol.CrewPolicySelection> = .None
+    for provider in options.providers.clone() {
+        if provider.kind == helper_selection.agent_kind { continue }
+        let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+        let .Some(list) = models else { continue }
+        if list.is_empty() { continue }
+        let picked = options.selection_for(provider.kind, list[0].id, .Exact, provider.runtime_variant)
+        if picked is .Some(value) {
+            mut_other = .Some(value)
+            break
+        }
+    }
+    let other = mut_other.clone()
+    let role_templates = crew_policy_ready_role_templates(catalog)
+    let roles: Vec<protocol.CrewPolicyRole> = []
+    for entry in template.roles {
+        let .Some(role_index) = role_templates.find_index { candidate => candidate.id == entry.role_id } else { continue }
+        let role_template = role_templates[role_index]
+        let selection = if role_template.no_edits && other is .Some(value) { crp_copy_selection(value) } else { crp_copy_selection(helper_selection) }
+        roles.push(protocol.crew_policy_role_from_template(role_template, selection, entry.parallel))
+    }
+    if roles.is_empty() { return false }
+    let binding = protocol.crew_policy_pin_version(protocol.CrewPolicyBinding {
+        version: protocol.CREW_POLICY_LEGACY_VERSION, policy: template.policy.clone(), roles: roles.clone()
+    })
+    let name = catalog.text(template.name).to_owned()
+    let seed = "${name}|${protocol.crew_policy_binding_json(binding)}|${protocol.crew_policy_selection_json(lead_selection)}|$now_ms|${s.crews.len()}"
+    let id = protocol.crew_page_unique_crew_id(crp_existing_ids(s), seed)
+    let draft = crew_policy_save_as_new(name, binding, lead_selection, id, now_ms)
+    let editor = CrewPageEditor { draft: draft, original_id: "" }
+    s.editor = .Some(editor)
+    s.picker = ""
+    s.template_role_id = ""
+    s.new_menu_open = false
+    s.delete_id = ""
+    s.notice_failed = false
+    true
+}
+
+pub fn CrewPageState.duplicate(mut s: CrewPageState, c: Connection, id: str, now_ms: u64) -> bool {
+    if !s.ready(c) || s.crews.len() >= protocol.CREW_PAGE_MAX_SAVED { return false }
+    let .Some(original_index) = s.crews.find_index { crew => crew.id == id } else { return false }
+    let original = s.crews[original_index]
+    let .Some(binding) = protocol.crew_policy_binding_from_saved(original) else { return false }
+    let name = protocol.crew_page_duplicate_name(original.name)
+    let seed = "${name}|${protocol.crew_policy_binding_json(binding)}|${protocol.crew_policy_selection_json(original.lead)}|$now_ms|${s.crews.len()}"
+    let new_id = protocol.crew_page_unique_crew_id(crp_existing_ids(s), seed)
+    let draft = crew_policy_save_as_new(name, binding, original.lead, new_id, now_ms)
+    let editor = CrewPageEditor { draft: draft, original_id: "" }
+    s.editor = .Some(editor)
+    s.picker = ""
+    s.template_role_id = ""
+    s.new_menu_open = false
+    s.delete_id = ""
+    s.notice_failed = false
+    true
+}
+
+pub fn CrewPageState.save(mut s: CrewPageState, mut c: Connection, now_ms: u64) -> bool {
+    if !s.ready(c) { return false }
+    if !s.writes.is_empty() { return false }
+    let .Some(editor) = s.editor.clone() else { return false }
+    if editor.saving { return false }
+    let .Some(prepared) = protocol.crew_page_prepare_saved(editor.draft) else {
+        let failed = editor.clone()
+        failed.save_failed = true
+        s.editor = .Some(failed)
+        return false
+    }
+    let saved = prepared.clone()
+    saved.updated_at = .Some(now_ms)
+    let next: Vec<protocol.CrewPolicySaved> = []
+    let found = false
+    for crew in s.crews.clone() {
+        if crew.id != saved.id { next.push(crew.clone()); continue }
+        found = true
+        if saved.favorite is .None { saved.favorite = crew.favorite }
+        if saved.last_used_at is .None { saved.last_used_at = crew.last_used_at }
+        next.push(saved.clone())
+    }
+    if !found {
+        if next.len() >= protocol.CREW_PAGE_MAX_SAVED { return false }
+        next.push(saved.clone())
+    }
+    let body = "{\"crews\":${protocol.crew_page_crews_json(next)}}"
+    let token_opt: Option<u64> = try c.request_json("settings-write", Command { body })
+    let .Some(token) = token_opt else {
+        let failed = editor.clone()
+        failed.save_failed = true
+        s.editor = .Some(failed)
+        return false
+    }
+    let next_editor = editor.clone()
+    next_editor.draft = saved.clone()
+    next_editor.saving = true
+    next_editor.save_failed = false
+    next_editor.pending_token = token
+    s.editor = .Some(next_editor)
+    s.next_generation += 1
+    let write = CrewPageWrite {
+        token, host: c.host_id.clone(), epoch: c.epoch, client: c.nonce.clone(),
+        kind: CrewPageWriteKind.Save, crew_id: saved.id.clone(), generation: s.next_generation
+    }
+    s.writes.push(write)
+    true
+}
+
+pub fn CrewPageState.close_editor(mut s: CrewPageState, mut c: Connection) -> bool {
+    if s.editor is .None { return false }
+    if s.waiting_for_host(c) { return false }
+    let .Some(editor) = s.editor.clone() else { return false }
+    if editor.pending_token != 0 {
+        let token = editor.pending_token
+        retire_crew_write(mut c,token,s.host,s.client,s.endpoint,s.epoch)
+        let i = 0u64
+        while i < s.writes.len() {
+            if s.writes[i].token == token { let _ = s.writes.try_remove(i) } else { i += 1 }
+        }
+    }
+    s.editor = .None
+    s.picker = ""
+    s.picker_role_id = ""
+    s.picker_fallback_index = 0
+    s.template_role_id = ""
+    return true
+}
+
+pub fn CrewPageState.ask_delete(mut s: CrewPageState, id: str) -> bool {
+    for crew in s.crews {
+        if crew.id == id {
+            s.delete_id = id.clone()
+            s.notice_failed = false
+            return true
+        }
+    }
+    false
+}
+
+pub fn CrewPageState.cancel_delete(mut s: CrewPageState) {
+    s.delete_id = ""
+}
+
+pub fn CrewPageState.confirm_delete(mut s: CrewPageState, mut c: Connection) -> bool {
+    if s.delete_id.is_empty() { return false }
+    let id = std.mem.replace(mut s.delete_id, "")
+    if !s.ready(c) { s.notice_failed = true; return false }
+    if !s.writes.is_empty() { return false }
+    let next: Vec<protocol.CrewPolicySaved> = []
+    let found = false
+    for crew in s.crews.clone() {
+        if crew.id == id { found = true; continue }
+        next.push(crew.clone())
+    }
+    if !found { return false }
+    let body = "{\"crews\":${protocol.crew_page_crews_json(next)}}"
+    let token_opt: Option<u64> = try c.request_json("settings-write", Command { body })
+    let .Some(token) = token_opt else { s.notice_failed = true; return false }
+    s.next_generation += 1
+    s.writes.push(CrewPageWrite {
+        token, host: c.host_id.clone(), epoch: c.epoch, client: c.nonce.clone(),
+        kind: CrewPageWriteKind.Delete, crew_id: id.clone(), generation: s.next_generation
+    })
+    s.notice_failed = false
+    true
+}
+
+pub fn CrewPageState.close_picker(mut s: CrewPageState) {
+    s.picker = ""
+    s.picker_role_id = ""
+    s.picker_fallback_index = 0
+    s.template_role_id = ""
+}
+
+pub fn CrewPageState.toggle_new_menu(mut s: CrewPageState) {
+    s.new_menu_open = !s.new_menu_open
+}
+
+pub fn CrewPageState.close_new_menu(mut s: CrewPageState) {
+    s.new_menu_open = false
+}
+
+pub fn CrewPageState.editor_toggle_role_details(mut s: CrewPageState, role_id: str) {
+    let .Some(editor) = s.editor.clone() else { return }
+    if editor.editing_role_id == role_id { editor.editing_role_id = "" } else { editor.editing_role_id = role_id.clone() }
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_toggle_info(mut s: CrewPageState) {
+    let .Some(editor) = s.editor.clone() else { return }
+    editor.info_open = !editor.info_open
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_set_name(mut s: CrewPageState, value: str) {
+    let .Some(editor) = s.editor.clone() else { return }
+    editor.draft.name = protocol.crew_page_truncate_utf16(value, protocol.CREW_POLICY_NAME_MAX)
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_set_policy(mut s: CrewPageState, value: str) {
+    if !protocol.crew_policy_policy_valid(value) { return }
+    let .Some(editor) = s.editor.clone() else { return }
+    editor.draft.policy = value.clone()
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_set_lead(mut s: CrewPageState, value: protocol.CrewPolicySelection) {
+    let .Some(editor) = s.editor.clone() else { return }
+    editor.draft.lead = value.clone()
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+priv fn crp_role_index(editor: CrewPageEditor, role_id: str) -> Option<u64> {
+    editor.draft.roles.find_index { role => role.id == role_id }
+}
+
+pub fn CrewPageState.editor_role_label(mut s: CrewPageState, role_id: str, value: str) {
+    let .Some(editor) = s.editor.clone() else { return }
+    let .Some(index) = crp_role_index(editor, role_id) else { return }
+    editor.draft.roles[index].label = protocol.crew_page_truncate_utf16(value, protocol.CREW_POLICY_ROLE_LABEL_MAX)
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_role_brief(mut s: CrewPageState, role_id: str, value: str) {
+    let .Some(editor) = s.editor.clone() else { return }
+    let .Some(index) = crp_role_index(editor, role_id) else { return }
+    editor.draft.roles[index].brief = .Some(protocol.crew_page_truncate_utf16(value, protocol.CREW_POLICY_ROLE_BRIEF_MAX))
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_role_no_edits(mut s: CrewPageState, role_id: str, value: bool) {
+    let .Some(editor) = s.editor.clone() else { return }
+    let .Some(index) = crp_role_index(editor, role_id) else { return }
+    editor.draft.roles[index].no_edits = value
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_role_parallel(mut s: CrewPageState, role_id: str, count: u64) {
+    if count < 1 || count > protocol.CREW_POLICY_MAX_PARALLEL { return }
+    let .Some(editor) = s.editor.clone() else { return }
+    let .Some(index) = crp_role_index(editor, role_id) else { return }
+    editor.draft.roles[index].parallel = .Some(count)
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_role_detach(mut s: CrewPageState, role_id: str) {
+    let .Some(editor) = s.editor.clone() else { return }
+    let next = crew_policy_remove_role(crp_editor_binding(editor.draft), role_id)
+    if next.roles.len() == editor.draft.roles.len() { return }
+    editor.draft.roles = next.roles
+    if editor.editing_role_id == role_id { editor.editing_role_id = "" }
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_role_apply_template(mut s: CrewPageState, role_id: str, template: protocol.CrewPolicyRoleTemplate) -> Option<str> {
+    let .Some(editor) = s.editor.clone() else { return .None }
+    let .Some(index) = crp_role_index(editor, role_id) else { return .None }
+    for i in 0..editor.draft.roles.len() {
+        if i != index && editor.draft.roles[i].id == template.id { return .None }
+    }
+    let role = editor.draft.roles[index].clone()
+    let next = protocol.CrewPolicyRole {
+        id: template.id.clone(), label: template.label.clone(), brief: template.brief.clone(),
+        no_edits: template.no_edits, selection: role.selection.clone(),
+        fallbacks: role.fallbacks.clone(), parallel: role.parallel
+    }
+    editor.draft.roles[index] = next
+    if editor.editing_role_id == role_id { editor.editing_role_id = template.id.clone() }
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    .Some(template.id.clone())
+}
+
+pub fn CrewPageState.editor_role_add(mut s: CrewPageState, c: Connection, role_templates: Vec<protocol.CrewPolicyRoleTemplate>, agent_kind: str, model: str, runtime_variant: str, intent: CrewPickIntent) -> bool {
+    if s.waiting_for_host(c) { return false }
+    let .Some(editor) = s.editor.clone() else { return false }
+    let options = crew_page_helper_options(c)
+    let picked = crew_page_helper_selection(options, agent_kind, model, intent, runtime_variant)
+    let .Some(selection) = picked else { return false }
+    let result = crew_policy_add_role(crp_editor_binding(editor.draft), role_templates, selection)
+    if result.binding.roles.len() <= editor.draft.roles.len() { return false }
+    editor.draft.roles = result.binding.roles
+    if result.role_id is .Some(id) { editor.editing_role_id = id.clone() }
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    s.close_picker()
+    true
+}
+
+pub fn CrewPageState.editor_fallback_add(mut s: CrewPageState, c: Connection, role_id: str) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    let .Some(index) = crp_role_index(editor, role_id) else { return false }
+    let role = editor.draft.roles[index].clone()
+    if role.fallbacks.len() >= protocol.CREW_POLICY_MAX_FALLBACKS { return false }
+    let options = crew_page_helper_options(c)
+    let chosen: Option<protocol.CrewPolicySelection> = .None
+    for pi in 0..options.providers.len() {
+        let provider = options.providers[pi].clone()
+        let mut_unavailable = false
+        if role.selection.agent_kind == provider.kind &&
+            (role.selection.runtime_variant is .None || role.selection.runtime_variant == .Some(provider.runtime_variant.clone())) {
+            mut_unavailable = true
+        }
+        for fi in 0..role.fallbacks.len() {
+            let fallback = role.fallbacks[fi]
+            if fallback.agent_kind == provider.kind &&
+                (fallback.runtime_variant is .None || fallback.runtime_variant == .Some(provider.runtime_variant.clone())) {
+                mut_unavailable = true
+            }
+        }
+        if mut_unavailable { continue }
+        let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+        let .Some(list) = models else { continue }
+        if list.is_empty() { continue }
+        let picked = crew_page_helper_selection(options, provider.kind, list[0].id, .Exact, provider.runtime_variant)
+        if picked is .Some(value) {
+            chosen = .Some(value)
+            break
+        }
+    }
+    let .Some(selection) = chosen else { return false }
+    editor.draft.roles[index].fallbacks.push(selection)
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    true
+}
+
+pub fn CrewPageState.editor_fallback_remove(mut s: CrewPageState, role_id: str, index: u64) {
+    let .Some(editor) = s.editor.clone() else { return }
+    let .Some(role_index) = crp_role_index(editor, role_id) else { return }
+    if index >= editor.draft.roles[role_index].fallbacks.len() { return }
+    let _ = editor.draft.roles[role_index].fallbacks.try_remove(index)
+    editor.save_failed = false
+    s.editor = .Some(editor)
+}
+
+pub fn CrewPageState.editor_fallback_select(mut s: CrewPageState, c: Connection, role_id: str, index: u64, agent_kind: str, model: str, runtime_variant: str, intent: CrewPickIntent) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    let .Some(role_index) = crp_role_index(editor, role_id) else { return false }
+    if index >= editor.draft.roles[role_index].fallbacks.len() { return false }
+    let options = crew_page_helper_options(c)
+    let picked = crew_page_helper_selection(options, agent_kind, model, intent, runtime_variant)
+    let .Some(selection) = picked else { return false }
+    editor.draft.roles[role_index].fallbacks[index] = selection
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    s.close_picker()
+    true
+}
+
+pub fn CrewPageState.editor_role_pick_model(mut s: CrewPageState, c: Connection, pick: CrewPageRolePick, intent: CrewPickIntent) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    let .Some(index) = crp_role_index(editor, pick.role_id) else { return false }
+    let current = editor.draft.roles[index].selection.clone()
+    let options = crew_page_helper_options(c)
+    let providers = options.providers_for(current)
+    let edit = CrewPolicyMemberEdit {
+        kind: "model", model: pick.model.clone(), selection_intent: if intent == .Family { "family" } else { "exact" },
+        value: "", fast_value: false
+    }
+    let picked = crew_page_edit_member(providers, current, edit, pick.agent_kind, pick.runtime_variant)
+    let .Some(selection) = picked else { return false }
+    editor.draft.roles[index].selection = selection
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    s.close_picker()
+    true
+}
+
+pub fn CrewPageState.editor_role_edit_axis(mut s: CrewPageState, c: Connection, role_id: str, edit: CrewPolicyMemberEdit) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    let .Some(index) = crp_role_index(editor, role_id) else { return false }
+    let current = editor.draft.roles[index].selection.clone()
+    let options = crew_page_helper_options(c)
+    let providers = options.providers_for(current)
+    let runtime = if current.runtime_variant is .Some(value) { value.clone() } else { "" }
+    let picked = crew_page_edit_member(providers, current, edit, current.agent_kind, runtime)
+    let .Some(selection) = picked else { return false }
+    editor.draft.roles[index].selection = selection
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    true
+}
+
+pub fn CrewPageState.editor_lead_pick_model(mut s: CrewPageState, c: Connection, agent_kind: str, model: str, runtime_variant: str, intent: CrewPickIntent) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    let current = editor.draft.lead.clone()
+    let providers = crew_page_lead_providers(c, .Some(current.clone()))
+    let picked = crew_page_pick_lead_model(providers, current, agent_kind, model, runtime_variant, intent)
+    let .Some(selection) = picked else { return false }
+    editor.draft.lead = selection
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    s.close_picker()
+    true
+}
+
+pub fn CrewPageState.editor_lead_edit_axis(mut s: CrewPageState, c: Connection, edit: CrewPolicyMemberEdit) -> bool {
+    let .Some(editor) = s.editor.clone() else { return false }
+    let current = editor.draft.lead.clone()
+    let providers = crew_page_lead_providers(c, .Some(current.clone()))
+    let runtime = if current.runtime_variant is .Some(value) { value.clone() } else { "" }
+    let picked = crew_page_edit_member(providers, current, edit, current.agent_kind, runtime)
+    let .Some(selection) = picked else { return false }
+    editor.draft.lead = selection
+    editor.save_failed = false
+    s.editor = .Some(editor)
+    true
+}

@@ -161,6 +161,12 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
 pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if mods==0 && (code==63232 || code==63233 || code==63273 || code==63275) &&
+        s.model.crew_template_focused(s.surface.win.focused()) {
+        s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.Mods {}})
+        invalidate_frame(mut s)
+        return true
+    }
     if s.model.requests.panel.visible() && mods==0 && !s.model.requests.panel.plan.open {
         let focused=s.surface.win.focused()
         let role=s.model.request_role(focused)

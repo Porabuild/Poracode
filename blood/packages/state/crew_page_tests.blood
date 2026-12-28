@@ -1,0 +1,605 @@
+namespace state
+
+priv fn crpt_fixture(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn crpt_contract() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+priv fn crpt_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, crpt_fixture(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "crew-test"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 2000000000000i64
+    c.contract = .Some(protocol.Schema.load(crpt_contract()?)?)
+    move c
+}
+
+priv fn crpt_settings_response(crews_json: str, hidden_json: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = crpt_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let with_hidden = response.replace("\"hiddenModels\": {}", "\"hiddenModels\": $hidden_json")
+    with_hidden.replace("\"settings\": {", "\"settings\": {\"crews\":$crews_json,")
+}
+
+priv fn crpt_apply_settings(mut c: Connection, crews_json: str, hidden_json: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let response = crpt_settings_response(crews_json, hidden_json)?
+    c.publish_settings("settings-read", response)?
+    c.model_revision += 1
+}
+
+priv fn crpt_agent(kind: str, label: str, models: str, auth: str, extras: str) -> Agent
+    fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":${std.json.encode(auth)},\"envKind\":\"posix\",\"capabilities\":{\"models\":$models,\"efforts\":[\"low\",\"high\"],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"mcpScope\":{\"gui\":\"launch\",\"terminal\":\"none\"},\"settingDefs\":[]$extras}}"
+    let parsed = agent(std.json.Cursor.new(raw))?
+    move parsed
+}
+
+priv fn crpt_models(ids: Vec<str>) -> str {
+    let out = "["
+    for i in 0..ids.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${std.json.encode(ids[i])},\"label\":${std.json.encode(ids[i])}}")
+    }
+    out.push("]")
+    move out
+}
+
+priv fn crpt_four_providers(mut c: Connection, extra_models: str)
+    fails { std.json.Bad, protocol.Rejection } {
+    c.providers.push(crpt_agent("alpha", "Alpha", "[{\"id\":\"alpha-model\",\"label\":\"Alpha Model\"}$extra_models]", "authenticated", "")?)
+    c.providers.push(crpt_agent("beta", "Beta", "[{\"id\":\"beta-model\",\"label\":\"Beta Model\"}]", "authenticated", "")?)
+    c.providers.push(crpt_agent("gamma", "Gamma", "[{\"id\":\"gamma-model\",\"label\":\"Gamma Model\"}]", "authenticated", "")?)
+    c.providers.push(crpt_agent("delta", "Delta", "[{\"id\":\"delta-model\",\"label\":\"Delta Model\"}]", "authenticated", "")?)
+    c.refresh_picker()?
+}
+
+priv fn crpt_crew(id: str, name: str) -> protocol.CrewPolicySaved {
+    protocol.CrewPolicySaved {
+        id: id.clone(), name: name.clone(), lead: protocol.CrewPolicySelection { agent_kind: "alpha", model: "alpha-model", effort: .Some("low") },
+        roles: [protocol.CrewPolicyRole {
+            id: "sidekick", label: "Sidekick",
+            selection: protocol.CrewPolicySelection { agent_kind: "alpha", model: "alpha-model", effort: .Some("low") }
+        }],
+        policy: "crew-only", updated_at: .Some(1)
+    }
+}
+
+priv fn crpt_hidden_model_ids(providers: Vec<CrewPolicyMenuProvider>, kind: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for provider in providers {
+        if provider.kind != kind { continue }
+        let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+        let .Some(list) = models else { continue }
+        for model in list { ids.push(model.id.clone()) }
+    }
+    move ids
+}
+
+test "crew page lead visibility hides models re-admits current lead and skips fully hidden providers" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    provide { std.sys.Host } { crpt_four_providers(mut c, ",{\"id\":\"alpha-5\",\"label\":\"Alpha Five\"},{\"id\":\"alpha-hidden\",\"label\":\"Alpha Hidden\"}")? }
+    provide { std.sys.Host } { crpt_apply_settings(mut c, "[]", "{\"alpha\":[\"alpha-hidden\"]}")? }
+    let visible = crew_page_lead_providers(c, .None)
+    assert crpt_hidden_model_ids(visible, "alpha") == ["alpha-model", "alpha-5"]
+    let current = protocol.CrewPolicySelection { agent_kind: "alpha", model: "alpha-hidden", effort: .Some("low") }
+    let readmitted = crew_page_lead_providers(c, .Some(current))
+    assert crpt_hidden_model_ids(readmitted, "alpha") == ["alpha-model", "alpha-5", "alpha-hidden"]
+    let lead = crew_page_default_lead(c)
+    let .Some(chosen) = lead else { assert false; return }
+    assert chosen.agent_kind == "alpha" && chosen.model == "alpha-model" && chosen.effort == .Some("low")
+
+    let hidden_all = provide { std.sys.Host } { crpt_settings_response("[]", "{\"alpha\":[\"alpha-model\",\"alpha-5\",\"alpha-hidden\"]}")? }
+    c.publish_settings("settings-read", hidden_all)?
+    let skipped = crew_page_default_lead(c)
+    let .Some(beta) = skipped else { assert false; return }
+    assert beta.agent_kind == "beta" && beta.model == "beta-model"
+
+    let defaults = provide { std.sys.Host } { crpt_connection()? }
+    defaults.providers.push(crpt_agent("alpha", "Alpha", "[{\"id\":\"alpha-model\",\"label\":\"Alpha Model\"},{\"id\":\"alpha-retired\",\"label\":\"Alpha Retired\"}]", "authenticated", ",\"defaultHiddenModels\":[\"alpha-retired\"]")?)
+    provide { std.sys.Host } { crpt_apply_settings(mut defaults, "[]", "{}")? }
+    let retired = protocol.CrewPolicySelection { agent_kind: "alpha", model: "alpha-retired" }
+    assert crpt_hidden_model_ids(crew_page_lead_providers(defaults, .Some(retired)), "alpha") == ["alpha-model", "alpha-retired"]
+    assert crpt_hidden_model_ids(crew_page_lead_providers(defaults, .None), "alpha") == ["alpha-model"]
+
+    let no_helper = provide { std.sys.Host } { crpt_connection()? }
+    no_helper.providers.push(crpt_agent("alpha", "Alpha", "[{\"id\":\"alpha-model\",\"label\":\"Alpha Model\"}]", "signed-out", "")?)
+    provide { std.sys.Host } { crpt_apply_settings(mut no_helper, "[]", "{}")? }
+    let page = CrewPageState.new()
+    page.activate(mut no_helper, false)
+    let lead = crew_page_default_lead(no_helper)
+    let .Some(found) = lead else { assert false; return }
+    assert found.agent_kind == "alpha" && crew_page_default_helper(no_helper, found).is_none()
+    assert !page.can_add(no_helper)
+}
+
+test "crew page templates create valid crews duplicate with new ids and delete after host confirmation" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    provide { std.sys.Host } { crpt_four_providers(mut c, "")? }
+    provide { std.sys.Host } { crpt_apply_settings(mut c, "[]", "{}")? }
+    let page = CrewPageState.new()
+    page.activate(mut c, false)
+    assert page.can_add(c)
+    assert page.open_template(c, "review", Catalog.source(), 50)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.name == "Review board" && editor.draft.policy == "crew-only"
+    assert editor.draft.lead.agent_kind == "alpha" && editor.draft.lead.model == "alpha-model"
+    assert editor.draft.roles.len() == 2
+    assert editor.draft.roles[0].id == "reviewer" && editor.draft.roles[0].label == "Reviewer"
+    assert editor.draft.roles[0].no_edits && editor.draft.roles[0].parallel == .Some(2)
+    assert editor.draft.roles[0].selection.agent_kind == "alpha"
+    assert editor.draft.roles[1].id == "sidekick" && editor.draft.roles[1].selection.agent_kind == "beta"
+    assert editor.draft.roles[1].selection.model == "beta-model"
+    page.editor_set_name("Board v2")
+    page.editor_set_policy("crew-first")
+    assert page.crews.is_empty()
+    assert page.save(mut c, 100)
+    let .Some(save_req) = c.take() else { assert false; return }
+    assert save_req.operation == "settings-write" && save_req.path == "/api/settings"
+    let save_body = std.json.Cursor.new(save_req.body)
+    // The patch carries the saved crew list.
+    let list = save_body.field("crews")?
+    let .Some(first) = list.next_elem()? else { assert false; return }
+    assert first.field("name")?.as_str()? == "Board v2"
+    assert first.field("policy")?.as_str()? == "crew-first"
+    assert page.editor is .Some(_) && page.waiting_for_host(c)
+    assert !page.close_editor(mut c)
+    let response = provide { std.sys.Host } { crpt_settings_response(save_req_body_crews(save_req.body), "{}")? }
+    assert c.accept(save_req, 200, response, "")
+    page.update(mut c, false)
+    assert page.editor is .None && page.crews.len() == 1
+    let original = page.crews[0].clone()
+    assert original.name == "Board v2" && original.policy == "crew-first"
+    assert original.roles[0].id == "reviewer" && original.roles[0].parallel == .Some(2)
+    assert original.roles[1].id == "sidekick"
+    assert page.duplicate(c, original.id, 110)
+    let .Some(copy) = page.editor.clone() else { assert false; return }
+    assert copy.draft.name == "Board v2 copy" && copy.draft.id != original.id
+    assert page.crews.len() == 1
+    assert page.save(mut c, 120)
+    let .Some(copy_req) = c.take() else { assert false; return }
+    let copy_response = provide { std.sys.Host } { crpt_settings_response(save_req_body_crews(copy_req.body), "{}")? }
+    assert c.accept(copy_req, 200, copy_response, "")
+    page.update(mut c, false)
+    assert page.editor is .None && page.crews.len() == 2
+    let duplicate_id = page.crews[1].id.clone()
+    assert duplicate_id != original.id
+    assert page.ask_delete(duplicate_id)
+    assert page.confirm_delete(mut c)
+    let .Some(delete_req) = c.take() else { assert false; return }
+    assert delete_req.operation == "settings-write"
+    let delete_response = provide { std.sys.Host } { crpt_settings_response(save_req_body_crews(delete_req.body), "{}")? }
+    assert c.accept(delete_req, 200, delete_response, "")
+    page.update(mut c, false)
+    assert page.crews.len() == 1 && page.crews[0].id == original.id
+}
+
+priv fn save_req_body_crews(body: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(body)
+    let .Some(crews) = root.opt_field("crews")? else { return "[]" }
+    let bytes = crews.raw()?
+    std.text.from_utf8_slice(bytes) ?? "[]"
+}
+
+test "crew page save validates local drafts and keeps the draft open after refusal then retries" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    provide { std.sys.Host } { crpt_four_providers(mut c, "")? }
+    let crews = protocol.crew_page_crews_json([crpt_crew("crew-work", "Work")])
+    provide { std.sys.Host } { crpt_apply_settings(mut c, crews, "{}")? }
+    let page = CrewPageState.new()
+    page.activate(mut c, false)
+    assert page.open_edit("crew-work")
+    page.editor_set_name("   ")
+    assert !page.editor_valid() && !page.save_enabled(c)
+    assert !page.save(mut c, 100) && c.take().is_none()
+    page.editor_set_name("  Renamed crew  ")
+    assert page.editor_valid() && page.save_enabled(c)
+    assert page.save(mut c, 100)
+    let .Some(req) = c.take() else { assert false; return }
+    assert page.waiting_for_host(c) && !page.save_enabled(c)
+    assert c.accept(req, 500, "{\"error\":\"boom\"}", "")
+    page.update(mut c, false)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert !editor.saving && editor.save_failed && editor.draft.name == "Renamed crew"
+    assert page.crews[0].name == "Work" && page.save_enabled(c)
+    assert page.save(mut c, 110)
+    let .Some(retry) = c.take() else { assert false; return }
+    let response = provide { std.sys.Host } { crpt_settings_response(save_req_body_crews(retry.body), "{}")? }
+    assert c.accept(retry, 200, response, "")
+    page.update(mut c, false)
+    assert page.editor is .None && page.crews[0].name == "Renamed crew"
+    assert page.crews[0].updated_at == .Some(110)
+}
+
+test "crew page host drop releases a pending save and stale receipts never touch a closed editor" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    provide { std.sys.Host } { crpt_four_providers(mut c, "")? }
+    let crews = protocol.crew_page_crews_json([crpt_crew("crew-work", "Work")])
+    provide { std.sys.Host } { crpt_apply_settings(mut c, crews, "{}")? }
+    let page = CrewPageState.new()
+    page.activate(mut c, false)
+    assert page.open_edit("crew-work")
+    page.editor_set_name("Renamed")
+    assert page.save(mut c, 100)
+    let .Some(req) = c.take() else { assert false; return }
+    assert page.waiting_for_host(c) && !page.close_editor(mut c)
+    c.epoch += 1
+    page.update(mut c, false)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert !editor.saving && !page.waiting_for_host(c) && page.save_enabled(c)
+    assert page.close_editor(mut c) && page.editor is .None
+    let late = c.accept(req, 200, "{}", "")
+    assert !late
+    page.update(mut c, false)
+    assert page.editor is .None && page.crews[0].name == "Work"
+}
+
+test "crew page editor mutations add roles fallbacks and predefined role templates within limits" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    provide { std.sys.Host } { crpt_four_providers(mut c, "")? }
+    provide { std.sys.Host } { crpt_apply_settings(mut c, "[]", "{}")? }
+    let page = CrewPageState.new()
+    page.activate(mut c, false)
+    let catalog = Catalog.source()
+    let templates = crew_policy_ready_role_templates(catalog)
+    assert page.open_template(c, "blank", catalog, 10)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles.len() == 1 && editor.draft.roles[0].id == "helper"
+    assert editor.draft.roles[0].selection.agent_kind == "beta"
+    assert page.editor_role_add(c, templates, "alpha", "alpha-model", "", .Exact)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles.len() == 2 && editor.draft.roles[1].id == "builder"
+    assert editor.draft.roles[1].label == "Builder"
+    assert editor.draft.roles[1].selection.agent_kind == "alpha"
+    assert editor.draft.roles[1].selection.model == "alpha-model"
+    assert editor.draft.roles[1].selection.effort == .Some("low")
+    assert editor.editing_role_id == "builder"
+
+    assert page.editor_fallback_add(c, "helper")
+    assert page.editor_fallback_add(c, "helper")
+    assert page.editor_fallback_add(c, "helper")
+    assert !page.editor_fallback_add(c, "helper")
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles[0].fallbacks.len() == 3
+    assert editor.draft.roles[0].fallbacks[0].agent_kind == "alpha"
+    assert editor.draft.roles[0].fallbacks[1].agent_kind == "gamma"
+    assert editor.draft.roles[0].fallbacks[2].agent_kind == "delta"
+    page.editor_fallback_remove("helper", 1)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles[0].fallbacks.len() == 2
+
+    let designer = crew_policy_ready_role_template_of_id(templates, "designer")
+    let .Some(designer_template) = designer else { assert false; return }
+    let renamed = page.editor_role_apply_template("helper", designer_template)
+    assert renamed == .Some("designer")
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles[0].id == "designer" && editor.draft.roles[0].label == "Designer"
+    assert editor.draft.roles[0].selection.agent_kind == "beta"
+    assert editor.draft.roles[0].brief is .Some(_) && editor.draft.roles[0].fallbacks.len() == 2
+
+    page.editor_role_label("designer", "Code Reviewer")
+    page.editor_role_brief("designer", "Reviews changes")
+    page.editor_role_no_edits("designer", true)
+    page.editor_role_parallel("designer", 3)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles[0].label == "Code Reviewer" && editor.draft.roles[0].no_edits
+    assert editor.draft.roles[0].parallel == .Some(3)
+    assert editor.draft.roles[0].brief == .Some("Reviews changes")
+    page.editor_role_detach("designer")
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles.len() == 1 && editor.draft.roles[0].id == "builder"
+    page.editor_role_detach("builder")
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles.len() == 1
+}
+
+test "crew page model pickers keep hidden current selections editable and write host-confirmed saves" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    provide { std.sys.Host } { crpt_four_providers(mut c, ",{\"id\":\"alpha-5\",\"label\":\"Alpha Five\"},{\"id\":\"alpha-hidden\",\"label\":\"Alpha Hidden\"}")? }
+    let crew = protocol.CrewPolicySaved {
+        id: "crew-hidden", name: "Hidden",
+        lead: protocol.CrewPolicySelection { agent_kind: "alpha", model: "alpha-hidden", effort: .Some("low") },
+        roles: [protocol.CrewPolicyRole {
+            id: "sidekick", label: "Sidekick",
+            selection: protocol.CrewPolicySelection { agent_kind: "alpha", model: "alpha-hidden", effort: .Some("low") }
+        }],
+        policy: "crew-only", updated_at: .Some(1)
+    }
+    let crews = protocol.crew_page_crews_json([crew])
+    provide { std.sys.Host } { crpt_apply_settings(mut c, crews, "{\"alpha\":[\"alpha-hidden\"]}")? }
+    let page = CrewPageState.new()
+    page.activate(mut c, false)
+    assert page.open_edit("crew-hidden")
+    assert page.editor_lead_pick_model(c, "alpha", "alpha-5", "", .Exact)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.lead.model == "alpha-5" && editor.draft.lead.effort == .Some("low")
+    assert page.editor_role_pick_model(c, CrewPageRolePick { role_id: "sidekick", agent_kind: "beta", model: "beta-model" }, .Exact)
+    let .Some(editor) = page.editor.clone() else { assert false; return }
+    assert editor.draft.roles[0].selection.agent_kind == "beta"
+    assert editor.draft.roles[0].selection.model == "beta-model"
+    let designer_opt = crew_policy_ready_role_template_of_id(crew_policy_ready_role_templates(Catalog.source()), "designer")
+    let .Some(designer) = designer_opt else { assert false; return }
+    assert page.editor_role_apply_template("sidekick", designer).is_some()
+}
+
+priv fn crew_policy_ready_role_template_of_id(templates: Vec<protocol.CrewPolicyRoleTemplate>, id: str) -> Option<protocol.CrewPolicyRoleTemplate> {
+    let .Some(index) = templates.find_index { template => template.id == id } else { return .None }
+    .Some(templates[index].clone())
+}
+
+
+priv fn crpt_settings_with(crews_json: str, hidden_json: str, disabled_json: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let response = crpt_settings_response(crews_json, hidden_json)?
+    response.replace("\"disabledAgents\": []", "\"disabledAgents\": $disabled_json")
+}
+
+priv fn crpt_routing_agent(kind: str, label: str, model_id: str, model_label: str) -> Agent
+    fails { std.json.Bad, protocol.Rejection } {
+    let models = "[{\"id\":${std.json.encode(model_id)},\"label\":${std.json.encode(model_label)}}]"
+    crpt_agent(kind, label, models, "authenticated", "")?
+}
+
+priv fn crpt_routing_settings_reply(usage: str) -> str {
+    "{\"crossagentRoutingGuide\":\"\",\"crossagentRoutingOverrides\":[],\"crossagentSelectionUsage\":$usage,\"agentSelectionUsage\":[],\"favoriteModels\":[]}"
+}
+
+priv fn crpt_snapshot_body(epsilon_visible: bool, epsilon_paused: bool) -> str {
+    let epsilon_entry = "{\"provider\":\"epsilon\",\"label\":\"Epsilon Code\",\"execution\":\"one-shot\",\"rank\":1,\"source\":\"crossagent-usage\",\"usageCount\":4,\"model\":{\"id\":\"eps-3\",\"label\":\"EPS-3\"},\"reasoning\":\"max\",\"fast\":false,\"learnedTags\":[{\"tag\":\"mobile\",\"count\":4},{\"tag\":\"simulator\",\"count\":4}]}"
+    let beta_entry = "{\"provider\":\"beta\",\"label\":\"Beta Code\",\"execution\":\"structured\",\"rank\":${if epsilon_visible {2u64} else {1u64}},\"source\":\"favorite\",\"usageCount\":0,\"model\":{\"id\":\"beta-pro\",\"label\":\"BETA-PRO\"},\"reasoning\":\"high\",\"fast\":false,\"learnedTags\":[{\"tag\":\"frontend\",\"count\":3}]}"
+    let ranked = if epsilon_visible { "[$epsilon_entry,$beta_entry]" } else { "[$beta_entry]" }
+    let epsilon_provider = "{\"kind\":\"epsilon\",\"label\":\"Epsilon Code\",\"execution\":\"one-shot\",\"paused\":${if epsilon_paused { "true" } else { "false" }}}"
+    let beta_provider = "{\"kind\":\"beta\",\"label\":\"Beta Code\",\"execution\":\"structured\"}"
+    "{\"ranked\":$ranked,\"providers\":[$epsilon_provider,$beta_provider]}"
+}
+
+priv fn crpt_routing_open(mut c: Connection, usage: str) -> CrewRoutingState {
+    let routing = CrewRoutingState.new()
+    routing.activate(mut c, true)
+    let .Some(settings_req) = routing.take_local_request() else { return routing }
+    assert settings_req.name == "getCrossagentSettings"
+    assert routing.local_complete(mut c, settings_req.id, true, crpt_routing_settings_reply(usage))
+    move routing
+}
+
+test "crew page routing loads local settings and refreshes the snapshot when visibility changes" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    c.providers.push(provide { std.sys.Host } { crpt_routing_agent("epsilon", "Epsilon Code", "eps-3", "EPS-3")? })
+    c.providers.push(provide { std.sys.Host } { crpt_routing_agent("beta", "Beta Code", "beta-pro", "BETA-PRO")? })
+    let response = provide { std.sys.Host } { crpt_settings_with("[]", "{}", "[]")? }
+    c.publish_settings("settings-read", response)?
+    let usage = r#"[{"agentKind":"epsilon","modelId":"eps-3","effort":"max","fast":false,"count":4,"lastUsedAt":10}]"#
+    let routing = provide { std.sys.Host } { crpt_routing_open(mut c, usage) }
+    let .Some(snapshot_req) = routing.take_local_request() else { assert false; return }
+    assert snapshot_req.name == "getCrossagentRouting"
+    assert routing.snapshot_pending
+    assert routing.local_complete(mut c, snapshot_req.id, true, crpt_snapshot_body(true, false))
+    assert routing.snapshot_loaded && !routing.snapshot_pending
+    assert routing.snapshot.ranked.len() == 2 && routing.snapshot.providers.len() == 2
+    routing.update(mut c, true)
+    assert routing.take_local_request().is_none()
+    // Availability changes refresh the snapshot; the old reply is fenced.
+    let changed = provide { std.sys.Host } { crpt_settings_with("[]", "{}", "[\"epsilon\"]")? }
+    c.publish_settings("settings-read", changed)?
+    routing.update(mut c, true)
+    let .Some(refresh) = routing.take_local_request() else { assert false; return }
+    assert refresh.name == "getCrossagentRouting"
+    c.publish_settings("settings-read", changed)?
+    routing.update(mut c, true)
+    let .Some(latest) = routing.take_local_request() else { assert false; return }
+    assert latest.id > refresh.id
+    assert routing.local_complete(mut c, refresh.id, true, crpt_snapshot_body(true, false))
+    assert routing.snapshot.ranked.len() == 2
+    assert routing.local_complete(mut c, latest.id, true, crpt_snapshot_body(false, false))
+    assert routing.snapshot.ranked.len() == 1 && routing.snapshot.ranked[0].provider == "beta"
+    routing.deactivate(mut c)
+    assert !routing.active && !crew_routing_local_pending(routing)
+    assert !routing.local_complete(mut c, latest.id, true, "{}")
+}
+
+test "crew page routing filter writes settings with receipts and batches hide and show all" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    c.providers.push(provide { std.sys.Host } { crpt_routing_agent("epsilon", "Epsilon Code", "eps-3", "EPS-3")? })
+    c.providers.push(provide { std.sys.Host } { crpt_routing_agent("beta", "Beta Code", "beta-pro", "BETA-PRO")? })
+    let response = provide { std.sys.Host } { crpt_settings_with("[]", "{}", "[]")? }
+    c.publish_settings("settings-read", response)?
+    let routing = provide { std.sys.Host } { crpt_routing_open(mut c, "[]") }
+    let .Some(snapshot_req) = routing.take_local_request() else { assert false; return }
+    assert routing.local_complete(mut c, snapshot_req.id, true, crpt_snapshot_body(true, false))
+    let providers = crew_routing_filter_providers(routing, c)
+    let (visible, total) = crew_routing_filter_counts(providers)
+    assert visible == 2 && total == 2 && providers.len() == 2
+    assert providers[0].kind == "epsilon" && providers[0].state == "all" && providers[0].models.len() == 1
+
+    assert routing.toggle_provider(mut c, "epsilon", false)
+    assert !routing.toggle_provider(mut c, "epsilon", false)
+    let .Some(pause_req) = c.take() else { assert false; return }
+    assert pause_req.operation == "settings-write"
+    let pause_body = std.json.Cursor.new(pause_req.body)
+    assert pause_body.field("crossagentPausedProviders")?.decode<Vec<str>>()? == ["epsilon"]
+    let paused_response = provide { std.sys.Host } { crpt_settings_with("[]", "{}", "[]")? }
+    let paused_wire = paused_response.replace("\"disabledAgents\": []", "\"disabledAgents\": []")
+    let with_paused = paused_wire.replace("\"settings\": {", "\"settings\": {\"crossagentPausedProviders\":[\"epsilon\"],")
+    assert c.accept(pause_req, 200, with_paused, "")
+    routing.update(mut c, true)
+    assert routing.notice == "" && routing.pending_write is .None
+    let paused_providers = crew_routing_filter_providers(routing, c)
+    let (paused_visible, paused_total) = crew_routing_filter_counts(paused_providers)
+    assert paused_visible == 1 && paused_total == 2 && paused_providers[0].paused
+    assert paused_providers[0].state == "none"
+    let .Some(refresh) = routing.take_local_request() else { assert false; return }
+    assert routing.local_complete(mut c, refresh.id, true, crpt_snapshot_body(false, true))
+    // Resume, then hide the only Epsilon model: the provider reads as unchecked.
+    assert routing.toggle_provider(mut c, "epsilon", true)
+    let .Some(resume_req) = c.take() else { assert false; return }
+    let resumed_wire = paused_response.replace("\"settings\": {", "\"settings\": {\"crossagentPausedProviders\":[],")
+    assert c.accept(resume_req, 200, resumed_wire, "")
+    routing.update(mut c, true)
+    let _ = routing.take_local_request()
+    assert routing.toggle_model(mut c, "epsilon", "eps-3", false)
+    let .Some(hide_req) = c.take() else { assert false; return }
+    let hide_body = std.json.Cursor.new(hide_req.body)
+    assert hide_body.field("crossagentHiddenModels")?.field("epsilon")?.decode<Vec<str>>()? == ["eps-3"]
+    assert !hide_body.get_field("hiddenModels")?.is_some()
+    let hidden_wire = paused_response.replace("\"settings\": {", "\"settings\": {\"crossagentHiddenModels\":{\"epsilon\":[\"eps-3\"]},")
+    assert c.accept(hide_req, 200, hidden_wire, "")
+    routing.update(mut c, true)
+    let models_providers = crew_routing_filter_providers(routing, c)
+    assert models_providers[0].kind == "epsilon" && models_providers[0].state == "none"
+    let _ = routing.take_local_request()
+
+    assert routing.set_all_hidden(mut c, true)
+    let .Some(all_req) = c.take() else { assert false; return }
+    let all_body = std.json.Cursor.new(all_req.body)
+    assert all_body.field("crossagentHiddenModels")?.field("epsilon")?.decode<Vec<str>>()? == ["eps-3"]
+    assert all_body.field("crossagentHiddenModels")?.field("beta")?.decode<Vec<str>>()? == ["beta-pro"]
+    assert all_body.field("crossagentPausedProviders")?.decode<Vec<str>>()? == ["epsilon", "beta"]
+    let all_wire = paused_response.replace("\"settings\": {", "\"settings\": {\"crossagentHiddenModels\":{\"epsilon\":[\"eps-3\"],\"beta\":[\"beta-pro\"]},\"crossagentPausedProviders\":[\"epsilon\",\"beta\"],")
+    assert c.accept(all_req, 200, all_wire, "")
+    routing.update(mut c, true)
+    let _ = routing.take_local_request()
+    let all_hidden = crew_routing_filter_providers(routing, c)
+    assert all_hidden[0].state == "none" && all_hidden[1].state == "none"
+    assert routing.set_all_hidden(mut c, false)
+    let .Some(show_req) = c.take() else { assert false; return }
+    let show_body = std.json.Cursor.new(show_req.body)
+    assert show_body.field("crossagentHiddenModels")?.field("epsilon")?.decode<Vec<str>>()?.is_empty()
+    assert show_body.field("crossagentHiddenModels")?.field("beta")?.decode<Vec<str>>()?.is_empty()
+    assert show_body.field("crossagentPausedProviders")?.decode<Vec<str>>()?.is_empty()
+    let show_wire = paused_response.replace("\"settings\": {", "\"settings\": {\"crossagentHiddenModels\":{\"epsilon\":[],\"beta\":[]},\"crossagentPausedProviders\":[],")
+    assert c.accept(show_req, 200, show_wire, "")
+    routing.update(mut c, true)
+    let shown = crew_routing_filter_providers(routing, c)
+    assert shown[0].state == "all" && shown[1].state == "all" && !shown[0].paused && !shown[1].paused
+    let root = std.json.Cursor.new(c.settings)
+    assert root.field("hiddenModels")?.get_field("epsilon")?.is_none()
+}
+
+test "crew page routing local actions remove overrides retag memory and save the guide with owner fences" {
+    let c = provide { std.sys.Host } { crpt_connection()? }
+    c.providers.push(provide { std.sys.Host } { crpt_routing_agent("epsilon", "Epsilon Code", "eps-3", "EPS-3")? })
+    c.providers.push(provide { std.sys.Host } { crpt_routing_agent("beta", "Beta Code", "beta-pro", "BETA-PRO")? })
+    let response = provide { std.sys.Host } { crpt_settings_with("[]", "{}", "[]")? }
+    c.publish_settings("settings-read", response)?
+    let usage = r#"[{"agentKind":"epsilon","modelId":"eps-3","effort":"max","fast":false,"count":4,"lastUsedAt":10,"tags":["mobile","simulator"],"explicitFields":{"provider":false,"model":true,"effort":true,"fast":false}}]"#
+    let routing = CrewRoutingState.new()
+    routing.activate(mut c, true)
+    let .Some(settings_req) = routing.take_local_request() else { assert false; return }
+    let settings_data = "{\"crossagentRoutingGuide\":\"\",\"crossagentRoutingOverrides\":[{\"tags\":[\"frontend\",\"design\"],\"agentKind\":\"beta\",\"modelId\":\"beta-pro\",\"effort\":\"high\",\"fast\":true,\"updatedAt\":11},{\"tags\":[\"review\"],\"agentKind\":\"removed-provider\",\"modelId\":\"gone\",\"updatedAt\":20}],\"crossagentSelectionUsage\":$usage,\"agentSelectionUsage\":[],\"favoriteModels\":[]}"
+    assert routing.local_complete(mut c, settings_req.id, true, settings_data)
+    let .Some(snapshot_req) = routing.take_local_request() else { assert false; return }
+    assert routing.local_complete(mut c, snapshot_req.id, true, crpt_snapshot_body(true, false))
+    assert routing.overrides.len() == 2 && routing.selection_usage.len() == 1
+    assert crew_routing_learned_indices(routing).len() == 1
+
+    assert routing.remove_override(mut c, 1)
+    let .Some(remove_route) = routing.take_local_request() else { assert false; return }
+    assert remove_route.name == "removeCrossagentRoutingOverride"
+    assert remove_route.payload == "{\"tags\":[\"review\"]}"
+    assert routing.local_complete(mut c, remove_route.id, true, "[{\"tags\":[\"frontend\",\"design\"],\"agentKind\":\"beta\",\"modelId\":\"beta-pro\",\"effort\":\"high\",\"fast\":true,\"updatedAt\":11}]")
+    assert routing.overrides.len() == 1 && routing.busy_key == ""
+    let _ = routing.take_local_request()
+
+    assert routing.remove_memory_tag(mut c, 0, "mobile")
+    let .Some(retag) = routing.take_local_request() else { assert false; return }
+    assert retag.name == "updateCrossagentMemoryEntryTags"
+    let retag_body = std.json.Cursor.new(retag.payload)
+    assert retag_body.field("tags")?.decode<Vec<str>>()? == ["simulator"]
+    let entry = retag_body.field("entry")?
+    assert entry.field("agentKind")?.as_str()? == "epsilon" && entry.field("modelId")?.as_str()? == "eps-3"
+    assert entry.field("explicitFields")?.field("provider")?.as_bool()? == false
+    let updated_usage = r#"[{"agentKind":"epsilon","modelId":"eps-3","effort":"max","fast":false,"count":4,"lastUsedAt":10,"tags":["simulator"],"explicitFields":{"provider":false,"model":true,"effort":true,"fast":false}}]"#
+    assert routing.local_complete(mut c, retag.id, true, updated_usage)
+    let .Some(first) = routing.selection_usage[0].tags else { assert false; return }
+    assert first == ["simulator"] && routing.tag_key == ""
+    let _ = routing.take_local_request()
+
+    routing.set_tag_draft("mobile")
+    assert routing.add_memory_tag(mut c, 0)
+    let .Some(add_tag) = routing.take_local_request() else { assert false; return }
+    let add_body = std.json.Cursor.new(add_tag.payload)
+    assert add_body.field("tags")?.decode<Vec<str>>()? == ["mobile", "simulator"]
+    assert routing.local_complete(mut c, add_tag.id, true, usage)
+    let _ = routing.take_local_request()
+
+    assert routing.remove_memory(mut c, 0)
+    let .Some(remove_memory) = routing.take_local_request() else { assert false; return }
+    assert remove_memory.name == "removeCrossagentMemoryEntry"
+    assert routing.local_complete(mut c, remove_memory.id, true, "[]")
+    assert routing.selection_usage.is_empty()
+    let _ = routing.take_local_request()
+
+    routing.set_guide_draft("  use alpha  ")
+    assert routing.commit_guide(mut c)
+    let .Some(guide_req) = routing.take_local_request() else { assert false; return }
+    assert guide_req.name == "setCrossagentRoutingGuide"
+    assert guide_req.payload == "{\"guide\":\"use alpha\"}"
+    assert routing.local_complete(mut c, guide_req.id, true, "{\"crossagentRoutingGuide\":\"use alpha\"}")
+    assert routing.guide == "use alpha" && routing.guide_draft == "use alpha"
+    let _ = routing.take_local_request()
+
+    // A remote or unmanaged client cannot issue private local operations.
+    routing.local_owner = false
+    assert !routing.remove_override(mut c, 0)
+    assert !routing.remove_memory(mut c, 0)
+    assert !routing.commit_guide(mut c)
+    assert routing.take_local_request().is_none()
+    routing.deactivate(mut c)
+    routing.activate(mut c, false)
+    assert !routing.remove_override(mut c, 0)
+    routing.deactivate(mut c)
+}
+
+test "crew mutations cannot steal a reused token or carry a draft to another endpoint" {
+    let c=provide {std.sys.Host} {crpt_connection()?}
+    provide {std.sys.Host} {crpt_four_providers(mut c,"")?}
+    let saved=protocol.crew_page_crews_json([crpt_crew("crew-a","Work")])
+    provide {std.sys.Host} {crpt_apply_settings(mut c,saved,"{}")?}
+    let page=CrewPageState.new()
+    page.activate(mut c,true)
+    assert page.open_edit("crew-a")
+    page.editor_set_name("Only for the first endpoint")
+    assert page.save(mut c,100)
+    let previous=page.writes[0].token
+    let other=provide {std.sys.Host} {crpt_connection()?}
+    other.endpoint="https://another.example.test"
+    provide {std.sys.Host} {crpt_apply_settings(mut other,"[]","{}")?}
+    let current=other.request_json("settings-write",Command {body:r#"{"crews":[]}"#})?
+    assert current==previous
+    assert !page.ready(other) && !page.save(mut other,110)
+    page.update(mut other,true)
+    assert page.editor.is_none() && page.crews.is_empty() && page.writes.is_empty()
+    let .Some(request)=other.take() else {assert false;return}
+    assert request.operation=="settings-write" && request.body==r#"{"crews":[]}"#
+    assert other.accept(request,403,"{}","")
+    let .Some(reply)=other.receipt(current) else {assert false;return}
+    assert !reply.ok()
+}
+
+test "leaving the crew editor before dispatch retracts only the queued save" {
+    let c=provide {std.sys.Host} {crpt_connection()?}
+    provide {std.sys.Host} {crpt_four_providers(mut c,"")?}
+    let saved=protocol.crew_page_crews_json([crpt_crew("crew-a","Work")])
+    provide {std.sys.Host} {crpt_apply_settings(mut c,saved,"{}")?}
+    let page=CrewPageState.new()
+    page.activate(mut c,true)
+    assert page.open_edit("crew-a") && page.save(mut c,100)
+    page.leave(mut c)
+    assert c.take().is_none() && c.receipts_idle()
+}

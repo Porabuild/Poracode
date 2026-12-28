@@ -83,6 +83,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if s.prefs.failed {
         hero.field_error(mut v,"problem",s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."),t)
     }
+    if d.active=="crews" {crew_page_content(s,mut v,width);return}
     if d.active=="skills" {skill_page_content(s,mut v,width);return}
     if d.active=="git" {git_prefs_content(s,mut v,width);return}
     if d.active=="ai" {helper_models_content(s,mut v,width);return}
@@ -95,6 +96,7 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="terminal" {terminal_prefs_content(s,mut v,width);return}
     if d.active=="worktrees" {tree_prefs_content(s,mut v,width);return}
     if d.active=="usage" {usage_prefs_content(s,mut v,width);return}
+    if d.active=="notifications" {notification_prefs_content(s,mut v,width);return}
     for i in 0..s.form.rows.len() {
         let field=s.form.rows[i].field
         if field=="newsLineEnabled" || field=="newsLineActivity" {continue}

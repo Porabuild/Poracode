@@ -1,0 +1,637 @@
+namespace protocol
+
+/// Serializable saved-crew settings, Crossagents routing snapshots and the
+/// local-only Crossagents settings payloads used by the Crews settings page.
+pub const CREW_PAGE_MAX_SAVED: u64 = 500
+pub const CREW_PAGE_MEMORY_USAGE_LIMIT: u64 = 100
+
+pub struct CrewPageLearnedTag {
+    pub tag: str
+    pub count: u64
+}
+
+pub struct CrewPageRoutingEntry {
+    pub provider: str
+    pub label: str
+    pub execution: str = "structured"
+    pub rank: u64 = 0
+    pub source: str = "built-in"
+    pub usage_count: u64 = 0
+    pub model_id: str
+    pub model_label: str
+    pub reasoning: str = ""
+    pub fast: bool = false
+    pub learned_tags: Vec<CrewPageLearnedTag> = []
+}
+
+pub struct CrewPageRoutingProvider {
+    pub kind: str
+    pub label: str = ""
+    pub execution: str = "structured"
+}
+
+pub struct CrewPageRoutingSnapshot {
+    pub ranked: Vec<CrewPageRoutingEntry> = []
+    pub providers: Vec<CrewPageRoutingProvider> = []
+}
+
+@derive(Copy)
+pub struct CrewPageExplicitFields {
+    pub provider: bool = true
+    pub model: bool = true
+    pub effort: bool = true
+    pub fast: bool = true
+}
+
+pub struct CrewPageSelectionUsage {
+    pub agent_kind: str
+    pub model_id: str
+    pub effort: Option<str> = .None
+    pub fast: bool = false
+    pub tags: Option<Vec<str>> = .None
+    pub explicit_fields: Option<CrewPageExplicitFields> = .None
+    pub count: u64 = 0
+    pub last_used_at: u64 = 0
+}
+
+pub struct CrewPageOverride {
+    pub tags: Vec<str>
+    pub agent_kind: str
+    pub model_id: str
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub updated_at: u64 = 0
+}
+
+pub struct CrewPageLocalSettings {
+    pub guide: str = ""
+    pub overrides: Vec<CrewPageOverride> = []
+    pub selection_usage: Vec<CrewPageSelectionUsage> = []
+    pub extra_inputs: str = ""
+}
+
+priv fn cp_selection_valid(selection: CrewPolicySelection) -> bool {
+    if utf16_len(selection.agent_kind) < 1 || utf16_len(selection.agent_kind) > 128 { return false }
+    if utf16_len(selection.model) < 1 || utf16_len(selection.model) > 256 { return false }
+    if selection.runtime_variant is .Some(value) {
+        let n = utf16_len(value)
+        if n < 1 || n > 64 { return false }
+    }
+    if selection.effort is .Some(value) {
+        let n = utf16_len(value)
+        if n < 1 || n > 64 { return false }
+    }
+    if selection.context_size is .Some(value) {
+        let n = utf16_len(value)
+        if n < 1 || n > 64 { return false }
+    }
+    true
+}
+
+priv fn crp_object(row: std.json.Cursor) -> bool fails { std.json.Bad } {
+    row.kind()? is .Object
+}
+
+priv fn crp_reject_unknown(row: std.json.Cursor, allowed: Vec<str>) fails { std.json.Bad, Rejection } {
+    if !crp_object(row)? { fail .Invalid }
+    let it = row
+    while it.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !allowed.contains(key) { fail .Invalid }
+    }
+}
+
+priv fn cp_role_valid(role: CrewPolicyRole) -> bool {
+    if !crew_policy_role_id_valid(role.id) { return false }
+    if utf16_len(role.label) < 1 || utf16_len(role.label) > CREW_POLICY_ROLE_LABEL_MAX { return false }
+    if role.brief is .Some(value) && utf16_len(value) > CREW_POLICY_ROLE_BRIEF_MAX { return false }
+    if role.fallbacks.len() > CREW_POLICY_MAX_FALLBACKS { return false }
+    if !cp_selection_valid(role.selection) { return false }
+    for fallback in role.fallbacks {
+        if !cp_selection_valid(fallback) { return false }
+    }
+    if role.parallel is .Some(value) && (value < 1 || value > CREW_POLICY_MAX_PARALLEL) { return false }
+    true
+}
+
+priv fn cp_saved_valid(crew: CrewPolicySaved) -> bool {
+    if crew.id.is_empty() || utf16_len(crew.id) > 64 { return false }
+    if utf16_len(crew.name) < 1 || utf16_len(crew.name) > CREW_POLICY_NAME_MAX { return false }
+    if !crew_policy_policy_valid(crew.policy) { return false }
+    if !cp_selection_valid(crew.lead) { return false }
+    if crew.roles.is_empty() || crew.roles.len() > CREW_POLICY_MAX_ROLES { return false }
+    for role in crew.roles {
+        if !cp_role_valid(role) { return false }
+    }
+    true
+}
+
+pub fn crew_page_saved_json(crew: CrewPolicySaved) -> str {
+    let out = "{\"id\":${std.json.encode(crew.id)},\"name\":${std.json.encode(crew.name)},\"lead\":${crew_policy_selection_json(crew.lead)},\"roles\":["
+    for i in 0..crew.roles.len() {
+        if i > 0 { out.push(",") }
+        out.push(crew_policy_role_json(crew.roles[i]))
+    }
+    out.push("],\"policy\":${std.json.encode(crew.policy)}")
+    if crew.updated_at is .Some(value) { out.push(",\"updatedAt\":$value") }
+    if crew.favorite is .Some(value) { out.push(",\"favorite\":$value") }
+    if crew.last_used_at is .Some(value) { out.push(",\"lastUsedAt\":$value") }
+    out.push("}")
+    move out
+}
+
+pub fn crew_page_crews_json(crews: Vec<CrewPolicySaved>) -> str {
+    let out = "["
+    for i in 0..crews.len() {
+        if i > 0 { out.push(",") }
+        out.push(crew_page_saved_json(crews[i]))
+    }
+    out.push("]")
+    move out
+}
+
+/// Parse one saved crew from an untrusted settings document. Strict mode
+/// rejects unknown keys; saved documents stay permissive like the schema.
+pub fn crew_page_saved_from_cursor(row: std.json.Cursor, strict: bool)
+    -> CrewPolicySaved fails { std.json.Bad, Rejection } {
+    if strict {
+        crp_reject_unknown(row, ["id", "name", "lead", "roles", "policy", "updatedAt", "favorite", "lastUsedAt"])?
+    } else if !crp_object(row)? { fail .Invalid }
+    let id = required(row, "id")?
+    if id.is_empty() || utf16_len(id) > 64 { fail .Invalid }
+    let name = required(row, "name")?
+    if utf16_len(name) < 1 || utf16_len(name) > CREW_POLICY_NAME_MAX { fail .Invalid }
+    let lead = crew_policy_selection_from_cursor(row.field("lead")?, false)?
+    if !cp_selection_valid(lead) { fail .Invalid }
+    let policy = required(row, "policy")?
+    if !crew_policy_policy_valid(policy) { fail .Invalid }
+    let roles: Vec<CrewPolicyRole> = []
+    let list = row.field("roles")?
+    while list.next_elem()? is .Some(item) {
+        if roles.len() >= CREW_POLICY_MAX_ROLES { fail .Invalid }
+        roles.push(crew_policy_role_from_cursor(item, strict)?)
+    }
+    if roles.is_empty() { fail .Invalid }
+    let updated_at: Option<u64> = .None
+    if row.opt_field("updatedAt")? is .Some(c) { updated_at = .Some(c.as_u64()?) }
+    let favorite: Option<bool> = .None
+    if row.opt_field("favorite")? is .Some(c) { favorite = .Some(c.as_bool()?) }
+    let last_used_at: Option<u64> = .None
+    if row.opt_field("lastUsedAt")? is .Some(c) { last_used_at = .Some(c.as_u64()?) }
+    let saved = CrewPolicySaved {
+        id: move id, name: move name, lead: move lead, roles: move roles,
+        policy: move policy, updated_at: move updated_at, favorite: move favorite,
+        last_used_at: move last_used_at
+    }
+    if !cp_saved_valid(saved) { fail .Invalid }
+    move saved
+}
+
+pub fn crew_page_saved_from_json(text: str) -> Option<CrewPolicySaved> {
+    let parsed: Option<CrewPolicySaved> = try crew_page_saved_from_cursor(std.json.Cursor.new(text), true)
+    parsed
+}
+
+pub fn crew_page_settings_has_crews(settings_json: str) -> bool {
+    if settings_json.is_empty() { return false }
+    let row = std.json.Cursor.new(settings_json)
+    let found: Option<std.json.Cursor> = row.opt_field("crews") catch { std.json.Bad { .. } => .None }
+    found is .Some(_)
+}
+
+pub fn crew_page_crews_from_settings(settings_json: str) -> Vec<CrewPolicySaved> {
+    let out: Vec<CrewPolicySaved> = []
+    if settings_json.is_empty() { return move out }
+    let row = std.json.Cursor.new(settings_json)
+    let found: Option<std.json.Cursor> = row.opt_field("crews") catch { std.json.Bad { .. } => .None }
+    let .Some(list) = found else { return move out }
+    let kind: Option<std.json.Kind> = try list.kind()
+    let .Some(.Array) = kind else { return move out }
+    let it = list
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(item) = next else { break }
+        if out.len() >= CREW_PAGE_MAX_SAVED { break }
+        let parsed: Option<CrewPolicySaved> = try crew_page_saved_from_cursor(item, false)
+        let .Some(value) = parsed else { continue }
+        out.push(move value)
+    }
+    move out
+}
+
+/// Mirror prepareSavedCrew: trim the name, normalize roles, reject when a role
+/// would be dropped, and require a complete schema-valid saved crew.
+pub fn crew_page_prepare_saved(crew: CrewPolicySaved) -> Option<CrewPolicySaved> {
+    let name = trim_js(crew.name)
+    if utf16_len(name) < 1 || utf16_len(name) > CREW_POLICY_NAME_MAX { return .None }
+    let roles = crew_policy_normalize_roles(crew.roles)
+    if roles.len() != crew.roles.len() || roles.is_empty() { return .None }
+    if !crew_policy_policy_valid(crew.policy) { return .None }
+    if crew.id.is_empty() || utf16_len(crew.id) > 64 { return .None }
+    if !cp_selection_valid(crew.lead) { return .None }
+    let prepared = CrewPolicySaved {
+        id: crew.id.clone(), name: move name, lead: crew.lead.clone(), roles: move roles,
+        policy: crew.policy.clone(), updated_at: crew.updated_at, favorite: crew.favorite,
+        last_used_at: crew.last_used_at
+    }
+    if !cp_saved_valid(prepared) { return .None }
+    .Some(move prepared)
+}
+
+/// Truncate text at a UTF-16 code-unit boundary (native input maxLength).
+pub fn crew_page_truncate_utf16(value: str, limit: u64) -> str {
+    let units = 0u64
+    let end = 0u64
+    for cp in value.chars() {
+        let step = if cp > 65535 { 2u64 } else { 1u64 }
+        if units + step > limit { break }
+        units += step
+        end += if cp < 128 { 1u64 } else if cp < 2048 { 2u64 } else if cp < 65536 { 3u64 } else { 4u64 }
+    }
+    value[0..end].clone()
+}
+
+priv fn cp_trim_end(value: str) -> str {
+    let end = 0u64
+    let offset = 0u64
+    for cp in value.chars() {
+        let size = if cp < 128 { 1u64 } else if cp < 2048 { 2u64 } else if cp < 65536 { 3u64 } else { 4u64 }
+        offset += size
+        if !js_space(cp) { end = offset }
+    }
+    value[0..end].clone()
+}
+
+/// `${crew.name.slice(0, 40 - " copy".length).trimEnd()} copy`
+pub fn crew_page_duplicate_name(name: str) -> str {
+    let suffix = " copy"
+    let head = crew_page_truncate_utf16(name, CREW_POLICY_NAME_MAX - suffix.len())
+    let trimmed = cp_trim_end(head)
+    "${trimmed}$suffix"
+}
+
+pub fn crew_page_unique_crew_id(existing: Vec<str>, seed: str) -> str {
+    let base = "crew-${std.enc.hex_str(std.crypto.sha256(seed))[0..10].clone()}"
+    if !existing.contains(base.clone()) { return move base }
+    let suffix = 2u64
+    loop {
+        let candidate = "${base}-$suffix"
+        if !existing.contains(candidate.clone()) { return move candidate }
+        suffix += 1
+    }
+}
+
+fn cp_text_list(cursor: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if !(cursor.kind()? is .Array) { return move out }
+    let it = cursor
+    while it.next_elem()? is .Some(item) {
+        if out.len() >= 512 { break }
+        if item.kind()? is .Str { out.push(item.as_str()?) }
+    }
+    move out
+}
+
+pub fn crew_page_routing_snapshot(text: str) -> Option<CrewPageRoutingSnapshot> {
+    let parsed: Option<CrewPageRoutingSnapshot> = try cp_routing_snapshot(text)
+    parsed
+}
+
+priv fn cp_routing_snapshot(text: str) -> CrewPageRoutingSnapshot fails { std.json.Bad } {
+    let root = std.json.Cursor.new(text)
+    let snapshot = CrewPageRoutingSnapshot {}
+    let root_kind = root.kind()?
+    if !(root_kind is .Object) { return move snapshot }
+    let providers: Vec<CrewPageRoutingProvider> = []
+    if root.opt_field("providers")? is .Some(list) && list.kind()? is .Array {
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            if providers.len() >= 2048 { break }
+            if !(item.kind()? is .Object) { continue }
+            let kind = item.str_or("kind", "")?
+            if kind.is_empty() { continue }
+            providers.push(CrewPageRoutingProvider {
+                kind, label: item.str_or("label", "")?,
+                execution: item.str_or("execution", "structured")?
+            })
+        }
+    }
+    let ranked: Vec<CrewPageRoutingEntry> = []
+    if root.opt_field("ranked")? is .Some(list) && list.kind()? is .Array {
+        let it = list
+        while it.next_elem()? is .Some(item) {
+            if ranked.len() >= 4096 { break }
+            if !(item.kind()? is .Object) { continue }
+            let provider = item.str_or("provider", "")?
+            if provider.is_empty() { continue }
+            let .Some(model) = item.opt_field("model")? else { continue }
+            if !(model.kind()? is .Object) { continue }
+            let model_id = model.str_or("id", "")?
+            if model_id.is_empty() { continue }
+            let learned: Vec<CrewPageLearnedTag> = []
+            if item.opt_field("learnedTags")? is .Some(tags) && tags.kind()? is .Array {
+                let tag_it = tags
+                while tag_it.next_elem()? is .Some(tag) {
+                    if learned.len() >= 16 { break }
+                    if !(tag.kind()? is .Object) { continue }
+                    let name = tag.str_or("tag", "")?
+                    if name.is_empty() { continue }
+                    learned.push(CrewPageLearnedTag { tag: name, count: tag.u64_or("count", 0)? })
+                }
+            }
+            ranked.push(CrewPageRoutingEntry {
+                provider, label: item.str_or("label", "")?,
+                execution: item.str_or("execution", "structured")?,
+                rank: item.u64_or("rank", 0)?, source: item.str_or("source", "built-in")?,
+                usage_count: item.u64_or("usageCount", 0)?,
+                model_id, model_label: model.str_or("label", "")?,
+                reasoning: item.str_or("reasoning", "")?,
+                fast: item.bool_or("fast", false)?, learned_tags: move learned
+            })
+        }
+    }
+    snapshot.providers = move providers
+    snapshot.ranked = move ranked
+    move snapshot
+}
+
+pub fn crew_page_overrides_from_json(text: str) -> Vec<CrewPageOverride> {
+    let parsed: Option<Vec<CrewPageOverride>> = try cp_overrides(text)
+    parsed ?? []
+}
+
+priv fn cp_overrides(text: str) -> Vec<CrewPageOverride> fails { std.json.Bad } {
+    let out: Vec<CrewPageOverride> = []
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Array) { return move out }
+    let it = root
+    while it.next_elem()? is .Some(item) {
+        if out.len() >= 256 { break }
+        if !(item.kind()? is .Object) { continue }
+        let agent_kind = item.str_or("agentKind", "")?
+        if agent_kind.is_empty() { continue }
+        let .Some(tags_cursor) = item.opt_field("tags")? else { continue }
+        let tags = cp_text_list(tags_cursor)?
+        if tags.is_empty() { continue }
+        let model_id = item.str_or("modelId", "")?
+        let effort: Option<str> = .None
+        if item.opt_field("effort")? is .Some(value) && value.kind()? is .Str {
+            let text_value = value.as_str()?
+            if !text_value.is_empty() { effort = .Some(move text_value) }
+        }
+        let fast: Option<bool> = .None
+        if item.opt_field("fast")? is .Some(value) && value.kind()? is .Bool {
+            fast = .Some(value.as_bool()?)
+        }
+        out.push(CrewPageOverride {
+            tags: move tags, agent_kind, model_id, effort, fast,
+            updated_at: item.u64_or("updatedAt", 0)?
+        })
+    }
+    move out
+}
+
+pub fn crew_page_selection_usage_from_json(text: str) -> Vec<CrewPageSelectionUsage> {
+    let parsed: Option<Vec<CrewPageSelectionUsage>> = try cp_selection_usage(text)
+    parsed ?? []
+}
+
+priv fn cp_selection_usage(text: str) -> Vec<CrewPageSelectionUsage> fails { std.json.Bad } {
+    let out: Vec<CrewPageSelectionUsage> = []
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Array) { return move out }
+    let it = root
+    while it.next_elem()? is .Some(item) {
+        if out.len() >= CREW_PAGE_MEMORY_USAGE_LIMIT { break }
+        if !(item.kind()? is .Object) { continue }
+        let agent_kind = item.str_or("agentKind", "")?
+        let model_id = item.str_or("modelId", "")?
+        if agent_kind.is_empty() || model_id.is_empty() { continue }
+        let effort: Option<str> = .None
+        if item.opt_field("effort")? is .Some(value) && value.kind()? is .Str {
+            let text_value = value.as_str()?
+            if !text_value.is_empty() { effort = .Some(move text_value) }
+        }
+        let tags: Option<Vec<str>> = .None
+        if item.opt_field("tags")? is .Some(value) && value.kind()? is .Array {
+            tags = .Some(cp_text_list(value)?)
+        }
+        let explicit: Option<CrewPageExplicitFields> = .None
+        if item.opt_field("explicitFields")? is .Some(value) && value.kind()? is .Object {
+            let row = value
+            explicit = .Some(CrewPageExplicitFields {
+                provider: row.bool_or("provider", true)?, model: row.bool_or("model", true)?,
+                effort: row.bool_or("effort", true)?, fast: row.bool_or("fast", true)?
+            })
+        }
+        out.push(CrewPageSelectionUsage {
+            agent_kind, model_id, effort, tags, explicit_fields: explicit,
+            fast: item.bool_or("fast", false)?,
+            count: item.u64_or("count", 0)?, last_used_at: item.u64_or("lastUsedAt", 0)?
+        })
+    }
+    move out
+}
+
+/// Identity JSON sent to `updateCrossagentMemoryEntryTags` and
+/// `removeCrossagentMemoryEntry` (mirrors crossagentSelectionUsageEntryKey).
+pub fn crew_page_selection_usage_key_json(entry: CrewPageSelectionUsage) -> str {
+    let out = "{\"agentKind\":${std.json.encode(entry.agent_kind)},\"modelId\":${std.json.encode(entry.model_id)}"
+    if entry.effort is .Some(value) { out.push(",\"effort\":${std.json.encode(value)}") }
+    out.push(",\"fast\":${entry.fast}")
+    if entry.tags is .Some(tags) {
+        out.push(",\"tags\":[")
+        for i in 0..tags.len() {
+            if i > 0 { out.push(",") }
+            out.push(std.json.encode(tags[i]))
+        }
+        out.push("]")
+    }
+    if entry.explicit_fields is .Some(fields) {
+        out.push(",\"explicitFields\":{\"provider\":${fields.provider},\"model\":${fields.model},\"effort\":${fields.effort},\"fast\":${fields.fast}}")
+    }
+    out.push("}")
+    move out
+}
+
+pub fn crew_page_selection_usage_key(entry: CrewPageSelectionUsage) -> str {
+    crew_page_selection_usage_key_json(entry)
+}
+
+fn cp_tag_alias(tag: str) -> str {
+    match tag {
+        "fe" | "front-end" => "frontend"
+        "user-interface" => "ui"
+        "ux" | "user-experience" => "design"
+        "bug-fix" | "bug-fixer" | "debug" | "debugging" => "bugfix"
+        "execute" | "execution" | "executor" => "implementation"
+        "code-review" => "review"
+        "mobile-sim" | "mobile-simulator" | "sim-driver" | "simulator-driver" => "simulator"
+        _ => tag.clone()
+    }
+}
+
+/// Normalize task tags like the shared ranking helper: lowercase, slug runs,
+/// slice to 32 code units, map known aliases, dedupe, sort, keep at most five.
+pub fn crew_page_normalize_tags(value: Vec<str>) -> Vec<str> {
+    let seen: Vec<str> = []
+    for raw in value {
+        let lower = std.text.lower(raw.trim())
+        let out = ""
+        let pending = false
+        let units = 0u64
+        for cp in lower.chars() {
+            let is_letter = (cp >= 97 && cp <= 122) || (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) || cp >= 128
+            if is_letter {
+                let step = if cp > 65535 { 2u64 } else { 1u64 }
+                if units + step > 32 { break }
+                units += step
+                if pending && out.len() > 0 { out.push("-") }
+                pending = false
+                out.push_char(cp)
+            } else if out.len() > 0 {
+                pending = true
+            }
+        }
+        if out.is_empty() { continue }
+        let tag = cp_tag_alias(out)
+        if !seen.contains(tag.clone()) { seen.push(move tag) }
+        if seen.len() >= 5 { break }
+    }
+    seen.sort()
+    move seen
+}
+
+pub fn crew_page_remove_override(entries: Vec<CrewPageOverride>, tags: Vec<str>) -> Vec<CrewPageOverride> {
+    let key = std.text.join(crew_page_normalize_tags(tags), "\x00")
+    let out: Vec<CrewPageOverride> = []
+    for entry in entries {
+        if std.text.join(crew_page_normalize_tags(entry.tags), "\x00") == key { continue }
+        out.push(entry.clone())
+    }
+    move out
+}
+
+pub fn crew_page_local_settings(reply: str) -> Option<CrewPageLocalSettings> {
+    let parsed: Option<CrewPageLocalSettings> = try cp_local_settings(reply)
+    parsed
+}
+
+priv fn cp_local_settings(reply: str) -> CrewPageLocalSettings fails { std.json.Bad } {
+    let root = std.json.Cursor.new(reply)
+    if !(root.kind()? is .Object) { return CrewPageLocalSettings {} }
+    let guide = root.str_or("crossagentRoutingGuide", "")?
+    let overrides = crew_page_overrides_from_json(cp_raw_field(root, "crossagentRoutingOverrides")?)
+    let selection_usage = crew_page_selection_usage_from_json(cp_raw_field(root, "crossagentSelectionUsage")?)
+    let extra = "${cp_raw_field(root, "agentSelectionUsage")?}|${cp_raw_field(root, "favoriteModels")?}"
+    CrewPageLocalSettings { guide, overrides, selection_usage, extra_inputs: move extra }
+}
+
+fn cp_raw_field(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let found = row.opt_field(key)?
+    let .Some(value) = found else { return "[]" }
+    if value.kind()? is .Str {
+        let text = value.as_str()?
+        let trimmed = text.trim()
+        if trimmed.is_empty() { return "[]" }
+        return trimmed.clone()
+    }
+    if value.kind()? is .Null { return "[]" }
+    let bytes = value.raw()?
+    std.text.from_utf8_slice(bytes) ?? "[]"
+}
+
+pub fn crew_page_guide_from_reply(reply: str) -> Option<str> {
+    let parsed: Option<str> = try cp_guide_reply(reply)
+    parsed
+}
+
+priv fn cp_guide_reply(reply: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(reply)
+    if root.kind()? is .Str { return root.as_str()? }
+    root.str_or("crossagentRoutingGuide", "")?
+}
+
+pub fn crew_page_string_list_field(text: str, key: str) -> Vec<str> {
+    if text.is_empty() { return [] }
+    let row = std.json.Cursor.new(text)
+    let value: Option<std.json.Cursor> = row.opt_field(key) catch { std.json.Bad { .. } => .None }
+    let .Some(list) = value else { return [] }
+    cp_text_list(list) ?? []
+}
+
+/// Update one key inside a JSON string-map field such as crossagentHiddenModels.
+pub fn crew_page_name_list_map_update(settings_json: str, field: str, key: str, values: Vec<str>) -> str {
+    let existing: Vec<CrewPageNameList> = []
+    if !settings_json.is_empty() {
+        let row = std.json.Cursor.new(settings_json)
+        let value: Option<std.json.Cursor> = row.opt_field(field) catch { std.json.Bad { .. } => .None }
+        if value is .Some(map) {
+            let kind: Option<std.json.Kind> = try map.kind()
+            if kind is .Some(.Object) {
+                let it = map
+                loop {
+                    let next = it.next_field() catch { std.json.Bad { .. } => break }
+                    let .Some(entry) = next else { break }
+                    let name: Option<str> = try entry.key_str()
+                    let .Some(name_value) = name else { continue }
+                    let items: Vec<str> = []
+                    let item_kind: Option<std.json.Kind> = try entry.value.kind()
+                    if item_kind is .Some(.Array) {
+                        let items_it = entry.value
+                        loop {
+                            let next_item = items_it.next_elem() catch { std.json.Bad { .. } => break }
+                            let .Some(item) = next_item else { break }
+                            let kind_value: Option<std.json.Kind> = try item.kind()
+                            if kind_value is .Some(.Str) {
+                                let text_value: Option<str> = try item.as_str()
+                                let .Some(found) = text_value else { continue }
+                                items.push(move found)
+                            }
+                        }
+                    }
+                    existing.push(CrewPageNameList { name: name_value, values: move items })
+                    if existing.len() >= 1024 { break }
+                }
+            }
+        }
+    }
+    let out = "{"
+    let found = false
+    for entry in existing {
+        if out.len() > 1 { out.push(",") }
+        if entry.name == key {
+            found = true
+            out.push(std.json.encode(key))
+            out.push(":")
+            out.push(crew_page_string_list_json(values))
+        } else {
+            out.push(std.json.encode(entry.name))
+            out.push(":")
+            out.push(crew_page_string_list_json(entry.values))
+        }
+    }
+    if !found {
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(crew_page_string_list_json(values))
+    }
+    out.push("}")
+    move out
+}
+
+pub struct CrewPageNameList {
+    pub name: str
+    pub values: Vec<str> = []
+}
+
+pub fn crew_page_string_list_json(values: Vec<str>) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(values[i]))
+    }
+    out.push("]")
+    move out
+}

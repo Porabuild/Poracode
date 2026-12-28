@@ -425,6 +425,9 @@ export function bridge(exports, handle, guard, reserve) {
     pushDisclosure(generation, finished) {
       return guard(() => exports.poracode_push_disclosure(handle, BigInt(generation), finished));
     },
+    notificationPermission(code) {
+      return guard(() => exports.poracode_notification_permission(handle, code));
+    },
     pushPermission() {
       return guard(() => Number(exports.poracode_push_permission(handle)));
     },

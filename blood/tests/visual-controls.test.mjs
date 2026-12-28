@@ -3,7 +3,12 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
-import { captureControls, settingsDestination, settleReference } from "./visual-controls.mjs";
+import {
+  captureControls,
+  settingsDestination,
+  settleReference,
+  reachSettingsDestination,
+} from "./visual-controls.mjs";
 
 await test("the control tree follows the browser's real fixed, transformed and scrolling clips", async (t) => {
   const root = new URL("../../tmp/blood/", import.meta.url);
@@ -170,4 +175,38 @@ await test("reference capture waits for reconnect and development toasts without
   await settleReference(page);
   assert.deepEqual(await page.locator(".lc-toast").allTextContents(), ["Disconnected"]);
   assert.ok(await page.getByRole("button", { name: "Connected", exact: true }).isVisible());
+});
+
+await test("reused settings captures can navigate from a lower section to an upper one in the same canvas", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const viewport = { width: 1280, height: 800 };
+  const page = await browser.newPage({ viewport });
+  await page.setContent(
+    '<input aria-label="Search settings"><main style="width:330px;height:740px"></main>',
+  );
+  await page.evaluate(() => {
+    let first = 48;
+    const root = document.querySelector("main");
+    const render = () => {
+      root.replaceChildren();
+      for (let i = first; i < first + 16; i++) {
+        const button = document.createElement("button");
+        button.ariaLabel = "Section " + i;
+        button.textContent = button.ariaLabel;
+        button.style.cssText = "display:block;width:300px;height:40px";
+        root.append(button);
+      }
+    };
+    root.addEventListener("wheel", (e) => {
+      first = Math.max(0, Math.min(48, first + Math.round(e.deltaY / 40)));
+      requestAnimationFrame(render);
+    });
+    render();
+  });
+  const control = (n) => page.getByRole("button", { name: "Section " + n, exact: true });
+  for (const n of [4, 35, 60, 8]) {
+    await reachSettingsDestination(page, control(n), viewport);
+    assert.ok(await control(n).isVisible());
+  }
 });

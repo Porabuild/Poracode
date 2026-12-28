@@ -98,6 +98,7 @@ pub fn Model.server_page_open(mut s: Model) {
 }
 
 pub fn Model.server_page_leave(mut s: Model) {
+    if s.server_page.crossagent_modal {s.close_crew_page_routing()}
     s.server_page.leave(mut s.connection)
 }
 
@@ -167,7 +168,10 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
             }
         }
         .OpenBuiltinTools { id } => s.server_page.open_builtin_modal(id)
-        .OpenCrossagent => s.server_page.open_crossagent_modal()
+        .OpenCrossagent => {
+            s.server_page.open_crossagent_modal()
+            s.open_crew_page_routing()
+        }
         .BuiltinToggle { id, enabled } => {
             let _ = s.server_page.toggle_builtin(mut s.prefs, mut s.connection, id, enabled)
         }
@@ -175,10 +179,14 @@ pub fn Model.server_page_action(mut s: Model, action: ServerPageAction) {
             let _=s.server_page.toggle_builtin_tool(id,tool,enabled)
         }
         .OpenCrews => {
+            s.close_crew_page_routing()
             s.server_page.close_modal()
             s.open_options("crews", false)
         }
-        .CloseModal => s.server_page.close_modal()
+        .CloseModal => {
+            s.close_crew_page_routing()
+            s.server_page.close_modal()
+        }
         .OAuthBegin { scope, server_id } => { let _ = s.server_page.oauth_begin(mut s.connection, scope, server_id) }
         .OAuthSignOut { scope, server_id } => { let _ = s.server_page.oauth_sign_out(mut s.connection, scope, server_id) }
         .OAuthCallback { value } => s.server_page.oauth_callback_set(value)

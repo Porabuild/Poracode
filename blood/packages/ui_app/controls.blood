@@ -71,7 +71,7 @@ pub fn action_with_leading(mut v:ui.View<Msg>,key:str,name:str,value:str,t:hero.
     let surface = if spec.active { hero.ink(t.default) } else { ui.Color.clear() }
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius: spec.radius
-        hover_bg: .Some(if spec.disabled { surface } else { hero.ink(t.default) })
+        hover_bg: .Some(if spec.disabled { surface } else { hero.ink(t.default_hover ?? t.default) })
         pressed_bg: .Some(if spec.disabled { surface } else { hero.ink(t.surface_secondary) })
     }
     v.stack(key, ui.Box { w: width, h: .Fixed(spec.height) }) { mut v =>

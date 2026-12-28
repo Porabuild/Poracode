@@ -20,6 +20,7 @@ priv struct Delivery {
     clone_parent:bool=false
     memory_command:bool=false
     skill_command:bool=false
+    routing:bool=false
     font_inventory:bool=false
     fonts:Vec<str>=[]
     tool_access:bool=false
@@ -185,6 +186,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
                 if model.skill_device_result(reply.epoch,reply.serial,reply.status==200,reply.data) {scene.invalidate()}
                 continue
             }
+            if reply.routing {
+                if routing_result(mut model,reply) {scene.invalidate()}
+                continue
+            }
             if reply.memory_command {
                 if memory_receipt(mut model,reply) {scene.invalidate()}
                 continue
@@ -333,6 +338,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
                 scene.invalidate()
             }
         }
+        if pump_routing(mut model,jobs) {scene.invalidate()}
         if dispatch_memory(mut model,jobs) {scene.invalidate()}
         if server_documents(mut model,jobs) {scene.invalidate()}
         if folder_io(mut model) {scene.invalidate()}

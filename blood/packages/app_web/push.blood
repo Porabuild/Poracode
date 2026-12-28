@@ -35,3 +35,14 @@ pub fn push_permission(handle:u64) -> u64 {
     if s.model.surface!=.Browser {return 0}
     s.model.push.take_permission()
 }
+
+@export("poracode_notification_permission")
+pub fn permission_update(handle:u64,code:u32) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser {return false}
+    let permission=match code {1=>"granted",2=>"denied",3=>"default",_=>""}
+    let changed=s.model.notifications_sync_permission(!permission.is_empty(),permission)
+    if changed {invalidate_frame(mut s)}
+    changed
+}

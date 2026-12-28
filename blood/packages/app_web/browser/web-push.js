@@ -222,6 +222,7 @@ export function createPushLifecycle(dependencies = {}) {
 
   function permissionChanged() {
     if (disposed) return;
+    dependencies.onPermissionChange?.();
     permissionRevision += 1;
     if (!lastInput) return;
     lastInput = { ...lastInput, permissionRevision };

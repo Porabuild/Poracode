@@ -317,6 +317,8 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_server_page()
     s.update_memory_page()
     s.update_skill_page()
+    s.update_crew_page()
+    s.update_crew_page_routing()
     if s.composer.menu==.Project {s.composer.projects.refresh(s.connection)}
     s.update_thread_prefs()
     s.update_exclude_prefs()

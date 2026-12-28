@@ -19,6 +19,7 @@ priv enum DeviceJob {
     Listener {request:state.PortPanelLocalRequest}
     CloneParent {request:state.CloneParent}
     Memory {job:state.MemoryDeviceRequest}
+    CrewRouting {job:state.CrewRoutingLocalRequest}
     Skills {job:ui_app.SkillDeviceJob}
 }
 
@@ -100,6 +101,9 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             }
             .Skills(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,skill_command(control,job))}
+            }
+            .CrewRouting(job)=>{
+                if !jobs.is_closed() {let _=emit(window,out,routing_worker(control,job))}
             }
             .Memory(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,memory_authority(control,job))}

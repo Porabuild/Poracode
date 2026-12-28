@@ -25,6 +25,9 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
         let control=ui.Id.root().child("surface").child("settings").child("detail")
             .child("page").child("pin-control").child("count")
         if scene.rect_of(control) is .Some(anchor) {s.pin_selector.anchor=anchor}
+        if s.directory.active=="crews" && !s.directory.suspended {
+            if scene.rect_of(crew_template_trigger()) is .Some(rect) {s.crew_page.trigger=rect}
+        }
         if s.directory.active=="terminal" && !s.directory.suspended {
             let root=ui.Id.root().child("surface").child("settings").child("detail")
                 .child("page").child("terminal")

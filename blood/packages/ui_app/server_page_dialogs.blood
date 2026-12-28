@@ -184,10 +184,14 @@ priv fn server_page_builtin_tools_modal(s: Model, mut v: ui.View<Msg>) {
 
 priv fn server_page_crossagent_modal(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
+    let small = compact(s.surface, v.width())
     modal(s, mut v, "server-page-crossagent", s.catalog.text("Crossagents").to_owned(), t,
-        hero.Panel { width: 520.0, padding: 20.0, gap: 14.0 }, .ServerPage(.CloseModal)) { mut v =>
-            hero.text(mut v, "description", s.catalog.text("Agents classify delegated work with task tags. Manual task routes rank first, followed by matching learned routes, global Crossagents usage, normal agent usage and favorites, and built-in order."), t,
-                hero.Text { size: 12.0, line_height: 18.0, muted: true, width: .Fill })
+        hero.Panel { width: 640.0, padding: 20.0, gap: 12.0 }, .ServerPage(.CloseModal)) { mut v =>
+            let inner_w = if small { std.f32.max(120.0, v.width() - 40.0) } else { 600.0 }
+            let max_h = if small { std.f32.max(220.0, v.height() - 180.0) } else { 680.0 }
+            v.scroll("scroll", ui.Box { w: .Fill, max_h, gap: 0.0 }) { mut v =>
+                crew_page_routing_content(s, mut v, inner_w)
+            }
             v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center }) { mut v =>
                 hero.button(mut v, "crews", s.catalog.text("Crews"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.OpenCrews))
                 hero.button(mut v, "close", s.catalog.text("Close"), t, hero.Button { variant: .Ghost, size: .Sm }, .ServerPage(.CloseModal))

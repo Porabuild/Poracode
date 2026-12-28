@@ -45,6 +45,20 @@ const profileScene = (scene) =>
 const projectCreation = (scene) => ["project-add", "project-new", "project-clone"].includes(scene);
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-notifications": {
+    id: "notifications",
+    label: "Notifications",
+    hint: "Alerts when threads need you",
+    devicePage: true,
+    control: "Enable notifications",
+    role: "switch",
+  },
+  "settings-crews": {
+    id: "crews",
+    label: "Crews",
+    hint: "Saved crews for the model picker",
+    control: "New crew",
+  },
   "settings-usage": {
     id: "usage",
     label: "Provider Usage",

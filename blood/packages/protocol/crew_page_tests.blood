@@ -1,0 +1,136 @@
+namespace protocol
+
+priv fn crp_test_selection(kind: str, model: str) -> CrewPolicySelection {
+    CrewPolicySelection { agent_kind: kind.clone(), model: model.clone(), effort: .Some("low") }
+}
+
+priv fn crp_test_role(id: str, label: str, kind: str, model: str) -> CrewPolicyRole {
+    CrewPolicyRole { id: id.clone(), label: label.clone(), selection: crp_test_selection(kind, model) }
+}
+
+priv fn crp_test_crew() -> CrewPolicySaved {
+    CrewPolicySaved {
+        id: "crew-1", name: "Review board",
+        lead: crp_test_selection("alpha", "alpha-model"),
+        roles: [crp_test_role("reviewer", "Reviewer", "beta", "beta-model")],
+        policy: "crew-only", updated_at: .Some(7), favorite: .Some(true), last_used_at: .Some(9)
+    }
+}
+
+test "crew page saved crews round-trip settings and prepare trims names while rejecting dropped roles" {
+    let crew = crp_test_crew()
+    let encoded = crew_page_saved_json(crew)
+    let decoded = crew_page_saved_from_json(encoded)
+    let .Some(parsed) = decoded else { assert false; return }
+    assert parsed.id == "crew-1" && parsed.name == "Review board"
+    assert parsed.lead.agent_kind == "alpha" && parsed.lead.model == "alpha-model"
+    assert parsed.roles.len() == 1 && parsed.roles[0].id == "reviewer"
+    assert parsed.policy == "crew-only" && parsed.updated_at == .Some(7)
+    assert parsed.favorite == .Some(true) && parsed.last_used_at == .Some(9)
+    assert crew_page_saved_json(parsed) == encoded
+
+    let settings = "{\"crews\":[${crew_page_saved_json(crew)},\"bad\"],\"hiddenModels\":{}}"
+    assert crew_page_settings_has_crews(settings)
+    let list = crew_page_crews_from_settings(settings)
+    assert list.len() == 1 && list[0].name == "Review board"
+    assert !crew_page_settings_has_crews("{\"hiddenModels\":{}}")
+    assert crew_page_crews_from_settings("{}").is_empty()
+
+    let draft = crp_test_crew()
+    draft.name = "  Work Crew 1  "
+    let .Some(prepared) = crew_page_prepare_saved(draft) else { assert false; return }
+    assert prepared.name == "Work Crew 1"
+
+    let empty = crp_test_crew()
+    empty.name = ""
+    assert crew_page_prepare_saved(empty).is_none()
+
+    let duplicate = crp_test_crew()
+    let first = crp_test_role("helper", "Helper", "alpha", "alpha-model")
+    let second = crp_test_role("builder", " helper ", "alpha", "alpha-model")
+    duplicate.roles = [first, second]
+    assert crew_page_prepare_saved(duplicate).is_none()
+}
+
+test "crew page duplicate names truncate to the saved limit and ids stay unique in utf16" {
+    assert crew_page_duplicate_name("Board v2") == "Board v2 copy"
+    let long = "1234567890123456789012345678901234567890"
+    let copy = crew_page_duplicate_name(long)
+    assert utf16_len(copy) <= CREW_POLICY_NAME_MAX && copy.ends_with(" copy")
+    assert copy == "12345678901234567890123456789012345 copy"
+    let emoji = "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    let emoji_copy = crew_page_duplicate_name(emoji)
+    assert utf16_len(emoji_copy) <= CREW_POLICY_NAME_MAX && emoji_copy.ends_with(" copy")
+    assert crew_page_truncate_utf16("abcdef", 3) == "abc"
+    assert crew_page_truncate_utf16("😀x", 2) == "😀"
+    let existing: Vec<str> = ["crew-abc"]
+    let id = crew_page_unique_crew_id(existing, "same")
+    assert id.starts_with("crew-") && id.len() == 15 && id != "crew-abc"
+    let clash = crew_page_unique_crew_id([id.clone()], "same")
+    assert clash != id && clash.starts_with("crew-")
+}
+
+test "crew page routing snapshot parses ranked learned order and providers" {
+    let body = r#"{"ranked":[{"provider":"epsilon","label":"Epsilon Code","execution":"one-shot","rank":1,"source":"crossagent-usage","usageCount":4,"model":{"id":"eps-3","label":"EPS-3"},"reasoning":"max","fast":false,"learnedTags":[{"tag":"mobile","count":4},{"tag":"simulator","count":4}]},{"provider":"beta","label":"Beta Code","execution":"structured","rank":2,"source":"favorite","usageCount":0,"model":{"id":"beta-pro","label":"BETA-PRO"},"reasoning":"high"}],"providers":[{"kind":"epsilon","label":"Epsilon Code","execution":"one-shot","paused":false},{"kind":"beta","label":"Beta Code","execution":"structured"}]}"#
+    let parsed = crew_page_routing_snapshot(body)
+    let .Some(snapshot) = parsed else { assert false; return }
+    assert snapshot.providers.len() == 2 && snapshot.providers[0].kind == "epsilon"
+    assert snapshot.providers[0].label == "Epsilon Code" && snapshot.providers[0].execution == "one-shot"
+    assert snapshot.ranked.len() == 2
+    let first = snapshot.ranked[0]
+    assert first.provider == "epsilon" && first.rank == 1 && first.source == "crossagent-usage"
+    assert first.model_id == "eps-3" && first.model_label == "EPS-3" && first.usage_count == 4
+    assert first.reasoning == "max" && !first.fast && first.learned_tags.len() == 2
+    assert first.learned_tags[0].tag == "mobile" && first.learned_tags[0].count == 4
+    assert snapshot.ranked[1].source == "favorite" && snapshot.ranked[1].learned_tags.is_empty()
+    assert crew_page_routing_snapshot("not-json").is_none()
+    assert crew_page_routing_snapshot("{}").is_some()
+}
+
+test "crew page overrides and selection usage preserve entry identity and normalized tags" {
+    let overrides = crew_page_overrides_from_json(r#"[{"tags":["frontend","design"],"agentKind":"beta","modelId":"beta-pro","effort":"high","fast":true,"updatedAt":11},{"tags":["review"],"agentKind":"removed-provider","modelId":"gone","updatedAt":20}]"#)
+    assert overrides.len() == 2
+    assert overrides[0].tags == ["frontend", "design"] && overrides[0].agent_kind == "beta"
+    assert overrides[0].model_id == "beta-pro" && overrides[0].effort == .Some("high")
+    assert overrides[0].fast == .Some(true) && overrides[0].updated_at == 11
+    let removed = crew_page_remove_override(overrides, ["design", "FE"])
+    assert removed.len() == 1 && removed[0].agent_kind == "removed-provider"
+
+    let usage = crew_page_selection_usage_from_json(r#"[{"agentKind":"epsilon","modelId":"eps-3","effort":"max","fast":false,"count":4,"lastUsedAt":10,"tags":["mobile","simulator"],"explicitFields":{"provider":false,"model":true,"effort":true,"fast":false}}]"#)
+    assert usage.len() == 1 && usage[0].tags == .Some(["mobile", "simulator"])
+    let key = crew_page_selection_usage_key_json(usage[0])
+    let cursor = std.json.Cursor.new(key)
+    assert cursor.field("agentKind")?.as_str()? == "epsilon"
+    assert cursor.field("modelId")?.as_str()? == "eps-3"
+    assert cursor.field("effort")?.as_str()? == "max"
+    assert !cursor.field("fast")?.as_bool()?
+    assert cursor.field("tags")?.decode<Vec<str>>()? == ["mobile", "simulator"]
+    let explicit = cursor.field("explicitFields")?
+    assert !explicit.field("provider")?.as_bool()? && explicit.field("model")?.as_bool()?
+    assert explicit.field("effort")?.as_bool()? && !explicit.field("fast")?.as_bool()?
+
+    assert crew_page_normalize_tags(["  Mobile-Sim ", "UX", "front-end", "mobile-sim", "bug-fix", "extra", "six"]) == ["bugfix", "design", "extra", "frontend", "simulator"]
+    assert crew_page_normalize_tags(["Code Review", "FE"]) == ["frontend", "review"]
+}
+
+test "crew page local settings reply parses guide overrides and hidden map updates keep other keys" {
+    let reply = r#"{"crossagentRoutingGuide":"use alpha","crossagentRoutingOverrides":[{"tags":["review"],"agentKind":"beta","modelId":"beta-pro","updatedAt":3}],"crossagentSelectionUsage":[{"agentKind":"beta","modelId":"beta-pro","fast":false,"count":1,"lastUsedAt":2}],"agentSelectionUsage":[],"favoriteModels":[]}"#
+    let parsed = crew_page_local_settings(reply)
+    let .Some(settings) = parsed else { assert false; return }
+    assert settings.guide == "use alpha" && settings.overrides.len() == 1
+    assert settings.selection_usage.len() == 1 && settings.selection_usage[0].tags is .None
+    assert crew_page_guide_from_reply(reply) == .Some("use alpha")
+    assert crew_page_guide_from_reply("\"plain\"") == .Some("plain")
+
+    let next = crew_page_name_list_map_update(
+        r#"{"crossagentHiddenModels":{"other":["mini"]}}"#,
+        "crossagentHiddenModels", "epsilon", ["eps-3"])
+    assert next == "{\"other\":[\"mini\"],\"epsilon\":[\"eps-3\"]}"
+    let map = std.json.Cursor.new(next)
+    assert map.field("other")?.decode<Vec<str>>()? == ["mini"]
+    assert map.field("epsilon")?.decode<Vec<str>>()? == ["eps-3"]
+    let cleared = crew_page_name_list_map_update(next, "crossagentHiddenModels", "epsilon", [])
+    let root2 = std.json.Cursor.new(cleared)
+    assert root2.field("epsilon")?.decode<Vec<str>>()?.is_empty()
+    assert crew_page_string_list_field(r#"{"hiddenModels":{"alpha":["hidden"]}}"#, "hiddenModels").is_empty()
+}

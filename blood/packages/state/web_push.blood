@@ -38,6 +38,10 @@ pub struct WebPush {
     priv device_enabled:bool=true
     priv jobs:Vec<PushJob>=[]
     priv events:Vec<str>=[]
+    priv permission:NotificationPermission = .Unsupported
+    priv settings_requested:bool = false
+    priv settings_requesting:bool = false
+    priv settings_token:u64 = 0
 }
 
 pub fn WebPush.new() -> WebPush {WebPush {}}
@@ -56,7 +60,9 @@ priv fn WebPush.owns(s:WebPush,c:Connection) -> bool {
 }
 
 priv fn WebPush.rebind(mut s:WebPush,mut c:Connection,live:bool) {
-    if s.owns(c) {
+    let owned=s.owns(c)
+    let same_binding=owned && live && s.epoch==c.epoch && s.credential==c.credential_revision
+    if owned {
         for job in s.jobs {
             if s.epoch==c.epoch {let _=c.retract(job.token)}
             else {c.retire_epoch(job.token,s.epoch)}
@@ -64,10 +70,17 @@ priv fn WebPush.rebind(mut s:WebPush,mut c:Connection,live:bool) {
     }
     s.jobs.clear()
     s.events.clear()
-    if !live || !s.device_enabled || !s.owns(c) || s.requesting {
+    if !live || !s.device_enabled || !owned || s.requesting {
         s.visible=false
         s.requested=false
         s.requesting=false
+    }
+    // An explicit settings gesture survives the notification toggle that
+    // changes the binding generation, but not an owner, epoch or grant change.
+    if !same_binding {
+        s.settings_requested=false
+        s.settings_requesting=false
+        s.settings_token=0
     }
     s.host=c.host_id.clone()
     s.endpoint=c.endpoint.clone()
@@ -154,9 +167,41 @@ pub fn WebPush.read(mut s:WebPush,mut out:[u8]) -> u32 {
     size.to_u32()
 }
 
+pub fn WebPush.notification_permission(s:WebPush) -> NotificationPermission {s.permission}
+
+pub fn WebPush.set_notification_permission(mut s:WebPush,supported:bool,permission:str) -> bool {
+    let next=notification_permission_from(supported,permission)
+    if s.permission==next {return false}
+    s.permission=next
+    if next!=.Undecided {
+        s.settings_requested=false
+        s.settings_requesting=false
+        s.settings_token=0
+    }
+    true
+}
+
+pub fn WebPush.settings_permission_pending(s:WebPush) -> bool {
+    s.settings_requesting || s.settings_requested
+}
+
+/// An explicit user gesture on the settings page. Browser permission is
+/// independent of the notification preference, but still rides the live push
+/// binding so the existing permission bridge can service it.
+pub fn WebPush.request_settings_permission(mut s:WebPush,c:Connection) -> bool {
+    if s.permission!=.Undecided || !s.connected || s.visible || s.requesting ||
+        s.settings_requesting || !s.owns(c) || c.phase!=.Live || s.epoch!=c.epoch ||
+        s.credential!=c.credential_revision || s.generation==0 {return false}
+    s.settings_requesting=true
+    s.settings_requested=true
+    s.settings_token=0
+    true
+}
+
 /// Ask once per page lifetime and only while notifications are enabled.
 pub fn WebPush.offer(mut s:WebPush,generation:u64) -> bool {
-    if !s.connected || !s.enabled || s.generation!=generation || s.offered {return false}
+    if !s.connected || !s.enabled || s.settings_requesting || s.settings_requested ||
+        s.generation!=generation || s.offered {return false}
     s.offered=true
     s.visible=true
     true
@@ -169,7 +214,8 @@ pub fn WebPush.dismiss(mut s:WebPush) {
 }
 
 pub fn WebPush.allow(mut s:WebPush) {
-    if !s.visible || s.requesting || !s.connected || !s.enabled {return}
+    if !s.visible || s.requesting || s.settings_requesting || s.settings_requested ||
+        !s.connected || !s.enabled {return}
     s.requesting=true
     s.requested=true
 }
@@ -177,13 +223,25 @@ pub fn WebPush.allow(mut s:WebPush) {
 /// Poll on the frame triggered by the Allow button. No task, timeout or
 /// network call may intervene before the browser permission API.
 pub fn WebPush.take_permission(mut s:WebPush) -> u64 {
+    if s.settings_requested {
+        s.settings_requested=false
+        s.settings_token=s.generation
+        return s.generation
+    }
     if !s.requested {return 0}
     s.requested=false
     s.generation
 }
 
 pub fn WebPush.respond(mut s:WebPush,generation:u64) -> bool {
-    if !s.requesting || generation!=s.generation {return false}
+    let disclosure=s.requesting && generation==s.generation
+    let settings=s.settings_requesting &&
+        ((s.settings_token!=0 && generation==s.settings_token) ||
+         (s.settings_requested && generation==s.generation))
+    if !disclosure && !settings {return false}
     s.dismiss()
+    s.settings_requested=false
+    s.settings_requesting=false
+    s.settings_token=0
     true
 }

@@ -40,6 +40,58 @@ pub fn Directory.index(d:Directory, id:str) -> Option<u64> {
     d.pages.find_index { page => page.id==id }
 }
 
+/// Surface capabilities that decide which host settings a client may reach.
+@derive(Copy)
+pub struct SettingsClientFlags {
+    pub remote_session: bool = false
+    pub local_backend: bool = false
+    pub manage_remote_environments: bool = false
+}
+
+/// Whether a settings section is reachable from the selected host surface.
+/// Machine-only sections stay hidden for remote clients; remote environments
+/// require the client capability that manages them, and Remote Access needs
+/// the local backend that serves it.
+pub fn settings_section_visible(id:str, client:SettingsClientFlags) -> bool {
+    if id=="remoteAccess" && !client.local_backend {return false}
+    if !client.remote_session {return true}
+    if id=="privacy" || id=="browser" || id=="about" || id=="remoteAccess" {return false}
+    if id=="remoteServers" {return client.manage_remote_environments}
+    true
+}
+
+/// Web/PWA clients can pin every visible Settings page on this device.
+pub fn settings_shortcut_visible(id:str, client:SettingsClientFlags) -> bool {
+    settings_section_visible(id,client)
+}
+
+/// Native mobile clients adopt the narrower shared Settings catalog. Device
+/// locals such as keyboard Shortcuts and host-only management pages are not
+/// part of that catalog.
+pub fn settings_native_remote_shortcut_visible(id:str, manage_remote_environments:bool) -> bool {
+    let client=SettingsClientFlags { remote_session:true, local_backend:false, manage_remote_environments }
+    if !settings_section_visible(id,client) {return false}
+    match id {
+        "profile" | "workspaces" | "general" | "appearance" | "audio" | "notifications" |
+        "terminal" | "git" | "worktrees" | "archived" | "agentsGeneral" | "ai" | "memory" |
+        "crews" | "usage" | "import" | "remoteServers" | "changelog" => true,
+        _ => false
+    }
+}
+
+/// Settings sidebar search over the visible destination catalog. Hidden
+/// sections never enter the directory, so search never offers a page the
+/// sidebar hides.
+pub fn settings_search_ids(d:Directory, query:str) -> Vec<str> {
+    let out: Vec<str> = []
+    let needle=std.text.lower(protocol.trim_js(query))
+    if needle.is_empty() {return move out}
+    for page in d.pages {
+        if page.search.contains(needle) {out.push(page.id.clone())}
+    }
+    move out
+}
+
 pub fn Directory.entries(d:Directory) -> Vec<str> {
     let ids=protocol.core_actions()
     for page in d.pages { ids.push(page.pin.clone()) }
@@ -70,7 +122,7 @@ pub fn Directory.refresh(mut d:Directory,c:Connection,locale:Catalog,local:bool)
         ("Remote","remoteAccess","Remote Access"),("Remote","remoteServers","Remote Environments"),
         ("About","changelog","Changelog"),("About","about","About")
     ] {
-        if !local && (id=="privacy" || id=="remoteAccess" || id=="browser" || id=="about") {continue}
+        if !settings_section_visible(id, SettingsClientFlags { remote_session: !local, local_backend: local, manage_remote_environments: true }) {continue}
         if id=="ai" {
             let shown=Set.new<str>()
             for i in 0..c.providers.len() {
