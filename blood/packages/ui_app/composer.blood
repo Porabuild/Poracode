@@ -27,12 +27,15 @@ pub fn presentation_tab_id(chat:bool) -> ui.Id {
         .child("target").child(if chat {"chat"} else {"cli"}).child("action")
 }
 
+/// Shared semantic identity for the wide tabs in both desktop hosts.
+pub fn presentation_tab(id:ui.Id) -> bool {
+    id==presentation_tab_id(true) || id==presentation_tab_id(false)
+}
+
 priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
     let t = s.theme
-    let choice = s.connection.resolve(s.composer.current.selection)
-    let chat = if choice is .Some(key) {
-        s.connection.providers[key.provider].surfaces[key.surface].presentation == "gui"
-    } else { s.composer.current.selection.presentation == "gui" }
+    let chat=s.connection.draft_chat(s.composer.current.selection)
+    let revision=s.connection.model_revision
     v.row("target", ui.Box { h: .Fixed(if small {44.0} else {26.0}), align: .Center, gap: 1.0, pad:ui.Insets {right:2.0} }) { mut v =>
         let button = ActionStyle { size: 11.0, height: 24.0, glyph: 12.0, face: ui.FACE_SEMIBOLD, gap:4.0, inset:6.0 }
         if s.project_index() is .Some(i) {
@@ -47,28 +50,32 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
         }
         if s.surface != .Desktop && !s.connection.label.is_empty() && v.width() > 338.0 {
             hero.hero_icon(mut v, "host", .Server, 12.0, t.muted, "")
-            hero.text(mut v, "server", s.connection.label, t,
-                hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD, width: .Fixed(if small { 97.0 } else { 152.0 }) })
-        }
-        v.spacer("space", .Fill, .Hug)
+            // Keep the host on one baseline. Long labels yield space to
+            // the mode switch, including translated names on narrow cards.
+            v.text_box("server",s.connection.label,.Fill,.Fixed(16.0),v.style(ui.Style {
+                font:ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true},color:.Some(hero.ink(t.foreground))
+            }))
+        } else {v.spacer("space",.Fill,.Hug)}
         if small {
-            action(mut v, "surface", s.catalog.text("Mode"), s.catalog.text(if chat { "Chat" } else { "CLI" }), t,
-                ActionStyle { icon: .Some(if chat { .MessageSquare } else { .Terminal }), center: true, width: 58.0, active: true, ..button },
-                .Show(.Presentation))
+            let name=s.catalog.text(if chat {"Chat"} else {"CLI"})
+            let title:view str=if chat {s.catalog.thread_chat} else {s.catalog.thread_terminal}
+            let target=s.connection.draft_surface(s.composer.current.selection,!chat)
+            let pill=hero.theme.Theme {default:hero.core.with_alpha(t.foreground,0.06),..t}
+            action(mut v,"surface",title,name,pill,ActionStyle {
+                icon:.Some(if chat {.MessageSquare} else {.Terminal}),center:true,
+                width:58.0,gap:6.0,radius:8.0,active:true,disabled:target.is_none(),..button
+            },.ChatMode {chat:!chat,revision})
             return
         }
         for side in 0..2u64 {
             let gui = side == 0
             let key = if gui { "chat" } else { "cli" }
             let name = s.catalog.text(if gui { "Chat" } else { "CLI" })
-            let target = if gui { "gui" } else { "terminal" }
-            let supported = s.connection.picker.any { slot =>
-                s.connection.providers[slot.provider].surfaces[slot.surface].presentation == target
-            }
-            action(mut v, key, name, name, t, ActionStyle {
+            let supported=s.connection.draft_surface(s.composer.current.selection,gui).is_some()
+            action(mut v,key,s.catalog.text("Thread mode"),name,t,ActionStyle {
                 icon: .Some(if gui { .MessageSquare } else { .Terminal })
                 width: 67.5, center: true, muted: gui != chat, disabled: !supported, toggle:.Some(gui==chat), tab:true, ..button
-            }, .ChatMode(gui))
+            },.ChatMode {chat:gui,revision})
         }
     }
 }

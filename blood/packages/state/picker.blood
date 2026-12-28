@@ -109,3 +109,38 @@ pub fn Connection.controls(c:Connection,choice:Selection) -> Option<view Runtime
     }
     .None
 }
+
+/// When a host has only one presentation its resolved surface takes
+/// precedence over the empty draft's preference.
+pub fn Connection.draft_chat(s:Connection,current:Selection) -> bool {
+    if s.resolve(current) is .Some(key) {
+        return s.providers[key.provider].surfaces[key.surface].presentation=="gui"
+    }
+    current.presentation=="gui"
+}
+
+/// Prefer the same installed agent and a visible matching choice. The
+/// fallback remains on the same execution environment and distribution.
+pub fn Connection.draft_surface(s:Connection,current:Selection,chat:bool) -> Option<Slot> {
+    let desired=if chat {"gui"} else {"terminal"}
+    let selected=s.resolve(current)
+    let first:Option<Slot> = .None
+    let same:Option<Slot> = .None
+    for slot in s.picker {
+        let agent=s.providers[slot.provider]
+        let surface=agent.surfaces[slot.surface]
+        if surface.presentation!=desired {continue}
+        if selected is .Some(owner) {
+            let source=s.providers[owner.provider]
+            if agent.environment!=source.environment || agent.distro!=source.distro {continue}
+        } else if (current.environment!="" && current.environment!=agent.environment) ||
+            current.distro!=agent.distro {continue}
+        if first.is_none() {first=.Some(slot)}
+        if selected is .Some(source) {
+            if source.provider!=slot.provider {continue}
+        } else if agent.kind!=current.provider {continue}
+        if same.is_none() {same=.Some(slot)}
+        if surface.choices[slot.choice].ids.contains(current.model) {return .Some(slot)}
+    }
+    if same.is_some() {same} else {first}
+}

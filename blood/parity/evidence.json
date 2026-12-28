@@ -15355,5 +15355,41 @@
         "cases": [3, 4, 5, 6, 7, 8, 11, 12, 14, 15]
       }
     }
+  },
+  "draft-presentation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/picker.blood",
+      "packages/state/locale.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/controls.blood",
+      "packages/ui_app/restore.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/composer_controls.blood",
+      "packages/app_web/edit.blood",
+      "packages/shell_desktop/control_tree.blood"
+    ],
+    "checks": [
+      "packages/ui_app/presentation_tests.blood#the compact thread mode",
+      "packages/ui_app/presentation_tests.blood#a phone with only one supported",
+      "packages/ui_app/presentation_tests.blood#wide browsers and even narrow",
+      "packages/ui_app/presentation_tests.blood#only current catalog slots",
+      "packages/ui_app/composer_tests.blood#the phone draft leads with",
+      "tests/presentation.test.mjs#desktop web announces ordered",
+      "tests/presentation.test.mjs#the phone draft switches to",
+      "tests/presentation.test.mjs#a single-mode inventory keeps",
+      "packages/shell_desktop/control_tree_tests.blood#named presentation tabs export"
+    ],
+    "suites": {
+      "src/renderer/components/thread/PresentationModeTabs.test.tsx": {
+        "digest": "4018e81c7cec6d933d5bbe960ac7450ef01ed2b021d0829933f8f6682361884a",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/components/thread/ThreadDraftView.test.tsx": {
+        "digest": "2c743ca29bf0802b848ecea91a37223bb524c5228ccdadff4e080629a48e02fa",
+        "cases": [12]
+      }
+    }
   }
 }

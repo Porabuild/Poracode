@@ -17,8 +17,8 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
 | Feature inventory                      |      211 of 813 |     141 |     461 |
-| Reference suites                       |    171 of 1,510 |     113 |   1,226 |
-| Individual test declarations           | 2,015 of 14,739 |         |         |
+| Reference suites                       |    172 of 1,510 |     114 |   1,224 |
+| Individual test declarations           | 2,020 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ On macOS arm64, `cd blood && blood pkg fetch --offline --frozen && blood load . 
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- Draft presentation controls use a single current-mode button below 768 CSS pixels on the PWA. At 768 and above the browser has a labeled tab list. Desktop retains both tabs at 390. A stale selection event cannot change the active host or WSL distribution. The compact tap changes mode without a picker. The desktop controls retain their names through the native control-tree export. `tmp/blood/presentation23-c.log` records 37 guarded checks, 3 Chromium cases, zero lint, and 18,657,333 desktop bytes and 14,046,717 Wasm bytes on macOS. The earlier reference checks include the four presentation cases and five draft cases. `tmp/pr-shots/blood-presentation/{review.md,sheets,after}` covers 44 final uidiff reports in both themes with the two breakpoints. No Chat, CLI, or Thread mode control is missing or extra. The full viewport still exits 2. Exact model-family mapping, preference restoration and missing runtime installation across a surface switch remain open.
 
 - Dictation on Blood 0.0.25 and BloodHeroUI 0.2.0. `python3 blood/scripts/build.py all` produced an 18,657,317-byte macOS client and a 14,043,554-byte Wasm module. The local recognizer builds from the pinned whisper.cpp source outside the checkout. The tests used its verified sample, a synthetic microphone and a local Tiny.en model. No real microphone, permission prompt, account or audio service was used. `python3 blood/tests/voice_native.py --model tmp/blood/speech-trial/native/tiny.en.bin --archive tmp/blood/speech-trial/native/whisper.tar.gz`, `node blood/tests/quick-owner.mjs` and `python3 blood/tests/managed.py --window` passed 2, 2 and 6 checks respectively. `tmp/blood/voice22-final-b.log` records 57 guarded tests, zero lint, eight browser error classifications, ten consecutive first-touch checks and 40 Chromium and browser support cases. Waiting for the host no longer blocks cancellation. Browser and native Send both preserve the transcript after a refusal. `tmp/pr-shots/blood-dictation/{sheets,review.md,after}` records both native uidiff profiles. Full viewport comparisons still exit 2. Device selection, retained-audio retry, live levels, engine setup, real device prompts and the guest OS capture paths still need verification or implementation.
 

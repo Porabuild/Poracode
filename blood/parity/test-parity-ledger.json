@@ -14991,9 +14991,14 @@
         "disables the compact Chat toggle when CLI is unsupported",
         "disables the compact CLI toggle when Chat is unsupported"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["draft-presentation"],
+        "2": ["draft-presentation"],
+        "3": ["draft-presentation"],
+        "4": ["draft-presentation"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ProjectEnvironmentMenu.test.tsx",
@@ -16069,9 +16074,11 @@
         "names the current draft lead when a saved Crew model is unavailable",
         "skips automatic draft-config persistence while the managed root catalog is still starting"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "12": ["draft-presentation"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadErrorDock.test.tsx",

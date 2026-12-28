@@ -1,7 +1,7 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum Menu { Closed, Models, Project, Effort, Mode, Permissions, Presentation }
+pub enum Menu { Closed, Models, Project, Effort, Mode, Permissions }
 
 pub struct Editor {
     pub key: str = ""

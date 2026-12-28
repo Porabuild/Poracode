@@ -92,3 +92,12 @@ pub fn Model.restore_draft(mut s: Model) {
         else { s.composer.current.blocked = true }
     } else { s.composer.current.blocked = true }
 }
+
+/// The phone toggle, desktop tabs and their keyboard handler all issue
+/// the same operation. A stale input cannot select a replacement catalog.
+fn Model.switch_presentation(mut s:Model,chat:bool,revision:u64) -> bool {
+    if (s.page!=.Start && s.page!=.Draft) || !s.can_edit() || s.connection.phase!=.Live ||
+        revision!=s.connection.model_revision || s.connection.draft_chat(s.composer.current.selection)==chat {return false}
+    let .Some(target)=s.connection.draft_surface(s.composer.current.selection,chat) else {return false}
+    s.choose_model(target)
+}

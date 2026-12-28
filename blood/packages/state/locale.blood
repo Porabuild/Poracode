@@ -16,6 +16,8 @@ pub fn resolve_locale(setting: str, preferred: Vec<str>) -> str {
 pub struct Catalog {
     pub locale: str
     pub reasoning:str="REASONING"
+    pub thread_chat:str="Thread mode: Chat"
+    pub thread_terminal:str="Thread mode: CLI"
     pub trusted_label:str="Trusted No prompts"
     pub default_permission_label:str="Default permissions Use config"
     priv messages: Map<str, str>
@@ -45,6 +47,8 @@ pub fn Catalog.parse(value: str, expected: str) -> Catalog fails { protocol.Reje
     loaded.reasoning=std.text.upper(loaded.text("Reasoning").to_owned())
     loaded.trusted_label=join_caption(loaded,"Trusted","No prompts")
     loaded.default_permission_label=join_caption(loaded,"Default permissions","Use config")
+    loaded.thread_chat="${loaded.text("Thread mode")}: ${loaded.text("Chat")}"
+    loaded.thread_terminal="${loaded.text("Thread mode")}: ${loaded.text("CLI")}"
     move loaded
 }
 

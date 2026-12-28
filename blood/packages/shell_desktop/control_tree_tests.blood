@@ -12,3 +12,24 @@ test "capture roles distinguish choice markers without inferring roles from edit
     assert choice_role(.TextField,0,"Collapsed")=="textbox"
     assert choice_role(.TextField,0,"Radio option")=="textbox"
 }
+
+test "named presentation tabs export their visible titles without the group title or draft text" {
+    let model=ui_app.new(.Desktop,true)
+    model.page=.Draft
+    model.connection.phase=.Live
+    model.composer.current.doc=hero.TextAreaState.new("private and unsent")
+    for width in [390.0f32,1280.0] {
+        let h=hero.scene.Harness.open<ui_app.Model,ui_app.Msg>(model.clone(),width,844.0,true)
+        h.redraw()
+        let nodes=controls(h.scene,width,844.0,false)
+        let seen:Vec<str> = []
+        for node in nodes {
+            assert node.text!="private and unsent" && node.label!="private and unsent"
+            if node.label=="Chat" || node.label=="CLI" {
+                assert node.role=="tab" && node.text==node.label
+                seen.push(node.label.clone())
+            }
+        }
+        assert seen.len()==2 && seen.contains("Chat") && seen.contains("CLI")
+    }
+}

@@ -40,6 +40,7 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
         if at.x >= w || at.y >= h || at.w <= 0.0 || at.h <= 0.0 ||
             at.x + at.w <= 0.0 || at.y + at.h <= 0.0 { continue }
         let tab = node.role is .Button && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
+        let mode_tab=node.role is .Button && (node.flags&ui.SELECTABLE)!=0 && ui_app.presentation_tab(hit.id)
         let form_tab=profile && !modal && node.role is .Button && node.label_len>0 && node.value_len>0 &&
             (node.flags & ui.SELECTABLE)!=0
         let option=node.role is .ListItem && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
@@ -53,7 +54,7 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
             else if hit.overlay && ui_app.project_menu_command(hit.id) {"menuitem"}
             else if menu==.Project && choice {"menuitemradio"}
             else if (menu==.Models || menu==.Effort || menu==.Permissions || visibility) && choice {"option"}
-            else if option {"option"} else if tab || form_tab || ui_app.review_section_control(hit.id) || ui_app.project_source_tab(hit.id) { "tab" }
+            else if option {"option"} else if tab || mode_tab || form_tab || ui_app.review_section_control(hit.id) || ui_app.project_source_tab(hit.id) { "tab" }
             else if node.role is .Button && node.value_len>0 && ui_app.settings_slider(hit.id.bits)>0 {"slider"}
             else if (node.flags & ui.SELECTABLE)!=0 && (ui_app.appearance_group(hit.id.bits)>0 || ui_app.helper_group(hit.id.bits)>0) {"radio"}
             else {choice_role(node.role,node.flags,marker)}
@@ -63,7 +64,9 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h:f32,profile:bool,menu:ui
         let label = std.text.from_utf8_slice(bytes[first..end]) ?? ""
         // Preserve the displayed button value separately from its accessible
         // label. Never export private field contents, toggle state or hints.
-        let text=""
+        // A named tab carries its list's title as the semantic value.
+        // Its visible text is the label, never that group title.
+        let text=if mode_tab {label.clone()} else {""}
         if node.role is .Button && node.value_len>0 && (tab || (node.flags&ui.SELECTABLE)==0) {
             let begin=node.value_at.to_u64()
             let stop=begin+node.value_len.to_u64()

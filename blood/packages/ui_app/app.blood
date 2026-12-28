@@ -54,7 +54,7 @@ pub enum Msg {
     Show { menu: Menu }
     Search { filter: str }
     Choose { slot: state.Slot }
-    ChatMode { chat: bool }
+    ChatMode { chat: bool, revision:u64 }
     PresentationTab
     Permission {slot:state.Slot,index:u64}
     Sandbox {slot:state.Slot,index:u64}
@@ -452,17 +452,10 @@ impl ui.App<Msg> for Model {
                 s.composer.menu=.Closed
             }
             .PresentationTab=>{
-                let chat=s.composer.current.selection.presentation!="gui"
-                let target=if chat {"gui"} else {"terminal"}
-                if (s.connection.picker.any {slot=>s.connection.providers[slot.provider].surfaces[slot.surface].presentation==target}) {
-                    cmds.send(.ChatMode(chat))
-                    cmds.focus(presentation_tab_id(chat))
-                }
+                let chat=!s.connection.draft_chat(s.composer.current.selection)
+                if s.switch_presentation(chat,s.connection.model_revision) {cmds.focus(presentation_tab_id(chat))}
             }
-            .ChatMode(chat) => {
-                s.composer.current.selection = state.Selection { presentation: if chat { "gui" } else { "terminal" } }
-                s.composer.menu = .Closed
-            }
+            .ChatMode {chat,revision}=>{let _=s.switch_presentation(chat,revision)}
             .Effort(index) | .Mode(index) => {
                 if s.connection.resolve(s.composer.current.selection) is .Some(slot) {
                     let surface = s.connection.providers[slot.provider].surfaces[slot.surface]

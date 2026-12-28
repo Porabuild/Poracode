@@ -143,15 +143,7 @@ priv fn choose_content(s: Model, mut v: ui.View<Msg>, height: f32) {
         else if !small && (menu==.Effort || menu==.Permissions) {4.0f32} else {0.0f32}
     let available=if small {height} else if menu==.Permissions {height-8.0} else {height-12.0}
     v.scroll("choices", ui.Box { max_h:available,gap:spacing }) { mut v =>
-        if menu == .Presentation {
-            for mode in ["gui", "terminal"] {
-                let name = s.catalog.text(if mode == "gui" { "Chat" } else { "CLI" })
-                let supported = c.picker.any { key => c.providers[key.provider].surfaces[key.surface].presentation == mode }
-                action(mut v, mode, name, name, t,
-                    ActionStyle { icon: .Some(if mode == "gui" { .MessageSquare } else { .Terminal }), disabled: !supported,..row_style(small) },
-                    .ChatMode(mode == "gui"))
-            }
-        } else if menu == .Project {
+        if menu == .Project {
             for order in 0..2u64 {
                 for i in 0..c.workspace.projects.len() {
                     let p = c.workspace.projects[i]
@@ -195,7 +187,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
     let (anchor, title) = match menu {
         .Project => (s.composer.project_anchor, "Switch project")
         .Permissions => (s.composer.permission_anchor,"Select")
-        .Mode | .Presentation => (s.composer.mode_anchor, "Mode")
+        .Mode => (s.composer.mode_anchor, "Mode")
         .Effort => (s.composer.effort_anchor, "Effort and context")
         _ => (s.composer.model_anchor, "Select a model")
     }
@@ -218,7 +210,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
     if compact(s.surface, v.width()) {
         // Each sheet owns the same grip, heading and footer insets.
         // List height follows its content and scrolls on short viewports.
-        let rows=if menu==.Presentation {2u64} else if menu==.Project {s.connection.workspace.projects.len()}
+        let rows=if menu==.Project {s.connection.workspace.projects.len()}
             else if selected is .Some(slot) {
                 let surface=s.connection.providers[slot.provider].surfaces[slot.surface]
                 if menu==.Effort {surface.choices[slot.choice].efforts.len()} else if menu==.Permissions {permission_rows(s,slot)} else {surface.modes.len()}
