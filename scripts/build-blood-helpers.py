@@ -146,7 +146,8 @@ def build():
     if sys.platform == "darwin":
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         native = cargo("aarch64-apple-darwin", "git-helper", "execd")
-        intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd")
+        intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd",
+                      "hook", "chrome-native-host")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
         run(sys.executable, "scripts/macos_universal.py", intel)
         return

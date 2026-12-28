@@ -23,12 +23,26 @@ import {
   EXECD_SERVICE_PROTOCOL_VERSION,
 } from "../src/shared/contracts/execd.ts";
 import { EXECD_MANIFEST_VERSION } from "../src/shared/contracts/execdArtifact.ts";
+import {
+  PTY_JOB_OWNER_MANIFEST_VERSION,
+  PTY_JOB_OWNER_PROTOCOL_VERSION,
+  PTY_JOB_OWNER_VERSION,
+} from "../src/shared/contracts/ptyJobOwner.ts";
+import {
+  SERVICE_LAUNCHER_MANIFEST_VERSION,
+  SERVICE_LAUNCHER_PROTOCOL_VERSION,
+  SERVICE_LAUNCHER_VERSION,
+} from "../src/shared/contracts/serverServiceLauncher.ts";
+import { readPtyJobOwnerArtifact } from "../src/shared/ptyJobOwnerArtifact.ts";
 import { execdResource } from "../src/shared/runtimeResourceInventory.ts";
+import { readServiceLauncherArtifact } from "../src/shared/serverServiceLauncherArtifact.ts";
 import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
 import { hello as verifyExecdHello } from "./prepare-execd.mjs";
+import { spec as chrome } from "./prepare-chrome-native-host.mjs";
 import { spec as credstore } from "./prepare-credstore.mjs";
 import { spec as git } from "./prepare-git-helper.mjs";
+import { spec as hook } from "./prepare-hook.mjs";
 import { spec as mcp } from "./prepare-mcp-relay.mjs";
 import { spec as relay } from "./prepare-relay.mjs";
 import { spec as usage } from "./prepare-usage-scanner.mjs";
@@ -36,7 +50,61 @@ import { spec as usage } from "./prepare-usage-scanner.mjs";
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const python = process.platform === "win32" ? "python" : "python3";
 const source = join(repoRoot, "blood-helpers");
-const specs = { credstore, "git-helper": git, "mcp-relay": mcp, relay, "usage-scanner": usage };
+
+/** The Rust preparers of the WSL services are scripts without a reusable spec. */
+function wslSpec(name, constant) {
+  const crateRoot = join(repoRoot, "native", name);
+  const expectedVersion = () =>
+    Number(
+      new RegExp(`^pub const ${constant}: u32 = (\\d+);`, "mu").exec(
+        readFileSync(join(crateRoot, "src/protocol.rs"), "utf8"),
+      )?.[1],
+    );
+  const check = (fields, version) => {
+    assert.equal(fields.helper, "poracode-" + name);
+    assert.equal(fields.protocolVersion, version);
+  };
+  return {
+    crateRoot,
+    expectedVersion,
+    validateHello: (hello, _path, version) => check(hello, version),
+    manifestFields: ({ helper, helperVersion, protocolVersion }) => ({
+      helper,
+      helperVersion,
+      protocolVersion,
+    }),
+    verifyManifest: check,
+  };
+}
+
+const specs = {
+  credstore,
+  "git-helper": git,
+  "mcp-relay": mcp,
+  relay,
+  "usage-scanner": usage,
+  hook,
+  "chrome-native-host": chrome,
+  wslfs: wslSpec("wslfs", "WSLFS_PROTOCOL_VERSION"),
+  wslexec: wslSpec("wslexec", "WSLEXEC_PROTOCOL_VERSION"),
+};
+export const pinnedManifests = {
+  execd: {
+    formatVersion: EXECD_MANIFEST_VERSION,
+    protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+    helperVersion: EXECD_SERVICE_HELPER_VERSION,
+  },
+  "service-launcher": {
+    formatVersion: SERVICE_LAUNCHER_MANIFEST_VERSION,
+    protocolVersion: SERVICE_LAUNCHER_PROTOCOL_VERSION,
+    helperVersion: SERVICE_LAUNCHER_VERSION,
+  },
+  "pty-job-owner": {
+    formatVersion: PTY_JOB_OWNER_MANIFEST_VERSION,
+    protocolVersion: PTY_JOB_OWNER_PROTOCOL_VERSION,
+    helperVersion: PTY_JOB_OWNER_VERSION,
+  },
+};
 const hostArches = process.platform === "darwin" ? ["arm64", "x64"] : [process.arch];
 const destination = join(repoRoot, "resources/blood-helpers");
 
@@ -79,7 +147,7 @@ export function checkLinks(path, platform, arch, slot) {
     console.log(
       `linux-${arch} ${slot}: verified ${details.static ? "static musl" : "GNU loader"} ELF`,
     );
-  } else if (platform === "win32" && (slot === "usage-scanner" || slot === "execd")) {
+  } else if (platform === "win32" && blood.windowsGui.has(slot)) {
     const bytes = readFileSync(path);
     assert(
       isWindowsGuiExecutable(bytes, "win32-x64", bytes.length),
@@ -102,6 +170,14 @@ function inspect(path, slot, platform, arch) {
   };
   if (slot === "execd") {
     verifyExecdHello(run, path, arch, platform);
+    return null;
+  }
+  if (Object.hasOwn(pinnedManifests, slot)) {
+    // Started by the task scheduler or over a private pipe, so there is no handshake.
+    assert.equal(
+      run(path, ["--version"], { encoding: "utf8", timeout: 5000, windowsHide: true }),
+      `poracode-${slot} ${pinnedManifests[slot].helperVersion}\n`,
+    );
     return null;
   }
   const hello = JSON.parse(
@@ -137,21 +213,20 @@ function assemble(root) {
   const platform = process.platform;
   const mac = platform === "darwin";
   const bin = join(source, "bin", mac ? "darwin-universal" : "");
-  const sourceSha256 = execFileSync(
-    python,
-    ["-c", 'from lab import sources; print(sources("execd"))'],
-    { cwd: join(source, "scripts"), encoding: "utf8" },
-  ).trim();
+  const suffix = platform === "win32" ? ".exe" : "";
+  const sourceSha256 = (helper) =>
+    execFileSync(
+      python,
+      ["-c", "import sys; from lab import sources; print(sources(sys.argv[1]))", helper],
+      { cwd: join(source, "scripts"), encoding: "utf8" },
+    ).trim();
   const stamp = { builtAt: new Date().toISOString(), gitSha: gitSha(repoRoot) };
-  for (const { slot, dir, filename, targets } of blood.layout(platform, hostArches)) {
-    const original = join(
-      bin,
-      slot === "execd" ? "poracode-execd" + (platform === "win32" ? ".exe" : "") : filename,
-    );
+  for (const { slot, dir, pinned, files } of blood.layout(platform, hostArches)) {
+    const original = join(bin, "poracode-" + slot + suffix);
     assert(lstatSync(original).isFile(), "Expected a regular Blood binary");
     const records = {};
     let fields;
-    for (const target of targets) {
+    for (const { target, filename } of files) {
       mkdirSync(join(root, dir, target), { recursive: true });
       const path = join(root, dir, target, filename);
       const arch = target.split("-")[1];
@@ -184,19 +259,17 @@ function assemble(root) {
       }
       records[target] = {
         ...blood.fingerprint(path),
-        ...(slot === "execd" ? { relativePath: target + "/" + filename } : {}),
+        ...(pinned ? { relativePath: target + "/" + filename } : {}),
       };
     }
-    const manifest =
-      slot === "execd"
-        ? {
-            formatVersion: EXECD_MANIFEST_VERSION,
-            protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
-            helperVersion: EXECD_SERVICE_HELPER_VERSION,
-            sourceSha256,
-            targets: records,
-          }
-        : { ...fields, ...stamp, targets, artifacts: records };
+    const manifest = pinned
+      ? { ...pinnedManifests[slot], sourceSha256: sourceSha256(slot), targets: records }
+      : {
+          ...fields,
+          ...stamp,
+          targets: files.map(({ target }) => target),
+          artifacts: records,
+        };
     writeFileSync(join(root, dir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   }
   checkBlood(root, platform, hostArches);
@@ -205,13 +278,19 @@ function assemble(root) {
 export function checkBlood(root, platform, arches) {
   const paths = blood.verifyBlood(root, platform, arches);
   execdResource(join(root, "execd"));
-  for (const { slot, dir } of blood.layout(platform, arches)) {
-    if (slot === "execd") continue;
-    const spec = specs[slot];
-    const manifest = JSON.parse(readFileSync(join(root, dir, "manifest.json"), "utf8"));
-    spec.verifyManifest(manifest, spec.expectedVersion());
-    if (platform === "win32")
-      checkLinks(join(root, dir, "win32-x64", spec.binaryName + ".exe"), platform, "x64", slot);
+  const wsl = platform === "win32" && blood.hasWsl(root);
+  for (const { slot, dir, pinned, files } of blood.layout(platform, arches, wsl)) {
+    // Both readers check the strict manifest, the digest and the GUI format.
+    if (slot === "service-launcher") readServiceLauncherArtifact(join(root, dir), "win32-x64");
+    if (slot === "pty-job-owner") readPtyJobOwnerArtifact(join(root, dir), "win32-x64");
+    if (!pinned) {
+      const spec = specs[slot];
+      const manifest = JSON.parse(readFileSync(join(root, dir, "manifest.json"), "utf8"));
+      spec.verifyManifest(manifest, spec.expectedVersion());
+    }
+    for (const { target, filename } of files)
+      if (target === "win32-x64")
+        checkLinks(join(root, dir, target, filename), platform, "x64", slot);
   }
   return paths;
 }

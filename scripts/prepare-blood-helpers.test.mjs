@@ -18,11 +18,16 @@ import { resolveTar, tarCommand } from "./server-host-tools.mjs";
 import {
   checkBlood,
   checkLinks,
+  pinnedManifests,
   publishBlood,
   validateBloodHello,
 } from "./prepare-blood-helpers.mjs";
 import { signMacBlood, verifyMacCodeSignature, verifySignature } from "./sign-mac-execd.mjs";
-import { signWindowsBlood, windowsSigningOptions } from "./sign-windows-blood.mjs";
+import {
+  signWindowsBlood,
+  windowsBloodImages,
+  windowsSigningOptions,
+} from "./sign-windows-blood.mjs";
 import { installBlood } from "./install-blood-helpers.mjs";
 import { buildElectronBuilderConfig } from "./build-desktop-artifact.mjs";
 import { affectsBloodHelpers } from "./ci-change-scope.mjs";
@@ -48,46 +53,35 @@ function pe(subsystem) {
 
 function fixture(root, platform, arches) {
   const evidence = platform === "win32" ? "windows" : platform;
-  for (const { slot, dir, filename, targets } of blood.layout(platform, arches)) {
-    const name = slot === "relay" ? "relay-server" : slot;
-    const { hello } = JSON.parse(
-      readFileSync(`blood-helpers/parity/evidence/${evidence}/${name}.json`, "utf8"),
-    );
+  for (const { slot, dir, pinned, files } of blood.layout(platform, arches)) {
     const records = {};
-    for (const target of targets) {
+    for (const { target, filename } of files) {
       mkdirSync(join(root, dir, target), { recursive: true });
       const path = join(root, dir, target, filename);
       writeFileSync(
         path,
-        platform === "win32"
-          ? pe(["execd", "usage-scanner"].includes(slot) ? 2 : 3)
-          : Buffer.from(slot + target),
+        platform === "win32" ? pe(blood.windowsGui.has(slot) ? 2 : 3) : Buffer.from(slot + target),
       );
       records[target] = {
         ...blood.fingerprint(path),
-        ...(slot === "execd" ? { relativePath: target + "/" + filename } : {}),
+        ...(pinned ? { relativePath: target + "/" + filename } : {}),
       };
     }
-    const manifest =
-      slot === "execd"
-        ? {
-            formatVersion: 1,
-            sourceSha256: "a".repeat(64),
-            helperVersion: hello.helperVersion,
-            protocolVersion: hello.protocolVersion,
-            targets: records,
-          }
-        : {
-            ...validateBloodHello(
-              slot,
-              { ...hello, arch: arches[0] },
-              filename,
-              platform,
-              arches[0],
-            ),
-            targets,
-            artifacts: records,
-          };
+    const receipt = (name) =>
+      JSON.parse(readFileSync(`blood-helpers/parity/evidence/${evidence}/${name}.json`, "utf8"));
+    const manifest = pinned
+      ? { ...pinnedManifests[slot], sourceSha256: "a".repeat(64), targets: records }
+      : {
+          ...validateBloodHello(
+            slot,
+            { ...receipt(slot === "relay" ? "relay-server" : slot).hello, arch: arches[0] },
+            files[0].filename,
+            platform,
+            arches[0],
+          ),
+          targets: files.map(({ target }) => target),
+          artifacts: records,
+        };
     writeFileSync(join(root, dir, "manifest.json"), JSON.stringify(manifest));
   }
 }
@@ -123,7 +117,7 @@ void test("only Nightly and explicit opt-in package Blood, alongside Rust", () =
             assert(!armOnly.extraResources.some(({ to }) => to === "blood-helpers"));
             assert.equal(
               config.win.signExts.filter((item) => item.startsWith("!blood-helpers")).length,
-              5,
+              blood.layout("win32", ["x64"]).filter(({ slot }) => slot !== "execd").length,
             );
             assert(config.win.signExts.includes("!execd-v1.exe"));
             assert(!config.win.signExts.includes("!poracode-git-helper.exe"));
@@ -151,7 +145,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
   writeFileSync(join(rust, "manifest.json"), "rust generation");
   const dest = join(root, "blood-helpers");
   publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 6);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 10);
   assert.throws(
     () =>
       publishBlood(root, () => {
@@ -159,28 +153,77 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
       }),
     /failed stage/u,
   );
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 6);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 10);
   writeFileSync(join(dest, "extra"), "unexpected");
   assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
   assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
 });
 
+function archive(root, platform, arch) {
+  const src = join(root, platform + "-" + arch);
+  fixture(src, platform, [arch]);
+  execFileSync(...tarCommand(resolveTar(), ["-cf", src + ".tar", "-C", src, "."]), {
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
+}
+
+void test("each system ships exactly the programs it can run", () => {
+  const names = (...args) => blood.layout(...args).map(({ slot }) => slot);
+  const shared = names("darwin", ["arm64", "x64"]);
+  assert.deepEqual(shared, [
+    "credstore",
+    "usage-scanner",
+    "relay",
+    "git-helper",
+    "mcp-relay",
+    "execd",
+    "hook",
+    "chrome-native-host",
+  ]);
+  assert.deepEqual(names("linux", ["x64"]), [...shared, "wslfs", "wslexec"]);
+  assert.deepEqual(names("win32", ["x64"]), [...shared, "service-launcher", "pty-job-owner"]);
+  assert.throws(() => blood.layout("linux", ["x64"], true), /Only a Windows package/u);
+  assert.throws(() => blood.layout("win32", ["arm64"]));
+});
+
+void test("a Windows package adds the WSL programs of both Linux archives and signs only its own", async (t) => {
+  const root = scratch(t);
+  archive(root, "win32", "x64");
+  for (const arch of ["x64", "arm64"]) archive(root, "linux", arch);
+  installBlood(root, root, "win32", ["x64"]);
+  const dest = join(root, "blood-helpers");
+  const files = checkBlood(dest, "win32", ["x64"]);
+  const guest = files.filter((path) => !path.endsWith(".exe"));
+  assert.equal(files.length, 16);
+  assert.deepEqual(
+    guest.map((path) => path.slice(dest.length + 1).replaceAll("\\", "/")).sort(),
+    ["hook", "wslexec", "wslfs"].flatMap((slot) =>
+      ["arm64", "x64"].map((arch) => `wsl-helpers/${slot}/linux-${arch}/poracode-${slot}`),
+    ),
+  );
+  const signed = [];
+  await signWindowsBlood(
+    dest,
+    (path) => appendFileSync(path, "signed"),
+    (path) => signed.push(path),
+  );
+  assert.deepEqual(signed, windowsBloodImages(dest));
+  assert.equal(signed.length, 10);
+  assert.equal(checkBlood(dest, "win32", ["x64"]).length, 16);
+  // One missing program refuses the whole package.
+  rmSync(guest[0]);
+  assert.throws(() => checkBlood(dest, "win32", ["x64"]));
+  rmSync(join(root, "linux-arm64.tar"));
+  assert.throws(() => installBlood(root, root, "win32", ["x64"]));
+});
+
 void test("Linux server combines exact x64 and arm64 manifests without losing either executor", (t) => {
   const root = scratch(t);
-  for (const arch of ["x64", "arm64"]) {
-    const src = join(root, arch);
-    fixture(src, "linux", [arch]);
-    execFileSync(
-      ...tarCommand(resolveTar(), ["-cf", join(root, "linux-" + arch + ".tar"), "-C", src, "."]),
-      {
-        env: { ...process.env, COPYFILE_DISABLE: "1" },
-      },
-    );
-  }
+  for (const arch of ["x64", "arm64"]) archive(root, "linux", arch);
   installBlood(root, root, "linux", ["arm64", "x64"]);
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "linux", ["x64", "arm64"]);
-  assert.equal(files.length, 12);
+  assert.equal(files.length, 20);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
 });
@@ -205,7 +248,7 @@ void test("rejects foreign identities, CPU, protocol, versions and missing relay
   }
 });
 
-void test("macOS signs all seven files and refreshes the byte inventory", (t) => {
+void test("macOS signs all nine files and refreshes the byte inventory", (t) => {
   const root = scratch(t);
   fixture(root, "darwin", ["arm64", "x64"]);
   const signed = [];
@@ -214,7 +257,7 @@ void test("macOS signs all seven files and refreshes the byte inventory", (t) =>
     appendFileSync(path, "signed");
   });
   assert.deepEqual(checkBlood(root, "darwin", ["arm64", "x64"]), signed);
-  assert.equal(signed.length, 7);
+  assert.equal(signed.length, 9);
   const signature = [
     "Authority=Developer ID Application: Fixture",
     "TeamIdentifier=FIXTURE",
@@ -246,7 +289,7 @@ void test("macOS signs all seven files and refreshes the byte inventory", (t) =>
   );
 });
 
-void test("Windows uses the signed GUI executor and scanner and rejects a missing signature", async (t) => {
+void test("Windows uses signed GUI programs without a console and rejects a missing signature", async (t) => {
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
   assert.throws(() => windowsSigningOptions({}), /Missing Azure/u);
@@ -256,7 +299,7 @@ void test("Windows uses the signed GUI executor and scanner and rejects a missin
     (path) => appendFileSync(path, "signed"),
     (path) => signed.push(path),
   );
-  assert.equal(signed.length, 6);
+  assert.equal(signed.length, 10);
   assert.deepEqual(checkBlood(root, "win32", ["x64"]), signed);
   await assert.rejects(
     signWindowsBlood(
@@ -268,7 +311,7 @@ void test("Windows uses the signed GUI executor and scanner and rejects a missin
     ),
     /no signature/u,
   );
-  for (const slot of ["execd", "usage-scanner"]) {
+  for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
     assert.throws(() => checkLinks(file, "win32", "x64", slot), /GUI image/u);
@@ -320,6 +363,10 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "src/shared/runtimeResourceInventory.ts",
     "src/shared/windowsGuiExecutable.ts",
     "build/blood-helpers.cjs",
+    "scripts/prepare-hook.mjs",
+    "scripts/prepare-chrome-native-host.mjs",
+    "src/shared/contracts/ptyJobOwner.ts",
+    "src/shared/serverServiceLauncherArtifact.ts",
   ])
     assert(affectsBloodHelpers([path]));
   assert(!affectsBloodHelpers(["src/renderer/app.tsx", "native/hostd/src/main.rs"]));
@@ -345,6 +392,11 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     step.run?.includes("node scripts/install-blood-helpers.mjs"),
   );
   assert.match(relay.run, /prepare-relay\.mjs --platform/u);
+  // Both Windows packages also need the Linux archives, for WSL.
+  for (const job of [workflow("_build").jobs.build, workflow("_server-artifact").jobs.build]) {
+    const patterns = job.steps.map((step) => step.with?.pattern ?? "");
+    assert(patterns.some((pattern) => pattern.includes("{win32-x64,linux-x64,linux-arm64}")));
+  }
   assert(ci.ci_gate.needs.includes("blood_helpers"));
   assert.equal(ci.blood_helpers.secrets, undefined);
   assert.equal(workflow("release-nightly").jobs.blood_helpers.with.release, true);

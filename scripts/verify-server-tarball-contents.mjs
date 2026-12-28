@@ -79,11 +79,11 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
 
     if (blood.includeBlood()) {
       const [platform, arch] = target.replace(/^linuxmusl-/u, "linux-").split("-");
-      for (const helper of blood.layout(platform, [arch])) {
-        required.add(`resources/blood-helpers/${helper.dir}/manifest.json`);
-        required.add(
-          `resources/blood-helpers/${helper.dir}/${helper.targets[0]}/${helper.filename}`,
-        );
+      // A Windows server also installs the programs for its WSL distributions.
+      for (const { dir, files } of blood.layout(platform, [arch], platform === "win32")) {
+        required.add(`resources/blood-helpers/${dir}/manifest.json`);
+        for (const { target: folder, filename } of files)
+          required.add(`resources/blood-helpers/${dir}/${folder}/${filename}`);
       }
     }
     if (!advertised.has(target)) throw new Error(`native overlay does not advertise ${target}`);
