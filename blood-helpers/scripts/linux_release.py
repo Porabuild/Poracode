@@ -35,8 +35,8 @@ def prepare(root, prefix, env):
     # or a glibc archive that happens to have the same linker name.
     for key in ("CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "LIBRARY_PATH"):
         env.pop(key, None)
-    # Blood 0.0.23 sanitizes Clang's search environment. Add the absolute
-    # paths explicitly to the compiler driver, including its dependency scan.
+    # UPSTREAM(blood/clang-search-env): Clang's search environment is sanitized. Add the
+    # absolute paths to the compiler driver, including its dependency scan.
     compiler = os.environ.get("BLOOD_MUSL_CC") or env.get("BLOOD_CC") or "clang"
     wrapper = root.parent / "musl-clang"
     wrapper.write_text(

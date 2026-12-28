@@ -28,6 +28,7 @@
     "exec-positional": 5,
     "exec-environment": 2,
     "exec-chdir": 2,
+    "exec-closed-path": 1,
     "link-resolution": 1,
     "search-links": 1,
     "root-replacement": 1,
@@ -35,6 +36,7 @@
     "cancel": 1,
     "long_lines": 1,
     "workflow": 1,
+    "exec-refused": 1,
     "batch": 1,
     "changes": 1,
     "untracked-hidden": 1,
@@ -97,9 +99,9 @@
     "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": 1,
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
-  "source": "167badaf14ae1f0fde6aa8127708620656b0092e5cbefbb39fd4f935a204e6b8",
-  "reference": "add3e151861302d0a01d5a3fc366f3b7dc0a877bdfd324cd93d24c3ad3e5d141",
-  "rust": "78329064cf92af0715e7dc54457a0842dc0d997ec64e82878fbf9b26ad202efe",
-  "blood": "19e3f7f86c97615b2257cc98eeee06c870df953a8694df02a781594877f16032",
-  "hostd": "4a58e767e8a795345f4df30b46006764259927b97c1218520d28f6faf5f0e536"
+  "source": "5144baffd86ce2a96dd87f85149e5588ebbd24af67c740d2d50134f80d40b732",
+  "reference": "7ceacf75bb2d75ec708e4db550a1decb54fa366a78a8052315469e69f5fd5404",
+  "rust": "a8b14db4eb748fd88cd58b4241ee8000574c77c2e91febca08ac05fe9eb1f912",
+  "blood": "f2356884f64c9fe2990735a8c36c446f1ae74bd5b87daf3f2961ff96de12e11b",
+  "hostd": "6d1db63dbd06afb7a9885ac10efbefc37b46f486ffa7b6e53563662f07ae54fe"
 }

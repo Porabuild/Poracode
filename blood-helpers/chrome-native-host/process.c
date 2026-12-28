@@ -2,7 +2,7 @@
 // process-wide deadline covers both, without a task runtime.
 #include <stdint.h>
 #ifdef _WIN32
-// Match the static CRT selected for packaged builds by windows_release.py.
+// UPSTREAM(blood/static-msvc-crt): match the static CRT that windows_release.py selects.
 #undef _DLL
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

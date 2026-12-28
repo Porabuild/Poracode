@@ -494,6 +494,8 @@
         "invalid checkpoint inputs": ["bad-message", "bad-ref", "index-fallback"],
         "missing fields": ["missing-fields"],
         "ENOENT": ["commands"],
+        "EPERM": ["exec-refused"],
+        "EACCES in PATH": ["exec-closed-path"],
         "ERR_INVALID_ARG_VALUE": ["commands"],
         "ERR_CHILD_PROCESS_STDIO_MAXBUFFER": ["commands"],
         "SIGTERM": ["cancel", "commands"],
@@ -542,6 +544,8 @@
         "upstream.watch_integration.invalidates_after_windows_discards_os_notification_details": [
           "windows"
         ],
+        "exec-refused": ["darwin"],
+        "exec-closed-path": ["darwin", "linux"],
         "exec-chdir": ["darwin", "linux"],
         "console": ["windows"],
         "upstream.daemon_integration.windows_binary_uses_gui_subsystem_to_avoid_conhost": [

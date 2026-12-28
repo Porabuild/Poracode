@@ -10,7 +10,7 @@ from lab import GUI, require, windows_subsystem
 
 
 def configure(env):
-    # Blood 0.0.23 passes explicit DLL runtime flags to the Clang driver.
+    # UPSTREAM(blood/static-msvc-crt): Blood passes explicit DLL runtime flags to Clang.
     # Preserve the driver and its normal validation. Change only the runtime
     # selection in these compiler subprocesses, never the global environment.
     substitutions = {
@@ -22,7 +22,7 @@ def configure(env):
     env["CCC_OVERRIDE_OPTIONS"] = "#" + " ".join(
         f"s/^{flag}$/{replacement}/" for flag, replacement in substitutions.items()
     )
-    # The driver's runtime flags are not part of Blood's C object cache key.
+    # UPSTREAM(blood/static-msvc-crt): the driver's flags are not part of the C object cache key.
     for key in ("BLOOD_DB", "BLOOD_CACHE_DIR"):
         env[key] = str(Path(env[key]) / "poracode-static-msvc-v1")
 
@@ -30,7 +30,7 @@ def configure(env):
 def finish(env, helper, target):
     subsystem = windows_subsystem(target)
     if helper in GUI:
-        # Keep the CRT entry point and the inherited standard handles, but
+        # UPSTREAM(blood/gui-subsystem): keep the CRT entry point and the inherited standard handles, but
         # prevent console creation when launched by a GUI owner.
         if subsystem == 3:
             editbin = shutil.which("editbin.exe")

@@ -1,0 +1,28 @@
+# The macOS deployment target is fixed
+
+- **Upstream:** `anomalyco/blood@v0.0.25`
+- **Platforms:** macOS
+- **State:** Reproduced on 0.0.25.
+- **Tag:** `UPSTREAM(blood/macos-deployment-floor)`
+
+## Cause
+
+Blood writes `LC_BUILD_VERSION minos 15.0` and ignores a lower `MACOSX_DEPLOYMENT_TARGET`. The host must not start these programs on an older system.
+
+## Repro
+
+`MACOSX_DEPLOYMENT_TARGET=13.0 blood build a.main --release -o a && otool -l a | grep minos`: `15.0`.
+
+## Proposed fix
+
+Honor a lower deployment target, or document 15.0 as the minimum.
+
+## Workaround
+
+- `native/crates/poracode-hello/src/backend.rs`: `supported` requires Darwin 24.
+- `scripts/build-blood-helpers.py`: `build` sets the same target for Rust and C.
+
+## Removal
+
+- [ ] Read `minos` of a fresh build at every upgrade and change the gate when it moves.
+- [ ] `cargo test -p poracode-hello` passes.

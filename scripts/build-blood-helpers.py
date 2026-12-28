@@ -15,12 +15,12 @@ NATIVE = ROOT / "native"
 CACHE = ROOT / "tmp/blood-deps"
 TARGET = NATIVE / "target/blood-deps"
 CPU = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}[platform.machine().lower()]
-VERSION = "0.0.23"
+VERSION = "0.0.25"
 TOOLCHAINS = {
-    ("darwin", "aarch64"): ("macos-arm64.tar.gz", "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"),
-    ("win32", "x86_64"): ("windows-x86_64.zip", "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"),
-    ("linux", "x86_64"): ("linux-x86_64.tar.gz", "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"),
-    ("linux", "aarch64"): ("linux-arm64.tar.gz", "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"),
+    ("darwin", "aarch64"): ("macos-arm64.tar.gz", "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"),
+    ("win32", "x86_64"): ("windows-x86_64.zip", "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"),
+    ("linux", "x86_64"): ("linux-x86_64.tar.gz", "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"),
+    ("linux", "aarch64"): ("linux-arm64.tar.gz", "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"),
 }
 CURL = "8.24.0"
 OPENSSL = "3.5.10"
@@ -144,6 +144,7 @@ def musl(prefix, work):
 
 def build():
     if sys.platform == "darwin":
+        # UPSTREAM(blood/macos-deployment-floor): match the minimum that Blood writes.
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         native = cargo("aarch64-apple-darwin", "git-helper", "execd")
         intel = cargo("x86_64-apple-darwin", "credstore", "usage-scanner", "relay", "git-helper", "mcp-relay", "execd",
@@ -162,6 +163,7 @@ def build():
     if linux:
         native = cargo(CPU + "-unknown-linux-gnu", "git-helper", "execd")
         with tempfile.TemporaryDirectory() as directory:
+            # UPSTREAM(blood/packed-relocations-linker): select a linker that knows the relocation option.
             clang = Path(directory) / "blood-clang"
             clang.write_text('#!/bin/sh\nexec clang -fuse-ld=lld "$@"\n')
             clang.chmod(0o700)

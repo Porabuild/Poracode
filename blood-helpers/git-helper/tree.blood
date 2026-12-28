@@ -50,6 +50,7 @@ priv fn dir_failure(code: i64, child: bool) -> Failure {
         -2 => if child && std.os.target() is .Windows { "NtCreateFile: NTSTATUS 0xc0000034" } else { os_error(.NotFound) },
         -3 => if std.os.target() is .Windows { "The system cannot find the path specified. (os error 3)" } else { os_error(.NotFound) },
         -13 | -5 => os_error(.Denied),
+        -1 => if std.os.target() is .Windows { "Incorrect function. (os error 1)" } else { os_error(.NotPermitted) },
         _ => os_error(.Invalid)
     }
     Failure { reason }

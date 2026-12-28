@@ -54,11 +54,12 @@ def copy_workspace(stage):
         shutil.copyfile(ROOT / name, stage / name)
     for manifest in ROOT.glob("*/package.blood"):
         shutil.copytree(manifest.parent, stage / manifest.parent.name, symlinks=True)
+    # UPSTREAM(blood/workspace-symlinks): a load refuses links, so copy files and fail early.
     require(not any(p.is_symlink() for p in stage.rglob("*")), "symlink in staged Blood workspace")
 
 
 def fuzz(scratch, cases):
-    # v0.0.23 rejects std.Tape under --guard, and --fuzz requires it.
+    # UPSTREAM(blood/tape-needs-vm): --guard refuses std.Tape and --fuzz requires it, so fuzz a separate copy.
     stage = scratch / "fuzz"
     copy_workspace(stage)
     targets = []
@@ -83,6 +84,7 @@ def main():
     parser.add_argument("--fuzz", default=250, type=int)
     parser.add_argument("helpers", nargs="*")
     args = parser.parse_args()
+    # UPSTREAM(blood/workspace-symlinks): a load refuses links in the workspace.
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in Blood workspace")
     if (ROOT / 'git-helper/package.blood').is_file():
         from git_deps import prepare

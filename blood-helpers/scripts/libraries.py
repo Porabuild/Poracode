@@ -42,6 +42,7 @@ def stage_files(directory, files, workspace=ROOT):
         for name, src in files.items():
             dest = new / name
             dest.parent.mkdir(parents=True, exist_ok=True)
+            # UPSTREAM(blood/workspace-symlinks): the workspace needs its own copy of every C input.
             shutil.copyfile(src, dest)
         (new / ".staged").touch()
         if target.exists():

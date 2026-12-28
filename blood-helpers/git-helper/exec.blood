@@ -56,6 +56,7 @@ priv fn os_error(kind: std.sys.IoKind) -> str {
     match kind {
         .NotFound => "No such file or directory (os error 2)",
         .Denied => "Permission denied (os error 13)",
+        .NotPermitted => "Operation not permitted (os error 1)",
         .NotDir => "Not a directory (os error 20)",
         .IsDir => "Is a directory (os error 21)",
         .Other { code: 8 } => "Exec format error (os error 8)",
@@ -68,7 +69,7 @@ priv fn spawn_failure(req: Exec, kind: std.sys.IoKind) needs { std.sys.Stdio } {
     let result = ExecResult { id: req.id, message: .Some(if missing { "program not found" } else { os_error(kind) }), killed: .Some(false) }
     match kind {
         .NotFound => { result.code = .Some("ENOENT") },
-        .Denied => { result.code = .Some("EACCES") },
+        .Denied | .NotPermitted => { result.code = .Some("EACCES") },
         .NotDir => { result.exit_code = .Some(if std.os.target() is .Windows { 267 } else { 20 }) },
         .IsDir => { result.exit_code = .Some(21) },
         .Other { code } => { if code > 0 { result.exit_code = .Some(code.to_u64()) } },
@@ -130,7 +131,8 @@ priv fn executable(req: Exec) -> str needs { std.sys.Fs } fails { std.sys.IoErro
         let name = std.path.join(dir, req.command)
         let actual = if std.path.is_abs(name) || req.cwd.is_empty() { name.clone() } else { std.path.join(req.cwd, name) }
         let metadata = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(actual)) catch {
-            std.sys.IoError { kind: .Denied, .. } => { denied = true; continue },
+            // execvp on macOS skips a folder that it cannot search.
+            std.sys.IoError { kind: .Denied, .. } => { if !(std.os.target() is .MacOs) { denied = true }; continue },
             std.sys.IoError { .. } => continue
         }
         if metadata.kind is .File && metadata.mode & 0o111 != 0 { return name }

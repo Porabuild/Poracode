@@ -9,7 +9,7 @@ priv struct Unavailable { reason: str }
 
 priv fn file_error(error: std.sys.IoError) -> str needs { Kernel } {
     match error.kind {
-        .NotFound => os_error(-2), .Denied => os_error(-13), .Exists => os_error(-17), .NotDir => os_error(-20), .IsDir => os_error(-21),
+        .NotFound => os_error(-2), .Denied => os_error(-13), .NotPermitted => os_error(-1), .Exists => os_error(-17), .NotDir => os_error(-20), .IsDir => os_error(-21),
         .Other { code } => os_error((0 - code).to_i64()),
         _ => "$error"
     }

@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from lab import (WINDOWS, alive, compact, finish_input, git_sandbox,
+from lab import (SYSTEM, WINDOWS, alive, compact, finish_input, git_sandbox,
                  helper_pid, identical, line, require, running, sandbox, write_all)
 
 
@@ -112,6 +112,29 @@ def commands(binary):
         require(replies[5]["message"].endswith("... (truncated)") and len(replies[5]["stderr"]) == 1301,
                 "stderr preview truncation")
         require(replies[9].get("killed"), "timeout did not retire command")
+        return replies
+
+
+def refused(binary):
+    """The privacy settings of macOS refuse with EPERM. A missing permission bit is EACCES."""
+    with git_sandbox() as (root, env):
+        path = root / "repo"
+        repo_at(path, env)
+        locked = path / "locked"
+        locked.mkdir()
+        profile = ('(version 1)(allow default)(deny process-exec (literal "/usr/bin/true"))'
+                   f'(deny file-read* (subpath "{locked}"))')
+        rows = {"--exec-v1": [exec_cmd(1, env, "/usr/bin/true")],
+                "--serve-v3": [req("listTree", 2, rootPath=str(path), directoryPath="locked"),
+                               req("listTree", 3, rootPath=str(locked)),
+                               req("browseHostDirectory", 4, rootPath=str(locked))]}
+        replies = []
+        for mode, requests in rows.items():
+            with running(["/usr/bin/sandbox-exec", "-p", profile, binary, mode], root, env) as child:
+                replies += [exchange(child, row) for row in requests]
+                finish(child)
+        require(replies[0].get("code") == "EACCES" and
+                all("(os error 1)" in (r.get("message") or r.get("error")) for r in replies), "nothing was refused")
         return replies
 
 
@@ -252,6 +275,10 @@ def request_shapes(pair):
             for program in (sys.executable, "no-such-fixture-program"):
                 row = exec_cmd(1, env, program, cwd=str(path))
                 identical("cwd error", 20, compare("exec-chdir", "--exec-v1", row)[0]["code"])
+            closed = root / "closed"
+            closed.mkdir(mode=0)
+            compare("exec-closed-path", "--exec-v1", exec_cmd(1, {"PATH": str(closed)}, "no-such-fixture-program"))
+            closed.chmod(0o700)
 
 
 def link_walk(pair):
@@ -788,6 +815,8 @@ def run(pair):
     link_walk(pair)
     for check in (commands, cancel, long_lines, workflow):
         pair.compare(check.__name__, check)
+    if SYSTEM == "darwin":
+        pair.compare("exec-refused", refused)
     if WINDOWS:
         pair.compare("console", console)
         deep_search(pair)

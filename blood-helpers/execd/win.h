@@ -5,7 +5,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #ifdef _WIN32
-// Match the static CRT selected for packaged builds by windows_release.py.
+// UPSTREAM(blood/static-msvc-crt): match the static CRT that windows_release.py selects.
 #undef _DLL
 #endif
 #include <windows.h>
